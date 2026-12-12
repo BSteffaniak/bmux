@@ -365,3 +365,25 @@ fn cached_frames_write_what_painting_writes() {
         assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
     }
 }
+
+#[test]
+fn the_hud_and_help_fit_80_columns() {
+    const NARROW: Rect = Rect::new(0, 0, 80, 24);
+    let mut showcase = Showcase::new();
+    let mut buffer = Buffer::empty(NARROW);
+    let mut frame = Frame::new(&mut buffer);
+    showcase.render(&mut PaintCx::new(&mut frame), NARROW);
+    let snapshot = bmux_tui::snapshot::frame_snapshot(&frame);
+    for (label, _) in scene::HUD {
+        assert!(
+            snapshot.contains(&format!("{label} ")),
+            "HUD entry {label:?} missing:\n{snapshot}"
+        );
+    }
+    for (key, action) in scene::KEYS {
+        assert!(
+            snapshot.contains(&format!("{key} {action}")),
+            "help entry {key:?} {action:?} missing:\n{snapshot}"
+        );
+    }
+}

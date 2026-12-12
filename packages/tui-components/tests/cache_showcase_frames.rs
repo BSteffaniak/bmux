@@ -172,5 +172,11 @@ fn the_help_fits_80_columns() {
             "help entry {key:?} {action:?} missing:\n{snapshot}"
         );
     }
+    for (label, _) in scene::HUD.iter().filter(|(label, _)| !label.is_empty()) {
+        assert!(
+            snapshot.contains(&format!("{label} ")),
+            "HUD entry {label:?} missing:\n{snapshot}"
+        );
+    }
     frame_snapshot_support::check("cache_showcase_80_columns", &frame);
 }

@@ -44,6 +44,19 @@ pub const FLOOR_ID: SurfaceId = SurfaceId(100);
 /// How long one spin step lasts.
 const SPIN_STEP: Duration = Duration::from_millis(50);
 
+/// The HUD's entries at their widest.
+pub const HUD: &support::Hud<'static> = &[
+    ("yaw", "-180°"),
+    ("pitch", "-90°"),
+    ("distance", "99.9"),
+    ("fov", "120°"),
+    ("drawn", "5 of 5"),
+    ("focus", "release notes"),
+    ("pointer -> surface cell", "199,59 -> release notes 99,29"),
+    ("selected row", "12"),
+    ("floor stage", "12"),
+];
+
 /// The help, most important first.
 pub const KEYS: &support::Keys<'static> = &[
     ("q", "quit"),
@@ -322,8 +335,9 @@ impl Showcase {
     /// Paint the showcase into `area`.
     pub fn render(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect) {
         support::clear(cx, area);
+        let hud = support::hud_rows(area.width, HUD);
         let keys = support::key_rows(area.width, KEYS);
-        let (viewport, footer) = support::split_footer(area, 2 + keys);
+        let (viewport, footer) = support::split_footer(area, hud + keys);
         let world = self.data.world();
         if !self.fitted {
             self.camera.fit(&world, viewport);
@@ -370,45 +384,38 @@ impl Showcase {
                 )
             },
         );
-        support::hud(
-            cx,
-            support::row(footer, 0),
-            &[
-                ("yaw", format!("{:.0}°", degrees(self.camera.yaw))),
-                ("pitch", format!("{:.0}°", degrees(self.camera.pitch))),
-                ("distance", format!("{:.1}", self.camera.distance)),
-                ("fov", format!("{:.0}°", degrees(self.camera.fov_y))),
-                (
-                    "drawn",
-                    format!(
-                        "{} of {}",
-                        layout.placed().len(),
-                        layout.placed().len() + layout.culled().len()
-                    ),
-                ),
-                ("focus", focused),
-            ],
-        );
         let row = self
             .selected_row()
             .map_or_else(|| "-".to_owned(), |row| row.to_string());
         let stage = self
             .floor_selected()
             .map_or_else(|| "-".to_owned(), |id| format!("{:02}", id.0));
+        let hud = support::hud_rows(footer.width, HUD);
         support::hud(
             cx,
-            support::row(footer, 1),
+            support::rows(footer, 0, hud),
+            HUD,
             &[
-                ("pointer -> surface cell", pointer),
-                ("selected row", row),
-                ("floor stage", stage),
+                format!("{:.0}°", degrees(self.camera.yaw)),
+                format!("{:.0}°", degrees(self.camera.pitch)),
+                format!("{:.1}", self.camera.distance),
+                format!("{:.0}°", degrees(self.camera.fov_y)),
+                format!(
+                    "{} of {}",
+                    layout.placed().len(),
+                    layout.placed().len() + layout.culled().len()
+                ),
+                focused,
+                pointer,
+                row,
+                stage,
             ],
         );
         let keys = Rect::new(
             footer.x,
-            footer.y + 2,
+            footer.y + hud,
             footer.width,
-            footer.height.saturating_sub(2),
+            footer.height.saturating_sub(hud),
         );
         support::keys(cx, keys, KEYS);
     }

@@ -29,7 +29,7 @@ area 0,0 100x30
  26|                                                                                                    |
  27|                                                                                                    |
  28|                                                                            − ━━━━━━━━●─┆─── +  30% |
- 29| zoom 30% | selected - | Tab select  Enter zoom/enter  +/- zoom  f fit  arrows pan  q quit          |
+ 29| zoom 30% | selected - | Tab select  Enter open  +/- zoom  f fit  arrows pan  q quit                |
 [styles]
  s0 bg=black
  s1 fg=bright-black bg=#18181b
@@ -85,7 +85,7 @@ area 0,0 100x30
  26 s0*100
  27 s0*100
  28 s0*76 s20*2 s21*9 s20*7 s22*5 s0*1
- 29 s23*90 s0*10
+ 29 s23*84 s0*16
 [frame]
  cursor=none
  focus-scope=none

@@ -62,7 +62,7 @@ fn stamps_replay_exactly_as_the_component_paints() {
     key(&mut stamps, KeyCode::Char('m'));
     assert_eq!(stamps.mode, Mode::Paint);
     let painted = snapshot(&mut stamps);
-    // Cells, styles and every metadata channel; only the HUD row differs.
+    // Cells, styles and every metadata channel; only the HUD rows differ.
     assert_eq!(without_hud(&replayed), without_hud(&painted));
     key(&mut stamps, KeyCode::Char('m'));
     check(&mut stamps, "picture_stamp_initial");
@@ -71,11 +71,16 @@ fn stamps_replay_exactly_as_the_component_paints() {
     });
 }
 
-/// A snapshot without the HUD row's text and style runs (whose numbers differ by mode).
+/// A snapshot without the HUD rows' text and style runs (whose numbers differ by mode).
 fn without_hud(snapshot: &str) -> Vec<&str> {
+    let keys = support::key_rows(AREA.width, scene::KEYS);
+    let hud = support::hud_rows(AREA.width, scene::HUD);
+    let rows: Vec<String> = (AREA.height - keys - hud..AREA.height - keys)
+        .flat_map(|row| [format!("{row:>3}|"), format!("{row:>3} ")])
+        .collect();
     snapshot
         .lines()
-        .filter(|line| !line.starts_with(" 28|") && !line.starts_with(" 28 "))
+        .filter(|line| !rows.iter().any(|row| line.starts_with(row.as_str())))
         .collect()
 }
 
@@ -146,6 +151,12 @@ fn the_help_fits_80_columns() {
         assert!(
             snapshot.contains(&format!("{key} {action}")),
             "help entry {key:?} {action:?} missing:\n{snapshot}"
+        );
+    }
+    for (label, _) in scene::HUD.iter().filter(|(label, _)| !label.is_empty()) {
+        assert!(
+            snapshot.contains(&format!("{label} ")),
+            "HUD entry {label:?} missing:\n{snapshot}"
         );
     }
 }

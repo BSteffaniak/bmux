@@ -199,6 +199,9 @@ static TABLE_COLUMNS: [TableColumn<'static>; 3] = [
     TableColumn::new("Value").fixed(9),
 ];
 
+/// The keys the status shows while no live item has them.
+const KEYS: &str = "Tab select  Enter open  +/- zoom  f fit  arrows pan  q quit";
+
 /// The board: what the plane draws. It owns the caller state the live components borrow.
 pub struct Board {
     /// The arrangement, converted for the plane.
@@ -511,22 +514,38 @@ impl Showcase {
         }
     }
 
-    /// The status line.
+    /// The status: the zoom and the selection, then the keys (or which live item has them).
     #[must_use]
-    pub fn status(&self) -> String {
+    pub fn status(&self) -> (String, String) {
         let zoom = self.state.camera().zoom * 100.0;
         let selected = self.board.selected.map_or("-", |id| self.board.name(id));
         let keys = if let Some(id) = self.live.focused() {
             format!("keys: {} (Esc to leave)", self.board.name(id))
         } else {
-            "Tab select  Enter zoom/enter  +/- zoom  f fit  arrows pan  q quit".to_owned()
+            KEYS.to_owned()
         };
-        format!(" zoom {zoom:.0}% | selected {selected} | {keys}")
+        (format!(" zoom {zoom:.0}% | selected {selected}"), keys)
+    }
+
+    /// How many rows the status takes at `width`: one when it fits at its widest (the
+    /// longest name selected at zoom 100%), else two, the keys on the second.
+    #[must_use]
+    pub fn status_rows(&self, width: u16) -> u16 {
+        let name = self
+            .board
+            .items
+            .values()
+            .map(|item| Span::raw(item.label.as_ref()).width())
+            .max()
+            .unwrap_or(1);
+        let widest = " zoom 100% | selected ".len() + name + " | ".len() + KEYS.len();
+        if usize::from(width) >= widest { 1 } else { 2 }
     }
 
     /// Paint the showcase into `area`: the plane above a status line.
     pub fn render(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect) {
-        let viewport = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1));
+        let rows = self.status_rows(area.width);
+        let viewport = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(rows));
         let palette = self.board.styles.palette;
         cx.fill(
             LocalRect::terminal(area),
@@ -551,17 +570,23 @@ impl Showcase {
         }
         self.painted = plane.paint(cx, &mut self.state, viewport);
         self.first = false;
-        let status = Rect::new(area.x, viewport.bottom(), area.width, 1);
-        cx.write_line(
-            LocalRect::terminal(status),
-            &Line::from_spans(vec![Span::styled(
-                self.status(),
-                Style::new()
-                    .fg(palette.on_selected)
-                    .bg(palette.selected)
-                    .add_modifier(Modifier::BOLD),
-            )]),
-        );
+        let style = Style::new()
+            .fg(palette.on_selected)
+            .bg(palette.selected)
+            .add_modifier(Modifier::BOLD);
+        let (info, keys) = self.status();
+        let lines = if rows == 1 {
+            vec![format!("{info} | {keys}")]
+        } else {
+            vec![info, format!(" {keys}")]
+        };
+        for (row, line) in (viewport.bottom()..area.bottom()).zip(lines) {
+            let status = Rect::new(area.x, row, area.width, 1);
+            cx.write_line(
+                LocalRect::terminal(status),
+                &Line::from_spans(vec![Span::styled(line, style)]),
+            );
+        }
     }
 
     /// Finish the camera's motion at once (snapshots and tests).

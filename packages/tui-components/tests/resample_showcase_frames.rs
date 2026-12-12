@@ -232,7 +232,14 @@ fn the_help_wraps_to_fit_80_columns() {
     let mut buffer = Buffer::empty(NARROW);
     let mut frame = Frame::new(&mut buffer);
     showcase.render(&mut PaintCx::new(&mut frame), NARROW);
-    assert_help_shown(&bmux_tui::snapshot::frame_snapshot(&frame), scene::KEYS);
+    let snapshot = bmux_tui::snapshot::frame_snapshot(&frame);
+    assert_help_shown(&snapshot, scene::KEYS);
+    for (label, _) in scene::HUD.iter().filter(|(label, _)| !label.is_empty()) {
+        assert!(
+            snapshot.contains(&format!("{label} ")),
+            "HUD entry {label:?} missing:\n{snapshot}"
+        );
+    }
     frame_snapshot_support::check("resample_showcase_80_columns", &frame);
     // At the snapshots' 100 columns every key shows too (the help used to be cut at `c colo`).
     let mut buffer = Buffer::empty(AREA);
@@ -250,6 +257,12 @@ fn the_help_wraps_between_entries_and_drops_the_last_ones() {
     assert_eq!(support::key_lines(4, keys), vec![vec![0], vec![1], vec![2]]);
     assert_eq!(support::key_rows(4, keys), support::MAX_KEY_ROWS);
     assert_eq!(support::key_rows(80, &[]), 1);
+    // The HUD wraps the same way, each entry at its widest value; without a label, the value
+    // alone.
+    let hud: &support::Hud<'_> = &[("a", "100"), ("", "b"), ("c", "1")];
+    assert_eq!(support::hud_lines(10, hud), vec![vec![0, 1], vec![2]]);
+    assert_eq!(support::hud_rows(10, hud), 2);
+    assert_eq!(support::hud_rows(80, &[]), 1);
     // Two rows of 13 columns hold all three entries; one row drops the third.
     let area = Rect::new(0, 0, 13, 2);
     let mut buffer = Buffer::empty(area);

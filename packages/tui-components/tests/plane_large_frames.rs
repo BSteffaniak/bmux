@@ -213,6 +213,12 @@ fn the_help_fits_80_columns() {
             "help entry {key:?} {action:?} missing:\n{snapshot}"
         );
     }
+    for (label, _) in scene::HUD.iter().filter(|(label, _)| !label.is_empty()) {
+        assert!(
+            snapshot.contains(&format!("{label} ")),
+            "HUD entry {label:?} missing:\n{snapshot}"
+        );
+    }
     frame_snapshot_support::check("plane_large_80_columns", &frame);
     // At the snapshots' 120 columns every key shows too (the help used to be cut at `o overvi`).
     let mut buffer = Buffer::empty(AREA);

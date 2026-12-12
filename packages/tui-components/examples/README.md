@@ -217,6 +217,9 @@ rotation, which selects the same table row as the same click untransformed.
 The rendering showcases share `examples/showcase_support/`: sample content, a
 framed `Panel` component with honest revisions, the status lines, and the
 runtime loop (`run.rs`, over a borrowed terminal so a scene can configure it).
+The HUD and the help wrap between entries to the terminal's width, so every
+entry shows at 80 columns; the HUD reserves its rows for each entry's widest
+value (`support::Hud`), so changing values never resize the scene.
 
 ## A world of planes
 
@@ -345,7 +348,9 @@ zones. It demonstrates:
 - smooth pan and zoom through `PlaneController`: the wheel zooms around the
   pointer, dragging (or the arrows) pans, `+` / `-` zoom, `f` fits the plane,
   a click in the overview jumps there, and animation frames run on a keyed
-  runtime timer; `o` toggles the overview;
+  runtime timer; `o` toggles the overview, which is shaded
+  (`Plane::overview_shading`): density in the zones' tones over their tints,
+  the visible region lit and outlined at least two cells wide;
 - selection: hover, click selection (ctrl + click adds and removes), a click
   on the selected item zooms to it, Tab selects the next visible item and
   Enter opens it, and ctrl + drag draws a selection box (`b` makes plain drags

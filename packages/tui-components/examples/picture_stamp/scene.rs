@@ -28,6 +28,17 @@ pub const MAX_STAMPS: usize = 400;
 /// How many stamps `+` and `-` add and remove.
 const STEP: usize = 4;
 
+/// The HUD's entries at their widest.
+pub const HUD: &support::Hud<'static> = &[
+    ("stamps", "400"),
+    ("replay", "99.99 ms"),
+    ("paint", "99.99 ms"),
+    ("speed-up", "99.9x"),
+    ("showing", "replays"),
+    ("drawn/clipped", "400/400"),
+    ("active", "#399 at -99,-99"),
+];
+
 /// The help, most important first.
 pub const KEYS: &support::Keys<'static> = &[
     ("q/Esc", "quit"),
@@ -246,8 +257,9 @@ impl Stamps {
     /// Paint the stamps, the clip window and the HUD into `area`.
     pub fn render(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect) {
         support::clear(cx, area);
+        let hud = support::hud_rows(area.width, HUD);
         let keys = support::key_rows(area.width, KEYS);
-        let (viewport, footer) = support::split_footer(area, 1 + keys);
+        let (viewport, footer) = support::split_footer(area, hud + keys);
         if self.picture.is_none() {
             let panel = self.panel();
             self.picture = cx.record_component(&panel, STAMP).ok();
@@ -328,34 +340,30 @@ impl Stamps {
             || "-".to_owned(),
             |(x, y)| format!("#{} at {x},{y}", self.active),
         );
+        let hud = support::hud_rows(footer.width, HUD);
         support::hud(
             cx,
-            support::row(footer, 0),
+            support::rows(footer, 0, hud),
+            HUD,
             &[
-                ("stamps", self.count.to_string()),
-                ("replay", replay),
-                ("paint", paint),
-                ("speed-up", ratio),
-                (
-                    "showing",
-                    match self.mode {
-                        Mode::Replay => "replays",
-                        Mode::Paint => "paints",
-                    }
-                    .to_owned(),
-                ),
-                (
-                    "drawn/clipped",
-                    format!("{}/{}", self.paths.0, self.paths.1),
-                ),
-                ("active", active),
+                self.count.to_string(),
+                replay,
+                paint,
+                ratio,
+                match self.mode {
+                    Mode::Replay => "replays",
+                    Mode::Paint => "paints",
+                }
+                .to_owned(),
+                format!("{}/{}", self.paths.0, self.paths.1),
+                active,
             ],
         );
         let keys = Rect::new(
             footer.x,
-            footer.y + 1,
+            footer.y + hud,
             footer.width,
-            footer.height.saturating_sub(1),
+            footer.height.saturating_sub(hud),
         );
         support::keys(cx, keys, KEYS);
     }

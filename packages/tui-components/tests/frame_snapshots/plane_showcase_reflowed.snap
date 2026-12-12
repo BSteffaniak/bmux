@@ -29,7 +29,7 @@ area 0,0 100x30
  26|                                                                                │Revenue is reported|
  27|                                                                                │from paid          |
  28|                                                                            − ━━━━━━━━━━●─── +  75% |
- 29| zoom 75% | selected - | Tab select  Enter zoom/enter  +/- zoom  f fit  arrows pan  q quit          |
+ 29| zoom 75% | selected - | Tab select  Enter open  +/- zoom  f fit  arrows pan  q quit                |
 [styles]
  s0 bg=black
  s1 fg=bright-black bg=#18181b
@@ -79,7 +79,7 @@ area 0,0 100x30
  26 s0*79 s4*1 s1*1 s3*19
  27 s0*79 s4*1 s1*1 s3*19
  28 s0*76 s14*2 s15*11 s14*5 s16*5 s3*1
- 29 s17*90 s0*10
+ 29 s17*84 s0*16
 [frame]
  cursor=none
  focus-scope=none

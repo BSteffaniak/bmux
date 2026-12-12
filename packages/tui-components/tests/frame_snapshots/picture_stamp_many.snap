@@ -27,8 +27,8 @@ area 0,0 100x30
  24|nus     Portland     8.│        │1001   ada       London     │1004   barbara   Boston       12│   │1|
  25|rbara   Boston       12│        │1002   grace     Arlington  │1005   ken       Murray Hill  3.│   │1|
  26|n       Murray Hill  3.│        │1003   linus     Portland   ╰────────────────────────────────╯   │1|
- 27|───────────────────────╯        │1004   barbara   Boston       12│                                │1|
- 28| stamps 32  replay -  paint -  speed-up -  showing replays  drawn/clipped 22/10  active #0 at -14,-3|
+ 27| stamps 32  replay -  paint -  speed-up -  showing replays  drawn/clipped 22/10                     |
+ 28| active #0 at -14,-3                                                                                |
  29| q/Esc quit  +/- stamps  arrows/drag move  Tab next stamp  m replay/paint  click pick               |
 [styles]
  s0 plain
@@ -71,8 +71,8 @@ area 0,0 100x30
  24 s0*23 s1*1 s2*8 s1*1 s0*28 s1*1 s0*32 s1*1 s2*3 s1*1 s0*1
  25 s0*23 s1*1 s2*8 s1*1 s0*28 s1*1 s0*32 s1*1 s2*3 s1*1 s0*1
  26 s0*23 s1*1 s2*8 s1*1 s0*28 s1*34 s2*3 s1*1 s0*1
- 27 s1*24 s2*8 s1*1 s0*32 s1*1 s2*32 s1*1 s0*1
- 28 s8*1 s9*7 s10*2 s8*2 s9*7 s10*1 s8*2 s9*6 s10*1 s8*2 s9*9 s10*1 s8*2 s9*8 s10*7 s8*2 s9*14 s10*5 s8*2 s9*7 s10*12
+ 27 s8*1 s9*7 s10*2 s8*2 s9*7 s10*1 s8*2 s9*6 s10*1 s8*2 s9*9 s10*1 s8*2 s9*8 s10*7 s8*2 s9*14 s10*5 s8*21
+ 28 s8*1 s9*7 s10*12 s8*80
  29 s11*1 s5*5 s11*7 s5*3 s11*9 s5*11 s11*7 s5*3 s11*13 s5*1 s11*15 s5*5 s11*20
 [frame]
  cursor=none
@@ -171,11 +171,10 @@ area 0,0 100x30
  "stamp.table.row.2" 60,9 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table.row.3" 60,10 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table.row.4" 60,11 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "stamp.table" 33,23 32x5 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table" 33,23 32x4 layer=0 role=list-item pointer=auto flags=vphfe tab=0
  "stamp.table.row.0" 33,24 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table.row.1" 33,25 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table.row.2" 33,26 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "stamp.table.row.3" 33,27 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table" 70,2 30x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
  "stamp.table.row.0" 70,3 30x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table.row.1" 70,4 30x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
@@ -189,12 +188,11 @@ area 0,0 100x30
  "stamp.table.row.3" 62,24 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table.row.4" 62,25 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table" 52,18 5x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
- "stamp.table" 99,22 1x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table" 99,22 1x5 layer=0 role=list-item pointer=auto flags=vphfe tab=0
  "stamp.table.row.0" 99,23 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table.row.1" 99,24 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table.row.2" 99,25 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table.row.3" 99,26 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "stamp.table.row.4" 99,27 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table" 47,10 32x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
  "stamp.table.row.0" 47,11 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "stamp.table.row.1" 47,12 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
@@ -296,8 +294,7 @@ area 0,0 100x30
  "stamp.table.row.0" 33,24 32x1 role="row"
  "stamp.table.row.1" 33,25 32x1 role="row"
  "stamp.table.row.2" 33,26 32x1 role="row"
- "stamp.table.row.3" 33,27 32x1 role="row"
- "stamp.table" 33,23 32x5 role="table"
+ "stamp.table" 33,23 32x4 role="table"
  "stamp.table.row.0" 70,3 30x1 role="row"
  "stamp.table.row.1" 70,4 30x1 role="row"
  "stamp.table.row.2" 70,5 30x1 role="row"
@@ -315,8 +312,7 @@ area 0,0 100x30
  "stamp.table.row.1" 99,24 1x1 role="row"
  "stamp.table.row.2" 99,25 1x1 role="row"
  "stamp.table.row.3" 99,26 1x1 role="row"
- "stamp.table.row.4" 99,27 1x1 role="row"
- "stamp.table" 99,22 1x6 role="table"
+ "stamp.table" 99,22 1x5 role="table"
  "stamp.table.row.0" 47,11 32x1 role="row"
  "stamp.table.row.1" 47,12 32x1 role="row"
  "stamp.table.row.2" 47,13 32x1 role="row"
@@ -340,9 +336,9 @@ area 0,0 100x30
  73,0 27x3
  84,13 16x6
  60,6 32x6
- 33,23 32x5
+ 33,23 32x4
  70,2 30x6
  62,20 32x6
  52,18 5x1
- 99,22 1x6
+ 99,22 1x5
  47,10 32x6

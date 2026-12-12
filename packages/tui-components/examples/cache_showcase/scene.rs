@@ -53,6 +53,23 @@ const TONES: [Color; 5] = [
 /// The most grid panels the dashboard lays out.
 const MAX_PANELS: usize = 24;
 
+/// The HUD's entries at their widest.
+pub const HUD: &support::Hud<'static> = &[
+    ("", "cache on, verifying"),
+    ("hits", "9999 +99"),
+    ("misses", "9999 +99"),
+    ("recorded", "9999 +99"),
+    ("confirmed", "9999 +99"),
+    ("declined", "9999 +99"),
+    ("mismatches", "999 +99"),
+    ("evicted", "999 +99"),
+    ("pictures", "9999 KiB in 99"),
+    ("paint", "99.99 ms"),
+    ("avg", "99.99 ms"),
+    ("draw", "99.99 ms"),
+    ("panels", "24"),
+];
+
 /// The help, most important first.
 pub const KEYS: &support::Keys<'static> = &[
     ("q/Esc", "quit"),
@@ -259,8 +276,9 @@ impl Dashboard {
     /// Paint the dashboard into `area`: the clock strip, the panel grid and the HUD.
     pub fn render(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect) {
         support::clear(cx, area);
+        let hud = support::hud_rows(area.width, HUD);
         let keys = support::key_rows(area.width, KEYS);
-        let (content, footer) = support::split_footer(area, 2 + keys);
+        let (content, footer) = support::split_footer(area, hud + keys);
         let strip = Rect::new(
             content.x,
             content.y,
@@ -283,14 +301,12 @@ impl Dashboard {
         support::hud(
             cx,
             title,
-            &[(
-                "",
-                if self.everything {
-                    "everything changes every tick: the cache steps aside".to_owned()
-                } else {
-                    "only the clock changes every tick; the first chart every 2 s".to_owned()
-                },
-            )],
+            &[("", "")],
+            &[if self.everything {
+                "everything changes every tick: the cache steps aside".to_owned()
+            } else {
+                "only the clock changes every tick; the first chart every 2 s".to_owned()
+            }],
         );
         let grid_area = Rect::new(
             content.x,
@@ -385,40 +401,36 @@ impl Dashboard {
                 },
             )
         };
-        support::hud(
-            cx,
-            support::row(footer, 0),
-            &[
-                ("", mode),
-                ("hits", count(|s| s.hits)),
-                ("misses", count(|s| s.misses)),
-                ("recorded", count(|s| s.recorded)),
-                ("confirmed", count(|s| s.confirmed)),
-                ("declined", count(|s| s.declined + s.replay_declines)),
-            ],
-        );
         let bytes = self.stats.map_or_else(
             || "-".to_owned(),
             |stats| format!("{} KiB in {}", stats.bytes.div_ceil(1024), stats.entries),
         );
+        let hud = support::hud_rows(footer.width, HUD);
         support::hud(
             cx,
-            support::row(footer, 1),
+            support::rows(footer, 0, hud),
+            HUD,
             &[
-                ("mismatches", count(|s| s.revision_mismatches)),
-                ("evicted", count(|s| s.evicted)),
-                ("pictures", bytes),
-                ("paint", support::millis(self.paint)),
-                ("avg", support::millis(self.average)),
-                ("draw", support::millis(self.draw)),
-                ("panels", self.panels.to_string()),
+                mode,
+                count(|s| s.hits),
+                count(|s| s.misses),
+                count(|s| s.recorded),
+                count(|s| s.confirmed),
+                count(|s| s.declined + s.replay_declines),
+                count(|s| s.revision_mismatches),
+                count(|s| s.evicted),
+                bytes,
+                support::millis(self.paint),
+                support::millis(self.average),
+                support::millis(self.draw),
+                self.panels.to_string(),
             ],
         );
         let keys = Rect::new(
             footer.x,
-            footer.y + 2,
+            footer.y + hud,
             footer.width,
-            footer.height.saturating_sub(2),
+            footer.height.saturating_sub(hud),
         );
         support::keys(cx, keys, KEYS);
     }

@@ -73,24 +73,81 @@ pub fn clear(cx: &mut PaintCx<'_, '_>, area: Rect) {
     cx.fill(LocalRect::terminal(area), " ", Style::new().bg(CANVAS));
 }
 
-/// A status line: `label` in the accent colour, then `value` pairs, on the bar colour.
-pub fn hud(cx: &mut PaintCx<'_, '_>, row: Rect, parts: &[(&str, String)]) {
-    let base = Style::new().fg(Color::Rgb(220, 222, 230)).bg(BAR);
-    let mut spans = vec![Span::styled(" ", base)];
-    for (index, (label, value)) in parts.iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::styled("  ", base));
-        }
-        if !label.is_empty() {
-            spans.push(Span::styled(format!("{label} "), base.fg(MUTED)));
-        }
-        spans.push(Span::styled(
-            value.clone(),
-            base.add_modifier(Modifier::BOLD),
-        ));
+/// A HUD: `(label, widest value)` entries in order. The widest value reserves an entry's room,
+/// so the HUD's rows, and the row each entry is on, stay put as values change.
+pub type Hud<'a> = [(&'a str, &'a str)];
+
+/// The display width of one HUD entry: `label value`, or the value alone without a label.
+fn hud_entry_width((label, value): (&str, &str)) -> usize {
+    let value = Span::raw(value).width();
+    if label.is_empty() {
+        value
+    } else {
+        Span::raw(label).width() + 1 + value
     }
-    cx.fill(LocalRect::terminal(row), " ", base);
-    cx.write_line(LocalRect::terminal(row), &Line::from_spans(spans));
+}
+
+/// `widths` laid out in lines of `width` columns (a leading space, two between entries),
+/// wrapping between entries and never inside one; an entry wider than a whole line gets a line
+/// of its own (and is cut at the edge).
+fn wrap(width: u16, widths: impl IntoIterator<Item = usize>) -> Vec<Vec<usize>> {
+    let width = usize::from(width);
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut used = 0;
+    for (index, entry) in widths.into_iter().enumerate() {
+        match lines.last_mut() {
+            Some(line) if used + 2 + entry <= width => {
+                line.push(index);
+                used += 2 + entry;
+            }
+            _ => {
+                lines.push(vec![index]);
+                used = 1 + entry;
+            }
+        }
+    }
+    lines
+}
+
+/// The HUD's entries laid out in lines of `width` columns at their widest (see [`wrap`]).
+#[must_use]
+pub fn hud_lines(width: u16, hud: &Hud<'_>) -> Vec<Vec<usize>> {
+    wrap(width, hud.iter().map(|entry| hud_entry_width(*entry)))
+}
+
+/// How many rows the HUD takes at `width`: enough for every entry at its widest, at least one.
+#[must_use]
+pub fn hud_rows(width: u16, hud: &Hud<'_>) -> u16 {
+    u16::try_from(hud_lines(width, hud).len())
+        .unwrap_or(u16::MAX)
+        .max(1)
+}
+
+/// A HUD on the bar colour: each entry's label muted, then its value (`values[i]` for
+/// `hud[i]`) in bold, wrapped onto the rows of `rows` as [`hud_lines`] lays them out.
+pub fn hud(cx: &mut PaintCx<'_, '_>, rows: Rect, hud: &Hud<'_>, values: &[String]) {
+    let base = Style::new().fg(Color::Rgb(220, 222, 230)).bg(BAR);
+    cx.fill(LocalRect::terminal(rows), " ", base);
+    for (line_index, line) in (0..rows.height).zip(hud_lines(rows.width, hud)) {
+        let mut spans = vec![Span::styled(" ", base)];
+        for (position, index) in line.into_iter().enumerate() {
+            let (label, _) = hud[index];
+            if position > 0 {
+                spans.push(Span::styled("  ", base));
+            }
+            if !label.is_empty() {
+                spans.push(Span::styled(format!("{label} "), base.fg(MUTED)));
+            }
+            spans.push(Span::styled(
+                values.get(index).cloned().unwrap_or_default(),
+                base.add_modifier(Modifier::BOLD),
+            ));
+        }
+        cx.write_line(
+            LocalRect::terminal(row(rows, line_index)),
+            &Line::from_spans(spans),
+        );
+    }
 }
 
 /// The most rows the help takes before it drops its last entries.
@@ -110,23 +167,7 @@ fn entry_width((key, action): (&str, &str)) -> usize {
 /// gets a line of its own (and is cut at the edge).
 #[must_use]
 pub fn key_lines(width: u16, keys: &Keys<'_>) -> Vec<Vec<usize>> {
-    let width = usize::from(width);
-    let mut lines: Vec<Vec<usize>> = Vec::new();
-    let mut used = 0;
-    for (index, entry) in keys.iter().enumerate() {
-        let entry = entry_width(*entry);
-        match lines.last_mut() {
-            Some(line) if used + 2 + entry <= width => {
-                line.push(index);
-                used += 2 + entry;
-            }
-            _ => {
-                lines.push(vec![index]);
-                used = 1 + entry;
-            }
-        }
-    }
-    lines
+    wrap(width, keys.iter().map(|entry| entry_width(*entry)))
 }
 
 /// How many rows the help takes at `width`: enough to show every entry, at least one and at
@@ -179,6 +220,12 @@ pub fn split_footer(area: Rect, footer: u16) -> (Rect, Rect) {
     let content = Rect::new(area.x, area.y, area.width, area.height - footer);
     let rows = Rect::new(area.x, content.bottom(), area.width, footer);
     (content, rows)
+}
+
+/// `count` rows of `rows` from row `index`.
+#[must_use]
+pub const fn rows(rows: Rect, index: u16, count: u16) -> Rect {
+    Rect::new(rows.x, rows.y.saturating_add(index), rows.width, count).intersection(rows)
 }
 
 /// Row `index` of `rows`.

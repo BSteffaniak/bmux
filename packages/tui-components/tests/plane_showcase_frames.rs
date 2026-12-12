@@ -325,3 +325,20 @@ fn thumbnail_metrics() {
         }
     }
 }
+
+#[test]
+fn the_status_fits_80_columns() {
+    const NARROW: Rect = Rect::new(0, 0, 80, 24);
+    let mut showcase = Showcase::new();
+    // At its widest the status needs more than 80 columns: the keys take a row of their own.
+    assert_eq!(showcase.status_rows(NARROW.width), 2);
+    assert_eq!(showcase.status_rows(AREA.width), 1);
+    let mut buffer = Buffer::empty(NARROW);
+    let mut frame = Frame::new(&mut buffer);
+    showcase.render(&mut PaintCx::new(&mut frame), NARROW);
+    let snapshot = bmux_tui::snapshot::frame_snapshot(&frame);
+    let (info, keys) = showcase.status();
+    for part in [info.trim(), keys.as_str()] {
+        assert!(snapshot.contains(part), "{part:?} missing:\n{snapshot}");
+    }
+}

@@ -18,10 +18,10 @@ area 0,0 80x24
  15|│  │  2 │     orders                  │││+ resampler draws them at any scale   │|
  16|│  │  3 │         .iter()             │││- row caches are gone                 │|
  17|│  │  4 │         .filter(|order| ord │││see docs/tui-framework.md             │|
- 18|│  │    │ er.paid)                    │││                                      │|
- 19|╰──────────────────────────────────────╯╰──────────────────────────────────────╯|
- 20| cache on  hits -  misses -  recorded -  confirmed -  declined -                |
- 21| mismatches -  evicted -  pictures -  paint -  avg -  draw -  panels 4          |
+ 18|╰──────────────────────────────────────╯╰──────────────────────────────────────╯|
+ 19| cache on  hits -  misses -  recorded -                                         |
+ 20| confirmed -  declined -  mismatches -  evicted -                               |
+ 21| pictures -  paint -  avg -  draw -  panels 4                                   |
  22| q/Esc quit  c cache on/off  e everything changes  v verify  space pause clock  |
  23| click select a row                                                             |
 [styles]
@@ -67,10 +67,10 @@ area 0,0 80x24
  15 s0*1 s12*9 s3*27 s12*2 s0*2 s14*2 s15*9 s16*24 s8*3 s0*1
  16 s0*1 s12*9 s3*27 s12*2 s0*2 s17*2 s18*10 s16*9 s8*17 s0*1
  17 s0*1 s12*9 s3*27 s12*2 s0*2 s16*4 s19*21 s8*13 s0*1
- 18 s0*1 s12*9 s3*27 s12*2 s0*2 s8*38 s0*1
- 19 s0*80
- 20 s4*1 s5*8 s4*2 s20*5 s5*1 s4*2 s20*7 s5*1 s4*2 s20*9 s5*1 s4*2 s20*10 s5*1 s4*2 s20*9 s5*1 s4*16
- 21 s4*1 s20*11 s5*1 s4*2 s20*8 s5*1 s4*2 s20*9 s5*1 s4*2 s20*6 s5*1 s4*2 s20*4 s5*1 s4*2 s20*5 s5*1 s4*2 s20*7 s5*1 s4*10
+ 18 s0*80
+ 19 s4*1 s5*8 s4*2 s20*5 s5*1 s4*2 s20*7 s5*1 s4*2 s20*9 s5*1 s4*41
+ 20 s4*1 s20*10 s5*1 s4*2 s20*9 s5*1 s4*2 s20*11 s5*1 s4*2 s20*8 s5*1 s4*31
+ 21 s4*1 s20*9 s5*1 s4*2 s20*6 s5*1 s4*2 s20*4 s5*1 s4*2 s20*5 s5*1 s4*2 s20*7 s5*1 s4*35
  22 s21*1 s22*5 s21*7 s22*1 s21*15 s22*1 s21*21 s22*1 s21*9 s22*5 s21*14
  23 s21*1 s22*5 s21*74
 [frame]
@@ -85,7 +85,7 @@ area 0,0 80x24
  "tile0.table.row.2" 1,7 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "tile0.table.row.3" 1,8 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
  "tile0.table.row.4" 1,9 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "tile3.text" 41,12 38x7 layer=0 role=scroll pointer=Text flags=vp-fe tab=0
+ "tile3.text" 41,12 38x6 layer=0 role=scroll pointer=Text flags=vp-fe tab=0
 [semantics]
  "tile0.table.row.0" 1,5 38x1 role="row"
  "tile0.table.row.1" 1,6 38x1 role="row"
@@ -93,7 +93,7 @@ area 0,0 80x24
  "tile0.table.row.3" 1,8 38x1 role="row"
  "tile0.table.row.4" 1,9 38x1 role="row"
  "tile0.table" 1,4 38x6 role="table"
- "tile3.text" 41,12 38x7 role="scroll"
+ "tile3.text" 41,12 38x6 role="scroll"
 [damage]
  1,4 38x6
- 41,12 38x7
+ 41,12 38x6

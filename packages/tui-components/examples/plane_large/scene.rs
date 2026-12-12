@@ -17,8 +17,8 @@ use bmux_tui::text::{Line, Span};
 use bmux_tui_components::chart::{Chart, ChartBounds, ChartDataset, ChartPoint, ChartPolicy};
 use bmux_tui_components::plane::{
     ArrangedPlane, CardInterior, ConnectorInk, Heading, ItemContent, ItemEmphasis, ItemId,
-    ItemRole, LiveInput, Plane, PlaneController, PlaneInputContext, PlaneItem, PlaneItems,
-    PlaneOutcome, PlanePaint, PlaneQueryStats, PlaneState, PlaneStyles, ScreenSize,
+    ItemRole, LiveInput, OverviewShading, Plane, PlaneController, PlaneInputContext, PlaneItem,
+    PlaneItems, PlaneOutcome, PlanePaint, PlaneQueryStats, PlaneState, PlaneStyles, ScreenSize,
 };
 use bmux_tui_components::table::{TableComponent, TableRow, TableState};
 use bmux_tui_components::theme::ComponentTheme;
@@ -41,6 +41,17 @@ const TONES: [Color; 6] = [
     Color::Rgb(240, 120, 150),
     Color::Rgb(180, 140, 250),
     Color::Rgb(100, 210, 210),
+];
+
+/// The HUD's entries at their widest.
+pub const HUD: &support::Hud<'static> = &[
+    ("items", "2400"),
+    ("visible", "2400"),
+    ("query buckets/examined/matched", "9999/2400/2400"),
+    ("zoom", "100%"),
+    ("paint", "99.99 ms"),
+    ("draw", "99.99 ms"),
+    ("selected", "2400 (report.c.2399)"),
 ];
 
 /// Items embedding a live component: every this-many-th item.
@@ -195,7 +206,12 @@ impl Board {
             selected: BTreeSet::new(),
             primary: None,
             hover: None,
-            styles: PlaneStyles::from(ComponentTheme::opaque_dark()),
+            styles: {
+                // Zone bands, labels and the overview's tints in the zones' item tones.
+                let mut styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+                styles.palette.zone_hues = TONES;
+                styles
+            },
         }
     }
 
@@ -284,6 +300,10 @@ impl PlaneItems for Board {
                 style,
             )]),
         ]
+    }
+
+    fn overview_tone(&self, id: ItemId) -> Option<Color> {
+        self.items.get(&id).map(|item| item.tone)
     }
 
     fn content(&self, id: ItemId) -> Option<ItemContent<'_>> {
@@ -419,11 +439,13 @@ impl LargePlane {
         }
     }
 
-    /// Paint the plane into `area`, above the status row and the help. The help takes as many
-    /// rows as its longest variant needs, so focusing a live item never resizes the viewport.
+    /// Paint the plane into `area`, above the HUD and the help. The HUD takes the rows its
+    /// entries need at their widest ([`HUD`]) and the help as many as its longest variant
+    /// needs, so neither changing values nor focusing a live item resizes the viewport.
     pub fn render(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect) {
+        let hud = support::hud_rows(area.width, HUD);
         let keys = support::key_rows(area.width, Self::help(false, true));
-        let (viewport, footer) = support::split_footer(area, 1 + keys);
+        let (viewport, footer) = support::split_footer(area, hud + keys);
         let palette = self.board.styles.palette;
         cx.fill(
             LocalRect::terminal(area),
@@ -445,7 +467,9 @@ impl LargePlane {
             .options(options)
             .focused(self.live.focused())
             .grabbing(self.controller.is_pressed())
-            .dragging(self.controller.gesture().is_some_and(|g| g.moved));
+            .dragging(self.controller.gesture().is_some_and(|g| g.moved))
+            // Thousands of items: shade the overview by density rather than dotting each.
+            .overview_shading(OverviewShading::DEFAULT);
         if self.first {
             plane = plane.frame_initially(None);
         }
@@ -474,27 +498,26 @@ impl LargePlane {
             (n, None) => n.to_string(),
         };
         let (paint, draw) = self.timing.unzip();
+        let hud = support::hud_rows(footer.width, HUD);
         support::hud(
             cx,
-            support::row(footer, 0),
+            support::rows(footer, 0, hud),
+            HUD,
             &[
-                ("items", self.board.plane.index.len().to_string()),
-                ("visible", self.visible.items.to_string()),
-                (
-                    "query buckets/examined/matched",
-                    format!("{}/{}/{}", query.buckets, query.examined, query.matched),
-                ),
-                ("zoom", format!("{zoom:.0}%")),
-                ("paint", support::millis(paint)),
-                ("draw", support::millis(draw)),
-                ("selected", selected),
+                self.board.plane.index.len().to_string(),
+                self.visible.items.to_string(),
+                format!("{}/{}/{}", query.buckets, query.examined, query.matched),
+                format!("{zoom:.0}%"),
+                support::millis(paint),
+                support::millis(draw),
+                selected,
             ],
         );
         let keys = Rect::new(
             footer.x,
-            footer.y + 1,
+            footer.y + hud,
             footer.width,
-            footer.height.saturating_sub(1),
+            footer.height.saturating_sub(hud),
         );
         support::keys(
             cx,

@@ -29,7 +29,7 @@ area 0,0 100x30
  26|                         ⠙⢤⡀  │grace    Arlington  gold              │              │  │ 3 │     row|
  27|                           ⠈⠑⠗│linus    Portland   silver            │⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠗│  │   │ );     |
  28|                              │barbara  Boston     silver            │      − ━━━━━━━━━━━●── + 100% |
- 29| zoom 100% | selected orders | Tab select  Enter zoom/enter  +/- zoom  f fit  arrows pan  q quit    |
+ 29| zoom 100% | selected orders | Tab select  Enter open  +/- zoom  f fit  arrows pan  q quit          |
 [styles]
  s0 bg=black
  s1 fg=bright-black bg=#18181b
@@ -80,7 +80,7 @@ area 0,0 100x30
  26 s0*25 s10*3 s0*1 s5*1 s1*1 s4*38 s1*1 s5*2 s0*11 s5*1 s1*9 s4*7
  27 s0*27 s10*2 s11*1 s1*1 s4*38 s1*1 s11*2 s10*11 s11*1 s1*9 s4*7
  28 s0*29 s5*1 s1*1 s4*38 s1*1 s5*2 s0*4 s15*2 s16*12 s15*4 s17*5 s4*1
- 29 s18*96 s0*4
+ 29 s18*90 s0*10
 [frame]
  cursor=none
  focus-scope=none

@@ -1,131 +1,182 @@
 area 0,0 120x36
 [text]
-  0|⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⡗⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒|
-  1|⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⡗⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒╭───────────────────╮⠒|
-  2|⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⡗⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒│⣿⣿⣟⣴⠶⠶⠾⠓           │⠒|
-  3|                   ⡇                ⢀⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤│⣿⣟⣛⣉⠉  ⣀      ⣀⣀⣀⣀ │⠤|
-  4|     ▌             ⡇              ⡤⠊⢁⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤│⣿⠿⠟⠛⠛⢷⣆⣨⣥⣄⣀⡀  ⠈⠉⠉⠉⠁│⠤|
-  5|                   ⢸            ⡠⠊⡤⠊⢁⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤│⣿⠿⠏  ⠈⠉⠉⠉⠙⠿⠶⠶⠶⠶⠄   │⠤|
-  6|                   ⢸         ⣀⡰⠊⡠⠊⡤⠊⢁⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤│⡏                  │⠤|
-  7|⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⢺⠒⠒⠒⠒⠒⠒⠒⠒⠊⣁⡰⠊⡠⠊⡤⠊⢁⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤│⣷                  │⠤|
-  8|⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⢺⠒⠒⠒⠒⠒⠒⠒⠒⠊⣁⡰⠊⡠⠊⢀⠖⠉⢀⡤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤│⠿⠇                 │⠤|
-  9|⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⢺⠒⠒⠒⠒⠒⠒⠒⠒⠊⣁⡰⠊ ⡰⠁⢀⠔⠁                                                            ╰───────────────────╯ |
- 10|⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⢺⠒⠒⠒⠒⠒⠒⠒⠒⠊⠁ ⢠⠎ ⢠⠎                                                                                    |
- 11|⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⢺⠒⠒⠒⠒⠒⠒⠢⢄ ⣀⠔⠁ ⢀⠎     ╭ ● ingest.a.0150 ─────────────────────╮                                        |
- 12|⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⡗⠒⠒⠒⠒⠒⠒⠚⠹⡄   ⡜      │Key    Name      City         Total   │                                        |
- 13|                    ⡇        ⠱⡀ ⡜       │1001   ada       London       42.00   │                                        |
- 14|                    ⡇         ⢣⡸        │1002   grace     Arlington    17.50   │                                        |
- 15|                    ⡇         ⡸⡇        │1003   linus     Portland     8.25    │                                        |
- 16|                    ⡇       ⢠⢜⣁⣱⠤⠤⠤⠒⠒⠒⠒⠗│1004   barbara   Boston       120.00  │                                        |
- 17|⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⡗⠒⠒⠒⢒⠶⠖⠚⠉⠉ ⠈⡆       │1005   ken       Murray Hill  3.10    │                                        |
- 18|⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⣗⠶⠖⠛⠓⠒⠢⢄    ⢱       │1006   dennis    Bronxville   64.40   │                                        |
- 19|⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⢒⠶⠚⣗⠒⠒⠒⠒⠒⢢⡀⠑⡄  ⠈⡆      │1007   margaret  Boston       12.00   │                                        |
- 20|              ⡠⠔⠊⠁  ⢸      ⢱ ⠸⡀  ⢣      │1008   edsger    Austin       99.99   │                                        |
- 21|     ▌⠒⠢⢄  ⡠⠔⠉      ⢸       ⡇ ⢱  ⠸⡄     │1009   alan      Wilmslow     5.00    │                                        |
- 22|       ⡠⠤⠛⢍         ⢸       ⢸  ⣇  ⢧     ╰──────────────────────────────────────╯                                        |
- 23|⣀⣀⡤⠤⠖⠚⠉   ⠈⢢        ⢸        ⡇ ⠸⡀ ⠘⡄                                                                                    |
- 24|            ⢣       ⢸        ⢣  ⢇  ⢳⢀⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⢤                                       |
- 25|            ⠈⢆      ⢸        ⢸  ⠸⡀⡤⠊⢣                                            ⢇                                      |
- 26|             ⠘⡆     ⢸        ⠈⡆ ⡠⡏  ⠈⠢⡀                                          ⠸⡀                                     |
- 27|⣖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⢳⠒⠒⠒⠒⠒⢺⠒⠒⠒⠒⠒⢦  ⣀⡷⠊ ⢸  ⢀⡤⠟⠗▎ingest.a.0188     ▌⠒⠲⠶⣒⡒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⢏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉|
- 28|⠚⣖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⢗⠒⠒⠒⠒⢺⠒⠒⠒⠒⠒⠒⡗⠊⠁⢣   ⣧⠚⠁                           ⠉⠢⡀               ⢸                                     |
- 29| ⠘⣇            ⠘⡄    ⡇     ⢸  ⢸  ⡰⠹⡀                              ⠘⢢              ⠈⡆                                    |
- 30|  ⠸⡆            ⢣    ⡇     ⠈⡆ ⢸ ⣔⣁⡠⢧⠤⠒⠒⠗▎ingest.a.0129     ▌        ⠳⡀             ⡇                                    |
- 31|   ⢹⡀           ⠘⡄   ⡇      ⣣⡠⠒⡟⠁  ⠈⢇                                ⠙⡄            ⢹                                    |
- 32|⠱⣀  ⢷            ⢣   ⡇   ⢀⠔⠊⢸ ⡜⡇    ⠈⠦⡀                               ⠙⡄           ⢸            − ━━━━━━━━━━━●── + 100%⡠|
- 33| items 2400  visible 7  query buckets/examined/matched 18/9/7  zoom 100%  paint -  draw -  selected -                   |
+  0|⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣇⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀|
+  1|⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣇⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀╭──────────────────╮⣀|
+  2|                   ⡇                                                                               │⢰⠒⡆▀▀▀▀▀          │ |
+  3|                   ⡇               ⡠⠔⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉│⠈⠉⠁▀▀  ▀▀    ▀▀▀▀▀│⠉|
+  4|     ▌             ⢱             ⡠⠋⡠⠔⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉│▀▀▀▀▀▀▀▀▀▀▀   ▀▀▀▀│⠉|
+  5|                   ⢸          ⢀⡠⠊⡠⠋⡠⠔⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉│▀▀▀  ▀▀▀▀▀▀▀▀▀▀   │⠉|
+  6|⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸⣀⣀⣀⣀⣀⣀⣀⣀⡠⠖⢊⡠⠊⡠⠋⡠⠔⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉│▀                 │⠉|
+  7|⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸⣀⣀⣀⣀⣀⣀⣀⣀⡠⠖⢊⡠⠊⡠⠋⣀⠴⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉│▀▀                │⠉|
+  8|⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸⣀⣀⣀⣀⣀⣀⣀⣀⡠⠖⢊⡠⠊⢀⠔⠁⢀⠔⠋⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉│▀▀                │⠉|
+  9|⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸⣀⣀⣀⣀⣀⣀⣀⣀⡠⠖⠊ ⡠⠊ ⡰⠁                                                              ╰──────────────────╯ |
+ 10|⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸⣀⣀⣀⣀⣀⣀⡀   ⢀⠜⠁ ⡸⠁    ╭ ● ingest.a.0150 ─────────────────────╮                                        |
+ 11|⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣈⣆⣀⣀⣀⣀⣀⣈⣱⢤⠒⠁  ⢰⠁     │Key    Name      City         Total   │                                        |
+ 12|                    ⡇        ⢧  ⢠⠃      │1001   ada       London       42.00   │                                        |
+ 13|                    ⡇        ⠈⣆⢠⠃       │1002   grace     Arlington    17.50   │                                        |
+ 14|                    ⡇         ⢸⡎        │1003   linus     Portland     8.25    │                                        |
+ 15|                    ⡇        ⢠⠎⢣        │1004   barbara   Boston       120.00  │                                        |
+ 16|⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣇⣀⣀⣀⣀⣀⣀⡠⠜⢁⣀⣘⡤⠤⠤⠒⠒⠒⠒⠗│1005   ken       Murray Hill  3.10    │                                        |
+ 17|⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣇⣀⣀⣀⣀⣤⡖⠚⠉⠉  ⢣       │1006   dennis    Bronxville   64.40   │                                        |
+ 18|⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣇⣤⣔⣉⣁⣀⡈⠙⢤   ⠘⡄      │1007   margaret  Boston       12.00   │                                        |
+ 19|                 ⢀⠤⠊⢹     ⠘⢆ ⢣   ⢇      │1008   edsger    Austin       99.99   │                                        |
+ 20|              ⡠⠔⠊⠁  ⢸      ⠘⡄ ⢇  ⠸⡀     │1009   alan      Wilmslow     5.00    │                                        |
+ 21|     ▌⠒⠢⢄  ⡠⠔⠉      ⢸       ⢱ ⠘⡄  ⢇     ╰──────────────────────────────────────╯                                        |
+ 22|       ⡠⠤⠛⢏         ⢸       ⠘⡄ ⢱  ⠸⡄                                                                                    |
+ 23|⣀⣀⡤⠤⠖⠚⠉   ⠈⢣        ⢸        ⡇ ⠈⡆  ⢣                                                                                    |
+ 24|            ⢣       ⢸        ⢸  ⢱  ⡠⢗⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠙⡄                                      |
+ 25|             ⢇      ⢸        ⠸⡀  ⡧⠋ ⠈⠦⡀                                          ⢱                                      |
+ 26|⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣈⣆⣀⣀⣀⣀⣀⣸⣀⣀⣀⣀⣀⡀   ⣇⡠⠊⢸  ⢀⡤⠟⠗▎ingest.a.0188     ▌⠒⠲⠶⣒⡒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠚⡗⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤|
+ 27|⣆⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸⣀⣀⣀⣀⣀⣸⣀⣀⣀⣀⣀⣙⣄⡠⠖⡏   ⣧⠜⠁                           ⠉⠢⡀               ⢹                                     |
+ 28|⠈⣇             ⢣    ⠈⡆     ⢣  ⢸  ⡰⢹⡀                              ⠘⢢              ⠸⡀                                    |
+ 29| ⠈⣇            ⠘⡄    ⡇     ⠸⡀ ⢸ ⣜⣁⡠⢧⠤⠒⠒⠗▎ingest.a.0129     ▌        ⠳⡀             ⡇                                    |
+ 30|  ⠘⣆            ⢳    ⡇      ⣇⡠⠜⡞⠁  ⠈⢆                                ⠙⡄            ⢣                                    |
+ 31|   ⢹⡄           ⠘⡆   ⡇    ⡠⠚⢹ ⡸⡇    ⠈⢆⡀                               ⠙⡄           ⢸            − ━━━━━━━━━━━●── + 100%⡠|
+ 32| items 2400  visible 7  query buckets/examined/matched 18/9/7  zoom 100%  paint -  draw -                               |
+ 33| selected -                                                                                                             |
  34| q/Esc quit  wheel +/- zoom  drag arrows pan  f fit  click select  ctrl-drag box  b box mode  Tab next  Enter open      |
  35| o overview                                                                                                             |
 [styles]
  s0 fg=#565a6e bg=black
  s1 fg=bright-black bg=#18181b
- s2 fg=bright-cyan bg=#18181b
- s3 bg=#18181b
- s4 bg=#000e00
- s5 bg=black
- s6 fg=bright-white bg=#18181b
- s7 fg=#18181b bg=#002100
- s8 bg=#002100
- s9 fg=#565a6e bg=#002100
- s10 fg=#565a6e bg=#000e00
- s11 fg=#78b4ff bg=#18181b
- s12 fg=bright-black bg=black
- s13 fg=cyan bg=black
- s14 fg=bright-white bg=black
- s15 fg=#dcdee6 bg=#222530
- s16 fg=#8c90a0 bg=#222530
- s17 fg=#dcdee6 bg=#222530 mod=bold
- s18 fg=#8c90a0 bg=#101116
- s19 fg=#6ec8fa bg=#101116 mod=bold
+ s2 bg=#100d06
+ s3 bg=black
+ s4 fg=bright-cyan bg=#4d776f
+ s5 fg=bright-cyan bg=#437474
+ s6 fg=bright-cyan bg=#43676c
+ s7 fg=#3b6348 bg=#3f5e6b
+ s8 fg=#3c674b bg=#3b654a
+ s9 fg=#44725b bg=#3c654a
+ s10 fg=#44735b bg=#3b654a
+ s11 fg=#3c654a bg=#18181b
+ s12 bg=#18181b
+ s13 bg=#251d0e
+ s14 fg=bright-cyan bg=#4d7386
+ s15 fg=bright-cyan bg=#4a6c7e
+ s16 fg=bright-cyan bg=#44606e
+ s17 fg=#415a7b bg=#6c5836
+ s18 fg=#3e5a71 bg=#18181b
+ s19 fg=#18181b bg=#6c5835
+ s20 fg=#18181b bg=#6a5634
+ s21 fg=#18181b bg=#366364
+ s22 fg=#18181b bg=#436e77
+ s23 fg=#18181b bg=#386769
+ s24 fg=#18181b bg=#386668
+ s25 fg=#18181b bg=#396869
+ s26 fg=bright-white bg=#18181b
+ s27 fg=#18181b bg=#251d0e
+ s28 fg=#726c57 bg=#835e51
+ s29 fg=#6a5c3c bg=#70503f
+ s30 fg=#6e5d3b bg=#6f404c
+ s31 fg=#77683e bg=#18181b
+ s32 fg=#765f38 bg=#18181b
+ s33 fg=#76673e bg=#72414d
+ s34 fg=#6b5734 bg=#874a5a
+ s35 fg=#6a5634 bg=#874a5b
+ s36 fg=#18181b bg=#8a4b5c
+ s37 fg=#18181b bg=#894a5b
+ s38 fg=#18181b bg=#69435d
+ s39 fg=#426d76 bg=#2b2636
+ s40 fg=#386567 bg=#18181b
+ s41 fg=#386668 bg=#18181b
+ s42 fg=#376365 bg=#18181b
+ s43 fg=#745385 bg=#5e5b7e
+ s44 fg=#68486b bg=#584776
+ s45 fg=#5b4671 bg=#18181b
+ s46 fg=#6f3e4c bg=#18181b
+ s47 fg=#72404e bg=#18181b
+ s48 fg=#6f3f4c bg=#18181b
+ s49 fg=#6b4258 bg=#18181b
+ s50 fg=#62588a bg=#574775
+ s51 fg=#5f4c80 bg=#574775
+ s52 fg=#5d4b7d bg=#574775
+ s53 fg=#5c4a7c bg=#584877
+ s54 fg=#605385 bg=#574775
+ s55 fg=#565a6e bg=#251d0e
+ s56 fg=#565a6e bg=#100d06
+ s57 fg=#626f4d bg=#566570
+ s58 fg=#506977 bg=#5f6666
+ s59 fg=#18181b bg=#625938
+ s60 fg=#5d6570 bg=#18181b
+ s61 fg=#505464 bg=#18181b
+ s62 fg=#78b4ff bg=#18181b
+ s63 fg=bright-black bg=black
+ s64 fg=cyan bg=black
+ s65 fg=bright-white bg=black
+ s66 fg=#dcdee6 bg=#222530
+ s67 fg=#8c90a0 bg=#222530
+ s68 fg=#dcdee6 bg=#222530 mod=bold
+ s69 fg=#8c90a0 bg=#101116
+ s70 fg=#6ec8fa bg=#101116 mod=bold
 [style-runs]
   0 s0*120
-  1 s0*98 s1*21 s0*1
-  2 s0*98 s1*2 s2*1 s1*6 s3*11 s1*1 s0*1
-  3 s4*14 s5*5 s0*1 s5*16 s0*62 s1*6 s3*2 s1*1 s3*6 s1*4 s3*1 s1*1 s0*1
-  4 s6*5 s7*1 s8*7 s4*1 s5*5 s0*1 s5*14 s0*64 s1*13 s3*2 s1*6 s0*1
-  5 s8*13 s4*1 s5*5 s0*1 s5*12 s0*66 s1*4 s3*2 s1*11 s3*3 s1*1 s0*1
-  6 s8*13 s4*1 s5*5 s0*1 s5*9 s0*69 s1*2 s3*18 s1*1 s0*1
-  7 s9*13 s10*1 s0*84 s1*2 s3*18 s1*1 s0*1
-  8 s9*13 s10*1 s0*84 s1*3 s3*17 s1*1 s0*1
-  9 s9*13 s10*1 s0*18 s5*1 s0*5 s5*1 s4*43 s5*16 s1*21 s5*1
- 10 s9*13 s10*1 s0*16 s5*1 s0*2 s5*1 s0*2 s5*3 s8*42 s4*1 s5*38
- 11 s9*13 s10*1 s0*14 s5*1 s0*3 s5*1 s0*2 s5*4 s8*1 s1*1 s6*1 s11*1 s6*15 s1*22 s8*1 s4*1 s5*38
- 12 s9*13 s10*1 s0*16 s5*3 s0*1 s5*5 s8*1 s1*1 s3*38 s1*1 s8*1 s4*1 s5*38
- 13 s8*13 s4*1 s5*6 s0*1 s5*8 s0*2 s5*1 s0*1 s5*6 s8*1 s1*1 s3*38 s1*1 s8*1 s4*1 s5*38
- 14 s8*13 s4*1 s5*6 s0*1 s5*9 s0*2 s5*7 s8*1 s1*1 s3*38 s1*1 s8*1 s4*1 s5*38
- 15 s8*13 s4*1 s5*6 s0*1 s5*9 s0*2 s5*7 s8*1 s1*1 s3*38 s1*1 s8*1 s4*1 s5*38
- 16 s8*13 s4*1 s5*6 s0*1 s5*7 s0*11 s9*1 s1*1 s3*38 s1*1 s8*1 s4*1 s5*38
- 17 s9*13 s10*1 s0*16 s5*1 s0*2 s5*6 s8*1 s1*1 s3*38 s1*1 s8*1 s4*1 s5*38
- 18 s9*13 s10*1 s0*14 s5*4 s0*1 s5*6 s8*1 s1*1 s3*38 s1*1 s8*1 s4*1 s5*38
- 19 s9*13 s10*1 s0*16 s5*2 s0*2 s5*5 s8*1 s1*1 s3*38 s1*1 s8*1 s4*1 s5*38
- 20 s8*13 s4*1 s0*4 s5*2 s0*1 s5*6 s0*1 s5*1 s0*2 s5*2 s0*1 s5*5 s8*1 s1*1 s3*38 s1*1 s8*1 s4*1 s5*38
- 21 s6*5 s7*1 s9*3 s8*2 s9*2 s10*1 s5*6 s0*1 s5*7 s0*1 s5*1 s0*1 s5*2 s0*2 s5*4 s8*1 s1*1 s3*38 s1*1 s8*1 s4*1 s5*38
- 22 s8*7 s9*4 s8*2 s4*1 s5*6 s0*1 s5*7 s0*1 s5*2 s0*1 s5*2 s0*1 s5*4 s8*1 s1*40 s8*1 s4*1 s5*38
- 23 s9*7 s8*3 s9*2 s8*1 s4*1 s5*6 s0*1 s5*8 s0*1 s5*1 s0*2 s5*1 s0*2 s5*3 s8*42 s4*1 s5*38
- 24 s8*12 s9*1 s4*1 s5*6 s0*1 s5*8 s0*1 s5*2 s0*1 s5*2 s0*4 s9*42 s4*1 s5*38
- 25 s8*12 s9*1 s10*1 s5*6 s0*1 s5*8 s0*1 s5*2 s0*5 s5*2 s8*42 s10*1 s5*38
- 26 s8*13 s10*1 s0*1 s5*5 s0*1 s5*8 s0*2 s5*1 s0*2 s5*2 s0*3 s8*42 s10*1 s0*1 s5*37
- 27 s9*13 s10*1 s0*13 s5*2 s0*3 s5*1 s0*1 s5*2 s0*3 s9*1 s11*1 s6*18 s7*1 s9*21 s10*1 s0*38
- 28 s9*13 s10*1 s0*17 s5*3 s0*3 s5*2 s8*25 s9*3 s8*14 s4*1 s0*1 s5*37
- 29 s8*1 s9*2 s8*10 s4*1 s5*1 s0*2 s5*4 s0*1 s5*5 s0*1 s5*2 s0*1 s5*2 s0*3 s5*3 s8*27 s9*2 s8*13 s4*1 s0*2 s5*36
- 30 s8*2 s9*2 s8*9 s4*1 s5*2 s0*1 s5*4 s0*1 s5*5 s0*2 s5*1 s0*1 s5*1 s0*7 s9*1 s11*1 s6*18 s7*1 s8*8 s9*2 s8*11 s4*1 s5*1 s0*1 s5*36
- 31 s8*3 s9*2 s8*8 s4*1 s5*2 s0*2 s5*3 s0*1 s5*6 s0*5 s5*2 s0*2 s5*2 s8*30 s9*2 s8*10 s4*1 s5*1 s0*1 s5*9 s4*27
- 32 s9*2 s8*2 s9*1 s8*8 s4*1 s5*3 s0*1 s5*3 s0*1 s5*3 s0*4 s5*1 s0*2 s5*4 s0*3 s8*31 s9*2 s8*9 s4*1 s5*1 s0*1 s5*9 s8*3 s12*2 s13*12 s12*4 s14*5 s10*1
- 33 s15*1 s16*6 s17*4 s15*2 s16*8 s17*1 s15*2 s16*31 s17*6 s15*2 s16*5 s17*4 s15*2 s16*6 s17*1 s15*2 s16*5 s17*1 s15*2 s16*9 s17*1 s15*19
- 34 s18*1 s19*5 s18*7 s19*9 s18*7 s19*11 s18*6 s19*1 s18*6 s19*5 s18*9 s19*9 s18*6 s19*1 s18*11 s19*3 s18*7 s19*5 s18*11
- 35 s18*1 s19*1 s18*118
+  1 s0*99 s1*20 s0*1
+  2 s2*14 s3*5 s0*1 s3*79 s1*1 s4*1 s5*1 s6*1 s7*1 s8*1 s9*1 s10*1 s11*1 s12*10 s1*1 s3*1
+  3 s13*13 s2*1 s3*5 s0*1 s3*15 s0*64 s1*1 s14*1 s15*1 s16*1 s17*1 s18*1 s12*2 s19*1 s20*1 s12*4 s21*1 s22*1 s23*1 s24*1 s25*1 s1*1 s0*1
+  4 s26*5 s27*1 s13*7 s2*1 s3*5 s0*1 s3*13 s0*66 s1*1 s28*1 s29*1 s30*1 s31*1 s32*1 s33*1 s34*1 s35*1 s36*1 s37*1 s38*1 s12*3 s39*1 s40*1 s41*1 s42*1 s1*1 s0*1
+  5 s13*13 s2*1 s3*5 s0*1 s3*10 s0*69 s1*1 s43*1 s44*1 s45*1 s12*2 s46*1 s47*2 s48*1 s49*1 s50*1 s51*1 s52*1 s53*1 s54*1 s12*3 s1*1 s0*1
+  6 s55*13 s56*1 s0*85 s1*1 s57*1 s12*17 s1*1 s0*1
+  7 s55*13 s56*1 s0*85 s1*1 s58*1 s59*1 s12*16 s1*1 s0*1
+  8 s55*13 s56*1 s0*85 s1*1 s60*1 s61*1 s12*16 s1*1 s0*1
+  9 s55*13 s56*1 s0*17 s3*1 s0*2 s3*1 s0*2 s3*2 s13*42 s2*1 s3*17 s1*20 s3*1
+ 10 s55*13 s56*1 s0*13 s3*3 s0*3 s3*1 s0*2 s3*3 s13*1 s1*1 s26*1 s62*1 s26*15 s1*22 s13*1 s2*1 s3*38
+ 11 s55*13 s56*1 s0*17 s3*2 s0*2 s3*4 s13*1 s1*1 s12*38 s1*1 s13*1 s2*1 s3*38
+ 12 s13*13 s2*1 s3*6 s0*1 s3*8 s0*1 s3*2 s0*2 s3*5 s13*1 s1*1 s12*38 s1*1 s13*1 s2*1 s3*38
+ 13 s13*13 s2*1 s3*6 s0*1 s3*8 s0*4 s3*6 s13*1 s1*1 s12*38 s1*1 s13*1 s2*1 s3*38
+ 14 s13*13 s2*1 s3*6 s0*1 s3*9 s0*2 s3*7 s13*1 s1*1 s12*38 s1*1 s13*1 s2*1 s3*38
+ 15 s13*13 s2*1 s3*6 s0*1 s3*8 s0*3 s3*7 s13*1 s1*1 s12*38 s1*1 s13*1 s2*1 s3*38
+ 16 s55*13 s56*1 s0*25 s55*1 s1*1 s12*38 s1*1 s13*1 s2*1 s3*38
+ 17 s55*13 s56*1 s0*16 s3*2 s0*1 s3*6 s13*1 s1*1 s12*38 s1*1 s13*1 s2*1 s3*38
+ 18 s55*13 s56*1 s0*15 s3*3 s0*2 s3*5 s13*1 s1*1 s12*38 s1*1 s13*1 s2*1 s3*38
+ 19 s13*13 s2*1 s3*3 s0*4 s3*5 s0*2 s3*1 s0*1 s3*3 s0*1 s3*5 s13*1 s1*1 s12*38 s1*1 s13*1 s2*1 s3*38
+ 20 s13*13 s2*1 s0*4 s3*2 s0*1 s3*6 s0*2 s3*1 s0*1 s3*2 s0*2 s3*4 s13*1 s1*1 s12*38 s1*1 s13*1 s2*1 s3*38
+ 21 s26*5 s27*1 s55*3 s13*2 s55*2 s56*1 s3*6 s0*1 s3*7 s0*1 s3*1 s0*2 s3*2 s0*1 s3*4 s13*1 s1*40 s13*1 s2*1 s3*38
+ 22 s13*7 s55*4 s13*2 s2*1 s3*6 s0*1 s3*7 s0*2 s3*1 s0*1 s3*2 s0*2 s3*3 s13*42 s2*1 s3*38
+ 23 s55*7 s13*3 s55*2 s13*1 s2*1 s3*6 s0*1 s3*8 s0*1 s3*1 s0*2 s3*2 s0*1 s3*3 s13*42 s2*1 s3*38
+ 24 s13*12 s55*1 s2*1 s3*6 s0*1 s3*8 s0*1 s3*2 s0*1 s3*2 s0*4 s55*42 s56*1 s3*38
+ 25 s13*13 s56*1 s3*6 s0*1 s3*8 s0*2 s3*2 s0*2 s3*1 s0*3 s13*42 s56*1 s3*38
+ 26 s55*13 s56*1 s0*13 s3*3 s0*4 s3*2 s0*3 s55*1 s62*1 s26*18 s27*1 s55*21 s56*1 s0*38
+ 27 s55*13 s56*1 s0*17 s3*3 s0*3 s3*2 s13*25 s55*3 s13*14 s2*1 s0*1 s3*37
+ 28 s55*2 s13*11 s2*1 s3*1 s0*1 s3*4 s0*2 s3*5 s0*1 s3*2 s0*1 s3*2 s0*3 s3*3 s13*27 s55*2 s13*13 s2*1 s0*2 s3*36
+ 29 s13*1 s55*2 s13*10 s2*1 s3*1 s0*2 s3*4 s0*1 s3*5 s0*2 s3*1 s0*1 s3*1 s0*7 s55*1 s62*1 s26*18 s27*1 s13*8 s55*2 s13*11 s2*1 s3*1 s0*1 s3*36
+ 30 s13*2 s55*2 s13*9 s2*1 s3*2 s0*1 s3*4 s0*1 s3*6 s0*5 s3*2 s0*2 s3*2 s13*30 s55*2 s13*10 s2*1 s3*1 s0*1 s3*36
+ 31 s13*3 s55*2 s13*8 s2*1 s3*2 s0*2 s3*3 s0*1 s3*4 s0*3 s3*1 s0*2 s3*4 s0*3 s13*31 s55*2 s13*9 s2*1 s3*1 s0*1 s3*9 s13*3 s63*2 s64*12 s63*4 s65*5 s56*1
+ 32 s66*1 s67*6 s68*4 s66*2 s67*8 s68*1 s66*2 s67*31 s68*6 s66*2 s67*5 s68*4 s66*2 s67*6 s68*1 s66*2 s67*5 s68*1 s66*31
+ 33 s66*1 s67*9 s68*1 s66*109
+ 34 s69*1 s70*5 s69*7 s70*9 s69*7 s70*11 s69*6 s70*1 s69*6 s70*5 s69*9 s70*9 s69*6 s70*1 s69*11 s70*3 s69*7 s70*5 s69*11
+ 35 s69*1 s70*1 s69*118
 [frame]
  cursor=none
  focus-scope=none
  images-declared=false
  clock=none
 [hits]
- "plane.canvas" 0,0 120x33 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "plane.canvas" 0,0 120x32 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
  "plane.item.86" 0,21 6x1 layer=0 role=action pointer=auto flags=vp--e tab=0
- "plane.item.129" 40,30 20x1 layer=0 role=action pointer=auto flags=vp--e tab=0
- "plane.item.150" 40,11 40x12 layer=0 role=action pointer=auto flags=vp--e tab=0
- "table.150" 41,12 38x10 layer=0 role=list-item pointer=auto flags=vphfe tab=0
- "table.150.row.0" 41,13 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "table.150.row.1" 41,14 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "table.150.row.2" 41,15 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "table.150.row.3" 41,16 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "table.150.row.4" 41,17 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "table.150.row.5" 41,18 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "table.150.row.6" 41,19 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "table.150.row.7" 41,20 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "table.150.row.8" 41,21 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
- "plane.item.188" 40,27 20x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.129" 40,29 20x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.150" 40,10 40x12 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "table.150" 41,11 38x10 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "table.150.row.0" 41,12 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "table.150.row.1" 41,13 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "table.150.row.2" 41,14 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "table.150.row.3" 41,15 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "table.150.row.4" 41,16 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "table.150.row.5" 41,17 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "table.150.row.6" 41,18 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "table.150.row.7" 41,19 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "table.150.row.8" 41,20 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "plane.item.188" 40,26 20x1 layer=0 role=action pointer=auto flags=vp--e tab=0
  "plane.item.376" 0,4 6x1 layer=0 role=action pointer=auto flags=vp--e tab=0
 [semantics]
- "table.150.row.0" 41,13 38x1 role="row"
- "table.150.row.1" 41,14 38x1 role="row"
- "table.150.row.2" 41,15 38x1 role="row"
- "table.150.row.3" 41,16 38x1 role="row"
- "table.150.row.4" 41,17 38x1 role="row"
- "table.150.row.5" 41,18 38x1 role="row"
- "table.150.row.6" 41,19 38x1 role="row"
- "table.150.row.7" 41,20 38x1 role="row"
- "table.150.row.8" 41,21 38x1 role="row"
- "table.150" 41,12 38x10 role="table"
+ "table.150.row.0" 41,12 38x1 role="row"
+ "table.150.row.1" 41,13 38x1 role="row"
+ "table.150.row.2" 41,14 38x1 role="row"
+ "table.150.row.3" 41,15 38x1 role="row"
+ "table.150.row.4" 41,16 38x1 role="row"
+ "table.150.row.5" 41,17 38x1 role="row"
+ "table.150.row.6" 41,18 38x1 role="row"
+ "table.150.row.7" 41,19 38x1 role="row"
+ "table.150.row.8" 41,20 38x1 role="row"
+ "table.150" 41,11 38x10 role="table"
 [damage]
- 41,12 38x10
+ 41,11 38x10

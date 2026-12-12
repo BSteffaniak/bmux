@@ -28,6 +28,21 @@ pub const SOURCE: Size = Size::new(46, 14);
 /// How long one spin step lasts.
 const SPIN_STEP: Duration = Duration::from_millis(50);
 
+/// The HUD's entries at their widest.
+pub const HUD: &support::Hud<'static> = &[
+    ("", "IntegerTranslate"),
+    ("scale", "10.00"),
+    ("angle", "359°"),
+    ("skew", "-1.0/-1.0"),
+    ("tilt", "off"),
+    ("glyphs", "representative"),
+    ("colours", "dominant"),
+    ("sample", "release notes"),
+    ("path", "operations"),
+    ("pointer -> picture cell", "199,59 -> 99,29"),
+    ("selected row", "12"),
+];
+
 /// The help, most important first.
 pub const KEYS: &support::Keys<'static> = &[
     ("q/Esc", "quit"),
@@ -287,8 +302,9 @@ impl Resample {
     /// Paint the showcase into `area`.
     pub fn render(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect) {
         support::clear(cx, area);
+        let hud = support::hud_rows(area.width, HUD);
         let keys = support::key_rows(area.width, KEYS);
-        let (viewport, footer) = support::split_footer(area, 2 + keys);
+        let (viewport, footer) = support::split_footer(area, hud + keys);
         self.painted = None;
         match self.projection(viewport) {
             Ok(projection) => {
@@ -342,44 +358,34 @@ impl Resample {
         let row = self
             .selected_row()
             .map_or_else(|| "-".to_owned(), |row| row.to_string());
+        let hud = support::hud_rows(footer.width, HUD);
         support::hud(
             cx,
-            support::row(footer, 0),
+            support::rows(footer, 0, hud),
+            HUD,
             &[
-                ("", class),
-                ("scale", format!("{:.2}", self.scale)),
-                ("angle", format!("{:.0}°", self.degrees)),
-                (
-                    "skew",
-                    format!(
-                        "{:.1}/{:.1}",
-                        f64::from(self.skew_x) / 10.0,
-                        f64::from(self.skew_y) / 10.0
-                    ),
+                class,
+                format!("{:.2}", self.scale),
+                format!("{:.0}°", self.degrees),
+                format!(
+                    "{:.1}/{:.1}",
+                    f64::from(self.skew_x) / 10.0,
+                    f64::from(self.skew_y) / 10.0
                 ),
-                ("tilt", if self.tilt { "on" } else { "off" }.to_owned()),
-                ("glyphs", GLYPHS[self.glyphs].1.to_owned()),
-                (
-                    "colours",
-                    if self.average { "average" } else { "dominant" }.to_owned(),
-                ),
-            ],
-        );
-        support::hud(
-            cx,
-            support::row(footer, 1),
-            &[
-                ("sample", self.sample.title().to_owned()),
-                ("path", path),
-                ("pointer -> picture cell", cell),
-                ("selected row", row),
+                if self.tilt { "on" } else { "off" }.to_owned(),
+                GLYPHS[self.glyphs].1.to_owned(),
+                if self.average { "average" } else { "dominant" }.to_owned(),
+                self.sample.title().to_owned(),
+                path,
+                cell,
+                row,
             ],
         );
         let keys = Rect::new(
             footer.x,
-            footer.y + 2,
+            footer.y + hud,
             footer.width,
-            footer.height.saturating_sub(2),
+            footer.height.saturating_sub(hud),
         );
         support::keys(cx, keys, KEYS);
     }
