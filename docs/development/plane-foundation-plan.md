@@ -1564,9 +1564,14 @@ picture that is itself resampled is flattened: the outer draw (native or not) sh
 draw's fallback cells.
 
 **Cost for cell presenters.** Nothing: a cell-only frame tests one capability byte per projected
-draw and stages nothing; the frame, the prepared presentation and the presentation state each
-hold an empty vector or a copy byte more. Every frame snapshot, picture replay check, parity
-fixture and resampler golden frame is unchanged, and the render benchmarks allocate the same.
+draw and stages nothing. A frame being painted holds the capabilities and an empty vector, the
+presentation state the capabilities and a flag; a prepared presentation keeps its size (its
+native draws are one optional pointer, and its occluded regions became a boxed slice to make
+room), so the frames an observer is handed allocate exactly the bytes they did. Every frame
+snapshot, picture replay check, parity fixture and resampler golden frame is unchanged, and the
+pipeline and components benchmarks of `scripts/perf-render.py` pass against the committed
+macOS baselines (allocations and bytes identical, instructions within the gate); a first
+version holding the draws in a plain vector grew each observed frame by 24 bytes and failed it.
 
 ### Pixel fallback
 

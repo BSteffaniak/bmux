@@ -184,11 +184,17 @@ pub struct PreparedPresentation {
     /// a repaired frame (see [`PresentationState::prepare_repaired_bounded`]), whose cells differ
     /// from the committed ones only by its moves and these regions.
     painted: Option<Vec<Rect>>,
-    /// Producer occlusion geometry; visible images are already reconciled.
-    occluded_regions: Vec<Rect>,
-    /// Projected pictures the presenter draws itself, over their fallback cells.
-    native_pictures: Vec<crate::native_picture::NativePicture>,
+    /// Producer occlusion geometry; visible images are already reconciled. A boxed slice (its
+    /// length is final), which leaves room for `native_pictures` without growing a frame.
+    occluded_regions: Box<[Rect]>,
+    /// Projected pictures the presenter draws itself, over their fallback cells; `None` (one
+    /// word, no allocation) for a frame with none, as every cell presenter's frame is.
+    native_pictures: Option<Box<NativePictures>>,
 }
+
+/// The native draws of a prepared frame (see [`PreparedPresentation::native_pictures`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NativePictures(Vec<crate::native_picture::NativePicture>);
 
 impl PreparedPresentation {
     /// Projected pictures for the presenter to draw itself, in paint order, when it declared
@@ -197,7 +203,9 @@ impl PreparedPresentation {
     /// fallback either way; empty for a cell presenter.
     #[must_use]
     pub fn native_pictures(&self) -> &[crate::native_picture::NativePicture] {
-        &self.native_pictures
+        self.native_pictures
+            .as_deref()
+            .map_or(&[], |native| native.0.as_slice())
     }
 
     /// The largest scroll reported while painting this frame (see
@@ -1747,10 +1755,14 @@ impl PresentationState {
         );
 
         // Resolved against the final cells, after the retained cells are restored.
-        let native_pictures = staged_native
-            .iter()
-            .map(|staged| staged.resolve(&buffer, &occlusions, retained_image_count))
-            .collect();
+        let native_pictures = (!staged_native.is_empty()).then(|| {
+            Box::new(NativePictures(
+                staged_native
+                    .iter()
+                    .map(|staged| staged.resolve(&buffer, &occlusions, retained_image_count))
+                    .collect(),
+            ))
+        });
         PresentationPhase::FocusFinalize.measure(
             || {
                 let focus = FocusTrap::from_hits(&hits, focus_scope.as_ref(), self.focus.active());
@@ -1911,7 +1923,7 @@ impl PresentationState {
                 self.links = prepared.links;
                 self.projected_metadata = prepared.projected_metadata;
                 self.metadata_availability = prepared.metadata_availability;
-                self.native_committed = !prepared.native_pictures.is_empty();
+                self.native_committed = prepared.native_pictures.is_some();
             },
             |()| true,
         );
