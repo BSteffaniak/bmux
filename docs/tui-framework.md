@@ -218,6 +218,33 @@ flips) and projective projections onto the cell grid:
 
 The channel-by-channel rules and the measurements are in the plan (F5).
 
+### Presenter picture capabilities
+
+A presenter that can draw pictures at pixel resolution declares it with
+`bmux_tui::native_picture::PictureCapabilities` (`NativeProjections::Affine`
+or `Projective`, and optionally `pixel_fallback`); the default, `CELLS_ONLY`,
+keeps the cell resampler, as every terminal presenter does. The declaration is
+explicit (`bmux_tui_runtime::Presenter::picture_capabilities`) and reaches the
+frame authority through `PresentationState::set_picture_capabilities`; nothing
+is detected.
+
+- A projected draw the capabilities cover still resamples into cells, with
+  every metadata channel, and also stages a `NativePicture` listed by
+  `PreparedPresentation::native_pictures`: the picture, its mapping, its path
+  (`Native` or `Pixels`), its image boundary and the cells where it does not
+  show (`hidden`: cells it did not replace outright, cells painted over later,
+  occluded cells).
+- The cells stay the one interaction authority: hits, focus, semantics,
+  selection and the cursor are identical whoever presents.
+- Staging is a recorded operation, so replays and cached pictures stage the
+  same draws; changing capabilities drops cached pictures and repaints in
+  full, and a frame after one with native draws is prepared full.
+- `PictureRasterizer` and `warp_picture` define the pixel fallback;
+  `ReferencePresenter` presents frames to pixels for tests.
+
+The design, the presenter contract and what bterm and the web presenter
+implement are in the plan (F7).
+
 ## Composition primitives
 
 `composition` contains orthogonal containers and wrappers rather than

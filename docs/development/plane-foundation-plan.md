@@ -1513,17 +1513,19 @@ resampled *fallback*) and then stages one `NativePicture` on the frame.
 - `path()`: `Native` or `Pixels`;
 - `image_boundary()`: how many of the frame's image contributions came before it: images before
   it are below it, later ones above;
-- `hidden()`: frame cells of `visible()` where the draw must not show, as row runs: cells that no
-  longer hold the fallback the draw wrote when the frame is prepared (something painted over
-  them later: a label, a selection highlight, a later picture, an overlay), and cells a later
-  occlusion covers;
+- `hidden()`: frame cells of `visible()` where the draw must not show, as row runs: cells the
+  fallback did not replace outright (where the picture is transparent, draws over or restyles,
+  the cells under it show, so their value depends on the frame), cells that no longer hold the
+  fallback the draw wrote when the frame is prepared (something painted over them later: a
+  label, a selection highlight, a later picture, an overlay), and cells a later occlusion
+  covers;
 - `shows(cell)`: whether the native draw shows at a frame cell (visible, not hidden).
 
 **Layering.** A presenter draws the cell grid as it always does, then each native picture in
 order: the picture's cells rendered at its own resolution, through `terminal_projection()` scaled
-by its cell size, clipped to `visible()` minus `hidden()`. Transparent picture cells draw nothing
-(the fallback cells under them are the frame's own content), so the quad replaces exactly the
-cells the picture covers. Images keep their own `z` relative to the cells; a native picture sits
+by its cell size, clipped to `visible()` minus `hidden()`: the draw *owns* the cells its fallback
+replaced outright and still holds, and everywhere else the cells show. Transparent picture cells
+draw nothing either way. Images keep their own `z` relative to the cells; a native picture sits
 above the images before its `image_boundary()` and below the later ones. Edge cells that the
 projected bounds cover only in part keep their fallback outside the quad.
 
@@ -1549,11 +1551,15 @@ highlights painted over a native draw hide it at their cells (they are cells pai
 so the selection shows at cell resolution over the picture.
 
 **Recording and replay.** Staging is a recorded metadata operation holding the picture, its
-projection relative to the painting context and the fallback cells (in local coordinates), so a
+projection relative to the painting context and the fallback cells with the ones it owns (in
+local coordinates), so a
 replayed picture, through either replay path or from the picture cache, stages the same draw
 under the replaying frame's capabilities (a cell frame drops it: the cells already hold the
 fallback). Its hidden cells are computed from the fallback when the frame is prepared, after
-every later paint, so a replay is indistinguishable from the paint. A native draw inside a
+every later paint, so a replay is indistinguishable from the paint. Only cells replaced outright
+are owned because only they are the same over any background: a drawn-over or restyled cell
+recorded over a blank scratch frame differs from the same cell replayed over a painted one, and
+comparing it would hide a replayed draw where the direct paint shows it. A native draw inside a
 picture that is itself resampled is flattened: the outer draw (native or not) shows the inner
 draw's fallback cells.
 
@@ -1587,12 +1593,32 @@ declared capabilities: the cell grid by the reference rasterizer's rules, then e
 (`Native` through the same warp, standing in for a GPU quad; `Pixels` through rasterize and
 warp), honouring `hidden()` and the image boundary. It also reports, per frame cell, which source
 shows at its centre (`cell`, `native` or `pixels`). `snapshot::native_presentation_snapshot`
-serializes the draws (projection class and matrix, visible cells, path, image boundary, hidden
-runs), the provenance map and a digest of the pixels, and the native presentation tests
-(`packages/tui/tests/native_pictures.rs`) snapshot new scenes through it: a projected picture
-under each capability set (cells only, affine, projective, pixel fallback), the same picture
-covered by a later label and by an overlay's occlusion, a picture drawn from the picture cache,
-and a regional frame after a native one. Every existing snapshot is unchanged.
+serializes the draws (projection class and matrix, the picture's bounds and a digest of its
+cells, visible cells, path, image boundary, hidden runs), the provenance map and a digest of the
+pixels. The native picture tests (`packages/tui/src/native_picture/tests.rs`, snapshots in
+`packages/tui/tests/native_snapshots/`) snapshot new scenes through it: a card drawn scaled,
+rotated and in perspective under each capability set (cells only, affine, affine with the pixel
+fallback, projective), the card covered by a later label and by an overlay's occlusion, and a
+regional frame after a native one. They also check that the cells and every metadata channel
+are the cell presenter's under every capability set, that integer translations are never
+native, that replays through both paths and components drawn from the picture cache stage the
+same draws as a paint, that changing capabilities repaints in full, and that the rasterizer
+follows the coverage. `bmux_tui_runtime` tests the declaration and its forwarding end to end.
+Every existing snapshot is unchanged.
+
+### F7 API changes
+
+- Added: `bmux_tui::native_picture` (`PictureCapabilities`, `NativeProjections`, `PicturePath`,
+  `NativePicture`, `PixelMetrics`, `PixelImage`, `PictureRasterizer`, `ReferenceRasterizer`,
+  `warp_picture`, `ReferencePresenter`, `ReferenceFrame`, `Provenance`);
+  `PresentationState::{set_picture_capabilities, picture_capabilities}`;
+  `PreparedPresentation::native_pictures`; `Frame::{set_picture_capabilities,
+  picture_capabilities, native_pictures}`; `PaintCx::picture_capabilities`;
+  `PictureRecording::picture_capabilities`; `Picture::coverage_at` and `PictureCellCoverage`;
+  `snapshot::native_presentation_snapshot`; `bmux_tui_runtime::Presenter::picture_capabilities`
+  (defaulting to cells only) and `HeadlessPresenter::with_picture_capabilities`.
+- Changed: `PaintCx::picture_recording` carries the context's picture capabilities; frame
+  snapshots gain a `[native-pictures]` section when a frame stages native draws.
 
 ### What bterm and the web presenter implement
 
