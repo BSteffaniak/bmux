@@ -176,8 +176,12 @@ pub struct PictureMapping {
 
 impl PictureMapping {
     /// The mapping of a picture with `bounds` drawn through `projection` from a context whose local
-    /// origin is the terminal cell `origin`, clipped to `clip` (terminal).
-    pub(crate) fn new(bounds: Rect, projection: Projection, origin: [i64; 2], clip: Rect) -> Self {
+    /// origin is the terminal cell `origin`, clipped to `clip` (terminal): exactly the mapping
+    /// [`crate::paint::PaintCx::draw_picture_resampled`] draws with there, and
+    /// [`crate::paint::PaintCx::picture_mapping`] returns, for code that lays out projected
+    /// pictures before (or without) painting them and routes input through the same sampling.
+    #[must_use]
+    pub fn new(bounds: Rect, projection: Projection, origin: [i64; 2], clip: Rect) -> Self {
         let terminal = projection.offset_by(origin[0], origin[1]);
         let visible = if bounds.is_empty() {
             Rect::new(clip.x, clip.y, 0, 0)

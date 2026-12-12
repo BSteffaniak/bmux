@@ -708,6 +708,73 @@ impl<'a> EventCx<'a> {
         result
     }
 
+    /// Route `event` to the picture a draw showed with `mapping` (in the terminal cells events
+    /// carry, as [`crate::paint::PaintCx::draw_picture_resampled`] returns it), whose local
+    /// cells are the child's. `f` receives the context and the event to route.
+    ///
+    /// An integer translation routes exactly as [`Self::with_transform`] to the mapping's
+    /// visible cells, with `event` unchanged. Any other projection localizes as
+    /// [`Self::with_projection`] does, but decides whether the pointer is over the child per
+    /// cell, with the draw's own [`crate::resample::PictureMapping::to_local`]: a pointer is
+    /// inside exactly when its cell shows a cell of the picture (and lies in this context's
+    /// clip), whatever the projection does to the picture's rectangle. Under rotation, skew or
+    /// perspective the projected rectangle's bounding box covers cells that show something else
+    /// (another projected child, or nothing); they localize to `(u16::MAX, u16::MAX)` with an
+    /// empty clip, so overlapping projected children never both claim a cell. A captured
+    /// pointer outside still gets its local position when it has one.
+    pub fn with_mapping<R>(
+        &mut self,
+        mapping: &crate::resample::PictureMapping,
+        event: &Event,
+        f: impl FnOnce(&mut Self, &Event) -> R,
+    ) -> R {
+        let projection = mapping.terminal_projection();
+        if let Some([dx, dy]) = projection.translation()
+            && let Ok(dx) = i32::try_from(dx)
+        {
+            let dx = dx.saturating_sub(self.translation_x);
+            let dy = dy.saturating_sub(self.translation_y);
+            return self.with_transform(0, 0, dx, dy, mapping.visible(), |cx| f(cx, event));
+        }
+        let mut localized = event.clone();
+        let mut local_clip = None;
+        if let Event::Mouse(mouse) = &mut localized {
+            let shown = mapping.to_local(mouse.position);
+            let inside = shown.is_some()
+                && self
+                    .clip
+                    .is_none_or(|parent| parent.contains(mouse.position));
+            let local = shown.or_else(|| {
+                let sample = mapping.sample(
+                    i64::from(mouse.position.x),
+                    i64::from(mouse.position.y),
+                )?;
+                let x = crate::resample::floor(sample[0])?;
+                let y = crate::resample::floor(sample[1])?;
+                Some(crate::geometry::Point::new(
+                    u16::try_from(x).ok()?,
+                    u16::try_from(y).ok()?,
+                ))
+            });
+            mouse.position =
+                local.unwrap_or_else(|| crate::geometry::Point::new(u16::MAX, u16::MAX));
+            if !inside {
+                local_clip = Some(Rect::new(0, 0, 0, 0));
+            }
+        }
+        let old_x = self.translation_x;
+        let old_y = self.translation_y;
+        let old_clip = self.clip;
+        self.translation_x = 0;
+        self.translation_y = 0;
+        self.clip = local_clip;
+        let result = f(self, &localized);
+        self.translation_x = old_x;
+        self.translation_y = old_y;
+        self.clip = old_clip;
+        result
+    }
+
     /// The local cell of a child mapped through `projection` that the centre of
     /// this context's cell `point` samples, when it is a cell.
     fn projected_point(

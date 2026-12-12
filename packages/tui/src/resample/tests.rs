@@ -708,6 +708,71 @@ fn event_contexts_route_through_the_drawing_projection() {
 }
 
 #[test]
+fn event_contexts_route_through_a_draws_mapping_per_cell() {
+    use crate::component::{EventCx, LayoutId, LayoutNode, LogicalRect, LogicalSize};
+    use crate::event::Event;
+    let picture = record(card);
+    let node = LayoutNode::leaf(
+        LayoutId::new("scene"),
+        LogicalSize::new(u64::from(SCENE.width), u64::from(SCENE.height)),
+    );
+    let whole = LogicalRect::new(0, 0, u64::from(SCENE.width), u64::from(SCENE.height));
+    let mut cases = projections();
+    cases.push(("offset", Projection::offset(5, 3)));
+    let mut outside_the_quad = 0;
+    for (name, projection) in cases {
+        let mapping = drawn(&picture, &projection, ResampleOptions::DEFAULT).1;
+        let visible = mapping.visible();
+        for y in visible.y.saturating_sub(1)..=visible.bottom() {
+            for x in visible.x.saturating_sub(1)..=visible.right() {
+                let terminal = Point::new(x, y);
+                let shown = mapping.to_local(terminal);
+                let event = Event::Mouse(MouseEvent::new(MouseEventKind::Move, terminal));
+                // A context entered at an offset first: the mapping is in terminal cells, so
+                // the context's own translation does not matter.
+                let mut cx = EventCx::new(&node);
+                cx.with_transform(0, 0, 2, 1, Rect::new(0, 0, 200, 100), |cx| {
+                    cx.with_mapping(&mapping, &event, |cx, event| {
+                        let Event::Mouse(mouse) = event else {
+                            unreachable!("a pointer stays a pointer");
+                        };
+                        let inside = cx.visible_rect(whole).contains(mouse.position);
+                        assert_eq!(inside, shown.is_some(), "{name}: {terminal:?}");
+                        if let Some(local) = shown {
+                            assert_eq!(
+                                cx.local_point(mouse.position),
+                                (i64::from(local.x), i64::from(local.y)),
+                                "{name}: {terminal:?}"
+                            );
+                        }
+                    });
+                    assert_eq!(cx.projection(), Projection::offset(2, 1), "{name}");
+                });
+                // The rectangle test of `with_projection` claims cells of the bounding box that
+                // show no cell of the picture; the mapping does not.
+                if shown.is_none() && visible.contains(terminal) {
+                    let mut cx = EventCx::new(&node);
+                    cx.with_projection(&projection, visible, &event, |cx, event| {
+                        let Event::Mouse(mouse) = event else {
+                            unreachable!("a pointer stays a pointer");
+                        };
+                        if cx.visible_rect(LogicalRect::new(0, 0, 1, 1)).width > 0
+                            && !cx.visible_rect(whole).contains(mouse.position)
+                        {
+                            outside_the_quad += 1;
+                        }
+                    });
+                }
+            }
+        }
+    }
+    assert!(
+        outside_the_quad > 0,
+        "the rectangle clip admits cells outside a rotated or projected quad"
+    );
+}
+
+#[test]
 fn a_projection_below_a_placed_child_routes_through_both() {
     use crate::component::{ChildLayout, EventCx, LayoutId, LayoutNode, LogicalSize};
     let picture = record(card);
