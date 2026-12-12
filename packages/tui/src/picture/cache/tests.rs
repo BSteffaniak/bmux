@@ -298,15 +298,26 @@ impl Component for Text {
 }
 
 #[test]
-fn text_drawn_over_painted_cells_keeps_no_picture_but_over_blank_cells_does() {
+fn text_drawn_over_painted_cells_is_drawn_only_over_the_same_cells() {
+    let dots = |color: Color| {
+        move |cx: &mut PaintCx<'_, '_>| {
+            cx.fill(LocalRect::terminal(AREA), ".", Style::new().fg(color));
+            cx.paint_component(&Text, Rect::new(0, 0, 5, 1));
+        }
+    };
     let mut cache = Box::new(PictureCache::with_config(config()));
-    // Over the red dots the text takes their style: that patch is not in the frame.
-    let stats = run(&mut cache, 4, &|cx: &mut PaintCx<'_, '_>| {
-        cx.fill(LocalRect::terminal(AREA), ".", Style::new().fg(Color::Red));
-        cx.paint_component(&Text, Rect::new(0, 0, 5, 1));
-    });
-    assert_eq!((stats.hits, stats.declined), (0, 1), "{stats:?}");
-    // Over blank cells it is kept, and then draws over the dots exactly as it paints there.
+    // Over the red dots the text takes their style: the picture holds what it painted over
+    // them, and is drawn while they stay (frame 1 paints, 2 records, 3 confirms, 4 to 6 draw).
+    let stats = run(&mut cache, 6, &dots(Color::Red));
+    assert_eq!((stats.hits, stats.declined), (3, 0), "{stats:?}");
+    // Over blue dots it would draw red text: it declines, paints, and is dropped; then it warms
+    // up over the blue dots (backing off, as a changed key does) and is drawn again.
+    let stats = run(&mut cache, 8, &dots(Color::Blue));
+    assert_eq!(stats.replay_declines, 1, "{stats:?}");
+    assert!(stats.hits > 3, "{stats:?}");
+    assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+    // Over blank cells it is kept as a patch, and then draws over the dots exactly as it paints
+    // there.
     let mut cache = Box::new(PictureCache::with_config(config()));
     run(&mut cache, 3, &|cx: &mut PaintCx<'_, '_>| {
         cx.paint_component(&Text, Rect::new(0, 0, 5, 1));
@@ -316,6 +327,29 @@ fn text_drawn_over_painted_cells_keeps_no_picture_but_over_blank_cells_does() {
         cx.paint_component(&Text, Rect::new(0, 1, 5, 1));
     });
     assert_eq!(stats.hits, 2, "{stats:?}");
+}
+
+#[test]
+fn a_confirmation_over_other_cells_starts_the_warm_up_again() {
+    let mut cache = Box::new(PictureCache::with_config(config()));
+    let colors = [
+        Color::Red,
+        Color::Red,
+        Color::Blue,
+        Color::Blue,
+        Color::Blue,
+        Color::Blue,
+    ];
+    for color in colors {
+        run(&mut cache, 1, &move |cx: &mut PaintCx<'_, '_>| {
+            cx.fill(LocalRect::terminal(AREA), ".", Style::new().fg(color));
+            cx.paint_component(&Text, Rect::new(0, 0, 5, 1));
+        });
+    }
+    // Recorded over red, its confirmation over blue is no evidence about its revision.
+    let stats = cache.stats();
+    assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+    assert!(stats.recorded >= 2, "{stats:?}");
 }
 
 #[test]
@@ -392,10 +426,11 @@ fn composition_children_are_drawn_from_the_cache() {
     assert_eq!(stats.revision_mismatches, 0);
 }
 
-/// A borrowed [`Label`], so a test can count the paints of a child it rebuilds a parent around.
-struct Borrowed<'a>(&'a Label);
+/// A borrowed component, so a test can count the paints of a child it rebuilds a parent
+/// around.
+struct Borrowed<'a, C = Label>(&'a C);
 
-impl Component for Borrowed<'_> {
+impl<C: Component> Component for Borrowed<'_, C> {
     fn layout(&self, constraints: Constraints, cx: &mut LayoutCx) -> LayoutNode {
         self.0.layout(constraints, cx)
     }
@@ -459,6 +494,61 @@ fn a_surface_child_is_drawn_from_the_cache_while_its_border_changes() {
     assert!(child.paints.get() < 8 + 4, "{}", child.paints.get());
     assert!(cache.stats().hits >= 4, "{:?}", cache.stats());
     assert_eq!(cache.stats().revision_mismatches, 0);
+}
+
+#[test]
+fn text_a_surface_child_writes_over_its_fill_is_drawn_while_the_border_changes() {
+    use crate::chrome::Border;
+    use crate::composition::Surface;
+    let child = Counted::default();
+    let mut cache = Box::new(PictureCache::with_config(config()));
+    for index in 0..8 {
+        let color = if index % 2 == 0 {
+            Color::Red
+        } else {
+            Color::Green
+        };
+        let surface = Surface::new(Borrowed(&child))
+            .id("panel")
+            .background(Style::new().bg(Color::Blue))
+            .border(Border::rounded().style(Style::new().fg(color)));
+        let paint = |cx: &mut PaintCx<'_, '_>| cx.paint_component(&surface, AREA);
+        let plain = frame(None, false, &paint);
+        let cached = frame(Some(&mut cache), false, &paint);
+        assert_eq!(plain, cached, "frame {index}");
+    }
+    // The text takes the fill's background: its picture holds that, and is drawn over the same
+    // fill while the border around it changes (painted, then recorded and confirmed, then drawn).
+    assert!(child.paints.get() < 8 + 4, "{}", child.paints.get());
+    assert!(cache.stats().hits >= 4, "{:?}", cache.stats());
+    assert_eq!(cache.stats().revision_mismatches, 0);
+}
+
+/// Text written over whatever is under it, counting its paints.
+#[derive(Default)]
+struct Counted {
+    paints: std::cell::Cell<usize>,
+}
+
+impl Component for Counted {
+    fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+        LayoutNode::leaf(
+            LayoutId::new("counted"),
+            LogicalSize::new(
+                constraints.max_width(),
+                constraints.max_height().unwrap_or(0),
+            ),
+        )
+    }
+
+    fn paint(&self, _layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        self.paints.set(self.paints.get() + 1);
+        cx.write_line(LocalRect::new(0, 0, 8, 1), &Line::from("content"));
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        ComponentRevision::new(0, 0)
+    }
 }
 
 /// A label that also registers a link and occludes a cell, for the metadata a flattened child

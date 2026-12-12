@@ -682,13 +682,15 @@ impl Recorder {
 
     /// The picture of a paint recorded through a real frame ([`Self::new_through`]): `raster`
     /// holds the frame's cells over the bounds after the paint and `base` the cells before it,
-    /// both in local coordinates. It is kept only when its cells path is exact anywhere: no
-    /// [`CellReplayBlocker`], and every cell it drew over or restyled was blank before (so the
-    /// frame's cell there is the patch a scratch frame would hold).
+    /// both in local coordinates. It is kept only when its cells path is exact: no
+    /// [`CellReplayBlocker`], and no cell it drew over or restyled held a wide grapheme. When
+    /// every such cell was blank, the frame's cell there is the patch a scratch frame would hold
+    /// and the picture draws over anything; otherwise it keeps `base` as its underlay and draws
+    /// only over the same cells (see [`super::PictureInner::underlay`]).
     pub fn finish_through(
         self,
         raster: Buffer,
-        base: &Buffer,
+        base: Buffer,
         reads_clip: bool,
     ) -> Result<Picture, ThroughDecline> {
         if let Some(error) = self.overflow {
@@ -697,27 +699,47 @@ impl Recorder {
         if let Some(blocker) = self.blocker {
             return Err(ThroughDecline::Blocked(blocker));
         }
-        let picture = self
+        let mut picture = self
             .finish_with(raster, FrameChannels::default(), None, reads_clip)
             .map_err(ThroughDecline::Budget)?;
         let inner = picture.inner();
-        if inner.has_overlay {
-            // Only the runs it drew over or restyled depend on what was under them.
-            let blank = crate::buffer::Cell::BLANK;
-            let bounds = inner.bounds;
-            for row in 0..usize::from(bounds.height) {
-                let y = bounds.y + u16::try_from(row).unwrap_or(u16::MAX);
-                let runs = &inner.cover_runs
-                    [inner.cover_rows[row] as usize..inner.cover_rows[row + 1] as usize];
-                for run in runs {
-                    if matches!(run.coverage, Coverage::Overlay | Coverage::Restyle)
-                        && (run.start..run.end)
-                            .any(|x| base.raw(Point::new(x, y)).is_some_and(|cell| cell != blank))
-                    {
-                        return Err(ThroughDecline::DrawsOverUnderlay);
+        if !inner.has_overlay {
+            return Ok(picture);
+        }
+        // Only the runs it drew over or restyled depend on what was under them.
+        let blank = crate::buffer::Cell::BLANK;
+        let bounds = inner.bounds;
+        let mut over_cells = false;
+        for row in 0..usize::from(bounds.height) {
+            let y = bounds.y + u16::try_from(row).unwrap_or(u16::MAX);
+            let runs = &inner.cover_runs
+                [inner.cover_rows[row] as usize..inner.cover_rows[row + 1] as usize];
+            for run in runs {
+                if !matches!(run.coverage, Coverage::Overlay | Coverage::Restyle) {
+                    continue;
+                }
+                for x in run.start..run.end {
+                    match base.raw(Point::new(x, y)) {
+                        Some(cell) if !cell.is_narrow() => {
+                            return Err(ThroughDecline::DrawsOverUnderlay);
+                        }
+                        Some(cell) => over_cells |= cell != blank,
+                        None => {}
                     }
                 }
             }
+        }
+        if over_cells {
+            let area = base.area();
+            let bytes = usize::from(area.width)
+                * usize::from(area.height)
+                * std::mem::size_of::<crate::buffer::Cell>()
+                + base.symbol_bytes();
+            let Some(inner) = std::sync::Arc::get_mut(&mut picture.0) else {
+                unreachable!("a picture just recorded is not shared");
+            };
+            inner.bytes += bytes;
+            inner.underlay = Some(base);
         }
         Ok(picture)
     }
@@ -790,6 +812,7 @@ impl Recorder {
             + raster.symbol_bytes()
             + (cover_runs.len() + noted_runs.len()) * 8;
         Ok(Picture::from_inner(PictureInner {
+            underlay: None,
             bounds: local,
             identity,
             raster,

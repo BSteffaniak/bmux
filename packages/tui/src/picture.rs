@@ -227,7 +227,9 @@ pub(crate) enum ThroughDecline {
     Budget(PictureError),
     /// Its cells path would not be exact.
     Blocked(CellReplayBlocker),
-    /// It drew over or restyled cells that were not blank: their patch is not in the frame.
+    /// It drew over or restyled cells holding wide graphemes, whose repair only its operations
+    /// know (over other cells that were not blank it keeps a picture of what it painted there,
+    /// valid over those cells only: see [`PictureInner::underlay`]).
     DrawsOverUnderlay,
     /// It read frame state it did not produce: the cursor, selection or focus scope staged
     /// before it, or the frame's presentation clock.
@@ -289,6 +291,12 @@ pub(crate) struct PictureInner {
     pub(crate) reads_clip: bool,
     pub(crate) channels: FrameChannels,
     pub(crate) bytes: usize,
+    /// For a picture recorded through a frame that drew over or restyled cells that were not
+    /// blank: the frame's cells under it before it painted (local coordinates, as `raster`). Its
+    /// cells there are the frame's after it painted, which only the same cells under them
+    /// reproduce, so its drawn-over and restyled runs are drawn by copying them, and only where
+    /// the cells under them are these.
+    pub(crate) underlay: Option<Buffer>,
 }
 
 impl std::fmt::Debug for Picture {
@@ -313,6 +321,42 @@ impl Picture {
         &self.0
     }
 
+    /// Whether it was recorded over cells it drew over or restyled that were not blank, so it
+    /// is drawn only over the same cells (see [`PictureInner::underlay`]).
+    pub(crate) fn draws_over_underlay(&self) -> bool {
+        self.0.underlay.is_some()
+    }
+
+    /// Whether `other` was recorded over the same cells under its drawn-over and restyled runs
+    /// (both over none, or the same cells under the same runs).
+    pub(crate) fn same_underlay(&self, other: &Self) -> bool {
+        let (a, b) = (self.inner(), other.inner());
+        match (&a.underlay, &b.underlay) {
+            (None, None) => true,
+            (Some(mine), Some(theirs)) => {
+                a.bounds == b.bounds
+                    && a.cover_rows == b.cover_rows
+                    && a.cover_runs == b.cover_runs
+                    && (0..usize::from(a.bounds.height)).all(|row| {
+                        let y = a.bounds.y + u16::try_from(row).unwrap_or(u16::MAX);
+                        a.cover_runs[a.cover_rows[row] as usize..a.cover_rows[row + 1] as usize]
+                            .iter()
+                            .filter(|run| {
+                                matches!(run.coverage, Coverage::Overlay | Coverage::Restyle)
+                            })
+                            .all(|run| {
+                                mine.same_run(
+                                    theirs,
+                                    crate::geometry::Point::new(run.start, y),
+                                    run.end - run.start,
+                                )
+                            })
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// Whether `other` records exactly the paint `self` does, as far as the cells path replays
     /// it: the same bounds, coverage, write runs, metadata operations, and cells wherever it
     /// covers them (the cells it never wrote are not part of it).
@@ -322,6 +366,8 @@ impl Picture {
             return true;
         }
         if a.bounds != b.bounds
+            || a.underlay.is_some() != b.underlay.is_some()
+            || !self.same_underlay(other)
             || a.cover_rows != b.cover_rows
             || a.cover_runs != b.cover_runs
             || a.noted_rows != b.noted_rows

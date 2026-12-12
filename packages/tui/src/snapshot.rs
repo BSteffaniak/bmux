@@ -369,8 +369,11 @@ fn check_through_replay(
                     continue;
                 }
             };
+            // A picture recorded over cells it drew over that were not blank holds what it
+            // painted over them (drawn only over the same cells), not a scratch recording's patch.
             assert!(
-                picture.same_paint(&cells_only),
+                (picture.draws_over_underlay() && background != Background::Blank)
+                    || picture.same_paint(&cells_only),
                 "{name}: the picture recorded through the frame over {background:?} differs from \
                  the scratch recording"
             );

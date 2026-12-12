@@ -1187,6 +1187,30 @@ impl Buffer {
         })
     }
 
+    /// Whether the `len` cells along this buffer's row from `at` are the same cells as `other`'s
+    /// along its row from `other_at` (as [`Self::get`] reads them), resolving only cells that
+    /// are not stored alike (see [`Self::same_run`]).
+    pub(crate) fn same_run_at(&self, at: Point, other: &Self, other_at: Point, len: u16) -> bool {
+        let count = usize::from(len);
+        let mine = self
+            .index(at)
+            .and_then(|start| self.cells.get(start..start + count));
+        let theirs = other
+            .index(other_at)
+            .and_then(|start| other.cells.get(start..start + count));
+        let (Some(mine), Some(theirs)) = (mine, theirs) else {
+            return (0..len).all(|offset| {
+                self.get(Point::new(at.x.saturating_add(offset), at.y))
+                    == other.get(Point::new(other_at.x.saturating_add(offset), other_at.y))
+            });
+        };
+        let shared = self.tables.same(&other.tables);
+        mine.iter().zip(theirs).all(|(a, b)| {
+            (a == b && (shared || !a.uses_tables()))
+                || CellRef::new(a, self.tables.get()) == CellRef::new(b, other.tables.get())
+        })
+    }
+
     pub(crate) fn raw(&self, point: Point) -> Option<Cell> {
         self.index(point)
             .and_then(|index| self.cells.get(index))

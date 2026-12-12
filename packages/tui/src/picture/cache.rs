@@ -53,9 +53,12 @@
 //! cells before the paint for the cells it only drew over, and only its metadata operations are
 //! kept (the cells path replays nothing else). Painting with a recording attached writes exactly
 //! the frame a plain paint writes. A paint that would not replay exactly through its cells
-//! (wide graphemes, blends of unpainted cells, moves and copies, nested pictures), or that drew
-//! over cells that were not blank (whose patch the frame no longer shows), keeps no picture, and
-//! is not recorded again until its key changes.
+//! (wide graphemes, blends of unpainted cells, moves and copies, nested pictures) keeps no
+//! picture, and is not recorded again until its key changes. One that drew over or restyled
+//! cells that were not blank (whose patch the frame no longer shows) keeps those cells as its
+//! underlay and is drawn only over the same cells; where they differ it declines, and the
+//! picture is dropped and recorded again (a confirmation over other cells does the same: it says
+//! nothing about the revision).
 //!
 //! # Warm-up and confirmation
 //!
@@ -646,13 +649,31 @@ impl PictureCache {
 
     /// The picture [`CacheAction::Draw`] handed out for `id` (counted as drawn, its entry's
     /// wasted recordings `wasted` before) could not be drawn exactly here; the component painted.
-    pub(crate) fn replay_declined(&mut self, id: &LayoutId, wasted: u32) {
+    /// A picture recorded over cells that were not blank (`over_underlay`) mostly declines
+    /// because those cells changed: it is dropped, as if its key had changed.
+    pub(crate) fn replay_declined(&mut self, id: &LayoutId, wasted: u32, over_underlay: bool) {
         self.stats.hits -= 1;
         self.stats.replay_declines += 1;
         if let Some(entry) = self.entries.get_mut(id) {
             entry.draws -= 1;
             entry.wasted = wasted;
+            if over_underlay {
+                self.bytes -= Self::underlay_changed(entry);
+            }
         }
+    }
+
+    /// The cells under `entry`'s picture are no longer those it was recorded over: drop it and
+    /// start its warm-up again, backing off as a changed key does. The bytes freed.
+    fn underlay_changed(entry: &mut Entry) -> usize {
+        entry.streak = 1;
+        entry.confirmations = 0;
+        if entry.draws < entry.recordings {
+            entry.wasted = (entry.wasted + 1).min(Self::MAX_BACKOFF);
+        }
+        entry.recordings = 0;
+        entry.draws = 0;
+        entry.picture.take().map_or(0, |picture| picture.bytes())
     }
 
     /// The recording [`CacheAction::Record`] asked for: keep the picture, or note that the key
@@ -711,6 +732,11 @@ impl PictureCache {
             return;
         };
         match outcome {
+            // Recorded over other cells than the picture it confirms: no evidence about the
+            // revisions, and the picture no longer draws here.
+            Some(Ok(picture)) if !picture.same_underlay(cached) => {
+                self.bytes -= Self::underlay_changed(entry);
+            }
             Some(Ok(picture)) if picture.same_paint(cached) => {
                 // Verifying, a confirmation stands for the draw it replaces, so the warm-up
                 // backs off exactly as it would without verifying.

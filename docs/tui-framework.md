@@ -2039,7 +2039,8 @@ clock (present or not), keeps no picture; one that read its clip (`area`, `clip`
 `project_raster_rect`) is drawn only where it is wholly visible. Pictures are
 recorded while the component paints into the frame (no scratch frame: the
 covered cells are copied out afterwards, with the cells under them for the cells
-it only drew over, which must have been blank) and only once a key repeats
+it only drew over; where those were not blank, the picture keeps them and is
+drawn only over the same cells, painting elsewhere) and only once a key repeats
 (backing off, by doubling the streak needed, for an identity whose pictures
 change before they are drawn as often as they were recorded); a
 recording must be reproduced exactly by a second one before it is drawn, and a

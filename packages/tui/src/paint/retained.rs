@@ -89,7 +89,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             return Ok(Err(ThroughDecline::ReadsFrameState));
         }
         let raster = Buffer::region_of(self.frame.buffer(), clip, bounds);
-        Ok(recorder.finish_through(raster, &base, reads & READ_CLIP != 0))
+        Ok(recorder.finish_through(raster, base, reads & READ_CLIP != 0))
     }
 
     /// Record `component`, laid out to exactly `size`, into a picture: exactly what
@@ -229,7 +229,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             CacheAction::Draw(picture, wasted) => {
                 if self.draw_picture_cells(&picture, x, y).is_none() {
                     if let Some(cache) = self.frame.picture_cache.as_deref_mut() {
-                        cache.replay_declined(&node.id, wasted);
+                        cache.replay_declined(&node.id, wasted, picture.draws_over_underlay());
                     }
                     self.with_child_size(x, y, node.size, paint);
                 }

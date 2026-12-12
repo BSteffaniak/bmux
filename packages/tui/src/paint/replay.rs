@@ -275,7 +275,28 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         if inner.blocker.is_some() || self.frame.reports_changes_only() {
             return false;
         }
-        if inner.has_overlay {
+        if let Some(underlay) = &inner.underlay {
+            // Its drawn-over and restyled cells are what it painted over these cells only.
+            let buffer = self.frame.buffer();
+            let (origin_x, origin_y) = (i64::from(self.origin_x), self.origin_y);
+            for (y, run) in visible_runs(picture, self.clip, self.origin_x, self.origin_y) {
+                if !matches!(run.coverage, Coverage::Overlay | Coverage::Restyle) {
+                    continue;
+                }
+                let local = Point::new(
+                    u16::try_from(i64::from(run.start) - origin_x).unwrap_or(0),
+                    u16::try_from(i64::from(y) - origin_y).unwrap_or(0),
+                );
+                if !buffer.same_run_at(
+                    Point::new(run.start, y),
+                    underlay,
+                    local,
+                    run.end - run.start,
+                ) {
+                    return false;
+                }
+            }
+        } else if inner.has_overlay {
             // Cells drawn over take the style under them: a wide grapheme there would be
             // repaired in an order only the operations know.
             let buffer = self.frame.buffer();
@@ -343,6 +364,16 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             let from = local(run.start, y);
             match run.coverage {
                 Coverage::Opaque => {
+                    buffer.paste_run(
+                        &inner.raster,
+                        from,
+                        Point::new(run.start, y),
+                        run.end - run.start,
+                    );
+                }
+                // Recorded over cells that were not blank (and checked to be the same cells
+                // here): the cells it painted there, copied.
+                Coverage::Overlay | Coverage::Restyle if inner.underlay.is_some() => {
                     buffer.paste_run(
                         &inner.raster,
                         from,

@@ -867,7 +867,8 @@ A picture recorded this way is kept only when its cells path is exact anywhere:
   highlights);
 - every cell it drew over or restyled was blank before it painted, so the frame's cell there is
   the patch a scratch frame would hold (a copy of the cells before the paint is taken for that
-  check); a component writing text over a parent's fill keeps no picture of its own, and is
+  check); a component writing text over a parent's fill keeps no picture of its own (until
+  [Pictures over a parent's cells](#pictures-over-a-parents-cells)), and is
   cached as part of its parent;
 - its paint read no metadata other paints staged (`cursor`, `logical_cursor`, `selection`,
   `focus_scope`) and no presentation clock (`clock`, `layout_cx`), whether or not the frame has
@@ -1064,7 +1065,8 @@ cached-frame check is unchanged):
   drawing a picture costs about what painting a short line does.
 - A `Plane`'s live item bodies at `Live` and `Reflowed` detail, when their layout is exactly the
   item's size (as `paint_component`); a body of another size paints clipped to the item, as
-  before (since F6 it too is drawn from a picture, through a wrapper keyed by the item). A body painting text over the card's interior fill keeps no picture (as any child
+  before (since F6 it too is drawn from a picture, through a wrapper keyed by the item). A body painting text over the card's interior fill keeps no picture (until
+  [Pictures over a parent's cells](#pictures-over-a-parents-cells); as any child
   writing over its parent's fill); one that paints opaquely is drawn while the plane pans.
 
 The 51 library calls that paint directly, each listed with its reason in
@@ -1234,6 +1236,52 @@ The uncached scenarios fall by 0–4% too (text blocks hash their text faster). 
 labels scrolling a row a frame now costs 0.5% more with the cache than without (it was 4%): the
 list itself changes every frame it scrolls, and its revision still formats each visible key
 (`K: ToString`).
+
+### Pictures over a parent's cells
+
+A component that wrote text over its parent's fill (or restyled cells it did not paint) kept no
+picture: recorded through the frame, its cells there are the fill patched by its text, and the
+patch itself is gone. Now such a recording keeps the cells that were under it (its *underlay*, the
+copy of the frame's cells taken before it painted, which the blank check already made) and is drawn
+only over the same cells:
+
+- **Recording.** `finish_through` declines only when a cell it drew over or restyled held a wide
+  grapheme (whose repair only its operations know). When every such cell was blank the picture is
+  the patch a scratch frame holds, as before, and draws over anything. Otherwise it keeps its
+  underlay (charged to its bytes) and its drawn-over and restyled cells are the frame's cells after
+  it painted.
+- **Drawing.** Such a picture draws through the cells path only where the cells under its
+  drawn-over and restyled runs are its underlay's (`Buffer::same_run_at`, raw cells when stored
+  alike); those runs are then copied like opaque ones. Elsewhere it declines and the component
+  paints. A paint is a function of its key and of the cells under it, so where they are the same
+  the copy is the paint: replay stays indistinguishable from painting. Inside a parent's recording
+  the flattened picture covers those runs as drawn over (`Overlay`/`Restyle`), so the parent's own
+  picture depends on what is under them exactly as before.
+- **The cache.** A confirmation recorded over other cells is no evidence about the revision (it
+  differs because the cells under it did): the picture is dropped and the warm-up starts again,
+  backing off as a changed key does; so is a picture whose draw declines. A dishonest revision is
+  still caught by a confirmation over the same cells.
+- **Checks.** `check_picture_replay` records every scene through a frame over busy and wide
+  backgrounds too, and draws each picture kept at every placement over every background: one with
+  an underlay must match the paint wherever it draws (and draws only where the cells under it are
+  the same), and the scratch recording is compared only for pictures recorded over blank cells.
+  `text_drawn_over_painted_cells_is_drawn_only_over_the_same_cells` (drawn over the same dots,
+  declined and re-recorded over other dots), `a_confirmation_over_other_cells_starts_the_warm_up_again`
+  and `text_a_surface_child_writes_over_its_fill_is_drawn_while_the_border_changes` compare every
+  frame with the plain paint.
+
+Measured with a new components scenario, `components/panel-pulse` (20 bordered panels whose border
+colour changes every frame, each holding nine lines of notes written over the panel's fill), this
+build against the same build declining such recordings, alternating twice:
+
+| Scenario | Declined | Kept with underlay | Change |
+| --- | ---: | ---: | ---: |
+| `components/panel-pulse` | 5,938,516 / 5,938,213, 781 allocations | 5,655,827 / 5,656,462, 421 allocations | −4.8% |
+| `components/panel-pulse/no-cache` | 5,907,654 / 5,907,444 | 5,907,604 / 5,907,728 | 0.0% |
+
+Bytes written are identical. Every other scenario moves by −0.02% to +0.15%, the uncached ones as
+much as the cached, which is the two builds' code layout: none of them records over cells that were
+not blank. The panels themselves still repaint (their border changes); their notes are drawn.
 
 ## F5: the cell resampler
 
