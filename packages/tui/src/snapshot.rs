@@ -1007,8 +1007,29 @@ fn native_picture(draw: &crate::native_picture::NativePicture) -> String {
             }
         }
     }
+    let mut under = String::new();
+    for run in draw.underlays() {
+        for x in run.x..run.right() {
+            if let Some(cell) = draw.under_cell(Point::new(x, run.y)) {
+                let _ = write!(under, "{}:{:?};", cell.symbol.as_str(), cell.style);
+            }
+        }
+    }
+    let underlays = if draw.underlays().is_empty() {
+        String::new()
+    } else {
+        format!(
+            " underlays=[{}] under={:016x}",
+            draw.underlays()
+                .iter()
+                .map(|run| rect(*run))
+                .collect::<Vec<_>>()
+                .join(" "),
+            digest(under.as_bytes())
+        )
+    };
     format!(
-        " path={} class={:?} matrix=[{matrix}] picture={} cells={:016x} visible={} images-before={} hidden=[{}]",
+        " path={} class={:?} matrix=[{matrix}] picture={} cells={:016x} visible={} images-before={} hidden=[{}]{underlays}",
         match draw.path() {
             crate::native_picture::PicturePath::Cells => "cells",
             crate::native_picture::PicturePath::Native => "native",

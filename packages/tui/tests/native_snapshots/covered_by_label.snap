@@ -30,8 +30,8 @@ area 0,0 32x12
  10 s0*32
  11 s0*32
 [native-pictures]
- path=native class=UniformScale matrix=[1.5,0,4,0,1.5,2,0,0,1] picture=0,0 10x4 cells=8bfd62eee61ee36c visible=4,2 15x6 images-before=0 hidden=[5,3 7x1 13,6 6x1 13,7 6x1]
-[reference] capabilities=Affine pixel-fallback=false cell=4x8 pixels=128x96 digest=6e4386c27b159687
+ path=native class=UniformScale matrix=[1.5,0,4,0,1.5,2,0,0,1] picture=0,0 10x4 cells=8bfd62eee61ee36c visible=4,2 15x6 images-before=0 hidden=[5,3 7x1 13,7 6x1] underlays=[12,6 1x1 12,7 1x1] under=7c78259a0b8ce365
+[reference] capabilities=Affine pixel-fallback=false cell=4x8 pixels=128x96 digest=d7a52a3e227e58e7
  ................................
  ................................
  ....NNNNNNNNNNNNNNN.............

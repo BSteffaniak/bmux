@@ -312,6 +312,14 @@ impl<'buffer> PaintCx<'_, 'buffer> {
                 }
             }
         }
+        if self.frame.picture_capabilities()
+            != crate::native_picture::PictureCapabilities::CELLS_ONLY
+            && self.native_unders_overlap(picture)
+        {
+            // The cells path captures every native draw's underlay before copying the cells;
+            // a later draw over an earlier one's fallback needs the operations' order.
+            return false;
+        }
         if inner.has_links {
             // The cells name the keys the recording frame gave; this frame must give the same.
             let mut same = true;
@@ -347,6 +355,36 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         true
     }
 
+    /// Whether two of `picture`'s native draws capture overlapping cells here.
+    fn native_unders_overlap(&self, picture: &Picture) -> bool {
+        let inner = picture.inner();
+        let mut areas: Vec<Rect> = Vec::new();
+        for &index in &inner.metadata_ops {
+            let recorded = &inner.ops[index as usize];
+            let Op::NativeUnder(at) = recorded.op else {
+                continue;
+            };
+            let context = &inner.contexts[recorded.context as usize];
+            let area = translate_and_clip(
+                self.origin_x.saturating_add(context.origin_x),
+                self.origin_y.saturating_add(context.origin_y),
+                at,
+                self.frame.area(),
+            );
+            if area.is_empty() {
+                continue;
+            }
+            if areas
+                .iter()
+                .any(|other| !other.intersection(area).is_empty())
+            {
+                return true;
+            }
+            areas.push(area);
+        }
+        false
+    }
+
     /// Copy `picture`'s cells in (see [`Self::cells_replayable`]), report its writes, and replay
     /// its metadata operations.
     fn replay_cells(&mut self, picture: &Picture) {
@@ -359,6 +397,21 @@ impl<'buffer> PaintCx<'_, 'buffer> {
                 u16::try_from(i64::from(y) - origin_y).unwrap_or(0),
             )
         };
+        if self.frame.picture_capabilities()
+            != crate::native_picture::PictureCapabilities::CELLS_ONLY
+        {
+            // Native draws capture the cells under them before their fallback replaces them:
+            // the copy writes every cell at once, so capture first, in order.
+            for &index in &inner.metadata_ops {
+                let recorded = &inner.ops[index as usize];
+                if let Op::NativeUnder(at) = recorded.op {
+                    let context = &inner.contexts[recorded.context as usize];
+                    if let Some(mut cx) = self.operation_cx(context) {
+                        cx.capture_native_under(at);
+                    }
+                }
+            }
+        }
         let buffer = self.frame.buffer_for_write();
         for (y, run) in visible_runs(picture, clip, self.origin_x, self.origin_y) {
             let from = local(run.start, y);
@@ -578,6 +631,15 @@ impl<'buffer> PaintCx<'_, 'buffer> {
                 self.draw_picture(picture, *x, *y);
             }
             Op::NativePicture(native) => self.native_picture(native.as_ref().clone()),
+            Op::NativeUnder(at) => {
+                if !metadata_only {
+                    self.native_under(*at);
+                } else if self.frame.is_recording() {
+                    // Captured before the copied cells (`replay_cells`); the recording keeps
+                    // the operation.
+                    self.record_op(Effect::None, None, |_| Op::NativeUnder(*at), |_| {});
+                }
+            }
         }
     }
 }

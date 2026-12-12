@@ -8,7 +8,9 @@ use super::{LocalRect, PaintCx, SizedCell, translate_and_clip};
 use crate::buffer::{Buffer, Cell as CompactCell, Tables};
 use crate::geometry::{Point, Rect};
 use crate::link::LinkKey;
-use crate::native_picture::{PictureCapabilities, PicturePath, StagedNative};
+use crate::native_picture::{
+    OWNED, PictureCapabilities, PicturePath, StagedNative, TOUCHED, UNTOUCHED,
+};
 use crate::picture::{
     Coverage, Effect, NativeOp, Op, Picture, PictureError, PictureReplayError, ReplayPath,
 };
@@ -97,6 +99,20 @@ impl PaintCx<'_, '_> {
     ) {
         let native =
             self.frame.picture_capabilities().path(projection.class()) != PicturePath::Cells;
+        let visible = mapping.visible();
+        let at = i32::try_from(i64::from(visible.x) - i64::from(self.origin_x))
+            .ok()
+            .map(|x| {
+                LocalRect::new(
+                    x,
+                    i64::from(visible.y) - self.origin_y,
+                    visible.width,
+                    visible.height,
+                )
+            });
+        if native && let Some(at) = at {
+            self.native_under(at);
+        }
         let owned = {
             let mut target = Target::new(self, mapping.visible());
             if native {
@@ -105,14 +121,9 @@ impl PaintCx<'_, '_> {
             Resampler::new(picture, mapping, options).draw(&mut target);
             target.owned
         };
-        let Some(owned) = owned else {
+        let (Some(owned), Some(at)) = (owned, at) else {
             return;
         };
-        let visible = mapping.visible();
-        let Ok(x) = i32::try_from(i64::from(visible.x) - i64::from(self.origin_x)) else {
-            return;
-        };
-        let y = i64::from(visible.y) - self.origin_y;
         let fallback = Buffer::region_of(
             self.frame.buffer(),
             visible,
@@ -121,7 +132,7 @@ impl PaintCx<'_, '_> {
         self.native_picture(NativeOp {
             picture: picture.clone(),
             projection: *projection,
-            at: LocalRect::new(x, y, visible.width, visible.height),
+            at,
             fallback: std::sync::Arc::new(fallback),
             owned: owned.into(),
         });
@@ -159,14 +170,17 @@ impl PaintCx<'_, '_> {
         };
         let y = i64::from(visible.y) - self.origin_y;
         let width = usize::from(visible.width);
-        let mut owned = vec![false; width * usize::from(visible.height)];
+        // Another process painted these cells: those the draw shows hold its fallback
+        // (`OWNED`), the rest stay hidden. Nothing was captured under them here, so the
+        // draw's edge cells show the fallback rather than an underlay.
+        let mut owned = vec![UNTOUCHED; width * usize::from(visible.height)];
         for run in shown {
             let placed = translate_and_clip(self.origin_x, self.origin_y, *run, visible);
             for row in placed.y..placed.bottom() {
                 let start =
                     usize::from(row - visible.y) * width + usize::from(placed.x - visible.x);
                 if let Some(cells) = owned.get_mut(start..start + usize::from(placed.width)) {
-                    cells.fill(true);
+                    cells.fill(OWNED);
                 }
             }
         }
@@ -182,6 +196,34 @@ impl PaintCx<'_, '_> {
             fallback: std::sync::Arc::new(fallback),
             owned: owned.into(),
         });
+    }
+
+    /// Capture the cells of `at` (local) under a native draw about to be resampled there, for
+    /// the draw staged after its cells; recorded as an operation that a replay issues before
+    /// those cells, so the replaying frame's cells are captured (see
+    /// [`crate::native_picture::NativePicture::underlays`]).
+    pub(crate) fn native_under(&mut self, at: LocalRect) {
+        if recording!(self) {
+            self.record_op(
+                Effect::None,
+                None,
+                |_| Op::NativeUnder(at),
+                |cx| cx.capture_native_under(at),
+            );
+            return;
+        }
+        self.capture_native_under(at);
+    }
+
+    /// [`Self::native_under`] without recording: capture the cells now, when the frame's
+    /// presenter draws pictures at all.
+    pub(crate) fn capture_native_under(&mut self, at: LocalRect) {
+        if self.frame.picture_capabilities() == PictureCapabilities::CELLS_ONLY {
+            return;
+        }
+        let area = translate_and_clip(self.origin_x, self.origin_y, at, self.frame.area())
+            .intersection(self.clip);
+        self.frame.capture_native_under(area);
     }
 
     /// Stage a native draw ([`crate::native_picture::NativePicture`]) of `op` here, when the
@@ -234,6 +276,11 @@ impl PaintCx<'_, '_> {
             }
             (Buffer::region_of(&op.fallback, from, placed), owned)
         };
+        let under = if placed.is_empty() {
+            None
+        } else {
+            self.frame.take_native_under(placed)
+        };
         let (image_boundary, occlusions_before) = self.frame.layer_counts();
         self.frame.stage_native_picture(StagedNative {
             picture: op.picture,
@@ -242,6 +289,7 @@ impl PaintCx<'_, '_> {
             image_boundary,
             fallback,
             owned,
+            under,
             occlusions_before,
         });
     }
@@ -308,9 +356,10 @@ impl PaintCx<'_, '_> {
 /// call can bypass the translation.
 struct Target<'frame, 'buffer> {
     cx: PaintCx<'frame, 'buffer>,
-    /// While a native draw is pending, per visible cell (row-major), whether the resampler
-    /// replaced it outright: the cells the native draw owns.
-    owned: Option<Vec<bool>>,
+    /// While a native draw is pending, per visible cell (row-major), what the resampler did to
+    /// it ([`crate::native_picture::UNTOUCHED`], `TOUCHED` or `OWNED`: replaced outright, the
+    /// cells the native draw owns).
+    owned: Option<Vec<u8>>,
 }
 
 impl<'frame, 'buffer> Target<'frame, 'buffer> {
@@ -346,13 +395,19 @@ impl<'frame, 'buffer> Target<'frame, 'buffer> {
     fn track_owned(&mut self) {
         let clip = self.cx.clip;
         self.owned = Some(vec![
-            false;
+            UNTOUCHED;
             usize::from(clip.width) * usize::from(clip.height)
         ]);
     }
 
     /// Note that `width` cells from terminal cell `(x, y)` were replaced outright.
     fn own(&mut self, x: u16, y: u16, width: u16) {
+        self.mark(x, y, width, OWNED);
+    }
+
+    /// Note that `width` cells from terminal cell `(x, y)` were written as `state`, unless
+    /// they were replaced outright already.
+    fn mark(&mut self, x: u16, y: u16, width: u16, state: u8) {
         let clip = self.cx.clip;
         let Some(owned) = self.owned.as_mut() else {
             return;
@@ -364,7 +419,8 @@ impl<'frame, 'buffer> Target<'frame, 'buffer> {
         let start = x.max(clip.x);
         let end = x.saturating_add(width).min(clip.right());
         for column in start..end {
-            owned[row + usize::from(column - clip.x)] = true;
+            let cell = &mut owned[row + usize::from(column - clip.x)];
+            *cell = (*cell).max(state);
         }
     }
 
@@ -485,11 +541,14 @@ impl<'frame, 'buffer> Target<'frame, 'buffer> {
     fn restyle(&mut self, x: u16, y: u16, style: Style) {
         let area = LocalRect::new(self.x(x), self.y(y), 1, 1);
         self.cx.restyle(area, style);
+        self.mark(x, y, 1, TOUCHED);
     }
 
-    fn set_cell(&mut self, x: u16, y: u16, symbol: &str, style: Style) {
-        let (x, y) = (self.x(x), self.y(y));
+    fn set_cell(&mut self, terminal_x: u16, terminal_y: u16, symbol: &str, style: Style) {
+        let (x, y) = (self.x(terminal_x), self.y(terminal_y));
         self.cx.set_cell(x, y, symbol, style);
+        // A drawn-over glyph may repair a wide grapheme beside it.
+        self.mark(terminal_x.saturating_sub(1), terminal_y, 3, TOUCHED);
     }
 }
 

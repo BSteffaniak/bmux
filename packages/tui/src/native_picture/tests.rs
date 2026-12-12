@@ -245,16 +245,18 @@ fn later_paints_and_occlusions_hide_the_draw() {
     assert!(!draw.shows(Point::new(12, 6)) && !draw.shows(Point::new(13, 6)));
     assert!(draw.shows(Point::new(4, 2)) && draw.shows(Point::new(11, 6)));
     // The card's transparent corner (columns 6 to 9 of its last row, 13 to 19 scaled) shows the
-    // cells under it, so the draw does not show there either.
+    // cells under it, so the draw does not show there either, except on row 6, whose cells the
+    // card's opaque row above covers in part: the draw is drawn over the cells left there.
     assert_eq!(
         draw.hidden(),
         &[
             Rect::new(5, 3, 4, 1),
-            Rect::new(12, 6, 7, 1),
+            Rect::new(12, 6, 2, 1),
             Rect::new(13, 7, 6, 1)
         ],
         "nothing else is hidden"
     );
+    assert!((14..19).all(|x| draw.shows(Point::new(x, 6))));
     // A later picture drawn over it hides it where its fallback replaced the first one's.
     let (_, draws) = framed(AFFINE, &|cx| {
         scene(scaled())(cx);
@@ -506,6 +508,74 @@ fn reference_presentations() {
                 capabilities,
                 &prepared(capabilities, scene(projection)),
             );
+        }
+    }
+}
+
+/// Along a draw's edges, every pixel shows the picture where an opaque picture cell lies under
+/// its centre and what lies under the draw elsewhere: no cell-aligned fringe of fallback cells
+/// beside the picture, and no cell the picture covers in part left without it.
+#[test]
+// Pixel and cell coordinates of a small test frame: far inside every integer type.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn edges_show_the_picture_and_what_lies_under_it_at_pixel_precision() {
+    let background_only = ReferencePresenter::new(METRICS, PictureCapabilities::CELLS_ONLY)
+        .present(&prepared(PictureCapabilities::CELLS_ONLY, background));
+    let texture = ReferenceRasterizer::default().rasterize(&card_picture(), METRICS);
+    let picture = card_picture();
+    let (cw, ch) = (
+        u32::from(METRICS.cell_width),
+        u32::from(METRICS.cell_height),
+    );
+    for (name, projection) in projections() {
+        for capabilities in [AFFINE, PIXELS, PROJECTIVE] {
+            let frame = prepared(capabilities, scene(projection));
+            let draws = frame.native_pictures();
+            if draws.is_empty() {
+                // A projection the capabilities leave to the cells.
+                assert_eq!(
+                    capabilities.path(projection.class()),
+                    PicturePath::Cells,
+                    "{name}"
+                );
+                continue;
+            }
+            let [draw] = draws else {
+                panic!("{name}: one draw");
+            };
+            assert!(!draw.underlays().is_empty(), "{name}: edges have underlays");
+            let presented = ReferencePresenter::new(METRICS, capabilities).present(&frame);
+            let visible = draw.visible();
+            let mut checked = 0;
+            for py in u32::from(visible.y) * ch..u32::from(visible.bottom()) * ch {
+                for px in u32::from(visible.x) * cw..u32::from(visible.right()) * cw {
+                    let centre = [
+                        (f64::from(px) + 0.5) / f64::from(cw),
+                        (f64::from(py) + 0.5) / f64::from(ch),
+                    ];
+                    let local = draw.mapping().local_point(centre).expect("in front");
+                    let cell = Point::new(local[0].floor() as u16, local[1].floor() as u16);
+                    let inside = local[0] >= 0.0
+                        && local[1] >= 0.0
+                        && CARD.contains(cell)
+                        && picture.coverage_at(cell) == PictureCellCoverage::Opaque;
+                    let expected = if inside {
+                        texture.pixel(
+                            (local[0] * f64::from(cw)).floor() as u32,
+                            (local[1] * f64::from(ch)).floor() as u32,
+                        )
+                    } else {
+                        background_only.image().pixel(px, py)
+                    };
+                    assert_eq!(
+                        presented.image().pixel(px, py),
+                        expected,
+                        "{name} {capabilities:?}: pixel {px},{py} (local {local:?})"
+                    );
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0);
         }
     }
 }

@@ -17,6 +17,12 @@
 //! over after the draw, and occluded cells), above the images before
 //! [`NativePicture::image_boundary`] and below the later ones.
 //!
+//! Along a draw's edges the projected picture covers cells only in part. There the presenter
+//! clips the picture at pixel precision (it draws nothing outside the picture) and shows what
+//! lies under the picture beside it: the frame's cell where the fallback left it alone, and
+//! the cell the fallback replaced ([`NativePicture::underlays`], [`NativePicture::under_cell`])
+//! where it did, so no cell-aligned staircase of fallback shows along the edge.
+//!
 //! [`PicturePath::Pixels`] asks a presenter to rasterize the picture to pixels itself
 //! ([`PictureRasterizer`], then [`warp_picture`]) for a projection it cannot draw natively.
 //! [`ReferencePresenter`] is the deterministic reference presenter the tests present through.
@@ -148,6 +154,12 @@ pub struct NativePicture {
     image_boundary: usize,
     /// Row runs (height 1) of `mapping.visible()`, sorted by row then column.
     hidden: Vec<Rect>,
+    /// Row runs (height 1) of shown cells where the presenter draws `under`'s cell under the
+    /// picture instead of the frame's, sorted by row then column.
+    underlays: Vec<Rect>,
+    /// The cells under the draw before its fallback replaced them (frame coordinates), when
+    /// `underlays` is not empty.
+    under: Option<std::sync::Arc<Buffer>>,
 }
 
 // Projections compare their maps; they hold no NaN (every constructor validates), so equality is
@@ -201,23 +213,48 @@ impl NativePicture {
     /// Whether the draw shows at frame cell `cell`.
     #[must_use]
     pub fn shows(&self, cell: Point) -> bool {
-        if !self.visible().contains(cell) {
-            return false;
+        self.visible().contains(cell) && !in_runs(&self.hidden, cell)
+    }
+
+    /// Shown cells along the draw's edges, which the projected picture covers only in part,
+    /// where the fallback replaced the cell under the picture: row runs sorted by row and
+    /// column. The presenter draws [`Self::under_cell`] there (in place of the frame's cell,
+    /// which holds the fallback) and the picture over it, clipped at pixel precision to the
+    /// picture, so the cell's part outside the picture shows what lies under the draw.
+    ///
+    /// Shown edge cells the fallback left alone are not listed: the frame's cell is already
+    /// what lies under the picture, so the picture is drawn over it, clipped the same way.
+    #[must_use]
+    pub fn underlays(&self) -> &[Rect] {
+        &self.underlays
+    }
+
+    /// The cell under the picture at `cell`, one of [`Self::underlays`]: what the frame held
+    /// there before the draw's fallback replaced it. `None` elsewhere.
+    #[must_use]
+    pub fn under_cell(&self, cell: Point) -> Option<crate::buffer::CellRef<'_>> {
+        if !in_runs(&self.underlays, cell) {
+            return None;
         }
-        let index = self
-            .hidden
-            .partition_point(|run| (run.y, run.right()) <= (cell.y, cell.x));
-        self.hidden.get(index).is_none_or(|run| !run.contains(cell))
+        self.under.as_deref()?.get(cell)
     }
 
     /// Whether `other` draws the same thing: the same picture content, mapping, path, image
-    /// boundary and hidden cells. A presenter redraws a draw's cells only when this is false.
+    /// boundary, hidden cells and underlays. A presenter redraws a draw's cells only when this
+    /// is false.
     #[must_use]
     pub fn same_draw(&self, other: &Self) -> bool {
         self.mapping == other.mapping
             && self.path == other.path
             && self.image_boundary == other.image_boundary
             && self.hidden == other.hidden
+            && self.underlays == other.underlays
+            && self.underlays.iter().all(|run| {
+                (run.x..run.right()).all(|x| {
+                    let point = Point::new(x, run.y);
+                    self.under_cell(point) == other.under_cell(point)
+                })
+            })
             && self.same_picture(other)
     }
 
@@ -239,9 +276,106 @@ pub(crate) struct StagedNative {
     pub(crate) path: PicturePath,
     pub(crate) image_boundary: usize,
     pub(crate) fallback: Buffer,
-    /// Per cell of `fallback` (row-major), whether the draw replaced it outright.
-    pub(crate) owned: Vec<bool>,
+    /// Per cell of `fallback` (row-major), what the resampler did to it: [`UNTOUCHED`],
+    /// [`TOUCHED`] or [`OWNED`] (replaced outright).
+    pub(crate) owned: Vec<u8>,
+    /// The frame's cells over `fallback`'s area before the draw wrote its fallback, when they
+    /// were captured (a frame for a presenter that draws pictures always captures them).
+    pub(crate) under: Option<Buffer>,
     pub(crate) occlusions_before: usize,
+}
+
+/// A fallback cell the resampler left alone.
+pub(crate) const UNTOUCHED: u8 = 0;
+/// A fallback cell the resampler drew over or restyled.
+pub(crate) const TOUCHED: u8 = 1;
+/// A fallback cell the resampler replaced outright: the draw owns it.
+pub(crate) const OWNED: u8 = 2;
+
+/// Whether `cell` lies in one of `runs` (row runs sorted by row and column).
+fn in_runs(runs: &[Rect], cell: Point) -> bool {
+    let index = runs.partition_point(|run| (run.y, run.right()) <= (cell.y, cell.x));
+    runs.get(index).is_some_and(|run| run.contains(cell))
+}
+
+/// How much of a frame cell a draw's projected picture covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cover {
+    /// None of it (or too little to tell from its corners and centre).
+    None,
+    /// Part of it: the cell lies on the picture's edge.
+    Partial,
+    /// All of it.
+    Full,
+}
+
+/// Which cells of `mapping.visible()` the picture's opaque cells cover, row-major.
+///
+/// Each cell's corners and centre map back into the picture; a point counts where it lands in
+/// the picture's bounds on a cell the picture replaces outright (its corners take the cell
+/// below and to the right of them, the last row and column their own). A cell all of whose
+/// points count lies inside (the preimage of a cell under a projection in front of its horizon
+/// is a convex quadrilateral); a cell some of whose points count, or holding a projected corner
+/// of the bounds, is on an edge. Points behind a projective horizon do not count.
+fn coverage(picture: &Picture, mapping: &PictureMapping) -> Vec<Cover> {
+    const SLACK: f64 = 1.0e-9;
+    let visible = mapping.visible();
+    let bounds = mapping.bounds();
+    let (left, top) = (f64::from(bounds.x), f64::from(bounds.y));
+    let (right, bottom) = (f64::from(bounds.right()), f64::from(bounds.bottom()));
+    let opaque = |point: Option<[f64; 2]>| {
+        let Some([x, y]) = point else {
+            return false;
+        };
+        if !(x >= left - SLACK && x <= right + SLACK && y >= top - SLACK && y <= bottom + SLACK) {
+            return false;
+        }
+        // In the bounds, so the cell is a valid `u16` coordinate inside them.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let cell = Point::new(
+            (x.floor().clamp(left, right - 1.0)) as u16,
+            (y.floor().clamp(top, bottom - 1.0)) as u16,
+        );
+        picture.coverage_at(cell) == PictureCellCoverage::Opaque
+    };
+    let (width, height) = (usize::from(visible.width), usize::from(visible.height));
+    let mut corners = Vec::with_capacity((width + 1) * (height + 1));
+    for y in visible.y..=visible.bottom() {
+        for x in visible.x..=visible.right() {
+            corners.push(opaque(mapping.local_point([f64::from(x), f64::from(y)])));
+        }
+    }
+    let projected: Vec<[f64; 2]> = [[left, top], [right, top], [right, bottom], [left, bottom]]
+        .into_iter()
+        .filter_map(|corner| mapping.terminal_projection().project(corner))
+        .collect();
+    let mut cover = Vec::with_capacity(width * height);
+    for (row, y) in (visible.y..visible.bottom()).enumerate() {
+        for (column, x) in (visible.x..visible.right()).enumerate() {
+            let at = |dx: usize, dy: usize| corners[(row + dy) * (width + 1) + column + dx];
+            let (x, y) = (f64::from(x), f64::from(y));
+            let points = [
+                at(0, 0),
+                at(1, 0),
+                at(0, 1),
+                at(1, 1),
+                opaque(mapping.local_point([x + 0.5, y + 0.5])),
+            ];
+            let count = points.into_iter().filter(|inside| *inside).count();
+            cover.push(if count == points.len() {
+                Cover::Full
+            } else if count > 0
+                || projected
+                    .iter()
+                    .any(|p| p[0] > x && p[0] < x + 1.0 && p[1] > y && p[1] < y + 1.0)
+            {
+                Cover::Partial
+            } else {
+                Cover::None
+            });
+        }
+    }
+    cover
 }
 
 impl StagedNative {
@@ -263,23 +397,63 @@ impl StagedNative {
             .filter(|area| !area.is_empty())
             .collect();
         let fallback_area = self.fallback.area();
+        let under = self
+            .under
+            .as_ref()
+            .filter(|under| under.area() == fallback_area);
+        let cover = if under.is_some() {
+            coverage(&self.picture, &self.mapping)
+        } else {
+            Vec::new()
+        };
         let mut hidden = Vec::new();
+        let mut underlays = Vec::new();
         for y in visible.y..visible.bottom() {
             let mut start = None;
+            let mut under_start = None;
             for x in visible.x..visible.right() {
                 let point = Point::new(x, y);
-                let owned = fallback_area.contains(point)
-                    && self
-                        .owned
+                let state = if fallback_area.contains(point) {
+                    self.owned
                         .get(
                             usize::from(y - fallback_area.y) * usize::from(fallback_area.width)
                                 + usize::from(x - fallback_area.x),
                         )
                         .copied()
-                        .unwrap_or(false);
-                let hide = !owned
-                    || !self.fallback.same_cell_at(buffer, point)
-                    || later.iter().any(|area| area.contains(point));
+                        .unwrap_or(TOUCHED)
+                } else {
+                    TOUCHED
+                };
+                let owned = state == OWNED;
+                let edge = cover
+                    .get(
+                        usize::from(y - visible.y) * usize::from(visible.width)
+                            + usize::from(x - visible.x),
+                    )
+                    .is_some_and(|cover| *cover == Cover::Partial);
+                let occluded = later.iter().any(|area| area.contains(point));
+                let kept = fallback_area.contains(point)
+                    && self.fallback.same_cell_at(buffer, point)
+                    && !occluded;
+                let narrow = |cells: &Buffer| {
+                    cells
+                        .get(point)
+                        .is_some_and(|cell| cell.width() == 1 && !cell.is_wide_continuation())
+                };
+                let (hide, underlay) = match under {
+                    // An edge cell the fallback left alone, still holding the cell that was
+                    // under the draw: the picture is drawn over it.
+                    Some(under) if edge && state == UNTOUCHED => {
+                        (occluded || !under.same_cell_at(buffer, point), false)
+                    }
+                    _ if !kept => (true, false),
+                    // An edge cell the fallback replaced: the cell it replaced shows beside the
+                    // picture (when both are narrow, so no wide glyph is split).
+                    Some(under) if owned && edge => {
+                        (false, narrow(under) && narrow(&self.fallback))
+                    }
+                    _ => (!owned, false),
+                };
                 match (hide, start) {
                     (true, None) => start = Some(x),
                     (false, Some(from)) => {
@@ -288,17 +462,33 @@ impl StagedNative {
                     }
                     _ => {}
                 }
+                match (underlay, under_start) {
+                    (true, None) => under_start = Some(x),
+                    (false, Some(from)) => {
+                        underlays.push(Rect::new(from, y, x - from, 1));
+                        under_start = None;
+                    }
+                    _ => {}
+                }
             }
             if let Some(from) = start {
                 hidden.push(Rect::new(from, y, visible.right() - from, 1));
             }
+            if let Some(from) = under_start {
+                underlays.push(Rect::new(from, y, visible.right() - from, 1));
+            }
         }
+        let under = (!underlays.is_empty())
+            .then(|| under.map(|under| std::sync::Arc::new(under.clone())))
+            .flatten();
         NativePicture {
             picture: self.picture.clone(),
             mapping: self.mapping,
             path: self.path,
             image_boundary: self.image_boundary.saturating_add(images_before),
             hidden,
+            underlays,
+            under,
         }
     }
 }
@@ -677,7 +867,7 @@ impl ReferenceFrame {
 /// The reference native presenter: presents a [`PreparedPresentation`] to pixels.
 ///
 /// It declares its capabilities like any presenter. The cell grid is drawn by the [`ReferenceRasterizer`] rules; each native draw the
-/// capabilities cover is drawn through [`warp_picture`] (for [`PicturePath::Native`], standing in
+/// capabilities cover is drawn over its [`NativePicture::underlays`] through [`warp_picture`] (for [`PicturePath::Native`], standing in
 /// for a GPU quad or a CSS transform; for [`PicturePath::Pixels`], the pixel fallback itself).
 /// Images are not drawn. Deterministic, for tests.
 #[derive(Debug, Clone)]
@@ -742,6 +932,23 @@ impl<R: PictureRasterizer> ReferencePresenter<R> {
             };
             if !declared {
                 continue;
+            }
+            for run in draw.underlays() {
+                for x in run.x..run.right() {
+                    let point = Point::new(x, run.y);
+                    if let Some(cell) = draw.under_cell(point) {
+                        self.cells.paint_cell(
+                            &mut image,
+                            metrics,
+                            u32::from(x - area.x) * u32::from(metrics.cell_width),
+                            u32::from(run.y - area.y) * u32::from(metrics.cell_height),
+                            1,
+                            cell.symbol.as_str(),
+                            cell.style,
+                            true,
+                        );
+                    }
+                }
             }
             let texture = self.rasterizer.rasterize(draw.picture(), metrics);
             let warped = warp_picture(&texture, draw, metrics);

@@ -132,8 +132,9 @@ pub struct NativeOp {
     pub projection: crate::projection::Projection,
     pub at: LocalRect,
     pub fallback: Arc<Buffer>,
-    /// Per cell of `at` (row-major), whether the resampler replaced it outright.
-    pub owned: Arc<[bool]>,
+    /// Per cell of `at` (row-major), what the resampler did to it
+    /// ([`crate::native_picture::UNTOUCHED`], `TOUCHED`, or `OWNED`: replaced outright).
+    pub owned: Arc<[u8]>,
 }
 
 impl PartialEq for NativeOp {
@@ -267,6 +268,10 @@ pub enum Op {
         y: i64,
     },
     NativePicture(Box<NativeOp>),
+    /// The frame cells under a native draw about to be resampled into `LocalRect`, captured
+    /// before its fallback cells replace them (see [`crate::native_picture`]): replayed before
+    /// the cells it precedes, so a replay captures what lies under it in the replaying frame.
+    NativeUnder(LocalRect),
 }
 
 impl Op {
@@ -332,6 +337,7 @@ impl Op {
                     + native.owned.len()
             }
             Self::DrawPicture { .. }
+            | Self::NativeUnder(_)
             | Self::SetCell { .. }
             | Self::ReplaceCell { .. }
             | Self::ReplaceAsciiRun { .. }

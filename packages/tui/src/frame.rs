@@ -105,7 +105,13 @@ pub struct Frame<'buffer> {
     picture_capabilities: crate::native_picture::PictureCapabilities,
     /// Projected pictures staged for the presenter to draw itself, in paint order.
     native_pictures: Vec<crate::native_picture::StagedNative>,
+    /// The cells under native draws about to be resampled (terminal rectangle and its cells),
+    /// taken by the draw staged after them.
+    native_unders: Vec<(Rect, Buffer)>,
 }
+
+/// The most captures of cells under native draws a frame keeps waiting for their draws.
+const MAX_NATIVE_UNDERS: usize = 64;
 
 /// A paint read the presentation clock ([`crate::paint::PaintCx::clock`],
 /// [`crate::paint::PaintCx::layout_cx`]).
@@ -449,6 +455,7 @@ impl<'buffer> Frame<'buffer> {
             picture_cache: None,
             picture_capabilities: crate::native_picture::PictureCapabilities::CELLS_ONLY,
             native_pictures: Vec::new(),
+            native_unders: Vec::new(),
         }
     }
 
@@ -481,6 +488,37 @@ impl<'buffer> Frame<'buffer> {
     /// Stage a native draw (see [`crate::paint::PaintCx`]'s projected draws).
     pub(crate) fn stage_native_picture(&mut self, staged: crate::native_picture::StagedNative) {
         self.native_pictures.push(staged);
+    }
+
+    /// Keep a copy of the cells of `area` (terminal cells inside the frame), the cells under a
+    /// native draw about to be resampled there, for the draw staged after it.
+    pub(crate) fn capture_native_under(&mut self, area: Rect) {
+        let area = area.intersection(self.buffer.area());
+        if area.is_empty() {
+            return;
+        }
+        // Each capture is taken by the draw right after it; the bound only guards a paint
+        // that captures without staging.
+        if self.native_unders.len() >= MAX_NATIVE_UNDERS {
+            self.native_unders.remove(0);
+        }
+        let under = Buffer::region_of(self.buffer, area, area);
+        self.native_unders.push((area, under));
+    }
+
+    /// The cells captured under a native draw covering `area` (the most recent capture that
+    /// contains it), with every earlier capture dropped.
+    pub(crate) fn take_native_under(&mut self, area: Rect) -> Option<Buffer> {
+        let index = self
+            .native_unders
+            .iter()
+            .rposition(|(captured, _)| captured.intersection(area) == area)?;
+        let (captured, under) = self.native_unders.drain(..=index).next_back()?;
+        Some(if captured == area {
+            under
+        } else {
+            Buffer::region_of(&under, area, area)
+        })
     }
 
     /// Take the staged native draws.
