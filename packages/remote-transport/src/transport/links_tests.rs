@@ -1,6 +1,9 @@
 //! Connecting links to hosts that refuse them.
 use super::*;
 use bmux_test_support::wait::HANG_GUARD;
+use switchy_connect::policy::RoutePolicy;
+use switchy_connect::pool::LinkPool;
+use switchy_connect::{Connector, ConnectorConfig};
 use switchy_p2p::{NO_APPLICATION_PROTOCOL, SecretKey};
 
 /// A route to a host whose links are off: it refuses the protocol at once.

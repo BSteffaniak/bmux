@@ -64,18 +64,18 @@ pub use switchy_connect::Link;
 use switchy_connect::admission::{
     Admission, Admitted, Credential, Credentialed, PeerInfo, Refusal as Refused,
 };
+use switchy_connect::fed::{FedBackend, Feed};
 use switchy_connect::homes::Homes;
 use switchy_connect::logging::LinkLog;
+use switchy_connect::node::{Node, NodeBuilder, Task};
 use switchy_connect::observe::BackendReport;
 pub use switchy_connect::observe::{ConnectorReport, LinkReport, ResumableReport};
 use switchy_connect::p2p::P2pSession;
-use switchy_connect::policy::RoutePolicy;
-use switchy_connect::pool::{Dial, DialRefusal, LinkPool, PoolError};
+use switchy_connect::pool::{Dial, DialRefusal, PoolError};
 use switchy_connect::resume::{KindId, ResumeConfig};
-use switchy_connect::{Backend, Channel, Connector, ConnectorConfig, DialContext};
+use switchy_connect::{Backend, Channel, DialContext};
 use switchy_p2p::{
-    AddrHint, CloseReason, ConnectError, Detail, Endpoint as _, EndpointEvent, Observer, PeerAddr,
-    PeerId, TransportLimits,
+    AddrHint, CloseReason, ConnectError, EndpointEvent, Observer, PeerAddr, PeerId, TransportLimits,
 };
 
 /// The ALPN of a link's channels: `switchy-link/1:bmux/session/2`.
@@ -264,8 +264,9 @@ pub fn peer_addr(route: &HostRoute) -> PeerAddr {
 }
 
 /// How quickly links measure their routes and move off a throttled one:
-/// overrides of [`RoutePolicy`]'s timing and its throttle meter, every
-/// field left `None` keeping the production default.
+/// overrides of [`RoutePolicy`](switchy_connect::policy::RoutePolicy)'s
+/// timing and its throttle meter, every field left `None` keeping the
+/// production default.
 ///
 /// The defaults catch a relay's rate limit within seconds of load and
 /// hold a caught route for a minute. Tests that throttle a relay on
@@ -274,13 +275,6 @@ pub fn peer_addr(route: &HostRoute) -> PeerAddr {
 /// host, for an attach) is the one that catches the throttle, and the
 /// dialer moves the link.
 pub use switchy_connect::policy::RoutePolicyOverrides;
-
-/// The routes a policy prefers, in order: its homes, the primary first.
-fn policy(homes: &Homes, tuning: &RoutePolicyOverrides) -> RoutePolicy {
-    let mut policy = tuning.apply(RoutePolicy::default());
-    policy.criteria.extend(homes.prefer(1.0));
-    policy
-}
 
 /// How links' events are logged: what changes a link's routes (switches
 /// with their reason, routes closed or refused, throttling; info), routes
@@ -295,13 +289,19 @@ fn link_log() -> LinkLog {
         .with_prefix("connections.link")
 }
 
-/// A log of every event the link records (see [`link_log`]), until the
-/// link closes.
-fn watch_link(link: &Link) {
-    drop(rt::spawn_named(
-        "remote-link-events",
-        link_log().follow(link),
-    ));
+/// What both sides' nodes share: the link log ([`link_log`]) following
+/// every link until it closes, each on a `remote-link-events` task, and
+/// resumable streams as [`resume_config`] says, over the policy `tuning`
+/// overrides.
+fn node<K>(secret: &quic::SecretKey, tuning: &RoutePolicyOverrides) -> NodeBuilder<K>
+where
+    K: Eq + std::hash::Hash + Clone + Send + Sync + 'static,
+{
+    NodeBuilder::new(connector_secret(secret))
+        .policy_overrides(*tuning)
+        .resume(resume_config())
+        .link_log(link_log())
+        .spawner(|task: Task| drop(rt::spawn_named("remote-link-events", task)))
 }
 
 /// `direct`, `relay` or `unknown` for the link's current route, with its
@@ -488,10 +488,10 @@ impl HostLink {
 }
 
 /// The connecting side's links: one endpoint per home, and one link per
-/// host over all of them (a [`LinkPool`] keyed by host key).
+/// host over all of them (a `switchy_connect` node, its pool keyed by host
+/// key).
 pub struct Dialer {
-    pool: LinkPool<quic::PublicKey>,
-    homes: Homes,
+    node: Node<quic::PublicKey>,
     limits: TransportLimits,
 }
 
@@ -499,7 +499,7 @@ impl std::fmt::Debug for Dialer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Dialer")
-            .field("connector", self.pool.connector())
+            .field("connector", self.node.connector())
             .finish_non_exhaustive()
     }
 }
@@ -520,58 +520,40 @@ impl Dialer {
         limits: TransportLimits,
         tuning: &RoutePolicyOverrides,
     ) -> Self {
-        let backends: Vec<Arc<dyn Backend>> = backends
-            .into_iter()
-            .map(|inner| {
+        // Routes are preferred by their home's place, the primary first.
+        let node = node(session, tuning)
+            .homes(homes)
+            .backends(backends.into_iter().map(|inner| {
                 Arc::new(HomeBackend {
                     inner,
                     device: device.clone(),
                     endpoint_id: session.public(),
                 }) as Arc<dyn Backend>
-            })
-            .collect();
-        let connector = Connector::new(
-            ConnectorConfig {
-                secret: connector_secret(session),
-                protocols: Vec::new(),
-                policy: policy(&homes, tuning),
-            },
-            backends,
-        )
-        .with_resume(resume_config());
-        let pool = LinkPool::new(connector)
-            .with_unsupported_memory(LINKLESS_RECHECK)
-            .with_fallback(|host: &quic::PublicKey, refusal: &DialRefusal| {
+            }))
+            .unsupported_memory(LINKLESS_RECHECK)
+            .fallback(|host: &quic::PublicKey, refusal: &DialRefusal| {
                 if matches!(refusal, DialRefusal::Unsupported) {
                     switchy_log::info!(host = %host.fmt_short(), "connections.dial.linkless_host");
                 }
             })
-            .on_link(|_: &quic::PublicKey, link: &Link| watch_link(link));
-        Self {
-            pool,
-            homes,
-            limits,
-        }
-    }
-
-    /// Where to dial `route`'s host: its addresses, its saved relay, and
-    /// every home's own relays (bmux's, under `auto`).
-    fn addr(&self, route: &HostRoute) -> PeerAddr {
-        self.homes.addr(peer_addr(route))
+            .build();
+        Self { node, limits }
     }
 
     /// The link to `route`'s host, dialing one when there is none or the
-    /// last one closed (concurrent callers share one dial).
+    /// last one closed (concurrent callers share one dial): at its
+    /// addresses, its saved relay, and every home's own relays (bmux's,
+    /// under `auto`).
     ///
     /// # Errors
     /// Fails when no home reaches the host within `timeout`, the host
     /// refuses the link ALPN ([`unsupported`]) or this device
     /// ([`close_code`]).
     pub async fn link(&self, route: &HostRoute, timeout: Duration) -> Result<Arc<HostLink>> {
-        let dial = Dial::new(self.addr(route), SESSION_V2_ALPN)
+        let dial = Dial::new(peer_addr(route), SESSION_V2_ALPN)
             .with_limits(self.limits)
             .with_timeout(timeout);
-        match self.pool.link(route.host_key, dial).await {
+        match self.node.dial(route.host_key, dial).await {
             Ok(link) => Ok(Arc::new(HostLink::new(link))),
             Err(PoolError::TimedOut(_)) => Err(bmux_error::err!(
                 "the host did not answer within {}s",
@@ -583,13 +565,14 @@ impl Dialer {
 
     /// Forget `route`'s link, when it is `link`.
     pub fn forget(&self, route: &HostRoute, link: &HostLink) {
-        self.pool.forget(&route.host_key, &link.link);
+        self.node.pool().forget(&route.host_key, &link.link);
     }
 
     /// The link to `route`'s host, if one is up.
     #[must_use]
     pub fn existing(&self, route: &HostRoute) -> Option<Arc<HostLink>> {
-        self.pool
+        self.node
+            .pool()
             .existing(&route.host_key)
             .map(|link| Arc::new(HostLink::new(link)))
     }
@@ -597,95 +580,23 @@ impl Dialer {
     /// Live links.
     #[must_use]
     pub fn live_links(&self) -> usize {
-        self.pool.live_links()
+        self.node.pool().live_links()
     }
 
     /// Everything about the connector now: each home's endpoint, every
     /// link with its routes and their scores, counters, recent events.
     #[must_use]
     pub fn report(&self) -> ConnectorReport {
-        self.pool.connector().report()
+        self.node.report()
     }
 
     /// Close every link and endpoint.
     pub async fn close(&self) {
-        self.pool.close(u64::from(close::DONE), b"released").await;
+        self.node.close(u64::from(close::DONE), b"released").await;
     }
 }
 
 // ---- Host side ------------------------------------------------------------------
-
-/// One host endpoint as a backend of the host's connector. The listener
-/// owns the endpoint (its ALPNs, its accept loop and admission): it hands
-/// each admitted link channel over, and the backend never dials.
-struct HostBackend {
-    name: String,
-    endpoint: P2pEndpoint,
-    channels: mpsc::UnboundedSender<Channel>,
-    accepted: switchy_async::sync::Mutex<mpsc::UnboundedReceiver<Channel>>,
-}
-
-#[async_trait]
-impl Backend for HostBackend {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn can_reach(&self, _addr: &PeerAddr) -> bool {
-        false
-    }
-
-    fn local_hints(&self) -> Vec<AddrHint> {
-        self.endpoint.addr().hints
-    }
-
-    fn reachability(&self, _addr: &PeerAddr) -> std::result::Result<Vec<AddrHint>, String> {
-        Err("a host does not dial".to_owned())
-    }
-
-    fn observer(&self) -> Option<Observer<EndpointEvent>> {
-        Some(self.endpoint.observer())
-    }
-
-    fn report(&self) -> BackendReport {
-        let status = self.endpoint.status();
-        let mut details = self.endpoint.details();
-        details.insert(
-            "bound".to_owned(),
-            Detail::List(status.bound.iter().copied().map(Detail::Addr).collect()),
-        );
-        BackendReport {
-            name: self.name.clone(),
-            hints: status.addr.hints,
-            relays: status.relays,
-            details,
-            history: self.endpoint.observer().history(),
-        }
-    }
-
-    async fn dial(
-        &self,
-        _addr: &PeerAddr,
-        _protocol: &[u8],
-        _limits: &TransportLimits,
-        _context: &DialContext,
-    ) -> std::result::Result<Channel, ConnectError> {
-        Err(ConnectError::dial("a host does not dial"))
-    }
-
-    async fn accept(&self) -> Option<Channel> {
-        self.accepted.lock().await.recv().await
-    }
-
-    fn set_protocols(&self, _protocols: &[Vec<u8>]) -> io::Result<()> {
-        // The listener sets the endpoint's ALPNs.
-        Ok(())
-    }
-
-    async fn close(&self) {
-        self.accepted.lock().await.close();
-    }
-}
 
 /// One client endpoint key's channels: the device they speak for, and each
 /// live channel's connection by the home it came in on.
@@ -846,12 +757,15 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// The host side of links: a connector over the host's endpoints, fed the
-/// link channels the listener admitted, each put to [`DeviceAdmission`]
-/// before it joins a link.
+/// The host side of links: a `switchy_connect` node over the host's
+/// endpoints.
+///
+/// Each endpoint is a backend the listener feeds the link channels it
+/// admitted (the listener owns the endpoint: its ALPNs, its accept loop and
+/// admission), each put to [`DeviceAdmission`] before it joins a link.
 pub struct LinkHost {
-    connector: Connector,
-    backends: Vec<Arc<HostBackend>>,
+    node: Node,
+    feeds: Vec<(String, Feed)>,
     devices: Arc<Devices>,
 }
 
@@ -859,7 +773,7 @@ impl std::fmt::Debug for LinkHost {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("LinkHost")
-            .field("connector", &self.connector)
+            .field("connector", self.node.connector())
             .finish_non_exhaustive()
     }
 }
@@ -877,38 +791,22 @@ impl LinkHost {
         tuning: &RoutePolicyOverrides,
         forwarding: bool,
     ) -> Self {
-        let backends: Vec<Arc<HostBackend>> = endpoints
-            .iter()
-            .map(|(name, endpoint)| {
-                let (channels, accepted) = mpsc::unbounded_channel();
-                Arc::new(HostBackend {
-                    name: (*name).to_owned(),
-                    endpoint: P2pEndpoint::new(endpoint.clone()),
-                    channels,
-                    accepted: switchy_async::sync::Mutex::new(accepted),
-                })
-            })
-            .collect();
         let devices = Arc::<Devices>::default();
-        let connector = Connector::new(
-            ConnectorConfig {
-                secret: connector_secret(secret),
-                protocols: vec![SESSION_V2_ALPN.to_vec()],
-                policy: tuning.apply(RoutePolicy::default()),
-            },
-            backends
-                .iter()
-                .map(|backend| Arc::clone(backend) as Arc<dyn Backend>)
-                .collect(),
-        )
-        .with_resume(resume_config())
-        .with_admission(DeviceAdmission {
-            devices: Arc::clone(&devices),
-            forwarding,
-        });
+        let mut feeds = Vec::with_capacity(endpoints.len());
+        let mut node = node(secret, tuning)
+            .protocol(SESSION_V2_ALPN)
+            .admission(DeviceAdmission {
+                devices: Arc::clone(&devices),
+                forwarding,
+            });
+        for (name, endpoint) in endpoints {
+            let (backend, feed) = FedBackend::over(*name, P2pEndpoint::new(endpoint.clone()));
+            node = node.backend(backend);
+            feeds.push(((*name).to_owned(), feed));
+        }
         Self {
-            connector,
-            backends,
+            node: node.build(),
+            feeds,
             devices,
         }
     }
@@ -930,10 +828,10 @@ impl LinkHost {
         device: quic::PublicKey,
         permit: impl Send + 'static,
     ) -> std::result::Result<(), Refusal> {
-        let backend = self
-            .backends
+        let (_, feed) = self
+            .feeds
             .iter()
-            .find(|backend| backend.name == home)
+            .find(|(name, _)| name == home)
             .ok_or(Refusal::Closed)?;
         // The host's endpoints grant each connection this credit: the
         // link keeps its resumable streams within it.
@@ -945,9 +843,8 @@ impl LinkHost {
             device,
             connection: connection.clone(),
         });
-        if backend
-            .channels
-            .send(Channel::Session(Box::new(Credentialed::new(
+        if feed
+            .offer(Channel::Session(Box::new(Credentialed::new(
                 Box::new(session),
                 proof,
             ))))
@@ -965,7 +862,7 @@ impl LinkHost {
     /// The next new link; `None` once links are no longer served.
     pub async fn accept(&self) -> Option<AcceptedLink> {
         loop {
-            let link = self.connector.accept().await?;
+            let link = self.node.connector().accept().await?;
             let device = link
                 .grant()
                 .and_then(|grant| grant.get::<quic::PublicKey>().copied());
@@ -974,6 +871,7 @@ impl LinkHost {
                 link.close(u64::from(close::DONE), b"no channel left");
                 continue;
             };
+            self.node.watch(&link);
             return Some(AcceptedLink::new(link, device));
         }
     }
@@ -989,12 +887,12 @@ impl LinkHost {
     /// Everything about the host's links now.
     #[must_use]
     pub fn report(&self) -> ConnectorReport {
-        self.connector.report()
+        self.node.report()
     }
 
     /// Close every link (the endpoints stay the listener's).
     pub async fn close(&self) {
-        self.connector.close().await;
+        self.node.close(u64::from(close::DONE), b"released").await;
     }
 }
 
@@ -1015,8 +913,7 @@ impl std::fmt::Debug for AcceptedLink {
 }
 
 impl AcceptedLink {
-    fn new(link: Link, device: quic::PublicKey) -> Self {
-        watch_link(&link);
+    const fn new(link: Link, device: quic::PublicKey) -> Self {
         Self {
             link: HostLink::new(link),
             device,
