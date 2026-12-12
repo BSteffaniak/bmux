@@ -150,17 +150,23 @@ impl OrbitCamera {
             f64::from(size.width / 2),
             f64::from(size.height / 2),
         );
-        // At scale 1 a column spans one column: fx · column / z = 1.
-        let fy = f64::from(viewport.height) / 2.0 / libm::tan(self.fov_y / 2.0);
+        // At scale 1 a column spans one column: fx · column / z = 1, with the field of view
+        // the camera draws with (clamped as `camera()` clamps it).
+        let fov = self.camera().sanitized().fov_y;
+        let fy = f64::from(viewport.height) / 2.0 / libm::tan(fov / 2.0);
         let exact = fy * world.aspect() * placement.column;
         let fits = size.width <= viewport.width && size.height <= viewport.height;
-        self.distance = if fits {
+        let distance = if fits {
             exact
         } else {
             let (w, h) = (f64::from(size.width), f64::from(size.height));
             let scale = (f64::from(viewport.width) / w).min(f64::from(viewport.height) / h);
             exact / scale
         };
+        // An empty viewport or an invalid cell aspect has no such distance: keep the current one.
+        if distance.is_finite() && distance > 0.0 {
+            self.distance = distance;
+        }
         true
     }
 }
@@ -190,7 +196,11 @@ fn bounding_sphere(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, f64)> {
 
 /// The distance at which a sphere of `radius` fits a viewport with field of view `fov_y`.
 fn fit_distance(radius: f64, fov_y: f64, viewport: Rect, aspect: f64) -> f64 {
-    let fov = fov_y.clamp(MIN_FOV, MAX_FOV);
+    let fov = if fov_y.is_finite() {
+        fov_y.clamp(MIN_FOV, MAX_FOV)
+    } else {
+        Camera::DEFAULT_FOV
+    };
     let tan_y = libm::tan(fov / 2.0);
     let height = f64::from(viewport.height.max(1));
     let width = f64::from(viewport.width.max(1));

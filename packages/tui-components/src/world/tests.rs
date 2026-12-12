@@ -820,3 +820,57 @@ fn routing_goes_by_identity_when_the_world_was_rebuilt_in_another_order() {
     assert!(!routed.consumed());
     assert_eq!(state.selected[1].get(), None);
 }
+
+#[test]
+fn face_keeps_a_sane_distance_for_any_field_of_view() {
+    let state = State::default();
+    let world = state.single(head_on());
+    let clamped = {
+        let mut orbit = OrbitCamera {
+            fov_y: MAX_FOV,
+            ..OrbitCamera::DEFAULT
+        };
+        assert!(orbit.face(&world, SurfaceId(0), VIEWPORT));
+        orbit.distance
+    };
+    for fov_y in [
+        0.0,
+        -1.0,
+        std::f64::consts::PI,
+        4.0,
+        f64::NAN,
+        f64::INFINITY,
+    ] {
+        let mut orbit = OrbitCamera {
+            fov_y,
+            ..OrbitCamera::DEFAULT
+        };
+        assert!(orbit.face(&world, SurfaceId(0), VIEWPORT));
+        assert!(
+            orbit.distance.is_finite() && orbit.distance > 0.0,
+            "{fov_y}: {}",
+            orbit.distance
+        );
+        if fov_y >= MAX_FOV && fov_y.is_finite() {
+            // Drawn with the clamped field of view, so faced at its distance.
+            assert!((orbit.distance - clamped).abs() < 1e-9, "{fov_y}");
+        }
+        // The eye is in front of the surface.
+        let layout = world.layout(&orbit.camera(), VIEWPORT);
+        assert!(layout.surface(SurfaceId(0)).is_some(), "{fov_y}");
+    }
+    // An invalid cell aspect keeps the distance.
+    for aspect in [0.0, f64::NAN] {
+        let bad = World::new("bad")
+            .cell_aspect(aspect)
+            .with(Surface::component(
+                SurfaceId(0),
+                head_on(),
+                SIZE,
+                state.rows(1),
+            ));
+        let mut orbit = OrbitCamera::DEFAULT;
+        assert!(orbit.face(&bad, SurfaceId(0), VIEWPORT));
+        assert!((orbit.distance - OrbitCamera::DEFAULT.distance).abs() < 1e-12);
+    }
+}
