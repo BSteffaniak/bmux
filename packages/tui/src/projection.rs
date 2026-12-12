@@ -159,9 +159,10 @@ impl Quad {
 
 /// A validated local-to-root transform; see the module documentation.
 ///
-/// Equality compares the encoding: projections built by the matrix constructors have no
-/// pivot or offset and compare by their normalised matrix.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Equality compares the map, not its encoding: two projections are equal when their
+/// classes and whole matrices ([`Self::matrix`]) are, however they were built (an
+/// [`Self::offset`] equals the [`Self::translate`] by the same whole cells).
+#[derive(Debug, Clone, Copy)]
 pub struct Projection {
     /// The normalised matrix applied between the exact translations.
     matrix: [f64; 9],
@@ -173,6 +174,21 @@ pub struct Projection {
     pre: [f64; 2],
     /// Exact offset added after `matrix`.
     post: [f64; 2],
+}
+
+impl PartialEq for Projection {
+    // Exact comparisons: equal maps have identical normalised matrices.
+    #[allow(clippy::float_cmp)]
+    fn eq(&self, other: &Self) -> bool {
+        if self.class != other.class {
+            return false;
+        }
+        let same_encoding = self.matrix == other.matrix
+            && self.kernel == other.kernel
+            && self.pre == other.pre
+            && self.post == other.post;
+        same_encoding || self.matrix() == other.matrix()
+    }
 }
 
 impl Default for Projection {

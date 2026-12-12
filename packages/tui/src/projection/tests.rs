@@ -662,3 +662,26 @@ fn parts_keep_a_projective_horizon() {
     assert_eq!(projection.project([-4.0, 0.0]), None);
     assert_eq!(projection.unproject([1.0, 1.0]), Some([-2.0, 0.0]));
 }
+
+#[test]
+fn equality_compares_the_map_not_its_encoding() {
+    // The same whole-cell translation, held as an offset or in the matrix.
+    for (dx, dy) in [(0, 0), (3, 4), (-7, 2), (1 << 20, -(1 << 20))] {
+        #[allow(clippy::cast_precision_loss)] // Small whole numbers convert exactly.
+        let translate = Projection::translate(dx as f64, dy as f64).unwrap();
+        assert_eq!(Projection::offset(dx, dy), translate);
+        assert_eq!(Projection::IDENTITY.offset_by(dx, dy), translate);
+        assert_eq!(Projection::IDENTITY.child(dx, dy), translate);
+    }
+    // The same camera, pivoted or plain.
+    let camera = Projection::scale_from(2.0, [3.0, 4.0], [10.0, 10.0]).unwrap();
+    let plain = Projection::from_affine([2.0, 0.0, 4.0, 0.0, 2.0, 2.0]).unwrap();
+    assert_eq!(camera, plain);
+    assert_eq!(
+        Projection::scale(2.0).unwrap().child(1, 1),
+        Projection::from_affine([2.0, 0.0, 2.0, 0.0, 2.0, 2.0]).unwrap()
+    );
+    // Different maps stay different.
+    assert_ne!(Projection::offset(3, 4), Projection::offset(4, 3));
+    assert_ne!(camera, Projection::scale(2.0).unwrap());
+}
