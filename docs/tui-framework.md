@@ -77,13 +77,16 @@ virtualized document exceed terminal coordinate limits. Conversion to terminal
 rectangles happens only where content intersects a visible boundary.
 
 Nested components use local coordinates. `PaintCx` and `EventCx` carry the
-current projection (`bmux_tui::projection::Projection`, reported by their
-`projection()`) and effective clip. The projection is one value for painting,
-input and metadata: an integer translation, kept as integers (the fast path),
-or a uniform scale, affine map or homography. `PaintCx::paint_projected` paints
-a subtree through any projection (directly for an integer translation,
-recorded and resampled otherwise) and `EventCx::with_projection` routes events
-through one. Every projected channel follows the same transform and clip:
+current integer translation (reported as a `bmux_tui::projection::Projection`
+by their `projection()`) and effective clip. A subtree drawn through any other
+projection (a uniform scale, affine map or homography) does not get a context
+of that class: `PaintCx::paint_projected` paints it directly for an integer
+translation and records and resamples it otherwise, and
+`EventCx::with_projection(projection, clip, event, f)` routes an integer
+translation as a child and otherwise localizes the event (the pointer moves to
+the child's local cell drawn under it) and routes it in the child's local
+cells, so every rectangle lookup stays exact. Every projected channel follows
+the same transform and clip:
 
 - cells and wide glyph continuations;
 - cursor ownership and visibility;

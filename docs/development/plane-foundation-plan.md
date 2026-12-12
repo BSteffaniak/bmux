@@ -466,10 +466,13 @@ bit for bit: `PictureMapping`'s `M⁻¹(t − origin)` and `M(p) + origin`, and 
   and adds `pre` the same way. `project` and `unproject` (the checked forms, which refuse points
   behind a projective horizon) test `w` at `p − pre`.
 - **Matrix and equality.** `matrix()` returns the combined, normalised matrix (it is no longer
-  `const`); without parts it is `M`, as before. Equality compares the encoding. The matrix
-  constructors (`from_matrix`, `from_affine`, `translate`, `scale`, `scale_xy`, `scale_about`,
-  `rotate`, `skew`, `quad_to_quad`) build projections without parts, so they validate, classify,
-  compare and evaluate exactly as before.
+  `const`); without parts it is `M`, as before. Equality compares the map, not the encoding: two
+  projections are equal when their classes and combined matrices are, so `offset(3, 4)` equals
+  `translate(3.0, 4.0)` and a pivoted camera equals the plain matrix of the same map (where the
+  combined matrices round alike), and `PictureMapping`s built either way compare equal. The
+  matrix constructors (`from_matrix`, `from_affine`, `translate`, `scale`, `scale_xy`,
+  `scale_about`, `rotate`, `skew`, `quad_to_quad`) build projections without parts, so they
+  validate, classify, compare and evaluate exactly as before.
 - **Composition.** `offset_by(dx, dy)` (the projection followed by a whole-cell translation: `post`
   grows) and `child(dx, dy)` (a whole-cell translation followed by the projection, for a child
   placed at `(dx, dy)`: `pre` shrinks) are exact and infallible and never change the class.
@@ -486,8 +489,9 @@ Integer translation stays integers wherever it is hot:
 - `PaintCx` keeps its origin as `i32`/`i64` fields: that origin *is* the integer-translate class,
   unboxed. Every cell write, clip and metadata registration is unchanged, with no float.
   `PaintCx::projection()` reports the origin as a projection (`Projection::offset`).
-- `EventCx` keeps its translation as integers and holds a projection only below a
-  `with_projection` that is not an integer translation (one routing through a resampled picture).
+- `EventCx` keeps its translation as integers and never holds another class: below a
+  `with_projection` that is not an integer translation it localizes the event instead (see
+  below), so it is the same size as before F2 and every lookup is the integer arithmetic it was.
 - Drawing a picture through a projection asks `Projection::translation()`, which answers the whole
   cells of an integer translation (`None` for any other class); those draws take F3's exact replay,
   as before.
@@ -508,12 +512,19 @@ Integer translation stays integers wherever it is hot:
   sample, anchor, covered cell and visible rectangle is computed through it, and no origin
   arithmetic remains. `projection()` returns the projection to the drawing context by value (it
   returned a reference), and `origin()` is kept.
-- `EventCx`: added `with_projection(projection, clip, f)` and `projection()`. Below a projection
-  that is not an integer translation, `local_point` returns the local cell a terminal cell's centre
-  samples (as `PictureMapping::to_local`), `visible_rect` and `find_visible_rect` the cells
-  sampling a rectangle on an axis-aligned grid and the cells covering its projection otherwise (as
-  the resampler registers hit regions), and `with_child` and `with_transform` compose whole-cell
-  placements into the projection with `child`. Above one, nothing changed.
+- `EventCx`: added `with_projection(projection, clip, event, f)` and `projection()`. An integer
+  translation routes as `with_transform`, with the event unchanged. Any other class localizes: the
+  pointer moves to the local cell its cell centre samples (what `PictureMapping::to_local` and
+  `forward_mouse` return for the draw), and `f(cx, event)` routes the localized event in the
+  child's local cells, with no translation and a clip that is unbounded for a pointer inside the
+  routing clip and empty otherwise (a captured pointer keeps its local position). Every lookup
+  below it (`visible_rect`, `find_visible_rect`, `local_point`, `with_child`) is then an exact
+  rectangle test in local cells, under rotation, skew and perspective as on an axis-aligned grid;
+  a rectangle test there finds the region the picture's own hit test finds for every visible
+  cell, for every projection class (tested). Nested projections localize in turn, as nested
+  resampled paints sample in turn. A pointer with no local cell (behind a horizon, outside `u16`,
+  or a whole-cell translation beyond `i32`) moves to `(u16::MAX, u16::MAX)` with nothing visible.
+  Above a projection, nothing changed.
 - `ProjectedBounds::from_projection(area, projection)`; `ProjectedBounds::new(area, transform)` is
   `from_projection(area, &transform.projection())`. `GridTransform` stays as the restricted form
   prepared grid fragments carry (a checked scale in thousandths, `Eq`), defined as a projection.
@@ -529,14 +540,13 @@ caller used `Projection::matrix()` in a `const` context. `PaintCx`, `EventCx::wi
 `EventCx::with_child` and `GridTransform` keep their signatures, so the CLI, attach pipeline and
 plugins compile unchanged.
 
-The resample showcase still forwards clicks through `PictureMapping::forward_mouse`. Routing them
-through `EventCx::with_projection` instead was tried and reverted: under its rotation a table's
-rows have overlapping covering rectangles, so a component that finds the row under the pointer
-by rectangle picks the wrong one (`a_click_through_the_rotation_reaches_the_same_row` caught it).
-On an axis-aligned grid the rectangles are the sampled cells and routing through the projection
-is exact (tested against the registered hit regions); under rotation, skew or perspective,
-components that hit-test by rectangle need events localized first, while `local_point` is exact
-under every class.
+The resample showcase routes its clicks through `EventCx::with_projection` with the mapping's
+`terminal_projection()`, in place of `PictureMapping::forward_mouse`, and a click through its
+rotation reaches the same table row as the same click unrotated
+(`a_click_through_the_rotation_reaches_the_same_row`). A first version of `with_projection`
+projected rectangles into terminal space instead of localizing the event; under rotation the
+covering rectangles of neighbouring rows overlapped and that test caught the wrong row, which is
+why events are localized.
 
 ### F2 measurements
 
@@ -604,9 +614,12 @@ unchanged. New tests check that whole-cell offsets evaluate exactly as the origi
 replace, that a pivot evaluates as the camera's formulas, that composed parts agree with their
 combined matrix, that the plane camera's projection equals `to_screen` and `to_world` bit for
 bit, that `ProjectedBounds::new` is bit for bit the earlier formula, that `paint_projected`
-equals drawing a recording of the paint through the same projection, and that event contexts
-below a projection route every visible cell to the local cell it shows and find the hit regions
-the resampler registered.
+equals drawing a recording of the paint through the same projection, that equal maps built
+different ways compare equal, and that event contexts below every class of projection (entered at
+the origin, below a placed child, nested, and beyond the integer fast path) route every visible
+cell to the local cell it shows, where a rectangle test finds the region the picture's hit test
+finds. `EventCx` is the same integer-only structure as before F2 (localizing replaced a held
+projection), so event routing above a projection runs the code it ran on master.
 
 ## F3: pictures
 
