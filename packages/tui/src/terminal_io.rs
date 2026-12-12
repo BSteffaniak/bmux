@@ -446,14 +446,18 @@ pub fn event_from_terminal(event: TerminalEvent) -> Option<Event> {
     }
 }
 
-/// Convert a terminal key event into a BMUX keyboard stroke.
+/// Convert a terminal key event into a BMUX keyboard stroke, in typed
+/// notation (Shift+J is `Char('J')` + Shift; see [`bmux_keyboard::KeyStroke::typed`]).
 #[must_use]
 pub const fn key_from_terminal(key: TerminalKeyEvent) -> Option<bmux_keyboard::KeyStroke> {
     if key_event_is_release(&key) {
         return None;
     }
 
-    key_event_to_stroke(&key)
+    match key_event_to_stroke(&key) {
+        Some(stroke) => Some(stroke.typed()),
+        None => None,
+    }
 }
 
 /// Convert terminal mouse event data.
@@ -540,6 +544,21 @@ mod tests {
 
         assert_eq!(stroke.key, bmux_keyboard::KeyCode::Char('x'));
         assert!(stroke.modifiers.ctrl);
+    }
+
+    #[test]
+    fn converts_shifted_letters_to_typed_notation() {
+        for code in ['J', 'j'] {
+            let key = KeyEvent {
+                code: bmux_terminal::event::KeyCode::Char(code),
+                modifiers: bmux_terminal::event::KeyModifiers::SHIFT,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            };
+            let stroke = key_from_terminal(key).expect("key should convert");
+            assert_eq!(stroke.key, bmux_keyboard::KeyCode::Char('J'));
+            assert!(stroke.modifiers.shift);
+        }
     }
 
     #[test]

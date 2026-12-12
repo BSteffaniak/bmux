@@ -176,16 +176,20 @@ impl BrowserInput {
                     return Err(InputError::TooLarge);
                 }
                 if let Some(key) = key_code(&key, m) {
-                    result.events.push(Event::Key(KeyStroke::with_modifiers(
-                        key,
-                        Modifiers {
-                            ctrl: m.ctrl,
-                            alt: m.alt,
-                            shift: m.shift,
-                            super_key: m.meta,
-                            ..Modifiers::NONE
-                        },
-                    )));
+                    // TUI keys are in typed notation: Ctrl+Shift+J is `J`.
+                    result.events.push(Event::Key(
+                        KeyStroke::with_modifiers(
+                            key,
+                            Modifiers {
+                                ctrl: m.ctrl,
+                                alt: m.alt,
+                                shift: m.shift,
+                                super_key: m.meta,
+                                ..Modifiers::NONE
+                            },
+                        )
+                        .typed(),
+                    ));
                 }
             }
             Self::Focus { focused } => {

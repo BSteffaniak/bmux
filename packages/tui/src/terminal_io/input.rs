@@ -132,6 +132,19 @@ impl Decoder {
         now: Instant,
     ) -> Option<RawInputPacket> {
         use bmux_wipe::Wipe;
+        // Every decoded key leaves through here: report keys in typed
+        // notation (Shift+J is `Char('J')` + Shift), whichever notation the
+        // keyboard decoders produced.
+        let packet = match packet {
+            RawInputPacket::Event(Event::Key(stroke)) => {
+                RawInputPacket::Event(Event::Key(stroke.typed()))
+            }
+            RawInputPacket::Key { stroke, kind } => RawInputPacket::Key {
+                stroke: stroke.typed(),
+                kind,
+            },
+            other => other,
+        };
         let len = self.pending.len();
         self.pending.copy_within(count.., 0);
         self.pending[len - count..].wipe();
@@ -877,6 +890,82 @@ mod tests {
                 assert!(decoder.next(now).unwrap().is_none());
             }
         }
+    }
+
+    /// Shifted letters arrive in typed notation (`J` + Shift) from every
+    /// encoding a terminal may send, and still forward as the same bytes.
+    #[test]
+    fn shifted_letters_arrive_in_typed_notation() {
+        use bmux_keyboard::Modifiers;
+        let mods = |ctrl, alt, shift| Modifiers {
+            ctrl,
+            alt,
+            shift,
+            ..Modifiers::NONE
+        };
+        let now = Instant::now();
+        let cases: &[(&[u8], KeyCode, Modifiers)] = &[
+            // Legacy uppercase byte.
+            (b"J", KeyCode::Char('J'), mods(false, false, true)),
+            // Unshifted letters are unchanged.
+            (b"j", KeyCode::Char('j'), Modifiers::NONE),
+            // Kitty reports the unshifted key with the Shift bit...
+            (b"\x1b[106;2u", KeyCode::Char('J'), mods(false, false, true)),
+            // ...optionally with the shifted key as an alternate.
+            (
+                b"\x1b[106:74;2u",
+                KeyCode::Char('J'),
+                mods(false, false, true),
+            ),
+            // Alt+Shift+R: ESC prefix before the uppercase byte.
+            (b"\x1bR", KeyCode::Char('R'), mods(false, true, true)),
+            // Ctrl+Shift+letter through CSI-u keeps both modifiers and types `K`.
+            (b"\x1b[107;6u", KeyCode::Char('K'), mods(true, false, true)),
+            // Legacy terminals cannot report Shift with Ctrl: Ctrl+Shift+K sends
+            // the same 0x0b as Ctrl+K, so it arrives as Ctrl+`k`.
+            (b"\x0b", KeyCode::Char('k'), mods(true, false, false)),
+        ];
+        for (bytes, key, modifiers) in cases {
+            let mut decoder = Decoder::default();
+            decoder.feed(bytes, now).unwrap();
+            let stroke = KeyStroke::with_modifiers(*key, *modifiers);
+            let packet = decoder.next(now).unwrap();
+            assert_eq!(
+                packet,
+                Some(RawInputPacket::Event(Event::Key(stroke))),
+                "{bytes:?}"
+            );
+            assert!(decoder.next(now).unwrap().is_none());
+            // Forwarding to a pane sends what binding notation sent before.
+            for enhanced in [false, true] {
+                assert_eq!(
+                    bmux_keyboard::encode::encode_key(&stroke, enhanced),
+                    bmux_keyboard::encode::encode_key(&stroke.binding(), enhanced),
+                    "{bytes:?}"
+                );
+            }
+            // The attach conversion agrees with bmux_terminal's own notation.
+            let Some(bmux_terminal::event::Event::Key(converted)) =
+                packet.unwrap().into_terminal_event()
+            else {
+                panic!("{bytes:?} did not convert to a terminal key");
+            };
+            assert_eq!(
+                bmux_terminal::keyboard::key_event_to_stroke(&converted),
+                Some(stroke.binding()),
+                "{bytes:?}"
+            );
+        }
+        // Repeats and releases keep the notation too.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[106;2:2u", now).unwrap();
+        assert_eq!(
+            decoder.next(now).unwrap(),
+            Some(RawInputPacket::Key {
+                stroke: KeyStroke::with_modifiers(KeyCode::Char('J'), mods(false, false, true)),
+                kind: bmux_keyboard::csi_u::KeyEventKind::Repeat,
+            })
+        );
     }
 
     #[test]

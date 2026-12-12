@@ -316,20 +316,17 @@ impl Decoder {
             if decoded.consumed == 1 {
                 return Err(LinuxInputError::Protocol);
             }
-            let event = Event::Key(decoded.stroke);
+            let event = Event::Key(decoded.stroke.typed());
             self.consume(decoded.consumed);
             return Ok(Some(event));
         }
         if bytes[0].is_ascii() {
-            let (mut stroke, mut raw) = legacy::decode_single(bytes[0]);
-            // TUI Char denotes the produced text, unlike the forwarding
-            // decoder's normalized binding notation for shifted ASCII.
-            if bytes[0].is_ascii_uppercase() {
-                stroke.key = KeyCode::Char(char::from(bytes[0]));
-            }
+            let (stroke, mut raw) = legacy::decode_single(bytes[0]);
             raw.wipe();
             self.consume(1);
-            return Ok(Some(Event::Key(stroke)));
+            // TUI keys are in typed notation (`J` + Shift), unlike the
+            // decoder's binding notation (`j` + Shift).
+            return Ok(Some(Event::Key(stroke.typed())));
         }
         let width = match bytes[0] {
             0xc2..=0xdf => 2,
@@ -485,6 +482,30 @@ mod tests {
             Some(Event::Paste("synthetic-canary".into()))
         );
         assert!(decoder.bytes.iter().all(|b| *b == 0));
+    }
+    #[test]
+    fn shifted_letters_arrive_in_typed_notation() {
+        let shift = bmux_keyboard::Modifiers {
+            shift: true,
+            ..bmux_keyboard::Modifiers::NONE
+        };
+        let mut decoder = Decoder::new();
+        decoder.push(b"Jj\x1b[1;2A").unwrap();
+        assert_eq!(
+            decoder.next().unwrap(),
+            Some(Event::Key(KeyStroke::with_modifiers(
+                KeyCode::Char('J'),
+                shift
+            )))
+        );
+        assert_eq!(
+            decoder.next().unwrap(),
+            Some(Event::Key(KeyStroke::simple(KeyCode::Char('j'))))
+        );
+        assert_eq!(
+            decoder.next().unwrap(),
+            Some(Event::Key(KeyStroke::with_modifiers(KeyCode::Up, shift)))
+        );
     }
     #[test]
     fn reset_erases_incomplete_input_and_excess_is_bounded() {

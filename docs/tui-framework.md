@@ -500,6 +500,35 @@ animation phases; a zero period stays on the first step (reduced motion).
   animation step) into its layout revision; paint-only animation needs no
   revision change because painting always reads the current frame clock.
 
+## Keyboard input
+
+`Event::Key` carries a `bmux_keyboard::KeyStroke` in typed notation: a key's
+character is the text it types. Shift+J arrives as `KeyCode::Char('J')` with
+`modifiers.shift` set, so applications match `Char('J')` directly and editors
+insert the character as it is. Every input path produces this notation: the
+shared Unix reader (`terminal_io::input`, for legacy bytes and Kitty/CSI-u
+reports alike), the `bmux_terminal` adapter (`event_from_terminal`), the
+opt-in Linux decoder, and the browser input adapter. `KeyStroke::typed`
+converts any stroke to it.
+
+Only ASCII letters are rewritten. Other shifted keys arrive as the terminal
+reports them, normally as the character typed (`!`), and an uppercase letter
+without Shift (as a caps-locked key may report) is left as it is.
+
+| Keys pressed | Terminal sends | `Event::Key` |
+| --- | --- | --- |
+| `j` | `j` | `Char('j')` |
+| Shift+J | `J`, `ESC[106;2u` or `ESC[106:74;2u` | `Char('J')` + Shift |
+| Alt+Shift+R | `ESC R` | `Char('R')` + Alt + Shift |
+| Ctrl+Shift+K (Kitty protocol) | `ESC[107;6u` | `Char('K')` + Ctrl + Shift |
+| Ctrl+Shift+K (legacy) | `0x0b`, as for Ctrl+K | `Char('k')` + Ctrl |
+
+Key binding tables use binding notation instead (`shift+j` parses to
+`Char('j')` + Shift; `KeyStroke::binding` converts) and compare strokes in
+it, so a binding matches either spelling: the attach keymap, `TextBindings`
+and `command_for_key`. The keyboard encoders send both spellings as the same
+bytes, so forwarding a typed stroke to a pane is unchanged.
+
 ## Interaction and committed scenes
 
 Components register hit regions, focus geometry, semantics, cursors, selection
