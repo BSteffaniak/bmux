@@ -10,6 +10,7 @@ use bmux_tui::{
     event::{Event, EventOutcome},
     frame::{Cursor, Frame},
     geometry::{Point, Rect},
+    native_picture::PictureCapabilities,
     paint::PaintCx,
 };
 
@@ -33,6 +34,10 @@ pub struct ComponentViewportPaint {
     pub images: Vec<bmux_tui::image::ImageContribution>,
     pub hits: Vec<crate::surface::PluginSurfaceRegion>,
     pub cursor: Option<Cursor>,
+    /// Projected pictures the paint drew, for a presenter that draws them itself, in surface
+    /// coordinates; their fallback cells are in `buffer`. Empty unless painted for picture
+    /// capabilities ([`ComponentViewport::paint_with_capabilities`]).
+    pub pictures: Vec<bmux_presentation_scene::picture::PictureDraw>,
 }
 
 impl ComponentViewport {
@@ -85,8 +90,21 @@ impl ComponentViewport {
 
     #[must_use]
     pub fn paint(&self, component: &dyn Component) -> ComponentViewportPaint {
+        self.paint_with_capabilities(component, PictureCapabilities::CELLS_ONLY)
+    }
+
+    /// [`Self::paint`] for presenters that draw pictures as `capabilities` says: the projected
+    /// pictures they cover are also returned as picture draws, beside their fallback cells
+    /// (see `crate::picture_draw`). The cells are those [`Self::paint`] paints.
+    #[must_use]
+    pub fn paint_with_capabilities(
+        &self,
+        component: &dyn Component,
+        capabilities: PictureCapabilities,
+    ) -> ComponentViewportPaint {
         let mut buffer = Buffer::empty(self.raster);
         let mut frame = Frame::new(&mut buffer);
+        frame.set_picture_capabilities(capabilities);
         if let Some((x, y)) = self.logical_offset {
             PaintCx::new(&mut frame).with_child_size(
                 i32::from(self.viewport.x) - x,
@@ -142,6 +160,28 @@ impl ComponentViewport {
             }
             Some(cursor)
         });
+        let shown = Rect::new(
+            raster_origin.x,
+            raster_origin.y,
+            self.viewport.width,
+            self.viewport.height,
+        );
+        let pictures = if capabilities.draws_pictures() {
+            frame
+                .native_pictures()
+                .iter()
+                .take(bmux_presentation_scene::picture::MAX_SURFACE_PICTURE_DRAWS)
+                .filter_map(|native| {
+                    crate::picture_draw::picture_draw(
+                        native,
+                        shown,
+                        (self.viewport.x, self.viewport.y),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut visible = Buffer::empty(Rect::new(0, 0, self.viewport.width, self.viewport.height));
         visible.copy_cells_from(
             &buffer,
@@ -160,6 +200,7 @@ impl ComponentViewport {
             hits,
             buffer: visible,
             cursor,
+            pictures,
         }
     }
 

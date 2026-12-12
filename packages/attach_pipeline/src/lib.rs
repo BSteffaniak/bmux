@@ -38,7 +38,7 @@ use switchy_uuid::Uuid;
 pub use compositor::{
     PlacedEmbed, RetainedCompositor, RetainedDamage, RetainedFocusState, RetainedInputDispatch,
     RetainedInputEvent, RetainedInputQueue, RetainedInteractiveRegion, RetainedKeyboardEvent,
-    RetainedOpacity, RetainedPointerButton, RetainedPointerEvent, RetainedPointerPhase,
+    RetainedOpacity, RetainedPicture, RetainedPointerButton, RetainedPointerEvent, RetainedPointerPhase,
     RetainedPointerRouter, RetainedRepaintSurface, RetainedSurface, RetainedSurfaceBuilder,
     RetainedSurfaceHit, RetainedSurfacePayload, SurfaceInteraction,
     frame_damage_from_retained_repaint_plan, inject_embeds, lower_plugin_surface,
@@ -58,6 +58,7 @@ pub use render::{
     DamageRect, ExtensionRenderStats, FrameDamage, FrameDamageStats, frame_damage_overlay_rects,
     frame_damage_overlay_render_ops, queue_frame_damage_overlay,
     queue_frame_damage_overlay_with_trace, queue_render_ops_with_capabilities,
+    queue_render_ops_with_pictures,
 };
 pub use scene_pipeline::AttachScenePipeline;
 pub use types::{

@@ -117,8 +117,19 @@ pub struct RetainedSurface {
     pub revision: Option<u64>,
     pub interactive_regions: Vec<RetainedInteractiveRegion>,
     pub payload: RetainedSurfacePayload,
+    /// Pictures a native presenter draws over the payload's cells, in paint order, in absolute
+    /// cells (see `bmux_plugin::picture_draw`).
+    pub pictures: Vec<RetainedPicture>,
     /// The terminal cursor's absolute cell while this surface has keyboard focus.
     pub text_cursor: Option<(u16, u16)>,
+}
+
+/// A picture draw of a retained surface, staged after the first `after_ops` of its render ops
+/// (which hold its fallback cells).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetainedPicture {
+    pub after_ops: usize,
+    pub draw: bmux_presentation_scene::picture::PictureDraw,
 }
 
 impl RetainedSurface {
@@ -172,6 +183,7 @@ impl RetainedSurface {
             revision: None,
             interactive_regions: Vec::new(),
             payload,
+            pictures: Vec::new(),
             text_cursor: None,
         }
     }
@@ -571,33 +583,45 @@ pub fn lower_plugin_surface(
     } else {
         Vec::new()
     };
-    // Plain ops first, then keyed op items in (z, key) order. Graphics
+    // Plain ops first, then keyed op and picture items in (z, key) order. Graphics
     // items are rejected on publish for root surfaces.
     let mut keyed = surface
         .items
         .iter()
-        .filter_map(|item| match &item.item {
-            bmux_plugin::RenderLayerItem::Op(op) => Some((item.z, &item.key, op)),
+        .filter(|item| {
+            matches!(
+                item.item,
+                bmux_plugin::RenderLayerItem::Op(_) | bmux_plugin::RenderLayerItem::Picture(_)
+            )
+        })
+        .collect::<Vec<_>>();
+    keyed.sort_by(|left, right| (left.z, &left.key).cmp(&(right.z, &right.key)));
+    let lower = |op: &RenderOp| {
+        let mut op = translate_surface_render_op(op, rect.x, rect.y);
+        // Theme tokens resolve here, against the host's theme.
+        if bmux_presentation_scene::ThemeColors::uses_tokens(&op) {
+            theme.resolve(&mut op);
+        }
+        op
+    };
+    let mut render_ops = surface.ops.iter().map(lower).collect::<Vec<_>>();
+    let mut pictures = Vec::new();
+    for item in keyed {
+        match &item.item {
+            bmux_plugin::RenderLayerItem::Op(op) => render_ops.push(lower(op)),
+            bmux_plugin::RenderLayerItem::Picture(draw) => {
+                // A draw that leaves the terminal's coordinates shows only its fallback cells.
+                if let Some(draw) = draw.offset(i32::from(rect.x), i32::from(rect.y)) {
+                    pictures.push(RetainedPicture {
+                        after_ops: render_ops.len(),
+                        draw,
+                    });
+                }
+            }
             // Embedded content is composed beside the surface, not lowered into it.
-            bmux_plugin::RenderLayerItem::Graphic(_) | bmux_plugin::RenderLayerItem::Embed(_) => {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-    keyed.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
-    let mut render_ops = surface
-        .ops
-        .iter()
-        .chain(keyed.into_iter().map(|(_, _, op)| op))
-        .map(|op| {
-            let mut op = translate_surface_render_op(op, rect.x, rect.y);
-            // Theme tokens resolve here, against the host's theme.
-            if bmux_presentation_scene::ThemeColors::uses_tokens(&op) {
-                theme.resolve(&mut op);
-            }
-            op
-        })
-        .collect::<Vec<_>>();
+            bmux_plugin::RenderLayerItem::Graphic(_) | bmux_plugin::RenderLayerItem::Embed(_) => {}
+        }
+    }
     // Interaction states the host paints: focus, then hover, then press, each
     // painted over what the surface draws inside its region.
     if surface.accepts_input && !interaction.is_empty() {
@@ -618,6 +642,7 @@ pub fn lower_plugin_surface(
         builder.transparent()
     };
     let mut retained = builder.build();
+    retained.pictures = pictures;
     retained.owner = Some(surface.id.clone());
     retained.accepts_input = surface.accepts_input;
     retained.metadata.clone_from(&surface.metadata);

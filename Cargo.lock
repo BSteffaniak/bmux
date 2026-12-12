@@ -6483,6 +6483,7 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_cell_geometry",
  "serde",
+ "serde_json",
  "switchy_uuid",
 ]
 

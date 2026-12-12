@@ -9,14 +9,60 @@
 //! `<stream>/resync`: answer with [`StreamedUi::snapshot`]. Input on the UI's
 //! regions arrives as an invocation of the region's endpoint carrying the
 //! [`AttachInputEvent`]; pass it to [`StreamedUi::input`].
+//!
+//! Answer a resync with [`StreamedUi::resync`], passing the request's payload: it is the
+//! client's hello ([`PresentationStreamHello`]), and the stream then carries the projected
+//! pictures the UI's components paint ([`crate::tui::component_for`]) as picture draws beside
+//! their fallback cells, while every client that said hello can read them and one of them draws
+//! pictures itself. A client that sends an empty request reads version 1, without them, and
+//! keeps the stream to cells from then on. See "Pictures across process boundaries" in
+//! `docs/development/plane-foundation-plan.md`.
+
+use std::collections::BTreeSet;
 
 use bmux_plugin::layout::PluginLayoutRequest;
 use bmux_plugin::surface::{
-    PluginSurfacePublication, PresentationFrame, PresentationFrameBody, PublishedPresentation,
+    MAX_STREAM_PICTURES, PluginSurfacePublication, PresentationFrame, PresentationFrameBody,
+    PresentationStreamHello, PublishedPresentation, publication_picture_draws,
+    surface_picture_draws,
 };
 use bmux_plugin::{AttachInputEvent, AttachInputResult};
+use bmux_presentation_scene::picture::PictureId;
+use bmux_tui::native_picture::PictureCapabilities;
 
 use crate::runtime::{Mount, PluginUi, UiRuntime};
+
+
+/// What the clients of a stream said they read and draw.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Demand {
+    /// What the presenters that said hello draw besides cells, together.
+    pictures: PictureCapabilities,
+    /// A client asked without a hello: it reads version 1 only, and the stream is shared.
+    version_one: bool,
+}
+
+impl Demand {
+    fn hello(&mut self, payload: &[u8]) {
+        match PresentationStreamHello::decode(payload) {
+            Some(hello) if hello.version >= 2 => {
+                let declared = hello.capabilities();
+                self.pictures = PictureCapabilities::native(self.pictures.native.max(declared.native))
+                    .with_pixel_fallback(self.pictures.pixel_fallback || declared.pixel_fallback);
+            }
+            _ => self.version_one = true,
+        }
+    }
+
+    /// What the stream is published for.
+    fn capabilities(self) -> PictureCapabilities {
+        if self.version_one {
+            PictureCapabilities::CELLS_ONLY
+        } else {
+            self.pictures
+        }
+    }
+}
 
 /// A [`PluginUi`] published as a presentation stream.
 pub struct StreamedUi<A: PluginUi> {
@@ -27,6 +73,10 @@ pub struct StreamedUi<A: PluginUi> {
     published_layouts: Option<Vec<PluginLayoutRequest>>,
     epoch: u64,
     sequence: u64,
+    demand: Demand,
+    /// The pictures whose cells the stream carried since its last snapshot: later draws of
+    /// them name them only.
+    sent: BTreeSet<PictureId>,
 }
 
 impl<A: PluginUi> StreamedUi<A> {
@@ -42,7 +92,27 @@ impl<A: PluginUi> StreamedUi<A> {
             published_layouts: None,
             epoch,
             sequence: 0,
+            demand: Demand::default(),
+            sent: BTreeSet::new(),
         }
+    }
+
+    /// Answer a client's request for a snapshot: `payload` is the request's (its hello, or
+    /// empty for a version 1 client), and the result the frame to publish.
+    pub fn resync(&mut self, payload: &[u8]) -> Vec<u8> {
+        self.demand.hello(payload);
+        // The snapshot carries the whole UI: what this republishes needs no frame of its own.
+        let _ = self
+            .runtime
+            .set_picture_capabilities(self.demand.capabilities());
+        self.snapshot()
+    }
+
+    /// What the stream is published for: cells only until a client that reads pictures and
+    /// draws them said hello, and for good once a version 1 client asked.
+    #[must_use]
+    pub const fn picture_capabilities(&self) -> PictureCapabilities {
+        self.runtime.picture_capabilities()
     }
 
     #[must_use]
@@ -58,7 +128,7 @@ impl<A: PluginUi> StreamedUi<A> {
         self.published_layouts = Some(layouts.clone());
         self.sequence = self.sequence.saturating_add(1);
         let revision = self.sequence;
-        let surfaces = self
+        let mut surfaces: Vec<_> = self
             .runtime
             .whole_surfaces()
             .into_iter()
@@ -66,6 +136,10 @@ impl<A: PluginUi> StreamedUi<A> {
                 surface.set_revision(revision);
                 surface
             })
+            .collect();
+        // A snapshot carries every picture's cells: a client starts its pictures from it.
+        self.sent = surface_picture_draws(&mut surfaces)
+            .map(|draw| draw.id)
             .collect();
         self.encode(PresentationFrameBody::Snapshot(PublishedPresentation {
             revision,
@@ -107,11 +181,23 @@ impl<A: PluginUi> StreamedUi<A> {
             .collect()
     }
 
-    fn changes(&mut self, publication: PluginSurfacePublication) -> Option<Vec<u8>> {
+    fn changes(&mut self, mut publication: PluginSurfacePublication) -> Option<Vec<u8>> {
         let layouts =
             Some(self.layouts()).filter(|layouts| self.published_layouts.as_ref() != Some(layouts));
         if publication.is_empty() && layouts.is_none() {
             return None;
+        }
+        // A picture's cells go out once: later draws of it name it.
+        for draw in publication_picture_draws(&mut publication) {
+            if !self.sent.insert(draw.id) {
+                draw.picture = None;
+            } else if draw.picture.is_none() {
+                // Not carried and never sent: the client could not draw it.
+                self.sent.remove(&draw.id);
+            }
+        }
+        if self.sent.len() > MAX_STREAM_PICTURES {
+            return Some(self.snapshot());
         }
         if layouts.is_some() {
             self.published_layouts.clone_from(&layouts);

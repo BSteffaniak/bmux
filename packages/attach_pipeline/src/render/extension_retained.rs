@@ -255,6 +255,23 @@ fn item_bounds(item: &RenderLayerItem) -> ExtensionRect {
         RenderLayerItem::Op(RenderOp::Cells(block)) => block.rect(),
         RenderLayerItem::Graphic(graphic) => graphic.cell_rect,
         RenderLayerItem::Embed(embed) => embed.rect,
+        RenderLayerItem::Picture(draw) => draw.shown.iter().fold(
+            ExtensionRect::new(0, 0, 0, 0),
+            |bounds, run| {
+                if bounds.w == 0 {
+                    *run
+                } else {
+                    let x = bounds.x.min(run.x);
+                    let y = bounds.y.min(run.y);
+                    ExtensionRect::new(
+                        x,
+                        y,
+                        bounds.right().max(run.right()) - x,
+                        bounds.bottom().max(run.bottom()) - y,
+                    )
+                }
+            },
+        ),
     }
 }
 

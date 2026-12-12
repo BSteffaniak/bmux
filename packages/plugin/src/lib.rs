@@ -46,6 +46,8 @@ pub mod layout;
 mod loader;
 mod manifest;
 pub mod owned_extensions;
+#[cfg(feature = "tui")]
+pub mod picture_draw;
 pub mod prompt;
 mod registry;
 pub mod render;

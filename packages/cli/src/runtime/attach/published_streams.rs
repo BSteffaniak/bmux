@@ -7,14 +7,23 @@
 //! snapshot: when it joins, and whenever a frame does not follow the last one
 //! it applied (the publisher restarted, or frames were lost), it asks the
 //! plugin for one (on `<stream>/resync`) and ignores changes until it arrives.
+//!
+//! The request carries this client's hello (version 2, and what its presenter draws besides
+//! cells; the attach loop fills it in when it sends the request). A stream may then carry
+//! picture draws beside their fallback cells, each picture's cells once: [`StreamPictures`]
+//! keeps them by identity between snapshots and hands every draw its picture before it is
+//! applied.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use bmux_plugin::AttachPresentationResources;
 use bmux_plugin::surface::{
-    PresentationFrame, PresentationFrameBody, presentation_resync_kind, presentation_stream_kind,
+    MAX_STREAM_PICTURES, PluginSurfacePublication, PresentationFrame, PresentationFrameBody,
+    presentation_resync_kind, presentation_stream_kind, publication_picture_draws,
+    surface_picture_draws,
 };
+use bmux_presentation_scene::picture::{PictureDraw, PictureId, ScenePicture};
 
 use super::published_presentations::{Endpoints, Registries, apply, apply_changes};
 
@@ -40,6 +49,55 @@ impl Position {
                     && frame.sequence > 0
             }
         }
+    }
+}
+
+/// The pictures one stream sent since its last snapshot, by identity: a draw that names its
+/// picture only gets it from here.
+#[derive(Debug, Default)]
+pub struct StreamPictures(BTreeMap<PictureId, Arc<ScenePicture>>);
+
+impl StreamPictures {
+    /// Start again from `surfaces`, a snapshot's, which carry every picture they draw.
+    ///
+    /// # Errors
+    /// A draw that does not carry its picture, or too many pictures.
+    pub fn snapshot(
+        &mut self,
+        surfaces: &mut [bmux_plugin::surface::PluginSurface],
+    ) -> Result<(), &'static str> {
+        self.0.clear();
+        self.resolve(surface_picture_draws(surfaces))
+    }
+
+    /// Take in the pictures `publication` carries and hand its other draws theirs.
+    ///
+    /// # Errors
+    /// A draw naming a picture this stream never sent, or too many pictures.
+    pub fn changes(&mut self, publication: &mut PluginSurfacePublication) -> Result<(), &'static str> {
+        self.resolve(publication_picture_draws(publication))
+    }
+
+    fn resolve<'a>(
+        &mut self,
+        draws: impl Iterator<Item = &'a mut PictureDraw>,
+    ) -> Result<(), &'static str> {
+        for draw in draws {
+            match &draw.picture {
+                Some(picture) => {
+                    self.0.insert(draw.id, Arc::clone(picture));
+                }
+                None => {
+                    draw.picture = Some(Arc::clone(
+                        self.0.get(&draw.id).ok_or("a picture draw names an unknown picture")?,
+                    ));
+                }
+            }
+            if self.0.len() > MAX_STREAM_PICTURES {
+                return Err("too many pictures outstanding");
+            }
+        }
+        Ok(())
     }
 }
 
@@ -83,6 +141,7 @@ impl PublishedStreams {
             let resyncs = resyncs.clone();
             tasks.push(switchy_async::task::spawn(async move {
                 let mut position = Position::default();
+                let mut pictures = StreamPictures::default();
                 loop {
                     let bytes = match frames.recv().await {
                         Ok(bytes) => bytes,
@@ -111,13 +170,19 @@ impl PublishedStreams {
                         continue;
                     }
                     let result = match frame.body {
-                        PresentationFrameBody::Snapshot(presentation) => {
-                            apply(&owner, presentation, &registries, &endpoints)
-                        }
+                        PresentationFrameBody::Snapshot(mut presentation) => pictures
+                            .snapshot(&mut presentation.surfaces)
+                            .map_err(|error| error.to_owned())
+                            .and_then(|()| apply(&owner, presentation, &registries, &endpoints)),
                         PresentationFrameBody::Changes {
                             layouts,
-                            publication,
-                        } => apply_changes(&owner, layouts, publication, &registries, &endpoints),
+                            mut publication,
+                        } => pictures
+                            .changes(&mut publication)
+                            .map_err(|error| error.to_owned())
+                            .and_then(|()| {
+                                apply_changes(&owner, layouts, publication, &registries, &endpoints)
+                            }),
                     };
                     match result {
                         Ok(()) => position.applied = Some((frame.epoch, frame.sequence)),

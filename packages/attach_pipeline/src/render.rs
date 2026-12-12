@@ -282,6 +282,11 @@ fn queue_render_items_for_frame_with_cleanup(
             RenderLayerItem::Op(op) => pending_ops.push(op.clone()),
             // Pane-attached scenes never embed content (rejected on publish).
             RenderLayerItem::Embed(_) => {}
+            // Over the cells painted so far, which hold its fallback.
+            RenderLayerItem::Picture(draw) => {
+                wrote |= flush_render_item_ops(canvas, surface_rect, damage, &mut pending_ops)?;
+                bmux_plugin::picture_draw::stage_picture_draw(canvas.cx(), surface_rect, draw);
+            }
             RenderLayerItem::Graphic(graphic) => {
                 wrote |= flush_render_item_ops(canvas, surface_rect, damage, &mut pending_ops)?;
                 let instance_key = terminal_graphic_instance_key(pane_id, surface_id, graphic.key);
@@ -363,6 +368,52 @@ pub fn queue_render_ops_with_capabilities(
         damage,
         &fallback_ops,
     ))
+}
+
+/// [`queue_render_ops_with_capabilities`], staging each of `pictures` after the ops before it
+/// (which hold its fallback cells): a frame prepared for a native presenter draws it there,
+/// any other frame only paints the ops.
+///
+/// # Errors
+///
+/// Returns an error if writing terminal control bytes fails.
+pub fn queue_render_ops_with_pictures(
+    canvas: &mut Canvas<'_, '_, '_>,
+    surface_rect: ExtensionRect,
+    damage: &RenderDamage,
+    ops: &[RenderOp],
+    pictures: &[crate::compositor::RetainedPicture],
+    capabilities: TerminalRenderCapabilities,
+) -> Result<bool> {
+    if pictures.is_empty() || !canvas.cx().picture_capabilities().draws_pictures() {
+        return queue_render_ops_with_capabilities(canvas, surface_rect, damage, ops, capabilities);
+    }
+    let mut wrote = false;
+    let mut start = 0;
+    for picture in pictures {
+        let end = picture.after_ops.clamp(start, ops.len());
+        if end > start {
+            wrote |= queue_render_ops_with_capabilities(
+                canvas,
+                surface_rect,
+                damage,
+                &ops[start..end],
+                capabilities,
+            )?;
+        }
+        start = end;
+        bmux_plugin::picture_draw::stage_picture_draw(canvas.cx(), surface_rect, &picture.draw);
+    }
+    if start < ops.len() {
+        wrote |= queue_render_ops_with_capabilities(
+            canvas,
+            surface_rect,
+            damage,
+            &ops[start..],
+            capabilities,
+        )?;
+    }
+    Ok(wrote)
 }
 
 /// `ops` as `capabilities` can show them: RGB colors as the ANSI 256-color cube without
@@ -486,9 +537,10 @@ fn active_terminal_graphic_keys(
                     graphic.key,
                 ))
             }
-            RenderLayerItem::Graphic(_) | RenderLayerItem::Op(_) | RenderLayerItem::Embed(_) => {
-                None
-            }
+            RenderLayerItem::Graphic(_)
+            | RenderLayerItem::Op(_)
+            | RenderLayerItem::Embed(_)
+            | RenderLayerItem::Picture(_) => None,
         })
         .collect()
 }
@@ -3321,8 +3373,9 @@ fn queue_before_content_render_items(
     for item in items {
         match item {
             RenderLayerItem::Op(op) => ops.push(op.clone()),
-            // Pane-attached scenes never embed content (rejected on publish).
-            RenderLayerItem::Embed(_) => {}
+            // Pane-attached scenes never embed content (rejected on publish); a picture's
+            // fallback is in the ops.
+            RenderLayerItem::Embed(_) | RenderLayerItem::Picture(_) => {}
             RenderLayerItem::Graphic(graphic) => {
                 let instance_key = terminal_graphic_instance_key(pane_id, surface_id, graphic.key);
                 if shown

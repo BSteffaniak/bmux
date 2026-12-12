@@ -531,6 +531,129 @@ pub fn presentation_resync_kind(plugin_id: &str) -> String {
     format!("{}/resync", presentation_stream_kind(plugin_id))
 }
 
+/// The version of the presentation stream a client that says hello speaks: version 2 carries
+/// picture draws ([`crate::RenderLayerItem::Picture`]) to clients that asked for them.
+/// Version 1 (an empty resync request) never does.
+pub const PRESENTATION_STREAM_VERSION: u32 = 2;
+
+/// The most picture identities a presentation stream keeps outstanding between snapshots: a
+/// client keeps the cells of each, so past this the producer starts again from a snapshot and a
+/// client resyncs.
+pub const MAX_STREAM_PICTURES: usize = 256;
+
+/// Whether `kind` asks a presentation stream for a snapshot ([`presentation_resync_kind`]):
+/// its payload is then the client's [`PresentationStreamHello`].
+#[must_use]
+pub fn is_presentation_resync_kind(kind: &str) -> bool {
+    kind.strip_suffix("/resync")
+        .is_some_and(|stream| stream.ends_with(&format!("{PRESENTATION_EVENT_SUFFIX}-stream")))
+}
+
+/// What an attach client says when it asks a presentation stream for a snapshot (the payload of
+/// its request on [`presentation_resync_kind`]): which stream version it reads and what its
+/// presenter draws besides cells. A client that sends an empty request reads version 1 only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PresentationStreamHello {
+    /// The newest stream version it reads.
+    pub version: u32,
+    /// The projections its presenter draws pictures through itself.
+    pub native: HelloProjections,
+    /// Its presenter rasterizes pictures beyond `native` itself.
+    pub pixel_fallback: bool,
+}
+
+/// [`bmux_tui::native_picture::NativeProjections`] on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum HelloProjections {
+    None,
+    Affine,
+    Projective,
+}
+
+impl PresentationStreamHello {
+    /// The hello of a client whose presenter draws `capabilities`.
+    #[must_use]
+    pub const fn new(capabilities: bmux_tui::native_picture::PictureCapabilities) -> Self {
+        use bmux_tui::native_picture::NativeProjections;
+        Self {
+            version: PRESENTATION_STREAM_VERSION,
+            native: match capabilities.native {
+                NativeProjections::None => HelloProjections::None,
+                NativeProjections::Affine => HelloProjections::Affine,
+                NativeProjections::Projective => HelloProjections::Projective,
+            },
+            pixel_fallback: capabilities.pixel_fallback,
+        }
+    }
+
+    /// What the client's presenter draws besides cells.
+    #[must_use]
+    pub const fn capabilities(self) -> bmux_tui::native_picture::PictureCapabilities {
+        use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
+        PictureCapabilities::native(match self.native {
+            HelloProjections::None => NativeProjections::None,
+            HelloProjections::Affine => NativeProjections::Affine,
+            HelloProjections::Projective => NativeProjections::Projective,
+        })
+        .with_pixel_fallback(self.pixel_fallback)
+    }
+
+    /// The request payload.
+    #[must_use]
+    pub fn encode(self) -> Vec<u8> {
+        // Plain data: encoding it cannot fail.
+        bmux_plugin_sdk::encode_service_message(&self).unwrap_or_default()
+    }
+
+    /// A request payload: `None` for an empty one (a version 1 client) or one that is not a
+    /// hello, which is read as version 1 too.
+    #[must_use]
+    pub fn decode(payload: &[u8]) -> Option<Self> {
+        if payload.is_empty() {
+            return None;
+        }
+        bmux_plugin_sdk::decode_service_message(payload).ok()
+    }
+}
+
+/// Every picture draw a publication carries, to change.
+pub fn publication_picture_draws(
+    publication: &mut PluginSurfacePublication,
+) -> impl Iterator<Item = &mut bmux_presentation_scene::picture::PictureDraw> {
+    publication
+        .changes
+        .iter_mut()
+        .flat_map(|change| -> Box<dyn Iterator<Item = &mut crate::RenderSceneItem>> {
+            match change {
+                PluginSurfaceChange::Upsert(surface) => Box::new(surface.items.iter_mut()),
+                PluginSurfaceChange::Patch(patch) => {
+                    Box::new(patch.items.iter_mut().filter_map(|change| match change {
+                        PluginSurfaceItemChange::Upsert(item) => Some(item),
+                        PluginSurfaceItemChange::Remove(_) => None,
+                    }))
+                }
+                PluginSurfaceChange::Remove { .. } => Box::new(std::iter::empty()),
+            }
+        })
+        .filter_map(|item| match &mut item.item {
+            crate::RenderLayerItem::Picture(draw) => Some(draw),
+            _ => None,
+        })
+}
+
+/// Every picture draw of `surfaces`, to change.
+pub fn surface_picture_draws(
+    surfaces: &mut [PluginSurface],
+) -> impl Iterator<Item = &mut bmux_presentation_scene::picture::PictureDraw> {
+    surfaces
+        .iter_mut()
+        .flat_map(|surface| surface.items.iter_mut())
+        .filter_map(|item| match &mut item.item {
+            crate::RenderLayerItem::Picture(draw) => Some(draw),
+            _ => None,
+        })
+}
+
 /// The stream a plugin publishes the output of the terminals it drives on
 /// ([`crate::EmbedSource::Output`] embeds), as [`TerminalBytes`] frames.
 #[must_use]
@@ -824,6 +947,11 @@ pub enum PluginSurfacePublishError {
     EmbedInPane {
         id: PluginSurfaceId,
     },
+    /// A picture draw over the bounds a receiver accepts, or malformed.
+    InvalidPictureDraw {
+        id: PluginSurfaceId,
+        error: bmux_presentation_scene::picture::PictureDrawError,
+    },
     /// A surface for an embedding host's box published where the attach client
     /// would place it.
     EmbeddedTargetOnScreen {
@@ -933,6 +1061,9 @@ impl std::fmt::Display for PluginSurfacePublishError {
                 "{} embeds content but is attached to a pane",
                 id.local_id
             ),
+            Self::InvalidPictureDraw { id, error } => {
+                write!(formatter, "{}: {error}", id.local_id)
+            }
             Self::EmbeddedTargetOnScreen { id } => {
                 write!(formatter, "{} targets an embedding host's box", id.local_id)
             }
@@ -1756,6 +1887,7 @@ fn validate_surface_items(
     let pane = matches!(surface.target, PluginSurfaceTarget::Pane { .. });
     let mut keys = BTreeSet::new();
     let mut bytes = 0_usize;
+    let mut pictures = 0_usize;
     for item in &surface.items {
         if !keys.insert(&item.key) {
             return Err(PluginSurfacePublishError::DuplicateItemKey {
@@ -1789,6 +1921,27 @@ fn validate_surface_items(
                 return Err(PluginSurfacePublishError::EmbedInPane {
                     id: surface.id.clone(),
                 });
+            }
+            crate::RenderLayerItem::Picture(draw) => {
+                pictures += 1;
+                let invalid = |error| PluginSurfacePublishError::InvalidPictureDraw {
+                    id: surface.id.clone(),
+                    error,
+                };
+                if pictures > bmux_presentation_scene::picture::MAX_SURFACE_PICTURE_DRAWS {
+                    return Err(invalid(
+                        bmux_presentation_scene::picture::PictureDrawError::Malformed,
+                    ));
+                }
+                draw.validate().map_err(invalid)?;
+                bytes = bytes
+                    .saturating_add(
+                        draw.shown.len() * std::mem::size_of::<crate::ExtensionRect>(),
+                    )
+                    .saturating_add(draw.picture.as_ref().map_or(0, |picture| {
+                        picture.cells.len()
+                            * std::mem::size_of::<bmux_presentation_scene::picture::PictureCell>()
+                    }));
             }
             crate::RenderLayerItem::Graphic(_) | crate::RenderLayerItem::Embed(_) => {}
         }

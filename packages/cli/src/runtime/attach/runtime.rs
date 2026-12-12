@@ -22,7 +22,7 @@ use bmux_attach_pipeline::{
     FrameDamageStats, PaneScrollbackWindow, RetainedDamage, RetainedOpacity,
     RetainedRepaintSurface, RetainedSurface, RetainedSurfacePayload, ScrollbackViewportBase,
     frame_damage_from_retained_repaint_plan, merge_retained_damages,
-    queue_render_ops_with_capabilities, retained_damage_from_absolute_rects,
+    queue_render_ops_with_pictures, retained_damage_from_absolute_rects,
     retained_frame_damage_from_frame_damage, retained_layer_order,
     retained_surfaces_from_attach_scene, update_protocol_hints_from_state,
 };
@@ -10129,8 +10129,18 @@ async fn flush_stream_resyncs(client: &mut StreamingBmuxClient, view_state: &Att
         .lock()
         .map(|mut pending| std::mem::take(&mut *pending))
         .unwrap_or_default();
+    // A presentation stream's request carries this view's hello: it reads picture draws, and
+    // its presenter draws what the frame authority prepares for.
+    let hello = bmux_plugin::surface::PresentationStreamHello::new(
+        view_state.presentation.picture_capabilities(),
+    );
     for kind in kinds {
-        if let Err(error) = client.emit_on_plugin_bus(kind.as_str(), Vec::new()).await {
+        let payload = if bmux_plugin::surface::is_presentation_resync_kind(&kind) {
+            hello.encode()
+        } else {
+            Vec::new()
+        };
+        if let Err(error) = client.emit_on_plugin_bus(kind.as_str(), payload).await {
             switchy_log::debug!(%kind, %error, "presentation stream resync request failed");
         }
     }
@@ -13670,8 +13680,15 @@ fn queue_retained_render_ops(
     let clip = surface.clip_rect.unwrap_or(surface.rect);
     let surface_rect = ExtensionRect::new(clip.x, clip.y, clip.w, clip.h);
     let damage = render_damage_from_retained_damage_rects(&repaint.damage);
-    queue_render_ops_with_capabilities(canvas, surface_rect, &damage, ops, capabilities)
-        .context("failed queueing retained render ops")
+    queue_render_ops_with_pictures(
+        canvas,
+        surface_rect,
+        &damage,
+        ops,
+        &surface.pictures,
+        capabilities,
+    )
+    .context("failed queueing retained render ops")
 }
 
 fn queue_retained_extension_scenes(
@@ -22547,6 +22564,10 @@ mod surface_bench;
 #[cfg(test)]
 #[path = "native_retry_tests.rs"]
 mod native_retry_tests;
+
+#[cfg(test)]
+#[path = "picture_stream_tests.rs"]
+mod picture_stream_tests;
 
 #[cfg(test)]
 mod tests {

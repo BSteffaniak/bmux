@@ -16,6 +16,7 @@ use bmux_plugin::{
     AttachPointerPhase, ExtensionRect, RenderLayerItem, RenderSceneItem, RenderSceneItemKey,
 };
 use bmux_presentation_scene::scene::{OverlayPlacement, Size};
+use bmux_tui::native_picture::PictureCapabilities;
 
 use crate::element::{
     Element, Handlers, Layer, LazyCache, LiveHandle, Painted, Placement, Pointer, offset_clipped,
@@ -30,10 +31,14 @@ pub struct ViewCx {
     /// Where they are on the terminal (zero until the host allocates them).
     pub x: u16,
     pub y: u16,
+    /// What every presenter the UI reaches draws besides cells, as negotiated
+    /// ([`UiRuntime::set_picture_capabilities`]): cells only unless a host asked for more.
+    /// [`crate::tui::component_for`] publishes a component's projected pictures for them.
+    pub pictures: PictureCapabilities,
 }
 
 impl ViewCx {
-    /// `width` by `height` cells at the terminal's origin.
+    /// `width` by `height` cells at the terminal's origin, for cells only.
     #[must_use]
     pub const fn sized(width: u16, height: u16) -> Self {
         Self {
@@ -41,6 +46,7 @@ impl ViewCx {
             height,
             x: 0,
             y: 0,
+            pictures: PictureCapabilities::CELLS_ONLY,
         }
     }
 }
@@ -380,6 +386,7 @@ impl<A: PluginUi> UiRuntime<A> {
             height: rect.h,
             x: rect.x,
             y: rect.y,
+            pictures: self.cx.pictures,
         };
         if cx == self.cx && self.rendered && !self.app.awaits_allocation() {
             return PluginSurfacePublication::default();
@@ -387,6 +394,34 @@ impl<A: PluginUi> UiRuntime<A> {
         self.cx = cx;
         self.app.resized(cx);
         self.render()
+    }
+
+    /// Publish for presenters drawing pictures as `capabilities` says: projected pictures a
+    /// view's components paint go out as picture draws beside their fallback cells
+    /// ([`crate::Element::picture`]). Every presenter the publication reaches must be able to
+    /// receive them: a host sets this only after negotiating it with all of them (as
+    /// [`crate::StreamedUi`] does). Cells only by default; a change redraws the view.
+    pub fn set_picture_capabilities(
+        &mut self,
+        capabilities: PictureCapabilities,
+    ) -> PluginSurfacePublication {
+        if self.cx.pictures == capabilities {
+            return PluginSurfacePublication::default();
+        }
+        self.cx.pictures = capabilities;
+        // Subtrees built for the old capabilities hold their pictures (or not).
+        self.lazy = LazyCache::default();
+        if self.rendered {
+            self.render()
+        } else {
+            PluginSurfacePublication::default()
+        }
+    }
+
+    /// What the view is published for ([`Self::set_picture_capabilities`]).
+    #[must_use]
+    pub const fn picture_capabilities(&self) -> PictureCapabilities {
+        self.cx.pictures
     }
 
     /// Keyboard focus moved onto (`focused`) or off one of this UI's regions.

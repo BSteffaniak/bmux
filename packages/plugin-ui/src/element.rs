@@ -16,6 +16,7 @@ use bmux_plugin::{
     AttachPointerButton, AttachPointerPhase, ContentEmbed, EmbedSource, ExtensionRect,
     RenderLayerItem, RenderOp, RenderStyle, RenderTextSpan,
 };
+use bmux_presentation_scene::picture::PictureDraw;
 use bmux_presentation_scene::scene::{Align, Anchor, OverlayArea, Side};
 use bmux_presentation_scene::{StateStyle, clip_render_text_run_to_rect, render_text_width_u16};
 use bmux_tui::selection::{SelectionContentId, SelectionScene};
@@ -322,6 +323,8 @@ enum Kind<Msg> {
     Column(Vec<Element<Msg>>),
     Stack(Vec<Element<Msg>>),
     Canvas(Vec<RenderOp>),
+    /// A picture a native presenter draws over the cells painted before it.
+    Picture(PictureDraw),
     /// Live content the host composes in the element's cells.
     Embed {
         content: switchy_uuid::Uuid,
@@ -425,6 +428,19 @@ impl<Msg> Element<Msg> {
     #[must_use]
     pub fn canvas(ops: Vec<RenderOp>) -> Self {
         Self::of(Kind::Canvas(ops))
+    }
+
+    /// A projected picture a presenter that draws pictures itself (a GPU window) draws over
+    /// the cells painted before it, which hold its fallback; every other presenter shows those
+    /// cells. `draw` is in the element's own coordinates and shows only inside it. It paints no
+    /// cells and takes no input: hit regions, focus and selection stay those of the cells.
+    ///
+    /// [`crate::tui::component_for`] produces these for a component's projected pictures; a
+    /// UI publishes them only to hosts that negotiated pictures (see
+    /// [`crate::UiRuntime::set_picture_capabilities`]).
+    #[must_use]
+    pub fn picture(draw: PictureDraw) -> Self {
+        Self::of(Kind::Picture(draw))
     }
 
     /// Live terminal content shown in the element's cells.
@@ -916,6 +932,7 @@ impl<Msg: Clone> Element<Msg> {
             Kind::Empty
             | Kind::Text(_)
             | Kind::Canvas(_)
+            | Kind::Picture(_)
             | Kind::Embed { .. }
             | Kind::Live(_)
             | Kind::Virtual { .. } => {}
@@ -931,6 +948,7 @@ impl<Msg: Clone> Element<Msg> {
         let content = match &self.kind {
             Kind::Empty
             | Kind::Canvas(_)
+            | Kind::Picture(_)
             | Kind::Embed { .. }
             | Kind::Live(_)
             | Kind::Layer { .. } => (0, 0),
@@ -1056,6 +1074,12 @@ impl<Msg: Clone> Element<Msg> {
                         out.items
                             .push((format!("{path}#{index}"), RenderLayerItem::Op(op)));
                     }
+                }
+            }
+            Kind::Picture(draw) => {
+                if let Some(draw) = picture_within(&draw, inner) {
+                    out.items
+                        .push((format!("{path}#picture"), RenderLayerItem::Picture(draw)));
                 }
             }
             Kind::Live(handle) => {
@@ -1224,6 +1248,7 @@ impl<Msg: Clone> Element<Msg> {
             Kind::Empty
             | Kind::Text(_)
             | Kind::Canvas(_)
+            | Kind::Picture(_)
             | Kind::Embed { .. }
             | Kind::Live(_)
             | Kind::Lazy { .. }
@@ -1354,6 +1379,22 @@ fn paint_text<Msg>(
 
 /// `op` (in `area`'s coordinates) moved to surface coordinates, if any of it
 /// falls inside `area`.
+/// `draw` (in `area`'s own coordinates) moved into `area`, showing only inside it; `None`
+/// when it shows nowhere there.
+fn picture_within(draw: &PictureDraw, area: ExtensionRect) -> Option<PictureDraw> {
+    let mut moved = draw.offset(i32::from(area.x), i32::from(area.y))?;
+    moved.shown.retain_mut(|run| {
+        let x = run.x.max(area.x);
+        let right = run.right().min(area.right());
+        if run.y < area.y || run.y >= area.bottom() || x >= right {
+            return false;
+        }
+        *run = ExtensionRect::new(x, run.y, right - x, 1);
+        true
+    });
+    (!moved.shown.is_empty()).then_some(moved)
+}
+
 pub fn offset_clipped(op: RenderOp, area: ExtensionRect) -> Option<RenderOp> {
     let at = |x: u16, y: u16| (area.x.saturating_add(x), area.y.saturating_add(y));
     let inside = |rect: ExtensionRect| {

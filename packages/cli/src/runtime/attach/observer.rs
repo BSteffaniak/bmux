@@ -460,6 +460,88 @@ fn unsupported_metadata(graph: &RetainedCompositor) -> &'static [&'static str] {
     }
 }
 
+/// Stage the picture draws of the retained surfaces over the shown cells, which hold their
+/// fallback, for a presenter that draws pictures itself (nothing happens under a cells-only
+/// frame). A draw shows only where nothing painted after it covers its cells: the surface's
+/// later ops and every surface stacked above it.
+fn stage_retained_pictures(cx: &mut bmux_tui::paint::PaintCx<'_, '_>, graph: &RetainedCompositor) {
+    use bmux_attach_pipeline::{DamageRect, RetainedSurfacePayload};
+    if !cx.picture_capabilities().draws_pictures() {
+        return;
+    }
+    let ordered = graph.ordered_surfaces();
+    for (index, surface) in ordered.iter().enumerate() {
+        if surface.pictures.is_empty() {
+            continue;
+        }
+        let Some(clip) = surface.paint_rect() else {
+            continue;
+        };
+        let painted = |surface: &bmux_attach_pipeline::RetainedSurface, from: usize| -> Vec<bmux_plugin::ExtensionRect> {
+            match &surface.payload {
+                RetainedSurfacePayload::RenderOps(ops) => ops
+                    .get(from..)
+                    .unwrap_or_default()
+                    .iter()
+                    .flat_map(bmux_plugin::RenderOp::painted_rects)
+                    .collect(),
+                _ => surface
+                    .paint_rect()
+                    .map(|rect: DamageRect| bmux_plugin::ExtensionRect::new(rect.x, rect.y, rect.w, rect.h))
+                    .into_iter()
+                    .collect(),
+            }
+        };
+        let above: Vec<_> = ordered[index + 1..]
+            .iter()
+            .flat_map(|higher| painted(higher, 0))
+            .collect();
+        let surface_rect = bmux_plugin::ExtensionRect::new(clip.x, clip.y, clip.w, clip.h);
+        for picture in &surface.pictures {
+            let mut covered = painted(surface, picture.after_ops);
+            covered.extend(above.iter().copied());
+            let mut draw = picture.draw.clone();
+            draw.shown = draw
+                .shown
+                .iter()
+                .flat_map(|run| uncovered(*run, &covered))
+                .collect();
+            bmux_plugin::picture_draw::stage_picture_draw(cx, surface_rect, &draw);
+        }
+    }
+}
+
+/// The parts of the row run `run` no rectangle of `covered` covers.
+fn uncovered(
+    run: bmux_plugin::ExtensionRect,
+    covered: &[bmux_plugin::ExtensionRect],
+) -> Vec<bmux_plugin::ExtensionRect> {
+    let mut parts = vec![(run.x, run.right())];
+    for rect in covered
+        .iter()
+        .filter(|rect| rect.y <= run.y && run.y < rect.bottom())
+    {
+        parts = parts
+            .into_iter()
+            .flat_map(|(start, end)| {
+                let (cut_start, cut_end) = (rect.x.max(start), rect.right().min(end));
+                if cut_start >= cut_end {
+                    vec![(start, end)]
+                } else {
+                    [(start, cut_start), (cut_end, end)]
+                        .into_iter()
+                        .filter(|(from, to)| from < to)
+                        .collect()
+                }
+            })
+            .collect();
+    }
+    parts
+        .into_iter()
+        .map(|(start, end)| bmux_plugin::ExtensionRect::new(start, run.y, end - start, 1))
+        .collect()
+}
+
 /// Reuse the accepted prepared scene for a pointer-only transition. There is no
 /// second composition authority and no terminal byte output on this path.
 pub(super) fn deliver_pointer_shape(
@@ -591,6 +673,7 @@ fn deliver_prepared_inner(
                     // is installed below in the same presentation transaction.
                 }
             }
+            stage_retained_pictures(cx, &view.retained_compositor);
             for hit in interactions {
                 cx.push_hit(hit);
             }

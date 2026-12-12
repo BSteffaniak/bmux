@@ -194,7 +194,7 @@ fn clipped_local_item(item: RenderSceneItem, pane: ExtensionRect) -> Option<Rend
         .iter()
         .all(|rect| rect.w == 0 || rect.h == 0 || contains(pane, *rect))
     {
-        return Some(local_item(item, pane.x, pane.y));
+        return local_item(item, pane.x, pane.y);
     }
     let RenderLayerItem::Op(op) = &item.item else {
         return None;
@@ -247,8 +247,9 @@ fn union(a: ExtensionRect, b: ExtensionRect) -> ExtensionRect {
     )
 }
 
-/// `item` moved by (-x, -y): from absolute into pane-local coordinates.
-fn local_item(mut item: RenderSceneItem, x: u16, y: u16) -> RenderSceneItem {
+/// `item` moved by (-x, -y): from absolute into pane-local coordinates (`None` for a picture
+/// draw that cannot move).
+fn local_item(mut item: RenderSceneItem, x: u16, y: u16) -> Option<RenderSceneItem> {
     item.item = match item.item {
         RenderLayerItem::Op(op) => RenderLayerItem::Op(local_op(op, x, y)),
         RenderLayerItem::Graphic(mut graphic) => {
@@ -261,8 +262,12 @@ fn local_item(mut item: RenderSceneItem, x: u16, y: u16) -> RenderSceneItem {
             embed.rect.y -= y;
             RenderLayerItem::Embed(embed)
         }
+        // Inside the pane, so it always moves; one that cannot is left to its cells.
+        RenderLayerItem::Picture(draw) => {
+            RenderLayerItem::Picture(draw.offset(-i32::from(x), -i32::from(y))?)
+        }
     };
-    item
+    Some(item)
 }
 
 /// `op` moved by (-x, -y): from absolute into pane-local coordinates.

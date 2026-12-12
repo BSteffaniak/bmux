@@ -260,6 +260,16 @@ impl AttachRenderExtension for PublishedPaneScenes {
                             rect: translate_rect(embed.rect, surface_rect.x, surface_rect.y),
                             ..*embed
                         }),
+                        // One that leaves the terminal's cells is left to its fallback cells.
+                        RenderLayerItem::Picture(draw) => {
+                            let Some(draw) = draw.offset(
+                                i32::from(surface_rect.x),
+                                i32::from(surface_rect.y),
+                            ) else {
+                                continue;
+                            };
+                            RenderLayerItem::Picture(draw)
+                        }
                     },
                 };
                 if let Some(item) = clip_item(translated, occluders) {
