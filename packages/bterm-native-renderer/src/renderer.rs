@@ -471,10 +471,11 @@ impl NativeRenderer {
             .collect();
         let mut draws = Vec::new();
         let mut runs = 0_usize;
-        for draw in prepared
+        for (index, draw) in prepared
             .native_pictures()
             .iter()
             .take(crate::native::MAX_DRAWS)
+            .enumerate()
         {
             let Some(quad) = crate::native::quad(draw, self.cell, &excluded) else {
                 continue;
@@ -483,16 +484,21 @@ impl NativeRenderer {
             if runs > crate::native::MAX_RUNS {
                 break;
             }
-            let Some(texture) = self.gpu.picture_texture(draw, self.cell, quad.texture) else {
+            let Some(texture) = self
+                .gpu
+                .picture_texture(draw, quad.texture_cell, quad.texture)
+            else {
                 continue;
             };
             if texture.fresh {
                 self.gpu.begin_offscreen(texture.id)?;
-                let drawn = self.draw_picture_cells(draw.picture(), quad.texture, measurement);
+                let drawn =
+                    self.draw_picture_cells(draw.picture(), quad.texture, quad.scale, measurement);
                 self.gpu.end_offscreen()?;
                 drawn?;
             }
             draws.push(NativeDraw {
+                index,
                 image_boundary: draw.image_boundary(),
                 bind: self.gpu.picture_bind(texture.id, quad.uv_map)?,
                 runs: quad.runs,
@@ -501,19 +507,21 @@ impl NativeRenderer {
         Ok(draws)
     }
 
-    /// The picture's cells at their natural size, into the picture texture being rendered
-    /// (`texture` pixels): the same glyph rasters, atlas and quads as the cell grid. Cells the
-    /// picture replaces outright draw their background and glyph, cells it draws over only
-    /// their glyph; transparent, restyled and blended cells stay transparent (the draw never
-    /// shows there: they are hidden).
+    /// The picture's cells at `scale` times their natural size, into the picture texture
+    /// being rendered (`texture` pixels): the same glyph rasters, atlas and quads as the cell
+    /// grid, with glyphs rasterized at the scaled font size. Cells the picture replaces
+    /// outright draw their background and glyph, cells it draws over only their glyph;
+    /// transparent, restyled and blended cells stay transparent (the draw never shows there:
+    /// they are hidden).
     fn draw_picture_cells(
         &mut self,
         picture: &bmux_tui::picture::Picture,
         texture: [u32; 2],
+        scale: f32,
         measurement: &mut Measurement,
     ) -> Result<(), RenderError> {
         use bmux_tui::{geometry::Point, picture::PictureCellCoverage};
-        let [cw, ch] = self.cell;
+        let [cw, ch] = [self.cell[0] * scale, self.cell[1] * scale];
         let clip = [0.0, 0.0, texture[0] as f32, texture[1] as f32];
         let bounds = picture.bounds();
         let buffer = picture.buffer();
@@ -548,7 +556,7 @@ impl NativeRenderer {
                 self.draw_cell_foreground(
                     cell,
                     [px, py, cell_width, ch],
-                    1.0,
+                    scale,
                     cell_clip,
                     &mut uploaded,
                     measurement,
@@ -556,6 +564,51 @@ impl NativeRenderer {
             }
         }
         measurement.stage(None);
+        Ok(())
+    }
+
+    /// The cells under the picture of each native draw along its edges, where its fallback
+    /// replaced them (`NativePicture::underlays`), drawn over the root cells inside `clip`:
+    /// the picture is drawn over them, so its edges show what lies under it.
+    fn draw_underlays(
+        &mut self,
+        prepared: &PreparedPresentation,
+        natives: &[NativeDraw],
+        clip: [f32; 4],
+        measurement: &mut Measurement,
+    ) -> Result<(), RenderError> {
+        let [cw, ch] = self.cell;
+        let mut uploaded = HashMap::new();
+        for native in natives {
+            let Some(draw) = prepared.native_pictures().get(native.index) else {
+                continue;
+            };
+            for run in draw.underlays() {
+                for x in run.x..run.right() {
+                    let Some(cell) = draw.under_cell(bmux_tui::geometry::Point::new(x, run.y))
+                    else {
+                        continue;
+                    };
+                    let rect = [f32::from(x) * cw, f32::from(run.y) * ch, cw, ch];
+                    let Some(cell_clip) = intersect_clip(rect, clip) else {
+                        continue;
+                    };
+                    let (_, bg) = colors(cell.style.fg, cell.style.bg, cell.style.modifiers);
+                    self.gpu.quad(rect, None, bg, cell_clip)?;
+                    if cell.style.modifiers.contains(Modifier::HIDDEN) {
+                        continue;
+                    }
+                    self.draw_cell_foreground(
+                        cell,
+                        rect,
+                        1.0,
+                        cell_clip,
+                        &mut uploaded,
+                        measurement,
+                    )?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -756,8 +809,10 @@ impl NativeRenderer {
                 ))
             })
         });
-        for (buffer, origin, scale, visible_clip, cursor, local_images, sparse_background, later) in
-            root.chain(fragments)
+        for (
+            layer,
+            (buffer, origin, scale, visible_clip, cursor, local_images, sparse_background, later),
+        ) in root.chain(fragments).enumerate()
         {
             let Some(visible_clip) = intersect_clip(visible_clip, screen) else {
                 continue;
@@ -817,6 +872,10 @@ impl NativeRenderer {
                         measurement,
                     )?;
                 }
+            }
+            if layer == 0 && !natives.is_empty() {
+                // The root's cells, before any retained local grid is drawn over them.
+                self.draw_underlays(prepared, natives, visible_clip, measurement)?;
             }
             measurement.stage(Some(Stage::Image));
             for placement in local_images {
@@ -917,8 +976,9 @@ impl NativeRenderer {
     }
 }
 /// One native draw of the frame: its shown pixel runs, the bind group drawing its picture,
-/// and its image boundary.
+/// its image boundary, and its index in the prepared frame's native pictures.
 struct NativeDraw {
+    index: usize,
     image_boundary: usize,
     bind: usize,
     runs: Vec<[f32; 4]>,

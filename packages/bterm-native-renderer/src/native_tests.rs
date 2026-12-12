@@ -241,7 +241,11 @@ fn quad_draws_declared_paths_only() {
     let prepared = prepared(&perspective(), |_| {});
     let draw = only_draw(&prepared);
     let drawn = quad(draw, CELL, &[]).unwrap();
-    assert_eq!(drawn.texture, [85, 69]);
+    // The perspective magnifies the card about three times near its right side: its texture
+    // is rendered at four times the cell size, so the text stays sharp there.
+    assert_eq!(drawn.scale, 4.0);
+    assert_eq!(drawn.texture_cell, [CELL[0] * 4.0, CELL[1] * 4.0]);
+    assert_eq!(drawn.texture, [340, 276]);
     assert_eq!(drawn.runs, shown_runs(draw, CELL, &[]));
     // A cell-only frame stages nothing, so there is nothing to draw.
     let cells = PresentationState::new(AREA)
@@ -447,4 +451,51 @@ fn prepared_with(text: &str) -> PreparedPresentation {
             cx.draw_picture_projected(&picture, &rotated()).unwrap();
         })
         .unwrap()
+}
+
+/// A texture is rendered at the smallest power of two over the cell size the draw magnifies
+/// it by (with slack), up to four times, and less when that would exceed the texture bounds;
+/// a draw at scale one or below keeps the cell size.
+#[test]
+fn textures_are_rendered_at_the_scale_the_draw_magnifies_them_by() {
+    let scale_of = |projection: &Projection| {
+        let prepared = prepared(projection, |_| {});
+        let draw = only_draw(&prepared);
+        (magnification(draw), texture_scale(draw, CELL))
+    };
+    let (magnification, scale) = scale_of(&rotated());
+    assert!((magnification - 1.0).abs() < 1e-6, "{magnification}");
+    assert_eq!(scale, 1.0);
+    let (magnification, scale) = scale_of(&scaled());
+    assert!((magnification - 1.5).abs() < 1e-6, "{magnification}");
+    assert_eq!(scale, 2.0);
+    let (_, scale) = scale_of(&Projection::scale(1.2).unwrap().offset_by(1, 1));
+    assert_eq!(scale, 1.0, "within the slack");
+    let (_, scale) = scale_of(&Projection::scale(0.5).unwrap().offset_by(1, 1));
+    assert_eq!(
+        scale, 1.0,
+        "minified draws keep the cell size: mips filter them"
+    );
+    let (_, scale) = scale_of(&Projection::scale(3.5).unwrap().offset_by(1, 1));
+    assert_eq!(scale, MAX_TEXTURE_SCALE);
+    // A picture whose texture at twice the cell size would exceed the bounds stays at one.
+    let wide = PictureRecording::new(Rect::new(0, 0, 300, 2))
+        .record(|cx| {
+            cx.fill(LocalRect::new(0, 0, 300, 2), "-", Style::new());
+        })
+        .unwrap();
+    let mut state = PresentationState::new(AREA);
+    state.set_picture_capabilities(PICTURE_CAPABILITIES);
+    let prepared = state
+        .prepare(Damage::Full, |cx| {
+            cx.draw_picture_projected(&wide, &Projection::scale(2.0).unwrap())
+                .unwrap();
+        })
+        .unwrap();
+    let draw = only_draw(&prepared);
+    assert!(texture_size(draw.picture().bounds(), [CELL[0] * 2.0, CELL[1] * 2.0]).is_none());
+    assert_eq!(texture_scale(draw, CELL), 1.0);
+    assert_eq!(mip_levels([85, 69]), 7);
+    assert_eq!(mip_levels([1, 1]), 1);
+    assert_eq!(mip_levels([4096, 16]), 13);
 }

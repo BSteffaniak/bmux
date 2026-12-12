@@ -291,3 +291,140 @@ fn cells_painted_over_the_draw_hide_it() {
     }
     renderer.verify_retained_output(&native).unwrap();
 }
+
+/// Along a rotated draw's edges the picture is clipped at pixel precision: a pixel well
+/// outside the picture shows exactly what the frame shows without the draw (no staircase of
+/// fallback cells beside it), and a pixel well inside shows the card (no cell the picture
+/// covers in part is left to the background). Only the antialiased band within a fraction of
+/// a cell of the edge is blended.
+#[test]
+fn rotated_edges_show_the_picture_and_what_lies_under_it() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let rotated = Projection::rotate(0.35).unwrap().offset_by(12, 3);
+    let native = prepare(area, crate::PICTURE_CAPABILITIES, |cx| {
+        cx.draw_picture_projected(&card(), &rotated).unwrap();
+    });
+    let [draw] = native.native_pictures() else {
+        panic!("one native draw");
+    };
+    assert!(
+        !draw.underlays().is_empty(),
+        "the rotated edges have underlays"
+    );
+    let background = prepare(area, crate::PICTURE_CAPABILITIES, |_| {});
+    renderer.present_shared(background).unwrap();
+    let under = renderer.readback().unwrap();
+    renderer.present_shared(native.clone()).unwrap();
+    let drawn = renderer.readback().unwrap();
+    renderer.verify_retained_output(&native).unwrap();
+    let [cw, ch] = renderer.cell_size();
+    let visible = draw.visible();
+    // Points this far from the edge (in local cells) are clear of the antialiased band.
+    let margin = 0.3;
+    let (mut outside_in_edge_cells, mut inside_in_edge_cells) = (0, 0);
+    for y in (f32::from(visible.y) * ch) as u32..(f32::from(visible.bottom()) * ch) as u32 {
+        for x in (f32::from(visible.x) * cw) as u32..(f32::from(visible.right()) * cw) as u32 {
+            let centre = [
+                (f64::from(x) + 0.5) / f64::from(cw),
+                (f64::from(y) + 0.5) / f64::from(ch),
+            ];
+            let [lx, ly] = draw.mapping().local_point(centre).unwrap();
+            let cell = Point::new(centre[0] as u16, centre[1] as u16);
+            let edge_cell = draw.underlays().iter().any(|run| run.contains(cell))
+                || (draw.shows(cell) && {
+                    let corners =
+                        [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(|[dx, dy]| {
+                            draw.mapping()
+                                .local_point([f64::from(cell.x) + dx, f64::from(cell.y) + dy])
+                                .is_some_and(|[u, v]| {
+                                    (0.0..=12.0).contains(&u) && (0.0..=5.0).contains(&v)
+                                })
+                        });
+                    corners.iter().any(|c| *c) && !corners.iter().all(|c| *c)
+                });
+            let outside = lx < -margin || ly < -margin || lx > 12.0 + margin || ly > 5.0 + margin;
+            let inside = lx > margin && ly > margin && lx < 12.0 - margin && ly < 5.0 - margin;
+            if outside {
+                assert_eq!(
+                    pixel(&drawn, x, y),
+                    pixel(&under, x, y),
+                    "pixel {x},{y} outside the picture (local {lx},{ly}) shows the frame under it"
+                );
+                outside_in_edge_cells += usize::from(edge_cell);
+            } else if inside {
+                // The card's background is blue: its text is light, on blue.
+                let [r, g, b, _] = pixel(&drawn, x, y);
+                assert!(
+                    b > r && b > g || (r > 128 && g > 128 && b > 128),
+                    "pixel {x},{y} inside the picture (local {lx},{ly}) shows the card: {r},{g},{b}"
+                );
+                inside_in_edge_cells += usize::from(edge_cell);
+            }
+        }
+    }
+    assert!(
+        outside_in_edge_cells > 500 && inside_in_edge_cells > 500,
+        "{outside_in_edge_cells} outside and {inside_in_edge_cells} inside pixels in edge cells"
+    );
+}
+
+/// Picture textures are mipmapped: a card of one-cell stripes shrunk to a sixteenth shows a
+/// mid grey (its stripes averaged), not scattered texels of either colour.
+#[test]
+fn minified_pictures_are_filtered_through_their_mips() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let (columns, rows) = (96_u16, 32_u16);
+    let striped = PictureRecording::new(Rect::new(0, 0, columns, rows))
+        .record(|cx| {
+            for column in 0..columns {
+                let style = if column % 2 == 0 {
+                    Style::new().bg(Color::Rgb(255, 255, 255))
+                } else {
+                    Style::new().bg(Color::Rgb(0, 0, 0))
+                };
+                cx.fill(LocalRect::new(i32::from(column), 0, 1, rows), " ", style);
+            }
+        })
+        .unwrap();
+    let scale = 1.0 / 16.0;
+    let small = prepare(area, crate::PICTURE_CAPABILITIES, |cx| {
+        cx.draw_picture_projected(&striped, &Projection::scale(scale).unwrap().offset_by(4, 4))
+            .unwrap();
+    });
+    let [draw] = small.native_pictures() else {
+        panic!("one native draw");
+    };
+    renderer.present_shared(small.clone()).unwrap();
+    let drawn = renderer.readback().unwrap();
+    // Every pixel well inside the shrunk card is a grey: the stripes averaged in linear light
+    // (each screen pixel spans 16 texels of stripes 9.6 texels wide: 40% to 60% white, sRGB
+    // 170 to 203). Sampled without mips, the pixels were black or white.
+    let [cw, ch] = renderer.cell_size();
+    let (left, top) = (4.0 * cw, 4.0 * ch);
+    let (width, height) = (
+        f32::from(columns) * scale as f32 * cw,
+        f32::from(rows) * scale as f32 * ch,
+    );
+    let mut checked = 0;
+    for y in (top + 2.0) as u32..(top + height - 2.0) as u32 {
+        for x in (left + 2.0) as u32..(left + width - 2.0) as u32 {
+            let cell = Point::new((x as f32 / cw) as u16, (y as f32 / ch) as u16);
+            if !draw.shows(cell) {
+                continue;
+            }
+            let [r, g, b, _] = pixel(&drawn, x, y);
+            assert!(
+                (150..=220).contains(&r) && (150..=220).contains(&g) && (150..=220).contains(&b),
+                "pixel {x},{y} is {r},{g},{b}: the stripes are filtered, not aliased"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 50, "{checked}");
+}

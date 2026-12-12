@@ -7,8 +7,12 @@
 //! cells (`visible()` minus `hidden()`, as frame-pixel row runs, clipped exactly like every
 //! other quad); the fragment shader maps each pixel centre back into the texture through the
 //! inverse homography (`uv_map`), so texture coordinates are perspective correct per pixel and
-//! pixels outside the picture or behind a projective horizon draw nothing (the fallback cell
-//! under them shows). Everything here is pure and tested without a GPU.
+//! pixels outside the picture or behind a projective horizon draw nothing: the cell under them
+//! shows, which along the draw's edges is what lies under the picture (the frame's cell, or the
+//! draw's underlay where its fallback replaced that cell), and the picture's edge is
+//! antialiased over it. Textures are mipmapped (trilinear minification) and rendered at a
+//! power of two over the window's cell size where the draw magnifies them, so text stays sharp
+//! up close and unaliased far away. Everything here is pure and tested without a GPU.
 use bmux_tui::{
     geometry::Rect,
     image::ImageKey,
@@ -36,10 +40,88 @@ pub(crate) struct NativeQuad {
     /// Disjoint frame-pixel rectangles where the draw shows: its shown cells, row by row.
     pub runs: Vec<[f32; 4]>,
     /// Frame pixel (centre) to texture coordinate, homogeneous: `q = c0 * x + c1 * y + c2`,
-    /// `uv = q.xy / q.z`, in front of the horizon where `q.z > 0`. Columns, padded to `vec4`.
+    /// `uv = q.xy / q.z`, in front of the horizon where `q.z > 0`. Columns of a 3x3 matrix
+    /// padded to `vec4`; the padding of the first two holds the picture's extent in texture
+    /// coordinates (`c0.w`, `c1.w`), past which the texture holds no picture.
     pub uv_map: [[f32; 4]; 3],
     /// The texture's size in pixels.
     pub texture: [u32; 2],
+    /// Pixels per picture cell in the texture: the window's cell size times `scale`.
+    pub texture_cell: [f32; 2],
+    /// How many times the window's cell size the texture is rendered at (a power of two, at
+    /// least one): more where the draw magnifies the picture, so it stays sharp.
+    pub scale: f32,
+}
+
+/// The most a texture is rendered over the window's cell size, for a magnified draw.
+pub(crate) const MAX_TEXTURE_SCALE: f32 = 4.0;
+/// How far a draw magnifies its picture (on-screen pixels per texture pixel) before its
+/// texture is rendered at the next power of two: a little magnification stays at the scale
+/// below, so a draw breathing around one does not re-render.
+pub(crate) const MAGNIFICATION_SLACK: f64 = 1.25;
+
+/// How many on-screen cells one picture cell spans at most along either axis where `draw`
+/// shows: the projection's Jacobian at the corners and centre of the visible part of the
+/// picture's bounds (the largest column of each), at least zero.
+pub(crate) fn magnification(draw: &NativePicture) -> f64 {
+    let projection = draw.mapping().terminal_projection();
+    let bounds = draw.picture().bounds();
+    let visible = draw.visible();
+    let (left, top) = (f64::from(bounds.x), f64::from(bounds.y));
+    let (right, bottom) = (f64::from(bounds.right()), f64::from(bounds.bottom()));
+    // The visible cells' corners mapped back, clamped into the bounds: the part of the picture
+    // that can show. A perspective draw's near corner may lie far off screen.
+    let mut samples = Vec::with_capacity(5);
+    for [x, y] in [
+        [visible.x, visible.y],
+        [visible.right(), visible.y],
+        [visible.x, visible.bottom()],
+        [visible.right(), visible.bottom()],
+    ] {
+        if let Some([lx, ly]) = draw.mapping().local_point([f64::from(x), f64::from(y)]) {
+            samples.push([lx.clamp(left, right), ly.clamp(top, bottom)]);
+        }
+    }
+    samples.push([(left + right) / 2.0, (top + bottom) / 2.0]);
+    let mut most: f64 = 0.0;
+    for [x, y] in samples {
+        let (Some(at), Some(across), Some(down)) = (
+            projection.project([x, y]),
+            projection.project([x + 1e-3, y]),
+            projection.project([x, y + 1e-3]),
+        ) else {
+            continue;
+        };
+        let column = ((across[0] - at[0]).hypot(across[1] - at[1])) / 1e-3;
+        let row = ((down[0] - at[0]).hypot(down[1] - at[1])) / 1e-3;
+        if column.is_finite() && row.is_finite() {
+            most = most.max(column).max(row);
+        }
+    }
+    most
+}
+
+/// The scale a texture of `draw` is rendered at, over cells of `cell` pixels: the smallest
+/// power of two (at most [`MAX_TEXTURE_SCALE`]) at which the draw magnifies the texture by no
+/// more than [`MAGNIFICATION_SLACK`], halved while the texture would exceed the bounds of
+/// [`texture_size`].
+pub(crate) fn texture_scale(draw: &NativePicture, cell: [f32; 2]) -> f32 {
+    let magnification = magnification(draw);
+    let mut scale = 1.0_f32;
+    while scale < MAX_TEXTURE_SCALE && magnification > f64::from(scale) * MAGNIFICATION_SLACK {
+        scale *= 2.0;
+    }
+    let bounds = draw.picture().bounds();
+    while scale > 1.0 && texture_size(bounds, [cell[0] * scale, cell[1] * scale]).is_none() {
+        scale /= 2.0;
+    }
+    scale
+}
+
+/// How many mip levels a texture of `size` pixels has: down to one pixel along its longer
+/// side.
+pub(crate) fn mip_levels(size: [u32; 2]) -> u32 {
+    32 - size[0].max(size[1]).max(1).leading_zeros()
 }
 
 /// The pixel size of a texture holding the cells of a picture with `bounds` at `cell` pixels
@@ -83,10 +165,23 @@ fn adjugate(m: &[f64; 9]) -> [f64; 9] {
 /// (local cells to frame cells, row-major) is `matrix`, of a picture with `bounds`, whose
 /// texture is `texture` pixels at `cell` pixels per cell. `None` for a singular or non-finite
 /// projection.
+#[cfg(test)]
 pub(crate) fn uv_map(
     matrix: [f64; 9],
     bounds: Rect,
     cell: [f32; 2],
+    texture: [u32; 2],
+) -> Option<[[f32; 4]; 3]> {
+    uv_map_scaled(matrix, bounds, cell, cell, texture)
+}
+
+/// [`uv_map`] for a texture rendered at `texture_cell` pixels per cell, drawn into a frame of
+/// `cell` pixels per cell.
+pub(crate) fn uv_map_scaled(
+    matrix: [f64; 9],
+    bounds: Rect,
+    cell: [f32; 2],
+    texture_cell: [f32; 2],
     texture: [u32; 2],
 ) -> Option<[[f32; 4]; 3]> {
     let det = matrix[0] * (matrix[4] * matrix[8] - matrix[5] * matrix[7])
@@ -100,18 +195,23 @@ pub(crate) fn uv_map(
     let sign = det.signum();
     let inverse = adjugate(&matrix).map(|value| value * sign);
     let (cw, ch) = (f64::from(cell[0]), f64::from(cell[1]));
+    let (tcw, tch) = (f64::from(texture_cell[0]), f64::from(texture_cell[1]));
     let (tw, th) = (f64::from(texture[0]), f64::from(texture[1]));
     let pixels_to_cells = [1.0 / cw, 0.0, 0.0, 0.0, 1.0 / ch, 0.0, 0.0, 0.0, 1.0];
     let local_to_uv = [
-        cw / tw,
+        tcw / tw,
         0.0,
-        -f64::from(bounds.x) * cw / tw,
+        -f64::from(bounds.x) * tcw / tw,
         0.0,
-        ch / th,
-        -f64::from(bounds.y) * ch / th,
+        tch / th,
+        -f64::from(bounds.y) * tch / th,
         0.0,
         0.0,
         1.0,
+    ];
+    let extent = [
+        (f64::from(bounds.width) * tcw / tw).min(1.0) as f32,
+        (f64::from(bounds.height) * tch / th).min(1.0) as f32,
     ];
     let map = multiply(&local_to_uv, &multiply(&inverse, &pixels_to_cells));
     // A positive scale keeps the horizon's side and brings `w` near one for f32.
@@ -121,8 +221,8 @@ pub(crate) fn uv_map(
     }
     let map = map.map(|value| (value / scale) as f32);
     Some([
-        [map[0], map[3], map[6], 0.0],
-        [map[1], map[4], map[7], 0.0],
+        [map[0], map[3], map[6], extent[0]],
+        [map[1], map[4], map[7], extent[1]],
         [map[2], map[5], map[8], 0.0],
     ])
 }
@@ -224,11 +324,14 @@ pub(crate) fn quad(
         return None;
     }
     let bounds = draw.picture().bounds();
-    let texture = texture_size(bounds, cell)?;
-    let uv_map = uv_map(
+    let scale = texture_scale(draw, cell);
+    let texture_cell = [cell[0] * scale, cell[1] * scale];
+    let texture = texture_size(bounds, texture_cell)?;
+    let uv_map = uv_map_scaled(
         draw.mapping().terminal_projection().matrix(),
         bounds,
         cell,
+        texture_cell,
         texture,
     )?;
     let runs = shown_runs(draw, cell, excluded);
@@ -236,6 +339,8 @@ pub(crate) fn quad(
         runs,
         uv_map,
         texture,
+        texture_cell,
+        scale,
     })
 }
 

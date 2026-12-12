@@ -223,10 +223,14 @@ struct Offscreen {
     damage_clip: Option<[f32; 4]>,
 }
 
-/// One picture texture: the picture's cells rendered at the window's cell metrics.
+/// One picture texture: the picture's cells rendered at (a power of two times) the window's
+/// cell metrics, with its mip chain.
 struct PictureTexture {
-    /// Keeps the texture (a view holds its texture alive too).
+    /// Every mip level, sampled by the picture pipeline (a view holds its texture alive too).
     view: wgpu::TextureView,
+    /// One view per mip level: level 0 is rendered into, each later level filtered from the
+    /// one before.
+    levels: Vec<wgpu::TextureView>,
     size: [u32; 2],
 }
 
@@ -244,6 +248,9 @@ struct PicturePipeline {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    /// Filters one mip level of a picture texture into the next (a 2x2 box).
+    mip_layout: wgpu::BindGroupLayout,
+    mip_pipeline: wgpu::RenderPipeline,
 }
 
 fn retained_target(
@@ -741,6 +748,7 @@ impl Gpu {
         let device = &self.device;
         let format = self.config.format;
         let used = self.pictures.textures.texture(draw, cell, size, || {
+            let mip_level_count = crate::native::mip_levels(size);
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("native picture"),
                 size: wgpu::Extent3d {
@@ -748,7 +756,7 @@ impl Gpu {
                     height: size[1],
                     depth_or_array_layers: 1,
                 },
-                mip_level_count: 1,
+                mip_level_count,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
@@ -758,6 +766,16 @@ impl Gpu {
             });
             PictureTexture {
                 view: texture.create_view(&Default::default()),
+                levels: (0..mip_level_count)
+                    .map(|level| {
+                        texture.create_view(&wgpu::TextureViewDescriptor {
+                            label: Some("native picture mip level"),
+                            base_mip_level: level,
+                            mip_level_count: Some(1),
+                            ..Default::default()
+                        })
+                    })
+                    .collect(),
                 size,
             }
         })?;
@@ -1018,10 +1036,13 @@ impl Gpu {
             let Some(texture) = self.pictures.textures.get(id) else {
                 continue;
             };
+            let Some(level) = texture.levels.first() else {
+                continue;
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("native picture cells"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &texture.view,
+                    view: level,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -1035,6 +1056,10 @@ impl Gpu {
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(range, 0..1);
+            drop(pass);
+            if let Some(pipeline) = self.pictures.pipeline.as_ref() {
+                generate_mips(&self.device, &mut encoder, pipeline, &texture.levels);
+            }
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1234,7 +1259,9 @@ fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pictu
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                // Picture textures are premultiplied: their cells are rendered over transparent
+                // with alpha blending, and their mip levels average premultiplied texels.
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -1244,22 +1271,135 @@ fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pictu
         multiview_mask: None,
         cache: None,
     });
+    // Trilinear and anisotropic: a picture minified in perspective stays unaliased toward
+    // its far side.
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("native picture"),
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        anisotropy_clamp: 16,
         ..Default::default()
+    });
+    let mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("native picture mip"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    });
+    let mip_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("native picture mips"),
+        source: wgpu::ShaderSource::Wgsl(MIP_SHADER.into()),
+    });
+    let mip_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&mip_layout)],
+        immediate_size: 0,
+    });
+    let mip_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("native picture mips"),
+        layout: Some(&mip_pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &mip_shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &mip_shader,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
     });
     PicturePipeline {
         layout,
         pipeline,
         sampler,
+        mip_layout,
+        mip_pipeline,
     }
 }
 
+/// Fill mip levels `1..` of a picture texture, each from the level before it.
+fn generate_mips(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &PicturePipeline,
+    levels: &[wgpu::TextureView],
+) {
+    for pair in levels.windows(2) {
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("native picture mip"),
+            layout: &pipeline.mip_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&pair[0]),
+            }],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("native picture mip"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &pair[1],
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline.mip_pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// One mip level from the level above: a triangle covering the target, each pixel the mean
+/// of the 2x2 source texels it covers (loaded, not sampled, so odd source sizes never turn
+/// the box into a point sample; an odd source's last row or column is folded into the one
+/// before it).
+const MIP_SHADER: &str = r#"
+struct Out { @builtin(position) position: vec4<f32> };
+@vertex fn vs(@builtin(vertex_index) index: u32) -> Out {
+    let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    var o: Out; o.position = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0); return o;
+}
+@group(0) @binding(0) var source: texture_2d<f32>;
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> {
+    let last = vec2<i32>(textureDimensions(source, 0)) - vec2<i32>(1);
+    let base = vec2<i32>(floor(i.position.xy)) * 2;
+    let a = textureLoad(source, min(base, last), 0);
+    let b = textureLoad(source, min(base + vec2<i32>(1, 0), last), 0);
+    let c = textureLoad(source, min(base + vec2<i32>(0, 1), last), 0);
+    let d = textureLoad(source, min(base + vec2<i32>(1, 1), last), 0);
+    return (a + b + c + d) * 0.25;
+}
+"#;
+
 /// A native picture quad: each fragment maps its frame pixel back into the picture's texture
-/// through the draw's inverse homography (perspective correct per pixel), and draws nothing
-/// behind the horizon or outside the picture, where the fallback cells under it show.
+/// through the draw's inverse homography (perspective correct per pixel), sampled through its
+/// mip chain with the derivatives of that map. It draws nothing behind the horizon or outside
+/// the picture, where the cell under it shows, and covers the pixels its edge crosses by how
+/// far inside they lie (the distance to the edge in pixels, from the same derivatives), so
+/// the picture's edges are antialiased over what lies under it.
 const PICTURE_SHADER: &str = r#"
 struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) color: vec4<f32> };
 @vertex fn vs(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>) -> Out {
@@ -1273,10 +1413,15 @@ struct PictureMap { c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32> };
     let q = map.c0.xyz * i.position.x + map.c1.xyz * i.position.y + map.c2.xyz;
     let w = max(q.z, 1e-20);
     let uv = q.xy / w;
-    let texel = textureSampleLevel(picture, picture_sampler, uv, 0.0);
-    let inside = q.z > 0.0 && all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
-    if (!inside) { discard; }
-    return texel * i.color;
+    let dx = dpdx(uv);
+    let dy = dpdy(uv);
+    let extent = vec2<f32>(map.c0.w, map.c1.w);
+    let texel = textureSampleGrad(picture, picture_sampler, min(uv, extent), dx, dy);
+    let per_pixel = max(vec2<f32>(length(vec2<f32>(dx.x, dy.x)), length(vec2<f32>(dx.y, dy.y))), vec2<f32>(1e-12));
+    let inside = min(uv, extent - uv) / per_pixel;
+    let coverage = clamp(min(inside.x, inside.y) + 0.5, 0.0, 1.0);
+    if (q.z <= 0.0 || coverage <= 0.0) { discard; }
+    return texel * i.color * coverage;
 }
 "#;
 
@@ -1445,7 +1590,7 @@ mod tests {
             front::wgsl,
             valid::{Capabilities, ValidationFlags, Validator},
         };
-        for source in [SHADER, PICTURE_SHADER] {
+        for source in [SHADER, PICTURE_SHADER, MIP_SHADER] {
             let module = wgsl::parse_str(source).unwrap();
             Validator::new(ValidationFlags::all(), Capabilities::empty())
                 .validate(&module)
@@ -1668,11 +1813,31 @@ mod tests {
             .unwrap();
         let pixels = readback.slice(..).get_mapped_range().unwrap().to_vec();
         let (mut inside, mut outside) = (0, 0);
+        let in_picture = |point: [f32; 2]| {
+            apply_uv_map(&map, point)
+                .is_some_and(|[u, v]| (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v))
+        };
         for y in 0..fh {
             for x in 0..fw {
                 let at = (y * stride + x * 4) as usize;
                 let pixel = &pixels[at..at + 4];
                 let centre = [x as f32 + 0.5, y as f32 + 0.5];
+                // The picture's edge is antialiased: pixels within one of it are blended.
+                let near_edge = [
+                    [-1.0, 0.0],
+                    [1.0, 0.0],
+                    [0.0, -1.0],
+                    [0.0, 1.0],
+                    [-1.0, -1.0],
+                    [1.0, -1.0],
+                    [-1.0, 1.0],
+                    [1.0, 1.0],
+                ]
+                .into_iter()
+                .any(|[dx, dy]| in_picture([centre[0] + dx, centre[1] + dy]) != in_picture(centre));
+                if near_edge {
+                    continue;
+                }
                 match apply_uv_map(&map, centre) {
                     Some([u, v]) if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) => {
                         let (tx, ty) = (u * tw as f32, v * th as f32);
