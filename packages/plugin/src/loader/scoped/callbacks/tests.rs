@@ -221,13 +221,13 @@ fn recovery_v2_opens_lookup_capable_owner_through_bound_decorators() {
     drop(entry);
     binding.invocation().close().unwrap();
     assert!(services.open_retained_host_v2().is_err());
-    let request = bmux_plugin_sdk::HostServiceRequest {
-        capability: "example.read",
-        kind: bmux_plugin_sdk::ServiceKind::Query,
-        interface: "example/v1",
-        operation: "read",
-        payload: b"original",
-    };
+    let request = bmux_plugin_sdk::HostServiceRequest::new(
+        "example.read",
+        bmux_plugin_sdk::ServiceKind::Query,
+        "example/v1",
+        "read",
+        b"original",
+    );
     let reservation = NativeRetainedReservationV1 {
         size: u32::try_from(std::mem::size_of::<NativeRetainedReservationV1>()).unwrap(),
         version: 1,
@@ -538,12 +538,14 @@ fn activation_dispatch_routes_by_admitted_invocation_and_live_entry() {
             Ok(vec![self.0])
         }
     }
-    let request = || bmux_plugin_sdk::HostServiceRequest {
-        capability: "test",
-        kind: bmux_plugin_sdk::ServiceKind::Query,
-        interface: "test/v1",
-        operation: "read",
-        payload: &[],
+    let request = || {
+        bmux_plugin_sdk::HostServiceRequest::new(
+            "test",
+            bmux_plugin_sdk::ServiceKind::Query,
+            "test/v1",
+            "read",
+            &[],
+        )
     };
     let execution = crate::loader::scoped::tests::fixture();
     let root = binding(&execution);
@@ -598,13 +600,13 @@ fn activation_dispatch_keeps_the_chosen_entry_route_when_the_author_leaves() {
         author: Mutex::new(Some(author)),
     });
     let dispatch = root.activation_dispatch(entered, None);
-    let request = bmux_plugin_sdk::HostServiceRequest {
-        capability: "test",
-        kind: bmux_plugin_sdk::ServiceKind::Query,
-        interface: "test/v1",
-        operation: "read",
-        payload: &[],
-    };
+    let request = bmux_plugin_sdk::HostServiceRequest::new(
+        "test",
+        bmux_plugin_sdk::ServiceKind::Query,
+        "test/v1",
+        "read",
+        &[],
+    );
     assert_eq!(dispatch.invoke(&own, request).unwrap(), vec![1]);
     // Once that call returned, the entry is gone: later calls route outside it.
     assert!(root.active_entry().is_err());
