@@ -452,31 +452,13 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
 
     /// The cells `item`'s world rectangle covers on screen (edges rounded to cell boundaries).
     pub(crate) fn screen_rect(&self, item: &PlaneItem<'_>) -> ScreenRect {
-        let n = item.rect;
-        let (sx, sy) = self.projection.to_screen(n.x, n.y);
-        let (ex, ey) = self.projection.to_screen(n.x + n.width, n.y + n.height);
-        let (x0, y0) = (cell(sx), cell(sy));
-        ScreenRect {
-            x: x0,
-            y: y0,
-            width: cell(ex) - x0,
-            height: cell(ey) - y0,
-        }
+        card_cells(self.projection, &item.rect)
     }
 
     /// The row a pill of `item` is drawn on, as a screen rectangle one row tall (at least one
     /// column wide).
     pub(crate) fn pill_row(&self, item: &PlaneItem<'_>) -> ScreenRect {
-        let n = item.rect;
-        let (sx, sy) = self.projection.to_screen(n.x, n.y + n.height / 2.0);
-        let (ex, _) = self.projection.to_screen(n.x + n.width, n.y);
-        let (x0, x1) = (cell(sx), cell(ex));
-        ScreenRect {
-            x: x0,
-            y: floor_cell(sy),
-            width: (x1 - x0).max(1),
-            height: 1,
-        }
+        pill_cells(self.projection, &item.rect)
     }
 
     /// Report `item` drawn over `rect`.
@@ -794,6 +776,33 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
             raster.fill_rect(px0 - 2, py0 - 2, px1 + 2, py0 - 1, ink);
             raster.fill_rect(px0 - 2, py1 + 1, px1 + 2, py1 + 2, ink);
         }
+    }
+}
+
+/// The cells a card of world rectangle `n` covers on screen (edges rounded to cell
+/// boundaries).
+pub(crate) fn card_cells<P: WorldToScreen + ?Sized>(projection: &P, n: &WorldRect) -> ScreenRect {
+    let (sx, sy) = projection.to_screen(n.x, n.y);
+    let (ex, ey) = projection.to_screen(n.x + n.width, n.y + n.height);
+    let (x0, y0) = (cell(sx), cell(sy));
+    ScreenRect {
+        x: x0,
+        y: y0,
+        width: cell(ex) - x0,
+        height: cell(ey) - y0,
+    }
+}
+
+/// The row a pill of world rectangle `n` is drawn on, one row tall (at least one column wide).
+pub(crate) fn pill_cells<P: WorldToScreen + ?Sized>(projection: &P, n: &WorldRect) -> ScreenRect {
+    let (sx, sy) = projection.to_screen(n.x, n.y + n.height / 2.0);
+    let (ex, _) = projection.to_screen(n.x + n.width, n.y);
+    let (x0, x1) = (cell(sx), cell(ex));
+    ScreenRect {
+        x: x0,
+        y: floor_cell(sy),
+        width: (x1 - x0).max(1),
+        height: 1,
     }
 }
 

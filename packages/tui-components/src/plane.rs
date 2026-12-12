@@ -68,6 +68,7 @@ pub mod arrange;
 mod camera;
 pub mod clusters;
 pub mod connectors;
+pub mod editing;
 mod geometry;
 mod index;
 mod input;
@@ -94,6 +95,9 @@ pub use clusters::{ClusterItems, ClusterStyle, ClusterSummary};
 pub use connectors::{
     Connector, ConnectorFlow, ConnectorInk, ConnectorLayer, ConnectorRoute, ConnectorSelection,
     ConnectorSource, ItemBounds, WorldToScreen,
+};
+pub use editing::{
+    EditOutcome, EditResponse, ItemPorts, PlaneEditor, PlaneEditorConfig, PlaneEditorStyles, Port,
 };
 pub use geometry::{Heading, ItemId, WorldBounds, WorldRect};
 pub use index::{PlaneIndex, PlaneQueryStats};
