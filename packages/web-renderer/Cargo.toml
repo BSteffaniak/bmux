@@ -42,6 +42,7 @@ web-sys = { workspace = true, optional = true, features = [
     "BlobPropertyBag",
     "css",
     "CssStyleDeclaration",
+    "DomRect",
     "HtmlElement",
     "Node",
 ] }

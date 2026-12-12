@@ -76,7 +76,13 @@ fn image(key: &str, x: u16) -> ImagePlacement {
 }
 
 /// A frame with the card drawn in perspective, an image below it and one above it.
+/// The frame as the picture wire carries it (see `BrowserFrame::without_native_underlays`).
 fn frame(capabilities: PictureCapabilities, shift: f64, revision: u64) -> BrowserFrame {
+    local_frame(capabilities, shift, revision).without_native_underlays()
+}
+
+/// The frame as presented in process, its draws' underlays included.
+fn local_frame(capabilities: PictureCapabilities, shift: f64, revision: u64) -> BrowserFrame {
     let mut state = PresentationState::new(AREA);
     state.set_picture_capabilities(capabilities);
     let prepared = state
@@ -124,8 +130,17 @@ fn versions_are_distinct_and_cells_only_viewers_keep_version_five() {
 
 #[test]
 fn version_six_round_trips_draws_layers_and_a_frame_without_draws() {
-    let native = frame(PROJECTIVE, 0.0, 1);
+    let native = local_frame(PROJECTIVE, 0.0, 1);
     let decoded = decode_binary(&encode_picture_binary(&native).unwrap(), None).unwrap();
+    // Version 6 carries each draw but not the cells under its picture along its edges
+    // (`underlays`): a remote viewer draws edge cells over their fallback, as before.
+    assert!(
+        native
+            .native_pictures()
+            .iter()
+            .any(|draw| !draw.underlays().is_empty())
+    );
+    let native = native.without_native_underlays();
     assert_eq!(decoded, native);
     assert_eq!(decoded.native_pictures(), native.native_pictures());
     // Images stack with the draw by paint order: "below" (first key) under it, "above" over.

@@ -249,6 +249,10 @@ pub struct BrowserNativeDraw {
     path: DrawPath,
     visible: Rect,
     hidden: Vec<Rect>,
+    /// Shown edge cells where the cell under the picture is drawn under it (row runs).
+    underlays: Vec<Rect>,
+    /// The cells under the picture at `underlays` (blank elsewhere), over `visible`.
+    under: Option<Arc<Buffer>>,
 }
 
 impl PartialEq for BrowserNativeDraw {
@@ -258,6 +262,8 @@ impl PartialEq for BrowserNativeDraw {
             && self.path == other.path
             && self.visible == other.visible
             && self.hidden == other.hidden
+            && self.underlays == other.underlays
+            && self.under == other.under
     }
 }
 
@@ -275,13 +281,27 @@ impl BrowserNativeDraw {
             PicturePath::Pixels => DrawPath::Pixels,
             PicturePath::Cells => return Err(DecodeError::Invalid("cells-path native draw")),
         };
-        Self::new(
+        let mut browser = Self::new(
             Arc::new(BrowserPicture::from_picture(draw.picture())?),
             draw.mapping().terminal_projection().matrix(),
             path,
             draw.visible(),
             draw.hidden().to_vec(),
-        )
+        )?;
+        if !draw.underlays().is_empty() {
+            let mut under = Buffer::empty(draw.visible());
+            for run in draw.underlays() {
+                for x in run.x..run.right() {
+                    let point = Point::new(x, run.y);
+                    if let Some(cell) = draw.under_cell(point) {
+                        under.set_cell(point, cell.symbol.as_str(), cell.style);
+                    }
+                }
+            }
+            browser.underlays = draw.underlays().to_vec();
+            browser.under = Some(Arc::new(under));
+        }
+        Ok(browser)
     }
 
     /// A draw of `picture` through `matrix` (local cells to frame cells), validated.
@@ -324,7 +344,30 @@ impl BrowserNativeDraw {
             path,
             visible,
             hidden,
+            underlays: Vec::new(),
+            under: None,
         })
+    }
+
+    /// Shown cells along the draw's edges where the cell under the picture (in
+    /// [`Self::under`]) is drawn under it, in place of the Canvas's fallback cell, so the
+    /// picture's edge shows what lies under it (`NativePicture::underlays`). Row runs sorted
+    /// by row and column; empty for a draw decoded from the wire, which carries none.
+    #[must_use]
+    pub fn underlays(&self) -> &[Rect] {
+        &self.underlays
+    }
+
+    /// The cells under the picture at [`Self::underlays`] (blank elsewhere), over
+    /// [`Self::visible`].
+    #[must_use]
+    pub fn under(&self) -> Option<&Buffer> {
+        self.under.as_deref()
+    }
+
+    pub(crate) fn drop_underlays(&mut self) {
+        self.underlays.clear();
+        self.under = None;
     }
 
     /// The picture drawn.

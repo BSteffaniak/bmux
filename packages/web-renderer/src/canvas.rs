@@ -32,6 +32,8 @@ enum CellPaint {
 /// across frames so a pan only updates its `transform` and `clip-path`.
 struct DrawSlot {
     wrapper: web_sys::HtmlElement,
+    /// The cells under the picture along its edges, under `canvas` in the wrapper.
+    underlay: HtmlCanvasElement,
     canvas: HtmlCanvasElement,
     state: ElementState,
 }
@@ -50,6 +52,8 @@ struct NativeLayers {
     /// The images above draws the overlays show.
     shown_images: Option<ImagesKey>,
     overlays: Vec<HtmlCanvasElement>,
+    /// The cursor over the layer, shown where a draw covers the Canvas's cursor.
+    cursor: Option<web_sys::HtmlElement>,
 }
 
 /// The images above draws, with the frame area and cell metrics they were placed at.
@@ -58,9 +62,11 @@ type ImagesKey = (Vec<ImageElement>, Rect, [u64; 2]);
 /// A frame's native layer: textures ready and new image overlays built before the Canvas
 /// commit, applied to the retained elements after it.
 struct PreparedLayer {
-    draws: Vec<(DrawElement, HtmlCanvasElement)>,
+    /// Each draw element with its texture and, when it has underlays, their painted canvas.
+    draws: Vec<(DrawElement, HtmlCanvasElement, Option<HtmlCanvasElement>)>,
     images: Option<(ImagesKey, Vec<HtmlCanvasElement>)>,
     bounds: (u32, u32),
+    cursor: Option<([f64; 4], usize)>,
 }
 
 fn style(element: &web_sys::HtmlElement, properties: &[(&str, &str)]) -> Result<(), JsValue> {
@@ -375,12 +381,40 @@ impl CanvasBackend {
         }
         let plan = LayerPlan::new(frame, self.pictures, self.cell_width, self.cell_height);
         let mut draws = Vec::with_capacity(plan.draws.len());
-        for element in plan.draws {
+        for (index, element) in plan.draws.into_iter().enumerate() {
             let texture = self.texture(
                 frame.native_pictures()[element.draw].picture(),
                 element.size,
             )?;
-            draws.push((element, texture));
+            // Painted only when the slot shows another underlay (few cells, along edges).
+            let shown = self
+                .native
+                .slots
+                .get(index)
+                .and_then(|slot| slot.state.underlay.as_ref());
+            let underlay = match &element.underlay {
+                Some(underlay) if shown != Some(&(underlay.key.clone(), underlay.size)) => {
+                    let canvas = scratch(underlay.size.0, underlay.size.1)?;
+                    let under = underlay.under.as_ref();
+                    let area = under.area();
+                    let columns = usize::from(area.width.max(1));
+                    let runs = &underlay.runs;
+                    self.paint_cells(&context(&canvas)?, under, |cell| {
+                        let point = Point::new(
+                            area.x + u16::try_from(cell % columns).unwrap_or(u16::MAX),
+                            area.y + u16::try_from(cell / columns).unwrap_or(u16::MAX),
+                        );
+                        if runs.iter().any(|run| run.contains(point)) {
+                            CellPaint::Full
+                        } else {
+                            CellPaint::Skip
+                        }
+                    })?;
+                    Some(canvas)
+                }
+                _ => None,
+            };
+            draws.push((element, texture, underlay));
         }
         let area = frame.buffer().area();
         let key = (plan.images, area, self.metrics_key());
@@ -397,6 +431,7 @@ impl CanvasBackend {
             draws,
             images,
             bounds,
+            cursor: plan.cursor,
         }))
     }
 
@@ -439,6 +474,16 @@ impl CanvasBackend {
 
     /// A new, empty draw element.
     fn draw_slot() -> Result<DrawSlot, JsValue> {
+        let underlay = scratch(0, 0)?;
+        style(
+            &underlay,
+            &[
+                ("position", "absolute"),
+                ("left", "0"),
+                ("top", "0"),
+                ("display", "none"),
+            ],
+        )?;
         let canvas = scratch(0, 0)?;
         style(
             &canvas,
@@ -459,9 +504,11 @@ impl CanvasBackend {
                 ("overflow", "hidden"),
             ],
         )?;
+        wrapper.append_child(&underlay)?;
         wrapper.append_child(&canvas)?;
         Ok(DrawSlot {
             wrapper,
+            underlay,
             canvas,
             state: ElementState::default(),
         })
@@ -472,6 +519,7 @@ impl CanvasBackend {
         slot: &mut DrawSlot,
         element: &DrawElement,
         texture: &HtmlCanvasElement,
+        underlay: Option<&HtmlCanvasElement>,
         bounds: (u32, u32),
         metrics: [u64; 2],
     ) -> Result<(), JsValue> {
@@ -510,6 +558,29 @@ impl CanvasBackend {
         if update.z {
             style(&slot.wrapper, &[("z-index", &element.z.to_string())])?;
         }
+        if update.underlay {
+            match (&element.underlay, underlay) {
+                (Some(placed), Some(painted)) => {
+                    slot.underlay.set_width(placed.size.0);
+                    slot.underlay.set_height(placed.size.1);
+                    context(&slot.underlay)?
+                        .draw_image_with_html_canvas_element(painted, 0.0, 0.0)?;
+                    style(
+                        &slot.underlay,
+                        &[
+                            ("display", "block"),
+                            ("left", &format!("{}px", placed.origin.0)),
+                            ("top", &format!("{}px", placed.origin.1)),
+                        ],
+                    )?;
+                }
+                _ => {
+                    slot.underlay.set_width(0);
+                    slot.underlay.set_height(0);
+                    style(&slot.underlay, &[("display", "none")])?;
+                }
+            }
+        }
         slot.state = ElementState::of(element, bounds, metrics);
         Ok(())
     }
@@ -534,9 +605,10 @@ impl CanvasBackend {
             self.native.container = Some(container);
         }
         let metrics = self.metrics_key();
-        let restructured =
-            self.native.slots.len() != prepared.draws.len() || prepared.images.is_some();
-        for (index, (element, texture)) in prepared.draws.iter().enumerate() {
+        let restructured = self.native.slots.len() != prepared.draws.len()
+            || prepared.images.is_some()
+            || self.native.cursor.is_none();
+        for (index, (element, texture, underlay)) in prepared.draws.iter().enumerate() {
             if index == self.native.slots.len() {
                 self.native.slots.push(Self::draw_slot()?);
             }
@@ -544,9 +616,38 @@ impl CanvasBackend {
                 &mut self.native.slots[index],
                 element,
                 texture,
+                underlay.as_ref(),
                 prepared.bounds,
                 metrics,
             )?;
+        }
+        if self.native.cursor.is_none() {
+            let cursor = element("div")?;
+            style(
+                &cursor,
+                &[
+                    ("position", "absolute"),
+                    ("background", "#e5e5e5"),
+                    ("display", "none"),
+                ],
+            )?;
+            self.native.cursor = Some(cursor);
+        }
+        if let Some(cursor) = &self.native.cursor {
+            match prepared.cursor {
+                Some(([left, top, width, height], z)) => style(
+                    cursor,
+                    &[
+                        ("display", "block"),
+                        ("left", &format!("{left}px")),
+                        ("top", &format!("{top}px")),
+                        ("width", &format!("{width}px")),
+                        ("height", &format!("{height}px")),
+                        ("z-index", &z.to_string()),
+                    ],
+                )?,
+                None => style(cursor, &[("display", "none")])?,
+            }
         }
         self.native.slots.truncate(prepared.draws.len());
         if let Some((key, overlays)) = prepared.images {
@@ -560,6 +661,9 @@ impl CanvasBackend {
             }
             for overlay in &self.native.overlays {
                 children.push(overlay);
+            }
+            if let Some(cursor) = &self.native.cursor {
+                children.push(cursor);
             }
             container.replace_children_with_node(&children);
         }
@@ -593,6 +697,34 @@ impl CanvasBackend {
         (length("width", fallback.0), length("height", fallback.1))
     }
 
+    /// The Canvas's border-box position inside its offset parent (where the native layer,
+    /// its sibling, is positioned), fractional: `offsetLeft`/`offsetTop` round to whole CSS
+    /// pixels, which shifts the layer off a Canvas laid out at a fractional position.
+    fn canvas_offset(&self) -> (f64, f64) {
+        let fallback = (
+            f64::from(self.canvas.offset_left()),
+            f64::from(self.canvas.offset_top()),
+        );
+        let Some(parent) = self
+            .canvas
+            .offset_parent()
+            .and_then(|parent| parent.dyn_into::<web_sys::HtmlElement>().ok())
+        else {
+            return fallback;
+        };
+        let canvas = self.canvas.get_bounding_client_rect();
+        let frame = parent.get_bounding_client_rect();
+        let left = canvas.left() - frame.left() - f64::from(parent.client_left())
+            + f64::from(parent.scroll_left());
+        let top = canvas.top() - frame.top() - f64::from(parent.client_top())
+            + f64::from(parent.scroll_top());
+        if left.is_finite() && top.is_finite() {
+            (left, top)
+        } else {
+            fallback
+        }
+    }
+
     /// Place the native layer exactly over the Canvas as laid out (its CSS size may differ
     /// from its pixel size), in Canvas pixels.
     fn sync_native(&self) -> Result<(), JsValue> {
@@ -608,12 +740,13 @@ impl CanvasBackend {
                 css / f64::from(pixels)
             }
         };
+        let (left, top) = self.canvas_offset();
         style(
             container,
             &[
                 ("position", "absolute"),
-                ("left", &format!("{}px", self.canvas.offset_left())),
-                ("top", &format!("{}px", self.canvas.offset_top())),
+                ("left", &format!("{left}px")),
+                ("top", &format!("{top}px")),
                 ("width", &format!("{width}px")),
                 ("height", &format!("{height}px")),
                 ("overflow", "hidden"),
@@ -638,6 +771,7 @@ impl CanvasBackend {
         }
         self.native.slots.clear();
         self.native.overlays.clear();
+        self.native.cursor = None;
         self.native.shown_images = None;
         self.native.textures.clear();
     }

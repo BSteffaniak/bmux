@@ -7,7 +7,11 @@
 //! Z-order interleaves draws and images by paint order: draw `i` sits at `2 i + 2`, and an
 //! image with `n` draws below it at `2 n + 1`, so it lies over those draws and under the
 //! next. Images with no draw below stay on the Canvas, under every draw.
-use bmux_tui::{geometry::Point, image::ImagePlacement, native_picture::PictureCapabilities};
+use bmux_tui::{
+    geometry::{Point, Rect},
+    image::ImagePlacement,
+    native_picture::PictureCapabilities,
+};
 
 use crate::BrowserFrame;
 
@@ -54,6 +58,25 @@ pub struct DrawElement {
     /// The CSS `clip-path` value.
     pub clip: String,
     pub z: usize,
+    /// The cells drawn under the picture along its edges, when it has any.
+    pub underlay: Option<UnderlayElement>,
+}
+
+/// The cells under a draw's picture along its edges: a canvas over its visible cells, drawn
+/// in the draw's element under the picture (and clipped with it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnderlayElement {
+    /// The visible cells it covers, in frame cells relative to the frame's origin.
+    pub cells: Rect,
+    /// Its top left in Canvas pixels.
+    pub origin: (f64, f64),
+    /// Its pixel size.
+    pub size: (u32, u32),
+    /// The cells to paint (the visible cells' buffer) and which of them.
+    pub under: std::sync::Arc<bmux_tui::buffer::Buffer>,
+    pub runs: Vec<Rect>,
+    /// What it shows, to repaint only when that changes.
+    pub key: String,
 }
 
 /// One image shown above native draws, in the native layer.
@@ -70,6 +93,10 @@ pub struct ImageElement {
 pub struct LayerPlan {
     pub draws: Vec<DrawElement>,
     pub images: Vec<ImageElement>,
+    /// The cursor, in Canvas pixels (left, top, width, height) with its `z-index`, when it
+    /// lies where a shown draw covers the Canvas: drawn above the layer there, since the
+    /// Canvas's own cursor is under the draw.
+    pub cursor: Option<([f64; 4], usize)>,
 }
 
 impl LayerPlan {
@@ -104,6 +131,37 @@ impl LayerPlan {
             }
             bytes += surface_bytes(size);
             let matrix = matrix.map(|value| value.to_string()).join(",");
+            let underlay = draw
+                .under()
+                .zip(Some(draw.underlays()))
+                .and_then(|(under, runs)| {
+                    let visible = draw.visible();
+                    let size = surface(visible.width, visible.height, cell_width, cell_height)?;
+                    let mut key = format!("{visible:?}");
+                    for run in runs {
+                        for x in run.x..run.right() {
+                            if let Some(cell) = under.get(Point::new(x, run.y)) {
+                                key.push_str(&format!(
+                                    "|{x},{}:{}:{:?}",
+                                    run.y,
+                                    cell.symbol.as_str(),
+                                    cell.style
+                                ));
+                            }
+                        }
+                    }
+                    Some(UnderlayElement {
+                        cells: visible,
+                        origin: (
+                            f64::from(visible.x - origin.x) * cell_width,
+                            f64::from(visible.y - origin.y) * cell_height,
+                        ),
+                        size,
+                        under: std::sync::Arc::new(under.clone()),
+                        runs: runs.to_vec(),
+                        key,
+                    })
+                });
             draws.push(DrawElement {
                 draw: index,
                 picture: draw.picture().id().to_owned(),
@@ -111,6 +169,7 @@ impl LayerPlan {
                 transform: format!("matrix3d({matrix})"),
                 clip: format!("path(\"{clip}\")"),
                 z: 2 * index + 2,
+                underlay,
             });
         }
         let images = if frame.native_pictures().is_empty() {
@@ -132,8 +191,45 @@ impl LayerPlan {
                 })
                 .collect()
         };
-        Self { draws, images }
+        let cursor = frame
+            .cursor()
+            .filter(|cursor| cursor.visible && area.contains(cursor.position))
+            .filter(|cursor| {
+                draws
+                    .iter()
+                    .any(|element| frame.native_pictures()[element.draw].shows(cursor.position))
+            })
+            .map(|cursor| {
+                let z = draws
+                    .iter()
+                    .map(|element| element.z)
+                    .chain(images.iter().map(|image| image.z))
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                (
+                    cursor_rect(cursor.position, origin, cell_width, cell_height),
+                    z,
+                )
+            });
+        Self {
+            draws,
+            images,
+            cursor,
+        }
     }
+}
+
+/// The cursor bar the Canvas draws at cell `position`: the cell's bottom two pixels, in
+/// Canvas pixels relative to `origin` (the frame's top left cell).
+#[must_use]
+pub fn cursor_rect(position: Point, origin: Point, cell_width: f64, cell_height: f64) -> [f64; 4] {
+    [
+        f64::from(position.x - origin.x) * cell_width,
+        f64::from(position.y - origin.y + 1) * cell_height - 2.0,
+        cell_width,
+        2.0,
+    ]
 }
 
 /// What a retained draw element shows, to update only what changed.
@@ -147,6 +243,8 @@ pub struct ElementState {
     pub transform: String,
     pub clip: String,
     pub z: usize,
+    /// The underlay it shows ([`UnderlayElement::key`]) and where.
+    pub underlay: Option<(String, (u32, u32))>,
 }
 
 /// Which parts of a retained element a frame changes.
@@ -160,6 +258,8 @@ pub struct ElementUpdate {
     pub transform: bool,
     pub clip: bool,
     pub z: bool,
+    /// Repaint (or remove) its underlay.
+    pub underlay: bool,
 }
 
 impl ElementUpdate {
@@ -181,8 +281,16 @@ impl ElementUpdate {
             transform: old.transform != element.transform,
             clip: old.clip != element.clip,
             z: old.z != element.z,
+            underlay: old.underlay != underlay_state(element),
         }
     }
+}
+
+fn underlay_state(element: &DrawElement) -> Option<(String, (u32, u32))> {
+    element
+        .underlay
+        .as_ref()
+        .map(|underlay| (underlay.key.clone(), underlay.size))
 }
 
 impl ElementState {
@@ -196,6 +304,7 @@ impl ElementState {
             transform: element.transform.clone(),
             clip: element.clip.clone(),
             z: element.z,
+            underlay: underlay_state(element),
         }
     }
 }
@@ -310,6 +419,82 @@ mod tests {
             })
             .expect("prepared");
         BrowserFrame::from_prepared_in_generation("layer", revision, &prepared).expect("frame")
+    }
+
+    /// The card rotated over a field of cells, with the cursor at `cursor` when given.
+    fn rotated(cursor: Option<Point>) -> BrowserFrame {
+        let mut state = PresentationState::new(AREA);
+        state.set_picture_capabilities(PROJECTIVE);
+        let picture = card("#");
+        let prepared = state
+            .prepare(Damage::Full, move |cx: &mut PaintCx<'_, '_>| {
+                cx.fill(LocalRect::terminal(AREA), ".", Style::new().fg(Color::Red));
+                let projection = Projection::rotate(0.3).unwrap().offset_by(12, 2);
+                cx.draw_picture_projected(&picture, &projection).unwrap();
+                if let Some(cursor) = cursor {
+                    cx.set_cursor(cursor, true);
+                }
+            })
+            .expect("prepared");
+        BrowserFrame::from_prepared_in_generation("layer", 1, &prepared).expect("frame")
+    }
+
+    /// A rotated draw's element carries the cells under its picture along its edges, placed
+    /// over its visible cells; the cursor is drawn above the layer exactly where a shown draw
+    /// covers it.
+    #[test]
+    fn edges_carry_their_underlays_and_the_cursor_shows_above_draws() {
+        let frame = rotated(None);
+        let [draw] = frame.native_pictures() else {
+            panic!("one draw");
+        };
+        assert!(
+            !draw.underlays().is_empty(),
+            "a rotated draw has edge underlays"
+        );
+        let plan = LayerPlan::new(&frame, PROJECTIVE, 8.0, 16.0);
+        let underlay = plan.draws[0]
+            .underlay
+            .as_ref()
+            .expect("an underlay element");
+        let visible = draw.visible();
+        assert_eq!(underlay.cells, visible);
+        assert_eq!(
+            underlay.origin,
+            (f64::from(visible.x) * 8.0, f64::from(visible.y) * 16.0)
+        );
+        assert_eq!(underlay.runs, draw.underlays());
+        for run in &underlay.runs {
+            for x in run.x..run.right() {
+                let cell = underlay.under.get(Point::new(x, run.y)).expect("a cell");
+                assert_eq!(cell.symbol.as_str(), ".", "the field lies under the card");
+            }
+        }
+        assert_eq!(plan.cursor, None, "no cursor");
+        // The same frame again changes nothing about the underlay.
+        let state = ElementState::of(&plan.draws[0], (320, 224), METRICS);
+        assert!(!ElementUpdate::between(&state, &plan.draws[0], (320, 224), METRICS).underlay);
+        assert!(
+            ElementUpdate::between(
+                &ElementState::default(),
+                &plan.draws[0],
+                (320, 224),
+                METRICS
+            )
+            .underlay
+        );
+        // A cursor where the draw shows is drawn above every element; elsewhere the Canvas's
+        // own cursor shows.
+        let shown = (visible.y..visible.bottom())
+            .flat_map(|y| (visible.x..visible.right()).map(move |x| Point::new(x, y)))
+            .find(|cell| draw.shows(*cell))
+            .expect("a shown cell");
+        let plan = LayerPlan::new(&rotated(Some(shown)), PROJECTIVE, 8.0, 16.0);
+        let (rect, z) = plan.cursor.expect("the cursor above the draw");
+        assert_eq!(rect, cursor_rect(shown, Point::new(0, 0), 8.0, 16.0));
+        assert!(plan.draws.iter().all(|element| element.z < z));
+        let plan = LayerPlan::new(&rotated(Some(Point::new(0, 0))), PROJECTIVE, 8.0, 16.0);
+        assert_eq!(plan.cursor, None);
     }
 
     #[test]
