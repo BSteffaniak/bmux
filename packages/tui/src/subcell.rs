@@ -710,6 +710,7 @@ impl SubcellRaster {
         SubcellStroke { raster: self, ink }
     }
 
+    #[allow(clippy::many_single_char_names)] // a, b, w, h, s, t: the sampling's own names
     fn line_id(&mut self, a: (f64, f64), b: (f64, f64), ink: InkId) {
         if !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite()) {
             return;

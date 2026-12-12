@@ -148,6 +148,82 @@ fn parametric_clipping_differs_only_for_clipped_segments() {
     assert_eq!(dots(&raster), NONE);
 }
 
+/// A segment inside the raster grown by one dot (edges included) is sampled whole under both
+/// clippings: the dots under `a + (b - a) * s / steps` for every step.
+#[test]
+fn unclipped_segments_set_the_dots_under_their_samples() {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |range: f64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        // Small test values convert exactly.
+        #[allow(clippy::cast_precision_loss)]
+        let unit = (state % 1024) as f64 / 1024.0;
+        unit.mul_add(range, -1.0)
+    };
+    let (w, h) = (20.0, 12.0);
+    let mut segments: Vec<_> = (0..200)
+        .map(|_| {
+            (
+                (next(w + 2.0), next(h + 2.0)),
+                (next(w + 2.0), next(h + 2.0)),
+            )
+        })
+        .collect();
+    // On the grown raster's edges and corners.
+    segments.extend([
+        ((-1.0, -1.0), (w + 1.0, h + 1.0)),
+        ((-1.0, 5.5), (w + 1.0, 5.5)),
+        ((3.5, -1.0), (3.5, h + 1.0)),
+        ((w + 1.0, -1.0), (-1.0, h + 1.0)),
+    ]);
+    for (a, b) in segments {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        // Test steps are small.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let steps = (dx.abs().max(dy.abs()) * 1.2).ceil().max(1.0) as u64;
+        let mut expected = SubcellRaster::new(10, 3, SubcellMode::Braille);
+        for s in 0..=steps {
+            // Test steps are small.
+            #[allow(clippy::cast_precision_loss)]
+            let t = s as f64 / steps as f64;
+            expected.dot(floor(dx.mul_add(t, a.0)), floor(dy.mul_add(t, a.1)), ink());
+        }
+        for clip in [SubcellLineClip::Snapped, SubcellLineClip::Parametric] {
+            let mut raster = SubcellRaster::new(10, 3, SubcellMode::Braille).line_clip(clip);
+            raster.line(a, b, ink());
+            assert_eq!(
+                dots(&raster),
+                dots(&expected),
+                "{a:?} → {b:?} under {clip:?}"
+            );
+        }
+    }
+}
+
+/// A stroke draws exactly what the raster's own methods draw in its ink, priorities included.
+#[test]
+fn a_stroke_draws_what_the_raster_methods_draw() {
+    let low = SubcellInk::new(Style::new().fg(Color::Red)).priority(1);
+    let high = SubcellInk::new(Style::new().fg(Color::Blue)).priority(5);
+    let curve = [(0.5, 0.5), (8.0, 0.5), (4.0, 11.5), (19.5, 11.5)];
+    let points = [(0.5, 11.5), (10.0, 2.0), (19.5, 6.0)];
+    let mut direct = SubcellRaster::new(10, 3, SubcellMode::Braille);
+    direct.line((0.0, 6.0), (20.0, 6.0), high);
+    direct.cubic(curve, low);
+    direct.polyline(&points, low);
+    direct.line((-5.0, -5.0), (25.0, 17.0), low);
+    let mut stroked = SubcellRaster::new(10, 3, SubcellMode::Braille);
+    stroked.stroke(high).line((0.0, 6.0), (20.0, 6.0));
+    let mut pen = stroked.stroke(low);
+    pen.cubic(curve);
+    pen.polyline(&points);
+    pen.line((-5.0, -5.0), (25.0, 17.0));
+    assert_eq!(stroked, direct);
+    assert!(dots(&direct).len() > 40);
+}
+
 #[test]
 fn dot_lines_clip_far_off_endpoints() {
     let mut raster = SubcellRaster::new(10, 3, SubcellMode::Braille);
