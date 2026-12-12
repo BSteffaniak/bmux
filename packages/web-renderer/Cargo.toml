@@ -40,6 +40,10 @@ web-sys = { workspace = true, optional = true, features = [
     "ImageBitmap",
     "Blob",
     "BlobPropertyBag",
+    "css",
+    "CssStyleDeclaration",
+    "HtmlElement",
+    "Node",
 ] }
 
 [features]

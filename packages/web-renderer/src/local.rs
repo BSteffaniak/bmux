@@ -41,6 +41,18 @@ impl LocalSurface {
         &self.presentation
     }
 
+    /// Declare what the presenter of [`Self::present`]'s output draws besides cells (F7): its
+    /// projected pictures are then staged as native draws beside the fallback cells
+    /// ([`PreparedPresentation::native_pictures`]). Cells only by default. Changing it
+    /// repaints the next frame in full. [`Self::present_canvas`] declares the Canvas
+    /// renderer's own capabilities itself.
+    pub fn set_picture_capabilities(
+        &mut self,
+        capabilities: bmux_tui::native_picture::PictureCapabilities,
+    ) {
+        self.presentation.set_picture_capabilities(capabilities);
+    }
+
     /// Resize invalidates paint history, not the last displayed interaction scene.
     pub fn resize(&mut self, area: Rect) {
         self.presentation.resize(area);
@@ -151,6 +163,10 @@ impl LocalSurface {
         paint: impl FnOnce(&mut PaintCx<'_, '_>),
         stage: impl FnOnce(&mut PreparedPresentation),
     ) -> Result<bool, wasm_bindgen::JsValue> {
+        // The Canvas renderer is this surface's presenter: frames are prepared for what it
+        // declares (native picture draws where the browser supports CSS 3D transforms).
+        self.presentation
+            .set_picture_capabilities(canvas.declared_picture_capabilities());
         let mut prepared = self
             .presentation
             .prepare_bounded(self.limits, damage, paint)

@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use bmux_tui::{
-    geometry::Rect,
+    buffer::Buffer,
+    geometry::{Point, Rect},
     image::{ImagePayload, ImagePixelFormat},
+    native_picture::{NativeProjections, PictureCapabilities},
     style::{Color, Modifier, UnderlineKind},
 };
 use js_sys::{Array, Uint8Array};
@@ -13,7 +15,63 @@ use web_sys::{
     Blob, BlobPropertyBag, CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap, ImageData,
 };
 
+use crate::native::{BrowserNativeDraw, BrowserPicture, PictureCellPaint};
 use crate::{BackendCapabilities, BrowserBackend, BrowserFrame, Limits, Renderer, decode_json};
+
+/// Picture textures kept for reuse by identity.
+const TEXTURE_CACHE: usize = 32;
+
+/// How one cell is painted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CellPaint {
+    Skip,
+    Full,
+    Glyph,
+}
+
+/// Native picture draws shown over the Canvas: one element per draw, placed by a CSS
+/// `matrix3d` and clipped to the cells it shows, stacked with the images above them.
+/// Pointer events pass through to the Canvas, whose cell hit regions stay the authority.
+#[derive(Default)]
+struct NativeLayers {
+    container: Option<web_sys::HtmlElement>,
+    textures: BTreeMap<String, (HtmlCanvasElement, u64)>,
+    tick: u64,
+    /// The draws, image layers and cell metrics the container shows.
+    shown: Option<(Vec<BrowserNativeDraw>, Vec<u16>, [u64; 2])>,
+}
+
+fn style(element: &web_sys::HtmlElement, properties: &[(&str, &str)]) -> Result<(), JsValue> {
+    let declaration = element.style();
+    for (property, value) in properties {
+        declaration.set_property(property, value)?;
+    }
+    Ok(())
+}
+
+fn element(tag: &str) -> Result<web_sys::HtmlElement, JsValue> {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or_else(|| JsValue::from_str("browser document unavailable"))?
+        .create_element(tag)?
+        .dyn_into()
+        .map_err(JsValue::from)
+}
+
+/// What this browser draws natively: every projection, through CSS `matrix3d` and a
+/// `clip-path`, when it supports both; cells only otherwise.
+fn browser_picture_capabilities() -> PictureCapabilities {
+    let supported =
+        web_sys::css::supports_with_value("transform", "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)")
+            .unwrap_or(false)
+            && web_sys::css::supports_with_value("clip-path", "path(\"M0 0H1V1H0Z\")")
+                .unwrap_or(false);
+    if supported {
+        PictureCapabilities::native(NativeProjections::Projective)
+    } else {
+        PictureCapabilities::CELLS_ONLY
+    }
+}
 
 struct Bitmap(ImageBitmap);
 impl Drop for Bitmap {
@@ -31,6 +89,16 @@ struct CanvasBackend {
     baseline: f64,
     resources: BTreeMap<String, Rc<Bitmap>>,
     pending: Option<BTreeMap<String, Rc<Bitmap>>>,
+    pictures: PictureCapabilities,
+    native: NativeLayers,
+}
+
+impl Drop for CanvasBackend {
+    fn drop(&mut self) {
+        if let Some(container) = self.native.container.take() {
+            container.remove();
+        }
+    }
 }
 
 fn context(canvas: &HtmlCanvasElement) -> Result<CanvasRenderingContext2d, JsValue> {
@@ -79,10 +147,67 @@ impl CanvasBackend {
         dirty: &[bool],
     ) -> Result<(), JsValue> {
         let area = frame.buffer().area();
+        self.paint_cells(context, frame.buffer(), |index| {
+            if dirty[index] {
+                CellPaint::Full
+            } else {
+                CellPaint::Skip
+            }
+        })?;
+        for (index, placement) in frame.image_scene().placements().enumerate() {
+            // Images above a native draw are shown over it, in the native layer.
+            if frame
+                .image_layers()
+                .get(index)
+                .is_some_and(|below| *below > 0)
+            {
+                continue;
+            }
+            let image = resources
+                .get(placement.key.as_str())
+                .ok_or_else(|| error("missing prepared image"))?;
+            context.save();
+            context.begin_path();
+            self.rectangle(context, placement.clip.intersection(area), area);
+            context.clip();
+            let destination = placement.pixel_rect(self.cell_width, self.cell_height);
+            let result = context.draw_image_with_image_bitmap_and_dw_and_dh(
+                &image.0,
+                destination.x - f64::from(area.x) * self.cell_width,
+                destination.y - f64::from(area.y) * self.cell_height,
+                destination.width,
+                destination.height,
+            );
+            context.restore();
+            result?;
+        }
+        if let Some(cursor) = frame.cursor().filter(|cursor| cursor.visible) {
+            context.set_fill_style_str("#e5e5e5");
+            context.fill_rect(
+                f64::from(cursor.position.x - area.x) * self.cell_width,
+                f64::from(cursor.position.y - area.y + 1) * self.cell_height - 2.0,
+                self.cell_width,
+                2.0,
+            );
+        }
+        Ok(())
+    }
+}
+impl CanvasBackend {
+    /// Paint `buffer`'s cells with their area's top left at 0, 0: backgrounds and glyphs of
+    /// `Full` cells, glyphs alone of `Glyph` cells.
+    fn paint_cells(
+        &self,
+        context: &CanvasRenderingContext2d,
+        buffer: &Buffer,
+        mode: impl Fn(usize) -> CellPaint,
+    ) -> Result<(), JsValue> {
+        let area = buffer.area();
         context.set_text_baseline("alphabetic");
         context.set_image_smoothing_enabled(false);
-        for (index, cell) in frame.buffer().cells().iter().enumerate() {
-            if !dirty[index] {
+        for (index, cell) in buffer.cells().iter().enumerate() {
+            let paint = mode(index);
+            if paint != CellPaint::Full {
                 continue;
             }
             let x = f64::from(u16::try_from(index % usize::from(area.width)).map_err(error)?)
@@ -99,8 +224,8 @@ impl CanvasBackend {
             context.fill_rect(x, y, self.cell_width, self.cell_height);
         }
         // All physical backgrounds are complete before drawing wide glyphs.
-        for (index, cell) in frame.buffer().cells().iter().enumerate() {
-            if !dirty[index]
+        for (index, cell) in buffer.cells().iter().enumerate() {
+            if mode(index) == CellPaint::Skip
                 || cell.is_wide_continuation()
                 || cell.style.modifiers.contains(Modifier::HIDDEN)
             {
@@ -160,37 +285,233 @@ impl CanvasBackend {
             context.restore();
             result?;
         }
-        for placement in frame.image_scene().placements() {
+        Ok(())
+    }
+
+    fn metrics_key(&self) -> [u64; 2] {
+        [self.cell_width.to_bits(), self.cell_height.to_bits()]
+    }
+
+    /// The texture of `picture` at the current metrics: its drawing cells, transparent
+    /// elsewhere. Cached by identity; `None` when it exceeds the Canvas allocation limit.
+    fn texture(&mut self, picture: &BrowserPicture) -> Result<Option<HtmlCanvasElement>, JsValue> {
+        self.native.tick += 1;
+        let tick = self.native.tick;
+        if let Some((texture, used)) = self.native.textures.get_mut(picture.id()) {
+            *used = tick;
+            return Ok(Some(texture.clone()));
+        }
+        let bounds = picture.bounds();
+        let width = (f64::from(bounds.width) * self.cell_width).ceil();
+        let height = (f64::from(bounds.height) * self.cell_height).ceil();
+        if width < 1.0
+            || height < 1.0
+            || width > 16_384.0
+            || height > 16_384.0
+            || width * height > 16_777_216.0
+        {
+            return Ok(None);
+        }
+        // Bounded finite values above make these integer conversions exact.
+        let texture = scratch(width as u32, height as u32)?;
+        let buffer = picture.buffer();
+        let columns = usize::from(bounds.width.max(1));
+        self.paint_cells(&context(&texture)?, buffer, |index| {
+            let x = bounds.x + u16::try_from(index % columns).unwrap_or(u16::MAX);
+            let y = bounds.y + u16::try_from(index / columns).unwrap_or(u16::MAX);
+            match picture.paint_at(Point::new(x, y)) {
+                Some(PictureCellPaint::Opaque) => CellPaint::Full,
+                Some(PictureCellPaint::Glyph) => CellPaint::Glyph,
+                None => CellPaint::Skip,
+            }
+        })?;
+        if self.native.textures.len() >= TEXTURE_CACHE
+            && let Some(oldest) = self
+                .native
+                .textures
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(id, _)| id.clone())
+        {
+            self.native.textures.remove(&oldest);
+        }
+        self.native
+            .textures
+            .insert(picture.id().to_owned(), (texture.clone(), tick));
+        Ok(Some(texture))
+    }
+
+    /// The native layer's children for `frame`, or `None` when it already shows them.
+    /// Built before the Canvas commit, applied after it.
+    fn native_children(
+        &mut self,
+        frame: &BrowserFrame,
+        resources: &BTreeMap<String, Rc<Bitmap>>,
+    ) -> Result<Option<Array>, JsValue> {
+        let key = (
+            frame.native_pictures().to_vec(),
+            frame.image_layers().to_vec(),
+            self.metrics_key(),
+        );
+        if self.native.shown.as_ref() == Some(&key)
+            || (self.native.shown.is_none() && frame.native_pictures().is_empty())
+        {
+            return Ok(None);
+        }
+        let area = frame.buffer().area();
+        let origin = Point::new(area.x, area.y);
+        let (width, height) = self.bounds(frame)?;
+        let children = Array::new();
+        for (index, draw) in frame.native_pictures().iter().enumerate() {
+            if !draw.drawable(self.pictures) {
+                continue;
+            }
+            let (Some(matrix), Some(clip)) = (
+                draw.css_matrix3d(origin, self.cell_width, self.cell_height),
+                draw.clip_path_data(origin, self.cell_width, self.cell_height),
+            ) else {
+                continue;
+            };
+            let Some(texture) = self.texture(draw.picture())? else {
+                continue;
+            };
+            let copy = scratch(texture.width(), texture.height())?;
+            context(&copy)?.draw_image_with_html_canvas_element(&texture, 0.0, 0.0)?;
+            let matrix = matrix.map(|value| value.to_string()).join(",");
+            style(
+                &copy,
+                &[
+                    ("position", "absolute"),
+                    ("left", "0"),
+                    ("top", "0"),
+                    ("transform-origin", "0 0"),
+                    ("transform", &format!("matrix3d({matrix})")),
+                ],
+            )?;
+            let wrapper = element("div")?;
+            style(
+                &wrapper,
+                &[
+                    ("position", "absolute"),
+                    ("left", "0"),
+                    ("top", "0"),
+                    ("width", &format!("{width}px")),
+                    ("height", &format!("{height}px")),
+                    ("overflow", "hidden"),
+                    ("clip-path", &format!("path(\"{clip}\")")),
+                    ("z-index", &(2 * index + 2).to_string()),
+                ],
+            )?;
+            wrapper.append_child(&copy)?;
+            children.push(&wrapper);
+        }
+        for (index, placement) in frame.image_scene().placements().enumerate() {
+            let below = frame.image_layers().get(index).copied().unwrap_or(0);
+            if below == 0 {
+                continue;
+            }
+            let clip = placement.clip.intersection(area);
+            if clip.is_empty() {
+                continue;
+            }
             let image = resources
                 .get(placement.key.as_str())
                 .ok_or_else(|| error("missing prepared image"))?;
-            context.save();
-            context.begin_path();
-            self.rectangle(context, placement.clip.intersection(area), area);
-            context.clip();
+            let left = f64::from(clip.x - area.x) * self.cell_width;
+            let top = f64::from(clip.y - area.y) * self.cell_height;
+            let canvas = scratch(
+                (f64::from(clip.width) * self.cell_width).ceil() as u32,
+                (f64::from(clip.height) * self.cell_height).ceil() as u32,
+            )?;
             let destination = placement.pixel_rect(self.cell_width, self.cell_height);
-            let result = context.draw_image_with_image_bitmap_and_dw_and_dh(
+            context(&canvas)?.draw_image_with_image_bitmap_and_dw_and_dh(
                 &image.0,
-                destination.x - f64::from(area.x) * self.cell_width,
-                destination.y - f64::from(area.y) * self.cell_height,
+                destination.x - f64::from(area.x) * self.cell_width - left,
+                destination.y - f64::from(area.y) * self.cell_height - top,
                 destination.width,
                 destination.height,
-            );
-            context.restore();
-            result?;
+            )?;
+            style(
+                &canvas,
+                &[
+                    ("position", "absolute"),
+                    ("left", &format!("{left}px")),
+                    ("top", &format!("{top}px")),
+                    ("z-index", &(2 * usize::from(below) + 1).to_string()),
+                ],
+            )?;
+            children.push(&canvas);
         }
-        if let Some(cursor) = frame.cursor().filter(|cursor| cursor.visible) {
-            context.set_fill_style_str("#e5e5e5");
-            context.fill_rect(
-                f64::from(cursor.position.x - area.x) * self.cell_width,
-                f64::from(cursor.position.y - area.y + 1) * self.cell_height - 2.0,
-                self.cell_width,
-                2.0,
-            );
+        self.native.shown = Some(key);
+        Ok(Some(children))
+    }
+
+    /// Show `children` in the native layer, creating it beside the Canvas on first use.
+    fn apply_native(&mut self, children: &Array) -> Result<(), JsValue> {
+        if self.native.container.is_none() {
+            if children.length() == 0 {
+                return Ok(());
+            }
+            let container = element("div")?;
+            container.set_attribute("aria-hidden", "true")?;
+            if let Some(parent) = self.canvas.parent_node() {
+                parent.insert_before(&container, self.canvas.next_sibling().as_ref())?;
+            }
+            self.native.container = Some(container);
         }
-        Ok(())
+        if let Some(container) = &self.native.container {
+            container.replace_children_with_node(children);
+        }
+        self.sync_native()
+    }
+
+    /// Place the native layer exactly over the Canvas as laid out (its CSS size may differ
+    /// from its pixel size), in Canvas pixels.
+    fn sync_native(&self) -> Result<(), JsValue> {
+        let Some(container) = &self.native.container else {
+            return Ok(());
+        };
+        let (width, height) = (self.canvas.width(), self.canvas.height());
+        let scale = |css: i32, pixels: u32| {
+            if pixels == 0 || css <= 0 {
+                1.0
+            } else {
+                f64::from(css) / f64::from(pixels)
+            }
+        };
+        style(
+            container,
+            &[
+                ("position", "absolute"),
+                ("left", &format!("{}px", self.canvas.offset_left())),
+                ("top", &format!("{}px", self.canvas.offset_top())),
+                ("width", &format!("{width}px")),
+                ("height", &format!("{height}px")),
+                ("overflow", "hidden"),
+                ("pointer-events", "none"),
+                ("z-index", "0"),
+                ("transform-origin", "0 0"),
+                (
+                    "transform",
+                    &format!(
+                        "scale({}, {})",
+                        scale(self.canvas.client_width(), width),
+                        scale(self.canvas.client_height(), height)
+                    ),
+                ),
+            ],
+        )
+    }
+
+    fn clear_native(&mut self) {
+        if let Some(container) = &self.native.container {
+            container.replace_children_with_node(&Array::new());
+        }
+        self.native.shown = None;
+        self.native.textures.clear();
     }
 }
+
 impl BrowserBackend for CanvasBackend {
     fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities {
@@ -216,6 +537,7 @@ impl BrowserBackend for CanvasBackend {
                 && self.canvas.width() == width
                 && self.canvas.height() == height
                 && base.image_scene() == frame.image_scene()
+                && base.image_layers() == frame.image_layers()
         });
         let mut dirty = vec![previous.is_none(); frame.buffer().cells().len()];
         if let Some(base) = previous {
@@ -277,6 +599,20 @@ impl BrowserBackend for CanvasBackend {
         let painted = self.paint(&staging_context, frame, resources, &dirty);
         staging_context.restore();
         painted?;
+        // Images above native draws live in the native layer; without draws there are none.
+        let native_resources = if frame.native_pictures().is_empty() {
+            BTreeMap::new()
+        } else {
+            resources.clone()
+        };
+        let shown = self.native.shown.clone();
+        let native = match self.native_children(frame, &native_resources) {
+            Ok(native) => native,
+            Err(failure) => {
+                self.native.shown = shown;
+                return Err(failure);
+            }
+        };
         // Keep a repair copy across resize: setting canvas dimensions clears it.
         let old_width = self.canvas.width();
         let old_height = self.canvas.height();
@@ -306,6 +642,7 @@ impl BrowserBackend for CanvasBackend {
                 .draw_image_with_html_canvas_element(&staging, 0.0, 0.0)
         };
         if let Err(failure) = copied {
+            self.native.shown = shown;
             self.canvas.set_width(old_width);
             self.canvas.set_height(old_height);
             if old_width != 0 && old_height != 0 {
@@ -316,6 +653,10 @@ impl BrowserBackend for CanvasBackend {
         }
         if let Some(resources) = prepared {
             self.resources = resources; // Dropping superseded bitmaps releases them.
+        }
+        match native {
+            Some(children) => self.apply_native(&children)?,
+            None => self.sync_native()?,
         }
         Ok(())
     }
@@ -328,6 +669,7 @@ impl BrowserBackend for CanvasBackend {
         );
         self.pending = None;
         self.resources.clear();
+        self.clear_native();
         Ok(())
     }
 }
@@ -443,6 +785,8 @@ impl CanvasRenderer {
                     baseline: cell_height * 0.8,
                     resources: BTreeMap::new(),
                     pending: None,
+                    pictures: browser_picture_capabilities(),
+                    native: NativeLayers::default(),
                 },
                 Limits::default(),
             ),
@@ -483,6 +827,7 @@ impl CanvasRenderer {
         backend.cell_height = height;
         backend.font = font;
         backend.baseline = baseline;
+        backend.native.textures.clear();
         if let Some(frame) = frame
             && let Err(failure) = backend.render(&frame, None)
         {
@@ -495,6 +840,16 @@ impl CanvasRenderer {
             return Err(failure);
         }
         Ok(())
+    }
+    /// What this renderer draws besides cells, as the token a viewer declares in its
+    /// presentation subscription (`pictures=...`): `projective` where the browser supports
+    /// CSS `matrix3d` and `clip-path: path()`, `none` otherwise.
+    pub fn picture_capabilities(&self) -> String {
+        crate::native::capabilities_token(self.renderer.backend().pictures).to_owned()
+    }
+    /// Re-place native picture draws over the Canvas after its CSS layout changed.
+    pub fn sync_layers(&self) -> Result<(), JsValue> {
+        self.renderer.backend().sync_native()
     }
     /// Validate before a host resets a changed generation or trusts a header.
     pub fn inspect_json(json: &str) -> Result<String, JsValue> {
@@ -530,7 +885,8 @@ impl CanvasRenderer {
         let supported = self.renderer.backend().capabilities().check(&frame).is_ok();
         serde_json::to_string(&serde_json::json!({ "generation": frame.generation(),
             "revision": frame.revision().to_string(), "supported": supported,
-            "unsupported_metadata": frame.unsupported_metadata(), "selection_text_available": frame.selection_text_available(), "partial_metadata": frame.partial_metadata() })).map_err(error)
+            "unsupported_metadata": frame.unsupported_metadata(), "selection_text_available": frame.selection_text_available(), "partial_metadata": frame.partial_metadata(),
+            "native_pictures": frame.native_pictures().len() })).map_err(error)
     }
     pub async fn present_binary(&mut self, bytes: Vec<u8>) -> Result<(), JsValue> {
         let frame = self.decode_binary_frame(&bytes)?;
@@ -605,6 +961,11 @@ impl CanvasRenderer {
 }
 
 impl CanvasRenderer {
+    /// The picture capabilities this renderer declares, for a local frame authority.
+    pub(crate) fn declared_picture_capabilities(&self) -> PictureCapabilities {
+        self.renderer.backend().pictures
+    }
+
     fn decode_binary_frame(&self, bytes: &[u8]) -> Result<BrowserFrame, JsValue> {
         // Inline and inherited immutable resources need no speculative cache load.
         if let Ok(frame) = crate::wire::decode_binary(bytes, self.renderer.committed()) {
