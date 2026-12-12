@@ -242,8 +242,11 @@ is detected.
 - `PictureRasterizer` and `warp_picture` define the pixel fallback;
   `ReferencePresenter` presents frames to pixels for tests.
 
-The design, the presenter contract and what bterm and the web presenter
-implement are in the plan (F7).
+bterm's GPU renderer declares `Projective` (`bterm_native_renderer::PICTURE_CAPABILITIES`)
+and draws each native picture as a perspective-correct textured quad over its
+fallback cells (`packages/bterm-native-renderer/README.md`). The design, the
+presenter contract and what bterm and the web presenter implement are in the
+plan (F7).
 
 ## Composition primitives
 

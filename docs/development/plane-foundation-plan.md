@@ -23,8 +23,8 @@ change any invariant yet.
   complete (the plane, painted from pictures; see
   [F6: the plane, painted from pictures](#f6-the-plane-painted-from-pictures)).
   F7's core (capabilities, the native draw channel, the pixel fallback and a
-  reference presenter) has landed; bterm's renderer and the web presenter
-  implement it next (see
+  reference presenter) has landed, and bterm's renderer implements it (see
+  [bterm progress](#bterm-progress)); the web presenter implements it next (see
   [F7: presenter capabilities](#f7-presenter-capabilities)). F8 is not started.
 
 ## Plane progress
@@ -1600,7 +1600,8 @@ cells, whoever presented the frame. A GPU window or a browser can draw the same 
 resolution through the projection itself. F7 lets a presenter say so, explicitly, and carries
 each projected picture to it as a native draw beside the cells. This section is the core: the
 capability, the frame channel, the pixel fallback and a reference presenter. bterm's renderer
-and the web presenter implement it next, as described under
+implements it ([bterm progress](#bterm-progress)); the web presenter implements it next, as
+described under
 [What bterm and the web presenter implement](#what-bterm-and-the-web-presenter-implement).
 
 ### Capabilities
@@ -1802,3 +1803,87 @@ viewers stay cells only until the wire format negotiates native draws. For each 
 - Browsers without 3D transforms use `pixel_fallback` instead: rasterize, `warp_picture`, and
   draw the result as an image.
 - Hit testing stays the compositor's: pointer events are mapped to cells as before.
+
+### bterm progress
+
+bterm's renderer is done. What landed, against the list above:
+
+- **Declaration.** `bterm_native_renderer::PICTURE_CAPABILITIES` (also
+  `NativeRenderer::picture_capabilities()`) is `NativeProjections::Projective` without the
+  pixel fallback. bterm hands it to its frame authority, the attachment it hosts, with
+  `NativeAttachHost::set_picture_capabilities` before starting it; the attachment's observer
+  publisher carries it (`AttachObserverPublisher::set_picture_capabilities`) and the attach view
+  applies it to its `PresentationState` whenever it installs the observer or replaces the state
+  for a new viewport (`AttachViewState::apply_observer_picture_capabilities`). Observers that
+  never declare (the browser and broadcast paths, remote viewers) keep `CELLS_ONLY`. bterm does
+  not use `bmux_tui_runtime::Presenter`, so it declares through the renderer constant rather
+  than `Presenter::picture_capabilities()`; frame authorities built on that runtime still apply
+  their presenter's declaration themselves.
+- **Texture.** Each picture's cells are rendered into an offscreen texture of the window's
+  format with the renderer's own glyph rasters, atlas and quads (an offscreen pass in the same
+  submission, before the scene), at the window's cell metrics: replaced cells draw background
+  and glyph, drawn-over cells the glyph, the rest stay transparent. Textures live in an LRU keyed
+  by `NativePicture::same_picture` and the cell metrics, bounded to 32 textures and 64 MiB
+  (32 MiB and 4096 pixels a side each); a texture a frame draws is never evicted during it, a
+  failed frame's new textures are dropped, and a font or DPI change drops them all.
+- **Quad.** One homography per draw. Instead of emitting the projected quad with clip-space
+  `w`, the geometry is the draw's shown cells (`visible()` minus `hidden()` as row runs, minus
+  retained local grids), clipped on the CPU exactly like every other quad, and the fragment
+  shader maps each pixel centre back through the inverse projection (frame pixel to texture
+  coordinate, `native::uv_map`), so sampling is perspective correct per pixel and the hidden
+  cells need neither a stencil nor a scissor (which could not follow fractional cell edges).
+  Pixels behind a horizon or outside the picture are discarded and the fallback cell shows.
+  Root images are drawn around the quad by `image_boundary()`.
+- **Damage.** `NativePicture::same_draw` against the committed frame's draws; a changed, moved,
+  removed or added draw damages the visible cells of both, and other damage inside a draw
+  redraws it clipped to that damage.
+- **Cells-only path.** A frame without native draws records no segment, so it issues the same
+  single atlas draw over the same vertices as before; the picture pipeline is created on first
+  use.
+- **Tests.** `src/native_tests.rs` checks the homography against `PictureMapping::local_point`
+  at pixel centres for scale, rotation and perspective (within a hundredth of a texel), the
+  horizon side and mirrored projections, the shown runs against `NativePicture::shows`, local
+  grid exclusion, image layering, damage and the texture LRU. `src/gpu.rs` validates both shaders
+  with naga and draws a perspective homography on a real adapter without a window, per pixel.
+  `src/native_render_tests.rs` runs the whole renderer offscreen: the native frame differs from
+  the cells-only frame only inside the draw's visible cells, incremental output after native
+  draws (and after returning to cells) equals a full rebuild
+  (`verify_retained_output`), a pan reuses the texture, images layer by the boundary, and a
+  label painted over the draw shows the cell grid. Adapter-backed tests skip with a note where
+  no adapter exists. `bmux_cli` tests that the declaration reaches the attach view's frame
+  authority and survives a viewport change.
+- **Demo.** `cargo run --release -p bterm_native_renderer --example native_picture_showcase`
+  presents the resample showcase's scene (a live table, code, chart or text) in a bterm window,
+  spinning in perspective, with `n` switching between native drawing and the resampler.
+
+Open items: no wire format carries native draws (remote viewers stay cells only until a
+transport negotiates them); a native draw inside a resampled picture is flattened; edge cells
+the projected bounds cover only in part keep their fallback, so a cell-aligned fringe of
+fallback can show along a draw's edges; textures are rendered at the window's cell metrics
+without mipmaps (soft when magnified, aliased when strongly minified).
+
+#### bterm measurements
+
+`native_picture_showcase --measure` (release, macOS, Apple silicon, a 78x43-cell window at
+scale 2), medians of 60 frames after 10 warmup frames. `paint` is painting, recording and
+resampling the live component (the fallback is resampled either way); `render` is the
+renderer's CPU work and GPU wait, excluding surface acquisition and the present call (which
+wait for the display). In steady state the texture is reused every frame (the component is
+re-recorded each frame, but as the same paint).
+
+| Projection | Mode | paint (ms) | render (ms) | frame (ms) |
+| --- | --- | ---: | ---: | ---: |
+| scale 1.56 | native | 0.165 | 0.848 | 1.014 |
+| scale 1.56 | resampled | 0.156 | 0.963 | 1.120 |
+| rotate 30 degrees | native | 0.183 | 0.939 | 1.123 |
+| rotate 30 degrees | resampled | 0.179 | 0.976 | 1.155 |
+| perspective | native | 0.250 | 0.944 | 1.194 |
+| perspective | resampled | 0.261 | 0.987 | 1.247 |
+| perspective, rotate 30 degrees | native | 0.305 | 1.026 | 1.331 |
+| perspective, rotate 30 degrees | resampled | 0.303 | 1.036 | 1.340 |
+
+Drawing natively costs nothing measurable over resampling: the paint is the same (the
+fallback is resampled either way), and the renderer adds one textured run per shown row over
+the fallback cells, which it draws as before. The differences are run-to-run noise: a second
+run measured native frames between 0.05 ms faster and 0.06 ms slower than resampled ones. `texture_renders` (in the CSV) was 0 over every measured native
+case: the texture was rendered once, in warmup, and reused while the projection changed.
