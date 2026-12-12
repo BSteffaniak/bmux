@@ -27,8 +27,10 @@ change any invariant yet.
   [bterm progress](#bterm-progress)) and the web presenter (negotiated per
   viewer over the web host's wire, drawn with CSS `matrix3d`; see
   [The web presenter](#the-web-presenter)), so F7 is complete; the open items are
-  listed under [F7: presenter capabilities](#f7-presenter-capabilities). F8 is not
-  started.
+  listed under [F7: presenter capabilities](#f7-presenter-capabilities). F8 is
+  complete (projective planes and a 3D world of surfaces, with input through the
+  inverse projection; see
+  [F8: projective planes and a 3D world](#f8-projective-planes-and-a-3d-world)).
 
 ## Plane progress
 
@@ -2047,8 +2049,8 @@ multiply-adds. It becomes a `Projection` as follows:
   cells, `Projection::child` with that pivot), never at its top-left corner, whose depth may be
   near zero when the surface crosses the camera plane; so the coefficients stay inside
   `ProjectionLimits::DEFAULT` for every surface in front of the near plane.
-- *Refusal.* A surface seen exactly edge-on (determinant under the budget) is reported as
-  `Culled::EdgeOn`; any other refusal as `Culled::Refused(error)`. Nothing is ever divided by a
+- *Refusal.* A surface seen exactly side-on (determinant under the budget) is reported as
+  `Culled::Sideways`; any other refusal as `Culled::Refused(error)`. Nothing is ever divided by a
   `w` the budget does not bound, and no non-finite value reaches the resampler.
 
 **Clipping.** Depth is affine in `(u, v)`, so each surface's depths are known exactly at its
@@ -2129,10 +2131,78 @@ distance where it is drawn at exactly one cell per cell (so it becomes an exact 
 | Criterion | Evidence required |
 | --- | --- |
 | Perspective planes | any component (and a `Plane`) drawn on a tilted surface; detail chosen per region from `scale_at`; near and far parts differ in level |
-| Clipping | surfaces behind the camera, edge-on, crossing the near plane and beyond the far plane draw nothing they must not, never panic and never produce non-finite values (tests) |
+| Clipping | surfaces behind the camera, side-on, crossing the near plane and beyond the far plane draw nothing they must not, never panic and never produce non-finite values (tests) |
 | A 3D world | `World` of placed surfaces with deterministic painter's order; pictures reused from the cache while the camera moves |
 | Input | clicks reach the right row through perspective; the front-most surface wins; wheel and keys per surface; `EventCx::with_mapping` exact per cell |
 | Camera | orbit, pan, dolly, field of view, fit and face, with keys and mouse |
 | Example | `world_showcase` with frame snapshots, routing tests and degenerate-camera tests |
 | Performance | a release bench of 8 surfaces at 200x60: frame time and allocations, with unchanged surfaces replayed from the cache |
 | Parity | every existing frame snapshot, parity fixture and replay test unchanged |
+
+### F8 results
+
+Everything in the design landed as described; no existing frame snapshot, parity fixture,
+picture replay check or resampler golden frame changed (the only snapshot files added are the
+five `world_showcase_*` scenes).
+
+| Criterion | Evidence |
+| --- | --- |
+| Perspective planes | `world::Surface` puts any component (or a closure told its `SurfaceView`) on a tilted surface; `the_homography_agrees_with_the_lens` checks the projection against direct point projection at corners and inside for four orientations; `a_surface_faced_head_on_is_drawn_exactly` (an integer translation, cell for cell equal to painting the component there) |
+| Detail per region | `SurfaceView::scale_at` and `scale_range` (`scale_is_larger_near_the_camera`); `Plane::detail_scale` (`a_detail_scale_chooses_levels_per_item`: a scale of one changes no cell, hit or live item; a far item becomes a label, a nonsense scale a point); the showcase's floor (`the_floor_details_near_items_and_coarsens_far_ones`: near cards live or reflowed, far ones labels or points) |
+| Clipping | `degenerate_cameras_cull_without_panicking` (eye on target, behind, from behind one- and two-sided, side-on one- and two-sided, beyond far, parallel up vector, non-finite field of view and planes, empty viewport); `a_surface_crossing_the_near_plane_is_drawn_only_beyond_it` (the clips are exactly the cells whose samples lie between the planes; painting writes nothing else); `many_degenerate_views_never_produce_non_finite_geometry` (60 orientations by six distances from 0 to 10^7, every sample finite, everything painted); the showcase's `degenerate_cameras_draw_safely` (standing on the floor with part of it behind the camera, under it, level with it, fields of view of 178° and 10^-6 rad) |
+| A 3D world | `World`, `WorldLayout` (pure), `PlacedSurface`; `painters_order_is_by_layer_then_depth_then_identity`; `surfaces_are_recorded_once_while_the_camera_moves`; `cached_and_verified_world_frames_write_what_painting_writes`; the showcase replays its faced and orbited frames from pictures and through the picture cache (`check_replay`: 48 draws each and cached frames, snapshot for snapshot) |
+| Native draws | resampled surfaces go through `draw_picture_resampled`, which stages F7 native draws when the frame's capabilities cover the projective class; nothing world-specific was needed |
+| Input | `EventCx::with_mapping` (`event_contexts_route_through_a_draws_mapping_per_cell`, every projection class: inside exactly when the cell shows a picture cell, local position exact, and `with_projection`'s rectangle clip shown to admit cells outside rotated and projected quads); `the_front_most_surface_takes_the_press` (every cell of two overlapping tilted surfaces); `a_click_through_perspective_selects_the_row_it_shows` (every visible cell); `wheel_and_keys_go_to_the_focused_surface`; `a_captured_drag_follows_the_surface_off_its_cells`; `closure_surfaces_are_told_their_view`; the showcase's click through an orbited view selects the same row as the same local cell clicked head-on, and every cell of two views routes to the last surface in painter's order that shows it |
+| Camera | `OrbitCamera` and `CameraController` (`the_controller_orbits_pans_dollies_and_fits`: keys, drag, wheel, pitch clamp, fit, face at scale one) |
+| Example | `examples/world_showcase` (README section with the run command) and `tests/world_showcase_frames.rs` (five snapshots, nine tests) |
+| Performance | `world_bench` (below); `unchanged_surfaces_replay_from_the_cache`: no recording after warm-up while orbiting, one hit a frame (the world) while still, cached frames byte-identical to painting in all three scenarios |
+
+**F2's open item.** `EventCx::with_projection` tested a pointer against the rectangle `clip`,
+which under rotation or perspective covers cells outside the projected quad. `with_mapping`
+decides per cell with the draw's own `PictureMapping::to_local`, which is what the world routes
+through; `with_projection` keeps its behaviour for existing callers (the resample showcase), and
+the new test documents the difference. The item is closed for every caller that has the draw's
+mapping, which every caller of a resampled draw does.
+
+**Head-on surfaces.** A surface whose projection snaps to a whole-cell translation is painted
+where it lands with `paint_retained_at` (exactly what drawing its picture there draws), so the
+world's own picture holds no nested picture and stays cacheable; laying it out reads no clock
+for the same reason (`PaintCx::layout_cx` notes a clock read, which keeps a picture from being
+reused; a first version used it and the faced scenario below never hit).
+
+### F8 measurements
+
+`world_bench` (`cargo test --release -p bmux_tui_components --features all --lib
+world_bench::world_metrics -- --ignored --nocapture`): eight bordered 48 x 16 sheets declaring
+their revisions on two rows of a gallery arc, all in perspective, 200 x 60 frames through
+`Terminal::draw` (layout, paint, encoding) with the cache as release builds have it (no
+verification), after eight warm-up frames; 60 timed frames. Apple M5 Pro shared with other
+builds (load average 14–35); two runs, medians (fastest) in ms, allocations and bytes per frame
+on the painting thread (identical between runs), cache hits and recordings over the 60 frames:
+
+| Scenario | Frame | Allocations | Bytes | Hits / recordings |
+| --- | ---: | ---: | ---: | ---: |
+| Orbit (camera moves every frame) | 0.76–0.81 (0.73) | 1,758 | 1,145,902 | 480 / 0 |
+| Orbit, no cache | 0.94–1.01 (0.87) | 3,411 | 1,389,085 | – |
+| Still | 0.015 (0.015) | 75 | 10,044 | 60 / 0 |
+| Still, no cache | 0.84–0.86 (0.72) | 3,409 | 1,387,851 | – |
+| One panel faced head-on, still | 0.015–0.020 (0.015) | 75 | 10,044 | 60 / 0 |
+| Faced, no cache | 0.48–0.51 (0.44) | 2,799 | 1,052,567 | – |
+
+While the camera orbits, each surface's picture is reused every frame (eight hits a frame,
+nothing recorded) and only the resampling is redone: about a fifth less time and half the
+allocations of recording every surface each frame. While nothing changes, the whole world is one
+picture drawn per frame, about 55 times cheaper than painting it. Frames written with and
+without the cache are byte-identical (digests `868f11e5ebadeff0` orbiting, and equal for the
+still scenarios).
+
+### F8 API changes
+
+- Added to `bmux_tui`: `EventCx::with_mapping`; `PictureMapping::new` is public.
+- Added to `bmux_tui_components`: the `world` feature and module (`World`, `WorldLayout`,
+  `PlacedSurface`, `Surface`, `SurfaceContent`, `SurfaceFrame`, `SurfacePaint`, `SurfaceId`,
+  `Placement`, `SurfaceView`, `Culled`, `Camera`, `Basis`, `Lens`, `Vec3`, `direction`,
+  `WorldInput`, `WorldRouting`, `OrbitCamera`, `CameraController`, `CameraControls`, and the
+  limits `MIN_FOV`, `MAX_FOV`, `MIN_NEAR`, `MAX_PITCH`); `Plane::detail_scale` and
+  `plane::DetailScale`.
+- Nothing existing changed signature or behaviour.

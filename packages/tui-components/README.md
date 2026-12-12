@@ -915,6 +915,35 @@ inks, and `options` carries the arrangement's direction as the connector flow
 and its layer gap as the zones' bridge gap. `examples/plane_showcase` puts live
 tables, charts, code viewers and text on such a plane.
 
+## A world of planes
+
+The `world` feature places components on surfaces in 3D and draws them in
+perspective. A `world::World` is built each frame from caller state, like
+`PlaneItems`: each `world::Surface` is a component (or a paint closure told how
+it is seen, `SurfaceFrame::view`) with a stable caller-owned `SurfaceId`, a size
+in cells and a `Placement` (centre, right and up directions, the world width of
+a column; a row is `cell_aspect` columns tall). `World::layout(camera,
+viewport)` is pure: each surface's `SurfaceView` (its one projective
+`Projection`, depths and on-screen `scale_at`), the cells it is drawn in, the
+`PictureMapping` of each draw, the painter's order (layer, farthest first, then
+id) and why the others are `Culled` (behind the camera, beyond the far plane,
+from behind unless two-sided, side-on). A surface crossing the near plane is
+cut there at cell centres, in row runs. `World::paint` draws that layout: each
+surface's picture comes from the picture cache (recorded once per content
+revision, only resampled while the camera moves), and the whole world is drawn
+from one picture while nothing changes. A surface faced head-on at scale one is
+an integer translation and is drawn exactly.
+
+`world::WorldInput` (caller-owned focus and capture) routes each event to the
+front-most surface showing the pointer's cell, localized into its cells with
+`EventCx::with_mapping`, so hit tests inside surfaces are exact through any
+perspective; the wheel and keys go to the focused surface. `world::OrbitCamera`
+and `world::CameraController` orbit, pan, dolly and change the field of view,
+fit every surface into the viewport, and face one surface head-on.
+`Plane::detail_scale` lets a plane drawn on a tilted surface choose each item's
+detail by how large it is finally drawn. `examples/world_showcase` puts live
+panels and a small plane in such a world.
+
 ## Component conventions
 
 Interactive components should follow the same shape as the existing text input
