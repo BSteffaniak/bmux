@@ -418,6 +418,9 @@ jobs:
           toolchain: ${{ needs.rust-version.outputs.version }}
           # llvm-profdata reads the coverage-instrumented builds' units of work.
           components: llvm-tools-preview
+          # The surface bench links bmux_mermaid_render, whose build script compiles its
+          # guest for wasm32.
+          targets: wasm32-unknown-unknown
 
       - name: Render metrics, units of work and memory soak
         shell: bash
@@ -444,6 +447,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
+          components: clippy
 
       - name: Conformance against the simulated kernel
         shell: bash
