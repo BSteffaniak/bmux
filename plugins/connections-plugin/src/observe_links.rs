@@ -463,6 +463,33 @@ mod tests {
         );
     }
 
+    /// A report's streams as `switchy_connect` serializes them (every
+    /// field), pinned as bmux showed them before `switchy_connect`
+    /// rendered them.
+    #[test]
+    fn link_lines_show_serialized_streams_as_they_did() {
+        let report = json!({
+            "routes": [],
+            "resumable": {
+                "buffered": 70_000,
+                "budget": 8_388_608,
+                "kinds": [
+                    {"id": 0, "kind": "session", "open": 2, "opened": 9, "bytes_sent": 1_048_576,
+                        "bytes_received": 65_536, "buffered": 69_000, "held_back": 1},
+                    {"id": 1, "kind": "forward", "open": 0, "opened": 0, "bytes_sent": 0,
+                        "bytes_received": 0, "buffered": 1_000, "held_back": 0},
+                ],
+            },
+        });
+        assert_eq!(
+            link_lines(&report),
+            [
+                "no routes",
+                "Streams: session 2 open (9 opened), 1048576 B sent, 65536 B received; forward 0 open (0 opened), 0 B sent, 0 B received; 70000 B unacknowledged of 8388608 B",
+            ]
+        );
+    }
+
     /// Names, relays and criteria the peer chose reach the terminal with
     /// their control characters (escape sequences) replaced.
     #[test]

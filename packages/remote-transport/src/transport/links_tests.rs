@@ -157,3 +157,231 @@ fn the_stream_limits_fit_a_routes_credit() {
         FORWARD_WINDOW
     );
 }
+
+/// What links log, pinned as bmux logged it before `switchy_connect` took
+/// the logging over: each record as `LEVEL target: name=kind:value ...`,
+/// the kinds telling numbers, booleans and text apart.
+mod logged {
+    use std::fmt::{self, Write as _};
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, SystemTime};
+
+    use switchy_connect::observe::{
+        CriterionScore, DecisionOutcome, RouteDecision, ScoredRoute, SwitchReason,
+        ThrottleEvidence, ThrottleSource,
+    };
+    use switchy_connect::{LinkEvent, LinkRoute};
+    use switchy_log::field::{Field, Fields, Visit};
+    use switchy_log::span::SpanData;
+    use switchy_log::{Event, Interest, LevelFilter, Metadata, Subscriber};
+    use switchy_p2p::{CloseReason, Details, RouteInfo, RouteKind};
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<String>>>);
+
+    struct Line(String);
+
+    impl Line {
+        fn push(&mut self, field: &Field, kind: &str, value: &dyn fmt::Display) {
+            let _ = write!(self.0, " {field}={kind}:{value}");
+        }
+    }
+
+    impl Visit for Line {
+        fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+            self.push(field, "text", &format!("{value:?}"));
+        }
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.push(field, "str", &value);
+        }
+        fn record_u64(&mut self, field: &Field, value: u64) {
+            self.push(field, "u64", &value);
+        }
+        fn record_i64(&mut self, field: &Field, value: i64) {
+            self.push(field, "i64", &value);
+        }
+        fn record_bool(&mut self, field: &Field, value: bool) {
+            self.push(field, "bool", &value);
+        }
+    }
+
+    /// Records at debug and above, as bmux's default verbose log keeps them.
+    impl Subscriber for Capture {
+        fn interest(&self, _: &Metadata<'_>) -> Interest {
+            Interest::Sometimes
+        }
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            LevelFilter::DEBUG.admits(metadata.level())
+        }
+        fn max_level(&self) -> LevelFilter {
+            LevelFilter::DEBUG
+        }
+        fn event(&self, event: &Event<'_>) {
+            let metadata = event.metadata();
+            let mut line = Line(format!("{} {}:", metadata.level(), metadata.target()));
+            event.fields().record(&mut line);
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(line.0);
+        }
+        fn new_span(&self, _: &SpanData, _: &dyn Fields) {}
+        fn record(&self, _: &SpanData, _: &dyn Fields) {}
+    }
+
+    fn route(id: u32, backend: &str, kind: RouteKind, remote: &str) -> LinkRoute {
+        let info = RouteInfo {
+            kind,
+            remote: remote.to_owned(),
+            rtt: Some(Duration::from_millis(30)),
+            selected: true,
+            stats: None,
+            details: Details::new(),
+        };
+        LinkRoute {
+            id,
+            backend: backend.to_owned(),
+            route: info.clone(),
+            paths: vec![info],
+            current: true,
+            draining: false,
+            throughput: Some(1_000),
+            throttled: false,
+        }
+    }
+
+    fn decision(outcome: DecisionOutcome) -> RouteDecision {
+        let scored = |route: u32, backend: &str, total: f64| ScoredRoute {
+            route,
+            backend: backend.to_owned(),
+            kind: RouteKind::Direct,
+            rtt: None,
+            throughput: None,
+            throttled: false,
+            total,
+            breakdown: vec![CriterionScore {
+                criterion: "prefer".to_owned(),
+                weight: 1.0,
+                score: 1.0,
+            }],
+        };
+        RouteDecision {
+            at: SystemTime::UNIX_EPOCH,
+            candidates: vec![scored(2, "bmux", 5.5), scored(1, "n0\u{1b}[2J", 1.0 / 3.0)],
+            current: Some(1),
+            best: Some(2),
+            chosen: Some(2),
+            outcome,
+        }
+    }
+
+    /// Every event a link records, once each.
+    #[allow(clippy::too_many_lines)] // One entry per event.
+    fn events() -> Vec<LinkEvent> {
+        let relay = route(
+            1,
+            "n0",
+            RouteKind::Relayed {
+                relay: "https://n0.example/".to_owned(),
+            },
+            "https://n0.example/",
+        );
+        let peers = route(2, "evil\u{7}", RouteKind::Direct, "192.0.2.7:7443\n");
+        vec![
+            LinkEvent::Switched {
+                from: None,
+                to: relay.clone(),
+                reason: SwitchReason::First,
+            },
+            LinkEvent::Switched {
+                from: Some(relay.clone()),
+                to: peers.clone(),
+                reason: SwitchReason::Throttled,
+            },
+            LinkEvent::RouteDraining {
+                route: relay.clone(),
+            },
+            LinkEvent::RouteAdded {
+                route: peers,
+                standby: true,
+            },
+            LinkEvent::RouteClosed {
+                route: relay,
+                reason: CloseReason::ApplicationClosed {
+                    code: 7,
+                    reason: b"done".to_vec(),
+                },
+            },
+            LinkEvent::RouteRefused {
+                backend: "bmux".to_owned(),
+                route: 3,
+                reason: "the link already has a live route on bmux".to_owned(),
+            },
+            LinkEvent::Throttled {
+                route: 1,
+                evidence: ThrottleEvidence {
+                    source: ThrottleSource::Peer,
+                    rates: vec![16_000, 16_100, 15_900],
+                    rtt: Some(Duration::from_millis(400)),
+                    min_rtt: Some(Duration::from_millis(2)),
+                    hold: Duration::from_secs(60),
+                    strikes: 2,
+                },
+            },
+            LinkEvent::Unthrottled {
+                route: 1,
+                source: ThrottleSource::Local,
+            },
+            LinkEvent::Decided {
+                decision: decision(DecisionOutcome::Settling {
+                    remaining: Duration::from_millis(1_500),
+                }),
+            },
+            LinkEvent::PeerDecided {
+                decision: decision(DecisionOutcome::Switch {
+                    reason: SwitchReason::Better,
+                }),
+            },
+            LinkEvent::PeerDecided {
+                decision: decision(DecisionOutcome::NotBetterEnough { improvement: 0.1 }),
+            },
+            LinkEvent::Reconnecting { attempt: 4 },
+            LinkEvent::Closed {
+                reason: CloseReason::TimedOut,
+            },
+        ]
+    }
+
+    /// The target bmux's link records have.
+    const TARGET: &str = "bmux_remote_transport::transport::links";
+
+    /// The records, captured from bmux's own logging of them before it
+    /// moved to `switchy_connect` (routes added and decisions at debug;
+    /// draining routes and redial rounds not at all).
+    #[test]
+    fn link_events_log_as_they_did() {
+        let capture = Capture::default();
+        let lines = capture.0.clone();
+        switchy_log::with_default(capture, || {
+            for event in events() {
+                super::log_link_event(7, &event);
+            }
+        });
+        let lines = lines.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let expected = [
+            r"INFO {T}: message=text:connections.link.switched link=u64:7 from=text:none to=text:n0 relay https://n0.example/ reason=text:First",
+            r"INFO {T}: message=text:connections.link.switched link=u64:7 from=text:n0 relay https://n0.example/ to=text:evil\u{7} direct 192.0.2.7:7443\n reason=text:Throttled",
+            r"DEBUG {T}: message=text:connections.link.route_added link=u64:7 route=text:evil\u{7} direct 192.0.2.7:7443\n standby=bool:true",
+            r"INFO {T}: message=text:connections.link.route_closed link=u64:7 route=text:n0 relay https://n0.example/ reason=text:closed by peer: 7 (done)",
+            r"INFO {T}: message=text:connections.link.route_refused link=u64:7 backend=text:bmux reason=text:the link already has a live route on bmux",
+            r"INFO {T}: message=text:connections.link.throttled link=u64:7 route=u64:1 evidence=text:ThrottleEvidence { source: Peer, rates: [16000, 16100, 15900], rtt: Some(400ms), min_rtt: Some(2ms), hold: 60s, strikes: 2 }",
+            r"INFO {T}: message=text:connections.link.unthrottled link=u64:7 route=u64:1 source=text:Local",
+            r"DEBUG {T}: message=text:connections.link.decided link=u64:7 outcome=text:Settling { remaining: 1.5s } chosen=text:Some(2) scores=text:bmux#2=5.500 n0\u{1b}[2J#1=0.333",
+            r"INFO {T}: message=text:connections.link.peer_decided link=u64:7 outcome=text:Switch { reason: Better } from=text:Some(1) to=text:Some(2) scores=text:bmux#2=5.500 n0\u{1b}[2J#1=0.333",
+            r"DEBUG {T}: message=text:connections.link.peer_decided link=u64:7 outcome=text:NotBetterEnough { improvement: 0.1 } chosen=text:Some(2) scores=text:bmux#2=5.500 n0\u{1b}[2J#1=0.333",
+            r"INFO {T}: message=text:connections.link.closed link=u64:7 reason=text:timed out",
+        ]
+        .map(|line| line.replace("{T}", TARGET));
+        assert_eq!(lines, expected, "{lines:#?}");
+    }
+}
