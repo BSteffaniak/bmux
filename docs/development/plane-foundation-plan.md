@@ -1922,10 +1922,13 @@ and shows what lies under the picture beside it, so no cell-aligned staircase of
   draw (nothing painted over it since): the frame's cell is already what lies under the picture.
 
 The cells under a draw are captured when it is resampled, before its fallback replaces them, by
-a recorded `NativeUnder` operation that a replay issues before the cells it precedes (the cells
-path captures first, and takes the operations path when two draws in one picture capture
-overlapping cells), so a replay captures what lies under it in the replaying frame and stages
-the same draw as a paint. A frame for a cell presenter captures nothing. An edge cell whose
+a recorded `NativeUnder` operation that a replay issues before the cells it precedes. The cells
+path captures every draw's cells before it copies any of the picture's own, so it is taken only
+when that is the same capture: a picture whose draw lies over cells it wrote itself before the
+draw (a backdrop it filled, or an earlier draw's fallback) replays through its operations
+wherever native draws are presented (a cached component of that shape is painted again). Either
+way a replay captures what lies under each draw in the replaying frame and stages the same draw
+as a paint. A frame for a cell presenter captures nothing. An edge cell whose
 fallback or under cell is part of a wide glyph keeps its fallback beside the picture.
 
 **Damage.** Native draws live for one frame, like `ImageLifecycle::Frame` images: every prepared

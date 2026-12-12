@@ -204,6 +204,11 @@ impl PaintCx<'_, '_> {
     /// [`crate::native_picture::NativePicture::underlays`]).
     pub(crate) fn native_under(&mut self, at: LocalRect) {
         if recording!(self) {
+            let area = translate_and_clip(self.origin_x, self.origin_y, at, self.frame.area())
+                .intersection(self.clip);
+            if let Some(recorder) = self.frame.recorder_mut() {
+                recorder.native_under(area);
+            }
             self.record_op(
                 Effect::None,
                 None,

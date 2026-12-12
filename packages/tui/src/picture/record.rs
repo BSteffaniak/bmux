@@ -271,6 +271,8 @@ pub enum Op {
     /// The frame cells under a native draw about to be resampled into `LocalRect`, captured
     /// before its fallback cells replace them (see [`crate::native_picture`]): replayed before
     /// the cells it precedes, so a replay captures what lies under it in the replaying frame.
+    /// The cells path issues it before copying any cell, so a picture whose draw lies over
+    /// cells it wrote itself replays through its operations (see [`Recorder::native_under`]).
     NativeUnder(LocalRect),
 }
 
@@ -391,6 +393,8 @@ pub struct Recorder {
     /// An operation is being recorded: the operations it issues itself are part of it.
     in_op: bool,
     blocker: Option<CellReplayBlocker>,
+    /// A native draw captures cells the picture wrote before it (see [`Self::native_under`]).
+    native_over_own: bool,
     bytes: usize,
     overflow: Option<PictureError>,
     /// Keep the operations that only write cells; without them the picture replays through its
@@ -416,6 +420,7 @@ impl Recorder {
             suppressed: 0,
             in_op: false,
             blocker: None,
+            native_over_own: false,
             bytes: Self::base_bytes(cells),
             overflow: None,
             keep_cell_ops: true,
@@ -555,6 +560,27 @@ impl Recorder {
     /// Note why the picture cannot replay through its cells (the first reason is kept).
     pub fn block(&mut self, blocker: CellReplayBlocker) {
         self.blocker.get_or_insert(blocker);
+    }
+
+    /// A native draw is about to capture the cells of `area` (recording coordinates) under it.
+    /// When the picture already wrote any of them, its cells path, which captures every native
+    /// draw's cells before copying any of its own, would capture the wrong ones: the picture
+    /// then replays through its operations wherever native draws are presented.
+    pub fn native_under(&mut self, area: Rect) {
+        let area = area.intersection(self.bounds);
+        if self.native_over_own || area.is_empty() {
+            return;
+        }
+        self.native_over_own = (area.y..area.bottom()).any(|y| {
+            let start = self.index(area.x, y);
+            self.noted[start..start + usize::from(area.width)].contains(&true)
+        });
+    }
+
+    /// A picture drawn into this recording captures cells under its native draws that it
+    /// wrote itself (see [`Self::native_under`]).
+    pub const fn native_over_own(&mut self) {
+        self.native_over_own = true;
     }
 
     /// Record `op`, run in `context`, whose cell writes (reported since [`Self::begin`]) had
@@ -838,6 +864,7 @@ impl Recorder {
             text: self.text,
             metadata_ops,
             blocker: self.blocker,
+            native_over_own: self.native_over_own,
             has_overlay,
             has_links,
             cells_only: !self.keep_cell_ops,

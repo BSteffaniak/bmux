@@ -267,37 +267,81 @@ fn later_paints_and_occlusions_hide_the_draw() {
     assert!(!draws[0].shows(Point::new(9, 4)) && draws[1].shows(Point::new(9, 4)));
 }
 
+/// A paint the tests draw several ways.
+type Paint<'a> = &'a dyn Fn(&mut PaintCx<'_, '_>);
+
+/// A recorded paint that draws the card through a scale, then writes over it.
+fn scaled_card_with_label(cx: &mut PaintCx<'_, '_>) {
+    cx.draw_picture_projected(
+        &card_picture(),
+        &Projection::scale(1.5).unwrap().offset_by(1, 1),
+    )
+    .expect("a projected draw");
+    cx.write_line(LocalRect::new(2, 2, 3, 1), &Line::from("top"));
+}
+
+/// A recorded paint that fills its own backdrop, then draws the card rotated over it: the
+/// draw's edges show the backdrop, which the replaying frame holds only once the picture's
+/// cells before the draw are in.
+fn rotated_card_on_backdrop(cx: &mut PaintCx<'_, '_>) {
+    cx.fill(
+        LocalRect::new(0, 0, 24, 10),
+        "#",
+        Style::new().fg(Color::Yellow).bg(Color::Magenta),
+    );
+    cx.draw_picture_projected(
+        &card_picture(),
+        &Projection::rotate(0.2).unwrap().offset_by(6, 1),
+    )
+    .expect("a projected draw");
+}
+
 /// A recorded paint that draws a projected picture stages the same draw when it is replayed,
-/// through either path, as painting it there does.
+/// through either path, as painting it there does, with the same cells under its edges.
 #[test]
 fn replayed_pictures_stage_the_same_draws() {
     let bounds = Rect::new(0, 0, 24, 10);
-    let inner = |cx: &mut PaintCx<'_, '_>| {
-        cx.draw_picture_projected(
-            &card_picture(),
-            &Projection::scale(1.5).unwrap().offset_by(1, 1),
-        )
-        .expect("a projected draw");
-        cx.write_line(LocalRect::new(2, 2, 3, 1), &Line::from("top"));
-    };
-    for capabilities in CAPABILITIES {
-        for (x, y) in [(3, 1), (-4, 2), (20, 5)] {
-            let (direct, direct_draws) = framed(capabilities, &|cx| {
-                background(cx);
-                cx.with_child(x, y, LocalRect::terminal(bounds), inner);
-            });
-            for replay in [PictureReplay::Auto, PictureReplay::Operations] {
-                let (replayed, replayed_draws) = framed(capabilities, &|cx| {
-                    background(cx);
-                    let picture = cx.record_picture(bounds, inner).expect("records");
-                    cx.draw_picture_with(&picture, x, y, replay);
-                });
-                assert_eq!(replayed, direct, "{capabilities:?} at {x},{y} {replay:?}");
-                assert_eq!(replayed_draws.len(), direct_draws.len());
-                for (a, b) in replayed_draws.iter().zip(&direct_draws) {
-                    assert!(a.same_draw(b), "{capabilities:?} at {x},{y} {replay:?}");
-                }
+    let inners: [(&str, Paint<'_>); 2] = [
+        ("scaled", &scaled_card_with_label),
+        ("backdrop", &rotated_card_on_backdrop),
+    ];
+    for (name, inner) in inners {
+        for capabilities in CAPABILITIES {
+            for (x, y) in [(3, 1), (-4, 2), (20, 5)] {
+                replayed_draw_matches(name, capabilities, bounds, (x, y), inner);
             }
+        }
+    }
+}
+
+/// Paint `inner` at `x`,`y` directly and replayed through each path: the same cells and draws.
+fn replayed_draw_matches(
+    name: &str,
+    capabilities: PictureCapabilities,
+    bounds: Rect,
+    (x, y): (i32, i64),
+    inner: Paint<'_>,
+) {
+    let (direct, direct_draws) = framed(capabilities, &|cx| {
+        background(cx);
+        cx.with_child(x, y, LocalRect::terminal(bounds), inner);
+    });
+    for replay in [PictureReplay::Auto, PictureReplay::Operations] {
+        let (replayed, replayed_draws) = framed(capabilities, &|cx| {
+            background(cx);
+            let picture = cx.record_picture(bounds, inner).expect("records");
+            cx.draw_picture_with(&picture, x, y, replay);
+        });
+        assert_eq!(
+            replayed, direct,
+            "{name} {capabilities:?} at {x},{y} {replay:?}"
+        );
+        assert_eq!(replayed_draws.len(), direct_draws.len());
+        for (a, b) in replayed_draws.iter().zip(&direct_draws) {
+            assert!(
+                a.same_draw(b),
+                "{name} {capabilities:?} at {x},{y} {replay:?}"
+            );
         }
     }
 }
@@ -324,6 +368,26 @@ impl Component for Thumbnail {
     }
 }
 
+/// A component filling its backdrop, then drawing the card rotated over it, painted retained.
+struct Tilted;
+
+impl Component for Tilted {
+    fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+        LayoutNode::leaf(
+            LayoutId::new("tilted"),
+            constraints.constrain(LogicalSize::new(24, 10)),
+        )
+    }
+
+    fn paint(&self, _layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        rotated_card_on_backdrop(cx);
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        ComponentRevision::new(1, 1)
+    }
+}
+
 fn thumbnail_scene(cx: &mut PaintCx<'_, '_>) {
     background(cx);
     cx.paint_component(&Thumbnail, Rect::new(2, 1, 24, 10));
@@ -335,32 +399,47 @@ const DRAWING_CACHE: PictureCacheConfig = PictureCacheConfig {
     ..PictureCacheConfig::DEFAULT
 };
 
+fn tilted_scene(cx: &mut PaintCx<'_, '_>) {
+    background(cx);
+    cx.paint_component(&Tilted, Rect::new(2, 1, 24, 10));
+}
+
 /// A component drawing a projected picture, painted from the picture cache, stages the draw it
-/// stages when painted.
+/// stages when painted, with the same cells under its edges (its own backdrop among them).
 #[test]
 fn cached_components_stage_their_draws() {
-    let expected = prepared(AFFINE, thumbnail_scene);
-    assert_eq!(expected.native_pictures().len(), 1);
-    let mut state = PresentationState::new(AREA);
-    state.set_picture_cache(Some(DRAWING_CACHE));
-    state.set_picture_capabilities(AFFINE);
-    for frame in 0..6 {
-        let prepared = state
-            .prepare(Damage::Full, thumbnail_scene)
-            .expect("a full frame");
-        assert_eq!(prepared.buffer(), expected.buffer(), "frame {frame}");
-        assert_eq!(prepared.native_pictures().len(), 1, "frame {frame}");
-        assert!(
-            prepared.native_pictures()[0].same_draw(&expected.native_pictures()[0]),
-            "frame {frame}"
-        );
-        state
-            .present_prepared(Some(prepared), |_, _| Ok::<_, ()>(()))
-            .expect("delivered");
+    // The tilted component's draw captures its own backdrop: its cells path would capture the
+    // cells before the backdrop, so the cache declines to replay it and it is painted again.
+    let scenes: [(&str, Paint<'_>, bool); 2] = [
+        ("thumbnail", &thumbnail_scene, true),
+        ("tilted", &tilted_scene, false),
+    ];
+    for (name, scene, replays) in scenes {
+        let expected = prepared(AFFINE, scene);
+        assert_eq!(expected.native_pictures().len(), 1, "{name}");
+        let mut state = PresentationState::new(AREA);
+        state.set_picture_cache(Some(DRAWING_CACHE));
+        state.set_picture_capabilities(AFFINE);
+        for frame in 0..6 {
+            let prepared = state.prepare(Damage::Full, scene).expect("a full frame");
+            assert_eq!(prepared.buffer(), expected.buffer(), "{name} frame {frame}");
+            assert_eq!(prepared.native_pictures().len(), 1, "{name} frame {frame}");
+            assert!(
+                prepared.native_pictures()[0].same_draw(&expected.native_pictures()[0]),
+                "{name} frame {frame}"
+            );
+            state
+                .present_prepared(Some(prepared), |_, _| Ok::<_, ()>(()))
+                .expect("delivered");
+        }
+        let counters = state.picture_cache_stats().expect("a cache");
+        if replays {
+            assert!(counters.hits > 0, "{name} {counters:?}");
+        } else {
+            assert!(counters.replay_declines > 0, "{name} {counters:?}");
+        }
+        assert_eq!(counters.revision_mismatches, 0, "{name} {counters:?}");
     }
-    let counters = state.picture_cache_stats().expect("a cache");
-    assert!(counters.hits > 0, "{counters:?}");
-    assert_eq!(counters.revision_mismatches, 0, "{counters:?}");
 }
 
 /// Pictures cached under one declaration are never drawn under another: a component cached

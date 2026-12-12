@@ -282,6 +282,9 @@ pub(crate) struct PictureInner {
     /// The operations the cells path replays: metadata, occlusions and links, in order.
     pub(crate) metadata_ops: Vec<u32>,
     pub(crate) blocker: Option<CellReplayBlocker>,
+    /// A native draw captures cells the picture wrote before it: the cells path, which
+    /// captures before copying the cells, is not exact where native draws are presented.
+    pub(crate) native_over_own: bool,
     pub(crate) has_overlay: bool,
     pub(crate) has_links: bool,
     /// Recorded without the operations that only write cells: replays through its cells only.

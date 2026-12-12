@@ -161,6 +161,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         if !cx.cells_replayable(picture) {
             return None;
         }
+        cx.note_flattened_native_unders(picture);
         cx.replay_cells(picture);
         if picture.inner().reads_clip {
             // The child's paint read its clip; the recording holding it now depends on it too.
@@ -314,10 +315,11 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         }
         if self.frame.picture_capabilities()
             != crate::native_picture::PictureCapabilities::CELLS_ONLY
-            && self.native_unders_overlap(picture)
+            && (inner.native_over_own || self.native_unders_overlap(picture))
         {
             // The cells path captures every native draw's underlay before copying the cells;
-            // a later draw over an earlier one's fallback needs the operations' order.
+            // a draw over the picture's own cells (a backdrop it filled, or an earlier draw's
+            // fallback) needs the operations' order.
             return false;
         }
         if inner.has_links {
@@ -353,6 +355,35 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             }
         }
         true
+    }
+
+    /// Before `picture` is flattened into this cells-only recording: its native draws capture
+    /// cells here that the recording may have written already (see
+    /// `Recorder::native_under`).
+    fn note_flattened_native_unders(&mut self, picture: &Picture) {
+        let inner = picture.inner();
+        let mut areas = Vec::new();
+        for &index in &inner.metadata_ops {
+            let recorded = &inner.ops[index as usize];
+            let Op::NativeUnder(at) = recorded.op else {
+                continue;
+            };
+            let context = &inner.contexts[recorded.context as usize];
+            if let Some(cx) = self.operation_cx(context) {
+                areas.push(
+                    translate_and_clip(cx.origin_x, cx.origin_y, at, cx.frame.area())
+                        .intersection(cx.clip),
+                );
+            }
+        }
+        if let Some(recorder) = self.frame.recorder_mut() {
+            if inner.native_over_own {
+                recorder.native_over_own();
+            }
+            for area in areas {
+                recorder.native_under(area);
+            }
+        }
     }
 
     /// Whether two of `picture`'s native draws capture overlapping cells here.
