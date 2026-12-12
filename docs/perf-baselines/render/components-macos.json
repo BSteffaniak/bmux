@@ -139,6 +139,118 @@
       },
       "output_bytes_per_frame": 30716,
       "live_growth_bytes": 8191
+    },
+    {
+      "name": "components/overlay",
+      "frames": 270,
+      "phases": {
+        "render": {
+          "allocations_per_frame": 8825.0,
+          "max_allocations": 8825,
+          "allocated_bytes_per_frame": 891971,
+          "instructions_per_frame": 8841262
+        }
+      },
+      "output_bytes_per_frame": 35,
+      "live_growth_bytes": 8192
+    },
+    {
+      "name": "components/overlay/no-cache",
+      "frames": 270,
+      "phases": {
+        "render": {
+          "allocations_per_frame": 10131.0,
+          "max_allocations": 10131,
+          "allocated_bytes_per_frame": 1067317,
+          "instructions_per_frame": 9804251
+        }
+      },
+      "output_bytes_per_frame": 35,
+      "live_growth_bytes": 8192
+    },
+    {
+      "name": "components/list-cards",
+      "frames": 270,
+      "phases": {
+        "render": {
+          "allocations_per_frame": 576.62,
+          "max_allocations": 608,
+          "allocated_bytes_per_frame": 67987,
+          "instructions_per_frame": 6101050
+        }
+      },
+      "output_bytes_per_frame": 22347,
+      "live_growth_bytes": 557013
+    },
+    {
+      "name": "components/list-cards/no-cache",
+      "frames": 270,
+      "phases": {
+        "render": {
+          "allocations_per_frame": 678.82,
+          "max_allocations": 689,
+          "allocated_bytes_per_frame": 50650,
+          "instructions_per_frame": 9176281
+        }
+      },
+      "output_bytes_per_frame": 22347,
+      "live_growth_bytes": 8204
+    },
+    {
+      "name": "components/list-rows",
+      "frames": 270,
+      "phases": {
+        "render": {
+          "allocations_per_frame": 1874.95,
+          "max_allocations": 1876,
+          "allocated_bytes_per_frame": 135625,
+          "instructions_per_frame": 1649277
+        }
+      },
+      "output_bytes_per_frame": 620,
+      "live_growth_bytes": 8432
+    },
+    {
+      "name": "components/list-rows/no-cache",
+      "frames": 270,
+      "phases": {
+        "render": {
+          "allocations_per_frame": 1806.95,
+          "max_allocations": 1808,
+          "allocated_bytes_per_frame": 133287,
+          "instructions_per_frame": 1587246
+        }
+      },
+      "output_bytes_per_frame": 620,
+      "live_growth_bytes": 8432
+    },
+    {
+      "name": "components/plane-bodies",
+      "frames": 270,
+      "phases": {
+        "render": {
+          "allocations_per_frame": 838.73,
+          "max_allocations": 1821,
+          "allocated_bytes_per_frame": 189210,
+          "instructions_per_frame": 8666605
+        }
+      },
+      "output_bytes_per_frame": 45875,
+      "live_growth_bytes": 25575
+    },
+    {
+      "name": "components/plane-bodies/no-cache",
+      "frames": 270,
+      "phases": {
+        "render": {
+          "allocations_per_frame": 6364.54,
+          "max_allocations": 6698,
+          "allocated_bytes_per_frame": 480734,
+          "instructions_per_frame": 13248337
+        }
+      },
+      "output_bytes_per_frame": 45875,
+      "live_growth_bytes": 7599
     }
   ]
 }

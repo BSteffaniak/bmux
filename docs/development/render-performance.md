@@ -71,9 +71,13 @@ styled text and a ticker row that changes every frame
 (`components/static-ticker`), the same rows all changing every frame
 (`components/all-change`), the same rows changing every second and every third
 frame (`components/period-2`, `components/period-3`: the cache's warm-up worst
-case), and 120 boxed cards on a plane that pans a column a frame
-(`components/plane-pan`); each also without the picture cache
-(`/no-cache`). The cached and uncached runs must write the same bytes.
+case), 120 boxed cards on a plane that pans a column a frame
+(`components/plane-pan`), a bordered dialog in an overlay over those rows while
+the ticker changes (`components/overlay`), a virtual list of bordered cards and
+one of one-line labels scrolling a row a frame (`components/list-cards`,
+`components/list-rows`), and 56 live items with opaque bodies on a plane panning
+a column a frame (`components/plane-bodies`); each also without the picture
+cache (`/no-cache`). The cached and uncached runs must write the same bytes.
 
 `pipeline_soak` and `ingest_soak` replay workloads ten times over and fail when
 live bytes keep

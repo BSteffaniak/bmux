@@ -18,16 +18,25 @@
 //!   which must back off rather than record content it never gets to draw.
 //! - `components/plane-pan`: 120 cards placed on a plane that pans by one column each frame,
 //!   cards cut by the frame's edges included: the same content at new places.
+//! - `components/overlay`: a bordered dialog in an [`Overlay`] over the static screen, whose
+//!   ticker row changes every frame: the dialog does not change while what is under it does.
+//! - `components/list-cards` and `components/list-rows`: a [`VirtualListComponent`] of bordered
+//!   two-line cards (of one-line labels) scrolling a row each frame: the same items at new rows,
+//!   while the list itself changes every frame.
+//! - `components/plane-bodies`: 56 items with live, opaque bodies that declare a revision on a
+//!   [`Plane`] panning a column each frame, items cut by the frame's edges included.
 //!
 //! See docs/development/render-performance.md and docs/development/plane-foundation-plan.md.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use bmux_bench::metrics::{PhaseRecorder, Probe, Report, Scenario};
+use bmux_tui::chrome::Border;
 use bmux_tui::component::{
-    Component, ComponentRevision, Constraints, LayoutCx, LayoutId, LayoutNode, LogicalSize,
+    Component, ComponentRevision, Constraints, Element, LayoutCx, LayoutId, LayoutNode, LogicalSize,
 };
-use bmux_tui::composition::{Column, TextBlock};
+use bmux_tui::composition::{Column, Overlay, Surface, TextBlock};
 use bmux_tui::geometry::Rect;
 use bmux_tui::hit::HitRegion;
 use bmux_tui::paint::{LocalRect, PaintCx};
@@ -35,6 +44,13 @@ use bmux_tui::picture::cache::PictureCacheConfig;
 use bmux_tui::style::{Color, Modifier, Style};
 use bmux_tui::terminal::Terminal;
 use bmux_tui::text::{Line, Span, Text};
+
+use crate::plane::{
+    ItemContent, ItemId, Plane, PlaneCamera, PlaneIndex, PlaneItem, PlaneItems, PlaneOptions,
+    PlaneState, PlaneStyles, WorldRect,
+};
+use crate::theme::ComponentTheme;
+use crate::virtual_list::{VirtualItemSource, VirtualListComponent, VirtualListState};
 
 // Allocations are counted in this test binary: the metrics below report them per frame.
 #[global_allocator]
@@ -59,15 +75,32 @@ enum Change {
     Period(usize),
     /// Where the cards are.
     Pan,
+    /// The ticker row under a dialog.
+    Overlay,
+    /// Where a list of cards is scrolled.
+    ListCards,
+    /// Where a list of one-line rows is scrolled.
+    ListRows,
+    /// Where a plane of live item bodies is.
+    PlaneBodies,
 }
 
-const SCENARIOS: [(&str, Change); 5] = [
+const SCENARIOS: [(&str, Change); 9] = [
     ("components/static-ticker", Change::Ticker),
     ("components/all-change", Change::All),
     ("components/period-2", Change::Period(2)),
     ("components/period-3", Change::Period(3)),
     ("components/plane-pan", Change::Pan),
+    ("components/overlay", Change::Overlay),
+    ("components/list-cards", Change::ListCards),
+    ("components/list-rows", Change::ListRows),
+    ("components/plane-bodies", Change::PlaneBodies),
 ];
+/// Items of the list scenarios: more than the frames scroll past.
+const LIST_ITEMS: usize = 400;
+/// Columns and rows of the plane-bodies scenario's items.
+const BODY_COLUMNS: u64 = 8;
+const BODY_ROWS: u64 = 7;
 
 /// A small boxed item with a title and a hit region, with a stable identity and revision.
 struct Card {
@@ -120,6 +153,149 @@ impl Component for Card {
     }
 }
 
+/// The items of the list scenarios, built only when the list shows them.
+struct ListItems {
+    titles: Vec<String>,
+    cards: bool,
+}
+
+impl VirtualItemSource<u64> for ListItems {
+    fn len(&self) -> usize {
+        self.titles.len()
+    }
+
+    fn key(&self, index: usize) -> u64 {
+        u64::try_from(index).unwrap_or(u64::MAX)
+    }
+
+    fn layout_revision(&self, _index: usize) -> u64 {
+        1
+    }
+
+    fn build(&self, index: usize) -> Element<'_> {
+        let title = self.titles[index].as_str();
+        if self.cards {
+            Element::new(
+                Surface::new(
+                    TextBlock::new(Text {
+                        lines: vec![
+                            Line::from_spans([Span::styled(
+                                title,
+                                Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
+                            )]),
+                            Line::from_spans([Span::styled(
+                                "materialized 3 partitions",
+                                Style::new().fg(Color::Green),
+                            )]),
+                        ],
+                    })
+                    .id(format!("card/{index}/text")),
+                )
+                .id(format!("card/{index}"))
+                .border(Border::rounded().style(Style::new().fg(Color::Indexed(75)))),
+            )
+        } else {
+            Element::new(TextBlock::new(title).id(format!("row/{index}")))
+        }
+    }
+}
+
+/// A live plane item's body: opaque (it fills every cell it is given) with a declared revision.
+struct Body<'a> {
+    id: LayoutId,
+    title: &'a str,
+}
+
+impl Component for Body<'_> {
+    fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+        LayoutNode::leaf(
+            self.id.clone(),
+            LogicalSize::new(
+                constraints.max_width(),
+                constraints.max_height().unwrap_or(0),
+            ),
+        )
+    }
+
+    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        let width = u16::try_from(layout.size.width).unwrap_or(0);
+        let height = u16::try_from(layout.size.height).unwrap_or(0);
+        cx.fill(
+            LocalRect::new(0, 0, width, height),
+            " ",
+            Style::new().bg(Color::Rgb(20, 24, 36)),
+        );
+        cx.write_line(
+            LocalRect::new(1, 0, width.saturating_sub(2), 1),
+            &Line::from_spans([Span::styled(
+                self.title,
+                Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
+            )]),
+        );
+        for row in 1..height {
+            cx.write_line(
+                LocalRect::new(1, i64::from(row), width.saturating_sub(2), 1),
+                &text_row(usize::from(row), 0).lines[0],
+            );
+        }
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        let hash = self.title.bytes().fold(0, |hash: u64, byte| {
+            hash.wrapping_mul(31).wrapping_add(u64::from(byte))
+        });
+        ComponentRevision::new(hash, hash)
+    }
+}
+
+/// The items of the plane-bodies scenario.
+struct Bodies {
+    items: BTreeMap<ItemId, PlaneItem<'static>>,
+    titles: Vec<String>,
+    index: PlaneIndex,
+}
+
+impl Bodies {
+    fn new() -> Self {
+        let items: BTreeMap<_, _> = (0..BODY_COLUMNS * BODY_ROWS)
+            .map(|i| {
+                let id = ItemId(i);
+                // Whole numbers of cells.
+                #[allow(clippy::cast_precision_loss)]
+                let rect = WorldRect::new(
+                    (i % BODY_COLUMNS) as f64 * 26.0,
+                    (i / BODY_COLUMNS) as f64 * 8.0,
+                    24.0,
+                    7.0,
+                );
+                (id, PlaneItem::new(id, rect, format!("silver/sales/{i}")))
+            })
+            .collect();
+        let index = PlaneIndex::from_items(items.values().map(|item| (item.id, item.rect)));
+        Self {
+            titles: (0..BODY_COLUMNS * BODY_ROWS)
+                .map(|i| format!("silver/sales/{i}"))
+                .collect(),
+            items,
+            index,
+        }
+    }
+}
+
+impl PlaneItems for Bodies {
+    fn item(&self, id: ItemId) -> Option<PlaneItem<'_>> {
+        self.items.get(&id).cloned()
+    }
+
+    fn content(&self, id: ItemId) -> Option<ItemContent<'_>> {
+        let title = self.titles.get(usize::try_from(id.0).ok()?)?;
+        Some(ItemContent::component(Body {
+            id: LayoutId::new(format!("body/{}", id.0)),
+            title,
+        }))
+    }
+}
+
 /// Row `row` of the text, styled like highlighted code, varied by `seed`.
 fn text_row(row: usize, seed: usize) -> Text {
     let words = [
@@ -149,6 +325,10 @@ fn text_row(row: usize, seed: usize) -> Text {
 struct Bench {
     terminal: Terminal<Vec<u8>>,
     change: Change,
+    list: ListItems,
+    list_state: RefCell<VirtualListState<u64>>,
+    bodies: Bodies,
+    plane: PlaneState,
 }
 
 impl Bench {
@@ -160,29 +340,84 @@ impl Bench {
             verify: false,
             ..PictureCacheConfig::DEFAULT
         }));
-        Self { terminal, change }
+        let mut plane = PlaneState::default();
+        plane.set_viewport(Rect::new(0, 0, COLS, ROWS));
+        Self {
+            terminal,
+            change,
+            list: ListItems {
+                titles: (0..LIST_ITEMS)
+                    .map(|i| format!("silver/sales/orders/{i}"))
+                    .collect(),
+                cards: matches!(change, Change::ListCards),
+            },
+            list_state: RefCell::new(VirtualListState::new(0)),
+            bodies: Bodies::new(),
+            plane,
+        }
+    }
+
+    /// The static screen's rows, with its ticker at `frame`, and every row varied by `seed`.
+    fn rows(frame: usize, seed: usize) -> Column<'static> {
+        let mut rows = Column::new().id("rows");
+        for row in 0..usize::from(ROWS) - 2 {
+            rows = rows.child(TextBlock::new(text_row(row, seed)).id(format!("row/{row}")));
+        }
+        rows.child(
+            TextBlock::new(format!("ticker: frame {frame} of the static screen")).id("ticker"),
+        )
     }
 
     fn render(&mut self, frame: usize) -> usize {
         self.terminal.writer_mut().clear();
         let change = self.change;
         let area = Rect::new(0, 0, COLS, ROWS);
+        if matches!(change, Change::ListCards | Change::ListRows) && frame > 0 {
+            self.list_state.borrow_mut().scroll_by(1, u64::from(ROWS));
+        }
+        if matches!(change, Change::PlaneBodies) {
+            let pan = i32::try_from(frame % 60).unwrap_or(0) - 30;
+            self.plane
+                .set_camera(PlaneCamera::new(100.0 + f64::from(pan), 28.0, 1.0));
+        }
+        let (list, list_state, bodies, plane) =
+            (&self.list, &self.list_state, &self.bodies, &mut self.plane);
         let render = |cx: &mut PaintCx<'_, '_>| match change {
             Change::Ticker | Change::All | Change::Period(_) => {
-                let mut rows = Column::new().id("rows");
-                for row in 0..usize::from(ROWS) - 2 {
-                    let seed = match change {
-                        Change::All => frame,
-                        Change::Period(period) => frame / period,
-                        Change::Ticker | Change::Pan => 0,
-                    };
-                    rows = rows.child(TextBlock::new(text_row(row, seed)).id(format!("row/{row}")));
-                }
-                rows = rows.child(
-                    TextBlock::new(format!("ticker: frame {frame} of the static screen"))
-                        .id("ticker"),
-                );
-                cx.paint_component(&rows, area);
+                let seed = match change {
+                    Change::All => frame,
+                    Change::Period(period) => frame / period,
+                    _ => 0,
+                };
+                cx.paint_component(&Self::rows(frame, seed), area);
+            }
+            Change::Overlay => {
+                let dialog = Surface::new(
+                    TextBlock::new(
+                        (0..12)
+                            .map(|row| format!("{row:>2}  partition {row} materialized"))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    )
+                    .id("dialog/text"),
+                )
+                .id("dialog")
+                .border(Border::rounded());
+                let overlay = Overlay::new(Self::rows(frame, 0), dialog).id("overlay");
+                cx.paint_component(&overlay, area);
+            }
+            Change::ListCards | Change::ListRows => {
+                cx.paint_component(&VirtualListComponent::new("list", list, list_state), area);
+            }
+            Change::PlaneBodies => {
+                let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+                Plane::new(bodies, &bodies.index, styles)
+                    .options(PlaneOptions {
+                        overview: None,
+                        zoom_control: None,
+                        ..PlaneOptions::DEFAULT
+                    })
+                    .paint(cx, plane, area);
             }
             Change::Pan => {
                 let pan = i32::try_from(frame % 60).unwrap_or(0) - 30;
@@ -335,13 +570,18 @@ fn cached_and_uncached_frames_write_the_same_bytes() {
             );
         }
         let stats = cached.terminal.picture_cache_stats().expect("a cache");
-        // Content that changes every frame is never drawn from a picture, nor recorded.
+        // Content that changes every frame is never drawn from a picture, nor recorded, and
+        // a virtual list paints one-row items directly.
         match change {
-            Change::All => {
+            Change::All | Change::ListRows => {
                 assert_eq!((stats.hits, stats.recorded), (0, 0), "{name}: {stats:?}");
             }
             Change::Period(_) => {}
-            Change::Ticker | Change::Pan => assert!(stats.hits > 0, "{name}: {stats:?}"),
+            Change::Ticker
+            | Change::Pan
+            | Change::Overlay
+            | Change::ListCards
+            | Change::PlaneBodies => assert!(stats.hits > 0, "{name}: {stats:?}"),
         }
         assert_eq!(stats.revision_mismatches, 0, "{name}: {stats:?}");
     }
