@@ -544,3 +544,121 @@ fn rects_project_to_quads_with_cell_covers() {
     assert!(close(rotated.min, [-1.0, 0.0], 1e-15));
     assert!(close(rotated.max, [0.0, 2.0], 1e-15));
 }
+
+/// A projection with exact parts: whole-cell offsets on either side, and sometimes a
+/// pivot.
+fn with_parts() -> impl Strategy<Value = Projection> {
+    (
+        any_projection(),
+        -500_i64..500,
+        -500_i64..500,
+        -500_i64..500,
+        -500_i64..500,
+    )
+        .prop_map(|(projection, ax, ay, bx, by)| projection.child(ax, ay).offset_by(bx, by))
+}
+
+proptest! {
+    #[test]
+    fn whole_cell_offsets_evaluate_as_the_legacy_origin_arithmetic(
+        projection in any_projection(),
+        origin in (-2_000_i64..2_000, -2_000_i64..2_000),
+        local in point(),
+        terminal in point(),
+    ) {
+        // `PictureMapping` added a context's origin by hand before F2.
+        let placed = projection.offset_by(origin.0, origin.1);
+        #[allow(clippy::cast_precision_loss)] // Small whole numbers.
+        let (ox, oy) = (origin.0 as f64, origin.1 as f64);
+        let forward = projection.apply(local);
+        let expected = [forward[0] + ox, forward[1] + oy];
+        prop_assert_eq!(placed.apply(local).map(f64::to_bits), expected.map(f64::to_bits));
+        prop_assert_eq!(
+            placed.unproject(terminal).map(|p| p.map(f64::to_bits)),
+            projection.unproject([terminal[0] - ox, terminal[1] - oy]).map(|p| p.map(f64::to_bits))
+        );
+        prop_assert_eq!(placed.class(), projection.class());
+    }
+
+    #[test]
+    fn parts_compose_as_their_matrix(projection in with_parts(), local in point()) {
+        prop_assert!(shape_matches(&projection));
+        let combined = Projection::from_matrix(projection.matrix()).unwrap();
+        prop_assert_eq!(combined.class(), projection.class());
+        if well_conditioned(&combined, local) {
+            prop_assert!(close(projection.apply(local), combined.apply(local), 1e-9));
+            let root = projection.apply(local);
+            prop_assert!(close(projection.apply_inverse(root), local, 1e-6));
+            let inverse = projection.inverse().unwrap();
+            prop_assert!(close(inverse.apply(root), local, 1e-6));
+        }
+    }
+
+    #[test]
+    fn a_pivot_scale_evaluates_as_a_camera(
+        scale in 0.01_f64..8.0,
+        from in point(),
+        to in point(),
+        world in point(),
+        screen in point(),
+    ) {
+        let projection = Projection::scale_from(scale, from, to).unwrap();
+        let camera = [
+            (world[0] - from[0]).mul_add(scale, to[0]),
+            (world[1] - from[1]).mul_add(scale, to[1]),
+        ];
+        prop_assert_eq!(projection.apply(world).map(f64::to_bits), camera.map(f64::to_bits));
+        let back = [
+            (screen[0] - to[0]) / scale + from[0],
+            (screen[1] - to[1]) / scale + from[1],
+        ];
+        prop_assert_eq!(projection.apply_inverse(screen).map(f64::to_bits), back.map(f64::to_bits));
+    }
+}
+
+#[test]
+fn whole_cell_offsets_are_the_integer_fast_path() {
+    let offset = Projection::offset(3, -4);
+    assert_eq!(offset.class(), ProjectionClass::IntegerTranslate);
+    assert_eq!(offset.translation(), Some([3, -4]));
+    assert_eq!(
+        offset.matrix(),
+        Projection::translate(3.0, -4.0).unwrap().matrix()
+    );
+    assert_eq!(offset.apply([1.5, 2.0]), [4.5, -2.0]);
+    assert_eq!(offset.offset_by(-3, 4), Projection::IDENTITY);
+    assert_eq!(offset.child(2, 1).translation(), Some([5, -3]));
+    assert_eq!(Projection::IDENTITY.translation(), Some([0, 0]));
+    let scaled = Projection::scale(2.0).unwrap();
+    assert_eq!(scaled.translation(), None);
+    assert_eq!(
+        scaled.offset_by(1, 1).class(),
+        ProjectionClass::UniformScale
+    );
+    assert_eq!(scaled.child(1, 0).apply([0.0, 0.0]), [2.0, 0.0]);
+    // A pivot at zoom 1 with whole cells between pivot and target is a translation.
+    let camera = Projection::scale_from(1.0, [2.0, 3.0], [10.0, 10.0]).unwrap();
+    assert_eq!(camera.translation(), Some([8, 7]));
+    assert_eq!(
+        Projection::scale_from(1.0, [0.5, 0.0], [0.0, 0.0])
+            .unwrap()
+            .class(),
+        ProjectionClass::UniformScale
+    );
+    assert_eq!(
+        Projection::scale_from(2.0, [f64::NAN, 0.0], [0.0, 0.0]),
+        Err(ProjectionError::NonFinite)
+    );
+}
+
+#[test]
+fn parts_keep_a_projective_horizon() {
+    let projection = Projection::from_matrix([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.0, 1.0])
+        .unwrap()
+        .child(2, 0)
+        .offset_by(1, 1);
+    // `w` is evaluated after the pivot: local x = -2 maps to x = 0 of the kernel.
+    assert_eq!(projection.project([-2.0, 0.0]), Some([1.0, 1.0]));
+    assert_eq!(projection.project([-4.0, 0.0]), None);
+    assert_eq!(projection.unproject([1.0, 1.0]), Some([-2.0, 0.0]));
+}

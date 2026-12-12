@@ -1,11 +1,15 @@
 //! Projections: the one transform family for local cell geometry.
 //!
 //! A [`Projection`] maps local coordinates (a grid, a recorded picture, an item on a
-//! plane) to root coordinates. It is a 3x3 homogeneous matrix stored in row-major
-//! order, normalised so equal transforms compare equal, together with its
-//! [`ProjectionClass`]: the simplest class that represents the matrix exactly.
-//! Consumers branch on the class rather than on matrix entries, so integer
-//! translation stays a cell offset and uniform scale stays a zoom.
+//! plane, a painting or event context) to root coordinates: one value for painting,
+//! input routing and metadata. It maps a point `p` to `M·(p − pre) + post`, where `M`
+//! is a 3x3 homogeneous matrix stored in row-major order and normalised, and `pre` (a
+//! pivot) and `post` (an offset) are exact translations kept outside the matrix, so
+//! placing a pivot or composing with whole-cell offsets ([`Projection::offset_by`],
+//! [`Projection::child`]) never rounds. The [`ProjectionClass`] is the simplest class
+//! that represents the whole map exactly. Consumers branch on the class rather than on
+//! matrix entries, so integer translation stays a cell offset
+//! ([`Projection::translation`]) and uniform scale stays a zoom.
 //!
 //! All arithmetic is `f64` with no platform math library: rotation uses `libm`, and
 //! the remaining operations are IEEE basic operations and fused multiply-adds, which
@@ -154,10 +158,21 @@ impl Quad {
 }
 
 /// A validated local-to-root transform; see the module documentation.
+///
+/// Equality compares the encoding: projections built by the matrix constructors have no
+/// pivot or offset and compare by their normalised matrix.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Projection {
+    /// The normalised matrix applied between the exact translations.
     matrix: [f64; 9],
+    /// The class of `matrix` alone: the formula that evaluates it.
+    kernel: ProjectionClass,
+    /// The class of the whole map.
     class: ProjectionClass,
+    /// Exact pivot subtracted before `matrix`.
+    pre: [f64; 2],
+    /// Exact offset added after `matrix`.
+    post: [f64; 2],
 }
 
 impl Default for Projection {
@@ -170,8 +185,114 @@ impl Projection {
     /// The identity transform.
     pub const IDENTITY: Self = Self {
         matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        kernel: ProjectionClass::IntegerTranslate,
         class: ProjectionClass::IntegerTranslate,
+        pre: [0.0, 0.0],
+        post: [0.0, 0.0],
     };
+
+    /// A projection without pivot or offset.
+    const fn plain(matrix: [f64; 9], class: ProjectionClass) -> Self {
+        Self {
+            matrix,
+            kernel: class,
+            class,
+            pre: [0.0, 0.0],
+            post: [0.0, 0.0],
+        }
+    }
+
+    /// `matrix` between the exact translations `pre` and `post`, classified as a whole.
+    fn with_parts(
+        matrix: [f64; 9],
+        kernel: ProjectionClass,
+        pre: [f64; 2],
+        post: [f64; 2],
+    ) -> Self {
+        let mut projection = Self {
+            matrix,
+            kernel,
+            class: kernel,
+            pre,
+            post,
+        };
+        if projection.has_parts() {
+            projection.class = classify(&projection.matrix());
+        }
+        projection
+    }
+
+    // Exact comparisons: only exact zeros leave a projection without parts.
+    #[allow(clippy::float_cmp)]
+    fn has_parts(&self) -> bool {
+        self.pre != [0.0, 0.0] || self.post != [0.0, 0.0]
+    }
+
+    /// A translation by whole cells, `(x + dx, y + dy)`, kept exact: the integer
+    /// translation class every painting and event context uses. Infallible: whole
+    /// numbers are finite and the map is invertible.
+    // Whole cells inside 2^53 convert exactly; farther ones to the nearest whole number.
+    #[allow(clippy::cast_precision_loss)]
+    #[must_use]
+    pub const fn offset(dx: i64, dy: i64) -> Self {
+        Self {
+            post: [dx as f64, dy as f64],
+            ..Self::IDENTITY
+        }
+    }
+
+    /// This projection followed by a translation by whole cells: its image moves by
+    /// `(dx, dy)`. Exact (the offset is kept outside the matrix) and never changes the
+    /// class.
+    // Whole cells inside 2^53 convert exactly; farther ones to the nearest whole number.
+    #[allow(clippy::cast_precision_loss)]
+    #[must_use]
+    pub fn offset_by(&self, dx: i64, dy: i64) -> Self {
+        let mut projection = *self;
+        projection.post = [self.post[0] + dx as f64, self.post[1] + dy as f64];
+        projection
+    }
+
+    /// The projection of a child placed at whole cells `(dx, dy)` in this projection's
+    /// local coordinates: a translation by `(dx, dy)` followed by this projection. Exact
+    /// (the translation joins the pivot) and never changes the class.
+    // Whole cells inside 2^53 convert exactly; farther ones to the nearest whole number.
+    #[allow(clippy::cast_precision_loss)]
+    #[must_use]
+    pub fn child(&self, dx: i64, dy: i64) -> Self {
+        let mut projection = *self;
+        projection.pre = [self.pre[0] - dx as f64, self.pre[1] - dy as f64];
+        projection
+    }
+
+    /// Scale uniformly by `scale` about the pivot `from`, which lands on `to`:
+    /// `(p − from)·scale + to`, evaluated in exactly that order (a camera centred on world
+    /// point `from` drawn at screen point `to`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a non-finite pivot or target, a zero, non-finite or
+    /// out-of-budget scale, or a map outside [`ProjectionLimits::DEFAULT`].
+    pub fn scale_from(scale: f64, from: [f64; 2], to: [f64; 2]) -> Result<Self, ProjectionError> {
+        if !is_finite(from) {
+            return Err(ProjectionError::NonFinite);
+        }
+        let kernel = Self::from_affine([scale, 0.0, to[0], 0.0, scale, to[1]])?;
+        let projection = Self::with_parts(kernel.matrix, kernel.kernel, from, [0.0, 0.0]);
+        check(&projection.matrix(), &ProjectionLimits::DEFAULT)?;
+        Ok(projection)
+    }
+
+    /// The whole cells of an integer translation (`None` for any other class): what a
+    /// consumer's fast path adds to cell coordinates.
+    #[must_use]
+    pub fn translation(&self) -> Option<[i64; 2]> {
+        if self.class != ProjectionClass::IntegerTranslate {
+            return None;
+        }
+        let m = self.matrix();
+        Some([whole(m[2])?, whole(m[5])?])
+    }
 
     /// Validate a row-major 3x3 matrix `[a b c; d e f; g h i]` against `limits`.
     ///
@@ -189,10 +310,7 @@ impl Projection {
     ) -> Result<Self, ProjectionError> {
         let matrix = normalize(matrix)?;
         check(&matrix, limits)?;
-        Ok(Self {
-            matrix,
-            class: classify(&matrix),
-        })
+        Ok(Self::plain(matrix, classify(&matrix)))
     }
 
     /// [`Self::from_matrix_within`] with [`ProjectionLimits::DEFAULT`].
@@ -312,10 +430,18 @@ impl Projection {
         Self::from_matrix(matrix)
     }
 
-    /// The normalised row-major matrix `[a b c; d e f; g h i]`.
+    /// The normalised row-major matrix `[a b c; d e f; g h i]` of the whole map, pivot
+    /// and offset included (computed for a projection that has them, so it may round).
     #[must_use]
-    pub const fn matrix(&self) -> [f64; 9] {
-        self.matrix
+    pub fn matrix(&self) -> [f64; 9] {
+        if !self.has_parts() {
+            return self.matrix;
+        }
+        let [px, py] = self.pre;
+        let [qx, qy] = self.post;
+        let pivoted = multiply(&self.matrix, &[1.0, 0.0, -px, 0.0, 1.0, -py, 0.0, 0.0, 1.0]);
+        let combined = multiply(&[1.0, 0.0, qx, 0.0, 1.0, qy, 0.0, 0.0, 1.0], &pivoted);
+        normalize(combined).unwrap_or(combined)
     }
 
     /// The simplest class that represents this transform exactly.
@@ -330,7 +456,7 @@ impl Projection {
     ///
     /// Returns the first budget the transform fails.
     pub fn validate(&self, limits: &ProjectionLimits) -> Result<(), ProjectionError> {
-        check(&self.matrix, limits)
+        check(&self.matrix(), limits)
     }
 
     /// `self` followed by `next`, validated with [`ProjectionLimits::DEFAULT`].
@@ -343,7 +469,8 @@ impl Projection {
     }
 
     /// `self` followed by `next`, validated against `limits`. The result reports
-    /// the simplest class its matrix has exactly.
+    /// the simplest class its matrix has exactly, and has no pivot or offset (use
+    /// [`Self::offset_by`] and [`Self::child`] to compose whole cells exactly).
     ///
     /// # Errors
     ///
@@ -353,7 +480,7 @@ impl Projection {
         next: &Self,
         limits: &ProjectionLimits,
     ) -> Result<Self, ProjectionError> {
-        Self::from_matrix_within(multiply(&next.matrix, &self.matrix), limits)
+        Self::from_matrix_within(multiply(&next.matrix(), &self.matrix()), limits)
     }
 
     /// The inverse transform, validated with [`ProjectionLimits::DEFAULT`].
@@ -366,14 +493,15 @@ impl Projection {
     }
 
     /// The inverse transform, validated against `limits`. Its visible side is the
-    /// image of this transform's visible side.
+    /// image of this transform's visible side. The pivot and offset swap places, so
+    /// they stay exact.
     ///
     /// # Errors
     ///
     /// Returns an error when the inverse leaves the budget.
     pub fn inverse_within(&self, limits: &ProjectionLimits) -> Result<Self, ProjectionError> {
         let m = &self.matrix;
-        let inverse = match self.class {
+        let inverse = match self.kernel {
             ProjectionClass::IntegerTranslate => [1.0, 0.0, -m[2], 0.0, 1.0, -m[5], 0.0, 0.0, 1.0],
             ProjectionClass::UniformScale => {
                 let scale = m[0];
@@ -394,7 +522,13 @@ impl Projection {
                 adjugate(m).map(|value| value / det)
             }
         };
-        Self::from_matrix_within(inverse, limits)
+        let kernel = Self::from_matrix_within(inverse, limits)?;
+        if !self.has_parts() {
+            return Ok(kernel);
+        }
+        let inverse = Self::with_parts(kernel.matrix, kernel.kernel, self.post, self.pre);
+        check(&inverse.matrix(), limits)?;
+        Ok(inverse)
     }
 
     /// Map a local point to root coordinates.
@@ -406,9 +540,10 @@ impl Projection {
         if !is_finite(local) {
             return None;
         }
-        if self.class == ProjectionClass::Projective {
+        if self.kernel == ProjectionClass::Projective {
             let m = &self.matrix;
-            let w = m[6].mul_add(local[0], m[7].mul_add(local[1], m[8]));
+            let (x, y) = (local[0] - self.pre[0], local[1] - self.pre[1]);
+            let w = m[6].mul_add(x, m[7].mul_add(y, m[8]));
             if w.is_nan() || w <= 0.0 {
                 return None;
             }
@@ -425,7 +560,8 @@ impl Projection {
         if !is_finite(root) {
             return None;
         }
-        let local = if self.class == ProjectionClass::Projective {
+        let root = [root[0] - self.post[0], root[1] - self.post[1]];
+        let local = if self.kernel == ProjectionClass::Projective {
             let m = &self.matrix;
             let adj = adjugate(m);
             let det = determinant(m);
@@ -438,21 +574,33 @@ impl Projection {
             let y = adj[3].mul_add(root[0], adj[4].mul_add(root[1], adj[5]));
             [x / w, y / w]
         } else {
-            self.apply_inverse(root)
+            self.kernel_inverse(root)
         };
+        let local = [
+            local[0] - (0.0 - self.pre[0]),
+            local[1] - (0.0 - self.pre[1]),
+        ];
         Some(local).filter(|local| is_finite(*local))
     }
 
     /// The forward formula with no checks: callers that validate inputs and
     /// results themselves (or need the exact legacy arithmetic) use this.
     ///
-    /// Integer translation adds, uniform scale is one fused multiply-add per axis,
-    /// affine is two, and a homography divides by `w` whatever its sign.
+    /// The pivot is subtracted first; then the matrix's integer translation adds,
+    /// uniform scale is one fused multiply-add per axis, affine is two, and a
+    /// homography divides by `w` whatever its sign; then the offset is added (as
+    /// `− (0 − post)`, which keeps a `−0` result when there is no offset, so a
+    /// projection without parts evaluates exactly the matrix formula).
     #[must_use]
     pub fn apply(&self, local: [f64; 2]) -> [f64; 2] {
+        let [x, y] = self.kernel_apply([local[0] - self.pre[0], local[1] - self.pre[1]]);
+        [x - (0.0 - self.post[0]), y - (0.0 - self.post[1])]
+    }
+
+    fn kernel_apply(&self, local: [f64; 2]) -> [f64; 2] {
         let m = &self.matrix;
         let [x, y] = local;
-        match self.class {
+        match self.kernel {
             ProjectionClass::IntegerTranslate => [x + m[2], y + m[5]],
             ProjectionClass::UniformScale => [x.mul_add(m[0], m[2]), y.mul_add(m[0], m[5])],
             ProjectionClass::Affine => [
@@ -471,12 +619,18 @@ impl Projection {
 
     /// The inverse formula with no checks; uniform scale divides by the scale
     /// rather than multiplying by its reciprocal, so it round-trips grid cells.
-    /// A homography divides by its inverse `w` whatever its sign.
+    /// A homography divides by its inverse `w` whatever its sign. The offset is
+    /// subtracted first and the pivot added last, as [`Self::apply`] mirrored.
     #[must_use]
     pub fn apply_inverse(&self, root: [f64; 2]) -> [f64; 2] {
+        let [x, y] = self.kernel_inverse([root[0] - self.post[0], root[1] - self.post[1]]);
+        [x - (0.0 - self.pre[0]), y - (0.0 - self.pre[1])]
+    }
+
+    fn kernel_inverse(&self, root: [f64; 2]) -> [f64; 2] {
         let m = &self.matrix;
         let [x, y] = root;
-        match self.class {
+        match self.kernel {
             ProjectionClass::IntegerTranslate => [x - m[2], y - m[5]],
             ProjectionClass::UniformScale => [(x - m[2]) / m[0], (y - m[5]) / m[0]],
             ProjectionClass::Affine => {
@@ -542,11 +696,15 @@ impl Projection {
             0.0,
             1.0,
         ];
-        Self {
-            matrix,
-            class: classify(&matrix),
-        }
+        Self::plain(matrix, classify(&matrix))
     }
+}
+
+/// `value` as a whole number, when it is one far inside `i64`.
+// Exact comparison: only whole numbers qualify; the range check makes the cast exact.
+#[allow(clippy::float_cmp, clippy::cast_possible_truncation)]
+fn whole(value: f64) -> Option<i64> {
+    (value.is_finite() && value.trunc() == value && value.abs() < 9.0e15).then_some(value as i64)
 }
 
 const fn is_finite(point: [f64; 2]) -> bool {
