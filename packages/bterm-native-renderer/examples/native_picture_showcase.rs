@@ -15,6 +15,8 @@
 //! (CPU paint and resample, and renderer CPU plus GPU time, excluding the wait for the
 //! display) as CSV, then exits.
 
+// The showcase scene is shared with the terminal example; this window uses only part of it,
+// and its lints are checked where it is compiled as an example of its own.
 #[allow(dead_code, clippy::all)]
 #[path = "../../tui-components/examples/resample_showcase/scene.rs"]
 mod scene;
