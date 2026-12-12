@@ -9450,6 +9450,11 @@ impl SessionRuntimeManager {
                 {
                     *reason = Some("pane I/O threads could not be started".into());
                 }
+                // No reader will ever read this terminal, and the waiter's work below reaps
+                // the leader: drain it first, as for a reader stopped before EOF.
+                if reader_thread.is_none() {
+                    drain_stopped_terminal!();
+                }
                 if let Err(error) =
                     execution_for_task.signal_owned_group(&host, crate::platform::StopAction::Force)
                 {
