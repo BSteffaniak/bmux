@@ -159,6 +159,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             revision,
             size: Size::new(width, height),
             inherited: self.inherited_style,
+            capabilities: self.frame.picture_capabilities(),
         };
         let Some(cache) = self.frame.picture_cache.as_deref_mut() else {
             return;

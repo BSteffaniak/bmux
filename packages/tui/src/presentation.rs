@@ -1083,8 +1083,10 @@ impl PresentationState {
     /// [`crate::native_picture`]): projected pictures they cover are listed by
     /// [`PreparedPresentation::native_pictures`] beside their resampled cells. A fresh state is
     /// [`CELLS_ONLY`](crate::native_picture::PictureCapabilities::CELLS_ONLY). Changing them
-    /// drops every cached picture (pictures recorded for other capabilities hold other draws)
-    /// and invalidates the committed cells, so the next frame is full.
+    /// invalidates the committed cells, so the next frame is full, and drops every cached
+    /// picture: pictures recorded for other capabilities hold other draws, and the cache's key
+    /// already never replays them, so dropping them only frees their memory and spares their
+    /// identities a warm-up back-off.
     pub fn set_picture_capabilities(
         &mut self,
         capabilities: crate::native_picture::PictureCapabilities,

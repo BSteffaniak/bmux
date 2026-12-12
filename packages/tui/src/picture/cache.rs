@@ -21,7 +21,11 @@
 //!   every child placement, recursively), so a layout resolved differently at the same size
 //!   misses;
 //! - its size, which must fit the terminal's coordinates;
-//! - the inherited style it paints under.
+//! - the inherited style it paints under;
+//! - the frame's [`PictureCapabilities`](crate::native_picture::PictureCapabilities), since a
+//!   paint under capabilities that cover a projection records a native draw where one under
+//!   other capabilities records none (see [`crate::native_picture`]). A cache lent to frames
+//!   with different capabilities therefore never replays one's pictures into the other.
 //!
 //! What else a paint can read from its frame is checked when it records:
 //!
@@ -168,6 +172,7 @@ pub(crate) struct PictureKey {
     pub(crate) revision: ComponentRevision,
     pub(crate) size: Size,
     pub(crate) inherited: Style,
+    pub(crate) capabilities: crate::native_picture::PictureCapabilities,
 }
 
 /// A deterministic fingerprint of everything in a resolved layout.

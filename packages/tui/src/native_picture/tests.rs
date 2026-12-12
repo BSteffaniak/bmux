@@ -13,7 +13,7 @@ use crate::frame::Frame;
 use crate::geometry::{Point, Rect};
 use crate::hit::HitRegion;
 use crate::paint::{LocalRect, PaintCx};
-use crate::picture::cache::PictureCacheConfig;
+use crate::picture::cache::{PictureCache, PictureCacheConfig};
 use crate::picture::{Picture, PictureCellCoverage, PictureRecording, PictureReplay};
 use crate::presentation::{PreparedPresentation, PresentationState};
 use crate::projection::{Projection, ProjectionClass, Quad};
@@ -300,43 +300,52 @@ fn replayed_pictures_stage_the_same_draws() {
     }
 }
 
+/// A component drawing the card through a scale, painted retained.
+struct Thumbnail;
+
+impl Component for Thumbnail {
+    fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+        LayoutNode::leaf(
+            LayoutId::new("thumbnail"),
+            constraints.constrain(LogicalSize::new(24, 10)),
+        )
+    }
+
+    fn paint(&self, _layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        let projection = Projection::scale(1.5).unwrap().offset_by(1, 1);
+        cx.paint_projected(&projection, CARD, card)
+            .expect("a projected paint");
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        ComponentRevision::new(1, 1)
+    }
+}
+
+fn thumbnail_scene(cx: &mut PaintCx<'_, '_>) {
+    background(cx);
+    cx.paint_component(&Thumbnail, Rect::new(2, 1, 24, 10));
+}
+
+/// A picture cache that draws what it holds (no verification).
+const DRAWING_CACHE: PictureCacheConfig = PictureCacheConfig {
+    verify: false,
+    ..PictureCacheConfig::DEFAULT
+};
+
 /// A component drawing a projected picture, painted from the picture cache, stages the draw it
 /// stages when painted.
 #[test]
 fn cached_components_stage_their_draws() {
-    struct Thumbnail;
-    impl Component for Thumbnail {
-        fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
-            LayoutNode::leaf(
-                LayoutId::new("thumbnail"),
-                constraints.constrain(LogicalSize::new(24, 10)),
-            )
-        }
-
-        fn paint(&self, _layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
-            let projection = Projection::scale(1.5).unwrap().offset_by(1, 1);
-            cx.paint_projected(&projection, CARD, card)
-                .expect("a projected paint");
-        }
-
-        fn revision(&self) -> ComponentRevision {
-            ComponentRevision::new(1, 1)
-        }
-    }
-    let paint = |cx: &mut PaintCx<'_, '_>| {
-        background(cx);
-        cx.paint_component(&Thumbnail, Rect::new(2, 1, 24, 10));
-    };
-    let expected = prepared(AFFINE, paint);
+    let expected = prepared(AFFINE, thumbnail_scene);
     assert_eq!(expected.native_pictures().len(), 1);
     let mut state = PresentationState::new(AREA);
-    state.set_picture_cache(Some(PictureCacheConfig {
-        verify: false,
-        ..PictureCacheConfig::DEFAULT
-    }));
+    state.set_picture_cache(Some(DRAWING_CACHE));
     state.set_picture_capabilities(AFFINE);
     for frame in 0..6 {
-        let prepared = state.prepare(Damage::Full, paint).expect("a full frame");
+        let prepared = state
+            .prepare(Damage::Full, thumbnail_scene)
+            .expect("a full frame");
         assert_eq!(prepared.buffer(), expected.buffer(), "frame {frame}");
         assert_eq!(prepared.native_pictures().len(), 1, "frame {frame}");
         assert!(
@@ -350,6 +359,65 @@ fn cached_components_stage_their_draws() {
     let counters = state.picture_cache_stats().expect("a cache");
     assert!(counters.hits > 0, "{counters:?}");
     assert_eq!(counters.revision_mismatches, 0, "{counters:?}");
+}
+
+/// Pictures cached under one declaration are never drawn under another: a component cached
+/// while cells only stages its native draw on the first frame after the presenter declares
+/// affine pictures, and one cached while affine stages none once cells only again.
+#[test]
+fn changing_capabilities_never_replays_other_draws() {
+    let mut state = PresentationState::new(AREA);
+    state.set_picture_cache(Some(DRAWING_CACHE));
+    for (capabilities, draws) in [
+        (PictureCapabilities::CELLS_ONLY, 0),
+        (AFFINE, 1),
+        (PictureCapabilities::CELLS_ONLY, 0),
+    ] {
+        state.set_picture_capabilities(capabilities);
+        for frame in 0..4 {
+            let prepared = state
+                .prepare(Damage::Full, thumbnail_scene)
+                .expect("a full frame");
+            assert_eq!(
+                prepared.native_pictures().len(),
+                draws,
+                "{capabilities:?} frame {frame}"
+            );
+            state
+                .present_prepared(Some(prepared), |_, _| Ok::<_, ()>(()))
+                .expect("delivered");
+        }
+    }
+    assert!(state.picture_cache_stats().expect("a cache").hits > 0);
+}
+
+/// The capabilities are part of a cached picture's key, so a frame driver lending one cache to
+/// frames with different capabilities gets each frame's own draws.
+#[test]
+fn one_cache_lent_across_capabilities_keeps_their_draws_apart() {
+    let mut cache = Box::new(PictureCache::with_config(DRAWING_CACHE));
+    let mut paint = |capabilities: PictureCapabilities| {
+        let mut buffer = Buffer::empty(AREA);
+        let mut frame = Frame::new(&mut buffer);
+        frame.set_picture_capabilities(capabilities);
+        frame.lend_picture_cache(std::mem::take(&mut cache));
+        thumbnail_scene(&mut PaintCx::new(&mut frame));
+        let draws = frame.native_pictures().len();
+        cache = frame.take_picture_cache().expect("the lent cache");
+        draws
+    };
+    for frame in 0..4 {
+        assert_eq!(paint(PictureCapabilities::CELLS_ONLY), 0, "frame {frame}");
+    }
+    for frame in 0..4 {
+        assert_eq!(paint(AFFINE), 1, "frame {frame}");
+    }
+    for frame in 0..4 {
+        assert_eq!(paint(PictureCapabilities::CELLS_ONLY), 0, "frame {frame}");
+    }
+    for frame in 0..4 {
+        assert_eq!(paint(AFFINE), 1, "frame {frame}");
+    }
 }
 
 /// Changing the capabilities drops the committed cells, so the next frame is full.
