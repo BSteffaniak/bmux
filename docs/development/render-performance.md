@@ -75,9 +75,11 @@ case), 120 boxed cards on a plane that pans a column a frame
 (`components/plane-pan`), a bordered dialog in an overlay over those rows while
 the ticker changes (`components/overlay`), a virtual list of bordered cards and
 one of one-line labels scrolling a row a frame (`components/list-cards`,
-`components/list-rows`), and 56 live items with opaque bodies on a plane panning
-a column a frame (`components/plane-bodies`); each also without the picture
-cache (`/no-cache`). The cached and uncached runs must write the same bytes.
+`components/list-rows`), 56 live items with opaque bodies on a plane panning
+a column a frame (`components/plane-bodies`), and 120 such items drawn as
+thumbnails while the plane pans a column a frame (`components/plane-thumbnails`)
+or zooms a step a frame (`components/plane-thumbnail-zoom`); each also without
+the picture cache (`/no-cache`). The cached and uncached runs must write the same bytes.
 
 `pipeline_soak` and `ingest_soak` replay workloads ten times over and fail when
 live bytes keep

@@ -168,3 +168,160 @@ fn showcase_live_table_takes_clicks_and_keys() {
     assert_eq!(showcase.board.table_selection(ItemId(2)), Some(4));
     assert!(showcase.state.target().y > camera.y);
 }
+
+// Allocations are counted in this test binary: `thumbnail_metrics` reports them per frame.
+#[global_allocator]
+static ALLOCATOR: bmux_bench::allocations::CountingAllocator =
+    bmux_bench::allocations::CountingAllocator;
+
+/// The camera of a thumbnail scene's frame: its centre's column and its zoom.
+type Camera = fn(u32) -> (f64, f64);
+
+/// Zoom 0.375 (every item with content is a thumbnail or a label), panning three columns (eight
+/// world units, exactly) a frame.
+fn thumbnail_pan(frame: u32) -> (f64, f64) {
+    (f64::from(frame % 8).mul_add(8.0, -32.0), 0.375)
+}
+
+/// Zooming between 0.35 and 0.4 a step a frame: the thumbnails' sizes change every frame.
+fn thumbnail_zoom(frame: u32) -> (f64, f64) {
+    (
+        0.0,
+        [0.35, 0.375, 0.4, 0.375][usize::try_from(frame % 4).unwrap_or(0)],
+    )
+}
+
+/// The showcase laid out once, at `area`.
+fn showcase_in(area: Rect) -> Showcase {
+    let mut showcase = Showcase::new();
+    let mut buffer = Buffer::empty(area);
+    let mut frame = Frame::new(&mut buffer);
+    showcase.render(&mut PaintCx::new(&mut frame), area);
+    showcase.settle();
+    showcase
+}
+
+/// Draw `frames` frames of the showcase through a terminal of `area` with `cache` (or none),
+/// the camera centred on the plane offset by `camera`, measuring each frame with `measure`.
+fn draw_thumbnails(
+    area: Rect,
+    cache: Option<bmux_tui::picture::cache::PictureCacheConfig>,
+    camera: Camera,
+    frames: u32,
+    mut measure: impl FnMut(u32, &mut dyn FnMut()),
+) -> (
+    Vec<Vec<u8>>,
+    Option<bmux_tui::picture::cache::PictureCacheStats>,
+) {
+    let mut showcase = showcase_in(area);
+    let (cx0, cy0) = showcase.board.plane.index.bounds().center();
+    let mut terminal = bmux_tui::terminal::Terminal::new(Vec::new(), area);
+    terminal.set_picture_cache(cache);
+    let mut written = Vec::new();
+    for frame in 0..frames {
+        let (dx, zoom) = camera(frame);
+        showcase
+            .state
+            .set_camera(PlaneCamera::new(cx0 + dx, cy0, zoom));
+        measure(frame, &mut || {
+            terminal
+                .draw(|cx| showcase.render(cx, area))
+                .expect("drawn");
+        });
+        assert!(
+            !showcase
+                .state
+                .visible(&showcase.board.plane.index)
+                .is_empty(),
+            "frame {frame}: items in view"
+        );
+        written.push(std::mem::take(terminal.writer_mut()));
+    }
+    (written, terminal.picture_cache_stats())
+}
+
+/// Thumbnails drawn from the picture cache (recorded once, the scaled drawing replayed while the
+/// plane pans) write exactly what painting them every frame writes, and the example's declared
+/// content revisions are honest: verifying finds no mismatch.
+#[test]
+fn showcase_thumbnails_draw_the_same_through_the_picture_cache() {
+    use bmux_tui::picture::cache::PictureCacheConfig;
+
+    for camera in [thumbnail_pan as Camera, thumbnail_zoom] {
+        let (plain, _) = draw_thumbnails(AREA, None, camera, 12, |_, draw| draw());
+        for verify in [false, true] {
+            let config = PictureCacheConfig {
+                verify,
+                ..PictureCacheConfig::DEFAULT
+            };
+            let (cached, stats) = draw_thumbnails(AREA, Some(config), camera, 12, |_, draw| draw());
+            assert_eq!(
+                plain, cached,
+                "verify {verify}: the cache changes no byte written"
+            );
+            let stats = stats.expect("a cache");
+            assert_eq!(stats.revision_mismatches, 0, "verify {verify}: {stats:?}");
+            if !verify {
+                assert!(stats.hits > 0, "{stats:?}");
+            }
+        }
+    }
+}
+
+/// What a thumbnail frame costs: `cargo test --release -p bmux_tui_components --features all
+/// --test plane_showcase_frames thumbnail_metrics -- --ignored --nocapture`. 200 x 60 frames of
+/// the showcase at thumbnail zoom through a terminal with the picture cache (as release builds
+/// have it), panning or zooming every frame; prints the median time and the instructions,
+/// allocations and allocated bytes per frame after 30 warm-up frames.
+#[test]
+#[ignore = "benchmark; run with --release -- --ignored --nocapture"]
+fn thumbnail_metrics() {
+    use bmux_tui::picture::cache::PictureCacheConfig;
+
+    const FRAMES: u32 = 330;
+    const WARMUP: u32 = 30;
+    let area = Rect::new(0, 0, 200, 60);
+    let probe = bmux_bench::metrics::Probe::new();
+    for (name, camera) in [
+        ("thumbnail-pan", thumbnail_pan as Camera),
+        ("thumbnail-zoom", thumbnail_zoom),
+    ] {
+        for cached in [true, false] {
+            let config = cached.then_some(PictureCacheConfig {
+                verify: false,
+                ..PictureCacheConfig::DEFAULT
+            });
+            let mut times = Vec::new();
+            let (mut instructions, mut allocations, mut bytes) = (0_u64, 0_u64, 0_u64);
+            let (written, _) = draw_thumbnails(area, config, camera, FRAMES, |frame, draw| {
+                let started = Instant::now();
+                let ((), cost) = probe.measure(&mut *draw);
+                let elapsed = started.elapsed();
+                if frame >= WARMUP {
+                    times.push(elapsed);
+                    instructions += cost.instructions.unwrap_or(0);
+                    allocations += cost.allocations.count;
+                    bytes += cost.allocations.bytes;
+                }
+            });
+            times.sort_unstable();
+            let frames = u64::from(FRAMES - WARMUP);
+            // What the frames wrote, which an optimisation must not change.
+            let digest = {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::hash::DefaultHasher::new();
+                written.hash(&mut hasher);
+                hasher.finish()
+            };
+            println!(
+                "showcase/{name}{}: median {:?}, {} instructions, {} allocations, {} bytes per \
+                 frame, output {digest:016x}",
+                if cached { "" } else { "/no-cache" },
+                times[times.len() / 2],
+                instructions / frames,
+                allocations / frames,
+                bytes / frames,
+            );
+        }
+    }
+}

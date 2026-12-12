@@ -229,10 +229,10 @@
       "frames": 270,
       "phases": {
         "render": {
-          "allocations_per_frame": 838.73,
-          "max_allocations": 1821,
-          "allocated_bytes_per_frame": 189210,
-          "instructions_per_frame": 8666605
+          "allocations_per_frame": 834.73,
+          "max_allocations": 1817,
+          "allocated_bytes_per_frame": 184917,
+          "instructions_per_frame": 8663869
         }
       },
       "output_bytes_per_frame": 45875,
@@ -243,14 +243,70 @@
       "frames": 270,
       "phases": {
         "render": {
-          "allocations_per_frame": 6364.54,
-          "max_allocations": 6698,
-          "allocated_bytes_per_frame": 480734,
-          "instructions_per_frame": 13248337
+          "allocations_per_frame": 6360.54,
+          "max_allocations": 6694,
+          "allocated_bytes_per_frame": 476441,
+          "instructions_per_frame": 13244458
         }
       },
       "output_bytes_per_frame": 45875,
       "live_growth_bytes": 7599
+    },
+    {
+      "name": "components/plane-thumbnails",
+      "frames": 270,
+      "phases": {
+        "render": {
+          "allocations_per_frame": 2153.99,
+          "max_allocations": 2244,
+          "allocated_bytes_per_frame": 261149,
+          "instructions_per_frame": 16195348
+        }
+      },
+      "output_bytes_per_frame": 70304,
+      "live_growth_bytes": -1510082
+    },
+    {
+      "name": "components/plane-thumbnails/no-cache",
+      "frames": 270,
+      "phases": {
+        "render": {
+          "allocations_per_frame": 60361.8,
+          "max_allocations": 62484,
+          "allocated_bytes_per_frame": 4833307,
+          "instructions_per_frame": 103493549
+        }
+      },
+      "output_bytes_per_frame": 70304,
+      "live_growth_bytes": 7342
+    },
+    {
+      "name": "components/plane-thumbnail-zoom",
+      "frames": 270,
+      "phases": {
+        "render": {
+          "allocations_per_frame": 6580.35,
+          "max_allocations": 6881,
+          "allocated_bytes_per_frame": 1112457,
+          "instructions_per_frame": 62241551
+        }
+      },
+      "output_bytes_per_frame": 67519,
+      "live_growth_bytes": 8192
+    },
+    {
+      "name": "components/plane-thumbnail-zoom/no-cache",
+      "frames": 270,
+      "phases": {
+        "render": {
+          "allocations_per_frame": 66940.89,
+          "max_allocations": 68801,
+          "allocated_bytes_per_frame": 5267532,
+          "instructions_per_frame": 111268628
+        }
+      },
+      "output_bytes_per_frame": 67519,
+      "live_growth_bytes": 8192
     }
   ]
 }

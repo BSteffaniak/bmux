@@ -25,6 +25,10 @@
 //!   while the list itself changes every frame.
 //! - `components/plane-bodies`: 56 items with live, opaque bodies that declare a revision on a
 //!   [`Plane`] panning a column each frame, items cut by the frame's edges included.
+//! - `components/plane-thumbnails`: 120 items with such bodies drawn as thumbnails (zoom 0.5) on
+//!   a plane panning a column each frame: the same scaled pictures at new places.
+//! - `components/plane-thumbnail-zoom`: the same items while the zoom steps between 0.4, 0.45
+//!   and 0.5 every frame: the thumbnails' sizes change every frame, their content never does.
 //!
 //! See docs/development/render-performance.md and docs/development/plane-foundation-plan.md.
 
@@ -83,9 +87,13 @@ enum Change {
     ListRows,
     /// Where a plane of live item bodies is.
     PlaneBodies,
+    /// Where a plane of thumbnails is.
+    PlaneThumbnails,
+    /// How far a plane of thumbnails is zoomed out.
+    ThumbnailZoom,
 }
 
-const SCENARIOS: [(&str, Change); 9] = [
+const SCENARIOS: [(&str, Change); 11] = [
     ("components/static-ticker", Change::Ticker),
     ("components/all-change", Change::All),
     ("components/period-2", Change::Period(2)),
@@ -95,12 +103,35 @@ const SCENARIOS: [(&str, Change); 9] = [
     ("components/list-cards", Change::ListCards),
     ("components/list-rows", Change::ListRows),
     ("components/plane-bodies", Change::PlaneBodies),
+    ("components/plane-thumbnails", Change::PlaneThumbnails),
+    ("components/plane-thumbnail-zoom", Change::ThumbnailZoom),
 ];
 /// Items of the list scenarios: more than the frames scroll past.
 const LIST_ITEMS: usize = 400;
-/// Columns and rows of the plane-bodies scenario's items.
-const BODY_COLUMNS: u64 = 8;
-const BODY_ROWS: u64 = 7;
+/// The plane-bodies scenario's items: columns and rows, and each item's size and pitch.
+const BODIES: Grid = Grid {
+    columns: 8,
+    rows: 7,
+    size: (24.0, 7.0),
+    pitch: (26.0, 8.0),
+};
+/// The thumbnail scenarios' items: at zoom 0.5 each is 15 x 6 cells with 13 x 4 of content,
+/// below the 16 x 4 it is reflowed at.
+const THUMBNAILS: Grid = Grid {
+    columns: 12,
+    rows: 10,
+    size: (30.0, 12.0),
+    pitch: (32.0, 14.0),
+};
+
+/// A grid of plane items.
+#[derive(Clone, Copy)]
+struct Grid {
+    columns: u64,
+    rows: u64,
+    size: (f64, f64),
+    pitch: (f64, f64),
+}
 
 /// A small boxed item with a title and a hit region, with a stable identity and revision.
 struct Card {
@@ -256,26 +287,25 @@ struct Bodies {
 }
 
 impl Bodies {
-    fn new() -> Self {
-        let items: BTreeMap<_, _> = (0..BODY_COLUMNS * BODY_ROWS)
+    fn new(grid: Grid) -> Self {
+        let count = grid.columns * grid.rows;
+        let items: BTreeMap<_, _> = (0..count)
             .map(|i| {
                 let id = ItemId(i);
                 // Whole numbers of cells.
                 #[allow(clippy::cast_precision_loss)]
                 let rect = WorldRect::new(
-                    (i % BODY_COLUMNS) as f64 * 26.0,
-                    (i / BODY_COLUMNS) as f64 * 8.0,
-                    24.0,
-                    7.0,
+                    (i % grid.columns) as f64 * grid.pitch.0,
+                    (i / grid.columns) as f64 * grid.pitch.1,
+                    grid.size.0,
+                    grid.size.1,
                 );
                 (id, PlaneItem::new(id, rect, format!("silver/sales/{i}")))
             })
             .collect();
         let index = PlaneIndex::from_items(items.values().map(|item| (item.id, item.rect)));
         Self {
-            titles: (0..BODY_COLUMNS * BODY_ROWS)
-                .map(|i| format!("silver/sales/{i}"))
-                .collect(),
+            titles: (0..count).map(|i| format!("silver/sales/{i}")).collect(),
             items,
             index,
         }
@@ -352,7 +382,11 @@ impl Bench {
                 cards: matches!(change, Change::ListCards),
             },
             list_state: RefCell::new(VirtualListState::new(0)),
-            bodies: Bodies::new(),
+            bodies: Bodies::new(if matches!(change, Change::PlaneBodies) {
+                BODIES
+            } else {
+                THUMBNAILS
+            }),
             plane,
         }
     }
@@ -375,10 +409,22 @@ impl Bench {
         if matches!(change, Change::ListCards | Change::ListRows) && frame > 0 {
             self.list_state.borrow_mut().scroll_by(1, u64::from(ROWS));
         }
-        if matches!(change, Change::PlaneBodies) {
-            let pan = i32::try_from(frame % 60).unwrap_or(0) - 30;
-            self.plane
-                .set_camera(PlaneCamera::new(100.0 + f64::from(pan), 28.0, 1.0));
+        let pan = f64::from(i32::try_from(frame % 60).unwrap_or(0) - 30);
+        match change {
+            Change::PlaneBodies => {
+                self.plane
+                    .set_camera(PlaneCamera::new(100.0 + pan, 28.0, 1.0));
+            }
+            // Two world units are a column at zoom 0.5.
+            Change::PlaneThumbnails => {
+                self.plane
+                    .set_camera(PlaneCamera::new(pan.mul_add(2.0, 190.0), 70.0, 0.5));
+            }
+            Change::ThumbnailZoom => {
+                let zoom = [0.4, 0.45, 0.5, 0.45][frame % 4];
+                self.plane.set_camera(PlaneCamera::new(190.0, 70.0, zoom));
+            }
+            _ => {}
         }
         let (list, list_state, bodies, plane) =
             (&self.list, &self.list_state, &self.bodies, &mut self.plane);
@@ -409,7 +455,7 @@ impl Bench {
             Change::ListCards | Change::ListRows => {
                 cx.paint_component(&VirtualListComponent::new("list", list, list_state), area);
             }
-            Change::PlaneBodies => {
+            Change::PlaneBodies | Change::PlaneThumbnails | Change::ThumbnailZoom => {
                 let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
                 Plane::new(bodies, &bodies.index, styles)
                     .options(PlaneOptions {
@@ -581,7 +627,9 @@ fn cached_and_uncached_frames_write_the_same_bytes() {
             | Change::Pan
             | Change::Overlay
             | Change::ListCards
-            | Change::PlaneBodies => assert!(stats.hits > 0, "{name}: {stats:?}"),
+            | Change::PlaneBodies
+            | Change::PlaneThumbnails
+            | Change::ThumbnailZoom => assert!(stats.hits > 0, "{name}: {stats:?}"),
         }
         assert_eq!(stats.revision_mismatches, 0, "{name}: {stats:?}");
     }
