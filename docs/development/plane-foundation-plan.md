@@ -1899,15 +1899,34 @@ resampled *fallback*) and then stages one `NativePicture` on the frame.
   fallback the draw wrote when the frame is prepared (something painted over them later: a
   label, a selection highlight, a later picture, an overlay), and cells a later occlusion
   covers;
-- `shows(cell)`: whether the native draw shows at a frame cell (visible, not hidden).
+- `shows(cell)`: whether the native draw shows at a frame cell (visible, not hidden);
+- `underlays()` and `under_cell(cell)`: shown edge cells and the cells under the picture there
+  (see **Edges** below).
 
 **Layering.** A presenter draws the cell grid as it always does, then each native picture in
 order: the picture's cells rendered at its own resolution, through `terminal_projection()` scaled
 by its cell size, clipped to `visible()` minus `hidden()`: the draw *owns* the cells its fallback
 replaced outright and still holds, and everywhere else the cells show. Transparent picture cells
 draw nothing either way. Images keep their own `z` relative to the cells; a native picture sits
-above the images before its `image_boundary()` and below the later ones. Edge cells that the
-projected bounds cover only in part keep their fallback outside the quad.
+above the images before its `image_boundary()` and below the later ones.
+
+**Edges.** Along a draw's edges the picture covers cells only in part (a cell whose corners and
+centre land partly on the picture's opaque cells and partly off them). The presenter clips the
+picture there at pixel precision (it draws nothing off the picture, and may antialias the edge)
+and shows what lies under the picture beside it, so no cell-aligned staircase of fallback shows:
+
+- an edge cell the fallback replaced is shown, and `underlays()` lists it with `under_cell(cell)`,
+  the frame cell it replaced; the presenter draws that cell (in place of the fallback) under the
+  picture;
+- an edge cell the fallback left alone is shown when it still holds the cell that was under the
+  draw (nothing painted over it since): the frame's cell is already what lies under the picture.
+
+The cells under a draw are captured when it is resampled, before its fallback replaces them, by
+a recorded `NativeUnder` operation that a replay issues before the cells it precedes (the cells
+path captures first, and takes the operations path when two draws in one picture capture
+overlapping cells), so a replay captures what lies under it in the replaying frame and stages
+the same draw as a paint. A frame for a cell presenter captures nothing. An edge cell whose
+fallback or under cell is part of a wide glyph keeps its fallback beside the picture.
 
 **Damage.** Native draws live for one frame, like `ImageLifecycle::Frame` images: every prepared
 frame lists every native draw it shows. A frame prepared while the committed frame holds native
@@ -2002,7 +2021,8 @@ Every existing snapshot is unchanged.
   picture_capabilities, native_pictures}`; `PaintCx::picture_capabilities`;
   `PictureRecording::picture_capabilities`; `Picture::coverage_at` and `PictureCellCoverage`;
   `snapshot::native_presentation_snapshot`; `bmux_tui_runtime::Presenter::picture_capabilities`
-  (defaulting to cells only) and `HeadlessPresenter::with_picture_capabilities`.
+  (defaulting to cells only) and `HeadlessPresenter::with_picture_capabilities`;
+  `NativePicture::{underlays, under_cell}` (edges, added later).
 - Changed: `PaintCx::picture_recording` carries the context's picture capabilities; frame
   snapshots gain a `[native-pictures]` section when a frame stages native draws.
 
@@ -2089,11 +2109,29 @@ bterm's renderer is done. What landed, against the list above:
   presents the resample showcase's scene (a live table, code, chart or text) in a bterm window,
   spinning in perspective, with `n` switching between native drawing and the resampler.
 
-Open items: pictures painted by other processes reach bterm since
-[Pictures across process boundaries](#pictures-across-process-boundaries); a native draw inside a resampled picture is flattened; edge cells
-the projected bounds cover only in part keep their fallback, so a cell-aligned fringe of
-fallback can show along a draw's edges; textures are rendered at the window's cell metrics
-without mipmaps (soft when magnified, aliased when strongly minified).
+Later additions:
+
+- **Edges.** The root cells under each draw's `underlays()` are drawn before the picture, and the
+  picture shader covers the pixels its edge crosses by their distance inside it (from the
+  derivatives of the homography), so a rotated or perspective edge is antialiased over what lies
+  under the picture. `rotated_edges_show_the_picture_and_what_lies_under_it` renders a rotated
+  card offscreen: every pixel more than 0.3 cells outside it equals the frame without the draw,
+  and every pixel more than 0.3 cells inside shows the card.
+- **Minification.** Picture textures carry a mip chain, box-filtered level by level (2x2 texel
+  loads, so odd sizes never degrade to point samples) after the texture is rendered, and are
+  sampled trilinearly and anisotropically (16x) with the homography's derivatives. Textures are
+  premultiplied and blended so. `minified_pictures_are_filtered_through_their_mips`: one-cell
+  stripes shrunk to a sixteenth show greys of 165 to 207 (the box filter's 40% to 60%), where
+  sampling without mips showed black or white.
+- **Magnification.** A draw that magnifies its picture past 1.25 cells per cell (the largest
+  column of the projection's Jacobian over the visible part of the picture) renders its texture
+  at the next power of two over the cell size, up to four, with glyphs rasterized at that size,
+  and at a lower power while the texture would exceed the existing bounds (4096 pixels a side,
+  32 MiB); textures of each scale share the LRU and its 64 MiB.
+
+Open items: a native draw inside a resampled picture is flattened, and a picture painted by
+another process (see [Pictures across process boundaries](#pictures-across-process-boundaries))
+carries no underlays, so its edge cells show its fallback.
 
 #### bterm measurements
 
@@ -2120,6 +2158,22 @@ fallback is resampled either way), and the renderer adds one textured run per sh
 the fallback cells, which it draws as before. The differences are run-to-run noise: a second
 run measured native frames between 0.05 ms faster and 0.06 ms slower than resampled ones. `texture_renders` (in the CSV) was 0 over every measured native
 case: the texture was rendered once, in warmup, and reused while the projection changed.
+
+After the edge, mipmap and magnification work, the same measurement (Apple M5 Pro shared with
+other builds, load average 28 to 40), the binaries built before and after it run alternately,
+two runs each, native frames in ms (paint, render, frame):
+
+| Projection | Before | After |
+| --- | ---: | ---: |
+| scale 1.56 (texture now at 2x) | 0.174–0.179, 0.914–0.993, 1.094–1.166 | 0.194–0.197, 0.965–0.972, 1.163–1.165 |
+| rotate 30 degrees | 0.191–0.201, 0.981–1.021, 1.172–1.222 | 0.212–0.214, 1.009–1.014, 1.224–1.226 |
+| perspective | 0.258–0.268, 0.970–1.020, 1.227–1.288 | 0.278–0.281, 0.994–1.008, 1.272–1.289 |
+| perspective, rotate 30 degrees | 0.300–0.308, 1.006–1.013, 1.306–1.321 | 0.334–0.356, 0.990–1.024, 1.324–1.380 |
+
+Rendering is unchanged within noise (the mip chain and the scaled texture are built once, in
+warmup, and reused; `texture_renders` stayed 0). Painting costs 0.01 to 0.05 ms more for a
+native draw: capturing the cells under it and finding its edge cells when the frame is prepared
+(four corner and one centre sample per visible cell). Resampled frames are unchanged.
 
 ### The web presenter
 
@@ -2182,13 +2236,23 @@ its fallback cells. `packages/web-renderer/src/layer.rs` decides all of this wit
 **Input.** The layer has `pointer-events: none`: pointer input reaches the Canvas and resolves
 through the cell hit regions of the fallback, exactly as for a cells-only viewer.
 
+**Edges, cursor and placement.** The draw's clip-path covers its shown edge cells and its
+texture is transparent off the picture, so the Canvas shows beside the picture's edge. Frames
+presented in process (local surfaces) carry each draw's underlays
+(`BrowserNativeDraw::underlays`, `under`): the draw's element holds a canvas of those cells under
+the picture, repainted only when they change. The cursor is drawn above the layer where a shown
+draw covers its cell (`LayerPlan::cursor`). The layer is placed with `getBoundingClientRect`
+against the Canvas's offset parent, so a Canvas at a fractional position no longer leaves it up
+to a pixel off (`offsetLeft`/`offsetTop` round).
+
 **Not done.** The browser has no pixel fallback (`warp_picture` into an image): it declares
-projective or nothing, which covers every browser with CSS 3D transforms. The cursor is drawn on
-the Canvas, under the draws. The core's open items still apply: a native draw inside a resampled
-picture is flattened, and edge cells the projected bounds cover only in part keep their fallback
-outside the quad (a fringe of resampled cells can show beside the clipped draw). Live relay
-viewers stay on cells; browser viewers of an attach negotiate as above (see
-[Pictures across process boundaries](#pictures-across-process-boundaries)).
+projective or nothing, which covers every browser with CSS 3D transforms. The picture wire
+(`BMWP\x06`) is frozen and does not carry underlays (`BrowserFrame::without_native_underlays`
+is a frame as it does): a remote viewer draws edge cells its draws' fallback replaced over that
+fallback, so a fringe of fallback can still show outside those cells' part of the picture; a
+wire version carrying them, negotiated like version 6, would close it. A native draw inside a
+resampled picture is flattened. Live relay viewers stay on cells; browser viewers of an attach
+negotiate as above (see [Pictures across process boundaries](#pictures-across-process-boundaries)).
 
 **Tests.** `packages/web-renderer/src/native.rs` (tokens, picture runs and identity, draws match
 the core's `shows`, clip rectangles cover exactly the shown cells, the `matrix3d` maps texture

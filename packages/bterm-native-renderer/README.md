@@ -135,12 +135,13 @@ cell resampler; `--measure` prints frame times for both):
 cargo run --release -p bterm_native_renderer --example native_picture_showcase
 ```
 
-Known limits: a native draw inside a resampled picture is flattened (the outer
-draw shows its fallback cells); edge cells that the projected bounds cover only
-in part keep their fallback outside the quad, so a fringe of cell-aligned
-fallback can show along the edges; textures are rendered at the window's cell
-metrics (no mipmaps), so heavy magnification is soft and heavy minification
-aliases.
+Along a draw's edges the cells under the picture (`NativePicture::underlays`)
+are drawn before it and the picture's edge is antialiased over them, so no
+staircase of fallback cells shows. Textures are mipmapped (trilinear and
+anisotropic minification) and rendered at up to four times the cell size where
+a draw magnifies them, so projected text stays sharp up close and unaliased far
+away. Known limit: a native draw inside a resampled picture is flattened (the
+outer draw shows its fallback cells).
 
 ## Coordinator quality/performance validation
 
