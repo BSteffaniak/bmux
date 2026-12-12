@@ -209,7 +209,9 @@ fn forward(
     event: &Event,
     point: Option<Point>,
 ) -> EventOutcome {
-    let Some(surface) = world.surfaces().get(placed.index) else {
+    // By identity: `layout` may come from an earlier frame's world, its surfaces in another
+    // order.
+    let Some(surface) = world.placed_surface(placed) else {
         return EventOutcome::Ignored;
     };
     let SurfaceContent::Component(element) = &surface.content else {

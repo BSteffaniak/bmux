@@ -91,6 +91,17 @@ impl<'a> World<'a> {
         self.surfaces.iter().find(|s| s.id == id)
     }
 
+    /// The surface `placed` shows, by its identity: the surface at its index when that is
+    /// still it (the layout was made from this world), else the surface with its identity (a
+    /// layout made from an earlier world whose surfaces were added, removed or reordered).
+    #[must_use]
+    pub fn placed_surface(&self, placed: &PlacedSurface) -> Option<&Surface<'a>> {
+        self.surfaces
+            .get(placed.index)
+            .filter(|s| s.id == placed.id)
+            .or_else(|| self.surface(placed.id))
+    }
+
     /// Where `camera` shows every surface in `viewport` (terminal cells): each surface's view,
     /// the cells it is drawn in and the mapping of each draw, in painter's order, and why the
     /// others are not drawn. Pure: painting and input both use it, so they cannot disagree.
@@ -242,7 +253,8 @@ impl WorldLayout {
 pub struct PlacedSurface {
     /// The surface.
     pub id: SurfaceId,
-    /// Its position in [`World::surfaces`].
+    /// Its position in [`World::surfaces`] of the world laid out (a hint only: look the
+    /// surface up with [`World::placed_surface`], which goes by [`Self::id`]).
     pub index: usize,
     /// Its painter's layer.
     pub layer: i32,
@@ -259,7 +271,9 @@ pub struct PlacedSurface {
 
 impl PlacedSurface {
     /// The local cell the terminal cell `point` shows of this surface, when one of its draws
-    /// shows it (exactly what was painted there: the cell's centre sample).
+    /// shows it: the cell's centre sample, which is what was painted there wherever the
+    /// surface is magnified (a minified cell is painted from the majority of its samples, so at
+    /// minified edges the two can differ, as for F5's hit regions).
     #[must_use]
     pub fn to_local(&self, point: Point) -> Option<Point> {
         self.draws.iter().find_map(|draw| draw.to_local(point))
@@ -293,7 +307,7 @@ impl Component for Scene<'_, '_> {
 
     fn paint(&self, _layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
         for placed in &self.layout.placed {
-            let Some(surface) = self.world.surfaces.get(placed.index) else {
+            let Some(surface) = self.world.placed_surface(placed) else {
                 continue;
             };
             let source = Source {
@@ -347,7 +361,7 @@ impl Component for Scene<'_, '_> {
             for clip in &placed.clips {
                 (clip.x, clip.y, clip.width, clip.height).hash(&mut hasher);
             }
-            let Some(surface) = self.world.surfaces.get(placed.index) else {
+            let Some(surface) = self.world.placed_surface(placed) else {
                 continue;
             };
             (surface.size.width, surface.size.height).hash(&mut hasher);

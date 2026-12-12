@@ -789,3 +789,34 @@ fn closure_surfaces_are_told_their_view() {
     assert_eq!(routed.local, placed.to_local(point));
     assert!(!routed.consumed());
 }
+
+#[test]
+fn routing_goes_by_identity_when_the_world_was_rebuilt_in_another_order() {
+    let state = State::default();
+    let left = Placement::facing_viewer(Vec3::new(-2.0, 0.0, 0.0), 0.1);
+    let right = Placement::facing_viewer(Vec3::new(2.0, 0.0, 0.0), 0.1);
+    let painted = World::new("order")
+        .with(Surface::component(SurfaceId(0), left, SIZE, state.rows(0)))
+        .with(Surface::component(SurfaceId(1), right, SIZE, state.rows(1)));
+    let camera = Camera::new(Vec3::new(0.0, 0.0, 8.0), Vec3::ZERO);
+    let layout = painted.layout(&camera, VIEWPORT);
+    let placed = layout.surface(SurfaceId(0)).expect("drawn");
+    let point = placed.draws[0].visible();
+    let point = Point::new(point.x + 1, point.y + 3);
+    let local = placed.to_local(point).expect("on the surface");
+    // The next event's world: the same surfaces, added in the other order.
+    let rebuilt = World::new("order")
+        .with(Surface::component(SurfaceId(1), right, SIZE, state.rows(1)))
+        .with(Surface::component(SurfaceId(0), left, SIZE, state.rows(0)));
+    let routed = WorldInput::default().route(&press(point), &rebuilt, &layout);
+    assert_eq!(routed.surface, Some(SurfaceId(0)));
+    assert!(routed.consumed());
+    assert_eq!(state.selected[0].get(), Some(local.y));
+    assert_eq!(state.selected[1].get(), None);
+    // A surface removed since the layout takes nothing (and nobody else does).
+    let removed =
+        World::new("order").with(Surface::component(SurfaceId(1), right, SIZE, state.rows(1)));
+    let routed = WorldInput::default().route(&press(point), &removed, &layout);
+    assert!(!routed.consumed());
+    assert_eq!(state.selected[1].get(), None);
+}
