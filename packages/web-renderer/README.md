@@ -236,6 +236,28 @@ Snapshots cannot retain; zero-length and overflowing spans are rejected. Delta
 image placements reuse immutable resources from the validated base; full repairs
 remain self-contained. A one-digit change does not resend its row.
 
+## Native picture draws (binary version 6)
+
+A frame prepared for a presenter that declared picture capabilities lists its
+projected pictures as native draws beside the cells, which always hold the
+resampled fallback. `BrowserFrame::from_prepared` keeps them
+(`native_pictures()`, with `image_layers()` stacking images against them);
+JSON and `BMWP\x05` never carry them, so a cells-only viewer sees exactly the
+cells. `encode_picture_binary` (and its delta and separate-resource variants)
+writes `BMWP\x06`: the version-5 frame followed by each draw's picture
+(identified by the SHA-256 of its encoding), projection, visible cells and
+hidden runs. A delta never resends a picture its base already draws.
+`decode_binary` accepts both versions.
+
+`CanvasRenderer` declares projective draws where the browser supports CSS
+`matrix3d` and `clip-path: path()` (`picture_capabilities()` returns the token a
+viewer subscribes with) and draws each one as an element over the Canvas,
+clipped to the cells it shows; pointer input still resolves through the cells.
+Call `sync_layers()` after changing the Canvas's CSS size. `LocalSurface`
+prepares Canvas frames for the renderer's declaration. The design and its
+limits are in
+[the plane foundation plan](../../docs/development/plane-foundation-plan.md#the-web-presenter).
+
 The live viewer uses `/v1/viewer/ws`, with one unacknowledged frame, a single
 scheduled RAF only while dirty, and configurable `maxFps` in 1–60 (default
 60).

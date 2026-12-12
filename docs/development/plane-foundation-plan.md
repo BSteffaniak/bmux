@@ -23,9 +23,12 @@ change any invariant yet.
   complete (the plane, painted from pictures; see
   [F6: the plane, painted from pictures](#f6-the-plane-painted-from-pictures)).
   F7's core (capabilities, the native draw channel, the pixel fallback and a
-  reference presenter) has landed, and bterm's renderer implements it (see
-  [bterm progress](#bterm-progress)); the web presenter implements it next (see
-  [F7: presenter capabilities](#f7-presenter-capabilities)). F8 is not started.
+  reference presenter) has landed, and so have bterm's renderer (see
+  [bterm progress](#bterm-progress)) and the web presenter (negotiated per
+  viewer over the web host's wire, drawn with CSS `matrix3d`; see
+  [The web presenter](#the-web-presenter)), so F7 is complete; the open items are
+  listed under [F7: presenter capabilities](#f7-presenter-capabilities). F8 is not
+  started.
 
 ## Plane progress
 
@@ -1641,11 +1644,12 @@ Negotiation is explicit, never sniffed from a terminal, an environment or a rend
 - Paints read the result through `PaintCx::picture_capabilities()` (a plane may pick a detail
   level by it); a recording (`PaintCx::picture_recording`) carries it as it carries the clock and
   inherited style.
-- Remote presentation is cells only for now: a native draw holds an in-process `Picture` (shared
-  tables, image payloads, link registrations), which no wire format carries, so an attach or web
-  transport presents cells and declares nothing. A transport that gains native pictures negotiates
-  them as a capability in its handshake (absent means `CELLS_ONLY`), keeping older peers on cells,
-  as AGENTS.md requires of protocol versions.
+- Remote presentation is cells only unless a transport negotiates native pictures: a native draw
+  holds an in-process `Picture` (shared tables, image payloads, link registrations), which a wire
+  format must re-encode. A transport that gains native pictures negotiates them as a capability in
+  its handshake (absent means `CELLS_ONLY`), keeping older peers on cells, as AGENTS.md requires
+  of protocol versions. The web host does (see [The web presenter](#the-web-presenter)); attach
+  transports still present cells and declare nothing.
 
 ### The native draw channel
 
@@ -1790,9 +1794,11 @@ homographies) and pass it to the window's `PresentationState`. For each native p
   order the quad between the image layers by `image_boundary()`.
 - Damage: `same_draw` against the previous frame's draws; changed draws damage `visible()`.
 
-**Web (`bmux_web_renderer`, local surfaces).** Declare `NativeProjections::Projective` (CSS
-`matrix3d` carries a homography) for `LocalSurface`, which presents in-process frames; remote
-viewers stay cells only until the wire format negotiates native draws. For each native picture:
+**Web (`bmux_web_renderer`, local surfaces).** Landed, remote viewers included; see
+[The web presenter](#the-web-presenter) for what was built. The plan was: declare
+`NativeProjections::Projective` (CSS `matrix3d` carries a homography) for `LocalSurface`, which
+presents in-process frames; remote viewers stay cells only until the wire format negotiates
+native draws. For each native picture:
 
 - Paint the picture's cells to an offscreen canvas with the existing cell painter (cached per
   recording that `NativePicture::same_picture` matches).
@@ -1887,3 +1893,90 @@ fallback is resampled either way), and the renderer adds one textured run per sh
 the fallback cells, which it draws as before. The differences are run-to-run noise: a second
 run measured native frames between 0.05 ms faster and 0.06 ms slower than resampled ones. `texture_renders` (in the CSV) was 0 over every measured native
 case: the texture was rendered once, in warmup, and reused while the projection changed.
+
+### The web presenter
+
+Done: the browser draws native pictures, for local surfaces and for remote viewers of the web
+host, which negotiate them explicitly per viewer.
+
+**Declaration.** `CanvasRenderer` declares `NativeProjections::Projective` where the browser
+supports CSS `matrix3d` and `clip-path: path()` (`CSS.supports`), cells only otherwise, and
+reports it as a token (`picture_capabilities()`: `none`, `affine` or `projective`, with
+`-pixels` for the pixel fallback; `bmux_web_renderer::native::{capabilities_token,
+parse_capabilities_token}`). `LocalSurface::present_canvas` hands the renderer's declaration to
+its `PresentationState`; `LocalSurface::set_picture_capabilities` declares another presenter's.
+
+**Negotiation (web host).** `/view` advertises `presentation_versions: [1, 2]`. A viewer that
+draws pictures subscribes with `GET /presentation?version=2&pictures=<token>`; version 1 is
+unchanged and rejects a declaration. The host keeps the union of the declarations seen in the
+last 60 seconds (six slots, no viewer identity) as its demand: `ViewControl::picture_demand`,
+`ViewControl::picture_capabilities` and `BrowserPublisher::picture_capabilities`, which the
+frame authority feeding the host applies with `PresentationState::set_picture_capabilities`
+before each frame (`bmux_web_host::pictures`). The host feeds every viewer from one frame
+authority, so frames are prepared for the union; each viewer receives the representation it
+subscribed to and draws the draws it declared, leaving the others to their fallback cells.
+
+**Wire.** `BMWP\x06` (`bmux_web_renderer::PICTURE_WIRE_VERSION`) is the `\x05` frame followed by
+a native section: picture encodings (the cells as the frame's row spans with their own style and
+glyph tables, and the runs of cells that draw, opaque or glyph only), each identified by the
+SHA-256 of its encoding; the draws in paint order (picture digest, the 3x3 matrix of
+`terminal_projection()`, path, visible cells, hidden row runs); and, per image placement, how many
+draws lie below it (from `image_boundary()` and the paint order of the image contributions). A
+delta carries only pictures its base's draws do not hold, and omits draws and layers that did not
+change, so an unchanged picture is identified, never resent, while it stays drawn; a pan sends a
+new matrix only. Bounds: 64 draws, 65,536 cells per picture and 262,144 per frame, 16,384 hidden
+runs; a draw over them is left to its fallback cells. `BrowserFrame::native_pictures` and
+`image_layers` hold the decoded draws; JSON and the positional metadata never carry them.
+`BrowserPublisher` publishes version 2 beside version 1 (full and exact-predecessor delta) only
+for frames with draws; version-2 viewers otherwise receive the version-1 bytes, which carry none.
+
+**Compatibility.** An old viewer requests version 1 and receives the `\x05` bytes, which are
+byte-for-byte the encoding of the same frame prepared for cells (`native_wire.rs` checks it); the
+cells hold every draw's fallback. A new viewer reads `presentation_versions` and stays on version
+1 with a host that offers only it. A version-5-only decoder rejects `\x06` as a version, and the
+host never sends it to one. Changing version repairs with a full snapshot.
+
+**Drawing.** The Canvas keeps drawing the cells (and the images below every draw) as before.
+Each draw the renderer can draw becomes an element in a layer over the Canvas: a texture of the
+picture's drawing cells painted by the same cell painter at the current cell metrics (cached by
+picture identity, at most 32), placed with `transform: matrix3d(...)` (the homography from
+texture pixels to Canvas pixels, `BrowserNativeDraw::css_matrix3d`) and clipped with
+`clip-path: path(...)` to the cells it shows (`visible()` minus `hidden()`, merged into
+rectangles; `clip_path_data`). Images above a draw are drawn as their own elements over it, by
+paint order. The layer is rebuilt only when the draws, layers or metrics change, prepared
+before the Canvas commit and swapped in after it; `sync_layers()` re-places it when the
+Canvas's CSS box changes. A draw whose corners lie on or behind the projective horizon cannot
+be a CSS transform and is left to its fallback cells.
+
+**Input.** The layer has `pointer-events: none`: pointer input reaches the Canvas and resolves
+through the cell hit regions of the fallback, exactly as for a cells-only viewer.
+
+**Not done.** The browser has no pixel fallback (`warp_picture` into an image): it declares
+projective or nothing, which covers every browser with CSS 3D transforms. The cursor is drawn on
+the Canvas, under the draws. The core's open items still apply: a native draw inside a resampled
+picture is flattened, and edge cells the projected bounds cover only in part keep their fallback
+outside the quad (a fringe of resampled cells can show beside the clipped draw). Live relay and
+attach viewers stay on cells.
+
+**Tests.** `packages/web-renderer/src/native.rs` (tokens, picture runs and identity, draws match
+the core's `shows`, clip rectangles cover exactly the shown cells, the `matrix3d` maps texture
+corners through the projection for scale, rotation and perspective, horizon and invalid draws),
+`packages/web-renderer/tests/native_wire.rs` (version 5 unchanged for cells-only viewers,
+version 6 round trips, deltas reuse pictures by identity and omit unchanged draws, tampering
+fails closed), `packages/web-host/src/pictures.rs` (tokens agree with the renderer's, demand is
+the union of recent declarations), `presentation_tests.rs` (the publisher hands the demand to
+the frame authority, version 1 stays cells only, a pan's version-2 delta reuses the picture) and
+the TCP acceptance test `negotiated_native_pictures_reach_only_version_two_viewers`; the
+bootstrap source guard checks the viewer's negotiation.
+
+**Demo.** A card drawn through an animated scale, rotation and perspective over a field of
+cells, served by the web host:
+
+```sh
+nix develop -c bash scripts/build-web-renderer.sh
+nix develop -c cargo run -p bmux_web_host --features presentation --example native-pictures
+```
+
+Open the printed URL (port 8080; arguments: the asset directory and the port). The example logs
+the capabilities viewers declared; a browser shows the card at pixel resolution, and
+`curl 'http://127.0.0.1:8080/presentation?version=1'` still receives the cells-only bytes.

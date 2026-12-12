@@ -200,8 +200,18 @@ binary available and makes diagnostic `/snapshot` return `406`. Existing
   select the full snapshot. Polling waits only when `after == base == latest`;
   a mismatched committed base repairs immediately. Responses use
   `application/vnd.bmux.presentation-v1` and `X-Snapshot-Revision`.
-* `/view` advertises `presentation_versions: [1]` in addition to its existing
-  control protocol fields.
+* `GET /presentation?version=2[&after=<u64>&base=<u64>][&pictures=<token>]` is
+  version 1 plus native picture draws (`BMWP\x06`) for frames that have them
+  (version-1 bytes otherwise), as
+  `application/vnd.bmux.presentation-v2`. `pictures` (`none`, `affine` or
+  `projective`, optionally `-pixels`) declares what the viewer draws besides
+  cells; version 1 rejects it. The union of the declarations seen in the last
+  60 seconds is the demand (`ViewControl::picture_demand`,
+  `BrowserPublisher::picture_capabilities`) the frame authority prepares its
+  frames for. `publish_picture_representations` publishes version 2 beside
+  version 1; old viewers keep receiving version 1, unchanged.
+* `/view` advertises `presentation_versions: [1, 2]` in addition to its existing
+  control protocol fields. Viewers use version 2 only when it is listed.
 * `GET /resource/<id>` requires the same auth/Origin checks. IDs are lowercase
   SHA-256 hex of opaque bytes, verified on publication. `Resource` contains
   `bytes: Arc<[u8]>` and `mime_type: String`; HTTP length derives from bytes.
