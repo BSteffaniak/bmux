@@ -19,9 +19,12 @@ change any invariant yet.
   [F2: one projection type](#f2-one-projection-type)). F3 is complete (pictures; see
   [F3: pictures](#f3-pictures)). F4 is complete (the picture cache, on by
   default; see [F4: picture cache](#f4-picture-cache)), and F5 is complete (the cell
-  resampler; see [F5: the cell resampler](#f5-the-cell-resampler)). F6 to F8
+  resampler; see [F5: the cell resampler](#f5-the-cell-resampler)). F6 and F8
   are not started as phases, but parts of F6 have landed ahead of them (see
-  [Plane progress](#plane-progress)).
+  [Plane progress](#plane-progress)). F7's core (capabilities, the native draw
+  channel, the pixel fallback and a reference presenter) has landed; bterm's
+  renderer and the web presenter implement it next (see
+  [F7: presenter capabilities](#f7-presenter-capabilities)).
 
 ## Plane progress
 
@@ -1445,3 +1448,177 @@ work around the plane after adopting it, both closed:
   drawing fixture's commit (bdag has since done the same): `plane_drawing_parity` maps a widened
   pill's region back to its box, and the two `plane_composed_paint` frame snapshots record the
   hovered pill's widened region. Cells are unchanged everywhere.
+
+## F7: presenter capabilities
+
+Until F7 every projected picture (`PaintCx::draw_picture_projected`, `draw_picture_resampled`,
+`paint_projected` through a projection other than an integer translation) was resampled into
+cells, whoever presented the frame. A GPU window or a browser can draw the same picture at pixel
+resolution through the projection itself. F7 lets a presenter say so, explicitly, and carries
+each projected picture to it as a native draw beside the cells. This section is the core: the
+capability, the frame channel, the pixel fallback and a reference presenter. bterm's renderer
+and the web presenter implement it next, as described under
+[What bterm and the web presenter implement](#what-bterm-and-the-web-presenter-implement).
+
+### Capabilities
+
+`bmux_tui::native_picture::PictureCapabilities` is what a presenter can draw besides cells:
+
+- `native: NativeProjections`: the projections it draws pictures through itself. `None` (cells
+  only), `Affine` (uniform scales, sub-cell offsets, rotation, skew, flips, non-uniform scales:
+  every class but projective) or `Projective` (every class).
+- `pixel_fallback: bool`: for a projection beyond `native`, it rasterizes the picture to pixels
+  itself and shows them (see [Pixel fallback](#pixel-fallback)).
+
+`PictureCapabilities::CELLS_ONLY` (no native projections, no pixel fallback) is the default
+everywhere, so a terminal keeps the cell resampler and nothing changes for it.
+`PictureCapabilities::path(class)` decides each draw: an integer translation is always
+`PicturePath::Cells` (the exact replay is already exact); a class within `native` is
+`PicturePath::Native`; any other class is `PicturePath::Pixels` with the pixel fallback and
+`PicturePath::Cells` without. `intersect` combines a presenter's declaration with an
+application's policy (a setting that turns native pictures off is `intersect(CELLS_ONLY)`).
+
+Negotiation is explicit, never sniffed from a terminal, an environment or a renderer type:
+
+- A presenter declares its capabilities: `bmux_tui_runtime::Presenter::picture_capabilities()`,
+  which defaults to `CELLS_ONLY`. Every terminal presenter keeps the default (ANSI output cannot
+  draw a picture natively); `HeadlessPresenter::with_picture_capabilities` declares any set, for
+  tests; wrappers (`PointerContextPresenter`) forward the inner presenter's.
+- Whoever prepares the presenter's frames hands the declaration to the frame authority:
+  `PresentationState::set_picture_capabilities(capabilities)`, per presentation, before preparing
+  frames for that presenter. Changing it drops the state's picture cache (the capabilities are
+  part of a picture's environment: a picture recorded for a cell presenter holds no native draws)
+  and makes the next frame full.
+- Paints read the result through `PaintCx::picture_capabilities()` (a plane may pick a detail
+  level by it); a recording (`PaintCx::picture_recording`) carries it as it carries the clock and
+  inherited style.
+- Remote presentation is cells only for now: a native draw holds an in-process `Picture` (shared
+  tables, image payloads, link registrations), which no wire format carries, so an attach or web
+  transport presents cells and declares nothing. A transport that gains native pictures negotiates
+  them as a capability in its handshake (absent means `CELLS_ONLY`), keeping older peers on cells,
+  as AGENTS.md requires of protocol versions.
+
+### The native draw channel
+
+When the frame's capabilities give a draw `Native` or `Pixels`, the draw does everything it did
+before (the resampler writes the cells and every metadata channel, so the cell grid holds the
+resampled *fallback*) and then stages one `NativePicture` on the frame.
+`PreparedPresentation::native_pictures()` lists them in paint order;
+`Frame::native_pictures()` lists them while a frame is staged. Each carries:
+
+- `picture()`: the recording, complete and in local coordinates (`Picture::buffer` and
+  `Picture::coverage_at` give its cells and how each covers what is under it);
+- `mapping()`: the `PictureMapping` of the draw (`terminal_projection()` from the picture's local
+  cells to frame cells, `visible()` the frame cells it may cover, the clip included);
+- `path()`: `Native` or `Pixels`;
+- `image_boundary()`: how many of the frame's image contributions came before it: images before
+  it are below it, later ones above;
+- `hidden()`: frame cells of `visible()` where the draw must not show, as row runs: cells that no
+  longer hold the fallback the draw wrote when the frame is prepared (something painted over
+  them later: a label, a selection highlight, a later picture, an overlay), and cells a later
+  occlusion covers;
+- `shows(cell)`: whether the native draw shows at a frame cell (visible, not hidden).
+
+**Layering.** A presenter draws the cell grid as it always does, then each native picture in
+order: the picture's cells rendered at its own resolution, through `terminal_projection()` scaled
+by its cell size, clipped to `visible()` minus `hidden()`. Transparent picture cells draw nothing
+(the fallback cells under them are the frame's own content), so the quad replaces exactly the
+cells the picture covers. Images keep their own `z` relative to the cells; a native picture sits
+above the images before its `image_boundary()` and below the later ones. Edge cells that the
+projected bounds cover only in part keep their fallback outside the quad.
+
+**Damage.** Native draws live for one frame, like `ImageLifecycle::Frame` images: every prepared
+frame lists every native draw it shows. A frame prepared while the committed frame holds native
+draws is prepared full (as with local grid fragments), so a regional frame never leaves a stale
+draw. Presenters compare draws with `NativePicture::same_draw` (the same recording, mapping, path
+and hidden cells) and redraw `visible()` of the old and new draw where they differ; a texture of a
+picture is reusable while `Picture::same` holds (a pan changes only the mapping).
+
+**Occlusion.** `hidden()` covers both the cells painted over after the draw and later
+occlusions (`PaintCx::occlude`, which overlays use), so a native presenter never draws a picture
+over content the frame put on top of it. A cell painted over with exactly the fallback's content
+is indistinguishable in the cells, and may show either.
+
+**Interaction.** The cell grid stays the one authority. Hit regions, focus geometry, semantics,
+selection scopes and fragments, the cursor and links come from the resampler exactly as for a
+cell presenter, so routing, focus and selection are identical whoever presents. A presenter that
+knows a pointer's pixel position may refine it inside a draw with
+`mapping().local_point([x / cell_width, y / cell_height])`, which is the inverse the cell routing
+samples (`PictureMapping::to_local` at the cell centre); events still carry cells. Selection
+highlights painted over a native draw hide it at their cells (they are cells painted after it),
+so the selection shows at cell resolution over the picture.
+
+**Recording and replay.** Staging is a recorded metadata operation holding the picture, its
+projection relative to the painting context and the fallback cells (in local coordinates), so a
+replayed picture, through either replay path or from the picture cache, stages the same draw
+under the replaying frame's capabilities (a cell frame drops it: the cells already hold the
+fallback). Its hidden cells are computed from the fallback when the frame is prepared, after
+every later paint, so a replay is indistinguishable from the paint. A native draw inside a
+picture that is itself resampled is flattened: the outer draw (native or not) shows the inner
+draw's fallback cells.
+
+**Cost for cell presenters.** Nothing: a cell-only frame tests one capability byte per projected
+draw and stages nothing; the frame, the prepared presentation and the presentation state each
+hold an empty vector or a copy byte more. Every frame snapshot, picture replay check, parity
+fixture and resampler golden frame is unchanged, and the render benchmarks allocate the same.
+
+### Pixel fallback
+
+A presenter that cannot draw some class itself (a quad pipeline without perspective, a canvas
+without 3D transforms) can still show it at pixel resolution: `PicturePath::Pixels` asks it to
+rasterize the picture and warp it. The pieces are public so each presenter can use its own glyph
+renderer for the first step:
+
+- `PictureRasterizer::rasterize(picture, metrics) -> PixelImage`: the picture's cells at its
+  natural size, `metrics.cell_width` by `metrics.cell_height` pixels per cell, RGBA with
+  transparent pixels where the picture is transparent. `ReferenceRasterizer` is a deterministic
+  implementation (cell backgrounds, and foreground ink as a centred block for any visible glyph);
+  real presenters render glyphs with their font pipeline.
+- `warp_picture(texture, draw, metrics) -> PixelImage`: the texture drawn through the draw's
+  projection into an image covering `visible()` in frame pixels: each pixel centre maps back
+  through `local_point` and takes the nearest texel; pixels behind a projective horizon, outside
+  the picture, or in `hidden()` cells are transparent. The presenter shows the result as an image
+  over `visible()`, layered as above.
+
+### The reference presenter
+
+`bmux_tui::native_picture::ReferencePresenter` presents a `PreparedPresentation` to pixels with
+declared capabilities: the cell grid by the reference rasterizer's rules, then each native draw
+(`Native` through the same warp, standing in for a GPU quad; `Pixels` through rasterize and
+warp), honouring `hidden()` and the image boundary. It also reports, per frame cell, which source
+shows at its centre (`cell`, `native` or `pixels`). `snapshot::native_presentation_snapshot`
+serializes the draws (projection class and matrix, visible cells, path, image boundary, hidden
+runs), the provenance map and a digest of the pixels, and the native presentation tests
+(`packages/tui/tests/native_pictures.rs`) snapshot new scenes through it: a projected picture
+under each capability set (cells only, affine, projective, pixel fallback), the same picture
+covered by a later label and by an overlay's occlusion, a picture drawn from the picture cache,
+and a regional frame after a native one. Every existing snapshot is unchanged.
+
+### What bterm and the web presenter implement
+
+**bterm (`bterm_native_renderer`).** Declare `NativeProjections::Projective` (wgpu draws
+homographies) and pass it to the window's `PresentationState`. For each native picture:
+
+- Render the picture's cell grid into an offscreen texture with the existing glyph and
+  background pipelines at the window's cell metrics (one texture per `Picture::same`
+  recording, kept in an LRU bounded like the raster cache).
+- Draw one textured quad whose four corners are the picture bounds' corners through
+  `terminal_projection()` times the cell size. For projective draws, emit clip-space positions
+  with `w` from the homography so the GPU interpolates texture coordinates perspective-correct.
+- Clip with a scissor to `visible()` and a stencil (or discard mask) of the `hidden()` runs;
+  order the quad between the image layers by `image_boundary()`.
+- Damage: `same_draw` against the previous frame's draws; changed draws damage `visible()`.
+
+**Web (`bmux_web_renderer`, local surfaces).** Declare `NativeProjections::Projective` (CSS
+`matrix3d` carries a homography) for `LocalSurface`, which presents in-process frames; remote
+viewers stay cells only until the wire format negotiates native draws. For each native picture:
+
+- Paint the picture's cells to an offscreen canvas with the existing cell painter (cached per
+  `Picture::same` recording).
+- Show it as a positioned canvas element with `transform: matrix3d(...)` built from
+  `terminal_projection()` (the 3x3 homography embedded in a 4x4, scaled by the cell size) and
+  `transform-origin: 0 0`, inside a container clipped to `visible()` with a `clip-path` that
+  excludes the `hidden()` runs; stack it with images by `image_boundary()`.
+- Browsers without 3D transforms use `pixel_fallback` instead: rasterize, `warp_picture`, and
+  draw the result as an image.
+- Hit testing stays the compositor's: pointer events are mapped to cells as before.
