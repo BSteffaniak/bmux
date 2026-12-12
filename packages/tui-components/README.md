@@ -928,6 +928,46 @@ inks, and `options` carries the arrangement's direction as the connector flow
 and its layer gap as the zones' bridge gap. `examples/plane_showcase` puts live
 tables, charts, code viewers and text on such a plane.
 
+For a graph that grows while it is shown (a live task graph),
+`ArrangedPlane::arrange_with(&input, &hints, item_id)` arranges with
+`bmux_arrange::Hints` (the previous arrangement and pinned items), so items
+keep their layers and order, components stay put and unchanged components are
+placed exactly as before. Item ids come from the caller's mapping, so they stay
+stable; `item_of` finds the `ItemId` an arrangement id is drawn as (a fold's
+for its members). `lineage(selected)` gives a `plane::Lineage` whose `role(id)`
+is `Selected`, `Upstream`, `Downstream` or `Other`; `anchor` and
+`restore_anchor` (over `PlaneState::anchor` / `restore_anchor`) keep the
+selection at the same screen point across the relayout. `fold(item)` maps a
+folded placement to its zone and members, and `clusters(summary)` describes
+each fold as a `plane::ClusterSummary`.
+
+## Plane motion, clusters and authoring
+
+* `plane::ItemTransitions` eases items between arrangements:
+  `retarget(now, &index)` moves each item from where it is drawn to its new
+  rectangle, fades new items in and gone ones out; each frame draw
+  `index(now)` with `items(&items, canvas, now)` (rectangles as drawn, tones
+  fading), bend routes with `route(points, from, to, now)`, and schedule
+  `advance(now, frame_interval)`'s instant. `TransitionConfig::REDUCED` applies
+  every change at once (reduced motion).
+* `plane::ActivityClock` is a caller-clocked phase for animated status: per
+  item `phase(since, now)`, a smooth `pulse`, a spinner `frame`, or a `tone`
+  pulsing toward another colour; `ActivityClock::REDUCED` holds every phase
+  at 0 and asks for no frames.
+* `plane::ClusterItems` draws the items listed with a `ClusterSummary` as a
+  folded group: the name with its member count, the rolled-up status ink as
+  tone and border, and a card interior with the count, status text and a
+  per-status bar. Summaries are ordinary items: placed, hit tested and
+  selected like any other.
+* `plane::PlaneEditor` (opt-in) sits in front of a `PlaneController`: dragging
+  an item past the drag threshold reports `EditOutcome::Moving` and `Moved`
+  (pin the item where it was dropped so relayout keeps it), and dragging from
+  a hovered item's port (`plane::ItemPorts`, one cell each on the item's port
+  line) draws a connector to the pointer and reports `Connected { from, to }`.
+  Other events go to the controller, whose `PlaneOutcome`s are unchanged
+  (`EditResponse::Plane`). `PlaneEditor::paint` draws and registers the ports
+  from the same cells the gestures hit.
+
 ## A world of planes
 
 The `world` feature places components on surfaces in 3D and draws them in

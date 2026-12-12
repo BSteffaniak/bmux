@@ -60,6 +60,18 @@ controller, each with bdag parity fixtures. Live items have landed too:
 - **`plane-arrange`**: `ArrangedPlane` converts a `bmux_arrange` arrangement into
   items, connectors and zones with one call, its direction and layer gap flowing
   into the plane options.
+- **Changing graphs**: `bmux_arrange::arrange_with` with `Hints` (or an
+  `Arranger`) lays out a growing input close to the previous arrangement:
+  layers, order within each layer and component positions stay, unchanged
+  components are placed exactly as before, and pinned items stand where
+  pinned. `ArrangedPlane::arrange_with` converts the result with stable item
+  ids; `ItemTransitions` eases items to their new places and fades them in and
+  out, `ActivityClock` gives animated status a caller-clocked phase, and
+  `Lineage` and `PlaneAnchor` keep the selection's roles and screen point.
+- **Clusters and authoring**: `ClusterItems` draws folded groups as summaries
+  (count, rolled-up status ink, per-status bar), and the opt-in `PlaneEditor`
+  moves items and connects them from ports in front of the controller, with
+  its own `EditOutcome`s so `PlaneOutcome` is unchanged.
 - **Example**: `examples/plane_showcase` (live tables, charts, code viewers and
   text), with frame snapshots of its key states in
   `tests/plane_showcase_frames.rs`.

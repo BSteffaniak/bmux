@@ -33,6 +33,18 @@
 //!   reflowed, thumbnail, label, point) so components need no custom renderer.
 //! - `arrange` (feature `plane-arrange`): `ArrangedPlane`, the items, connectors and zones of a
 //!   `bmux_arrange` arrangement in one call, with its direction and layer gap as plane options.
+//!   Over a changing arrangement it keeps item ids stable, arranges close to the previous
+//!   arrangement (`ArrangedPlane::arrange_with`), maps folds to their members and gives the
+//!   selection's lineage and screen anchor.
+//! - [`motion`]: [`ItemTransitions`] eases items between arrangements and fades them in and
+//!   out; [`ActivityClock`] is a caller-clocked phase (pulse, spinner) for animated status.
+//! - [`clusters`]: [`ClusterSummary`] and [`ClusterItems`] draw a folded group as one item with
+//!   its member count and rolled-up status.
+//! - [`Lineage`] (an item's upstream and downstream items as [`ItemRole`]s) and
+//!   [`PlaneAnchor`] ([`PlaneState::anchor`], [`PlaneState::restore_anchor`]: an item kept at
+//!   the same screen point across a relayout).
+//! - [`editing`]: [`PlaneEditor`], opt-in authoring gestures in front of the controller (move
+//!   an item, connect two items from a port), with their own [`EditOutcome`]s.
 //! - [`zones`]: nested [`Zone`]s drawn as tinted, bridged bands with map-like labels.
 //! - [`paint`]: [`Plane`], the composed paint (zones under connectors under items, labels,
 //!   then the overview and the zoom control), with hit regions and write-back.
