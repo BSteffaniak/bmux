@@ -74,7 +74,10 @@ impl StreamPictures {
     ///
     /// # Errors
     /// A draw naming a picture this stream never sent, or too many pictures.
-    pub fn changes(&mut self, publication: &mut PluginSurfacePublication) -> Result<(), &'static str> {
+    pub fn changes(
+        &mut self,
+        publication: &mut PluginSurfacePublication,
+    ) -> Result<(), &'static str> {
         self.resolve(publication_picture_draws(publication))
     }
 
@@ -89,7 +92,9 @@ impl StreamPictures {
                 }
                 None => {
                     draw.picture = Some(Arc::clone(
-                        self.0.get(&draw.id).ok_or("a picture draw names an unknown picture")?,
+                        self.0
+                            .get(&draw.id)
+                            .ok_or("a picture draw names an unknown picture")?,
                     ));
                 }
             }
@@ -172,14 +177,14 @@ impl PublishedStreams {
                     let result = match frame.body {
                         PresentationFrameBody::Snapshot(mut presentation) => pictures
                             .snapshot(&mut presentation.surfaces)
-                            .map_err(|error| error.to_owned())
+                            .map_err(str::to_owned)
                             .and_then(|()| apply(&owner, presentation, &registries, &endpoints)),
                         PresentationFrameBody::Changes {
                             layouts,
                             mut publication,
                         } => pictures
                             .changes(&mut publication)
-                            .map_err(|error| error.to_owned())
+                            .map_err(str::to_owned)
                             .and_then(|()| {
                                 apply_changes(&owner, layouts, publication, &registries, &endpoints)
                             }),

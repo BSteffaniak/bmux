@@ -192,7 +192,7 @@ fn capabilities_choose_each_draws_path() {
 fn cells_and_metadata_do_not_depend_on_the_capabilities() {
     for (name, projection) in projections() {
         let (cells_only, none) = framed(PictureCapabilities::CELLS_ONLY, &scene(projection));
-        assert!(none.is_empty(), "{name}: a cell frame stages no draw");
+        assert_eq!(none.len(), 0, "{name}: a cell frame stages no draw");
         assert!(!cells_only.contains("[native-pictures]"));
         for capabilities in CAPABILITIES {
             let (snapshot, draws) = framed(capabilities, &scene(projection));
@@ -621,7 +621,7 @@ fn a_draw_staged_over_received_cells_is_the_painted_draw() {
             cx.stage_picture_over_cells(&card_picture(), &projection, &shown);
             let staged = frame.native_pictures();
             if capabilities == PictureCapabilities::CELLS_ONLY {
-                assert!(staged.is_empty(), "{name}: a cell frame stages nothing");
+                assert_eq!(staged.len(), 0, "{name}: a cell frame stages nothing");
                 continue;
             }
             assert_eq!(staged.len(), 1, "{name}");

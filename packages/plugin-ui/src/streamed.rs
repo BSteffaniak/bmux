@@ -32,7 +32,6 @@ use bmux_tui::native_picture::PictureCapabilities;
 
 use crate::runtime::{Mount, PluginUi, UiRuntime};
 
-
 /// What the clients of a stream said they read and draw.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Demand {
@@ -47,15 +46,18 @@ impl Demand {
         match PresentationStreamHello::decode(payload) {
             Some(hello) if hello.version >= 2 => {
                 let declared = hello.capabilities();
-                self.pictures = PictureCapabilities::native(self.pictures.native.max(declared.native))
-                    .with_pixel_fallback(self.pictures.pixel_fallback || declared.pixel_fallback);
+                self.pictures =
+                    PictureCapabilities::native(self.pictures.native.max(declared.native))
+                        .with_pixel_fallback(
+                            self.pictures.pixel_fallback || declared.pixel_fallback,
+                        );
             }
             _ => self.version_one = true,
         }
     }
 
     /// What the stream is published for.
-    fn capabilities(self) -> PictureCapabilities {
+    const fn capabilities(self) -> PictureCapabilities {
         if self.version_one {
             PictureCapabilities::CELLS_ONLY
         } else {

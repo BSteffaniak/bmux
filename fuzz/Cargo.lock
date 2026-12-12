@@ -79,6 +79,7 @@ name = "bmux_color"
 version = "0.0.1-alpha.4"
 dependencies = [
  "libm",
+ "serde",
 ]
 
 [[package]]

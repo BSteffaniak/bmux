@@ -32,10 +32,18 @@ impl Component for Board {
     }
 
     fn paint(&self, _: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
-        cx.fill(LocalRect::new(0, 0, 30, 10), ".", Style::new().fg(Color::Red));
+        cx.fill(
+            LocalRect::new(0, 0, 30, 10),
+            ".",
+            Style::new().fg(Color::Red),
+        );
         let card = PictureRecording::new(Rect::new(0, 0, 8, 3))
             .record(|cx| {
-                cx.fill(LocalRect::new(0, 0, 8, 3), " ", Style::new().bg(Color::Blue));
+                cx.fill(
+                    LocalRect::new(0, 0, 8, 3),
+                    " ",
+                    Style::new().bg(Color::Blue),
+                );
                 cx.write_line(LocalRect::new(1, 1, 6, 1), &Line::from("card"));
             })
             .expect("the card records");
@@ -107,7 +115,7 @@ fn hello(capabilities: PictureCapabilities) -> Vec<u8> {
 #[test]
 fn clients_that_do_not_draw_pictures_receive_todays_bytes() {
     let before = streamed().snapshot();
-    assert!(draws(&snapshot_surfaces(&before)).is_empty());
+    assert_eq!(draws(&snapshot_surfaces(&before)).len(), 0);
     assert_eq!(streamed().resync(&[]), before);
     assert_eq!(
         streamed().resync(&hello(PictureCapabilities::CELLS_ONLY)),
@@ -180,10 +188,10 @@ fn a_picture_client_gets_draws_beside_the_same_cells_and_reuse_by_identity() {
 
     // A version 1 client asks: the stream goes back to cells, for good.
     let cells_again = snapshot_surfaces(&ui.resync(&[]));
-    assert!(draws(&cells_again).is_empty());
+    assert_eq!(draws(&cells_again).len(), 0);
     assert_eq!(ui.picture_capabilities(), PictureCapabilities::CELLS_ONLY);
     let again = snapshot_surfaces(&ui.resync(&hello(PROJECTIVE)));
-    assert!(draws(&again).is_empty());
+    assert_eq!(draws(&again).len(), 0);
 }
 
 /// A snapshot after a pan carries the picture's cells again (a joining client has none).

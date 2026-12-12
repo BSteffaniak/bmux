@@ -531,9 +531,10 @@ pub fn presentation_resync_kind(plugin_id: &str) -> String {
     format!("{}/resync", presentation_stream_kind(plugin_id))
 }
 
-/// The version of the presentation stream a client that says hello speaks: version 2 carries
-/// picture draws ([`crate::RenderLayerItem::Picture`]) to clients that asked for them.
-/// Version 1 (an empty resync request) never does.
+/// The presentation stream version a client that says hello speaks.
+///
+/// Version 2 carries picture draws ([`crate::RenderLayerItem::Picture`]) to clients that asked
+/// for them. Version 1 (an empty resync request) never does.
 pub const PRESENTATION_STREAM_VERSION: u32 = 2;
 
 /// The most picture identities a presentation stream keeps outstanding between snapshots: a
@@ -549,9 +550,11 @@ pub fn is_presentation_resync_kind(kind: &str) -> bool {
         .is_some_and(|stream| stream.ends_with(&format!("{PRESENTATION_EVENT_SUFFIX}-stream")))
 }
 
-/// What an attach client says when it asks a presentation stream for a snapshot (the payload of
-/// its request on [`presentation_resync_kind`]): which stream version it reads and what its
-/// presenter draws besides cells. A client that sends an empty request reads version 1 only.
+/// What an attach client says when it asks a presentation stream for a snapshot.
+///
+/// It is the payload of its request on [`presentation_resync_kind`]: which stream version it
+/// reads and what its presenter draws besides cells. A client that sends an empty request reads
+/// version 1 only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PresentationStreamHello {
     /// The newest stream version it reads.
@@ -623,18 +626,20 @@ pub fn publication_picture_draws(
     publication
         .changes
         .iter_mut()
-        .flat_map(|change| -> Box<dyn Iterator<Item = &mut crate::RenderSceneItem>> {
-            match change {
-                PluginSurfaceChange::Upsert(surface) => Box::new(surface.items.iter_mut()),
-                PluginSurfaceChange::Patch(patch) => {
-                    Box::new(patch.items.iter_mut().filter_map(|change| match change {
-                        PluginSurfaceItemChange::Upsert(item) => Some(item),
-                        PluginSurfaceItemChange::Remove(_) => None,
-                    }))
+        .flat_map(
+            |change| -> Box<dyn Iterator<Item = &mut crate::RenderSceneItem>> {
+                match change {
+                    PluginSurfaceChange::Upsert(surface) => Box::new(surface.items.iter_mut()),
+                    PluginSurfaceChange::Patch(patch) => {
+                        Box::new(patch.items.iter_mut().filter_map(|change| match change {
+                            PluginSurfaceItemChange::Upsert(item) => Some(item),
+                            PluginSurfaceItemChange::Remove(_) => None,
+                        }))
+                    }
+                    PluginSurfaceChange::Remove { .. } => Box::new(std::iter::empty()),
                 }
-                PluginSurfaceChange::Remove { .. } => Box::new(std::iter::empty()),
-            }
-        })
+            },
+        )
         .filter_map(|item| match &mut item.item {
             crate::RenderLayerItem::Picture(draw) => Some(draw),
             _ => None,
@@ -1935,9 +1940,7 @@ fn validate_surface_items(
                 }
                 draw.validate().map_err(invalid)?;
                 bytes = bytes
-                    .saturating_add(
-                        draw.shown.len() * std::mem::size_of::<crate::ExtensionRect>(),
-                    )
+                    .saturating_add(draw.shown.len() * std::mem::size_of::<crate::ExtensionRect>())
                     .saturating_add(draw.picture.as_ref().map_or(0, |picture| {
                         picture.cells.len()
                             * std::mem::size_of::<bmux_presentation_scene::picture::PictureCell>()

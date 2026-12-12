@@ -370,9 +370,10 @@ pub fn queue_render_ops_with_capabilities(
     ))
 }
 
-/// [`queue_render_ops_with_capabilities`], staging each of `pictures` after the ops before it
-/// (which hold its fallback cells): a frame prepared for a native presenter draws it there,
-/// any other frame only paints the ops.
+/// [`queue_render_ops_with_capabilities`], staging each of `pictures` after its ops.
+///
+/// The ops before a picture hold its fallback cells: a frame prepared for a native presenter
+/// draws it there, any other frame only paints the ops.
 ///
 /// # Errors
 ///

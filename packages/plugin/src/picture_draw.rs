@@ -55,8 +55,8 @@ pub fn scene_picture(picture: &Picture) -> Option<ScenePicture> {
                 cells.push(PictureCell::transparent());
                 continue;
             };
-            let symbol = (cover != PictureCover::Restyled && !cell.is_wide_continuation())
-                .then(|| {
+            let symbol =
+                (cover != PictureCover::Restyled && !cell.is_wide_continuation()).then(|| {
                     let text = cell.symbol.as_str();
                     let mut chars = text.chars();
                     match (chars.next(), chars.next()) {
@@ -85,9 +85,10 @@ pub fn picture_id(picture: &ScenePicture) -> PictureId {
     PictureId(switchy_digest::sha256(bytes))
 }
 
-/// `native` as a scene item: its frame cells `from` (a region of the frame it was staged in)
-/// moved to `to` in surface cells. `None` when it does not fit the bounds a receiver accepts
-/// (its fallback cells still show it), or shows nowhere in `from`.
+/// `native` as a scene item, its frame cells `from` moved to `to` in surface cells.
+///
+/// `from` is a region of the frame it was staged in. `None` when it does not fit the bounds a
+/// receiver accepts (its fallback cells still show it), or shows nowhere in `from`.
 #[must_use]
 pub fn picture_draw(native: &NativePicture, from: Rect, to: (u16, u16)) -> Option<PictureDraw> {
     let picture = scene_picture(native.picture())?;
@@ -103,8 +104,8 @@ pub fn picture_draw(native: &NativePicture, from: Rect, to: (u16, u16)) -> Optio
     for y in visible.y..visible.bottom() {
         let mut start = None;
         for x in visible.x..=visible.right() {
-            let shows = x < visible.right() && native.shows(Point::new(x, y));
-            match (shows, start) {
+            let showing = x < visible.right() && native.shows(Point::new(x, y));
+            match (showing, start) {
                 (true, None) => start = Some(x),
                 (false, Some(first)) => {
                     shown.push(ExtensionRect::new(
@@ -136,7 +137,12 @@ pub fn picture_draw(native: &NativePicture, from: Rect, to: (u16, u16)) -> Optio
 #[must_use]
 pub fn tui_picture(scene: &ScenePicture) -> Option<Picture> {
     scene.validate().ok()?;
-    let bounds = Rect::new(scene.bounds.x, scene.bounds.y, scene.bounds.w, scene.bounds.h);
+    let bounds = Rect::new(
+        scene.bounds.x,
+        scene.bounds.y,
+        scene.bounds.w,
+        scene.bounds.h,
+    );
     PictureRecording::new(bounds)
         .record(|cx| {
             let mut buffer = [0; 4];
@@ -166,11 +172,16 @@ pub fn tui_picture(scene: &ScenePicture) -> Option<Picture> {
         .ok()
 }
 
-/// Stage `draw` (in `cx`'s coordinates, clipped to `surface_rect`) over the cells `cx` already
-/// holds, which hold its fallback. Nothing happens under a frame that draws its projection
-/// through cells, or when the draw does not carry its picture (a receiver resolves a draw
-/// naming its picture by identity before painting it).
-pub fn stage_picture_draw(cx: &mut PaintCx<'_, '_>, surface_rect: ExtensionRect, draw: &PictureDraw) {
+/// Stage `draw` over the cells `cx` already holds, which hold its fallback.
+///
+/// `draw` is in `cx`'s coordinates, clipped to `surface_rect`. Nothing happens under a frame
+/// that draws its projection through cells, or when the draw does not carry its picture (a
+/// receiver resolves a draw naming its picture by identity before painting it).
+pub fn stage_picture_draw(
+    cx: &mut PaintCx<'_, '_>,
+    surface_rect: ExtensionRect,
+    draw: &PictureDraw,
+) {
     if !cx.picture_capabilities().draws_pictures() {
         return;
     }
@@ -211,7 +222,11 @@ mod tests {
     fn card() -> Picture {
         PictureRecording::new(Rect::new(0, 0, 8, 3))
             .record(|cx| {
-                cx.fill(LocalRect::new(0, 0, 8, 2), " ", Style::new().bg(Color::Blue));
+                cx.fill(
+                    LocalRect::new(0, 0, 8, 2),
+                    " ",
+                    Style::new().bg(Color::Blue),
+                );
                 cx.write_line(LocalRect::new(1, 0, 6, 1), &Line::from("card 界"));
                 cx.set_cell(2, 2, "~", Style::new().fg(Color::Red));
                 cx.restyle(LocalRect::new(3, 2, 1, 1), Style::new().fg(Color::Green));
@@ -254,7 +269,10 @@ mod tests {
             }
         }
         assert_eq!(scene_picture(&rebuilt), Some(scene.clone()));
-        assert_eq!(picture_id(&scene), picture_id(&scene_picture(&rebuilt).unwrap()));
+        assert_eq!(
+            picture_id(&scene),
+            picture_id(&scene_picture(&rebuilt).unwrap())
+        );
     }
 
     #[test]
@@ -278,7 +296,7 @@ mod tests {
             stage_picture_draw(&mut cx, ExtensionRect::new(0, 0, 40, 12), &draw);
             let staged = frame.native_pictures();
             if capabilities == PictureCapabilities::CELLS_ONLY {
-                assert!(staged.is_empty());
+                assert_eq!(staged.len(), 0);
                 // A cell frame does not even decode the picture.
                 assert!(!draw.picture.as_ref().unwrap().decoded.is_decoded());
                 continue;

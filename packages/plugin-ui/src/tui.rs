@@ -28,13 +28,21 @@ pub fn component<Msg: Clone>(
     height: u16,
     region: impl FnMut(PluginSurfaceRegion) -> Option<Element<Msg>>,
 ) -> Element<Msg> {
-    component_for(&ViewCx::sized(width, height), component, width, height, region)
+    component_for(
+        &ViewCx::sized(width, height),
+        component,
+        width,
+        height,
+        region,
+    )
 }
 
-/// [`component`], painted for the presenters `cx` says the UI reaches: each projected picture
-/// the component draws (a thumbnail on a plane, a card in perspective) that they draw
-/// themselves is also published as an [`Element::picture`] over its fallback cells. The cells
-/// are exactly those [`component`] paints, so a presenter of cells shows the same thing.
+/// [`component`], painted for the presenters `cx` says the UI reaches.
+///
+/// Each projected picture the component draws (a thumbnail on a plane, a card in perspective)
+/// that they draw themselves is also published as an [`Element::picture`] over its fallback
+/// cells. The cells are exactly those [`component`] paints, so a presenter of cells shows the
+/// same thing.
 pub fn component_for<Msg: Clone>(
     cx: &ViewCx,
     component: &dyn Component,

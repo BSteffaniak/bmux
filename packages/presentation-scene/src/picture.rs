@@ -119,9 +119,10 @@ impl ScenePicture {
     }
 }
 
-/// A slot a receiver keeps what it decoded from a [`ScenePicture`] in, for as long as it keeps
-/// the picture: decoding is then done once per payload. Not part of the picture's value: it
-/// compares equal, hashes to nothing and is never encoded.
+/// What a receiver decoded from a [`ScenePicture`], kept with it.
+///
+/// Decoding is done once per payload, for as long as the picture is kept. Not part of the
+/// picture's value: it compares equal, hashes to nothing and is never encoded.
 #[derive(Default)]
 pub struct DecodedPicture(OnceLock<Arc<dyn Any + Send + Sync>>);
 
@@ -207,19 +208,13 @@ impl PictureDraw {
     /// its shown cells moved. `None` when a shown cell leaves the cell coordinates.
     #[must_use]
     pub fn offset(&self, dx: i32, dy: i32) -> Option<Self> {
-        let [a, b, c, d, e, f, g, h, i] = self.matrix();
-        let (x, y) = (f64::from(dx), f64::from(dy));
-        let matrix = [
-            x.mul_add(g, a),
-            x.mul_add(h, b),
-            x.mul_add(i, c),
-            y.mul_add(g, d),
-            y.mul_add(h, e),
-            y.mul_add(i, f),
-            g,
-            h,
-            i,
-        ];
+        let mut matrix = self.matrix();
+        // Row by row: the x row gains dx times the w row, the y row dy times it.
+        for column in 0..3 {
+            let w = matrix[6 + column];
+            matrix[column] = f64::from(dx).mul_add(w, matrix[column]);
+            matrix[3 + column] = f64::from(dy).mul_add(w, matrix[3 + column]);
+        }
         let moved = |value: u16, by: i32| u16::try_from(i32::from(value) + by).ok();
         let shown = self
             .shown
@@ -330,7 +325,10 @@ mod tests {
             id: PictureId([7; 32]),
             picture,
             matrix: PictureDraw::matrix_bits([2.0, 0.0, 1.5, 0.0, 2.0, 0.25, 0.0, 0.0, 1.0]),
-            shown: vec![ExtensionRect::new(1, 0, 3, 1), ExtensionRect::new(1, 1, 3, 1)],
+            shown: vec![
+                ExtensionRect::new(1, 0, 3, 1),
+                ExtensionRect::new(1, 1, 3, 1),
+            ],
         }
     }
 

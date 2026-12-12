@@ -583,6 +583,50 @@ pub fn lower_plugin_surface(
     } else {
         Vec::new()
     };
+    let (mut render_ops, pictures) = lower_surface_paint(surface, rect, theme);
+    // Interaction states the host paints: focus, then hover, then press, each
+    // painted over what the surface draws inside its region.
+    if surface.accepts_input && !interaction.is_empty() {
+        let overlays = interaction_overlays(surface, &render_ops, interaction, theme, rect);
+        render_ops.extend(overlays);
+    }
+    let mut builder = RetainedSurface::builder(surface.id.retained_id, rect)
+        .layer(surface.layer)
+        .z(surface.z)
+        .modal(surface.modal)
+        .revision(surface.revision)
+        .render_ops(render_ops)
+        .clip_rect(clip_rect)
+        .retained_interactive_regions(interactive_regions);
+    builder = if surface.opaque {
+        builder.opaque()
+    } else {
+        builder.transparent()
+    };
+    let mut retained = builder.build();
+    retained.pictures = pictures;
+    retained.owner = Some(surface.id.clone());
+    retained.accepts_input = surface.accepts_input;
+    retained.metadata.clone_from(&surface.metadata);
+    retained.text_cursor = surface
+        .text_cursor
+        .map(|cursor| {
+            (
+                rect.x.saturating_add(cursor.x),
+                rect.y.saturating_add(cursor.y),
+            )
+        })
+        .filter(|&(x, y)| x < clip_rect.right() && y < clip_rect.bottom());
+    Some(retained)
+}
+
+/// `surface`'s plain ops, then its keyed op and picture items in (z, key) order, moved to
+/// `rect` with theme tokens resolved: the ops, and the picture draws with the ops before each.
+fn lower_surface_paint(
+    surface: &PluginSurface,
+    rect: DamageRect,
+    theme: &bmux_presentation_scene::ThemeColors,
+) -> (Vec<RenderOp>, Vec<RetainedPicture>) {
     // Plain ops first, then keyed op and picture items in (z, key) order. Graphics
     // items are rejected on publish for root surfaces.
     let mut keyed = surface
@@ -622,40 +666,7 @@ pub fn lower_plugin_surface(
             bmux_plugin::RenderLayerItem::Graphic(_) | bmux_plugin::RenderLayerItem::Embed(_) => {}
         }
     }
-    // Interaction states the host paints: focus, then hover, then press, each
-    // painted over what the surface draws inside its region.
-    if surface.accepts_input && !interaction.is_empty() {
-        let overlays = interaction_overlays(surface, &render_ops, interaction, theme, rect);
-        render_ops.extend(overlays);
-    }
-    let mut builder = RetainedSurface::builder(surface.id.retained_id, rect)
-        .layer(surface.layer)
-        .z(surface.z)
-        .modal(surface.modal)
-        .revision(surface.revision)
-        .render_ops(render_ops)
-        .clip_rect(clip_rect)
-        .retained_interactive_regions(interactive_regions);
-    builder = if surface.opaque {
-        builder.opaque()
-    } else {
-        builder.transparent()
-    };
-    let mut retained = builder.build();
-    retained.pictures = pictures;
-    retained.owner = Some(surface.id.clone());
-    retained.accepts_input = surface.accepts_input;
-    retained.metadata.clone_from(&surface.metadata);
-    retained.text_cursor = surface
-        .text_cursor
-        .map(|cursor| {
-            (
-                rect.x.saturating_add(cursor.x),
-                rect.y.saturating_add(cursor.y),
-            )
-        })
-        .filter(|&(x, y)| x < clip_rect.right() && y < clip_rect.bottom());
-    Some(retained)
+    (render_ops, pictures)
 }
 
 /// What `surface`'s regions in an interaction state look like: `drawn` (its

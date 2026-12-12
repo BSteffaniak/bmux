@@ -262,10 +262,9 @@ impl AttachRenderExtension for PublishedPaneScenes {
                         }),
                         // One that leaves the terminal's cells is left to its fallback cells.
                         RenderLayerItem::Picture(draw) => {
-                            let Some(draw) = draw.offset(
-                                i32::from(surface_rect.x),
-                                i32::from(surface_rect.y),
-                            ) else {
+                            let Some(draw) =
+                                draw.offset(i32::from(surface_rect.x), i32::from(surface_rect.y))
+                            else {
                                 continue;
                             };
                             RenderLayerItem::Picture(draw)

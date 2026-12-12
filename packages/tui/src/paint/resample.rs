@@ -145,11 +145,7 @@ impl PaintCx<'_, '_> {
         shown: &[LocalRect],
     ) {
         if !recording!(self)
-            && self
-                .frame
-                .picture_capabilities()
-                .path(projection.class())
-                == PicturePath::Cells
+            && self.frame.picture_capabilities().path(projection.class()) == PicturePath::Cells
         {
             return;
         }
