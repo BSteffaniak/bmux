@@ -735,3 +735,191 @@ fn a_component_drawing_resampled_content_is_cached_while_it_moves() {
     assert_eq!(stats.confirmed, 1, "{stats:?}");
     assert!(stats.hits >= 4, "{stats:?}");
 }
+
+/// Record `component` at `size` through the frame's cache (when lent) and draw the picture
+/// scaled to twice its width, checking it against a plain recording.
+fn draw_source(
+    component: &dyn Component,
+    size: crate::geometry::Size,
+) -> impl Fn(&mut PaintCx<'_, '_>) + '_ {
+    move |cx| {
+        let picture = cx
+            .record_component_retained(component, size)
+            .expect("fits the budget");
+        let plain = cx
+            .record_component(component, size)
+            .expect("fits the budget");
+        assert!(
+            picture.same_recording(&plain),
+            "a source records as a recording"
+        );
+        let projection = crate::projection::Projection::scale_xy(2.0, 1.0).expect("a scale");
+        cx.draw_picture_projected(&picture, &projection)
+            .expect("drawn");
+    }
+}
+
+/// Paint `paint` for `frames` frames with `cache`, checking each against a paint without one,
+/// and return how many times `label` painted in the cached frames.
+fn run_sources(
+    cache: &mut Box<PictureCache>,
+    frames: usize,
+    label: &Label,
+    paint: &dyn Fn(&mut PaintCx<'_, '_>),
+) -> usize {
+    let mut paints = 0;
+    for index in 0..frames {
+        let plain = frame(None, false, paint);
+        let before = label.paints.get();
+        let cached = frame(Some(cache), false, paint);
+        // Each frame records once more for the comparison.
+        paints += label.paints.get() - before - 1;
+        assert_eq!(plain, cached, "frame {index}");
+    }
+    paints
+}
+
+#[test]
+fn a_source_is_recorded_confirmed_then_reused() {
+    let label = Label::new("label", "hello", Some(7));
+    let size = crate::geometry::Size::new(8, 2);
+    let mut cache = Box::new(PictureCache::with_config(config()));
+    let paints = run_sources(&mut cache, 6, &label, &draw_source(&label, size));
+    // Frame 1 records, 2 confirms, 3 to 6 reuse: no warm-up, since drawing through a
+    // projection records anyway.
+    assert_eq!(paints, 2);
+    let stats = cache.stats();
+    assert_eq!(
+        (stats.recorded, stats.confirmed, stats.hits, stats.misses),
+        (1, 1, 4, 1),
+        "{stats:?}"
+    );
+    assert_eq!((stats.entries, stats.revision_mismatches), (1, 0));
+    assert!(stats.bytes > 0);
+}
+
+#[test]
+fn every_source_key_part_records_again() {
+    let label = Label::new("label", "hello", Some(1));
+    let other = Label::new("label", "world", Some(2));
+    let size = crate::geometry::Size::new(8, 2);
+    let mut cache = Box::new(PictureCache::with_config(config()));
+    assert_eq!(
+        run_sources(&mut cache, 3, &label, &draw_source(&label, size)),
+        2
+    );
+    // A new revision, size or inherited style records again; the old picture is never used.
+    assert_eq!(
+        run_sources(&mut cache, 1, &other, &draw_source(&other, size)),
+        1
+    );
+    let narrower = crate::geometry::Size::new(7, 2);
+    assert_eq!(
+        run_sources(&mut cache, 1, &label, &draw_source(&label, narrower)),
+        1
+    );
+    let inherited = |cx: &mut PaintCx<'_, '_>| {
+        cx.with_style(Style::new().fg(Color::Green), |cx| {
+            draw_source(&label, narrower)(cx);
+        });
+    };
+    assert_eq!(run_sources(&mut cache, 1, &label, &inherited), 1);
+    assert_eq!(cache.stats().revision_mismatches, 0);
+}
+
+#[test]
+fn undeclared_sources_are_never_cached() {
+    let label = Label::new("label", "hello", None);
+    let size = crate::geometry::Size::new(8, 2);
+    let mut cache = Box::new(PictureCache::with_config(config()));
+    assert_eq!(
+        run_sources(&mut cache, 4, &label, &draw_source(&label, size)),
+        4
+    );
+    assert_eq!(cache.stats(), PictureCacheStats::default());
+}
+
+#[test]
+fn verifying_records_every_source_and_a_dishonest_one_is_caught() {
+    let label = Label::new("label", "hello", Some(1));
+    let size = crate::geometry::Size::new(8, 2);
+    let mut cache = Box::new(PictureCache::with_config(PictureCacheConfig {
+        verify: true,
+        ..config()
+    }));
+    assert_eq!(
+        run_sources(&mut cache, 5, &label, &draw_source(&label, size)),
+        5
+    );
+    let stats = cache.stats();
+    assert_eq!(
+        (stats.hits, stats.recorded, stats.confirmed),
+        (0, 1, 4),
+        "{stats:?}"
+    );
+    // The text changes every frame; the revision never does.
+    let mut cache = Box::new(PictureCache::with_config(config()));
+    for index in 0..6 {
+        let label = Label::new("label", &format!("frame {index}"), Some(1));
+        run_sources(&mut cache, 1, &label, &draw_source(&label, size));
+    }
+    let stats = cache.stats();
+    assert_eq!((stats.hits, stats.revision_mismatches), (0, 1), "{stats:?}");
+}
+
+#[test]
+fn a_source_reading_the_clock_is_never_reused_and_its_drawing_reads_the_clock_too() {
+    let mut cache = Box::new(PictureCache::with_config(config()));
+    for _ in 0..4 {
+        let mut buffer = Buffer::empty(AREA);
+        let mut frame = Frame::new(&mut buffer);
+        frame.lend_picture_cache(std::mem::take(&mut cache));
+        PaintCx::new(&mut frame)
+            .record_component_retained(&ClockReader, crate::geometry::Size::new(9, 1))
+            .expect("fits the budget");
+        assert_ne!(frame.take_reads() & crate::frame::READ_CLOCK, 0);
+        cache = frame.take_picture_cache().expect("the cache comes back");
+    }
+    let stats = cache.stats();
+    assert_eq!(
+        (stats.hits, stats.recorded, stats.declined),
+        (0, 0, 4),
+        "{stats:?}"
+    );
+}
+
+#[test]
+fn sources_are_dropped_when_idle_invalidated_or_over_the_memory_bound() {
+    let label = Label::new("label", "hello", Some(1));
+    let size = crate::geometry::Size::new(8, 2);
+    let mut cache = Box::new(PictureCache::with_config(PictureCacheConfig {
+        max_idle_frames: 2,
+        ..config()
+    }));
+    run_sources(&mut cache, 2, &label, &draw_source(&label, size));
+    assert_eq!(cache.stats().entries, 1);
+    run(&mut cache, 3, &|_: &mut PaintCx<'_, '_>| {});
+    let stats = cache.stats();
+    assert_eq!((stats.entries, stats.bytes, stats.evicted), (0, 0, 1));
+    // A painted entry and a source of one identity: invalidation drops both.
+    let both = |cx: &mut PaintCx<'_, '_>| {
+        cx.paint_component(&label, Rect::new(0, 2, 8, 2));
+        draw_source(&label, size)(cx);
+    };
+    run(&mut cache, 3, &both);
+    assert_eq!(cache.stats().entries, 2);
+    cache.invalidate(&LayoutId::new("label"));
+    assert_eq!((cache.stats().entries, cache.stats().bytes), (0, 0));
+    // Over the bound, the least recently used picture goes first, a source as any other.
+    let other = Label::new("other", "world", Some(1));
+    run_sources(&mut cache, 2, &other, &draw_source(&other, size));
+    run_sources(&mut cache, 2, &label, &draw_source(&label, size));
+    let bytes = cache.stats().bytes;
+    cache.set_config(PictureCacheConfig {
+        max_bytes: bytes - 1,
+        ..config()
+    });
+    run(&mut cache, 1, &|_: &mut PaintCx<'_, '_>| {});
+    assert!(cache.sources[&LayoutId::new("other")].picture.is_none());
+    assert!(cache.sources[&LayoutId::new("label")].picture.is_some());
+}

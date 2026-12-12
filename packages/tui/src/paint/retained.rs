@@ -6,7 +6,7 @@ use crate::buffer::Buffer;
 use crate::component::{ChildLayout, Component, LayoutNode};
 use crate::frame::{READ_CLIP, READ_CLOCK, READ_STATE};
 use crate::geometry::{Rect, Size};
-use crate::picture::cache::{CacheAction, PictureKey};
+use crate::picture::cache::{CacheAction, PictureKey, SourceAction};
 use crate::picture::{Picture, PictureBudget, Recorder, ThroughDecline};
 
 /// Why [`PaintCx::paint_through`] painted without recording.
@@ -90,6 +90,63 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         }
         let raster = Buffer::region_of(self.frame.buffer(), clip, bounds);
         Ok(recorder.finish_through(raster, &base, reads & READ_CLIP != 0))
+    }
+
+    /// Record `component`, laid out to exactly `size`, into a picture: exactly what
+    /// [`Self::record_component`] records (a complete picture, for drawing through a projection
+    /// with [`Self::draw_picture_projected`] and kin), but reusing the frame's picture cache's
+    /// recording of it while its key is unchanged (see "Sources" in [`crate::picture::cache`]).
+    /// Without a cache lent to the frame, or with an
+    /// [undeclared](crate::component::ComponentRevision::is_declared) revision, it simply
+    /// records.
+    ///
+    /// # Errors
+    /// Returns a [`crate::picture::PictureError`] when the recording does not fit the default
+    /// budget.
+    pub fn record_component_retained(
+        &mut self,
+        component: &(impl Component + ?Sized),
+        size: Size,
+    ) -> Result<Picture, crate::picture::PictureError> {
+        let recording = self.picture_recording(Rect::new(0, 0, size.width, size.height));
+        if self.frame.picture_cache.is_none() {
+            return recording.record_component(component);
+        }
+        // A revision can cost a component real work (a container combines its children's), so
+        // it is asked for once.
+        let revision = component.revision();
+        let layout = recording.layout_component(component);
+        let recording = recording.identity(crate::picture::PictureIdentity {
+            id: layout.id.clone(),
+            paint_revision: revision.paint,
+        });
+        if !revision.is_declared() {
+            return recording.record_laid_out(component, &layout).0;
+        }
+        let key = PictureKey {
+            revision,
+            size,
+            inherited: self.inherited_style,
+        };
+        let Some(cache) = self.frame.picture_cache.as_deref_mut() else {
+            return recording.record_component(component);
+        };
+        let (action, fingerprint) = cache.begin_source(&layout.id, key, &layout);
+        let cached = match action {
+            SourceAction::Reuse(picture) => return Ok(picture),
+            SourceAction::Record => None,
+            SourceAction::Confirm(picture) => Some(picture),
+        };
+        let (outcome, reads) = recording.record_laid_out(component, &layout);
+        if reads & READ_CLOCK != 0 {
+            // The picture depends on the clock, so whatever draws it does too.
+            self.frame.note_read(READ_CLOCK);
+        }
+        let kept = outcome.as_ref().ok().filter(|_| reads & READ_CLOCK == 0);
+        if let Some(cache) = self.frame.picture_cache.as_deref_mut() {
+            cache.source_recorded(&layout.id, key, fingerprint, cached.as_ref(), kept);
+        }
+        outcome
     }
 
     /// Paint `component` from its resolved layout at its placement (as a composition container

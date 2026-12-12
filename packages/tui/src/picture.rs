@@ -72,7 +72,7 @@ mod record;
 use std::sync::Arc;
 
 use crate::buffer::Buffer;
-use crate::component::{Component, Constraints, LayoutCx, LayoutId};
+use crate::component::{Component, Constraints, LayoutCx, LayoutId, LayoutNode};
 use crate::focus::FocusScopeId;
 use crate::frame::{Cursor, Frame, FrameChannels, SurfaceMetadataAvailability};
 use crate::geometry::{Rect, Size};
@@ -360,6 +360,21 @@ impl Picture {
         true
     }
 
+    /// Whether `other` records exactly the paint `self` does, every operation included: what
+    /// [`Self::same_paint`] compares, and every operation with its context, so any replay path
+    /// (the cells, the operations, a resampled draw) draws the two alike.
+    pub(crate) fn same_recording(&self, other: &Self) -> bool {
+        if self.same(other) {
+            return true;
+        }
+        let (a, b) = (self.inner(), other.inner());
+        a.cells_only == b.cells_only
+            && a.ops.len() == b.ops.len()
+            && a.contexts == b.contexts
+            && a.ops == b.ops
+            && self.same_paint(other)
+    }
+
     /// The local rectangle the picture covers; nothing it painted lies outside.
     #[must_use]
     pub fn bounds(&self) -> Rect {
@@ -603,21 +618,32 @@ impl PictureRecording {
     /// # Errors
     /// Returns a [`PictureError`] when the recording does not fit its budget.
     pub fn record(self, paint: impl FnOnce(&mut PaintCx<'_, '_>)) -> Result<Picture, PictureError> {
+        self.record_noting_reads(paint).0
+    }
+
+    /// [`Self::record`], and which frame state the paint read ([`crate::frame::READ_CLOCK`] and
+    /// kin; nothing when the recording did not fit its budget and nothing was painted).
+    pub(crate) fn record_noting_reads(
+        self,
+        paint: impl FnOnce(&mut PaintCx<'_, '_>),
+    ) -> (Result<Picture, PictureError>, u8) {
         let cells = usize::from(self.bounds.width) * usize::from(self.bounds.height);
         if cells > self.budget.max_cells {
-            return Err(PictureError::TooManyCells {
+            let error = PictureError::TooManyCells {
                 cells,
                 max: self.budget.max_cells,
-            });
+            };
+            return (Err(error), 0);
         }
         if Recorder::base_bytes(cells) > self.budget.max_bytes {
             // Nothing recorded would fit: do not paint at all.
-            return Err(PictureError::TooManyBytes {
+            let error = PictureError::TooManyBytes {
                 max: self.budget.max_bytes,
-            });
+            };
+            return (Err(error), 0);
         }
         let mut buffer = Buffer::empty(self.bounds);
-        let (recorder, channels) = {
+        let (recorder, channels, reads) = {
             let mut frame = Frame::new(&mut buffer);
             frame.set_clock(self.clock);
             frame.set_picture_capabilities(self.picture_capabilities);
@@ -629,12 +655,14 @@ impl PictureRecording {
             if !self.bounds.is_empty() {
                 PaintCx::new(&mut frame).with_inherited_style(self.inherited_style, paint);
             }
-            frame.finish_recording()
+            let reads = frame.take_reads();
+            let (recorder, channels) = frame.finish_recording();
+            (recorder, channels, reads)
         };
         let Some(recorder) = recorder else {
             unreachable!("the scratch frame records until finished");
         };
-        recorder.finish(buffer, channels, self.identity)
+        (recorder.finish(buffer, channels, self.identity), reads)
     }
 
     /// Lay `component` out to fill the bounds exactly and record its paint there, for its layout
@@ -643,24 +671,39 @@ impl PictureRecording {
     /// # Errors
     /// Returns a [`PictureError`] when the recording does not fit its budget.
     pub fn record_component(
-        mut self,
+        self,
         component: &(impl Component + ?Sized),
     ) -> Result<Picture, PictureError> {
+        let layout = self.layout_component(component);
+        self.record_laid_out(component, &layout).0
+    }
+
+    /// `component` laid out to fill the bounds exactly, with this recording's clock.
+    pub(crate) fn layout_component(&self, component: &(impl Component + ?Sized)) -> LayoutNode {
         let mut layout_cx = self.clock.map_or_else(LayoutCx::new, LayoutCx::with_clock);
+        component.layout(Constraints::tight(self.bounds.size()), &mut layout_cx)
+    }
+
+    /// [`Self::record_component`] for `component` laid out to `layout` (by
+    /// [`Self::layout_component`]), with the frame state its paint read.
+    pub(crate) fn record_laid_out(
+        mut self,
+        component: &(impl Component + ?Sized),
+        layout: &LayoutNode,
+    ) -> (Result<Picture, PictureError>, u8) {
         let bounds = self.bounds;
-        let layout = component.layout(Constraints::tight(bounds.size()), &mut layout_cx);
         if self.identity.is_none() {
             self.identity = Some(PictureIdentity {
                 id: layout.id.clone(),
                 paint_revision: component.revision().paint,
             });
         }
-        self.record(|cx| {
+        self.record_noting_reads(|cx| {
             cx.with_child(
                 i32::from(bounds.x),
                 i64::from(bounds.y),
                 LocalRect::new(0, 0, bounds.width, bounds.height),
-                |cx| component.paint(&layout, cx),
+                |cx| component.paint(layout, cx),
             );
         })
     }

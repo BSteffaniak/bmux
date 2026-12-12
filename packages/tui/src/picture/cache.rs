@@ -78,6 +78,19 @@
 //! [`PictureCacheConfig::verify`] (on in debug builds) every reuse is such a confirmation:
 //! nothing is drawn from the cache, and every dishonest revision is reported.
 //!
+//! # Sources
+//!
+//! A component drawn through a projection rather than painted in place (a plane's thumbnail,
+//! [`crate::paint::PaintCx::record_component_retained`]) is recorded into a complete picture in
+//! a scratch frame every time it is drawn, so it needs no warm-up: its first recording is kept as
+//! a *source* (keyed as above, the layout always fingerprinted), the next recording of the same
+//! key confirms it, and from then on the source is handed out instead of recording, until its
+//! key changes. A source whose paint read the presentation clock is not kept. Sources have
+//! entries of their own beside the painted ones (an identity may have both), share the memory
+//! bound and the eviction order, and count in the same counters: a source handed out is a hit.
+//! With [`PictureCacheConfig::verify`] every reuse records and compares instead, as for painted
+//! entries.
+//!
 //! # Memory
 //!
 //! Pictures are bounded by [`PictureCacheConfig::max_bytes`] (their charged bytes, see
@@ -292,11 +305,37 @@ impl Entry {
     }
 }
 
+/// What [`crate::paint::PaintCx::record_component_retained`] does for one component.
+#[derive(Debug)]
+pub(crate) enum SourceAction {
+    /// Record it and keep the recording (nothing to compare with).
+    Record,
+    /// Record it and compare with this source.
+    Confirm(Picture),
+    /// Hand out this source instead of recording.
+    Reuse(Picture),
+}
+
+/// A complete picture of a component recorded in a scratch frame (see "Sources" in the
+/// [module documentation](self)).
+#[derive(Debug)]
+struct Source {
+    key: PictureKey,
+    layout: u64,
+    last_frame: u64,
+    picture: Option<Picture>,
+    /// Recordings that reproduced `picture`.
+    confirmations: u32,
+    /// A recording differed for an unchanged key: never kept again.
+    untrusted: bool,
+}
+
 /// Framework-owned pictures of component paints; see the [module documentation](self).
 #[derive(Debug, Default)]
 pub struct PictureCache {
     config: PictureCacheConfig,
     entries: BTreeMap<LayoutId, Entry>,
+    sources: BTreeMap<LayoutId, Source>,
     frame: u64,
     bytes: usize,
     stats: PictureCacheStats,
@@ -319,6 +358,7 @@ impl PictureCache {
         Self {
             config,
             entries: BTreeMap::new(),
+            sources: BTreeMap::new(),
             frame: 0,
             bytes: 0,
             stats: PictureCacheStats::default(),
@@ -341,7 +381,7 @@ impl PictureCache {
     #[must_use]
     pub fn stats(&self) -> PictureCacheStats {
         let mut stats = self.stats;
-        stats.entries = self.entries.len();
+        stats.entries = self.entries.len() + self.sources.len();
         stats.bytes = self.bytes;
         stats
     }
@@ -349,14 +389,18 @@ impl PictureCache {
     /// Drop every entry and reset the counters.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.sources.clear();
         self.bytes = 0;
         self.stats = PictureCacheStats::default();
     }
 
-    /// Drop the entry of `id`, if any.
+    /// Drop the entries of `id` (painted and source), if any.
     pub fn invalidate(&mut self, id: &LayoutId) {
         if let Some(entry) = self.entries.remove(id) {
             self.bytes -= entry.picture.as_ref().map_or(0, Picture::bytes);
+        }
+        if let Some(source) = self.sources.remove(id) {
+            self.bytes -= source.picture.as_ref().map_or(0, Picture::bytes);
         }
     }
 
@@ -380,36 +424,161 @@ impl PictureCache {
             }
             keep
         });
+        self.sources.retain(|_, source| {
+            let keep = frame.saturating_sub(source.last_frame) <= idle;
+            if !keep && let Some(picture) = &source.picture {
+                freed += picture.bytes();
+                evicted += 1;
+            }
+            keep
+        });
         self.bytes -= freed;
         self.stats.evicted += evicted;
         if self.bytes <= self.config.max_bytes {
             return;
         }
-        let mut order: Vec<(u64, &LayoutId)> = self
+        // Least recently painted first; ties in identity order, a painted entry before its
+        // identity's source.
+        let painted = self
             .entries
             .iter()
-            .filter(|(_, entry)| entry.picture.is_some())
-            .map(|(id, entry)| (entry.last_frame, id))
-            .collect();
-        order.sort_unstable();
+            .filter_map(|(id, entry)| Some((entry.last_frame, id, false, entry.picture.as_ref()?)));
+        let sources = self.sources.iter().filter_map(|(id, source)| {
+            Some((source.last_frame, id, true, source.picture.as_ref()?))
+        });
+        let mut order: Vec<(u64, &LayoutId, bool, &Picture)> = painted.chain(sources).collect();
+        order.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
         let mut over = self.bytes - self.config.max_bytes;
-        let victims: Vec<LayoutId> = order
+        let victims: Vec<(LayoutId, bool)> = order
             .into_iter()
-            .map_while(|(_, id)| {
+            .map_while(|(_, id, source, picture)| {
                 (over > 0).then(|| {
-                    let bytes = self.entries[id].picture.as_ref().map_or(0, Picture::bytes);
-                    over = over.saturating_sub(bytes);
-                    id.clone()
+                    over = over.saturating_sub(picture.bytes());
+                    (id.clone(), source)
                 })
             })
             .collect();
-        for id in victims {
-            if let Some(entry) = self.entries.get_mut(&id)
-                && let Some(picture) = entry.picture.take()
-            {
+        for (id, source) in victims {
+            let taken = if source {
+                self.sources.get_mut(&id).and_then(|source| {
+                    source.confirmations = 0;
+                    source.picture.take()
+                })
+            } else {
+                self.entries.get_mut(&id).and_then(|entry| {
+                    entry.confirmations = 0;
+                    entry.picture.take()
+                })
+            };
+            if let Some(picture) = taken {
                 self.bytes -= picture.bytes();
                 self.stats.evicted += 1;
-                entry.confirmations = 0;
+            }
+        }
+    }
+
+    /// What to do for the source of the component `id` laid out to `layout` with `key` (see
+    /// "Sources" in the [module documentation](self)), and the fingerprint of `layout` to pass
+    /// back with the recording.
+    pub(crate) fn begin_source(
+        &mut self,
+        id: &LayoutId,
+        key: PictureKey,
+        layout: &LayoutNode,
+    ) -> (SourceAction, u64) {
+        let frame = self.frame;
+        let fingerprint = layout_fingerprint(layout);
+        let Some(source) = self.sources.get_mut(id) else {
+            self.stats.misses += 1;
+            return (SourceAction::Record, fingerprint);
+        };
+        source.last_frame = frame;
+        if source.key != key || source.layout != fingerprint {
+            source.key = key;
+            source.layout = fingerprint;
+            source.confirmations = 0;
+            if let Some(picture) = source.picture.take() {
+                self.bytes -= picture.bytes();
+            }
+            self.stats.misses += 1;
+            return (SourceAction::Record, fingerprint);
+        }
+        let action = match &source.picture {
+            Some(picture)
+                if !self.config.verify && source.confirmations >= self.config.confirm_frames =>
+            {
+                self.stats.hits += 1;
+                SourceAction::Reuse(picture.clone())
+            }
+            Some(picture) => SourceAction::Confirm(picture.clone()),
+            None => {
+                self.stats.misses += 1;
+                SourceAction::Record
+            }
+        };
+        (action, fingerprint)
+    }
+
+    /// The recording [`Self::begin_source`] asked for (`None` when it is not to be kept: it did
+    /// not fit its budget or read the presentation clock), compared with `cached` when it was
+    /// a confirmation.
+    pub(crate) fn source_recorded(
+        &mut self,
+        id: &LayoutId,
+        key: PictureKey,
+        layout: u64,
+        cached: Option<&Picture>,
+        outcome: Option<&Picture>,
+    ) {
+        let frame = self.frame;
+        let max_bytes = self.config.max_bytes;
+        let source = self.sources.entry(id.clone()).or_insert_with(|| Source {
+            key,
+            layout,
+            last_frame: frame,
+            picture: None,
+            confirmations: 0,
+            untrusted: false,
+        });
+        if source.key != key || source.layout != layout {
+            return;
+        }
+        match (cached, outcome) {
+            (Some(cached), Some(picture)) if picture.same_recording(cached) => {
+                source.confirmations = source.confirmations.saturating_add(1);
+                self.stats.confirmed += 1;
+            }
+            (_, None) => {
+                // Not kept (over budget, or it read the clock): no evidence about revisions.
+                if let Some(old) = source.picture.take() {
+                    self.bytes -= old.bytes();
+                }
+                source.confirmations = 0;
+                self.stats.declined += 1;
+            }
+            (Some(_), Some(_)) => {
+                // The same key recorded something else: its revisions are incomplete.
+                if let Some(old) = source.picture.take() {
+                    self.bytes -= old.bytes();
+                }
+                source.untrusted = true;
+                self.stats.revision_mismatches += 1;
+            }
+            (None, Some(picture)) => {
+                if source.untrusted {
+                    return;
+                }
+                if let Some(old) = source.picture.take() {
+                    self.bytes -= old.bytes();
+                }
+                source.confirmations = 0;
+                if picture.bytes() <= max_bytes {
+                    self.bytes += picture.bytes();
+                    source.picture = Some(picture.clone());
+                    self.stats.recorded += 1;
+                } else {
+                    self.stats.declined += 1;
+                }
             }
         }
     }

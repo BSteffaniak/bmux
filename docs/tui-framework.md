@@ -167,8 +167,8 @@ immutable and cloned by `Arc`.
   committed cells, with wide graphemes, or inside a recording frame.
 
 The design, the replay of each channel and the measurements are in
-`docs/development/plane-foundation-plan.md` (F3). Pictures are not yet cached
-between frames; the picture cache and its invariant arrive with F4.
+`docs/development/plane-foundation-plan.md` (F3). The picture cache that keeps
+them between frames is under "Picture cache" in the performance contract (F4).
 
 ### Resampling
 
@@ -1987,7 +1987,7 @@ evictions, entries and bytes). Components painted through
 `PaintCx::paint_retained` or `paint_retained_at` (every composition child,
 `Surface`'s child and `Overlay`'s foreground included, the children the
 `bmux_tui_components` containers place, virtual list items other than one-row
-leaves, a plane's live item bodies, and `paint_component` when the layout is
+leaves, a plane's live item bodies and thumbnails, and `paint_component` when the layout is
 exactly its area; a layout of another size is painted directly, clipped to the
 area) are drawn from a recording of their last paint while all of these are
 unchanged:
@@ -2015,6 +2015,17 @@ idle entries are dropped and the rest evicted least recently painted first, in
 identity order on ties. Pictures draw only through the exact cells path; a frame
 painting over its committed cells, or any other place the cells path would not
 be exact, paints instead. No behaviour depends on a hit.
+
+A component drawn through a projection rather than painted in place (a plane's
+thumbnail) is recorded with `PaintCx::record_component_retained`: exactly the
+complete picture `record_component` records, but kept by the cache as a
+*source* under the same key (the layout always fingerprinted). It needs no
+warm-up, since drawing it records anyway: the first recording is kept, the next
+of the same key confirms it, and from then on the source is handed out instead
+of recording until the key changes. A source whose paint read the presentation
+clock is not kept (and whatever draws it reads the clock too). Sources share
+the memory bound, eviction order and counters (a source handed out is a hit);
+verifying records and compares every reuse, as for painted entries.
 
 Steady repaint reuses valid measurement. Virtual-list visible-range lookup is
 sublinear, and steady scrolling paints/registers only visible content.
