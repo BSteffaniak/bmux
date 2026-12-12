@@ -777,3 +777,59 @@ fn what_is_drawn_over_a_widened_pill_is_hit_on_top() {
     assert_eq!(at(sx + 10), Some(hovered));
     assert_eq!(at(x0 + 1), Some(hovered));
 }
+
+#[test]
+fn the_camera_projection_is_its_mapping_bit_for_bit() {
+    use bmux_tui::projection::{Projection, ProjectionClass};
+    let viewports = [
+        Rect::new(0, 0, 200, 60),
+        Rect::new(3, 1, 77, 23),
+        Rect::new(10, 4, 1, 1),
+    ];
+    let cameras = [
+        PlaneCamera::new(0.0, 0.0, 1.0),
+        PlaneCamera::new(12.3, -7.75, 1.0),
+        PlaneCamera::new(1_234.567, 89.1, 0.01),
+        PlaneCamera::new(-0.1, 0.3, 0.37),
+        PlaneCamera::new(5_000.0, 4_000.0, 4.5),
+    ];
+    let points = [
+        (0.0, 0.0),
+        (0.1, 0.2),
+        (-17.3, 41.9),
+        (1_234.567, 89.1),
+        (99_999.25, -3.5e4),
+    ];
+    for viewport in viewports {
+        for camera in cameras {
+            let mut state = PlaneState::default();
+            state.set_viewport(viewport);
+            state.config.zoom = ZoomLimits {
+                min: 0.001,
+                max: 100.0,
+            };
+            state.set_camera(camera);
+            let projection = state.projection().unwrap();
+            for (x, y) in points {
+                let (sx, sy) = state.to_screen(x, y);
+                let [px, py] = projection.apply([x, y]);
+                assert_eq!((sx.to_bits(), sy.to_bits()), (px.to_bits(), py.to_bits()));
+                let drawn = WorldToScreen::to_screen(&projection, x, y);
+                assert_eq!(
+                    (drawn.0.to_bits(), drawn.1.to_bits()),
+                    (sx.to_bits(), sy.to_bits())
+                );
+                let (wx, wy) = state.to_world(x, y);
+                let [ix, iy] = projection.apply_inverse([x, y]);
+                assert_eq!((wx.to_bits(), wy.to_bits()), (ix.to_bits(), iy.to_bits()));
+            }
+        }
+    }
+    // A camera at zoom 1 on whole cells is a whole-cell translation.
+    let mut state = PlaneState::default();
+    state.set_viewport(Rect::new(0, 0, 200, 60));
+    state.set_camera(PlaneCamera::new(10.0, 5.0, 1.0));
+    let projection: Projection = state.projection().unwrap();
+    assert_eq!(projection.class(), ProjectionClass::IntegerTranslate);
+    assert_eq!(projection.translation(), Some([90, 25]));
+}

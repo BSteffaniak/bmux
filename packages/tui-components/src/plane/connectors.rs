@@ -104,6 +104,14 @@ impl<F: Fn(f64, f64) -> (f64, f64)> WorldToScreen for F {
     }
 }
 
+/// Any projection maps world to screen: connectors, items, zones and labels can be drawn
+/// through one (a camera's is [`super::PlaneState::projection`]).
+impl WorldToScreen for bmux_tui::projection::Projection {
+    fn to_screen(&self, x: f64, y: f64) -> (f64, f64) {
+        self.apply([x, y]).into()
+    }
+}
+
 /// Which way connectors flow: the axis routes advance along.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ConnectorFlow {

@@ -503,7 +503,8 @@ impl PlaneState {
         )
     }
 
-    /// World → screen (fractional cells) with the drawn camera.
+    /// World → screen (fractional cells) with the drawn camera: [`Self::projection`]'s map,
+    /// evaluated inline (no projection is built per point), equal to it bit for bit.
     #[must_use]
     pub fn to_screen(&self, wx: f64, wy: f64) -> (f64, f64) {
         let (cx, cy) = self.center();
@@ -513,7 +514,8 @@ impl PlaneState {
         )
     }
 
-    /// Screen → world with the drawn camera.
+    /// Screen → world with the drawn camera: [`Self::projection`]'s inverse formula
+    /// ([`Projection::apply_inverse`]), evaluated inline, equal to it bit for bit.
     #[must_use]
     pub fn to_world(&self, sx: f64, sy: f64) -> (f64, f64) {
         let (cx, cy) = self.center();
@@ -523,26 +525,22 @@ impl PlaneState {
         )
     }
 
-    /// The world → screen mapping of the drawn camera as a uniform-scale [`Projection`].
-    ///
-    /// [`Self::to_screen`] is the authoritative mapping for plane geometry (the projection's
-    /// matrix arithmetic may round differently in the last bit).
+    /// The world → screen mapping of the drawn camera as a [`Projection`]: a uniform scale by
+    /// the zoom about the camera's world point, placed at the viewport's centre
+    /// ([`Projection::scale_from`]). Its [`Projection::apply`] is [`Self::to_screen`] and its
+    /// [`Projection::apply_inverse`] is [`Self::to_world`], bit for bit, so pictures, input and
+    /// metadata mapped through it land exactly where the plane draws its geometry.
     ///
     /// # Errors
     ///
     /// When the camera is outside the projection limits (a non-finite coordinate, or a zoom
     /// or translation beyond [`bmux_tui::projection::ProjectionLimits::DEFAULT`]).
     pub fn projection(&self) -> Result<Projection, ProjectionError> {
-        let (cx, cy) = self.center();
-        let zoom = self.camera.zoom;
-        Projection::from_affine([
-            zoom,
-            0.0,
-            (-self.camera.x).mul_add(zoom, cx),
-            0.0,
-            zoom,
-            (-self.camera.y).mul_add(zoom, cy),
-        ])
+        Projection::scale_from(
+            self.camera.zoom,
+            [self.camera.x, self.camera.y],
+            self.center().into(),
+        )
     }
 
     /// The world region the viewport shows with the drawn camera.
