@@ -77,13 +77,14 @@ pub mod live;
 pub mod motion;
 mod overview;
 pub mod paint;
+mod relayout;
 mod styles;
 pub mod zones;
 mod zoom_control;
 
 #[cfg(feature = "plane-arrange")]
 pub use arrange::{
-    ArrangedConnector, ArrangedConnectors, ArrangedItem, ArrangedPlane, ArrangedZone,
+    ArrangedConnector, ArrangedConnectors, ArrangedFold, ArrangedItem, ArrangedPlane, ArrangedZone,
 };
 pub use camera::{
     ContentThresholds, DetailLevel, DetailThresholds, FitMargin, NavigationScoring, PlaneCamera,
@@ -116,6 +117,7 @@ pub use paint::{
     DetailScale, InitialFraming, OVERVIEW_SHADING_THRESHOLD, Plane, PlaneOptions, PlanePaint,
     PlaneScratch,
 };
+pub use relayout::{Lineage, PlaneAnchor};
 pub use styles::{
     OverviewStyles, PlaneCues, PlanePalette, PlaneStyles, ZoomControlStyles, blend, tint,
 };
