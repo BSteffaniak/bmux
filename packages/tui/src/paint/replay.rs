@@ -601,10 +601,3 @@ fn remap_line(line: &Line, remap: &LinkRemap) -> Line {
     }
     line
 }
-
-/// `value` as a whole number of cells, when it is one that fits.
-pub(super) fn whole(value: f64) -> Option<i64> {
-    // Range-checked first: the cast is exact for whole numbers inside it.
-    #[allow(clippy::cast_possible_truncation)]
-    (value.is_finite() && value.fract() == 0.0 && value.abs() < 9.0e15).then_some(value as i64)
-}

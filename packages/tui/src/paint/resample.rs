@@ -8,7 +8,7 @@ use super::{LocalRect, PaintCx, SizedCell};
 use crate::buffer::{Cell as CompactCell, Tables};
 use crate::geometry::{Point, Rect};
 use crate::link::LinkKey;
-use crate::picture::{Coverage, Picture, PictureReplayError, ReplayPath};
+use crate::picture::{Coverage, Picture, PictureError, PictureReplayError, ReplayPath};
 use crate::projection::{Projection, ProjectionClass};
 use crate::resample::{
     Class, ColorSummary, DENSITY, Family, GlyphSummary, PictureMapping, ProjectedDraw,
@@ -22,6 +22,60 @@ use crate::subcell::braille_glyph;
 const EPSILON: f64 = 1.0e-9;
 
 impl PaintCx<'_, '_> {
+    /// This context's local coordinates to terminal cells: a translation by its origin, in
+    /// whole cells. A context keeps that origin as integers (the projection's integer
+    /// translation class, unboxed), so painting never evaluates it in floating point.
+    #[must_use]
+    pub fn projection(&self) -> Projection {
+        Projection::offset(i64::from(self.origin_x), self.origin_y)
+    }
+
+    /// Paint `paint` (in its local coordinates, clipped to the local rectangle `bounds`) through
+    /// `projection`, which maps them to this context's, and return the mapping it landed with
+    /// (for routing input to it, as [`crate::component::EventCx::with_projection`] does).
+    ///
+    /// An integer translation paints directly, as a child at that offset clipped to `bounds`
+    /// ([`Self::with_child`]): nothing is recorded. Any other projection records the paint into
+    /// a picture ([`Self::record_picture`]) and resamples it
+    /// ([`Self::draw_picture_resampled`] with the default options). Both are exactly what
+    /// drawing a picture of the paint through `projection` produces.
+    ///
+    /// # Errors
+    /// Returns a [`PictureError`] when a projection other than an integer translation needs a
+    /// recording that does not fit the default budget; nothing is painted then.
+    pub fn paint_projected(
+        &mut self,
+        projection: &Projection,
+        bounds: Rect,
+        paint: impl FnOnce(&mut PaintCx<'_, '_>),
+    ) -> Result<PictureMapping, PictureError> {
+        let mapping = PictureMapping::new(
+            bounds,
+            *projection,
+            [i64::from(self.origin_x), self.origin_y],
+            self.clip,
+        );
+        if let Some([dx, dy]) = projection.translation() {
+            // A translation beyond this context's coordinates places nothing it can show.
+            if let Ok(dx) = i32::try_from(dx) {
+                let local = LocalRect::new(
+                    i32::from(bounds.x),
+                    i64::from(bounds.y),
+                    bounds.width,
+                    bounds.height,
+                );
+                self.with_child(dx, dy, local, paint);
+            }
+            return Ok(mapping);
+        }
+        let picture = self.record_picture(bounds, paint)?;
+        if !mapping.visible().is_empty() {
+            let mut target = Target::new(self, mapping.visible());
+            Resampler::new(&picture, &mapping, ResampleOptions::DEFAULT).draw(&mut target);
+        }
+        Ok(mapping)
+    }
+
     /// The mapping [`Self::draw_picture_resampled`] would draw `picture` through `projection`
     /// with, here: the same visible cells and the same sampling, for routing pointer input into
     /// the picture without painting it.
@@ -51,8 +105,7 @@ impl PaintCx<'_, '_> {
     ) -> Result<ProjectedDraw, PictureReplayError> {
         let mapping = self.picture_mapping(picture, projection);
         if projection.class() == ProjectionClass::IntegerTranslate {
-            let [dx, dy] = projection.apply([0.0, 0.0]);
-            let (Some(x), Some(y)) = (super::replay::whole(dx), super::replay::whole(dy)) else {
+            let Some([x, y]) = projection.translation() else {
                 return Err(PictureReplayError::OutOfRange);
             };
             let x = i32::try_from(x).map_err(|_| PictureReplayError::OutOfRange)?;
@@ -342,7 +395,7 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
                 samples.push(mapping.sample(i64::from(x), i64::from(y)));
             }
         }
-        let axis_aligned = axis_aligned(mapping.projection());
+        let axis_aligned = axis_aligned(mapping.terminal_projection());
         let (mut anchor_columns, mut anchor_rows) = (Vec::new(), Vec::new());
         if axis_aligned {
             let width = usize::from(visible.width);
@@ -544,25 +597,10 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
         }
     }
 
-    /// The terminal cells whose samples land in the local rectangle `area`, unclipped, as
-    /// `[left, top, right, bottom)`, on an axis-aligned grid (where they form one rectangle).
-    /// `None` when no cell samples it.
+    /// The terminal cells sampling the local rectangle `area` on an axis-aligned grid; see
+    /// [`PictureMapping::axis_cells`].
     fn axis_cells(&self, area: Rect) -> Option<[i64; 4]> {
-        if area.is_empty() {
-            return None;
-        }
-        let estimate = self.mapping.projected_cells(area)?;
-        let columns = axis_span(
-            |x| self.mapping.sample(x, 0).map(|sample| sample[0]),
-            (area.x, area.right()),
-            (estimate[0], estimate[2]),
-        )?;
-        let rows = axis_span(
-            |y| self.mapping.sample(0, y).map(|sample| sample[1]),
-            (area.y, area.bottom()),
-            (estimate[1], estimate[3]),
-        )?;
-        Some([columns.0, rows.0, columns.1, rows.1])
+        self.mapping.axis_cells(area)
     }
 
     /// The rectangles a hit region over the local rectangle `area` registers, in terminal cells
@@ -642,17 +680,9 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
     }
 
     /// The terminal rectangle of cells a region over the local rectangle `area` is bounded by,
-    /// unclipped: the cells sampling it on an axis-aligned grid, otherwise the cells covering its
-    /// projection (a superset of those sampling it).
+    /// unclipped; see [`PictureMapping::region_cells`].
     fn bounds_of(&self, area: Rect) -> Option<[i64; 4]> {
-        if area.is_empty() {
-            return None;
-        }
-        if self.axis_aligned {
-            self.axis_cells(area)
-        } else {
-            self.mapping.projected_cells(area)
-        }
+        self.mapping.region_cells(area)
     }
 
     /// `cells` (`[left, top, right, bottom)`) inside `clip`.
@@ -1452,30 +1482,6 @@ fn footprint_area(corners: &Corners) -> f64 {
 fn holds(a: f64, b: f64, value: f64) -> bool {
     let (low, high) = (a.min(b), a.max(b));
     low < value && value <= high
-}
-
-/// The span `[first, last + 1)` of terminal positions whose sample (by `sample`, monotonic in
-/// the position on an axis-aligned grid) lands in local cells `range`, given an estimate of it
-/// from the projection of the range's edges (within a cell of the truth). `None` when none does.
-fn axis_span(
-    sample: impl Fn(i64) -> Option<f64>,
-    range: (u16, u16),
-    estimate: (i64, i64),
-) -> Option<(i64, i64)> {
-    let inside = |position: i64| {
-        sample(position)
-            .and_then(floor)
-            .is_some_and(|cell| cell >= i64::from(range.0) && cell < i64::from(range.1))
-    };
-    let (low, high) = (estimate.0 - 2, estimate.1 + 2);
-    if high - low <= 64 {
-        let first = (low..=high).find(|position| inside(*position))?;
-        let last = (first..=high).rev().find(|position| inside(*position))?;
-        return Some((first, last + 1));
-    }
-    let first = (low..=low + 4).find(|position| inside(*position))?;
-    let last = (high - 4..=high).rev().find(|position| inside(*position))?;
-    Some((first, last + 1))
 }
 
 #[cfg(test)]

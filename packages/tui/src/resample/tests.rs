@@ -885,6 +885,57 @@ fn mapping_without_painting_matches_the_paint() {
     }
 }
 
+/// A frame painted by `paint` at offset `(3, 2)` with written spans tracked: its snapshot.
+fn painted_at_offset(paint: impl FnOnce(&mut PaintCx<'_, '_>)) -> String {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+    let mut frame = Frame::new(&mut buffer);
+    track_writes(&mut frame);
+    PaintCx::new(&mut frame).with_child(3, 2, LocalRect::new(0, 0, 40, 16), paint);
+    frame_snapshot(&frame)
+}
+
+#[test]
+fn painting_through_a_projection_equals_drawing_its_picture() {
+    let picture = record(card);
+    let bounds = Rect::new(0, 0, SCENE.width, SCENE.height);
+    let mut cases = projections();
+    cases.push(("translate", Projection::translate(5.0, 3.0).unwrap()));
+    cases.push(("offset", Projection::offset(-4, 1)));
+    for (name, projection) in cases {
+        let mut mappings = Vec::new();
+        let painted = painted_at_offset(|cx| {
+            mappings.push(cx.paint_projected(&projection, bounds, card).unwrap());
+        });
+        let drawn = painted_at_offset(|cx| {
+            let draw = cx
+                .draw_picture_resampled(&picture, &projection, ResampleOptions::DEFAULT)
+                .unwrap();
+            mappings.push(draw.mapping);
+        });
+        assert_eq!(painted, drawn, "{name}");
+        assert_eq!(mappings[0], mappings[1], "{name}");
+        // One projection from the picture to the terminal drives the mapping.
+        assert_eq!(
+            mappings[0].terminal_projection(),
+            &projection.offset_by(3, 2),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_context_reports_its_origin_as_a_projection() {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+    let mut frame = Frame::new(&mut buffer);
+    let mut cx = PaintCx::new(&mut frame);
+    assert_eq!(cx.projection(), Projection::IDENTITY);
+    cx.with_child(3, 2, LocalRect::new(0, 0, 4, 4), |cx| {
+        cx.with_child(-1, 5, LocalRect::new(0, 0, 4, 4), |cx| {
+            assert_eq!(cx.projection().translation(), Some([2, 7]));
+        });
+    });
+}
+
 #[test]
 fn thumbnails_fit_their_size_and_keep_the_picture_recognizable() {
     let picture = record(card);

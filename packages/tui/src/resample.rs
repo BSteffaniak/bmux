@@ -161,9 +161,14 @@ impl ResampleOptions {
 /// event handler that recomputes the layout it painted). The paint samples exactly what
 /// [`Self::sample`] returns, so a pointer event resolved through the mapping reaches the picture
 /// cell drawn under it.
+///
+/// All of its geometry goes through one projection, from the picture's local cells to terminal
+/// cells ([`Self::terminal_projection`]): the drawing projection offset exactly by the context's
+/// origin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PictureMapping {
     projection: Projection,
+    terminal: Projection,
     origin: [i64; 2],
     visible: Rect,
     bounds: Rect,
@@ -173,15 +178,17 @@ impl PictureMapping {
     /// The mapping of a picture with `bounds` drawn through `projection` from a context whose local
     /// origin is the terminal cell `origin`, clipped to `clip` (terminal).
     pub(crate) fn new(bounds: Rect, projection: Projection, origin: [i64; 2], clip: Rect) -> Self {
+        let terminal = projection.offset_by(origin[0], origin[1]);
         let visible = if bounds.is_empty() {
             Rect::new(clip.x, clip.y, 0, 0)
         } else {
-            projected_cells(&projection, bounds, origin).map_or(clip, |cells| {
+            projected_cells(&terminal, bounds).map_or(clip, |cells| {
                 clip_cells(cells, clip).unwrap_or_else(|| Rect::new(clip.x, clip.y, 0, 0))
             })
         };
         Self {
             projection,
+            terminal,
             origin,
             visible,
             bounds,
@@ -190,8 +197,15 @@ impl PictureMapping {
 
     /// The projection from the picture's local coordinates to the drawing context's.
     #[must_use]
-    pub const fn projection(&self) -> &Projection {
-        &self.projection
+    pub const fn projection(&self) -> Projection {
+        self.projection
+    }
+
+    /// The projection from the picture's local coordinates to terminal cells: what every sample,
+    /// anchor and covered cell is computed through.
+    #[must_use]
+    pub const fn terminal_projection(&self) -> &Projection {
+        &self.terminal
     }
 
     /// The terminal cell the drawing context's local origin is at.
@@ -217,10 +231,7 @@ impl PictureMapping {
     /// projective horizon. Not limited to the visible cells or the picture's bounds.
     #[must_use]
     pub fn local_point(&self, terminal: [f64; 2]) -> Option<[f64; 2]> {
-        #[allow(clippy::cast_precision_loss)] // Terminal coordinates are far inside 2^52.
-        let origin = [self.origin[0] as f64, self.origin[1] as f64];
-        self.projection
-            .unproject([terminal[0] - origin[0], terminal[1] - origin[1]])
+        self.terminal.unproject(terminal)
     }
 
     /// The local point the centre of terminal cell `(x, y)` samples, whether or not it is visible.
@@ -277,17 +288,49 @@ impl PictureMapping {
     /// The terminal cells (`[left, top, right, bottom)`, unclipped) covering the projection of
     /// the local rectangle `area`, or `None` when a corner is behind a projective horizon.
     pub(crate) fn projected_cells(&self, area: Rect) -> Option<[i64; 4]> {
-        projected_cells(&self.projection, area, self.origin)
+        projected_cells(&self.terminal, area)
+    }
+
+    /// The terminal cells whose samples land in the local rectangle `area`, unclipped, as
+    /// `[left, top, right, bottom)`, on an axis-aligned grid (where they form one rectangle).
+    /// `None` when no cell samples it.
+    pub(crate) fn axis_cells(&self, area: Rect) -> Option<[i64; 4]> {
+        if area.is_empty() {
+            return None;
+        }
+        let estimate = self.projected_cells(area)?;
+        let columns = axis_span(
+            |x| self.sample(x, 0).map(|sample| sample[0]),
+            (area.x, area.right()),
+            (estimate[0], estimate[2]),
+        )?;
+        let rows = axis_span(
+            |y| self.sample(0, y).map(|sample| sample[1]),
+            (area.y, area.bottom()),
+            (estimate[1], estimate[3]),
+        )?;
+        Some([columns.0, rows.0, columns.1, rows.1])
+    }
+
+    /// The terminal cells (`[left, top, right, bottom)`, unclipped) a region over the local
+    /// rectangle `area` is bounded by: the cells sampling it on an axis-aligned grid, otherwise
+    /// the cells covering its projection (a superset of those sampling it). Painting registers
+    /// semantics this way and event routing finds visible rectangles this way.
+    pub(crate) fn region_cells(&self, area: Rect) -> Option<[i64; 4]> {
+        if area.is_empty() {
+            return None;
+        }
+        if axis_aligned(&self.terminal) {
+            self.axis_cells(area)
+        } else {
+            self.projected_cells(area)
+        }
     }
 
     /// The terminal cell containing the projection of the local point `point`.
     pub(crate) fn terminal_cell(&self, point: [f64; 2]) -> Option<Point> {
-        let [x, y] = self.projection.project(point)?;
-        #[allow(clippy::cast_precision_loss)] // Terminal coordinates are far inside 2^52.
-        let (x, y) = (
-            floor(x + self.origin[0] as f64)?,
-            floor(y + self.origin[1] as f64)?,
-        );
+        let [x, y] = self.terminal.project(point)?;
+        let (x, y) = (floor(x)?, floor(y)?);
         Some(Point::new(u16::try_from(x).ok()?, u16::try_from(y).ok()?))
     }
 
@@ -308,7 +351,7 @@ impl PictureMapping {
         width: u8,
         sample: impl Fn(i64, i64) -> Option<[f64; 2]>,
     ) -> Option<(i64, i64)> {
-        if axis_aligned(&self.projection) {
+        if axis_aligned(&self.terminal) {
             return Some((
                 self.anchor_column(leader[0], width)?,
                 self.anchor_row(leader[1])?,
@@ -316,12 +359,8 @@ impl PictureMapping {
         }
         #[allow(clippy::cast_precision_loss)] // Cell coordinates are far inside 2^52.
         let anchor = [leader[0] as f64 + 0.5, leader[1] as f64 + 0.5];
-        let [px, py] = self.projection.project(anchor)?;
-        #[allow(clippy::cast_precision_loss)] // Terminal coordinates are far inside 2^52.
-        let (cx, cy) = (
-            floor(px + self.origin[0] as f64)?,
-            floor(py + self.origin[1] as f64)?,
-        );
+        let [px, py] = self.terminal.project(anchor)?;
+        let (cx, cy) = (floor(px)?, floor(py)?);
         let mut best: Option<((i64, i64), f64)> = None;
         for y in cy - 1..=cy + 1 {
             for x in cx - 1..=cx + 1 {
@@ -385,9 +424,7 @@ impl PictureMapping {
     ) -> Option<i64> {
         let mut point = [0.0; 2];
         point[axis] = anchor;
-        let projected = self.projection.project(point)?[axis];
-        #[allow(clippy::cast_precision_loss)] // Terminal coordinates are far inside 2^52.
-        let centre = floor(projected + self.origin[axis] as f64)?;
+        let centre = floor(self.terminal.project(point)?[axis])?;
         let mut best: Option<(i64, f64)> = None;
         for terminal in centre - 1..=centre + 1 {
             let Some(sample) = sample(terminal) else {
@@ -489,17 +526,15 @@ pub(crate) fn floor(value: f64) -> Option<i64> {
 }
 
 /// The terminal cells (as `[left, top, right, bottom)`) covering the projection of `bounds`
-/// drawn from local origin `origin`, or `None` when a corner is behind a projective horizon.
-fn projected_cells(projection: &Projection, bounds: Rect, origin: [i64; 2]) -> Option<[i64; 4]> {
-    let quad = projection.project_cell_rect(bounds)?;
-    let extent = quad.bounds();
-    #[allow(clippy::cast_precision_loss)] // Terminal coordinates are far inside 2^52.
-    let (ox, oy) = (origin[0] as f64, origin[1] as f64);
+/// through `projection` (local to terminal), or `None` when a corner is behind a projective
+/// horizon.
+fn projected_cells(projection: &Projection, bounds: Rect) -> Option<[i64; 4]> {
+    let extent = projection.project_cell_rect(bounds)?.bounds();
     Some([
-        floor(extent.min[0] + ox)?,
-        floor(extent.min[1] + oy)?,
-        floor((extent.max[0] + ox).ceil())?,
-        floor((extent.max[1] + oy).ceil())?,
+        floor(extent.min[0])?,
+        floor(extent.min[1])?,
+        floor(extent.max[0].ceil())?,
+        floor(extent.max[1].ceil())?,
     ])
 }
 
@@ -523,10 +558,34 @@ pub(crate) fn clip_cells(cells: [i64; 4], clip: Rect) -> Option<Rect> {
 /// The terminal cells covering the projection of the local rectangle `area`, inside `clip`; all
 /// of `clip` when a corner is behind a projective horizon.
 pub(crate) fn projected_area(mapping: &PictureMapping, area: Rect, clip: Rect) -> Option<Rect> {
-    projected_cells(&mapping.projection, area, mapping.origin).map_or_else(
+    projected_cells(&mapping.terminal, area).map_or_else(
         || (!clip.is_empty()).then_some(clip),
         |cells| clip_cells(cells, clip),
     )
+}
+
+/// The span `[first, last + 1)` of terminal positions whose sample (by `sample`, monotonic in
+/// the position on an axis-aligned grid) lands in local cells `range`, given an estimate of it
+/// from the projection of the range's edges (within a cell of the truth). `None` when none does.
+fn axis_span(
+    sample: impl Fn(i64) -> Option<f64>,
+    range: (u16, u16),
+    estimate: (i64, i64),
+) -> Option<(i64, i64)> {
+    let inside = |position: i64| {
+        sample(position)
+            .and_then(floor)
+            .is_some_and(|cell| cell >= i64::from(range.0) && cell < i64::from(range.1))
+    };
+    let (low, high) = (estimate.0 - 2, estimate.1 + 2);
+    if high - low <= 64 {
+        let first = (low..=high).find(|position| inside(*position))?;
+        let last = (first..=high).rev().find(|position| inside(*position))?;
+        return Some((first, last + 1));
+    }
+    let first = (low..=low + 4).find(|position| inside(*position))?;
+    let last = (high - 4..=high).rev().find(|position| inside(*position))?;
+    Some((first, last + 1))
 }
 
 #[cfg(test)]
