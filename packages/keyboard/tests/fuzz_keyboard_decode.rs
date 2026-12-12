@@ -217,3 +217,35 @@ fn legacy_encoding_round_trips_except_declared_losses() {
         }
     }
 }
+
+/// Shift+letter in typed notation (`J` + Shift) is sent exactly as in binding
+/// notation (`j` + Shift), by every encoder and with every other modifier.
+#[test]
+fn typed_and_binding_notations_encode_identically() {
+    for letter in 'a'..='z' {
+        for bits in 0..1 << MODIFIER_FLAGS {
+            let mut mods = modifiers(bits);
+            mods.shift = true;
+            let binding = KeyStroke::with_modifiers(KeyCode::Char(letter), mods);
+            let typed = binding.typed();
+            assert_eq!(typed.key, KeyCode::Char(letter.to_ascii_uppercase()));
+            assert_eq!(
+                csi_u::encode(&typed),
+                csi_u::encode(&binding),
+                "{binding:?}"
+            );
+            assert_eq!(
+                legacy::encode(&typed),
+                legacy::encode(&binding),
+                "{binding:?}"
+            );
+            for enhanced in [false, true] {
+                assert_eq!(
+                    encode::encode_key(&typed, enhanced),
+                    encode::encode_key(&binding, enhanced),
+                    "{binding:?} enhanced={enhanced}"
+                );
+            }
+        }
+    }
+}

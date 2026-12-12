@@ -123,8 +123,14 @@ pub const fn codepoint_to_keycode(cp: u32) -> Option<KeyCode> {
 /// Returns `None` if the key cannot be encoded in CSI u format (e.g., F5+).
 #[must_use]
 pub fn encode(stroke: &KeyStroke) -> Option<Vec<u8>> {
+    // The protocol reports a shifted letter by its unshifted key, so
+    // Shift+J encodes identically in typed (`J`) and binding (`j`) notation.
+    let key = match stroke.key {
+        KeyCode::Char(ch) if stroke.modifiers.shift => KeyCode::Char(ch.to_ascii_lowercase()),
+        key => key,
+    };
     // First try CSI u codepoint encoding.
-    if let Some(cp) = keycode_to_codepoint(stroke.key) {
+    if let Some(cp) = keycode_to_codepoint(key) {
         let modifier = modifier_param(stroke.modifiers);
         return if modifier == 1 {
             Some(format!("\x1b[{cp}u").into_bytes())
