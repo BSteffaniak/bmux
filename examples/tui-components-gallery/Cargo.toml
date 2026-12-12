@@ -33,10 +33,11 @@ switchy_async = { workspace = true, features = [
 
 [features]
 fail-on-warnings = [
-    "bmux_tui_components/fail-on-warnings",
+    "bmux_error/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
     "bmux_text_edit/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
+    "bmux_tui_components/fail-on-warnings",
     "bmux_tui_runtime/fail-on-warnings",
 ]
 

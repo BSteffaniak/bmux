@@ -80,6 +80,7 @@ fail-on-warnings = [
     "bmux_client/fail-on-warnings",
     "bmux_config/fail-on-warnings",
     "bmux_connections_plugin/fail-on-warnings",
+    "bmux_tui/fail-on-warnings",
 ]
 
 [dev-dependencies]

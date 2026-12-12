@@ -49,6 +49,7 @@ fail-on-warnings = [
 
 # Feature groups
 all = [
+    "bmux_tui_components?/all",
     "cli",
     "client",
     "core",
@@ -70,6 +71,6 @@ plugin_sdk        = ["dep:bmux_plugin_sdk"]
 sandbox_harness   = ["dep:bmux_sandbox_harness"]
 server            = ["dep:bmux_server"]
 terminal_protocol = ["dep:bmux_terminal_protocol"]
-tui               = ["dep:bmux_tui"]
+tui               = ["bmux_plugin?/tui", "dep:bmux_tui"]
 tui_components    = ["tui", "dep:bmux_tui_components"]
 tui_runtime       = ["tui", "dep:bmux_tui_runtime"]

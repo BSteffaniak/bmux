@@ -28,4 +28,4 @@ bterm_native_platform = { workspace = true, features = ["renderer-adapter"] }
 
 [features]
 default          = []
-fail-on-warnings = []
+fail-on-warnings = ["bmux_tui/fail-on-warnings"]

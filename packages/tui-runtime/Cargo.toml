@@ -72,6 +72,7 @@ default = ["all-protocols", "terminal-io"]
 fail-on-warnings = [
     "bmux_image?/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
+    "bmux_terminal_protocol/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_wipe/fail-on-warnings",
 ]
@@ -81,7 +82,7 @@ image-sixel = ["images", "bmux_image/sixel"]
 images = ["dep:bmux_image"]
 terminal-io = ["bmux_tui/terminal-io"]
 # Deterministic `testing::ProgramHarness` for downstream test builds. Not for production.
-testing = []
+testing = ["bmux_tui/testing"]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

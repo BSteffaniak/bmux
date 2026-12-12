@@ -148,11 +148,13 @@ web-time = { workspace = true }
 default = []
 fail-on-warnings = [
     "bmux_arrange?/fail-on-warnings",
+    "bmux_cell_geometry?/fail-on-warnings",
     "bmux_color/fail-on-warnings",
     "bmux_keyboard?/fail-on-warnings",
     "bmux_terminal_grid?/fail-on-warnings",
     "bmux_text_edit?/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
+    "bmux_unicode_segmentation?/fail-on-warnings",
 ]
 
 # Individual components. Composed controls enable their implementation prerequisites.

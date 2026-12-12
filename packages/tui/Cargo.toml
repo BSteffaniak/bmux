@@ -50,13 +50,22 @@ proptest          = { workspace = true }
 [features]
 default = []
 fail-on-warnings = [
+    "bmux_cell_geometry/fail-on-warnings",
     "bmux_color/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
+    "bmux_raster/fail-on-warnings",
     "bmux_terminal?/fail-on-warnings",
+    "bmux_terminal_protocol/fail-on-warnings",
     "bmux_text_edit/fail-on-warnings",
+    "bmux_unicode_segmentation/fail-on-warnings",
     "bmux_wipe/fail-on-warnings",
 ]
-serde = ["dep:serde", "bmux_keyboard/serde", "bmux_text_edit/serde"]
+serde = [
+    "bmux_color/serde",
+    "bmux_keyboard/serde",
+    "bmux_text_edit/serde",
+    "dep:serde",
+]
 terminal-io = ["dep:bmux_terminal", "dep:switchy_async"]
 # Frame snapshots (`snapshot`) for downstream test builds. Not for production.
 testing = []
