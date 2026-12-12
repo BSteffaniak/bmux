@@ -77,8 +77,13 @@ virtualized document exceed terminal coordinate limits. Conversion to terminal
 rectangles happens only where content intersects a visible boundary.
 
 Nested components use local coordinates. `PaintCx` and `EventCx` carry the
-current translation and effective clip. Every projected channel follows the
-same transform and clip:
+current projection (`bmux_tui::projection::Projection`, reported by their
+`projection()`) and effective clip. The projection is one value for painting,
+input and metadata: an integer translation, kept as integers (the fast path),
+or a uniform scale, affine map or homography. `PaintCx::paint_projected` paints
+a subtree through any projection (directly for an integer translation,
+recorded and resampled otherwise) and `EventCx::with_projection` routes events
+through one. Every projected channel follows the same transform and clip:
 
 - cells and wide glyph continuations;
 - cursor ownership and visibility;
@@ -199,7 +204,10 @@ flips) and projective projections onto the cell grid:
 - `PictureMapping` (returned by the draw, or `PaintCx::picture_mapping`
   without drawing) is the inverse mapping for input: `to_local`,
   `forward_mouse` and `hit_test` take a terminal cell to the picture cell drawn
-  there, and `to_terminal` takes a picture cell to the cell showing it.
+  there, and `to_terminal` takes a picture cell to the cell showing it. All of
+  it is computed through one projection from picture to terminal cells
+  (`terminal_projection`), which `EventCx::with_projection` also routes
+  through.
 - `Picture::thumbnail(size, options)` records a picture fitted to a target
   cell size: the plane's `thumbnail` detail level.
 - Results are deterministic: IEEE basic operations and fused multiply-adds

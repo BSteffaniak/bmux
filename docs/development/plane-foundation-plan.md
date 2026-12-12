@@ -438,7 +438,7 @@ F2 makes `bmux_tui::projection::Projection` the one value all of them use, keeps
 translation as the fast path, and changes no output: every frame snapshot, picture replay check,
 parity fixture and resampler test is unchanged.
 
-### Encoding
+### F2 encoding
 
 A projection maps a local point `p` to `M·(p − pre) + post`:
 
@@ -472,11 +472,12 @@ bit for bit: `PictureMapping`'s `M⁻¹(t − origin)` and `M(p) + origin`, and 
   grows) and `child(dx, dy)` (a whole-cell translation followed by the projection, for a child
   placed at `(dx, dy)`: `pre` shrinks) are exact and infallible and never change the class.
   `then` multiplies the combined matrices, as before; the result has no parts. `inverse` inverts
-  the kernel as before and swaps the parts (`pre` becomes `post`), so a camera's inverse evaluates
-  as `to_world` does.
+  the kernel as before and swaps the parts (`pre` becomes `post`), so pivots and offsets stay
+  exact through it. (`apply_inverse`, not `inverse().apply`, is the exact inverse formula, as
+  before F2.)
 - **Size.** Thirteen `f64` and two class bytes: 112 bytes, `Copy`. Nothing stores one per cell.
 
-### Fast path
+### F2 fast path
 
 Integer translation stays integers wherever it is hot:
 
@@ -492,7 +493,7 @@ Integer translation stays integers wherever it is hot:
   uniform-scale formula with no projection built per point, and a property test checks them bit
   for bit against `PlaneState::projection()`.
 
-### API changes
+### F2 API changes
 
 - `bmux_tui::projection::Projection`: added `offset` (`const`), `offset_by`, `child`,
   `scale_from(scale, from, to)` (the uniform scale about a pivot `from` placed at `to`, a camera's
@@ -518,14 +519,22 @@ Integer translation stays integers wherever it is hot:
   `Projection` implements `WorldToScreen`, so connectors, items, zones and labels can be drawn
   through any projection.
 
-### Migration
+### F2 migration
 
 Every changed signature was searched for across the workspace. `PictureMapping::projection()`
 callers (the resample showcase and its frame test) read `.class()`, which works on the value. No
 caller used `Projection::matrix()` in a `const` context. `PaintCx`, `EventCx::with_transform`,
 `EventCx::with_child` and `GridTransform` keep their signatures, so the CLI, attach pipeline and
-plugins compile unchanged. The resample showcase routes clicks through
-`EventCx::with_projection` instead of forwarding events through the mapping by hand.
+plugins compile unchanged.
+
+The resample showcase still forwards clicks through `PictureMapping::forward_mouse`. Routing them
+through `EventCx::with_projection` instead was tried and reverted: under its rotation a table's
+rows have overlapping covering rectangles, so a component that finds the row under the pointer
+by rectangle picks the wrong one (`a_click_through_the_rotation_reaches_the_same_row` caught it).
+On an axis-aligned grid the rectangles are the sampled cells and routing through the projection
+is exact (tested against the registered hit regions); under rotation, skew or perspective,
+components that hit-test by rectangle need events localized first, while `local_point` is exact
+under every class.
 
 ## F3: pictures
 
