@@ -301,6 +301,22 @@ impl Component for Scene<'_, '_> {
                 surface,
                 view: &placed.view,
             };
+            if let Some([dx, dy]) = placed.view.projection().translation()
+                && let Ok(dx) = i32::try_from(dx)
+            {
+                // Seen head-on at scale one: painted where it lands (exactly what drawing its
+                // picture there draws), as a child with its own cache entry, so the world's
+                // picture holds no nested picture and stays cacheable.
+                // Laid out without the frame's clock (reading it would keep the world's
+                // picture from being reused); a surface's size does not depend on time.
+                let node = source.layout(Constraints::tight(surface.size), &mut LayoutCx::new());
+                for clip in &placed.clips {
+                    cx.with_child(0, 0, LocalRect::terminal(*clip), |cx| {
+                        cx.paint_retained_at(&source, dx, dy, &node);
+                    });
+                }
+                continue;
+            }
             let Ok(picture) = cx.record_component_retained(&source, surface.size) else {
                 continue;
             };
