@@ -321,18 +321,22 @@ impl TextBindings {
     /// Replace every stroke bound to `action`; an empty slice unbinds it.
     ///
     /// Duplicate strokes within `strokes` are kept once, in first-seen order.
+    /// Strokes are stored in binding notation ([`KeyStroke::binding`]), so a
+    /// shifted letter matches whether it arrives as `J` or `j` with Shift.
     pub fn set(&mut self, action: TextEditAction, strokes: &[KeyStroke]) {
         let slot = &mut self.strokes[action as usize];
         slot.clear();
         for stroke in strokes {
-            if !slot.contains(stroke) {
-                slot.push(*stroke);
+            let stroke = stroke.binding();
+            if !slot.contains(&stroke) {
+                slot.push(stroke);
             }
         }
     }
 
     /// Remove `stroke` from every action it is bound to.
     pub fn unbind_stroke(&mut self, stroke: KeyStroke) {
+        let stroke = stroke.binding();
         for slot in &mut self.strokes {
             slot.retain(|bound| *bound != stroke);
         }
@@ -343,6 +347,7 @@ impl TextBindings {
     /// Returns `None` when the stroke is unbound or bound to several actions.
     #[must_use]
     pub fn resolve(&self, stroke: KeyStroke) -> Option<TextEditAction> {
+        let stroke = stroke.binding();
         let mut matches = self.iter().filter(|(_, strokes)| strokes.contains(&stroke));
         let (action, _) = matches.next()?;
         matches.next().is_none().then_some(action)
@@ -404,6 +409,9 @@ pub const fn command_for_key(
     profile: TextInputProfile,
     boundary_policy: TextBoundaryPolicy,
 ) -> Option<TextEditCommand> {
+    // Match letters in binding notation (`j` + Shift) whichever notation the
+    // stroke arrived in; insertion restores the typed case.
+    let stroke = stroke.binding();
     let mods = stroke.modifiers;
 
     if !mods.ctrl && !mods.alt && !mods.super_key && !mods.hyper && !mods.meta {
@@ -755,6 +763,46 @@ mod tests {
         assert!(empty.iter().all(|(_, strokes)| strokes.is_empty()));
         assert_eq!(empty.iter().count(), TextEditAction::ALL.len());
         assert_eq!(empty.resolve(ctrl_a), None);
+    }
+
+    #[test]
+    fn shifted_letters_match_in_typed_and_binding_notation() {
+        let bindings = TextBindings::default();
+        let keymap = TextKeymap::default();
+        for letter in ['z', 'Z'] {
+            assert_eq!(
+                bindings.resolve(stroke(KeyCode::Char(letter), CTRL_SHIFT)),
+                Some(TextEditAction::Redo),
+                "{letter}"
+            );
+        }
+        for letter in ['b', 'B'] {
+            assert_eq!(
+                keymap.command_for_key(stroke(KeyCode::Char(letter), ALT_SHIFT)),
+                Some(TextEditCommand::Move(TextMotion::WordLeft)),
+                "{letter}"
+            );
+            assert_eq!(
+                keymap.command_for_key(stroke(KeyCode::Char(letter), SHIFT)),
+                Some(TextEditCommand::Insert('B')),
+                "{letter}"
+            );
+            assert_eq!(
+                typed_char_for_key(stroke(KeyCode::Char(letter), SHIFT)),
+                Some('B')
+            );
+        }
+        let mut custom = TextBindings::empty();
+        custom.set(
+            TextEditAction::SelectAll,
+            &[stroke(KeyCode::Char('A'), CTRL_SHIFT)],
+        );
+        assert_eq!(
+            custom.resolve(stroke(KeyCode::Char('a'), CTRL_SHIFT)),
+            Some(TextEditAction::SelectAll)
+        );
+        custom.unbind_stroke(stroke(KeyCode::Char('A'), CTRL_SHIFT));
+        assert_eq!(custom.strokes(TextEditAction::SelectAll), []);
     }
 
     #[test]

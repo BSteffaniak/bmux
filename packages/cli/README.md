@@ -329,6 +329,11 @@ Attach UI defaults (user-overridable via keybindings):
 - `Ctrl-A [`: enter scrollback mode for the focused pane
 - scrollback mode: arrows or `h/j/k/l` move the cursor, `v` starts selection, `y` copies selection, `Enter` copies selection and exits (or just exits if nothing is selected), `PageUp/PageDown` page, `Ctrl-Y/Ctrl-E` line-scroll the viewport, `g/G` top/bottom, `Ctrl-A ]` or `Esc` cancel selection / exit
 
+Key names are case-insensitive: write a shifted letter as `shift+g`
+(`G` alone means `g`). A binding matches the key however the terminal
+reports it, whether as the lowercase letter with Shift or as the uppercase
+letter typed; help and hints show it as `G`.
+
 Prefix timeout behavior is configurable under `[keybindings]`:
 
 - omit both `timeout_profile` and `timeout_ms` to keep prefix mode active indefinitely

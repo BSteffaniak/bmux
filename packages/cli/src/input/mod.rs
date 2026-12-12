@@ -964,7 +964,14 @@ fn pending_bytes(pending: PendingChord) -> Vec<u8> {
     bytes
 }
 
+/// `strokes` in binding notation, the form parsed chords take, so a binding
+/// such as `shift+j` matches Shift+J whether it arrives as `j` or `J`.
+fn binding_notation(strokes: &[KeyStroke]) -> Vec<KeyStroke> {
+    strokes.iter().map(|stroke| stroke.binding()).collect()
+}
+
 fn find_exact(bindings: &[KeyBinding], strokes: &[KeyStroke]) -> Option<RuntimeAction> {
+    let strokes = binding_notation(strokes);
     bindings
         .iter()
         .find(|binding| binding.chord == strokes)
@@ -1015,12 +1022,15 @@ pub fn primary_binding_for_sets<const N: usize>(
 }
 
 fn has_any_prefix(bindings: &[KeyBinding], strokes: &[KeyStroke]) -> bool {
+    let strokes = binding_notation(strokes);
     bindings
         .iter()
-        .any(|binding| binding.chord.starts_with(strokes))
+        .any(|binding| binding.chord.starts_with(&strokes))
 }
 
 fn has_longer_prefix(bindings: &[KeyBinding], strokes: &[KeyStroke]) -> bool {
+    let strokes = binding_notation(strokes);
+    let strokes = strokes.as_slice();
     bindings
         .iter()
         .any(|binding| binding.chord.len() > strokes.len() && binding.chord.starts_with(strokes))
@@ -1165,6 +1175,7 @@ pub fn display_stroke(stroke: &KeyStroke) -> String {
 
 #[must_use]
 pub fn stroke_to_string(stroke: &KeyStroke) -> String {
+    let stroke = stroke.binding();
     let mut parts = Vec::new();
     if stroke.modifiers.ctrl {
         parts.push("ctrl".to_string());
@@ -1409,6 +1420,38 @@ mod tests {
         assert_eq!(
             processor.process_chunk(&[0x01, b'q']),
             vec![RuntimeAction::Quit]
+        );
+    }
+
+    #[test]
+    fn shifted_bindings_match_typed_and_binding_notation() {
+        use bmux_keyboard::{KeyCode as Code, KeyStroke, Modifiers};
+        let keymap = Keymap::default_runtime();
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let prefix = bmux_keyboard::parse_key_stroke("ctrl+a").unwrap();
+        for letter in ['c', 'C'] {
+            let chord = [prefix, KeyStroke::with_modifiers(Code::Char(letter), shift)];
+            assert_eq!(
+                keymap.exact_action(&chord),
+                Some(RuntimeAction::PluginCommand {
+                    plugin_id: "bmux.sessions".to_string(),
+                    command_name: "new-session".to_string(),
+                    args: Vec::new(),
+                }),
+                "{letter}"
+            );
+            assert!(keymap.has_any_prefix(&chord[..1]));
+        }
+        assert_eq!(
+            super::stroke_to_string(&KeyStroke::with_modifiers(Code::Char('G'), shift)),
+            "shift+g"
+        );
+        assert_eq!(
+            super::display_stroke(&KeyStroke::with_modifiers(Code::Char('G'), shift)),
+            "G"
         );
     }
 
