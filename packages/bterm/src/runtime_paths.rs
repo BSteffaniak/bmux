@@ -449,7 +449,8 @@ mod tests {
         let long = (0..30).fold(PathBuf::from("/long-checkout"), |path, _| {
             path.join("long-directory")
         });
-        let long = RuntimeRoots::managed_for_boot(long, "0123456789abcdef0123456789abcdef").unwrap();
+        let long =
+            RuntimeRoots::managed_for_boot(long, "0123456789abcdef0123456789abcdef").unwrap();
         assert!(long.runtime_dir.join("server.sock").as_os_str().len() > 108);
         assert_ne!(first.data_dir, other.data_dir);
         assert_ne!(first.state_dir, other.state_dir);

@@ -1564,16 +1564,17 @@ impl RealAttachTerminal {
         )
         .context("failed starting terminal writer")?;
         Ok(Self {
-            terminal: bmux_attach_pipeline::terminal::TerminalIo::new_with_pointer_tmux_passthrough(
-                output,
-                pointer_tmux_passthrough_enabled(
-                    std::env::var("TMUX").ok().as_deref(),
-                    std::env::var("BMUX_POINTER_SHAPE_TMUX_PASSTHROUGH")
-                        .ok()
-                        .as_deref(),
-                ),
-            )
-            .with_input_thread_init(super::super::priority::elevate_current_thread_interactive),
+            terminal:
+                bmux_attach_pipeline::terminal::TerminalIo::new_with_pointer_tmux_passthrough(
+                    output,
+                    pointer_tmux_passthrough_enabled(
+                        std::env::var("TMUX").ok().as_deref(),
+                        std::env::var("BMUX_POINTER_SHAPE_TMUX_PASSTHROUGH")
+                            .ok()
+                            .as_deref(),
+                    ),
+                )
+                .with_input_thread_init(super::super::priority::elevate_current_thread_interactive),
             startup_probe: None,
             embedder_frontend: None,
         })
@@ -12942,14 +12943,15 @@ fn local_presentation_fingerprint(
         1_u8.hash(&mut hasher);
         index.hash(&mut hasher);
         context.name.as_deref().hash(&mut hasher);
-    } else if let Some((index, context)) = view_state
-        .cached_contexts
-        .iter()
-        .enumerate()
-        .find(|(_, context)| {
-            context_session_id(&view_state.cached_context_session_bindings, context.id)
-                == Some(view_state.attached_id)
-        })
+    } else if let Some((index, context)) =
+        view_state
+            .cached_contexts
+            .iter()
+            .enumerate()
+            .find(|(_, context)| {
+                context_session_id(&view_state.cached_context_session_bindings, context.id)
+                    == Some(view_state.attached_id)
+            })
     {
         2_u8.hash(&mut hasher);
         index.hash(&mut hasher);
@@ -14588,7 +14590,9 @@ fn can_use_content_only_render_fast_path(
     if !view_state
         .last_presented_geometry
         .as_ref()
-        .is_some_and(|prev| prev.matches_no_overlays((geometry.cols, geometry.rows), &layout_state.scene))
+        .is_some_and(|prev| {
+            prev.matches_no_overlays((geometry.cols, geometry.rows), &layout_state.scene)
+        })
     {
         return false;
     }
@@ -14921,9 +14925,11 @@ fn render_attach_frame_inner(
             };
             let current_prompt_overlay_surface = view_state.prompt.overlay_surface(geometry);
             // Help is a view of its own: it is told what it shows, and where.
-            view_state
-                .host_views
-                .sync_help(help_lines, geometry, &component_theme(runtime_appearance));
+            view_state.host_views.sync_help(
+                help_lines,
+                geometry,
+                &component_theme(runtime_appearance),
+            );
             let prompt_overlay_render = if view_state.prompt.is_active() {
                 let extensions = view_state
                     .prepared_extensions
@@ -16216,17 +16222,21 @@ async fn hydrate_attach_structured_grid_snapshots_inner(
     }
     let zoom_execution_tokens = zoom_execution_tokens(client, view_state, &pane_ids).await;
     let max_rows_per_pane = attach_grid_snapshot_max_rows_for_panes(view_state, &pane_ids);
-    let use_pointer_grid =
-        match pointer_grid_available_cached(client, &mut view_state.pointer_grid_available).await {
-            Ok(available) => available,
-            Err(error) => {
-                switchy_log::debug!(%error, "structured pane grid snapshot unavailable; pane rendering will wait for structured state");
-                if overlap_viewport_owner_refresh {
-                    super::viewport_owner::refresh(client, view_state).await;
-                }
-                return Ok(BTreeSet::new());
+    let use_pointer_grid = match pointer_grid_available_cached(
+        client,
+        &mut view_state.pointer_grid_available,
+    )
+    .await
+    {
+        Ok(available) => available,
+        Err(error) => {
+            switchy_log::debug!(%error, "structured pane grid snapshot unavailable; pane rendering will wait for structured state");
+            if overlap_viewport_owner_refresh {
+                super::viewport_owner::refresh(client, view_state).await;
             }
-        };
+            return Ok(BTreeSet::new());
+        }
+    };
     let snapshots_fut = start_attach_pane_grid_snapshot_state_streaming(
         client,
         use_pointer_grid,
@@ -17811,8 +17821,8 @@ fn schedule_remote_clipboard_sync(
         "remote clipboard local payload read scheduled off hot path"
     );
     let task = switchy_async::task::spawn_blocking(move || {
-        let read_result =
-            bmux_clipboard::read_payload_detailed(prefer_image).map_err(|error| error.to_string())?;
+        let read_result = bmux_clipboard::read_payload_detailed(prefer_image)
+            .map_err(|error| error.to_string())?;
         let source = read_result.source.as_str().to_string();
         let attempts = read_result.report.attempts_summary();
         let payload = read_result.payload;
@@ -17861,7 +17871,12 @@ async fn complete_remote_clipboard_sync(
         trigger = pending.trigger_label,
     );
     let outcome = switchy_log::Instrument::instrument(
-        complete_remote_clipboard_sync_in_span(client, view_state, &pending.sync_config, read_result),
+        complete_remote_clipboard_sync_in_span(
+            client,
+            view_state,
+            &pending.sync_config,
+            read_result,
+        ),
         span,
     )
     .await;
@@ -33452,7 +33467,10 @@ server_timeout = 2345
             &keymap,
             None,
             false,
-            TerminalGeometry { cols: 100, rows: 30 },
+            TerminalGeometry {
+                cols: 100,
+                rows: 30,
+            },
             &appearance,
         );
         assert_eq!(view_state.local_presentation_rebuilds, 4);
@@ -33464,7 +33482,10 @@ server_timeout = 2345
             &keymap,
             None,
             false,
-            TerminalGeometry { cols: 100, rows: 30 },
+            TerminalGeometry {
+                cols: 100,
+                rows: 30,
+            },
             &new_appearance,
         );
         assert_eq!(view_state.local_presentation_rebuilds, 5);
@@ -33497,11 +33518,21 @@ server_timeout = 2345
         // Setting a transient status and later letting it expire both rebuild.
         view_state.set_transient_status("hello", t0, Duration::from_millis(100));
         view_state.transient_status_presented(t0);
-        publish_attach_local_rows(&mut view_state, geometry, None, t0 + Duration::from_millis(20));
+        publish_attach_local_rows(
+            &mut view_state,
+            geometry,
+            None,
+            t0 + Duration::from_millis(20),
+        );
         assert_eq!(view_state.local_rows_rebuilds, 2);
 
         // Still active -> skipped.
-        publish_attach_local_rows(&mut view_state, geometry, None, t0 + Duration::from_millis(50));
+        publish_attach_local_rows(
+            &mut view_state,
+            geometry,
+            None,
+            t0 + Duration::from_millis(50),
+        );
         assert_eq!(view_state.local_rows_rebuilds, 2);
 
         // Expired -> cleared and rebuilt.
@@ -33664,7 +33695,10 @@ server_timeout = 2345
             &state,
             &layout,
             &damage_config,
-            TerminalGeometry { cols: 100, rows: 24 },
+            TerminalGeometry {
+                cols: 100,
+                rows: 24
+            },
         ));
 
         for mutate in [
@@ -33725,9 +33759,11 @@ server_timeout = 2345
     #[switchy_async::test]
     #[allow(clippy::too_many_lines)]
     async fn retarget_context_event_skips_redundant_layout_and_viewport_refetch_and_caches_capabilities()
-    {
+     {
         use bmux_ipc::transport::ErasedIpcStream;
-        use bmux_ipc::{Envelope, EnvelopeKind, Request, Response, ResponsePayload, decode, encode};
+        use bmux_ipc::{
+            Envelope, EnvelopeKind, Request, Response, ResponsePayload, decode, encode,
+        };
         use bmux_pane_runtime_plugin_api::{
             attach_paced_frames_v1 as PacedFrames, attach_runtime_commands as AttachCommands,
             attach_runtime_state as AttachState, attach_viewport_owner_v1 as ViewportOwner,
@@ -33847,8 +33883,11 @@ server_timeout = 2345
                                 ))
                                 .unwrap())
                             }
-                            "attach-snapshot-state" => ok(bmux_plugin_sdk::encode_service_message(
-                                &Ok::<_, AttachState::AttachStateError>(
+                            "attach-snapshot-state" => {
+                                ok(bmux_plugin_sdk::encode_service_message(&Ok::<
+                                    _,
+                                    AttachState::AttachStateError,
+                                >(
                                     AttachState::AttachSnapshot {
                                         session_id: current_session,
                                         context_id: Some(current_context),
@@ -33862,9 +33901,9 @@ server_timeout = 2345
                                         pane_mouse_protocols: Vec::new(),
                                         pane_input_modes: Vec::new(),
                                     },
-                                ),
-                            )
-                            .unwrap()),
+                                ))
+                                .unwrap())
+                            }
                             "capabilities" => ok(bmux_plugin_sdk::encode_service_message(
                                 &PointerGrid::GridCapabilities {
                                     format_versions: vec![1],
@@ -33915,8 +33954,10 @@ server_timeout = 2345
                                 .unwrap())
                             }
                             "update-layout" => {
-                                ok(bmux_plugin_sdk::encode_service_message(&Ok::<_, String>(()))
-                                    .unwrap())
+                                ok(
+                                    bmux_plugin_sdk::encode_service_message(&Ok::<_, String>(()))
+                                        .unwrap(),
+                                )
                             }
                             "subscribe" => {
                                 let req: PacedFrames::client::SubscribeRequest =
@@ -33935,14 +33976,17 @@ server_timeout = 2345
                                 ))
                                 .unwrap())
                             }
-                            "attach-pane-images" => ok(bmux_plugin_sdk::encode_service_message(
-                                &Ok::<_, AttachState::AttachStateError>(
+                            "attach-pane-images" => {
+                                ok(bmux_plugin_sdk::encode_service_message(&Ok::<
+                                    _,
+                                    AttachState::AttachStateError,
+                                >(
                                     AttachState::AttachPaneImages {
                                         encoded: b"[]".to_vec(),
                                     },
-                                ),
-                            )
-                            .unwrap()),
+                                ))
+                                .unwrap())
+                            }
                             other => Response::Err(bmux_ipc::ErrorResponse {
                                 code: bmux_ipc::ErrorCode::NotFound,
                                 message: format!("unexpected operation: {other}"),
@@ -33982,14 +34026,21 @@ server_timeout = 2345
         let mut input_processor = InputProcessor::new(attach_keymap_from_config(&config), false);
 
         // First tab switch via ContextEvent::SessionActiveContextChanged.
-        let event = bmux_contexts_plugin_api::contexts_events::ContextEvent::SessionActiveContextChanged {
-            session_id: first_session,
-            context_id: first_context,
-            initiator_client_id: Some(self_client_id),
-        };
-        handle_context_event_forwarded(&mut client, &mut view_state, &event, self_client_id, &config)
-            .await
-            .expect("first retarget should succeed");
+        let event =
+            bmux_contexts_plugin_api::contexts_events::ContextEvent::SessionActiveContextChanged {
+                session_id: first_session,
+                context_id: first_context,
+                initiator_client_id: Some(self_client_id),
+            };
+        handle_context_event_forwarded(
+            &mut client,
+            &mut view_state,
+            &event,
+            self_client_id,
+            &config,
+        )
+        .await
+        .expect("first retarget should succeed");
 
         assert_eq!(view_state.attached_id, first_session);
         assert_eq!(view_state.attached_context_id, Some(first_context));
@@ -34024,7 +34075,10 @@ server_timeout = 2345
         );
         assert!(!view_state.dirty.layout_needs_refresh);
         assert!(!pane_output_pending);
-        assert_eq!(view_state.last_attach_view_revision, Some((first_session, 1)));
+        assert_eq!(
+            view_state.last_attach_view_revision,
+            Some((first_session, 1))
+        );
 
         // A subsequent real AttachViewChanged (higher revision) still triggers a refresh.
         let _ = handle_pane_runtime_plugin_event(
@@ -34069,7 +34123,9 @@ server_timeout = 2345
                 "current-viewport-owner must be called once per retarget, not duplicated: {ops:?}"
             );
             assert_eq!(
-                ops.iter().filter(|op| op.as_str() == "capabilities").count(),
+                ops.iter()
+                    .filter(|op| op.as_str() == "capabilities")
+                    .count(),
                 1,
                 "pointer-grid capabilities should be probed once on first tab switch: {ops:?}"
             );
@@ -34103,7 +34159,9 @@ server_timeout = 2345
         {
             let ops = operations.lock().unwrap().clone();
             assert_eq!(
-                ops.iter().filter(|op| op.as_str() == "capabilities").count(),
+                ops.iter()
+                    .filter(|op| op.as_str() == "capabilities")
+                    .count(),
                 1,
                 "second tab switch must reuse cached pointer_grid_available: {ops:?}"
             );
@@ -34158,9 +34216,11 @@ server_timeout = 2345
             context_id: Some(Uuid::from_u128(502)),
             can_write: true,
         });
-        state.presentation_extensions.register(Arc::new(CountingExtension {
-            refreshes: Arc::clone(&refreshes),
-        }));
+        state
+            .presentation_extensions
+            .register(Arc::new(CountingExtension {
+                refreshes: Arc::clone(&refreshes),
+            }));
 
         // First call populates cache (1 refresh); steady-state keystroke checks
         // reuse the cached slice without calling `refresh_state()` again.
@@ -34180,9 +34240,11 @@ server_timeout = 2345
 
         // Registering another extension invalidates the cache.
         let second_refreshes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        state.presentation_extensions.register(Arc::new(CountingExtension {
-            refreshes: Arc::clone(&second_refreshes),
-        }));
+        state
+            .presentation_extensions
+            .register(Arc::new(CountingExtension {
+                refreshes: Arc::clone(&second_refreshes),
+            }));
         assert_eq!(attach_input_hooks_cached(&mut state), []);
         assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 3);
         assert_eq!(

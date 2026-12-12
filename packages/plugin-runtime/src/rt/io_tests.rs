@@ -649,7 +649,9 @@ async fn dynamic_hand_off_local_pipes_both_ways(shim: bool) {
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     // A probe finds pipes where a hand-off would, and closes its own at once.
     let before = host.io_object_count();
-    super::io::probe_hand_off(client.io_route(61)).await.unwrap();
+    super::io::probe_hand_off(client.io_route(61))
+        .await
+        .unwrap();
     assert_eq!(host.io_object_count(), before, "the probe's pipe is closed");
     assert!(super::io::probe_hand_off(client.io_route(0)).await.is_err());
     // Teardown releases the scope's remaining pipe objects.

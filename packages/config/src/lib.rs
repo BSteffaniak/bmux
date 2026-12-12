@@ -5578,19 +5578,13 @@ timeout_profile = "missing"
         assert!(!config.performance.scheduling.isolate_pane_children);
         assert!(!config.performance.scheduling.systemd_scope);
 
-        std::fs::write(
-            &path,
-            "[performance.scheduling]\nnice_adjustment = -99\n",
-        )
-        .expect("write too-low nice config");
+        std::fs::write(&path, "[performance.scheduling]\nnice_adjustment = -99\n")
+            .expect("write too-low nice config");
         let low = BmuxConfig::load_from_path(&path).expect("clamp low nice");
         assert_eq!(low.performance.scheduling.nice_adjustment, -20);
 
-        std::fs::write(
-            &path,
-            "[performance.scheduling]\nnice_adjustment = 15\n",
-        )
-        .expect("write positive nice config");
+        std::fs::write(&path, "[performance.scheduling]\nnice_adjustment = 15\n")
+            .expect("write positive nice config");
         let high = BmuxConfig::load_from_path(&path).expect("clamp positive nice");
         assert_eq!(high.performance.scheduling.nice_adjustment, 0);
 

@@ -509,7 +509,10 @@ impl Arg {
         self.value_names
             .get(position)
             .or_else(|| self.value_names.last())
-            .map_or_else(|| self.value_name_or_id(), |name| std::borrow::Cow::Borrowed(name))
+            .map_or_else(
+                || self.value_name_or_id(),
+                |name| std::borrow::Cow::Borrowed(name),
+            )
     }
 
     pub(crate) fn in_group(&self, group: &str) -> bool {

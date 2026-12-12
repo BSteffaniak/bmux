@@ -1033,14 +1033,21 @@ mod tests {
         let path = directory.path();
         assert_eq!(super::unique_wayland_display(path), None);
         std::fs::write(path.join("wayland-0"), "not a socket").unwrap();
-        let _unrelated = UnixListener::bind(bmux_socket_path::address(&path.join("wayland-1-swww-daemon.sock")).unwrap()).unwrap();
+        let _unrelated = UnixListener::bind(
+            bmux_socket_path::address(&path.join("wayland-1-swww-daemon.sock")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(super::unique_wayland_display(path), None);
-        let _display = UnixListener::bind(bmux_socket_path::address(&path.join("wayland-1")).unwrap()).unwrap();
+        let _display =
+            UnixListener::bind(bmux_socket_path::address(&path.join("wayland-1")).unwrap())
+                .unwrap();
         assert_eq!(
             super::unique_wayland_display(path),
             Some("wayland-1".into())
         );
-        let _other_display = UnixListener::bind(bmux_socket_path::address(&path.join("wayland-2")).unwrap()).unwrap();
+        let _other_display =
+            UnixListener::bind(bmux_socket_path::address(&path.join("wayland-2")).unwrap())
+                .unwrap();
         assert_eq!(super::unique_wayland_display(path), None);
     }
 
@@ -1050,7 +1057,10 @@ mod tests {
         use std::os::unix::{fs::symlink, net::UnixListener};
 
         let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let _socket = UnixListener::bind(bmux_socket_path::address(&directory.path().join("other-socket")).unwrap()).unwrap();
+        let _socket = UnixListener::bind(
+            bmux_socket_path::address(&directory.path().join("other-socket")).unwrap(),
+        )
+        .unwrap();
         symlink("other-socket", directory.path().join("wayland-1")).unwrap();
         assert_eq!(super::unique_wayland_display(directory.path()), None);
     }
@@ -1080,7 +1090,10 @@ mod tests {
             return;
         }
         let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let _socket = UnixListener::bind(bmux_socket_path::address(&directory.path().join("wayland-1")).unwrap()).unwrap();
+        let _socket = UnixListener::bind(
+            bmux_socket_path::address(&directory.path().join("wayland-1")).unwrap(),
+        )
+        .unwrap();
         let command = directory.path().join("wl-copy");
         std::fs::write(
             &command,
@@ -1278,7 +1291,10 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        let _socket = UnixListener::bind(bmux_socket_path::address(&directory.path().join("wayland-1")).unwrap()).unwrap();
+        let _socket = UnixListener::bind(
+            bmux_socket_path::address(&directory.path().join("wayland-1")).unwrap(),
+        )
+        .unwrap();
         assert!(
             child()
                 .env(EXPECTED, "wayland-1")
@@ -1353,7 +1369,10 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        let _other_socket = UnixListener::bind(bmux_socket_path::address(&directory.path().join("wayland-2")).unwrap()).unwrap();
+        let _other_socket = UnixListener::bind(
+            bmux_socket_path::address(&directory.path().join("wayland-2")).unwrap(),
+        )
+        .unwrap();
         assert!(
             child()
                 .env(EXPECTED, "unavailable")

@@ -4,13 +4,13 @@ categories  = ["rendering", "web-programming"]
 description = "HTML and CSS laid out on a terminal cell grid behind replaceable engine seams"
 edition     = { workspace = true }
 # Third-party conformance bundles are test fixtures, not part of the crate.
-exclude     = ["tests/libraries"]
-keywords    = ["bmux", "html", "layout", "terminal"]
-license     = { workspace = true }
-name        = "bmux_html"
-readme      = "README.md"
-repository  = { workspace = true }
-version     = { workspace = true }
+exclude    = ["tests/libraries"]
+keywords   = ["bmux", "html", "layout", "terminal"]
+license    = { workspace = true }
+name       = "bmux_html"
+readme     = "README.md"
+repository = { workspace = true }
+version    = { workspace = true }
 
 [package.metadata.cargo-machete]
 # Enabled only for its `logging` feature (see the dependency's comment).
@@ -76,7 +76,7 @@ resvg = [
 ]
 # Page scripts on QuickJS, bound to the seam traits (any backend).
 quickjs = ["dep:bmux_fonts", "dep:bmux_raster", "dep:rquickjs", "dep:skrifa"]
-serde = ["bmux_html_models/serde"]
+serde   = ["bmux_html_models/serde"]
 # The deterministic in-memory backend consumers test against.
 simulator = []
 # Scripted <canvas> (Canvas 2D) drawn with vello_cpu.

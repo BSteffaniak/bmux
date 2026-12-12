@@ -495,9 +495,7 @@ impl StartupOwnership {
                 switchy_async::net::UnixStream::connect(bmux_socket_path::address(&self.socket)?)
                     .await
             };
-            match switchy_async::time::timeout(std::time::Duration::from_millis(500), probe)
-            .await
-            {
+            match switchy_async::time::timeout(std::time::Duration::from_millis(500), probe).await {
                 Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
                 Ok(Err(error)) => {
                     return Err(error).context("endpoint state uncertain; refusing reclamation");

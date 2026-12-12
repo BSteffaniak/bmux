@@ -13,9 +13,9 @@ version     = { workspace = true }
 [dependencies]
 async-trait = { workspace = true, optional = true }
 bmux_socket_path = { workspace = true }
-iroh-base   = { workspace = true, optional = true, features = ["key", "relay"] }
-serde       = { workspace = true, features = ["derive"] }
-serde_json  = { workspace = true }
+iroh-base = { workspace = true, optional = true, features = ["key", "relay"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 switchy_async = { workspace = true, features = [
     "io",
     "macros",
@@ -34,7 +34,7 @@ switchy_log = { workspace = true }
 # packaging: its core runs on whichever runtime the image selects, so a
 # dynamic plugin gets it without Tokio. Its iroh backend is added below for
 # images that drive endpoints.
-switchy_p2p = { workspace = true, optional = true, features = ["serde"] }
+switchy_p2p  = { workspace = true, optional = true, features = ["serde"] }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]

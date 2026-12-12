@@ -58,7 +58,9 @@ fn try_cleanup(root: &Path) -> std::io::Result<()> {
                 {
                     return Err(std::io::Error::other("fixture endpoint ownership changed"));
                 }
-                match bmux_socket_path::address(&socket).and_then(std::os::unix::net::UnixStream::connect) {
+                match bmux_socket_path::address(&socket)
+                    .and_then(std::os::unix::net::UnixStream::connect)
+                {
                     Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
                     _ => return Err(std::io::Error::other("fixture endpoint live or uncertain")),
                 }

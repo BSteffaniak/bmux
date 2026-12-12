@@ -345,10 +345,9 @@ mod unix {
                 continue;
             }
             let path = entry.path();
-            let is_link = fs::symlink_metadata(&path)
-                .is_ok_and(|metadata| metadata.file_type().is_symlink());
-            let dangling =
-                matches!(fs::metadata(&path), Err(error) if error.kind() == io::ErrorKind::NotFound);
+            let is_link =
+                fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink());
+            let dangling = matches!(fs::metadata(&path), Err(error) if error.kind() == io::ErrorKind::NotFound);
             if is_link && dangling {
                 let _ = fs::remove_file(&path);
             }
@@ -477,7 +476,9 @@ mod tests {
             let listener = UnixListener::bind(&alias).unwrap();
             // The socket lives at the requested path, not in the alias root.
             let metadata = std::fs::symlink_metadata(&path).unwrap();
-            assert!(std::os::unix::fs::FileTypeExt::is_socket(&metadata.file_type()));
+            assert!(std::os::unix::fs::FileTypeExt::is_socket(
+                &metadata.file_type()
+            ));
             let client = UnixStream::connect(address(&path).unwrap()).unwrap();
             let (accepted, _) = listener.accept().unwrap();
             drop((client, accepted, listener));

@@ -1,9 +1,9 @@
 //! Command-line policy; runtime settings remain authoritative at the selected service.
+use bmux_cli_args::Parser;
 use bmux_performance_plugin_api::{performance_commands, performance_state};
 use bmux_performance_state::{PerformanceRecordingLevel, PerformanceRuntimeSettings};
 use bmux_plugin_sdk::author::Call;
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
-use bmux_cli_args::Parser;
 
 bmux_cli_args::args! {
 struct Cli {

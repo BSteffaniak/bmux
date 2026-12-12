@@ -1,6 +1,6 @@
 use crate::{diagnostics_watch, logs_tail, logs_watch};
-use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
 use bmux_cli_args::Parser;
+use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
 use std::path::Path;
 
 bmux_cli_args::args! {

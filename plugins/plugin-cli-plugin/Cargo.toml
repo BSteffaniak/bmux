@@ -11,13 +11,13 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+bmux_cli_args = { workspace = true }
 bmux_config = { workspace = true }
 bmux_error = { workspace = true }
 bmux_plugin = { workspace = true }
 bmux_plugin_schema = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
-bmux_cli_args = { workspace = true }
 moosicbox_log_watch = { workspace = true, features = [
     "persistence-json",
     "tui",

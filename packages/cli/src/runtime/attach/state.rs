@@ -770,7 +770,8 @@ pub const BACKGROUND_REPAINT_HEAVY_LOAD_IDLE_INTERVAL: Duration = Duration::from
 
 /// Minimum interval between consecutive background-only pane repaints under
 /// heavy system/render load while local user input is active (~5 fps).
-pub const BACKGROUND_REPAINT_HEAVY_LOAD_ACTIVE_INPUT_INTERVAL: Duration = Duration::from_millis(200);
+pub const BACKGROUND_REPAINT_HEAVY_LOAD_ACTIVE_INPUT_INTERVAL: Duration =
+    Duration::from_millis(200);
 
 /// Render duration above which the attach loop treats the host as under heavy
 /// load and stretches background-only repaint intervals.
@@ -877,8 +878,7 @@ impl BackgroundRepaintPacer {
         };
         let threshold_us =
             u64::try_from(BACKGROUND_REPAINT_SLOW_RENDER_THRESHOLD.as_micros()).unwrap_or(u64::MAX);
-        if duration > BACKGROUND_REPAINT_SLOW_RENDER_THRESHOLD
-            || self.ewma_render_us > threshold_us
+        if duration > BACKGROUND_REPAINT_SLOW_RENDER_THRESHOLD || self.ewma_render_us > threshold_us
         {
             self.last_heavy_load_at = Some(now);
         }

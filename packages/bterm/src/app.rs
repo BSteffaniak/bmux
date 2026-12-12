@@ -5,12 +5,12 @@
 //! UI broker. Rejected presentation retries at most three times with backoff,
 //! without acknowledging output or advancing committed interaction state.
 
+use bmux_cli_args::Parser;
 use bmux_error::{Context, Result, bail};
 use bterm_native_platform::{
     PlatformError, PlatformEvent, WindowApplication, WindowContext, WindowMetrics, WindowOptions,
 };
 use bterm_native_renderer::{NativeRenderer, RendererOptions};
-use bmux_cli_args::Parser;
 use std::path::PathBuf;
 
 use crate::runtime_selection::RuntimeSelection;

@@ -153,8 +153,8 @@ async fn clean_stop_then_restart_reclaims_only_recorded_socket() {
         switchy_async::net::UnixStream::connect(
             bmux_socket_path::address(&paths.server_socket()).unwrap(),
         )
-            .await
-            .is_ok()
+        .await
+        .is_ok()
     );
     drop(socket);
 }

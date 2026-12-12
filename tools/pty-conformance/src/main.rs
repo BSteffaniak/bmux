@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use bmux_pty::PtySize;
 use bmux_cli_args::Parser;
+use bmux_pty::PtySize;
 
 use crate::expectations::Expectations;
 use crate::suite::Suite;

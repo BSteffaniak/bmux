@@ -81,8 +81,9 @@ const fn check_envelope_payload(envelope: &Envelope) -> Result<(), FrameEncodeEr
 /// Returns an error if payload serialization fails or exceeds max size.
 pub fn encode_frame(envelope: &Envelope) -> Result<Vec<u8>, FrameEncodeError> {
     check_envelope_payload(envelope)?;
-    let mut frame =
-        Vec::with_capacity(FRAME_LEN_BYTES + ENVELOPE_HEADER_CAPACITY_HINT + envelope.payload.len());
+    let mut frame = Vec::with_capacity(
+        FRAME_LEN_BYTES + ENVELOPE_HEADER_CAPACITY_HINT + envelope.payload.len(),
+    );
     frame.extend_from_slice(&[0_u8; FRAME_LEN_BYTES]);
     bmux_codec::append_positional(envelope, &mut frame)?;
     let payload_len = frame.len() - FRAME_LEN_BYTES;

@@ -54,7 +54,8 @@ async fn competing_startups_do_not_claim_or_remove_an_unresponsive_existing_sock
     let endpoint = IpcEndpoint::unix_socket(&path);
     // Closing a listener leaves a stale socket pathname. A failed connection
     // is not authorization to unlink it or select another runtime root.
-    let existing = std::os::unix::net::UnixListener::bind(bmux_socket_path::address(&path).unwrap()).unwrap();
+    let existing =
+        std::os::unix::net::UnixListener::bind(bmux_socket_path::address(&path).unwrap()).unwrap();
     let before = std::fs::symlink_metadata(&path).unwrap();
     drop(existing);
     assert!(LocalIpcStream::connect(&endpoint).await.is_err());

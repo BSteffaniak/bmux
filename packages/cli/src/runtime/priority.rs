@@ -45,10 +45,7 @@ const PRIMARY_RUNTIME_THREAD_PREFIX: &str = "bmux-rt";
 pub fn apply_process_interactive_priority(config: &SchedulingConfig) {
     if config.mode == SchedulingMode::OsDefault {
         INTERACTIVE_SCHEDULING_ENABLED.store(false, Ordering::Relaxed);
-        switchy_log::debug!(
-            mode = "os_default",
-            "priority.process_scheduling_skipped"
-        );
+        switchy_log::debug!(mode = "os_default", "priority.process_scheduling_skipped");
         return;
     }
 
@@ -277,7 +274,8 @@ mod platform {
         // SAFETY: `limit` is a valid writable `libc::rlimit` struct.
         let res = unsafe { libc::getrlimit(libc::RLIMIT_NICE, &raw mut limit) };
         if res == 0 {
-            #[allow(clippy::useless_conversion)] // `rlim_t` is `u64` on 64-bit Linux and `u32` on 32-bit targets.
+            #[allow(clippy::useless_conversion)]
+            // `rlim_t` is `u64` on 64-bit Linux and `u32` on 32-bit targets.
             let cur = u64::from(limit.rlim_cur);
             #[allow(clippy::useless_conversion)] // `rlim_t` width varies by Linux architecture.
             let inf = u64::from(libc::RLIM_INFINITY);
@@ -334,7 +332,11 @@ mod platform {
         updated
     }
 
-    fn apply_interactive_linux(scope: &'static str, desired_nice: i8, include_runtime_workers: bool) {
+    fn apply_interactive_linux(
+        scope: &'static str,
+        desired_nice: i8,
+        include_runtime_workers: bool,
+    ) {
         let target_nice = query_rlimit_nice().and_then(|(cur, inf)| {
             clamp_nice_for_rlimit(desired_nice, cur, inf, is_effective_root())
         });
@@ -455,17 +457,11 @@ mod platform {
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod platform {
     pub(super) fn apply_process_interactive_priority(_desired_nice: i8) {
-        switchy_log::debug!(
-            scope = "process",
-            "priority.unsupported_platform_noop"
-        );
+        switchy_log::debug!(scope = "process", "priority.unsupported_platform_noop");
     }
 
     pub(super) fn elevate_current_thread_interactive(_desired_nice: i8) {
-        switchy_log::debug!(
-            scope = "thread",
-            "priority.unsupported_platform_noop"
-        );
+        switchy_log::debug!(scope = "thread", "priority.unsupported_platform_noop");
     }
 
     pub(super) fn lower_current_thread_background() {

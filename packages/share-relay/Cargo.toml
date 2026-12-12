@@ -15,15 +15,15 @@ name = "bmux-share-relay"
 path = "src/main.rs"
 
 [dependencies]
-bmux_cli_args = { workspace = true }
-bmux_error = { workspace = true }
-bmux_plugin_runtime = { workspace = true, features = ["quic"] }
-bmux_ports_gateway = { workspace = true }
-bmux_ports_model = { workspace = true }
-bmux_ports_tls = { workspace = true }
+bmux_cli_args         = { workspace = true }
+bmux_error            = { workspace = true }
+bmux_plugin_runtime   = { workspace = true, features = ["quic"] }
+bmux_ports_gateway    = { workspace = true }
+bmux_ports_model      = { workspace = true }
+bmux_ports_tls        = { workspace = true }
 bmux_remote_transport = { workspace = true }
-httparse = { workspace = true }
-rustls-pemfile = { workspace = true }
+httparse              = { workspace = true }
+rustls-pemfile        = { workspace = true }
 # The Tokio backend: the gateway then speaks Tokio's I/O traits, which the
 # relay's sockets and QUIC streams implement.
 switchy_async = { workspace = true, features = ["tokio", "io", "net"] }

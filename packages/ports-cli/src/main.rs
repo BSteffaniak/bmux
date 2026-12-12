@@ -29,10 +29,10 @@
 mod apps;
 
 use apps::Apps;
+use bmux_cli_args::Parser;
 use bmux_ports_gateway::{Router, serve_any};
 use bmux_ports_model::exposed::{Entry, Store};
 use bmux_ports_model::{Label, Route, Sharing, Transport};
-use bmux_cli_args::Parser;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;

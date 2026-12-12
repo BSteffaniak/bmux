@@ -1098,7 +1098,14 @@ mod tests {
         };
         let listed = |tabs: &[NativeTab]| {
             tabs.iter()
-                .map(|tab| (tab.name.clone(), tab.active, tab.workspace.clone(), tab.in_view))
+                .map(|tab| {
+                    (
+                        tab.name.clone(),
+                        tab.active,
+                        tab.workspace.clone(),
+                        tab.in_view,
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         let row = |name: &str, active, workspace: &str, in_view| {

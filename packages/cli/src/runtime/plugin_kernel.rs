@@ -1003,13 +1003,17 @@ impl SelectedRequestExecutor {
                         .name("bmux-host-dispatch".into())
                         .spawn(move || {
                             while let Ok(job) = receiver.recv() {
-                                debug_assert!(switchy_async::runtime::Handle::try_current().is_err());
+                                debug_assert!(
+                                    switchy_async::runtime::Handle::try_current().is_err()
+                                );
                                 // Losing a job response is explicitly uncertain, never a
                                 // reason to kill the dispatcher or replay another effect.
                                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                             }
                         })
-                        .map_err(|error| format!("selected host executor startup failed: {error}"))?;
+                        .map_err(|error| {
+                            format!("selected host executor startup failed: {error}")
+                        })?;
                     sender
                 };
                 Ok(Self {
@@ -1271,10 +1275,12 @@ impl AuthenticatedServiceInvocation {
                     Ok(bmux_ipc::Response::Err(error)) => {
                         Err(protocol(format!("authenticated request denied: {error:?}")))
                     }
-                    Ok(bmux_ipc::Response::Ok(_)) => Err(protocol(
-                        "unexpected authenticated service response".into(),
-                    )),
-                    Err(error) => Err(protocol(format!("authenticated dispatch failed: {error:#}"))),
+                    Ok(bmux_ipc::Response::Ok(_)) => {
+                        Err(protocol("unexpected authenticated service response".into()))
+                    }
+                    Err(error) => Err(protocol(format!(
+                        "authenticated dispatch failed: {error:#}"
+                    ))),
                 }
             };
             let _ = sender.send(result);
@@ -1629,11 +1635,10 @@ pub(super) fn call_host_kernel_bridge_payload(payload: &[u8]) -> Result<Vec<u8>>
             bmux_ipc::decode(payload),
             Ok(bmux_ipc::Request::CurrentStreamProvenance)
         ) {
-            let response = bmux_ipc::Response::Ok(
-                bmux_ipc::ResponsePayload::CurrentStreamProvenance {
+            let response =
+                bmux_ipc::Response::Ok(bmux_ipc::ResponsePayload::CurrentStreamProvenance {
                     provenance: context.current_stream_provenance(),
-                },
-            );
+                });
             return bmux_ipc::encode(&response)
                 .context("failed encoding kernel bridge response payload");
         }

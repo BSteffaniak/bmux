@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 bmux_attach_pipeline = { workspace = true }
 bmux_cli = { workspace = true, features = ["kitty-keyboard"] }
+bmux_cli_args = { workspace = true }
 bmux_client = { workspace = true }
 bmux_config = { workspace = true }
 bmux_error = { workspace = true }
@@ -29,7 +30,6 @@ bmux_toml = { workspace = true }
 bmux_tui = { workspace = true }
 bterm_native_platform = { workspace = true, features = ["renderer-adapter"] }
 bterm_native_renderer = { workspace = true }
-bmux_cli_args = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 switchy_async = { workspace = true, features = [

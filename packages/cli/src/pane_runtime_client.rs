@@ -168,13 +168,13 @@ fn decode_pipelined_response(
                 format!("{:?}: {}", error.code, error.message),
             ))
         }
-        bmux_ipc::Response::Ok(_) => {
-            Err(bmux_plugin_sdk::TypedDispatchClientError::unexpected_response(
+        bmux_ipc::Response::Ok(_) => Err(
+            bmux_plugin_sdk::TypedDispatchClientError::unexpected_response(
                 interface,
                 operation,
                 "expected service invoked",
-            ))
-        }
+            ),
+        ),
     }
 }
 

@@ -11,13 +11,13 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_broadcast_plugin_api = { workspace = true }
-bmux_client = { workspace = true }
-bmux_config = { workspace = true }
-bmux_keyboard = { workspace = true }
+bmux_broadcast_plugin_api    = { workspace = true }
+bmux_client                  = { workspace = true }
+bmux_config                  = { workspace = true }
+bmux_keyboard                = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
-bmux_plugin = { workspace = true }
-bmux_plugin_schema_macros = { workspace = true }
+bmux_plugin                  = { workspace = true }
+bmux_plugin_schema_macros    = { workspace = true }
 # Its dependencies run `switchy_async` on Tokio, in a dynamic build too.
 bmux_plugin_sdk = { workspace = true, features = ["dylib-tokio"] }
 bmux_presentation_state = { workspace = true }

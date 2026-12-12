@@ -1,8 +1,8 @@
 //! `bmux kiosk ...`: SSH kiosk profiles and tokens (local administration).
+use bmux_cli_args::Parser;
 use bmux_connections_admin::kiosk;
 use bmux_error::Result;
 use bmux_plugin_sdk::PluginCommandError;
-use bmux_cli_args::Parser;
 use std::sync::Arc;
 
 /// Attach with an authorized kiosk grant, provided by the CLI.
