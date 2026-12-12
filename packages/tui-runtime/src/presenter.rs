@@ -70,6 +70,17 @@ pub trait Presenter<P> {
     /// Supply caller-owned scope/capture from the application's existing router.
     fn set_pointer_context(&mut self, _context: bmux_tui::terminal::PointerContext) {}
 
+    /// What this presenter draws besides cells: the projected pictures it draws itself
+    /// ([`bmux_tui::native_picture`]). The default is
+    /// [`PictureCapabilities::CELLS_ONLY`](bmux_tui::native_picture::PictureCapabilities::CELLS_ONLY),
+    /// so terminal output keeps the cell resampler. Whoever prepares this presenter's frames
+    /// passes the declaration to
+    /// [`PresentationState::set_picture_capabilities`](bmux_tui::presentation::PresentationState::set_picture_capabilities);
+    /// nothing detects it.
+    fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
+        bmux_tui::native_picture::PictureCapabilities::CELLS_ONLY
+    }
+
     /// Supply the presentation clock for the next prepared frame.
     ///
     /// The runtime samples its clock once per presentation and calls this
@@ -143,6 +154,9 @@ impl<P, R: Presenter<P>, F: FnMut(&P) -> bmux_tui::terminal::PointerContext> Pre
     }
     fn set_pointer_context(&mut self, context: bmux_tui::terminal::PointerContext) {
         self.inner.set_pointer_context(context);
+    }
+    fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
+        self.inner.picture_capabilities()
     }
     fn set_presentation_clock(&mut self, clock: bmux_tui::clock::PresentationClock) {
         self.inner.set_presentation_clock(clock);
@@ -376,9 +390,22 @@ mod delivery_fault_tests {
 pub struct HeadlessPresenter {
     presentations: u64,
     resets: u64,
+    picture_capabilities: bmux_tui::native_picture::PictureCapabilities,
 }
 
 impl HeadlessPresenter {
+    /// A headless presenter declaring `capabilities` (for tests of native picture
+    /// negotiation); the default declares
+    /// [`CELLS_ONLY`](bmux_tui::native_picture::PictureCapabilities::CELLS_ONLY).
+    #[must_use]
+    pub const fn with_picture_capabilities(
+        mut self,
+        capabilities: bmux_tui::native_picture::PictureCapabilities,
+    ) -> Self {
+        self.picture_capabilities = capabilities;
+        self
+    }
+
     /// Number of successful presentation calls.
     #[must_use]
     pub const fn presentations(&self) -> u64 {
@@ -394,6 +421,10 @@ impl HeadlessPresenter {
 
 impl<P> Presenter<P> for HeadlessPresenter {
     type Error = std::convert::Infallible;
+
+    fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
+        self.picture_capabilities
+    }
 
     fn reset(&mut self, _reason: ResetReason) {
         self.resets = self.resets.saturating_add(1);

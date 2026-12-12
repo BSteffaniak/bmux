@@ -1110,3 +1110,60 @@ fn statistics_snapshot_is_safe_during_admission() {
     let stats = Arc::new(Mutex::new(handle.stats()));
     assert_eq!(stats.lock().expect("lock").reliable_depth, 1);
 }
+
+/// Presenters declare picture capabilities explicitly: cells only unless they say otherwise,
+/// wrappers forward the declaration, and a frame authority given it stages native draws.
+#[test]
+fn presenters_declare_picture_capabilities_explicitly() {
+    use bmux_tui::damage::Damage;
+    use bmux_tui::geometry::Rect;
+    use bmux_tui::native_picture::{NativeProjections, PictureCapabilities, PicturePath};
+    use bmux_tui::paint::LocalRect;
+    use bmux_tui::picture::PictureRecording;
+    use bmux_tui::presentation::PresentationState;
+    use bmux_tui::projection::Projection;
+    use bmux_tui::style::{Color, Style};
+
+    use crate::Presenter;
+
+    assert_eq!(
+        <FailingPresenter as Presenter<()>>::picture_capabilities(&FailingPresenter),
+        PictureCapabilities::CELLS_ONLY,
+        "the default declares cells only"
+    );
+    let affine = PictureCapabilities::native(NativeProjections::Affine);
+    let headless = HeadlessPresenter::default().with_picture_capabilities(affine);
+    let wrapped = crate::PointerContextPresenter::new(headless, |(): &()| {
+        bmux_tui::terminal::PointerContext::default()
+    });
+    assert_eq!(<_ as Presenter<()>>::picture_capabilities(&wrapped), affine);
+    assert_eq!(
+        <_ as Presenter<()>>::picture_capabilities(&HeadlessPresenter::default()),
+        PictureCapabilities::CELLS_ONLY
+    );
+
+    let picture = PictureRecording::new(Rect::new(0, 0, 6, 2))
+        .record(|cx| {
+            cx.fill(
+                LocalRect::new(0, 0, 6, 2),
+                " ",
+                Style::new().bg(Color::Blue),
+            );
+        })
+        .expect("records");
+    let projection = Projection::scale(1.5).expect("a scale");
+    let mut state = PresentationState::new(Rect::new(0, 0, 20, 6));
+    let prepare = |state: &PresentationState| {
+        state
+            .prepare(Damage::Full, |cx| {
+                cx.draw_picture_projected(&picture, &projection)
+                    .expect("a projected draw");
+            })
+            .expect("a frame")
+    };
+    assert_eq!(prepare(&state).native_pictures(), []);
+    state.set_picture_capabilities(<_ as Presenter<()>>::picture_capabilities(&wrapped));
+    let frame = prepare(&state);
+    assert_eq!(frame.native_pictures().len(), 1);
+    assert_eq!(frame.native_pictures()[0].path(), PicturePath::Native);
+}
