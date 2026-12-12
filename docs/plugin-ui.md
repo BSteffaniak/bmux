@@ -115,7 +115,8 @@ stream (`<plugin id>/presentation-stream`, declared `stream` in the manifest or
 UI from `snapshot()`, then only what changed from `update`, `input` and
 `resize`. Attach clients apply them in order; one that joins, or misses a
 frame, asks for a snapshot on `<stream>/resync`, which reaches the plugin as an
-event: answer it with `snapshot()`. Process plugins run long with
+event: answer it with `resync(payload)`, passing the event's bytes (the client's
+hello). `snapshot()` still answers, for clients that never draw pictures. Process plugins run long with
 `process_persistent_worker = true` and may publish at any time.
 
 ### Described UIs: other languages
@@ -149,6 +150,20 @@ alone; a language's SDK builds nodes and handles what comes back.
 `run(app, layout=split("right", 22))`. `examples/process-plugin-python-ui`
 is a complete plugin.
 
+### Projected pictures
+
+A component that draws a picture through a projection (a plane's thumbnails, a
+card in perspective) is resampled into cells, which every presenter can show.
+Paint it with `tui::component_for(cx, ..)` instead of `tui::component(..)` and
+the same cells are published, plus, for hosts whose presenters draw pictures
+themselves (bterm's window, a browser), an `Element::picture` over them: the
+host draws the picture at pixel resolution there. Hosts negotiate it: a
+stream's clients say what they draw in their resync hello, and the stream
+carries pictures only while every client can read them (each picture's cells
+once; a pan sends only where it is drawn). Retained state (`PublishedUi`) and
+described UIs stay cells only. The design is "Pictures across process
+boundaries" in `docs/development/plane-foundation-plan.md`.
+
 ## Elements and layout
 
 | Element                                                   | What it is                                                                |
@@ -159,6 +174,7 @@ is a complete plugin.
 | `Element::place(vec![(rect, child)])`                     | Children at fixed cells, for layouts computed elsewhere                   |
 | `Element::canvas(ops)`                                    | Custom drawing with `RenderOp`s, in the element's own cells               |
 | `Element::embed(content)`                                 | A live terminal (a pane's content) in the element's cells (see Terminals) |
+| `Element::picture(draw)`                                  | A projected picture a native presenter draws over the cells before it     |
 | `Element::virtual_list(count, row_height, offset, build)` | A long list; only the rows in view are built                              |
 | `Element::lazy(key, &deps, build)`                        | A subtree rebuilt only when `deps` change                                 |
 | `Element::live(&handle)`                                  | Content a `LiveHandle` updates without running the view                   |

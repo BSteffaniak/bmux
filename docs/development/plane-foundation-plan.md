@@ -1650,8 +1650,9 @@ Negotiation is explicit, never sniffed from a terminal, an environment or a rend
   holds an in-process `Picture` (shared tables, image payloads, link registrations), which a wire
   format must re-encode. A transport that gains native pictures negotiates them as a capability in
   its handshake (absent means `CELLS_ONLY`), keeping older peers on cells, as AGENTS.md requires
-  of protocol versions. The web host does (see [The web presenter](#the-web-presenter)); attach
-  transports still present cells and declare nothing.
+  of protocol versions. The web host does (see [The web presenter](#the-web-presenter)), and so
+  do plugin presentation streams, the CLI's browser attach and the observer stream (see
+  [Pictures across process boundaries](#pictures-across-process-boundaries)).
 
 ### The native draw channel
 
@@ -1864,8 +1865,8 @@ bterm's renderer is done. What landed, against the list above:
   presents the resample showcase's scene (a live table, code, chart or text) in a bterm window,
   spinning in perspective, with `n` switching between native drawing and the resampler.
 
-Open items: no wire format carries native draws (remote viewers stay cells only until a
-transport negotiates them); a native draw inside a resampled picture is flattened; edge cells
+Open items: pictures painted by other processes reach bterm since
+[Pictures across process boundaries](#pictures-across-process-boundaries); a native draw inside a resampled picture is flattened; edge cells
 the projected bounds cover only in part keep their fallback, so a cell-aligned fringe of
 fallback can show along a draw's edges; textures are rendered at the window's cell metrics
 without mipmaps (soft when magnified, aliased when strongly minified).
@@ -1961,8 +1962,9 @@ through the cell hit regions of the fallback, exactly as for a cells-only viewer
 projective or nothing, which covers every browser with CSS 3D transforms. The cursor is drawn on
 the Canvas, under the draws. The core's open items still apply: a native draw inside a resampled
 picture is flattened, and edge cells the projected bounds cover only in part keep their fallback
-outside the quad (a fringe of resampled cells can show beside the clipped draw). Live relay and
-attach viewers stay on cells.
+outside the quad (a fringe of resampled cells can show beside the clipped draw). Live relay
+viewers stay on cells; browser viewers of an attach negotiate as above (see
+[Pictures across process boundaries](#pictures-across-process-boundaries)).
 
 **Tests.** `packages/web-renderer/src/native.rs` (tokens, picture runs and identity, draws match
 the core's `shows`, clip rectangles cover exactly the shown cells, the `matrix3d` maps texture
@@ -2085,6 +2087,61 @@ today's bytes.
   naming an identity it does not hold.
 - Keyed diffing does the rest: an unchanged draw is not republished, and a pan republishes the
   draw's matrix and shown runs (and, as before, the fallback cells that moved), never its cells.
+
+### What landed
+
+- **Vocabulary.** `bmux_presentation_scene::picture` (`ScenePicture`, `PictureCell`,
+  `PictureCover`, `PictureId`, `PictureDraw` and its bounds) and `RenderLayerItem::Picture`.
+  A draw compares and hashes without its cells (its identity determines them), so a draw that
+  names its picture equals the one that carried it. A receiver keeps what it decoded from a
+  payload in the payload (`ScenePicture::decoded`, never encoded).
+- **Core.** `PaintCx::stage_picture_over_cells`, recorded like every native draw.
+- **Producers.** `ComponentViewport::paint_with_capabilities` returns the paint's native draws
+  as picture draws in surface cells (`bmux_plugin::picture_draw::picture_draw`; a draw over the
+  bounds, or showing nowhere in the viewport, is left to its cells). `bmux_plugin_ui` adds
+  `Element::picture`, `ViewCx::pictures`, `UiRuntime::set_picture_capabilities` and
+  `tui::component_for`, which places a component's draws after its cells (keys `~picture<n>`,
+  after `paint` in key order, which is paint order). `tui::component` is unchanged.
+- **Streams.** `PresentationStreamHello` (`bmux_plugin::surface`), `StreamedUi::resync` and
+  `StreamedUi::picture_capabilities`; the attach client fills the hello in when it sends a
+  presentation stream's resync request, and `StreamPictures` (in the client's stream follower)
+  resolves draws by identity before a frame is applied, resyncing on an unknown identity or
+  more than `MAX_STREAM_PICTURES`.
+- **Attach client.** Retained surfaces keep their draws (`RetainedSurface::pictures`, each with
+  the number of ops before it); `queue_render_ops_with_pictures` stages them between their ops
+  under a native frame. The attach view's terminal frames are prepared cells only, and the frame
+  a native presenter (bterm) receives is prepared again from the shown cells
+  (`observer::deliver_prepared`): that frame stages every retained draw over them, hidden where
+  a later op of its surface or any surface stacked above it paints (a pane over the plugin's
+  surface hides it there). Before this, nothing painted through the attach compositor could
+  reach bterm as a native draw.
+- **Observers.** `AttachObserverPublisher::set_picture_capabilities_source`, applied by
+  `runtime::web_attach` with the browser feed's demand; the `BMAO` version 3 request
+  (`FLAG_PICTURES`), `PICTURE_STREAM_MAGIC`, and `BMWP\x06` records for frames with draws.
+
+**Tests.** `bmux_presentation_scene` (draw identity without cells, exact matrices and offsets,
+validation of every bound, decoded values kept and not encoded); `bmux_tui` native picture
+tests (a draw staged over received cells is the painted draw for scale, rotation and
+perspective, a cells-only frame stages nothing, cells painted over a staged draw hide it);
+`bmux_plugin::picture_draw` (cells and cover round trip, identity, a transported draw staged
+over moved cells shows exactly where the painted one did, a cells-only frame does not decode,
+oversized pictures stay cells); `bmux_plugin_ui` `picture_tests` (version 1 clients, a hello
+declaring cells only and a malformed hello all receive byte-for-byte the bytes of a stream
+without pictures; a picture client receives the same cells plus the draw; a pan names the
+picture and moves the matrix; a version 1 client pins the stream to cells; snapshots carry
+every picture); `bmux_cli` `picture_stream_tests` (a process-plugin-style `StreamedUi` painting
+a projected card reaches a bterm-capability attach view as one native draw with the placed
+projection, hidden under the pane above it, and a terminal attach view as the cells a version 1
+stream gives it, before and after a pan; the pan reuses the picture; a frame that repaints
+nothing keeps the draw; a live declaration reaches the frame authority) and the observer
+stream's negotiation and `BMWP\x06` records (full and delta over the written frame).
+
+**Not done.** `PublishedUi` and described UIs stay cells only, as above. A stream's picture
+demand is not withdrawn when the drawing client leaves (the stream keeps sending draws, each
+picture's cells once). The CLI's browser attach applies a new viewer's demand at the next frame
+the attach prepares, not at once. The broadcast plugin's observer reader still requests version
+2. A draw is hidden under the whole painted rectangle of each op above it, which is coarser than
+the cells those ops change.
 
 ## F8: projective planes and a 3D world
 
