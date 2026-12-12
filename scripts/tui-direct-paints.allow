@@ -99,7 +99,6 @@ packages/tui-components/src/world/scene.rs: element.paint(&body.node, cx);
 packages/plugin/src/component_viewport.rs: |cx| component.paint(&self.layout, cx),
 packages/plugin/src/component_viewport.rs: component.paint(&self.layout, &mut PaintCx::new(&mut frame));
 packages/plugin/src/component_viewport.rs: self.paint(component).hits
-packages/plugin-ui/src/tui.rs: let painted = viewport.paint(component);
 packages/presenter/src/browser.rs: |cx| component.paint(&layout, cx),
 plugins/broadcast-plugin/src/inline_ui.rs: root.paint(&layout, &mut PaintCx::new(&mut frame));
 plugins/broadcast-plugin/src/inline_ui.rs: root.paint(&layout, &mut PaintCx::new(&mut frame));
