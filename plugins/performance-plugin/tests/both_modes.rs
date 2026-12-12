@@ -201,7 +201,10 @@ async fn next_state(
 /// performance theme's decoration script reads; beside it, the retained
 /// header settings channel carries the settings chosen in the theme's form.
 async fn metrics_flow(mode: Mode) -> author::Result<()> {
+    // The sampler's period runs on the test host's virtual clock: the test
+    // fires it instead of waiting it out.
     let host = TestHost::new(mode)
+        .virtual_clock()
         .fake::<dyn pane_runtime_state::v1::PaneRuntimeState, _>(FakePanes)?
         .load(bmux_performance_plugin::plugin_crate())
         .await?;
@@ -218,7 +221,12 @@ async fn metrics_flow(mode: Mode) -> author::Result<()> {
     let pane = PANE.to_string();
 
     // The pane's figures are this process's: available, with its memory and
-    // at least itself counted.
+    // at least itself counted. The first sample ends the sampler's first
+    // period.
+    switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, host.wait_for_timers(1))
+        .await
+        .map_err(|_| author::Error::failed(format!("{mode:?}: the sampler never waited")))??;
+    host.advance_to_next_timer()?;
     let sampled = next_state(mode, &mut metrics, "the pane measured", |value| {
         value["panes"][&pane]["available"] == true
     })
