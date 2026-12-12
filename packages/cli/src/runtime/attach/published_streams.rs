@@ -19,16 +19,19 @@ use std::sync::{Arc, Mutex};
 
 use bmux_plugin::AttachPresentationResources;
 use bmux_plugin::surface::{
-    MAX_STREAM_PICTURES, PluginSurfacePublication, PresentationFrame, PresentationFrameBody,
+    MAX_STREAM_PICTURE_CELLS, MAX_STREAM_PICTURES, PluginSurfacePublication, PresentationFrame,
+    PresentationFrameBody, PresentationStreamHello, is_presentation_resync_kind,
     presentation_resync_kind, presentation_stream_kind, publication_picture_draws,
     surface_picture_draws,
 };
 use bmux_presentation_scene::picture::{PictureDraw, PictureId, ScenePicture};
+use bmux_tui::native_picture::PictureCapabilities;
 
 use super::published_presentations::{Endpoints, Registries, apply, apply_changes};
 
-/// Resync requests waiting for the attach loop to send them to the server:
-/// the event kinds to publish an empty payload on.
+/// Resync requests waiting for the attach loop to send them to the server: the event kinds to
+/// publish on (with the view's hello for a presentation stream, see [`StreamHellos`]; empty
+/// for any other).
 pub type ResyncRequests = Arc<Mutex<BTreeSet<String>>>;
 
 /// Where a stream is: the frame it applied last, or waiting for a snapshot.
@@ -53,9 +56,13 @@ impl Position {
 }
 
 /// The pictures one stream sent since its last snapshot, by identity: a draw that names its
-/// picture only gets it from here.
+/// picture only gets it from here. Bounded by [`MAX_STREAM_PICTURES`] and
+/// [`MAX_STREAM_PICTURE_CELLS`], which a producer never passes.
 #[derive(Debug, Default)]
-pub struct StreamPictures(BTreeMap<PictureId, Arc<ScenePicture>>);
+pub struct StreamPictures {
+    pictures: BTreeMap<PictureId, Arc<ScenePicture>>,
+    cells: usize,
+}
 
 impl StreamPictures {
     /// Start again from `surfaces`, a snapshot's, which carry every picture they draw.
@@ -66,7 +73,8 @@ impl StreamPictures {
         &mut self,
         surfaces: &mut [bmux_plugin::surface::PluginSurface],
     ) -> Result<(), &'static str> {
-        self.0.clear();
+        self.pictures.clear();
+        self.cells = 0;
         self.resolve(surface_picture_draws(surfaces))
     }
 
@@ -88,17 +96,20 @@ impl StreamPictures {
         for draw in draws {
             match &draw.picture {
                 Some(picture) => {
-                    self.0.insert(draw.id, Arc::clone(picture));
+                    if let Some(previous) = self.pictures.insert(draw.id, Arc::clone(picture)) {
+                        self.cells = self.cells.saturating_sub(previous.cells.len());
+                    }
+                    self.cells = self.cells.saturating_add(picture.cells.len());
                 }
                 None => {
                     draw.picture = Some(Arc::clone(
-                        self.0
+                        self.pictures
                             .get(&draw.id)
                             .ok_or("a picture draw names an unknown picture")?,
                     ));
                 }
             }
-            if self.0.len() > MAX_STREAM_PICTURES {
+            if self.pictures.len() > MAX_STREAM_PICTURES || self.cells > MAX_STREAM_PICTURE_CELLS {
                 return Err("too many pictures outstanding");
             }
         }
@@ -109,6 +120,8 @@ impl StreamPictures {
 /// Follows the presentation streams of every installed plugin that has one.
 pub struct PublishedStreams {
     owners: Vec<String>,
+    /// The resync request kinds of the streams followed.
+    resyncs: Vec<String>,
     tasks: Vec<switchy_async::task::JoinHandle<()>>,
     registries: Registries,
     endpoints: Endpoints,
@@ -126,6 +139,7 @@ impl PublishedStreams {
     ) -> Self {
         let endpoints: Endpoints = Arc::default();
         let mut tasks = Vec::new();
+        let mut resync_kinds = Vec::new();
         for owner in plugin_ids {
             let kind = bmux_plugin::PluginEventKind::from(presentation_stream_kind(owner));
             if let Err(error) = resources.events.register_bytes_channel(kind.clone()) {
@@ -140,72 +154,168 @@ impl PublishedStreams {
             };
             let resync = presentation_resync_kind(owner);
             request(resyncs, &resync);
-            let owner = owner.clone();
             let registries = registries.clone();
             let endpoints = endpoints.clone();
             let resyncs = resyncs.clone();
+            resync_kinds.push(resync.clone());
+            let mut follower = StreamFollower::new(owner.clone());
             tasks.push(switchy_async::task::spawn(async move {
-                let mut position = Position::default();
-                let mut pictures = StreamPictures::default();
                 loop {
-                    let bytes = match frames.recv().await {
-                        Ok(bytes) => bytes,
+                    let outcome = match frames.recv().await {
+                        Ok(bytes) => follower.receive(&bytes.0, &registries, &endpoints),
                         // Frames were lost: start again from a snapshot.
                         Err(switchy_async::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            position = Position::default();
-                            request(&resyncs, &resync);
-                            continue;
+                            follower.lost()
                         }
                         Err(switchy_async::sync::broadcast::error::RecvError::Closed) => return,
                     };
-                    let frame = match bmux_plugin_sdk::decode_service_message::<PresentationFrame>(
-                        &bytes.0,
-                    ) {
-                        Ok(frame) => frame,
-                        Err(error) => {
-                            switchy_log::warn!(%owner, %error, "malformed presentation frame");
-                            continue;
-                        }
-                    };
-                    if !position.accepts(&frame) {
-                        if position.applied.is_some() {
-                            position = Position::default();
-                            request(&resyncs, &resync);
-                        }
-                        continue;
-                    }
-                    let result = match frame.body {
-                        PresentationFrameBody::Snapshot(mut presentation) => pictures
-                            .snapshot(&mut presentation.surfaces)
-                            .map_err(str::to_owned)
-                            .and_then(|()| apply(&owner, presentation, &registries, &endpoints)),
-                        PresentationFrameBody::Changes {
-                            layouts,
-                            mut publication,
-                        } => pictures
-                            .changes(&mut publication)
-                            .map_err(str::to_owned)
-                            .and_then(|()| {
-                                apply_changes(&owner, layouts, publication, &registries, &endpoints)
-                            }),
-                    };
-                    match result {
-                        Ok(()) => position.applied = Some((frame.epoch, frame.sequence)),
-                        Err(error) => {
-                            switchy_log::warn!(%owner, %error, "rejected presentation frame; resyncing");
-                            position = Position::default();
-                            request(&resyncs, &resync);
-                        }
+                    if outcome == Followed::Resync {
+                        request(&resyncs, &resync);
                     }
                 }
             }));
         }
         Self {
             owners: plugin_ids.to_vec(),
+            resyncs: resync_kinds,
             tasks,
             registries: registries.clone(),
             endpoints,
         }
+    }
+}
+
+impl PublishedStreams {
+    /// The resync request kinds of the streams it follows, for [`StreamHellos::follow`].
+    #[must_use]
+    pub fn resync_kinds(&self) -> &[String] {
+        &self.resyncs
+    }
+}
+
+/// What a follower does after a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Followed {
+    /// Applied, or ignored while waiting for a snapshot.
+    Kept,
+    /// It must start again: ask the plugin for a snapshot.
+    Resync,
+}
+
+/// One presentation stream, followed: where it is and the pictures it sent.
+pub struct StreamFollower {
+    owner: String,
+    position: Position,
+    pictures: StreamPictures,
+}
+
+impl StreamFollower {
+    #[must_use]
+    pub fn new(owner: String) -> Self {
+        Self {
+            owner,
+            position: Position::default(),
+            pictures: StreamPictures::default(),
+        }
+    }
+
+    /// Frames were lost.
+    pub fn lost(&mut self) -> Followed {
+        self.position = Position::default();
+        Followed::Resync
+    }
+
+    /// Apply the frame `bytes` (its pictures resolved first) to `registries`.
+    pub fn receive(
+        &mut self,
+        bytes: &[u8],
+        registries: &Registries,
+        endpoints: &Endpoints,
+    ) -> Followed {
+        let owner = self.owner.as_str();
+        let frame = match bmux_plugin_sdk::decode_service_message::<PresentationFrame>(bytes) {
+            Ok(frame) => frame,
+            Err(error) => {
+                switchy_log::warn!(%owner, %error, "malformed presentation frame");
+                return Followed::Kept;
+            }
+        };
+        if !self.position.accepts(&frame) {
+            if self.position.applied.is_some() {
+                return self.lost();
+            }
+            return Followed::Kept;
+        }
+        let pictures = &mut self.pictures;
+        let result = match frame.body {
+            PresentationFrameBody::Snapshot(mut presentation) => pictures
+                .snapshot(&mut presentation.surfaces)
+                .map_err(str::to_owned)
+                .and_then(|()| apply(owner, presentation, registries, endpoints)),
+            PresentationFrameBody::Changes {
+                layouts,
+                mut publication,
+            } => pictures
+                .changes(&mut publication)
+                .map_err(str::to_owned)
+                .and_then(|()| apply_changes(owner, layouts, publication, registries, endpoints)),
+        };
+        match result {
+            Ok(()) => {
+                self.position.applied = Some((frame.epoch, frame.sequence));
+                Followed::Kept
+            }
+            Err(error) => {
+                switchy_log::warn!(%owner, %error, "rejected presentation frame; resyncing");
+                self.lost()
+            }
+        }
+    }
+}
+
+/// The hello a view's presentation streams were last asked with: when what its presenter draws
+/// changes (a browser viewer joined an attach that had none), every stream is asked again, so
+/// it publishes for the new hello.
+#[derive(Debug, Default)]
+pub struct StreamHellos {
+    /// The resync request kinds of the presentation streams followed.
+    streams: Vec<String>,
+    /// What the hello last sent declared.
+    said: Option<PictureCapabilities>,
+}
+
+impl StreamHellos {
+    /// Ask these streams again when the declaration changes.
+    pub fn follow(&mut self, resync_kinds: &[String]) {
+        self.streams = resync_kinds.to_vec();
+    }
+
+    /// The requests to send now, each with its payload: `pending`'s, and every followed
+    /// stream's when `capabilities` differ from what the last hello said. A presentation
+    /// stream's request carries the hello for `capabilities`; any other request is empty.
+    pub fn requests(
+        &mut self,
+        mut pending: BTreeSet<String>,
+        capabilities: PictureCapabilities,
+    ) -> Vec<(String, Vec<u8>)> {
+        if self.said != Some(capabilities) {
+            if self.said.is_some() {
+                pending.extend(self.streams.iter().cloned());
+            }
+            self.said = Some(capabilities);
+        }
+        let hello = PresentationStreamHello::new(capabilities).encode();
+        pending
+            .into_iter()
+            .map(|kind| {
+                let payload = if is_presentation_resync_kind(&kind) {
+                    hello.clone()
+                } else {
+                    Vec::new()
+                };
+                (kind, payload)
+            })
+            .collect()
     }
 }
 

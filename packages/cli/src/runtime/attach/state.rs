@@ -1328,6 +1328,8 @@ pub struct AttachViewState {
     pub visual_projection_updates: Vec<AttachVisualProjectionUpdate>,
     /// Presentation streams this view must start again from a snapshot.
     pub stream_resyncs: super::published_streams::ResyncRequests,
+    /// The hello this view's presentation streams were last asked with.
+    pub stream_hellos: super::published_streams::StreamHellos,
     pub dirty: AttachDirtyFlags,
 
     /// Resolved host terminal support for left/right margin mode (`DECLRMM` / `DECSLRM`),
@@ -1937,6 +1939,7 @@ impl AttachViewState {
             },
             visual_projection_updates: Vec::new(),
             stream_resyncs: std::sync::Arc::default(),
+            stream_hellos: super::published_streams::StreamHellos::default(),
             dirty: AttachDirtyFlags::default(),
             host_left_right_margins: None,
             #[cfg(any(

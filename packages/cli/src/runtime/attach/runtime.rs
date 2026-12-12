@@ -7326,12 +7326,15 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         &presentation_resources,
         &published_registries,
     );
-    let _published_streams = super::published_streams::PublishedStreams::install(
+    let published_streams = super::published_streams::PublishedStreams::install(
         &presentation_plugins.streamed,
         &presentation_resources,
         &published_registries,
         &view_state.stream_resyncs,
     );
+    view_state
+        .stream_hellos
+        .follow(published_streams.resync_kinds());
     let described_uis = super::described_uis::DescribedUis::install(
         &presentation_plugins.described,
         &presentation_resources,
@@ -8214,7 +8217,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             () = terminal_output_wake.notified() => {
                 feed_terminal_outputs(&mut view_state);
                 // A terminal that lost output asks its plugin to redraw it now.
-                flush_stream_resyncs(&mut client, &view_state).await;
+                flush_stream_resyncs(&mut client, &mut view_state).await;
             }
             // Alerts plugins posted: shown on this terminal, bursts limited.
             () = alert_wake.notified() => {
@@ -10122,28 +10125,35 @@ fn encode_visual_projection_batch(
 }
 
 /// Ask the plugins whose presentation streams this view must start again to
-/// send a snapshot.
-async fn flush_stream_resyncs(client: &mut StreamingBmuxClient, view_state: &AttachViewState) {
-    let kinds = view_state
-        .stream_resyncs
-        .lock()
-        .map(|mut pending| std::mem::take(&mut *pending))
-        .unwrap_or_default();
-    // A presentation stream's request carries this view's hello: it reads picture draws, and
-    // its presenter draws what the frame authority prepares for.
-    let hello = bmux_plugin::surface::PresentationStreamHello::new(
-        view_state.presentation.picture_capabilities(),
-    );
-    for kind in kinds {
-        let payload = if bmux_plugin::surface::is_presentation_resync_kind(&kind) {
-            hello.encode()
-        } else {
-            Vec::new()
-        };
+/// send a snapshot: every stream again when what the view's presenter draws changed.
+async fn flush_stream_resyncs(client: &mut StreamingBmuxClient, view_state: &mut AttachViewState) {
+    for (kind, payload) in stream_resync_requests(view_state) {
         if let Err(error) = client.emit_on_plugin_bus(kind.as_str(), payload).await {
             switchy_log::debug!(%kind, %error, "presentation stream resync request failed");
         }
     }
+}
+
+/// The resync requests `view_state` sends now, with their payloads: a presentation stream's
+/// carries this view's hello (it reads picture draws, and its presenter draws what the frame
+/// authority prepares for).
+pub(super) fn stream_resync_requests(view_state: &mut AttachViewState) -> Vec<(String, Vec<u8>)> {
+    let pending = view_state
+        .stream_resyncs
+        .lock()
+        .map(|mut pending| std::mem::take(&mut *pending))
+        .unwrap_or_default();
+    // The observer's declaration is live (a browser feed's viewers come and go): read it now,
+    // not only when a frame is delivered, and deliver the next frame whole for it.
+    let before = view_state.presentation.picture_capabilities();
+    view_state.apply_observer_picture_capabilities();
+    let capabilities = view_state.presentation.picture_capabilities();
+    if capabilities != before {
+        view_state
+            .dirty
+            .mark_full_frame(AttachDirtySource::ManualRedraw);
+    }
+    view_state.stream_hellos.requests(pending, capabilities)
 }
 
 async fn flush_visual_projection_updates(

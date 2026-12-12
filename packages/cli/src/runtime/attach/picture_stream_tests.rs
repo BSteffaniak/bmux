@@ -1,7 +1,7 @@
 //! A process plugin's UI painting a projected picture, published on its presentation stream,
 //! reaches a native attach view (bterm's) as a native draw and a terminal attach view as the
 //! cells it received before pictures crossed the stream.
-use super::super::published_streams::StreamPictures;
+use super::super::published_streams::{Followed, StreamFollower, StreamPictures};
 use super::tests::attach_view_state_with_scrollback_fixture;
 use super::*;
 use bmux_client::AttachOpenInfo;
@@ -340,4 +340,260 @@ fn a_live_declaration_reaches_the_frame_authority() {
         view.presentation.picture_capabilities(),
         PictureCapabilities::CELLS_ONLY
     );
+}
+
+fn registries(view: &AttachViewState) -> super::super::published_presentations::Registries {
+    super::super::published_presentations::Registries {
+        layouts: view.presentation_layouts.clone(),
+        surfaces: view.presentation_surfaces.clone(),
+        input: view.presentation_input.clone(),
+        allocations: Arc::default(),
+        feedback: Arc::default(),
+    }
+}
+
+fn native_draws(frames: &Mutex<Vec<Arc<PreparedPresentation>>>) -> usize {
+    frames
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .native_pictures()
+        .len()
+}
+
+/// The request for a presentation stream's snapshot carries the view's hello; any other
+/// request (a terminal's output) stays empty.
+#[test]
+fn a_presentation_resync_carries_the_view_s_hello_and_other_requests_stay_empty() {
+    let (mut view, _, _) = attach_view(PROJECTIVE);
+    let stream = bmux_plugin::surface::presentation_resync_kind(OWNER);
+    let output = format!("{OWNER}/terminal-output/resync");
+    view.stream_resyncs
+        .lock()
+        .unwrap()
+        .extend([stream.clone(), output.clone()]);
+    let requests = stream_resync_requests(&mut view);
+    assert_eq!(
+        requests,
+        vec![(stream, hello(PROJECTIVE)), (output, Vec::new())]
+    );
+    assert_eq!(
+        PresentationStreamHello::decode(&requests[0].1).map(PresentationStreamHello::capabilities),
+        Some(PROJECTIVE)
+    );
+    assert!(stream_resync_requests(&mut view).is_empty(), "sent once");
+}
+
+/// A browser viewer that negotiates pictures after the attach began (its first hello said
+/// cells only) makes the view ask its streams again with the new hello, and the plugin's
+/// picture then reaches the viewer as a native draw.
+#[test]
+fn a_viewer_negotiating_pictures_later_asks_the_streams_again_and_gets_native_draws() {
+    let fixture = attach_view_state_with_scrollback_fixture();
+    let layout = fixture.cached_layout_state.clone().unwrap();
+    let mut view = AttachViewState::with_private_presentation(AttachOpenInfo {
+        context_id: None,
+        session_id: layout.session_id,
+        can_write: true,
+    });
+    view.pane_buffers = fixture.pane_buffers;
+    view.presentation_only = true;
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let delivered = Arc::clone(&frames);
+    let mut publisher = super::super::observer::AttachObserverPublisher::for_prepared_delivery(
+        1,
+        move |delivery| {
+            delivered.lock().unwrap().push(delivery.prepared);
+            Ok(())
+        },
+    );
+    // The browser feed's viewers, as `BrowserPublisher::picture_capabilities` reports them.
+    let viewers = Arc::new(Mutex::new(PictureCapabilities::CELLS_ONLY));
+    let read = Arc::clone(&viewers);
+    publisher.set_picture_capabilities_source(move || *read.lock().unwrap());
+    view.set_observer(publisher);
+
+    let stream = bmux_plugin::surface::presentation_resync_kind(OWNER);
+    view.stream_hellos.follow(std::slice::from_ref(&stream));
+    view.stream_resyncs.lock().unwrap().insert(stream.clone());
+    let mut producer = plugin();
+    let mut follower = StreamFollower::new(OWNER.to_owned());
+    let endpoints = Arc::default();
+    // The attach loop: frames rendered, then the resync requests answered by the plugin.
+    let mut exchange = |view: &mut AttachViewState, producer: &mut StreamedUi<Plane>| {
+        let mut answered = 0;
+        for (kind, payload) in stream_resync_requests(view) {
+            assert_eq!(kind, stream);
+            let snapshot = producer.resync(&payload);
+            assert_eq!(
+                follower.receive(&snapshot, &registries(view), &endpoints),
+                Followed::Kept
+            );
+            answered += 1;
+        }
+        answered
+    };
+
+    assert_eq!(exchange(&mut view, &mut producer), 1);
+    render(&mut view, &layout);
+    assert_eq!(native_draws(&frames), 0, "no viewer draws pictures yet");
+    assert_eq!(exchange(&mut view, &mut producer), 0, "nothing changed");
+
+    // A viewer that draws pictures joins; nothing else changes.
+    *viewers.lock().unwrap() = PROJECTIVE;
+    assert_eq!(
+        exchange(&mut view, &mut producer),
+        1,
+        "the stream is asked again"
+    );
+    assert_eq!(producer.picture_capabilities(), PROJECTIVE);
+    render(&mut view, &layout);
+    assert_eq!(native_draws(&frames), 1);
+}
+
+/// A draw naming a picture the stream never sent, or a snapshot holding more pictures than a
+/// client keeps, is refused, and the follower asks for a snapshot.
+#[test]
+fn a_follower_resyncs_on_pictures_it_cannot_resolve_or_keep() {
+    let (view, _, _) = attach_view(PROJECTIVE);
+    let registries = registries(&view);
+    let endpoints = Arc::default();
+    let mut producer = plugin();
+    let snapshot = producer.resync(&hello(PROJECTIVE));
+    // The follower applies the snapshot without its draw, then a pan names the picture.
+    let mut frame: PresentationFrame = bmux_plugin_sdk::decode_service_message(&snapshot).unwrap();
+    let PresentationFrameBody::Snapshot(presentation) = &mut frame.body else {
+        panic!("a snapshot");
+    };
+    let template = presentation.surfaces[0].clone();
+    for surface in &mut presentation.surfaces {
+        surface
+            .items
+            .retain(|item| !matches!(item.item, bmux_plugin::RenderLayerItem::Picture(_)));
+    }
+    let stripped = bmux_plugin_sdk::encode_service_message(&frame).unwrap();
+    let mut follower = StreamFollower::new(OWNER.to_owned());
+    assert_eq!(
+        follower.receive(&stripped, &registries, &endpoints),
+        Followed::Kept
+    );
+    let pan = producer
+        .update(|plane| plane.pan = 2)
+        .expect("the pan shows");
+    assert_eq!(
+        follower.receive(&pan, &registries, &endpoints),
+        Followed::Resync
+    );
+    // A snapshot answers; it applies.
+    assert_eq!(
+        follower.receive(
+            &producer.resync(&hello(PROJECTIVE)),
+            &registries,
+            &endpoints
+        ),
+        Followed::Kept
+    );
+
+    // More distinct pictures than a stream keeps, spread over surfaces.
+    let draw = template
+        .items
+        .iter()
+        .find_map(|item| match &item.item {
+            bmux_plugin::RenderLayerItem::Picture(draw) => Some(draw.clone()),
+            _ => None,
+        })
+        .expect("the plugin's draw");
+    let PresentationFrameBody::Snapshot(presentation) = &mut frame.body else {
+        unreachable!();
+    };
+    presentation.surfaces = (0..5_u16)
+        .map(|index| {
+            let mut surface = template.clone();
+            surface.items = (0..64_u16)
+                .map(|item| {
+                    let mut draw = draw.clone();
+                    draw.id.0[..2].copy_from_slice(&(index * 64 + item).to_le_bytes());
+                    bmux_plugin::RenderSceneItem {
+                        key: bmux_plugin::RenderSceneItemKey::new(format!("{item:03}")),
+                        z: 0,
+                        item: bmux_plugin::RenderLayerItem::Picture(draw),
+                    }
+                })
+                .collect();
+            surface
+        })
+        .collect();
+    frame.sequence += 100;
+    let over = bmux_plugin_sdk::encode_service_message(&frame).unwrap();
+    assert_eq!(
+        follower.receive(&over, &registries, &endpoints),
+        Followed::Resync
+    );
+}
+
+/// A UI whose two components paint more pictures than a surface carries reaches both a native
+/// and a terminal attach view: the surface is applied, never refused.
+#[test]
+fn more_pictures_than_a_surface_carries_still_reach_every_client() {
+    struct Many;
+    impl Component for Many {
+        fn layout(&self, _: Constraints, _: &mut LayoutCx) -> LayoutNode {
+            LayoutNode::leaf("many".into(), LogicalSize::new(15, 10))
+        }
+
+        fn paint(&self, _: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+            for index in 0..40_u8 {
+                let card = PictureRecording::new(Rect::new(0, 0, 1, 1))
+                    .record(|cx| {
+                        cx.fill(
+                            LocalRect::new(0, 0, 1, 1),
+                            "x",
+                            Style::new().bg(Color::Rgb(index, 0, 0)),
+                        );
+                    })
+                    .expect("a card");
+                let projection = Projection::scale(1.5)
+                    .unwrap()
+                    .offset_by(i64::from(index % 5) * 3, i64::from(index / 5));
+                cx.draw_picture_projected(&card, &projection).unwrap();
+            }
+        }
+    }
+    struct Two;
+    impl PluginUi for Two {
+        type Msg = ();
+
+        fn view(&self, cx: &ViewCx) -> Element<()> {
+            Element::place(vec![
+                (
+                    ExtensionRect::new(0, 0, 15, 10),
+                    bmux_plugin_ui::tui::component_for(cx, &Many, 15, 10, |_| None),
+                ),
+                (
+                    ExtensionRect::new(15, 0, 15, 10),
+                    bmux_plugin_ui::tui::component_for(cx, &Many, 15, 10, |_| None),
+                ),
+            ])
+        }
+
+        fn update(&mut self, (): (), _: &mut Effects) {}
+    }
+    let mut producer = StreamedUi::new(
+        Two,
+        Mount::new(OWNER, "plane", PluginSurfaceTarget::Explicit(PLACED)),
+        None,
+        3,
+    );
+    let _ = producer.resize(PLACED.w, PLACED.h);
+    let _ = producer.resync(&hello(PictureCapabilities::CELLS_ONLY));
+    let snapshot = producer.resync(&hello(PROJECTIVE));
+    for capabilities in [PROJECTIVE, PictureCapabilities::CELLS_ONLY] {
+        let (view, _, _) = attach_view(capabilities);
+        let mut follower = StreamFollower::new(OWNER.to_owned());
+        assert_eq!(
+            follower.receive(&snapshot, &registries(&view), &Arc::default()),
+            Followed::Kept
+        );
+    }
 }
