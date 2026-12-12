@@ -3267,11 +3267,13 @@ mod tests {
         }));
         assert!(items.iter().all(|item| match item {
             RenderLayerItem::Graphic(graphic) => graphic.z_index == -1,
-            RenderLayerItem::Op(_) | RenderLayerItem::Embed(_) => true,
+            RenderLayerItem::Op(_) | RenderLayerItem::Embed(_) | RenderLayerItem::Picture(_) =>
+                true,
         }));
         assert!(items.iter().any(|item| match item {
             RenderLayerItem::Graphic(graphic) => graphic.cell_rect.intersects(header_rect),
-            RenderLayerItem::Op(_) | RenderLayerItem::Embed(_) => false,
+            RenderLayerItem::Op(_) | RenderLayerItem::Embed(_) | RenderLayerItem::Picture(_) =>
+                false,
         }));
     }
 
@@ -3341,7 +3343,9 @@ mod tests {
                     assert_eq!(graphic.z_index, -1);
                     Some(graphic.cell_rect)
                 }
-                RenderLayerItem::Op(_) | RenderLayerItem::Embed(_) => None,
+                RenderLayerItem::Op(_)
+                | RenderLayerItem::Embed(_)
+                | RenderLayerItem::Picture(_) => None,
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -3365,9 +3369,9 @@ mod tests {
                 bmux_plugin::RenderLayerItem::Graphic(graphic) => {
                     Some((item.key.clone(), graphic.cell_rect))
                 }
-                bmux_plugin::RenderLayerItem::Op(_) | bmux_plugin::RenderLayerItem::Embed(_) => {
-                    None
-                }
+                bmux_plugin::RenderLayerItem::Op(_)
+                | bmux_plugin::RenderLayerItem::Embed(_)
+                | bmux_plugin::RenderLayerItem::Picture(_) => None,
             })
             .collect()
     }
@@ -3592,7 +3596,9 @@ mod tests {
             .into_iter()
             .filter_map(|item| match item {
                 RenderLayerItem::Op(op) => Some(op),
-                RenderLayerItem::Graphic(_) | RenderLayerItem::Embed(_) => None,
+                RenderLayerItem::Graphic(_)
+                | RenderLayerItem::Embed(_)
+                | RenderLayerItem::Picture(_) => None,
             })
             .collect()
     }
