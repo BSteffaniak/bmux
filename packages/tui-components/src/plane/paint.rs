@@ -62,7 +62,7 @@
 //! [`Occupancy`]: super::labels::Occupancy
 
 use bmux_color::Rgb;
-use bmux_tui::component::Constraints;
+use bmux_tui::component::{Constraints, LogicalSize};
 use bmux_tui::geometry::{Rect, Size};
 use bmux_tui::hit::{HitRegion, HitRole};
 use bmux_tui::paint::{LocalRect, PaintCx};
@@ -776,8 +776,15 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
                     .body
                     .layout(Constraints::tight(size), &mut cx.layout_cx());
                 let (x, y) = (screen_i32(rect.x), rect.y);
-                cx.with_child(x, y, LocalRect::new(0, 0, size.width, size.height), |cx| {
-                    cx.with_style(Style::new().bg(bg), |cx| content.body.paint(&layout, cx));
+                cx.with_style(Style::new().bg(bg), |cx| {
+                    if layout.size == LogicalSize::terminal(size) {
+                        cx.paint_retained_at(&content.body, x, y, &layout);
+                    } else {
+                        // A body that ignored its tight constraints paints clipped to the item.
+                        cx.with_child(x, y, LocalRect::new(0, 0, size.width, size.height), |cx| {
+                            content.body.paint(&layout, cx);
+                        });
+                    }
                 });
                 let clip = rect.visible(painter.viewport);
                 if !clip.is_empty() {
