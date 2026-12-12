@@ -73,13 +73,6 @@ packages/tui-components/src/status_bar.rs: bar_surface(self.bar.styles.backgroun
 packages/tui-components/src/status_bar.rs: bar_surface(self.bar.styles.background).paint(&surface.node, cx);
 packages/tui-components/src/text_view.rs: .paint(&surface.node, cx);
 
-# Viewports whose content declares no revision: `ItemRows` and `BodyRows` borrow the list's or
-# table's paint-time state and do not report revisions, so the cache would always paint them
-# (after hashing the scroll view's revision, an allocation, every frame). The list's or table's
-# own entry covers them.
-packages/tui-components/src/selectable_list.rs: .paint(viewport, cx);
-packages/tui-components/src/table.rs: .paint(&layout.viewport, cx);
-
 # The text view's viewport: its revision includes the scroll offset and its text is the view's,
 # so whenever the view repaints the viewport has changed too, and a cache entry of its own would
 # only add a lookup a frame (measured on cache_showcase: two more entries, a miss each changing

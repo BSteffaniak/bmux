@@ -554,6 +554,8 @@ pub struct TableLayout {
 pub struct Table<'a> {
     columns: &'a [TableColumn<'a>],
     rows: &'a [TableRow],
+    /// The caller's revision of `rows`, when it keeps one.
+    rows_revision: Option<u64>,
     policy: TablePolicy,
     styles: TableStyles,
     focus_style: Style,
@@ -567,6 +569,7 @@ impl<'a> Table<'a> {
         Self {
             columns,
             rows,
+            rows_revision: None,
             policy: TablePolicy {
                 header: true,
                 header_separator: false,
@@ -628,6 +631,16 @@ impl<'a> Table<'a> {
     #[must_use]
     pub const fn empty(mut self, empty: &'a str) -> Self {
         self.empty = empty;
+        self
+    }
+
+    /// Declare `revision` as the caller's revision of the rows: it must change whenever any
+    /// row's cells or disabled flag does. With it the body rows declare a [`ComponentRevision`],
+    /// so the picture cache draws them from a picture while only what surrounds them changes;
+    /// without it they are painted every time the table is.
+    #[must_use]
+    pub const fn rows_revision(mut self, revision: u64) -> Self {
+        self.rows_revision = Some(revision);
         self
     }
 
@@ -810,7 +823,7 @@ impl<'a> Table<'a> {
                 i64::from(body.y),
                 LocalRect::new(0, 0, body.width, body.height),
                 |cx| {
-                    ScrollViewComponent::new(
+                    let body = ScrollViewComponent::new(
                         layout.viewport.id.clone(),
                         layout.viewport.size,
                         // Horizontal projection is applied per line by
@@ -822,8 +835,8 @@ impl<'a> Table<'a> {
                             layout,
                             state,
                         },
-                    )
-                    .paint(&layout.viewport, cx);
+                    );
+                    cx.paint_retained_at(&body, 0, 0, &layout.viewport);
                 },
             );
         }
@@ -1358,6 +1371,32 @@ struct BodyRows<'a, 'table> {
 }
 
 impl Component for BodyRows<'_, '_> {
+    /// Declared only from the caller's [`Table::rows_revision`]: the body paints the rows, which
+    /// the table cannot afford to hash every frame.
+    fn revision(&self) -> ComponentRevision {
+        let Some(rows) = self.table.rows_revision else {
+            return ComponentRevision::default();
+        };
+        let mut layout = std::collections::hash_map::DefaultHasher::new();
+        rows.hash(&mut layout);
+        let mut paint = std::collections::hash_map::DefaultHasher::new();
+        rows.hash(&mut paint);
+        crate::common::hash_text(
+            format_args!(
+                "{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+                self.table.columns,
+                self.table.policy,
+                self.table.styles,
+                self.table.focus_style,
+                self.state,
+                self.layout.column_widths,
+                self.layout.body,
+            ),
+            &mut paint,
+        );
+        ComponentRevision::new(layout.finish(), paint.finish())
+    }
+
     fn layout(&self, constraints: Constraints, cx: &mut LayoutCx) -> LayoutNode {
         cx.record_measurement();
         LayoutNode::leaf(
@@ -1680,6 +1719,15 @@ impl<'a, 'state> TableComponent<'a, 'state> {
         self.table.empty = empty;
         self
     }
+
+    /// Declare the caller's revision of the rows ([`Table::rows_revision`]): the table's own
+    /// revision then uses it instead of hashing every cell's text, and its body rows are drawn
+    /// from a picture while only what surrounds them changes.
+    #[must_use]
+    pub const fn rows_revision(mut self, revision: u64) -> Self {
+        self.table = self.table.rows_revision(revision);
+        self
+    }
 }
 
 impl Component for TableComponent<'_, '_> {
@@ -1691,11 +1739,15 @@ impl Component for TableComponent<'_, '_> {
             column.title.hash(&mut layout);
             format!("{:?}", column.width).hash(&mut layout);
         }
-        for row in self.table.rows {
-            row.height().hash(&mut layout);
-            for cell in &row.cells {
-                for line in cell {
-                    format!("{line:?}").hash(&mut layout);
+        if let Some(rows) = self.table.rows_revision {
+            rows.hash(&mut layout);
+        } else {
+            for row in self.table.rows {
+                row.height().hash(&mut layout);
+                for cell in &row.cells {
+                    for line in cell {
+                        format!("{line:?}").hash(&mut layout);
+                    }
                 }
             }
         }
@@ -1709,8 +1761,12 @@ impl Component for TableComponent<'_, '_> {
         let mut paint = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}", self.pointer_intent).hash(&mut paint);
         format!("{:?}", self.table.policy).hash(&mut paint);
-        for row in self.table.rows {
-            row.disabled.hash(&mut paint);
+        if let Some(rows) = self.table.rows_revision {
+            rows.hash(&mut paint);
+        } else {
+            for row in self.table.rows {
+                row.disabled.hash(&mut paint);
+            }
         }
         for column in self.table.columns {
             format!("{:?}", column.sort).hash(&mut paint);
@@ -3023,6 +3079,67 @@ mod tests {
             table.row_hit_regions(area, &state)[0].key,
             2,
             "hit regions agree with the painted offset"
+        );
+    }
+
+    /// Frames of a table painted with [`Table::paint`] under a ticker row that changes every
+    /// frame (so nothing around the body is drawn from a picture): the bytes written each frame
+    /// and the cache counters.
+    fn ticked_table(
+        rows_revision: Option<u64>,
+        cached: bool,
+    ) -> (
+        Vec<Vec<u8>>,
+        Option<bmux_tui::picture::cache::PictureCacheStats>,
+    ) {
+        use bmux_tui::picture::cache::PictureCacheConfig;
+
+        let columns = [TableColumn::new("Name"), TableColumn::new("Size")];
+        let rows: Vec<TableRow> = (0..20)
+            .map(|index| TableRow::new([format!("row {index}").as_str(), "12 KB"]))
+            .collect();
+        let state = TableState::default();
+        let area = Rect::new(0, 0, 24, 9);
+        let mut terminal = bmux_tui::terminal::Terminal::new(Vec::new(), area);
+        terminal.set_picture_cache(cached.then_some(PictureCacheConfig {
+            verify: false,
+            ..PictureCacheConfig::DEFAULT
+        }));
+        let mut written = Vec::new();
+        for frame in 0..12 {
+            let table = rows_revision.map_or_else(
+                || Table::new(&columns, &rows),
+                |revision| Table::new(&columns, &rows).rows_revision(revision),
+            );
+            terminal
+                .draw(|cx| {
+                    cx.write_line(
+                        LocalRect::new(0, 0, 24, 1),
+                        &Line::from(format!("tick {frame}")),
+                    );
+                    table.paint(Rect::new(0, 1, 24, 8), &state, cx);
+                })
+                .expect("drawn");
+            written.push(std::mem::take(terminal.writer_mut()));
+        }
+        (written, terminal.picture_cache_stats())
+    }
+
+    #[test]
+    fn body_rows_with_a_declared_rows_revision_are_drawn_from_the_picture_cache() {
+        let (plain, _) = ticked_table(Some(1), false);
+        let (cached, stats) = ticked_table(Some(1), true);
+        assert_eq!(plain, cached, "the cache changes no byte written");
+        let stats = stats.expect("a cache");
+        assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+        // Without the caller's revision the body declares none and is painted every frame;
+        // with it, it is drawn on each of the frames after the warm-up.
+        let (undeclared, without) = ticked_table(None, true);
+        assert_eq!(plain, undeclared);
+        let without = without.expect("a cache");
+        assert!(
+            stats.hits >= without.hits + 8,
+            "{stats:?} against {without:?}"
         );
     }
 }

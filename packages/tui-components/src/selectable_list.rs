@@ -411,6 +411,8 @@ pub enum SelectableListOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectableList<'a> {
     items: &'a [SelectableListItem],
+    /// The caller's revision of `items`, when it keeps one.
+    items_revision: Option<u64>,
     policy: SelectableListPolicy,
     styles: SelectableListStyles,
 }
@@ -421,9 +423,20 @@ impl<'a> SelectableList<'a> {
     pub fn new(items: &'a [SelectableListItem]) -> Self {
         Self {
             items,
+            items_revision: None,
             policy: SelectableListPolicy::default(),
             styles: SelectableListStyles::default(),
         }
+    }
+
+    /// Declare `revision` as the caller's revision of the items: it must change whenever any
+    /// item's id, lines, disabled flag, trailing segment or background does. With it the rows
+    /// declare a [`ComponentRevision`], so the picture cache draws them from a picture while only
+    /// what surrounds them changes; without it they are painted every time the list is.
+    #[must_use]
+    pub const fn items_revision(mut self, revision: u64) -> Self {
+        self.items_revision = Some(revision);
+        self
     }
 
     /// Set behavior policy.
@@ -556,7 +569,7 @@ impl<'a> SelectableList<'a> {
                     i64::from(content_area.y),
                     LocalRect::new(0, 0, content_area.width, content_area.height),
                     |cx| {
-                        ScrollViewComponent::new(
+                        let rows = ScrollViewComponent::new(
                             viewport.id.clone(),
                             viewport.size,
                             state.scroll,
@@ -568,8 +581,8 @@ impl<'a> SelectableList<'a> {
                                 offset: state.scroll.vertical_offset(),
                                 viewport_height: viewport.size.height,
                             },
-                        )
-                        .paint(viewport, cx);
+                        );
+                        cx.paint_retained_at(&rows, 0, 0, viewport);
                     },
                 );
                 self.scroll_view()
@@ -1288,6 +1301,31 @@ struct ItemRows<'a, 'list> {
 }
 
 impl Component for ItemRows<'_, '_> {
+    /// Declared only from the caller's [`SelectableList::items_revision`]: the rows paint the
+    /// items, which the list cannot afford to hash every frame.
+    fn revision(&self) -> ComponentRevision {
+        let Some(items) = self.list.items_revision else {
+            return ComponentRevision::default();
+        };
+        let mut layout = std::collections::hash_map::DefaultHasher::new();
+        self.id.as_str().hash(&mut layout);
+        items.hash(&mut layout);
+        self.list.policy.highlight.symbol.hash(&mut layout);
+        self.list.policy.highlight.repeat_spacing.hash(&mut layout);
+        let mut paint = std::collections::hash_map::DefaultHasher::new();
+        items.hash(&mut paint);
+        crate::common::hash_text(
+            format_args!(
+                "{:?}{:?}{:?}{:?}",
+                self.list.policy, self.list.styles, self.state, self.fallback
+            ),
+            &mut paint,
+        );
+        self.offset.hash(&mut paint);
+        self.viewport_height.hash(&mut paint);
+        ComponentRevision::new(layout.finish(), paint.finish())
+    }
+
     fn layout(&self, constraints: Constraints, cx: &mut LayoutCx) -> LayoutNode {
         cx.record_measurement();
         self.list.content_layout(
@@ -1434,6 +1472,15 @@ impl<'a, 'state> SelectableListComponent<'a, 'state> {
         self
     }
 
+    /// Declare the caller's revision of the items ([`SelectableList::items_revision`]): the
+    /// list's own revision then uses it instead of hashing every item's text, and its rows are
+    /// drawn from a picture while only what surrounds them changes.
+    #[must_use]
+    pub const fn items_revision(mut self, revision: u64) -> Self {
+        self.list = self.list.items_revision(revision);
+        self
+    }
+
     /// Override the row fill style; defaults to the configured background style.
     #[must_use]
     pub const fn fallback_style(mut self, fallback: Style) -> Self {
@@ -1463,13 +1510,17 @@ impl Component for SelectableListComponent<'_, '_> {
     fn revision(&self) -> ComponentRevision {
         let mut layout = std::collections::hash_map::DefaultHasher::new();
         self.id.as_str().hash(&mut layout);
-        for item in self.list.items {
-            item.id.hash(&mut layout);
-            item.lines.len().hash(&mut layout);
-            for line in &item.lines {
-                format!("{line:?}").hash(&mut layout);
+        if let Some(items) = self.list.items_revision {
+            items.hash(&mut layout);
+        } else {
+            for item in self.list.items {
+                item.id.hash(&mut layout);
+                item.lines.len().hash(&mut layout);
+                for line in &item.lines {
+                    format!("{line:?}").hash(&mut layout);
+                }
+                format!("{:?}", item.trailing).hash(&mut layout);
             }
-            format!("{:?}", item.trailing).hash(&mut layout);
         }
         self.list.policy.highlight.symbol.hash(&mut layout);
         self.list.policy.highlight.repeat_spacing.hash(&mut layout);
@@ -1478,9 +1529,13 @@ impl Component for SelectableListComponent<'_, '_> {
         let mut paint = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}", self.pointer_intent).hash(&mut paint);
         format!("{:?}", self.list.policy.mouse).hash(&mut paint);
-        for item in self.list.items {
-            item.disabled.hash(&mut paint);
-            item.background.hash(&mut paint);
+        if let Some(items) = self.list.items_revision {
+            items.hash(&mut paint);
+        } else {
+            for item in self.list.items {
+                item.disabled.hash(&mut paint);
+                item.background.hash(&mut paint);
+            }
         }
         format!("{:?}", self.list.styles).hash(&mut paint);
         self.list.policy.highlight.style.hash(&mut paint);
@@ -2943,6 +2998,67 @@ mod tests {
 
         assert_eq!(outcome, SelectableListOutcome::Ignored);
         assert_eq!(state.selected(), Some(0));
+    }
+
+    /// Frames of a list painted with [`SelectableList::paint`] under a ticker row that changes
+    /// every frame (so nothing around the rows is drawn from a picture): the bytes written each
+    /// frame and the cache counters.
+    fn ticked_list(
+        items_revision: Option<u64>,
+        cached: bool,
+    ) -> (
+        Vec<Vec<u8>>,
+        Option<bmux_tui::picture::cache::PictureCacheStats>,
+    ) {
+        use bmux_tui::picture::cache::PictureCacheConfig;
+        use bmux_tui::terminal::Terminal;
+
+        let items: Vec<SelectableListItem> = (0..20)
+            .map(|index| SelectableListItem::new(format!("i{index}"), format!("item {index}")))
+            .collect();
+        let state = SelectableListState::new(Some(2));
+        let area = Rect::new(0, 0, 20, 9);
+        let mut terminal = Terminal::new(Vec::new(), area);
+        terminal.set_picture_cache(cached.then_some(PictureCacheConfig {
+            verify: false,
+            ..PictureCacheConfig::DEFAULT
+        }));
+        let mut written = Vec::new();
+        for frame in 0..12 {
+            let list = items_revision.map_or_else(
+                || SelectableList::new(&items),
+                |revision| SelectableList::new(&items).items_revision(revision),
+            );
+            terminal
+                .draw(|cx| {
+                    cx.write_line(
+                        LocalRect::new(0, 0, 20, 1),
+                        &Line::from(format!("tick {frame}")),
+                    );
+                    list.paint(Rect::new(0, 1, 20, 8), &state, Style::new(), cx);
+                })
+                .expect("drawn");
+            written.push(std::mem::take(terminal.writer_mut()));
+        }
+        (written, terminal.picture_cache_stats())
+    }
+
+    #[test]
+    fn item_rows_with_a_declared_items_revision_are_drawn_from_the_picture_cache() {
+        let (plain, _) = ticked_list(Some(1), false);
+        let (cached, stats) = ticked_list(Some(1), true);
+        assert_eq!(plain, cached, "the cache changes no byte written");
+        let stats = stats.expect("a cache");
+        assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+        // Without the caller's revision the rows declare none and are painted every frame;
+        // with it they are drawn on each of the frames after the warm-up.
+        let (undeclared, without) = ticked_list(None, true);
+        assert_eq!(plain, undeclared);
+        let without = without.expect("a cache");
+        assert!(
+            stats.hits >= without.hits + 8,
+            "{stats:?} against {without:?}"
+        );
     }
 }
 
