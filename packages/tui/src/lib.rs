@@ -132,7 +132,7 @@ pub mod prelude {
     pub use crate::style::{Color, Easing, Modifier, Style};
     pub use crate::subcell::{
         BlockSubstitution, SubcellCurve, SubcellDirection, SubcellInk, SubcellLineClip,
-        SubcellMode, SubcellRaster,
+        SubcellMode, SubcellRaster, SubcellStroke,
     };
     pub use crate::terminal::{AppliedScroll, DrawStats, ScrollRegionAcceleration, Terminal};
     #[cfg(feature = "terminal-io")]

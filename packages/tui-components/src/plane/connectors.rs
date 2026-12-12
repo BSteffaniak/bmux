@@ -517,7 +517,7 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
             if x1 < 0.0 || y1 < 0.0 || x0 > w * across || y0 > h * down {
                 continue;
             }
-            let ink = self.ink(ink);
+            let mut stroke = raster.stroke(self.ink(ink));
             for (segment, pair) in points.windows(2).enumerate() {
                 let ((ax, ay), (bx, by)) = (pair[0], pair[1]);
                 if segment % 2 == 0 {
@@ -532,10 +532,10 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
                             [(ax, ay), (ax, ay + dy), (bx, by - dy), (bx, by)]
                         }
                     };
-                    raster.cubic(controls, ink);
+                    stroke.cubic(controls);
                 } else {
                     // Along a layer: straight.
-                    raster.line((ax, ay), (bx, by), ink);
+                    stroke.line((ax, ay), (bx, by));
                 }
             }
         }

@@ -23,7 +23,10 @@
 //! - [`SubcellRaster::dot`] and [`SubcellRaster::point`] set one dot.
 //! - [`SubcellRaster::line`] clips the segment to the raster grown by one dot on every side
 //!   (Liang–Barsky), then steps along it (DDA); [`SubcellLineClip`] sets where the samples of a
-//!   clipped segment fall. [`SubcellRaster::polyline`] joins several.
+//!   clipped segment fall (a segment already inside that box is not clipped).
+//!   [`SubcellRaster::polyline`] joins several.
+//! - [`SubcellRaster::stroke`] interns an ink once for many lines, polylines and curves (a
+//!   [`SubcellStroke`]), drawing exactly what the raster's own methods draw.
 //! - [`SubcellRaster::dot_line`] joins two integer dots with Bresenham's algorithm, the exact
 //!   dot-for-dot stroke integer layouts expect.
 //! - [`SubcellRaster::cubic`] subdivides a cubic Bézier (de Casteljau at `t = ½`) until each piece
@@ -323,38 +326,21 @@ fn hash_style(style: &Style) -> usize {
     hash
 }
 
-/// A stroke's consecutive dots that fall in one cell, applied to the cell together.
-///
-/// A stroke draws in one ink, so applying a cell's dots together (their bits at once, the ink
-/// once: after the first dot the cell holds this ink or a more important one, and neither
-/// changes for the rest) leaves it exactly as applying them one by one, and cells are
-/// independent; a cell's run costs one write instead of one per dot.
-#[derive(Debug, Clone, Copy)]
-struct DotRun {
-    /// The cell (`usize::MAX` for none yet).
-    index: usize,
-    bits: u8,
-}
-
-impl DotRun {
-    const EMPTY: Self = Self {
-        index: usize::MAX,
-        bits: 0,
-    };
-}
-
 /// Plots one stroke's dots: the raster's geometry and cells held locally (so the hot loop keeps
-/// them in registers), with the stroke's interned ink and its current [`DotRun`].
+/// them in registers), with the stroke's interned ink.
+///
+/// Each dot is applied to its cell as it comes, exactly as [`SubcellRaster::dot_id`] applies
+/// it: grouping a stroke's consecutive dots per cell saves writes but costs a compare and a
+/// branch per dot, which on short strokes outweighs the writes it saves.
 struct Plot<'a> {
     geometry: Geometry,
     width: usize,
     cells: &'a mut [SubcellCell],
     ink: InkId,
-    run: DotRun,
 }
 
 impl Plot<'_> {
-    /// Add dot `(px, py)`; dots off the raster are ignored.
+    /// Set dot `(px, py)`; dots off the raster are ignored.
     #[inline]
     fn dot(&mut self, px: i64, py: i64) {
         let g = &self.geometry;
@@ -367,29 +353,48 @@ impl Plot<'_> {
             ((py >> g.down_shift) as usize) * self.width + (px >> g.across_shift) as usize,
             g.bits[(px & g.across_mask) as usize][(py & g.down_mask) as usize],
         );
-        if index == self.run.index {
-            self.run.bits |= bit;
-        } else {
-            self.flush();
-            self.run = DotRun { index, bits: bit };
-        }
-    }
-
-    /// Apply the current run to its cell, as [`SubcellRaster::dot_id`] applies each dot.
-    #[inline]
-    fn flush(&mut self) {
-        if let Some(cell) = self.cells.get_mut(self.run.index) {
-            cell.mask |= self.run.bits;
+        if let Some(cell) = self.cells.get_mut(index) {
+            cell.mask |= bit;
             if cell.ink == 0 || self.ink.priority >= cell.priority {
                 cell.ink = self.ink.style;
                 cell.priority = self.ink.priority;
             }
         }
     }
+}
 
-    /// Apply the last run.
-    fn finish(mut self) {
-        self.flush();
+/// Strokes in one ink, interned once, from [`SubcellRaster::stroke`].
+///
+/// Each method draws exactly what the raster's method of the same name draws in that ink.
+#[derive(Debug)]
+pub struct SubcellStroke<'a> {
+    raster: &'a mut SubcellRaster,
+    ink: InkId,
+}
+
+impl SubcellStroke<'_> {
+    /// [`SubcellRaster::line`] from `a` to `b`.
+    pub fn line(&mut self, a: (f64, f64), b: (f64, f64)) {
+        self.raster.line_id(a, b, self.ink);
+    }
+
+    /// [`SubcellRaster::polyline`] through `points`.
+    pub fn polyline(&mut self, points: &[(f64, f64)]) {
+        for pair in points.windows(2) {
+            self.raster.line_id(pair[0], pair[1], self.ink);
+        }
+    }
+
+    /// [`SubcellRaster::cubic`] with control points `p`.
+    pub fn cubic(&mut self, p: [(f64, f64); 4]) {
+        self.cubic_with(p, SubcellCurve::DEFAULT);
+    }
+
+    /// [`SubcellRaster::cubic_with`] with control points `p`, followed as `curve` asks.
+    pub fn cubic_with(&mut self, p: [(f64, f64); 4], curve: SubcellCurve) {
+        if p.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+            self.raster.cubic_piece(p, curve, self.ink, 0);
+        }
     }
 }
 
@@ -678,7 +683,6 @@ impl SubcellRaster {
             width: usize::from(self.width),
             cells: &mut self.cells,
             ink,
-            run: DotRun::EMPTY,
         }
     }
 
@@ -695,45 +699,64 @@ impl SubcellRaster {
     /// first in `a`'s dot and the last in `b`'s when they are on the raster. A clipped segment is
     /// sampled as the raster's [`SubcellLineClip`] says.
     pub fn line(&mut self, a: (f64, f64), b: (f64, f64), ink: SubcellInk) {
+        self.stroke(ink).line(a, b);
+    }
+
+    /// A pen drawing strokes in `ink`, interned once for all of them: a caller drawing many
+    /// pieces in one ink (a connector's segments) draws exactly what [`Self::line`],
+    /// [`Self::polyline`] and [`Self::cubic`] draw, without looking the ink up for each.
+    pub fn stroke(&mut self, ink: SubcellInk) -> SubcellStroke<'_> {
         let ink = self.inks.intern(ink);
-        self.line_id(a, b, ink);
+        SubcellStroke { raster: self, ink }
     }
 
     fn line_id(&mut self, a: (f64, f64), b: (f64, f64), ink: InkId) {
         if !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite()) {
             return;
         }
-        if self.line_clip == SubcellLineClip::Parametric {
-            self.parametric_line(a, b, ink);
-            return;
-        }
-        let Some((a, b)) = self.clip(a, b) else {
-            return;
+        let (w, h) = self.dot_extent();
+        let inside =
+            |p: (f64, f64)| (-1.0..=w + 1.0).contains(&p.0) && (-1.0..=h + 1.0).contains(&p.1);
+        // A segment inside the grown raster needs no clipping: both clippings would keep it
+        // whole (no side cuts it), so it skips their divisions.
+        let (a, (dx, dy), (t0, t1)) = if inside(a) && inside(b) {
+            (a, (b.0 - a.0, b.1 - a.1), (0.0, 1.0))
+        } else if self.line_clip == SubcellLineClip::Parametric {
+            let Some((d, t)) = self.parametric_clip(a, b) else {
+                return;
+            };
+            (a, d, t)
+        } else {
+            let Some((a, b)) = self.clip(a, b) else {
+                return;
+            };
+            (a, (b.0 - a.0, b.1 - a.1), (0.0, 1.0))
         };
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length = (t1 - t0) * dx.abs().max(dy.abs());
         // Clipped to the raster, so the count stays viewport-sized.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let steps = (dx.abs().max(dy.abs()) * 1.2).ceil().max(1.0) as u64;
+        let steps = (length * 1.2).ceil().max(1.0) as u64;
         let mut plot = self.plot(ink);
         for s in 0..=steps {
-            // Steps are viewport-sized, far below f64's exact integer range.
+            // Steps are viewport-sized, far below f64's exact integer range. Over `[0, 1]`
+            // (every unclipped or snapped segment) `t` is exactly `s / steps`.
             #[allow(clippy::cast_precision_loss)]
-            let t = s as f64 / steps as f64;
-            if let (Some(px), Some(py)) =
-                (dot_index(dx.mul_add(t, a.0)), dot_index(dy.mul_add(t, a.1)))
-            {
-                plot.dot(px, py);
-            }
+            let t = (t1 - t0).mul_add(s as f64 / steps as f64, t0);
+            // Finite: the endpoints are, and `t` lies in `[0, 1]`.
+            plot.dot(
+                finite_dot_index(dx.mul_add(t, a.0)),
+                finite_dot_index(dy.mul_add(t, a.1)),
+            );
         }
-        plot.finish();
     }
 
-    /// [`Self::line`] under [`SubcellLineClip::Parametric`].
+    /// The direction of segment `a → b` and the parameter interval of it inside the raster
+    /// grown by one dot, if any (classic Liang–Barsky, for [`SubcellLineClip::Parametric`]).
     #[allow(clippy::many_single_char_names)] // a, b, w, h, p, q, r, t: the algorithm's own names
-    fn parametric_line(&mut self, a: (f64, f64), b: (f64, f64), ink: InkId) {
+    fn parametric_clip(&self, a: (f64, f64), b: (f64, f64)) -> Option<((f64, f64), (f64, f64))> {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         if !(dx.is_finite() && dy.is_finite()) {
-            return;
+            return None;
         }
         let (w, h) = self.dot_extent();
         let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
@@ -745,7 +768,7 @@ impl SubcellRaster {
         ] {
             if p == 0.0 {
                 if q < 0.0 {
-                    return;
+                    return None;
                 }
             } else {
                 let r = q / p;
@@ -756,33 +779,12 @@ impl SubcellRaster {
                 }
             }
         }
-        if t0 > t1 {
-            return;
-        }
-        let length = (t1 - t0) * dx.abs().max(dy.abs());
-        // Clipped to the raster, so the count stays viewport-sized.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let steps = (length * 1.2).ceil().max(1.0) as u64;
-        let mut plot = self.plot(ink);
-        for s in 0..=steps {
-            // Steps are viewport-sized, far below f64's exact integer range.
-            #[allow(clippy::cast_precision_loss)]
-            let t = (t1 - t0).mul_add(s as f64 / steps as f64, t0);
-            if let (Some(px), Some(py)) =
-                (dot_index(dx.mul_add(t, a.0)), dot_index(dy.mul_add(t, a.1)))
-            {
-                plot.dot(px, py);
-            }
-        }
-        plot.finish();
+        (t0 <= t1).then_some(((dx, dy), (t0, t1)))
     }
 
     /// Strokes joining consecutive `points`.
     pub fn polyline(&mut self, points: &[(f64, f64)], ink: SubcellInk) {
-        let ink = self.inks.intern(ink);
-        for pair in points.windows(2) {
-            self.line_id(pair[0], pair[1], ink);
-        }
+        self.stroke(ink).polyline(points);
     }
 
     /// A stroke joining integer dots `a` and `b` with Bresenham's algorithm (both ends set).
@@ -829,7 +831,6 @@ impl SubcellRaster {
                 y += sy;
             }
         }
-        plot.finish();
     }
 
     /// A cubic Bézier with control points `p`, followed with [`SubcellCurve::DEFAULT`].
@@ -844,10 +845,7 @@ impl SubcellRaster {
     /// such piece is drawn as a [`Self::line`]. A piece whose control hull (which contains it)
     /// lies entirely off the raster grown by one dot is dropped without further work.
     pub fn cubic_with(&mut self, p: [(f64, f64); 4], curve: SubcellCurve, ink: SubcellInk) {
-        if p.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
-            let ink = self.inks.intern(ink);
-            self.cubic_piece(p, curve, ink, 0);
-        }
+        self.stroke(ink).cubic_with(p, curve);
     }
 
     fn cubic_piece(&mut self, p: [(f64, f64); 4], curve: SubcellCurve, ink: InkId, depth: u8) {
@@ -1088,6 +1086,15 @@ fn dot_index(v: f64) -> Option<i64> {
     v.is_finite().then(|| v.floor() as i64)
 }
 
+/// The dot index containing coordinate `v`, which the caller knows is finite (a NaN would
+/// land on dot 0).
+const fn finite_dot_index(v: f64) -> i64 {
+    // `as` saturates far-off coordinates, which every primitive then clips.
+    #[allow(clippy::cast_possible_truncation)]
+    let dot = v.floor() as i64;
+    dot
+}
+
 /// The dot index nearest coordinate `v` (callers pass clipped, finite values).
 const fn nearest_dot(v: f64) -> i64 {
     // Clipped to the raster before rounding.
@@ -1195,5 +1202,7 @@ pub fn compose_braille(mask: u8, substitution: BlockSubstitution) -> char {
     }
 }
 
+#[cfg(test)]
+mod bench;
 #[cfg(test)]
 mod tests;
