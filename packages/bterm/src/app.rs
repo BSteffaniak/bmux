@@ -1495,6 +1495,9 @@ impl AttachWorker for BmuxWorker {
             move |prepared| delivery.present(prepared),
         )?;
         let clipboard = output.clone();
+        // The window's renderer draws projected pictures itself; the attachment prepares
+        // its frames for that declaration.
+        host.set_picture_capabilities(bterm_native_renderer::PICTURE_CAPABILITIES);
         host.set_config_paths(self.selection.roots().config_paths());
         let configuration = self.configuration.clone();
         if let Some(configuration) = &configuration {

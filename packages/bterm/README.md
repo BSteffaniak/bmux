@@ -94,6 +94,14 @@ initialized on the attachment worker thread with the selected root's explicit
 configuration paths, including lazy command dispatch. This is deliberate reuse,
 not a second plugin manager. The window never serializes a browser frame.
 
+The window's renderer draws projected pictures (zoomed, rotated or
+perspective-tilted component pictures) itself, at pixel resolution, so bterm
+declares `bterm_native_renderer::PICTURE_CAPABILITIES` to the attachment with
+`NativeAttachHost::set_picture_capabilities` before starting it; the attachment
+prepares its frames for that declaration. Remote viewers of the same attachment
+stay cells only (no wire format carries native draws). See
+`packages/bterm-native-renderer/README.md`.
+
 Linux and macOS use the native platform backend. Unsupported backend and GPU
 initialization failures are errors, not successful empty windows. Runtime
 selection/compatibility and startup are separate modules so that window lifetime
