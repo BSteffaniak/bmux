@@ -83,7 +83,9 @@ use crate::selection::SelectionScene;
 use crate::semantic::SemanticScene;
 use crate::style::Style;
 
-pub(crate) use record::{CoverRun, Coverage, Effect, Op, OpContext, RecordedCell, Recorder};
+pub(crate) use record::{
+    CoverRun, Coverage, Effect, NativeOp, Op, OpContext, RecordedCell, Recorder,
+};
 
 /// Limits a recording must fit, checked while it records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +234,21 @@ pub(crate) enum ThroughDecline {
     ReadsFrameState,
 }
 
+/// How one cell of a [`Picture`] covers the cell under it when the picture is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PictureCellCoverage {
+    /// Never written: the cell under it shows.
+    Transparent,
+    /// Replaced outright.
+    Opaque,
+    /// Its symbol drawn over the cell under it, whose style its own patches.
+    DrawnOver,
+    /// The symbol under it kept, restyled by its style.
+    Restyled,
+    /// A blend of the colours under it.
+    Dependent,
+}
+
 /// A recording of one paint; see the [module documentation](self).
 #[derive(Clone)]
 pub struct Picture(Arc<PictureInner>);
@@ -372,6 +389,37 @@ impl Picture {
     #[must_use]
     pub fn buffer(&self) -> &Buffer {
         &self.0.raster
+    }
+
+    /// How the cell at local `point` covers what is under it when the picture is drawn;
+    /// [`PictureCellCoverage::Transparent`] outside the bounds.
+    #[must_use]
+    pub fn coverage_at(&self, point: crate::geometry::Point) -> PictureCellCoverage {
+        if !self.0.bounds.contains(point) {
+            return PictureCellCoverage::Transparent;
+        }
+        match self.coverage(point.x, point.y) {
+            Coverage::Transparent => PictureCellCoverage::Transparent,
+            Coverage::Opaque => PictureCellCoverage::Opaque,
+            Coverage::Overlay => PictureCellCoverage::DrawnOver,
+            Coverage::Restyle => PictureCellCoverage::Restyled,
+            Coverage::Dependent => PictureCellCoverage::Dependent,
+        }
+    }
+
+    /// The coverage of the local cell `(x, y)` (transparent outside the rows).
+    pub(crate) fn coverage(&self, x: u16, y: u16) -> Coverage {
+        let inner = self.inner();
+        let row = usize::from(y.saturating_sub(inner.bounds.y));
+        let (Some(start), Some(end)) = (inner.cover_rows.get(row), inner.cover_rows.get(row + 1))
+        else {
+            return Coverage::Transparent;
+        };
+        let runs = &inner.cover_runs[*start as usize..*end as usize];
+        let index = runs.partition_point(|run| run.end <= x);
+        runs.get(index)
+            .filter(|run| run.start <= x)
+            .map_or(Coverage::Transparent, |run| run.coverage)
     }
 
     /// How many paint operations it recorded.

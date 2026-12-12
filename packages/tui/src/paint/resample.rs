@@ -4,11 +4,14 @@
 use std::collections::BTreeMap;
 use std::mem::discriminant;
 
-use super::{LocalRect, PaintCx, SizedCell};
-use crate::buffer::{Cell as CompactCell, Tables};
+use super::{LocalRect, PaintCx, SizedCell, translate_and_clip};
+use crate::buffer::{Buffer, Cell as CompactCell, Tables};
 use crate::geometry::{Point, Rect};
 use crate::link::LinkKey;
-use crate::picture::{Coverage, Picture, PictureError, PictureReplayError, ReplayPath};
+use crate::native_picture::{PictureCapabilities, PicturePath, StagedNative};
+use crate::picture::{
+    Coverage, Effect, NativeOp, Op, Picture, PictureError, PictureReplayError, ReplayPath,
+};
 use crate::projection::{Projection, ProjectionClass};
 use crate::resample::{
     Class, ColorSummary, DENSITY, Family, GlyphSummary, PictureMapping, ProjectedDraw,
@@ -72,8 +75,93 @@ impl PaintCx<'_, '_> {
         if !mapping.visible().is_empty() {
             let mut target = Target::new(self, mapping.visible());
             Resampler::new(&picture, &mapping, ResampleOptions::DEFAULT).draw(&mut target);
+            self.offer_native_picture(&picture, projection, &mapping);
         }
         Ok(mapping)
+    }
+
+    /// What the presenter of this frame draws besides cells (see [`crate::native_picture`]): a
+    /// projected draw it covers is also staged for the presenter, over its resampled cells.
+    #[must_use]
+    pub const fn picture_capabilities(&self) -> PictureCapabilities {
+        self.frame.picture_capabilities()
+    }
+
+    /// After `picture` was resampled through `projection` (to this context) with `mapping`,
+    /// stage it for the presenter when the frame's capabilities cover the projection, with the
+    /// fallback cells the resampler just left.
+    fn offer_native_picture(
+        &mut self,
+        picture: &Picture,
+        projection: &Projection,
+        mapping: &PictureMapping,
+    ) {
+        if self.frame.picture_capabilities().path(projection.class()) == PicturePath::Cells {
+            return;
+        }
+        let visible = mapping.visible();
+        let Ok(x) = i32::try_from(i64::from(visible.x) - i64::from(self.origin_x)) else {
+            return;
+        };
+        let y = i64::from(visible.y) - self.origin_y;
+        let fallback = Buffer::region_of(
+            self.frame.buffer(),
+            visible,
+            Rect::new(0, 0, visible.width, visible.height),
+        );
+        self.native_picture(NativeOp {
+            picture: picture.clone(),
+            projection: *projection,
+            at: LocalRect::new(x, y, visible.width, visible.height),
+            fallback: std::sync::Arc::new(fallback),
+        });
+    }
+
+    /// Stage a native draw ([`crate::native_picture::NativePicture`]) of `op` here, when the
+    /// frame's capabilities cover its projection; recorded as an operation, so a replay stages
+    /// it again under the replaying frame's capabilities.
+    pub(crate) fn native_picture(&mut self, op: NativeOp) {
+        if recording!(self) {
+            let recorded = Op::NativePicture(Box::new(op.clone()));
+            self.record_op(Effect::None, None, |_| recorded, |cx| cx.native_picture(op));
+            return;
+        }
+        let path = self
+            .frame
+            .picture_capabilities()
+            .path(op.projection.class());
+        if path == PicturePath::Cells {
+            return;
+        }
+        let mapping = self.picture_mapping(&op.picture, &op.projection);
+        let visible = mapping.visible();
+        if visible.is_empty() {
+            return;
+        }
+        let placed = translate_and_clip(self.origin_x, self.origin_y, op.at, self.frame.area())
+            .intersection(visible);
+        let fallback = if placed.is_empty() {
+            Buffer::empty(Rect::new(visible.x, visible.y, 0, 0))
+        } else {
+            let left = i64::from(self.origin_x) + i64::from(op.at.x);
+            let top = self.origin_y + op.at.y;
+            let from = Rect::new(
+                u16::try_from(i64::from(placed.x) - left).unwrap_or(0),
+                u16::try_from(i64::from(placed.y) - top).unwrap_or(0),
+                placed.width,
+                placed.height,
+            );
+            Buffer::region_of(&op.fallback, from, placed)
+        };
+        let (image_boundary, occlusions_before) = self.frame.layer_counts();
+        self.frame.stage_native_picture(StagedNative {
+            picture: op.picture,
+            mapping,
+            path,
+            image_boundary,
+            fallback,
+            occlusions_before,
+        });
     }
 
     /// The mapping [`Self::draw_picture_resampled`] would draw `picture` through `projection`
@@ -120,6 +208,7 @@ impl PaintCx<'_, '_> {
         }
         let mut target = Target::new(self, mapping.visible());
         Resampler::new(picture, &mapping, options).draw(&mut target);
+        self.offer_native_picture(picture, projection, &mapping);
         Ok(ProjectedDraw {
             path: ReplayPath::Resampled,
             mapping,
@@ -1434,18 +1523,9 @@ impl Tally<Option<Color>> {
 }
 
 /// The coverage of the picture's local cell `(x, y)`.
+#[inline]
 fn coverage_at(picture: &Picture, x: u16, y: u16) -> Coverage {
-    let inner = picture.inner();
-    let row = usize::from(y.saturating_sub(inner.bounds.y));
-    let (Some(start), Some(end)) = (inner.cover_rows.get(row), inner.cover_rows.get(row + 1))
-    else {
-        return Coverage::Transparent;
-    };
-    let runs = &inner.cover_runs[*start as usize..*end as usize];
-    let index = runs.partition_point(|run| run.end <= x);
-    runs.get(index)
-        .filter(|run| run.start <= x)
-        .map_or(Coverage::Transparent, |run| run.coverage)
+    picture.coverage(x, y)
 }
 
 /// The point at `(u, v)` (fractions across and down) of a terminal cell mapped back.

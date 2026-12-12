@@ -123,6 +123,27 @@ pub struct OpContext {
     pub inherited: Style,
 }
 
+/// A projected picture staged for the presenter to draw itself ([`crate::native_picture`]): the
+/// picture, its projection to the painting context, and the fallback cells the resampler left,
+/// covering the local rectangle `at`.
+#[derive(Debug, Clone)]
+pub struct NativeOp {
+    pub picture: Picture,
+    pub projection: crate::projection::Projection,
+    pub at: LocalRect,
+    pub fallback: Arc<Buffer>,
+}
+
+impl PartialEq for NativeOp {
+    /// The same draw: a picture of the same paint, through the same map, leaving the same cells.
+    fn eq(&self, other: &Self) -> bool {
+        self.at == other.at
+            && self.projection == other.projection
+            && *self.fallback == *other.fallback
+            && self.picture.same_paint(&other.picture)
+    }
+}
+
 /// One recorded paint operation, with the arguments it was called with.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
@@ -242,6 +263,7 @@ pub enum Op {
         x: i32,
         y: i64,
     },
+    NativePicture(Box<NativeOp>),
 }
 
 impl Op {
@@ -299,6 +321,9 @@ impl Op {
                         }
                         ImageContribution::Remove(key) => key.as_str().len(),
                     }
+            }
+            Self::NativePicture(native) => {
+                size_of::<NativeOp>() + size_of::<Buffer>() + native.fallback.cells().len() * 16
             }
             Self::DrawPicture { .. }
             | Self::SetCell { .. }

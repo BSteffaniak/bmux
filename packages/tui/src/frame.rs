@@ -101,6 +101,10 @@ pub struct Frame<'buffer> {
     reads: std::cell::Cell<u8>,
     /// The picture cache lent to this frame by its driver.
     pub(crate) picture_cache: Option<Box<crate::picture::cache::PictureCache>>,
+    /// What the presenter draws besides cells ([`crate::native_picture`]).
+    picture_capabilities: crate::native_picture::PictureCapabilities,
+    /// Projected pictures staged for the presenter to draw itself, in paint order.
+    native_pictures: Vec<crate::native_picture::StagedNative>,
 }
 
 /// A paint read the presentation clock ([`crate::paint::PaintCx::clock`],
@@ -443,7 +447,51 @@ impl<'buffer> Frame<'buffer> {
             recorder: None,
             reads: std::cell::Cell::new(0),
             picture_cache: None,
+            picture_capabilities: crate::native_picture::PictureCapabilities::CELLS_ONLY,
+            native_pictures: Vec::new(),
         }
+    }
+
+    /// Paint this frame for a presenter declaring `capabilities`: projected pictures they cover
+    /// are staged as native draws ([`Self::native_pictures`]) beside their resampled cells.
+    /// [`crate::native_picture::PictureCapabilities::CELLS_ONLY`] (the default) stages none.
+    pub const fn set_picture_capabilities(
+        &mut self,
+        capabilities: crate::native_picture::PictureCapabilities,
+    ) {
+        self.picture_capabilities = capabilities;
+    }
+
+    /// What the presenter of this frame draws besides cells.
+    #[must_use]
+    pub const fn picture_capabilities(&self) -> crate::native_picture::PictureCapabilities {
+        self.picture_capabilities
+    }
+
+    /// The native draws staged so far, in paint order, each with the cells where it does not
+    /// show as of the frame's current cells and occlusions.
+    #[must_use]
+    pub fn native_pictures(&self) -> Vec<crate::native_picture::NativePicture> {
+        self.native_pictures
+            .iter()
+            .map(|staged| staged.resolve(self.buffer, &self.occlusions, 0))
+            .collect()
+    }
+
+    /// Stage a native draw (see [`crate::paint::PaintCx`]'s projected draws).
+    pub(crate) fn stage_native_picture(&mut self, staged: crate::native_picture::StagedNative) {
+        self.native_pictures.push(staged);
+    }
+
+    /// Take the staged native draws.
+    pub(crate) fn take_native_pictures(&mut self) -> Vec<crate::native_picture::StagedNative> {
+        std::mem::take(&mut self.native_pictures)
+    }
+
+    /// How many image contributions and occlusions are staged: the layering boundaries of a
+    /// native draw staged now.
+    pub(crate) const fn layer_counts(&self) -> (usize, usize) {
+        (self.images.len(), self.occlusions.len())
     }
 
     /// Note that painting read frame state (`flag`: [`READ_CLOCK`], [`READ_CLIP`] or

@@ -544,6 +544,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             Op::DrawPicture { picture, x, y } => {
                 self.draw_picture(picture, *x, *y);
             }
+            Op::NativePicture(native) => self.native_picture(native.as_ref().clone()),
         }
     }
 }

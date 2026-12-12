@@ -186,9 +186,20 @@ pub struct PreparedPresentation {
     painted: Option<Vec<Rect>>,
     /// Producer occlusion geometry; visible images are already reconciled.
     occluded_regions: Vec<Rect>,
+    /// Projected pictures the presenter draws itself, over their fallback cells.
+    native_pictures: Vec<crate::native_picture::NativePicture>,
 }
 
 impl PreparedPresentation {
+    /// Projected pictures for the presenter to draw itself, in paint order, when it declared
+    /// [`crate::native_picture::PictureCapabilities`] covering them (see
+    /// [`PresentationState::set_picture_capabilities`]). The cells hold each one's resampled
+    /// fallback either way; empty for a cell presenter.
+    #[must_use]
+    pub fn native_pictures(&self) -> &[crate::native_picture::NativePicture] {
+        &self.native_pictures
+    }
+
     /// The largest scroll reported while painting this frame (see
     /// [`crate::paint::PaintCx::hint_scroll`]), relative to the previous frame.
     #[must_use]
@@ -996,6 +1007,10 @@ pub struct PresentationState {
     metadata_availability: Vec<SurfaceMetadataAvailability>,
     clock: Option<crate::clock::PresentationClock>,
     picture_cache: PictureCacheSlot,
+    picture_capabilities: crate::native_picture::PictureCapabilities,
+    /// The committed frame lists native draws: the next frame is prepared full, so none stays
+    /// stale outside a region.
+    native_committed: bool,
 }
 
 impl PresentationState {
@@ -1051,7 +1066,33 @@ impl PresentationState {
             picture_cache: PictureCacheSlot::new(Some(
                 crate::picture::cache::PictureCacheConfig::DEFAULT,
             )),
+            picture_capabilities: crate::native_picture::PictureCapabilities::CELLS_ONLY,
+            native_committed: false,
         }
+    }
+
+    /// Prepare frames for a presenter declaring `capabilities` (see
+    /// [`crate::native_picture`]): projected pictures they cover are listed by
+    /// [`PreparedPresentation::native_pictures`] beside their resampled cells. A fresh state is
+    /// [`CELLS_ONLY`](crate::native_picture::PictureCapabilities::CELLS_ONLY). Changing them
+    /// drops every cached picture (pictures recorded for other capabilities hold other draws)
+    /// and invalidates the committed cells, so the next frame is full.
+    pub fn set_picture_capabilities(
+        &mut self,
+        capabilities: crate::native_picture::PictureCapabilities,
+    ) {
+        if self.picture_capabilities == capabilities {
+            return;
+        }
+        self.picture_capabilities = capabilities;
+        self.picture_cache = PictureCacheSlot::new(self.picture_cache.config);
+        self.reset();
+    }
+
+    /// The capabilities frames are prepared for.
+    #[must_use]
+    pub const fn picture_capabilities(&self) -> crate::native_picture::PictureCapabilities {
+        self.picture_capabilities
     }
 
     /// Paint prepared frames with a picture cache keeping pictures as `config` says, or with
@@ -1437,7 +1478,9 @@ impl PresentationState {
     ) -> Option<PreparedPresentation> {
         // Local-grid contributions are full replacements. A regional caller must
         // repaint the complete root and explicitly reinstall winning fragments.
-        let damage = if (!self.grid_fragments.is_empty() || self.projected_metadata.is_some())
+        let damage = if (!self.grid_fragments.is_empty()
+            || self.projected_metadata.is_some()
+            || self.native_committed)
             && !damage.is_none()
         {
             Damage::Full
@@ -1506,6 +1549,7 @@ impl PresentationState {
         let moves;
         let painted;
         let mut links;
+        let staged_native;
         let (
             cursor,
             hits,
@@ -1518,6 +1562,7 @@ impl PresentationState {
         ) = {
             let mut frame = Frame::new(&mut buffer);
             frame.set_clock(self.clock);
+            frame.set_picture_capabilities(self.picture_capabilities);
             if let Some(cache) = self.picture_cache.take() {
                 frame.lend_picture_cache(cache);
             }
@@ -1561,6 +1606,7 @@ impl PresentationState {
             }
             scroll_hints = frame.scroll_hints().to_vec();
             moves = frame.moves().to_vec();
+            staged_native = frame.take_native_pictures();
             links = Self::merge_links(&self.links, frame.links());
             let metadata = PresentationPhase::MetadataExtract.measure(
                 || {
@@ -1700,6 +1746,11 @@ impl PresentationState {
             |_| true,
         );
 
+        // Resolved against the final cells, after the retained cells are restored.
+        let native_pictures = staged_native
+            .iter()
+            .map(|staged| staged.resolve(&buffer, &occlusions, retained_image_count))
+            .collect();
         PresentationPhase::FocusFinalize.measure(
             || {
                 let focus = FocusTrap::from_hits(&hits, focus_scope.as_ref(), self.focus.active());
@@ -1727,6 +1778,7 @@ impl PresentationState {
                     moves,
                     painted,
                     occluded_regions: occlusions.iter().map(|(_, area)| *area).collect(),
+                    native_pictures,
                 })
             },
             |_| true,
@@ -1859,6 +1911,7 @@ impl PresentationState {
                 self.links = prepared.links;
                 self.projected_metadata = prepared.projected_metadata;
                 self.metadata_availability = prepared.metadata_availability;
+                self.native_committed = !prepared.native_pictures.is_empty();
             },
             |()| true,
         );

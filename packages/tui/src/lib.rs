@@ -44,6 +44,7 @@ pub mod link;
 #[cfg(target_os = "linux")]
 pub mod linux_input;
 pub mod measured_list;
+pub mod native_picture;
 pub mod paint;
 pub mod picture;
 pub mod pointer;
