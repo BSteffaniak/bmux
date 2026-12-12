@@ -2009,7 +2009,7 @@ A plugin UI's publication is shared: one presentation stream reaches every attac
 server, terminals and bterm alike, old and new. So the cells a terminal needs must be in it
 whoever else follows it, and they already are: the fallback the producer's resampler wrote,
 lowered to text runs exactly as before. What is new is a *picture draw* beside them, a keyed
-scene item (`RenderLayerItem::Picture`, `bmux_presentation_scene::paint::PictureDraw`) placed
+scene item (`RenderLayerItem::Picture`, `bmux_presentation_scene::picture::PictureDraw`) placed
 after the cells it draws over:
 
 - **`id`**: the picture's content identity, the SHA-256 of its canonical cell encoding.
@@ -2056,7 +2056,11 @@ today's bytes.
   `StreamedUi::resync(payload)` with a snapshot and emits picture draws only while a hello
   declared native projections and no version 1 hello was ever seen (an old client pins the
   stream to cells until the plugin restarts: the stream is shared, and nothing tells the
-  producer when that client leaves). An old client cannot decode a frame with picture items and
+  producer when that client leaves). Version 2 clients whose presenters draw only cells receive
+  the draws too and skip them (their frames stage nothing). A client sends its hello again,
+  with every stream's resync request, whenever what its presenter draws changes
+  (`published_streams::StreamHellos`), so a browser viewer joining an attach that began with
+  none gets the stream's pictures from the next snapshot. An old client cannot decode a frame with picture items and
   skips it as malformed; its own hello pins the stream to cells, and the snapshot answering it
   holds none. Plugins that answer resyncs with `snapshot()` keep version 1.
 - **Retained presentation state** (`PublishedUi`, a JSON state channel) has no handshake and
@@ -2078,13 +2082,24 @@ today's bytes.
 
 ### Bounds and reuse
 
-- A picture holds at most 65,536 cells, a surface 64 picture draws, a draw 16,384 shown runs
-  (the web wire's bounds). A producer leaves a draw over them to its fallback cells; a client
-  rejects a frame that exceeds them and resyncs.
-- A stream sends a picture's cells once per identity between snapshots; at most 256 identities
-  are outstanding, beyond which the producer sends a snapshot, which resets both ends. A client
-  keeps the payloads of the identities sent since the last snapshot, and resyncs on a draw
-  naming an identity it does not hold.
+The producer enforces every bound; a receiver checks them and refuses a frame past one, which
+a well-behaved producer never sends (a refused frame is refused for every client of the shared
+stream, which would loop on resyncs).
+
+- A picture holds at most 65,536 cells and a draw 16,384 shown runs (the web wire's bounds); a
+  draw over them is left to its fallback cells (`picture_draw`).
+- A surface carries at most 64 picture draws (`MAX_SURFACE_PICTURE_DRAWS`), and one publisher's
+  surfaces together at most 128 distinct pictures holding at most 262,144 cells
+  (`PictureBudget`). `UiRuntime` admits draws in paint order, the mount's surface first, and
+  leaves the rest to their cells, which are painted either way. The surface registry checks
+  the same budget per owner and keeps the pictures' cells apart from its byte budget, once per
+  picture however many draws name it.
+- A stream sends a picture's cells once per identity between snapshots and keeps at most 256
+  identities holding 524,288 cells outstanding (`MAX_STREAM_PICTURES`,
+  `MAX_STREAM_PICTURE_CELLS`, twice one publication's budget). Before passing either the
+  producer sends a snapshot of what is shown, which fits with room to spare, and both ends
+  start again from it. A client keeps the payloads of the identities sent since the last
+  snapshot, and resyncs on a draw naming an identity it does not hold.
 - Keyed diffing does the rest: an unchanged draw is not republished, and a pan republishes the
   draw's matrix and shown runs (and, as before, the fallback cells that moved), never its cells.
 
@@ -2104,9 +2119,11 @@ today's bytes.
   after `paint` in key order, which is paint order). `tui::component` is unchanged.
 - **Streams.** `PresentationStreamHello` (`bmux_plugin::surface`), `StreamedUi::resync` and
   `StreamedUi::picture_capabilities`; the attach client fills the hello in when it sends a
-  presentation stream's resync request, and `StreamPictures` (in the client's stream follower)
+  presentation stream's resync request (`StreamHellos`, which asks every stream again when the
+  view's capabilities change), and `StreamPictures` (in the client's `StreamFollower`)
   resolves draws by identity before a frame is applied, resyncing on an unknown identity or
-  more than `MAX_STREAM_PICTURES`.
+  past the stream's bounds. `UiRuntime` admits draws within `PictureBudget`; `StreamedUi`
+  snapshots before passing the stream's bounds.
 - **Attach client.** Retained surfaces keep their draws (`RetainedSurface::pictures`, each with
   the number of ops before it); `queue_render_ops_with_pictures` stages them between their ops
   under a native frame. The attach view's terminal frames are prepared cells only, and the frame
@@ -2129,18 +2146,29 @@ oversized pictures stay cells); `bmux_plugin_ui` `picture_tests` (version 1 clie
 declaring cells only and a malformed hello all receive byte-for-byte the bytes of a stream
 without pictures; a picture client receives the same cells plus the draw; a pan names the
 picture and moves the matrix; a version 1 client pins the stream to cells; snapshots carry
-every picture); `bmux_cli` `picture_stream_tests` (a process-plugin-style `StreamedUi` painting
+every picture; two components painting 80 pictures on one surface publish 64 beside the cells
+a cells-only stream sends, and the registry takes them; changes that bring new pictures every
+frame start again from a snapshot before a client would refuse one); `bmux_plugin`'s registry
+(64 draws per surface, the owner's budget for snapshots and changes, a picture's cells counted
+once); `bmux_cli` `picture_stream_tests` (a process-plugin-style `StreamedUi` painting
 a projected card reaches a bterm-capability attach view as one native draw with the placed
 projection, hidden under the pane above it, and a terminal attach view as the cells a version 1
 stream gives it, before and after a pan; the pan reuses the picture; a frame that repaints
-nothing keeps the draw; a live declaration reaches the frame authority) and the observer
+nothing keeps the draw; a live declaration reaches the frame authority; a presentation
+stream's resync request carries the view's hello and any other request stays empty; a viewer
+negotiating pictures after the attach began makes the view ask the stream again and then
+receives the native draw; a follower resyncs on a draw naming an unknown picture and on a
+snapshot holding more pictures than it keeps; a surface whose components paint 80 pictures is
+applied by native and terminal views alike) and the observer
 stream's negotiation and `BMWP\x06` records (full and delta over the written frame).
 
 **Not done.** `PublishedUi` and described UIs stay cells only, as above. A stream's picture
 demand is not withdrawn when the drawing client leaves (the stream keeps sending draws, each
-picture's cells once). The CLI's browser attach applies a new viewer's demand at the next frame
-the attach prepares, not at once. The broadcast plugin's observer reader still requests version
-2. A draw is hidden under the whole painted rectangle of each op above it, which is coarser than
+picture's cells once). The CLI's browser attach applies a new viewer's demand from the next
+frame the attach prepares: its own composition at once, a plugin stream's pictures from the
+snapshot the stream answers the new hello with. The broadcast plugin's observer reader still
+requests version 2. The producer encodes and hashes each drawn picture on every paint, a pan
+included (nothing caches it by identity yet). A draw is hidden under the whole painted rectangle of each op above it, which is coarser than
 the cells those ops change.
 
 ## F8: projective planes and a 3D world

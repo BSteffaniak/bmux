@@ -158,9 +158,12 @@ Paint it with `tui::component_for(cx, ..)` instead of `tui::component(..)` and
 the same cells are published, plus, for hosts whose presenters draw pictures
 themselves (bterm's window, a browser), an `Element::picture` over them: the
 host draws the picture at pixel resolution there. Hosts negotiate it: a
-stream's clients say what they draw in their resync hello, and the stream
-carries pictures only while every client can read them (each picture's cells
-once; a pan sends only where it is drawn). Retained state (`PublishedUi`) and
+stream's clients say what they draw in their resync hello (again whenever
+that changes), and the stream carries pictures once one of them draws them,
+as long as no client without a hello (version 1) has asked; clients whose
+presenters draw only cells skip them. Each picture's cells go once; a pan
+sends only where it is drawn. Pictures past a surface's or the stream's
+bounds stay cells. Retained state (`PublishedUi`) and
 described UIs stay cells only. The design is "Pictures across process
 boundaries" in `docs/development/plane-foundation-plan.md`.
 

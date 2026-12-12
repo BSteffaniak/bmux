@@ -1377,8 +1377,6 @@ fn paint_text<Msg>(
     }
 }
 
-/// `op` (in `area`'s coordinates) moved to surface coordinates, if any of it
-/// falls inside `area`.
 /// `draw` (in `area`'s own coordinates) moved into `area`, showing only inside it; `None`
 /// when it shows nowhere there.
 fn picture_within(draw: &PictureDraw, area: ExtensionRect) -> Option<PictureDraw> {
@@ -1395,6 +1393,8 @@ fn picture_within(draw: &PictureDraw, area: ExtensionRect) -> Option<PictureDraw
     (!moved.shown.is_empty()).then_some(moved)
 }
 
+/// `op` (in `area`'s coordinates) moved to surface coordinates, if any of it
+/// falls inside `area`.
 pub fn offset_clipped(op: RenderOp, area: ExtensionRect) -> Option<RenderOp> {
     let at = |x: u16, y: u16| (area.x.saturating_add(x), area.y.saturating_add(y));
     let inside = |rect: ExtensionRect| {
