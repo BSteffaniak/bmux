@@ -605,6 +605,74 @@ fn clicks_on_projected_cells_reach_their_local_cells() {
 }
 
 #[test]
+fn event_contexts_route_through_the_drawing_projection() {
+    use crate::component::{ChildLayout, EventCx, LayoutId, LayoutNode, LogicalRect, LogicalSize};
+    let picture = record(card);
+    let node = LayoutNode::leaf(
+        LayoutId::new("scene"),
+        LogicalSize::new(u64::from(SCENE.width), u64::from(SCENE.height)),
+    );
+    let mut cases = projections();
+    cases.push(("offset", Projection::offset(5, 3)));
+    for (name, projection) in cases {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+        let mut frame = Frame::new(&mut buffer);
+        let mapping = PaintCx::new(&mut frame)
+            .draw_picture_resampled(&picture, &projection, ResampleOptions::DEFAULT)
+            .unwrap()
+            .mapping;
+        let mut cx = EventCx::new(&node);
+        cx.with_projection(&projection, mapping.visible(), |cx| {
+            assert_eq!(cx.projection(), *mapping.terminal_projection(), "{name}");
+            // Every visible cell routes to the local cell it shows.
+            let visible = mapping.visible();
+            for y in visible.y..visible.bottom() {
+                for x in visible.x..visible.right() {
+                    let terminal = Point::new(x, y);
+                    if let Some(local) = mapping.to_local(terminal) {
+                        assert_eq!(
+                            cx.local_point(terminal),
+                            (i64::from(local.x), i64::from(local.y)),
+                            "{name}: {terminal:?}"
+                        );
+                    }
+                }
+            }
+            // On an axis-aligned grid a region's visible rectangle is the one its hit
+            // region registered: the cells sampling it.
+            if super::axis_aligned(&projection) {
+                for region in picture.hits().regions() {
+                    let area = region.area;
+                    let rect = cx.visible_rect(LogicalRect::new(
+                        u64::from(area.x),
+                        u64::from(area.y),
+                        u64::from(area.width),
+                        u64::from(area.height),
+                    ));
+                    let registered = frame
+                        .hits()
+                        .regions()
+                        .iter()
+                        .find(|painted| painted.id == region.id)
+                        .map(|painted| painted.area);
+                    assert_eq!(Some(rect), registered, "{name}: {:?}", region.id);
+                }
+            }
+            // A child placed in whole cells composes exactly.
+            let child = ChildLayout::new(2, 1, node.clone());
+            cx.with_child(&child, |cx| {
+                // The same map, whether kept as integers or as a projection.
+                let expected = mapping.terminal_projection().child(2, 1);
+                assert_eq!(cx.projection().matrix(), expected.matrix(), "{name}");
+                assert_eq!(cx.projection().class(), expected.class(), "{name}");
+            });
+        });
+        // Leaving the projection restores the integer fast path.
+        assert_eq!(cx.projection(), Projection::IDENTITY);
+    }
+}
+
+#[test]
 fn metadata_follows_the_sampling() {
     let picture = record(card);
     let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
