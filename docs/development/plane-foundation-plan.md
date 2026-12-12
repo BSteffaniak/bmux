@@ -1200,7 +1200,34 @@ byte with and without the cache, and against the undeclared run). With it the co
 revision also hashes that revision instead of formatting every item's or cell's text. Without
 it nothing changes. Both calls left the allowlist. `ScrollViewComponent::revision` declared a
 revision even when its content declared none (so a viewport of undeclared content could be drawn
-stale from a picture); it is now undeclared with its content.
+stale from a picture); it is now undeclared with its content
+(`a_viewport_of_undeclared_content_is_never_drawn_from_a_picture`, and
+`a_viewport_of_declared_content_follows_its_scroll_offset`).
+
+The rows' revisions must cover all the state they paint: `item_rows_under_one_items_revision_follow_selection_hover_focus_and_scroll`
+and `body_rows_under_one_rows_revision_follow_selection_hover_focus_and_scroll` hold each
+selection, hovered row, focus, selected column and scroll offset long enough to be recorded under
+one data revision and compare every byte with the plain paint (dropping the state from either
+revision fails them). Callers declaring a revision: `SelectDropdown`'s open list (a revision of
+its options' ids, labels and disabled flags,
+`open_option_rows_follow_their_options_through_the_picture_cache`) and the presenter gallery's
+sample list and table (constant). Not yet: `Menu` (its items are rich lines, which it would hash
+every paint as its own revision already does; worth it only with a caller-held revision),
+completion (the application paints the list and owns the candidates' revision) and the broadcast
+plugin's source list.
+
+Measured with two new components scenarios, a 400-item list (table) painted by its host with
+`SelectableList::paint` (`Table::paint`) under a ticker row that changes every frame, the selection
+moving every ten frames (instructions per frame, two alternating runs; bytes written identical):
+
+| Scenario | Undeclared | Declared | Change |
+| --- | ---: | ---: | ---: |
+| `components/selectable-list` | 1,914,797 / 1,914,827 | 1,518,437 / 1,516,168 | −20.8% (1,972 to 1,168 allocations) |
+| `components/table` | 1,474,151 / 1,473,767 | 878,215 / 878,231 | −40.4% (1,780 to 567 allocations) |
+
+Without the cache they cost 1,910,011 / 1,910,140 and 1,473,600 / 1,473,470: undeclared rows cost
+what no cache does. The pictures add about 59 KB of allocated bytes a frame to the list (they are
+recorded again whenever the selection moves) and 2 KB to the table.
 
 **Component hosts.** `scripts/check-tui-paint-caches.sh` now also scans the plugin host's
 component viewport, the plugin UI, the presenter and its runtime, and every plugin's sources: 63
@@ -1208,11 +1235,26 @@ more direct paints, each listed with its reason (roots painted into a frame of t
 plugin UI's element tree, which is not made of components, painters that are not components,
 delegation to a component of the same layout node, and the presenter viewer's scroll viewport,
 which writes its scroll state back while it paints). The presenter browser's header, a placed
-child of its playbook, is now painted through `paint_retained_at`. Six calls are listed as not
-routed yet: children a plugin lays out during its own paint and places by a rectangle (the
-presenter player's slide, overlay and notes, the sidebar's tab list) and the sidebar card's field
-text; routing them needs a check that each honoured its size and a measurement in the plugin's
-frames.
+child of its playbook, is now painted through `paint_retained_at` (not measured: the presenter has
+no frame bench). Six calls are listed as not routed yet: children a plugin lays out during its own
+paint and places by a rectangle (the presenter player's slide, overlay and notes, the sidebar's tab
+list) and the sidebar card's field text; routing them needs a check that each honoured its size and
+a measurement in the plugin's frames, which do not exist yet, so these stay open rather than
+decided. `packages/cli`'s child paints are still outside the guard.
+
+**Open: `surfaces/idle` units of work.** The render gate's units of work for idle root surfaces
+were 32,377.87 a frame in the baseline (32,383.58 when F4 landed); master measures about 0.31%
+more, above the gate's 0.2%. It has not been bisected: units of work need a coverage build, which
+the shared machine this was done on could not take, and wall-clock or instruction counts cannot
+see 0.3% here (macOS instruction counts include the kernel's, and the gate allows them 2%). Read
+from the code, the idle path prepares frames through `PresentationState`, which lends its picture
+cache each frame but paints no `paint_retained` component. F4's own commits (`e95bbd786`,
+`bdd4a80a8`) measured 32,383.58 when they landed, so the candidates are master's later commits on
+that path: keying cached pictures by the frame's picture capabilities (`f107bec54`), presenters
+declaring those capabilities (`296ab973d`), staging projected pictures (`8510c1beb`) and keeping a
+prepared frame's size (`5f2cb4d11`). Next step: `scripts/perf-render.py work --scenario idle`
+(surfaces) at `e8d62f7a8` and at master, diffing the per-function units, then bisecting those
+four.
 
 **All scenarios** (`component_bench`, instructions per frame, master and this change alternating
 twice; allocations and bytes written identical unless noted):
@@ -1727,9 +1769,9 @@ Two per-frame costs left after [Strokes](#strokes), removed with no change in ou
   that is not negative, so when a target that large is a point, every target is, and the plane
   decides there are no arrowheads without asking for any target; otherwise it asks as before (the
   first target larger than a point decides). `ArrangedPlane` works the extent out when it is made
-  and its `connector_source` offers it while the routes it was worked out for are all there (as a
-  connector's bounds, it goes stale if a route is replaced by one entering a larger item). The
-  default offers none, so other sources behave as before
+  and its `connector_source` offers it; its routes are read-only (`ArrangedPlane::routes`), so the
+  extent cannot go stale under a replaced route. The default offers none, so other sources behave
+  as before
   (`a_source_offering_its_target_extent_is_asked_for_no_target_when_every_item_is_a_point`: frames
   equal with and without it at four zooms, no target asked at 0.02 and 0.05).
 - **The unclipped stroke loop.** A sample's parameter was `(t1 - t0).mul_add(s / steps, t0)`.
@@ -1748,8 +1790,10 @@ three times on a loaded machine; frame digests, allocations and bytes identical 
 | 0.3 | 3.753 / 2.599 / 3.423 ms | 3.584 / 2.881 / 3.241 ms |
 | 1.0 | 1.512 / 1.219 / 1.691 ms | 1.256 / 1.299 / 1.491 ms |
 
-At zoom 0.01 frames are 7–11% faster in each round; the other zooms, which have arrowheads, are
-within the machine's noise. `subcell::bench` (medians of 31 batches, three alternating rounds;
+At zoom 0.01 these rounds put the frames 7–11% faster, but a review's two further alternating
+rounds measured source medians of 0.993 / 0.976 ms on master and 0.959 / 0.963 ms with the change:
+a small gain, about 2–3%, inside this loaded machine's wall-clock noise. The other zooms, which
+have arrowheads, are within the noise. `subcell::bench` (medians of 31 batches, three alternating rounds;
 digests `eedf708ddfa9fe3a` and `2882fb771281d865` identical):
 
 | Case | Before | After |

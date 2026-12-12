@@ -78,7 +78,11 @@ one of one-line labels scrolling a row a frame (`components/list-cards`,
 `components/list-rows`), 56 live items with opaque bodies on a plane panning
 a column a frame (`components/plane-bodies`), and 120 such items drawn as
 thumbnails while the plane pans a column a frame (`components/plane-thumbnails`)
-or zooms a step a frame (`components/plane-thumbnail-zoom`); each also without
+or zooms a step a frame (`components/plane-thumbnail-zoom`), and a 400-item
+selectable list and table painted by their host under the ticker while the
+selection moves every ten frames, with the caller's data revision declared
+(`components/selectable-list`, `components/table`) and without it
+(`components/selectable-list-undeclared`, `components/table-undeclared`); each also without
 the picture cache (`/no-cache`). The cached and uncached runs must write the same bytes.
 
 `pipeline_soak` and `ingest_soak` replay workloads ten times over and fail when
