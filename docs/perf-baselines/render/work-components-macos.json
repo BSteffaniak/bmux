@@ -3,17 +3,17 @@
     {
       "name": "components/static-ticker",
       "frames": 300,
-      "units_per_frame": 574416.74,
+      "units_per_frame": 595873.44,
       "functions": [
         {
           "name": "<bmux_tui::geometry::Rect>::contains",
-          "units_per_frame": 49352.24,
-          "entries_per_frame": 12338.06
+          "units_per_frame": 49044.45,
+          "entries_per_frame": 12261.11
         },
         {
           "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
-          "units_per_frame": 35995.52,
-          "entries_per_frame": 12000.66
+          "units_per_frame": 35879.52,
+          "entries_per_frame": 11961.99
         },
         {
           "name": "bmux_unicode_segmentation::engine::first_len",
@@ -27,8 +27,8 @@
         },
         {
           "name": "<bmux_tui::buffer::Buffer>::index",
-          "units_per_frame": 24676.12,
-          "entries_per_frame": 12338.06
+          "units_per_frame": 24522.22,
+          "entries_per_frame": 12261.11
         },
         {
           "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
@@ -67,18 +67,18 @@
         },
         {
           "name": "<bmux_tui::geometry::Rect>::right",
-          "units_per_frame": 13083.84,
-          "entries_per_frame": 13083.84
+          "units_per_frame": 13006.89,
+          "entries_per_frame": 13006.89
         },
         {
           "name": "<bmux_tui::geometry::Rect>::bottom",
-          "units_per_frame": 12828.67,
-          "entries_per_frame": 12828.67
+          "units_per_frame": 12751.72,
+          "entries_per_frame": 12751.72
         },
         {
           "name": "<bmux_tui::geometry::Point>::new",
-          "units_per_frame": 12240.69,
-          "entries_per_frame": 12240.69
+          "units_per_frame": 12202.21,
+          "entries_per_frame": 12202.21
         },
         {
           "name": "<bmux_tui::buffer::Buffer>::raw",
@@ -112,13 +112,18 @@
         },
         {
           "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
-          "units_per_frame": 12003.88,
-          "entries_per_frame": 12003.88
+          "units_per_frame": 11965.22,
+          "entries_per_frame": 11965.22
         },
         {
           "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
           "units_per_frame": 11777.14,
           "entries_per_frame": 11777.14
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 10787.65,
+          "entries_per_frame": 10787.65
         },
         {
           "name": "bmux_unicode_segmentation::engine::incb",
@@ -151,14 +156,19 @@
           "entries_per_frame": 6751.51
         },
         {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write_usize",
+          "units_per_frame": 6279.84,
+          "entries_per_frame": 6279.84
+        },
+        {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 5963.59,
-          "entries_per_frame": 5963.59
+          "units_per_frame": 5988.79,
+          "entries_per_frame": 5988.79
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
-          "units_per_frame": 5962.83,
-          "entries_per_frame": 5962.83
+          "units_per_frame": 5988.03,
+          "entries_per_frame": 5988.03
         },
         {
           "name": "bmux_tui::text::word_segments::{closure#0}::{closure#0}",
@@ -172,13 +182,18 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
-          "units_per_frame": 5321.91,
-          "entries_per_frame": 2660.95
+          "units_per_frame": 5322.21,
+          "entries_per_frame": 2661.1
         },
         {
           "name": "<bmux_tui::text::WrapSink>::current_width",
           "units_per_frame": 4143.0,
           "entries_per_frame": 4143.0
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write",
+          "units_per_frame": 2698.78,
+          "entries_per_frame": 1283.39
         },
         {
           "name": "<bmux_tui::text::WordSegment>::new",
@@ -189,28 +204,13 @@
           "name": "<bmux_tui::text::Span>::styled::<alloc::string::String>",
           "units_per_frame": 2089.0,
           "entries_per_frame": 2089.0
-        },
-        {
-          "name": "<bmux_tui::composition::TextBlock>::new::<bmux_tui::text::Text>::{closure#1}",
-          "units_per_frame": 1276.0,
-          "entries_per_frame": 58.0
-        },
-        {
-          "name": "<bmux_tui::composition::TextBlock>::new::<bmux_tui::text::Text>::{closure#2}",
-          "units_per_frame": 1276.0,
-          "entries_per_frame": 58.0
-        },
-        {
-          "name": "<bmux_tui::style::Style>::new",
-          "units_per_frame": 1111.06,
-          "entries_per_frame": 1111.06
         }
       ]
     },
     {
       "name": "components/static-ticker/no-cache",
       "frames": 300,
-      "units_per_frame": 677489.8,
+      "units_per_frame": 696187.62,
       "functions": [
         {
           "name": "<bmux_tui::geometry::Rect>::contains",
@@ -358,6 +358,11 @@
           "entries_per_frame": 8818.63
         },
         {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 8595.0,
+          "entries_per_frame": 8595.0
+        },
+        {
           "name": "<bmux_tui::text::TextWrapGeometry>::width_for_row",
           "units_per_frame": 8286.0,
           "entries_per_frame": 4143.0
@@ -369,13 +374,13 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
-          "units_per_frame": 7050.1,
-          "entries_per_frame": 7050.1
+          "units_per_frame": 7075.3,
+          "entries_per_frame": 7075.3
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 7050.09,
-          "entries_per_frame": 7050.09
+          "units_per_frame": 7075.29,
+          "entries_per_frame": 7075.29
         },
         {
           "name": "<bmux_tui::buffer::cell::Cell>::ascii",
@@ -394,8 +399,8 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
-          "units_per_frame": 5666.42,
-          "entries_per_frame": 2833.21
+          "units_per_frame": 5666.72,
+          "entries_per_frame": 2833.36
         },
         {
           "name": "bmux_tui::composition::advance_to_match::<core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<bmux_tui::text::Span>, core::str::iter::Bytes, <bmux_tui::composition::TextBlock>::projection_rows_from::{closure#0}::{closure#0}>, core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<bmux_tui::text::Span>, core::str::iter::Bytes, <bmux_tui::composition::TextBlock>::projection_rows_from::{closure#0}::{closure#1}::{closure#2}>>::{closure#0}",
@@ -403,21 +408,16 @@
           "entries_per_frame": 5624.63
         },
         {
-          "name": "bmux_tui::buffer::cell::color_code",
-          "units_per_frame": 4420.78,
-          "entries_per_frame": 2210.39
-        },
-        {
-          "name": "<bmux_tui::text::WrapSink>::current_width",
-          "units_per_frame": 4143.0,
-          "entries_per_frame": 4143.0
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write_usize",
+          "units_per_frame": 5342.0,
+          "entries_per_frame": 5342.0
         }
       ]
     },
     {
       "name": "components/all-change",
       "frames": 300,
-      "units_per_frame": 1131764.26,
+      "units_per_frame": 1155070.88,
       "functions": [
         {
           "name": "<bmux_tui::geometry::Rect>::contains",
@@ -570,6 +570,11 @@
           "entries_per_frame": 10299.11
         },
         {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 10211.2,
+          "entries_per_frame": 10211.2
+        },
+        {
           "name": "bmux_tui::text::word_segments::{closure#1}",
           "units_per_frame": 10041.63,
           "entries_per_frame": 2160.0
@@ -606,25 +611,20 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
-          "units_per_frame": 7050.33,
-          "entries_per_frame": 7050.33
+          "units_per_frame": 7075.53,
+          "entries_per_frame": 7075.53
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 7050.32,
-          "entries_per_frame": 7050.32
-        },
-        {
-          "name": "<bmux_tui::buffer::cell::CellMatcher>::new",
-          "units_per_frame": 6997.82,
-          "entries_per_frame": 6997.82
+          "units_per_frame": 7075.52,
+          "entries_per_frame": 7075.52
         }
       ]
     },
     {
       "name": "components/all-change/no-cache",
       "frames": 300,
-      "units_per_frame": 1128303.59,
+      "units_per_frame": 1146946.41,
       "functions": [
         {
           "name": "<bmux_tui::geometry::Rect>::contains",
@@ -792,6 +792,11 @@
           "entries_per_frame": 8856.63
         },
         {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 8597.0,
+          "entries_per_frame": 8597.0
+        },
+        {
           "name": "<bmux_tui::text::TextWrapGeometry>::width_for_row",
           "units_per_frame": 8286.0,
           "entries_per_frame": 4143.0
@@ -813,25 +818,20 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
-          "units_per_frame": 7050.1,
-          "entries_per_frame": 7050.1
+          "units_per_frame": 7075.3,
+          "entries_per_frame": 7075.3
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 7050.09,
-          "entries_per_frame": 7050.09
-        },
-        {
-          "name": "<bmux_tui::buffer::cell::CellMatcher>::new",
-          "units_per_frame": 6997.82,
-          "entries_per_frame": 6997.82
+          "units_per_frame": 7075.29,
+          "entries_per_frame": 7075.29
         }
       ]
     },
     {
       "name": "components/period-2",
       "frames": 300,
-      "units_per_frame": 907644.22,
+      "units_per_frame": 930982.57,
       "functions": [
         {
           "name": "<bmux_tui::geometry::Rect>::contains",
@@ -959,6 +959,11 @@
           "entries_per_frame": 5721.63
         },
         {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 10501.39,
+          "entries_per_frame": 10501.39
+        },
+        {
           "name": "bmux_unicode_segmentation::engine::incb",
           "units_per_frame": 10302.63,
           "entries_per_frame": 10302.63
@@ -1000,18 +1005,23 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 7052.44,
-          "entries_per_frame": 7052.44
+          "units_per_frame": 7077.65,
+          "entries_per_frame": 7077.65
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
-          "units_per_frame": 7052.07,
-          "entries_per_frame": 7052.07
+          "units_per_frame": 7077.27,
+          "entries_per_frame": 7077.27
         },
         {
           "name": "<bmux_tui::buffer::Buffer>::same_cell_at",
           "units_per_frame": 6916.04,
           "entries_per_frame": 3458.02
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write_usize",
+          "units_per_frame": 6107.0,
+          "entries_per_frame": 6107.0
         },
         {
           "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
@@ -1022,23 +1032,13 @@
           "name": "<bmux_tui::buffer::cell::Cell>::ascii",
           "units_per_frame": 5721.63,
           "entries_per_frame": 5721.63
-        },
-        {
-          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
-          "units_per_frame": 5721.63,
-          "entries_per_frame": 5721.63
-        },
-        {
-          "name": "bmux_tui::text::word_segments::{closure#0}::{closure#0}",
-          "units_per_frame": 5721.63,
-          "entries_per_frame": 5721.63
         }
       ]
     },
     {
       "name": "components/period-2/no-cache",
       "frames": 300,
-      "units_per_frame": 903125.24,
+      "units_per_frame": 921769.06,
       "functions": [
         {
           "name": "<bmux_tui::geometry::Rect>::contains",
@@ -1186,6 +1186,11 @@
           "entries_per_frame": 8856.63
         },
         {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 8597.0,
+          "entries_per_frame": 8597.0
+        },
+        {
           "name": "bmux_tui::buffer::cell::ascii_run",
           "units_per_frame": 8564.57,
           "entries_per_frame": 532.87
@@ -1207,13 +1212,13 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
-          "units_per_frame": 7050.1,
-          "entries_per_frame": 7050.1
+          "units_per_frame": 7075.3,
+          "entries_per_frame": 7075.3
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 7050.09,
-          "entries_per_frame": 7050.09
+          "units_per_frame": 7075.29,
+          "entries_per_frame": 7075.29
         },
         {
           "name": "<bmux_tui::buffer::Buffer>::same_cell_at",
@@ -1234,23 +1239,18 @@
           "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
           "units_per_frame": 5721.63,
           "entries_per_frame": 5721.63
-        },
-        {
-          "name": "bmux_tui::text::word_segments::{closure#0}::{closure#0}",
-          "units_per_frame": 5721.63,
-          "entries_per_frame": 5721.63
         }
       ]
     },
     {
       "name": "components/period-3",
       "frames": 300,
-      "units_per_frame": 835264.03,
+      "units_per_frame": 856649.29,
       "functions": [
         {
           "name": "<bmux_tui::geometry::Rect>::contains",
-          "units_per_frame": 90653.65,
-          "entries_per_frame": 22663.41
+          "units_per_frame": 90345.86,
+          "entries_per_frame": 22586.46
         },
         {
           "name": "bmux_cell_geometry::display_width::{closure#0}",
@@ -1259,8 +1259,8 @@
         },
         {
           "name": "<bmux_tui::buffer::Buffer>::index",
-          "units_per_frame": 45326.82,
-          "entries_per_frame": 22663.41
+          "units_per_frame": 45172.93,
+          "entries_per_frame": 22586.46
         },
         {
           "name": "bmux_unicode_segmentation::engine::first_len",
@@ -1269,8 +1269,8 @@
         },
         {
           "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
-          "units_per_frame": 31508.26,
-          "entries_per_frame": 12038.94
+          "units_per_frame": 31392.26,
+          "entries_per_frame": 12000.27
         },
         {
           "name": "bmux_unicode_segmentation::engine::joined",
@@ -1279,8 +1279,8 @@
         },
         {
           "name": "<bmux_tui::geometry::Rect>::right",
-          "units_per_frame": 25630.2,
-          "entries_per_frame": 25630.2
+          "units_per_frame": 25553.26,
+          "entries_per_frame": 25553.26
         },
         {
           "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
@@ -1294,8 +1294,8 @@
         },
         {
           "name": "<bmux_tui::geometry::Rect>::bottom",
-          "units_per_frame": 23404.39,
-          "entries_per_frame": 23404.39
+          "units_per_frame": 23327.44,
+          "entries_per_frame": 23327.44
         },
         {
           "name": "bmux_unicode_segmentation::properties::lookup",
@@ -1324,8 +1324,8 @@
         },
         {
           "name": "<bmux_tui::geometry::Point>::new",
-          "units_per_frame": 18049.0,
-          "entries_per_frame": 18049.0
+          "units_per_frame": 18010.53,
+          "entries_per_frame": 18010.53
         },
         {
           "name": "bmux_cell_geometry::display_width",
@@ -1334,8 +1334,8 @@
         },
         {
           "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
-          "units_per_frame": 14343.22,
-          "entries_per_frame": 14343.22
+          "units_per_frame": 14304.55,
+          "entries_per_frame": 14304.55
         },
         {
           "name": "<bmux_unicode_segmentation::GraphemeIndices as core::iter::traits::iterator::Iterator>::next",
@@ -1371,6 +1371,11 @@
           "name": "<bmux_tui::buffer::Buffer>::write_line_cells::{closure#0}",
           "units_per_frame": 11442.5,
           "entries_per_frame": 5721.25
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 10598.42,
+          "entries_per_frame": 10598.42
         },
         {
           "name": "bmux_unicode_segmentation::engine::incb",
@@ -1409,13 +1414,18 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 7056.7,
-          "entries_per_frame": 7056.7
+          "units_per_frame": 7081.9,
+          "entries_per_frame": 7081.9
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
-          "units_per_frame": 7055.55,
-          "entries_per_frame": 7055.55
+          "units_per_frame": 7080.75,
+          "entries_per_frame": 7080.75
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write_usize",
+          "units_per_frame": 6165.0,
+          "entries_per_frame": 6165.0
         },
         {
           "name": "bmux_tui::buffer::cell::ascii_run",
@@ -1436,23 +1446,13 @@
           "name": "bmux_tui::text::word_segments::{closure#0}::{closure#0}",
           "units_per_frame": 5721.25,
           "entries_per_frame": 5721.25
-        },
-        {
-          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
-          "units_per_frame": 5667.75,
-          "entries_per_frame": 2833.87
-        },
-        {
-          "name": "bmux_tui::composition::advance_to_match::<core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<bmux_tui::text::Span>, core::str::iter::Bytes, <bmux_tui::composition::TextBlock>::projection_rows_from::{closure#0}::{closure#0}>, core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<bmux_tui::text::Span>, core::str::iter::Bytes, <bmux_tui::composition::TextBlock>::projection_rows_from::{closure#0}::{closure#1}::{closure#2}>>::{closure#0}",
-          "units_per_frame": 5662.25,
-          "entries_per_frame": 5662.25
         }
       ]
     },
     {
       "name": "components/period-3/no-cache",
       "frames": 300,
-      "units_per_frame": 828047.85,
+      "units_per_frame": 846691.63,
       "functions": [
         {
           "name": "<bmux_tui::geometry::Rect>::contains",
@@ -1600,6 +1600,11 @@
           "entries_per_frame": 8856.25
         },
         {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 8596.98,
+          "entries_per_frame": 8596.98
+        },
+        {
           "name": "<bmux_tui::text::TextWrapGeometry>::width_for_row",
           "units_per_frame": 8286.0,
           "entries_per_frame": 4143.0
@@ -1616,13 +1621,13 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
-          "units_per_frame": 7050.1,
-          "entries_per_frame": 7050.1
+          "units_per_frame": 7075.3,
+          "entries_per_frame": 7075.3
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 7050.09,
-          "entries_per_frame": 7050.09
+          "units_per_frame": 7075.29,
+          "entries_per_frame": 7075.29
         },
         {
           "name": "bmux_tui::buffer::cell::ascii_run",
@@ -1646,40 +1651,35 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
-          "units_per_frame": 5667.74,
-          "entries_per_frame": 2833.87
-        },
-        {
-          "name": "bmux_tui::composition::advance_to_match::<core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<bmux_tui::text::Span>, core::str::iter::Bytes, <bmux_tui::composition::TextBlock>::projection_rows_from::{closure#0}::{closure#0}>, core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<bmux_tui::text::Span>, core::str::iter::Bytes, <bmux_tui::composition::TextBlock>::projection_rows_from::{closure#0}::{closure#1}::{closure#2}>>::{closure#0}",
-          "units_per_frame": 5662.25,
-          "entries_per_frame": 5662.25
+          "units_per_frame": 5668.04,
+          "entries_per_frame": 2834.02
         }
       ]
     },
     {
       "name": "components/plane-pan",
       "frames": 300,
-      "units_per_frame": 1060288.27,
+      "units_per_frame": 1058538.5,
       "functions": [
         {
           "name": "<bmux_tui::geometry::Rect>::contains",
-          "units_per_frame": 195246.1,
-          "entries_per_frame": 48811.52
+          "units_per_frame": 194790.1,
+          "entries_per_frame": 48697.52
         },
         {
           "name": "<bmux_tui::buffer::Buffer>::index",
-          "units_per_frame": 97623.05,
-          "entries_per_frame": 48811.52
+          "units_per_frame": 97395.05,
+          "entries_per_frame": 48697.52
         },
         {
           "name": "<bmux_tui::geometry::Rect>::right",
-          "units_per_frame": 52229.39,
-          "entries_per_frame": 52229.39
+          "units_per_frame": 52115.39,
+          "entries_per_frame": 52115.39
         },
         {
           "name": "<bmux_tui::geometry::Rect>::bottom",
-          "units_per_frame": 50620.76,
-          "entries_per_frame": 50620.76
+          "units_per_frame": 50506.76,
+          "entries_per_frame": 50506.76
         },
         {
           "name": "<bmux_tui::buffer::Buffer>::raw",
@@ -1698,13 +1698,13 @@
         },
         {
           "name": "<bmux_tui::geometry::Point>::new",
-          "units_per_frame": 30026.97,
-          "entries_per_frame": 30026.97
+          "units_per_frame": 29969.97,
+          "entries_per_frame": 29969.97
         },
         {
           "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
-          "units_per_frame": 29167.77,
-          "entries_per_frame": 12119.66
+          "units_per_frame": 28987.77,
+          "entries_per_frame": 12059.66
         },
         {
           "name": "bmux_tui::buffer::cell::ascii_run",
@@ -1728,8 +1728,8 @@
         },
         {
           "name": "<bmux_tui::buffer::cell::SharedTables>::get",
-          "units_per_frame": 18712.25,
-          "entries_per_frame": 18712.25
+          "units_per_frame": 18592.25,
+          "entries_per_frame": 18592.25
         },
         {
           "name": "bmux_tui::ansi::emit_row_cells::<alloc::vec::Vec<u8>>",
@@ -1748,8 +1748,8 @@
         },
         {
           "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
-          "units_per_frame": 15715.28,
-          "entries_per_frame": 15715.28
+          "units_per_frame": 15655.28,
+          "entries_per_frame": 15655.28
         },
         {
           "name": "bmux_unicode_segmentation::engine::first_len",
@@ -1783,13 +1783,13 @@
         },
         {
           "name": "<bmux_tui::buffer::cell::CellMatcher>::new",
-          "units_per_frame": 9166.92,
-          "entries_per_frame": 9166.92
+          "units_per_frame": 9106.92,
+          "entries_per_frame": 9106.92
         },
         {
           "name": "bmux_tui::buffer::cell::same_cell",
-          "units_per_frame": 9107.12,
-          "entries_per_frame": 9107.12
+          "units_per_frame": 9047.12,
+          "entries_per_frame": 9047.12
         },
         {
           "name": "<bmux_tui::buffer::cell::Cell>::single_byte",
@@ -1822,14 +1822,14 @@
           "entries_per_frame": 1322.39
         },
         {
-          "name": "bmux_tui::buffer::cell::code_color",
-          "units_per_frame": 4555.65,
-          "entries_per_frame": 3256.09
-        },
-        {
           "name": "<bmux_tui::style::Color>::quantized",
           "units_per_frame": 4215.12,
           "entries_per_frame": 2107.56
+        },
+        {
+          "name": "bmux_tui::buffer::cell::code_color",
+          "units_per_frame": 4162.05,
+          "entries_per_frame": 3016.09
         },
         {
           "name": "bmux_tui::ansi::write_quantized_style::<core::io::cursor::Cursor<[u8; 96]>>",
@@ -1866,7 +1866,7 @@
     {
       "name": "components/plane-pan/no-cache",
       "frames": 300,
-      "units_per_frame": 1342190.86,
+      "units_per_frame": 1342297.68,
       "functions": [
         {
           "name": "<bmux_tui::geometry::Rect>::contains",
@@ -2067,6 +2067,4560 @@
           "name": "bmux_cell_geometry::grapheme_width",
           "units_per_frame": 7135.53,
           "entries_per_frame": 7041.86
+        }
+      ]
+    },
+    {
+      "name": "components/overlay",
+      "frames": 300,
+      "units_per_frame": 613786.9,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 49840.53,
+          "entries_per_frame": 12460.13
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::first_len",
+          "units_per_frame": 36119.04,
+          "entries_per_frame": 12783.2
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 35879.52,
+          "entries_per_frame": 11961.99
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::joined",
+          "units_per_frame": 31657.9,
+          "entries_per_frame": 10552.63
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 24920.26,
+          "entries_per_frame": 12460.13
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 24477.0,
+          "entries_per_frame": 12238.5
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "<bmux_tui::text::Line>::normalize_grapheme_styles",
+          "units_per_frame": 23596.0,
+          "entries_per_frame": 71.0
+        },
+        {
+          "name": "bmux_unicode_segmentation::properties::lookup",
+          "units_per_frame": 22220.55,
+          "entries_per_frame": 22220.55
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::gcb",
+          "units_per_frame": 21105.26,
+          "entries_per_frame": 21105.26
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 14203.79,
+          "entries_per_frame": 7102.04
+        },
+        {
+          "name": "<bmux_unicode_segmentation::GraphemeIndices as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 13898.49,
+          "entries_per_frame": 12783.2
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 13293.25,
+          "entries_per_frame": 13293.25
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 12985.82,
+          "entries_per_frame": 12985.82
+        },
+        {
+          "name": "bmux_tui::text::word_rows_with_mode::<core::iter::sources::from_fn::FromFn<bmux_tui::text::word_segments::{closure#1}>>::{closure#0}",
+          "units_per_frame": 12649.0,
+          "entries_per_frame": 142.0
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 12386.39,
+          "entries_per_frame": 12386.39
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 12214.11,
+          "entries_per_frame": 12214.11
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 12214.11,
+          "entries_per_frame": 12214.11
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 12066.63,
+          "entries_per_frame": 12066.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 12063.96,
+          "entries_per_frame": 12063.96
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12063.66,
+          "entries_per_frame": 12063.66
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 11965.22,
+          "entries_per_frame": 11965.22
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 11869.95,
+          "entries_per_frame": 11869.95
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
+          "units_per_frame": 11777.14,
+          "entries_per_frame": 11777.14
+        },
+        {
+          "name": "bmux_tui::text::word_segments::{closure#1}",
+          "units_per_frame": 10553.63,
+          "entries_per_frame": 2266.0
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::incb",
+          "units_per_frame": 10552.63,
+          "entries_per_frame": 10552.63
+        },
+        {
+          "name": "<bmux_tui::text::WrapSink>::push_segment",
+          "units_per_frame": 9847.0,
+          "entries_per_frame": 2195.0
+        },
+        {
+          "name": "<bmux_tui::text::TextWrapGeometry>::width_for_row",
+          "units_per_frame": 8638.0,
+          "entries_per_frame": 4319.0
+        },
+        {
+          "name": "bmux_tui::text::word_segments::{closure#1}::{closure#0}",
+          "units_per_frame": 8145.63,
+          "entries_per_frame": 8145.63
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 7102.04,
+          "entries_per_frame": 7102.04
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write_usize",
+          "units_per_frame": 6724.01,
+          "entries_per_frame": 6724.01
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+          "units_per_frame": 6169.17,
+          "entries_per_frame": 6169.17
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
+          "units_per_frame": 6168.39,
+          "entries_per_frame": 6168.39
+        },
+        {
+          "name": "bmux_tui::text::word_segments::{closure#0}::{closure#0}",
+          "units_per_frame": 6021.63,
+          "entries_per_frame": 6021.63
+        },
+        {
+          "name": "bmux_tui::composition::advance_to_match::<core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<bmux_tui::text::Span>, core::str::iter::Bytes, <bmux_tui::composition::TextBlock>::projection_rows_from::{closure#0}::{closure#0}>, core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<bmux_tui::text::Span>, core::str::iter::Bytes, <bmux_tui::composition::TextBlock>::projection_rows_from::{closure#0}::{closure#1}::{closure#2}>>::{closure#0}",
+          "units_per_frame": 5950.63,
+          "entries_per_frame": 5950.63
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
+          "units_per_frame": 5402.26,
+          "entries_per_frame": 2701.13
+        },
+        {
+          "name": "<bmux_tui::text::WrapSink>::current_width",
+          "units_per_frame": 4319.0,
+          "entries_per_frame": 4319.0
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write",
+          "units_per_frame": 2915.88,
+          "entries_per_frame": 1365.43
+        },
+        {
+          "name": "<bmux_tui::text::WordSegment>::new",
+          "units_per_frame": 2195.0,
+          "entries_per_frame": 2195.0
+        },
+        {
+          "name": "<bmux_tui::text::Span>::styled::<alloc::string::String>",
+          "units_per_frame": 2101.0,
+          "entries_per_frame": 2101.0
+        }
+      ]
+    },
+    {
+      "name": "components/overlay/no-cache",
+      "frames": 300,
+      "units_per_frame": 723990.34,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 55283.73,
+          "entries_per_frame": 13820.93
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 48173.64,
+          "entries_per_frame": 24086.82
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::first_len",
+          "units_per_frame": 36119.04,
+          "entries_per_frame": 12783.2
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 35879.52,
+          "entries_per_frame": 11961.99
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::joined",
+          "units_per_frame": 31657.9,
+          "entries_per_frame": 10552.63
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 27641.86,
+          "entries_per_frame": 13820.93
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "<bmux_tui::text::Line>::normalize_grapheme_styles",
+          "units_per_frame": 23596.0,
+          "entries_per_frame": 71.0
+        },
+        {
+          "name": "bmux_unicode_segmentation::properties::lookup",
+          "units_per_frame": 22220.55,
+          "entries_per_frame": 22220.55
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::gcb",
+          "units_per_frame": 21105.26,
+          "entries_per_frame": 21105.26
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 20178.9,
+          "entries_per_frame": 1057.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 18385.55,
+          "entries_per_frame": 9192.92
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 16790.12,
+          "entries_per_frame": 16790.12
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 14557.13,
+          "entries_per_frame": 14557.13
+        },
+        {
+          "name": "<bmux_unicode_segmentation::GraphemeIndices as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 13898.49,
+          "entries_per_frame": 12783.2
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 13725.65,
+          "entries_per_frame": 13725.65
+        },
+        {
+          "name": "bmux_tui::text::word_rows_with_mode::<core::iter::sources::from_fn::FromFn<bmux_tui::text::word_segments::{closure#1}>>::{closure#0}",
+          "units_per_frame": 12649.0,
+          "entries_per_frame": 142.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 12330.93,
+          "entries_per_frame": 12330.93
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 12330.93,
+          "entries_per_frame": 12330.93
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 12232.95,
+          "entries_per_frame": 12232.95
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 12230.28,
+          "entries_per_frame": 12230.28
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12229.98,
+          "entries_per_frame": 12229.98
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells::{closure#0}",
+          "units_per_frame": 12043.26,
+          "entries_per_frame": 6021.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 11965.22,
+          "entries_per_frame": 11965.22
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
+          "units_per_frame": 11777.14,
+          "entries_per_frame": 11777.14
+        },
+        {
+          "name": "bmux_tui::text::word_segments::{closure#1}",
+          "units_per_frame": 10553.63,
+          "entries_per_frame": 2266.0
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::incb",
+          "units_per_frame": 10552.63,
+          "entries_per_frame": 10552.63
+        },
+        {
+          "name": "<bmux_tui::text::WrapSink>::push_segment",
+          "units_per_frame": 9847.0,
+          "entries_per_frame": 2195.0
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 9192.92,
+          "entries_per_frame": 9192.92
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 8728.0,
+          "entries_per_frame": 8728.0
+        },
+        {
+          "name": "<bmux_tui::text::TextWrapGeometry>::width_for_row",
+          "units_per_frame": 8638.0,
+          "entries_per_frame": 4319.0
+        },
+        {
+          "name": "bmux_tui::text::word_segments::{closure#1}::{closure#0}",
+          "units_per_frame": 8145.63,
+          "entries_per_frame": 8145.63
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
+          "units_per_frame": 7285.3,
+          "entries_per_frame": 7285.3
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+          "units_per_frame": 7285.29,
+          "entries_per_frame": 7285.29
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 6115.63,
+          "entries_per_frame": 6115.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::ascii",
+          "units_per_frame": 6021.63,
+          "entries_per_frame": 6021.63
+        },
+        {
+          "name": "bmux_tui::text::word_segments::{closure#0}::{closure#0}",
+          "units_per_frame": 6021.63,
+          "entries_per_frame": 6021.63
+        },
+        {
+          "name": "bmux_tui::composition::advance_to_match::<core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<bmux_tui::text::Span>, core::str::iter::Bytes, <bmux_tui::composition::TextBlock>::projection_rows_from::{closure#0}::{closure#0}>, core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<bmux_tui::text::Span>, core::str::iter::Bytes, <bmux_tui::composition::TextBlock>::projection_rows_from::{closure#0}::{closure#1}::{closure#2}>>::{closure#0}",
+          "units_per_frame": 5950.63,
+          "entries_per_frame": 5950.63
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
+          "units_per_frame": 5746.72,
+          "entries_per_frame": 2873.36
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write_usize",
+          "units_per_frame": 5403.0,
+          "entries_per_frame": 5403.0
+        }
+      ]
+    },
+    {
+      "name": "components/list-cards",
+      "frames": 300,
+      "units_per_frame": 1107551.34,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 204004.13,
+          "entries_per_frame": 51001.03
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 102002.06,
+          "entries_per_frame": 51001.03
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 53795.41,
+          "entries_per_frame": 53795.41
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 53635.33,
+          "entries_per_frame": 53635.33
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 50226.02,
+          "entries_per_frame": 50226.02
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 50226.02,
+          "entries_per_frame": 50226.02
+        },
+        {
+          "name": "bmux_tui::ansi::emit_sparse_row_span::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 49566.63,
+          "entries_per_frame": 59.8
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 31773.91,
+          "entries_per_frame": 31773.91
+        },
+        {
+          "name": "bmux_tui::buffer::cell::ascii_run",
+          "units_per_frame": 24833.32,
+          "entries_per_frame": 6060.51
+        },
+        {
+          "name": "bmux_tui::ansi::emit_row_cells::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 24332.94,
+          "entries_per_frame": 60.0
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::first_len",
+          "units_per_frame": 24195.11,
+          "entries_per_frame": 12067.07
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "bmux_tui::ansi::width_disputed_scalar",
+          "units_per_frame": 23821.29,
+          "entries_per_frame": 5955.32
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 23291.95,
+          "entries_per_frame": 12079.6
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 21144.19,
+          "entries_per_frame": 21144.19
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 21113.97,
+          "entries_per_frame": 21113.97
+        },
+        {
+          "name": "bmux_cell_geometry::sequence_width",
+          "units_per_frame": 19897.32,
+          "entries_per_frame": 6632.44
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::SharedTables>::get",
+          "units_per_frame": 19471.78,
+          "entries_per_frame": 19471.78
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::same_cell_at",
+          "units_per_frame": 18602.56,
+          "entries_per_frame": 9301.28
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 18553.02,
+          "entries_per_frame": 18553.02
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::style_bits",
+          "units_per_frame": 18306.97,
+          "entries_per_frame": 18306.97
+        },
+        {
+          "name": "<bmux_unicode_segmentation::GraphemeIndices as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 18070.12,
+          "entries_per_frame": 12067.07
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 13994.52,
+          "entries_per_frame": 6997.26
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12166.14,
+          "entries_per_frame": 12166.14
+        },
+        {
+          "name": "<bmux_unicode_segmentation::Graphemes as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 12000.77,
+          "entries_per_frame": 12000.77
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::new",
+          "units_per_frame": 9361.08,
+          "entries_per_frame": 9361.08
+        },
+        {
+          "name": "bmux_tui::buffer::cell::same_cell",
+          "units_per_frame": 9301.28,
+          "entries_per_frame": 9301.28
+        },
+        {
+          "name": "bmux_cell_geometry::grapheme_width",
+          "units_per_frame": 6643.43,
+          "entries_per_frame": 6637.93
+        },
+        {
+          "name": "bmux_cell_geometry::class",
+          "units_per_frame": 6632.44,
+          "entries_per_frame": 6632.44
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 6207.08,
+          "entries_per_frame": 6103.73
+        },
+        {
+          "name": "bmux_unicode_segmentation::properties::lookup",
+          "units_per_frame": 6124.98,
+          "entries_per_frame": 6124.98
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 6103.73,
+          "entries_per_frame": 6103.73
+        },
+        {
+          "name": "bmux_unicode_segmentation::grapheme_indices",
+          "units_per_frame": 6003.05,
+          "entries_per_frame": 6003.05
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::inline_text",
+          "units_per_frame": 6000.38,
+          "entries_per_frame": 6000.38
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Tables>::text",
+          "units_per_frame": 6000.38,
+          "entries_per_frame": 6000.38
+        },
+        {
+          "name": "bmux_cell_geometry::graphemes",
+          "units_per_frame": 6000.38,
+          "entries_per_frame": 6000.38
+        },
+        {
+          "name": "bmux_unicode_segmentation::graphemes",
+          "units_per_frame": 6000.38,
+          "entries_per_frame": 6000.38
+        },
+        {
+          "name": "bmux_tui::ansi::needs_cursor_reanchor",
+          "units_per_frame": 5955.32,
+          "entries_per_frame": 5955.32
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::single_byte",
+          "units_per_frame": 2949.73,
+          "entries_per_frame": 2947.44
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 2784.86,
+          "entries_per_frame": 1392.43
+        }
+      ]
+    },
+    {
+      "name": "components/list-cards/no-cache",
+      "frames": 300,
+      "units_per_frame": 1555176.5,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 249487.76,
+          "entries_per_frame": 62371.94
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 124743.88,
+          "entries_per_frame": 62371.94
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 69722.73,
+          "entries_per_frame": 69722.73
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 69530.18,
+          "entries_per_frame": 69530.18
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 55861.94,
+          "entries_per_frame": 55861.94
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 55861.94,
+          "entries_per_frame": 55861.94
+        },
+        {
+          "name": "bmux_tui::ansi::emit_sparse_row_span::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 49566.63,
+          "entries_per_frame": 59.8
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 37619.38,
+          "entries_per_frame": 37619.38
+        },
+        {
+          "name": "bmux_cell_geometry::sequence_width",
+          "units_per_frame": 36631.16,
+          "entries_per_frame": 12210.38
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 25383.0,
+          "entries_per_frame": 12691.5
+        },
+        {
+          "name": "<bmux_tui::style::Style>::patch",
+          "units_per_frame": 25087.5,
+          "entries_per_frame": 12574.5
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::SharedTables>::get",
+          "units_per_frame": 25052.16,
+          "entries_per_frame": 25052.16
+        },
+        {
+          "name": "<bmux_tui::frame::Frame>::note_written",
+          "units_per_frame": 25023.0,
+          "entries_per_frame": 6255.75
+        },
+        {
+          "name": "bmux_tui::buffer::cell::ascii_run",
+          "units_per_frame": 24833.32,
+          "entries_per_frame": 6060.51
+        },
+        {
+          "name": "bmux_tui::ansi::emit_row_cells::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 24332.94,
+          "entries_per_frame": 60.0
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::first_len",
+          "units_per_frame": 24195.11,
+          "entries_per_frame": 12067.07
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "bmux_tui::ansi::width_disputed_scalar",
+          "units_per_frame": 23821.29,
+          "entries_per_frame": 5955.32
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 23291.95,
+          "entries_per_frame": 12079.6
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 21307.55,
+          "entries_per_frame": 21307.55
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 21277.33,
+          "entries_per_frame": 21277.33
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::put_packed_at",
+          "units_per_frame": 18630.0,
+          "entries_per_frame": 6210.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::same_cell_at",
+          "units_per_frame": 18602.56,
+          "entries_per_frame": 9301.28
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 18553.02,
+          "entries_per_frame": 18553.02
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::style_bits",
+          "units_per_frame": 18306.97,
+          "entries_per_frame": 18306.97
+        },
+        {
+          "name": "<bmux_unicode_segmentation::GraphemeIndices as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 18070.12,
+          "entries_per_frame": 12067.07
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 16551.67,
+          "entries_per_frame": 8275.83
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::contains",
+          "units_per_frame": 13446.51,
+          "entries_per_frame": 13446.51
+        },
+        {
+          "name": "bmux_tui::buffer::cell::code_color",
+          "units_per_frame": 12722.91,
+          "entries_per_frame": 12572.16
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::bits",
+          "units_per_frame": 12691.5,
+          "entries_per_frame": 12691.5
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::union",
+          "units_per_frame": 12606.58,
+          "entries_per_frame": 12606.58
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Tables>::style_of_bits",
+          "units_per_frame": 12572.16,
+          "entries_per_frame": 6286.08
+        },
+        {
+          "name": "bmux_tui::buffer::safe_symbol",
+          "units_per_frame": 12543.0,
+          "entries_per_frame": 6271.5
+        },
+        {
+          "name": "<bmux_tui::frame::Frame>::note_moved",
+          "units_per_frame": 12511.5,
+          "entries_per_frame": 6255.75
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::put_cell",
+          "units_per_frame": 12420.0,
+          "entries_per_frame": 6210.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12329.5,
+          "entries_per_frame": 12329.5
+        },
+        {
+          "name": "bmux_cell_geometry::grapheme_width",
+          "units_per_frame": 12301.88,
+          "entries_per_frame": 12256.13
+        },
+        {
+          "name": "bmux_cell_geometry::class",
+          "units_per_frame": 12210.38,
+          "entries_per_frame": 12210.38
+        },
+        {
+          "name": "<bmux_unicode_segmentation::Graphemes as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 12000.77,
+          "entries_per_frame": 12000.77
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::new",
+          "units_per_frame": 9361.08,
+          "entries_per_frame": 9361.08
+        }
+      ]
+    },
+    {
+      "name": "components/list-rows",
+      "frames": 300,
+      "units_per_frame": 324693.49,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 52621.8,
+          "entries_per_frame": 13155.45
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 35866.26,
+          "entries_per_frame": 12079.6
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 26310.9,
+          "entries_per_frame": 13155.45
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 14515.02,
+          "entries_per_frame": 14515.02
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 14404.71,
+          "entries_per_frame": 14404.71
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 12961.19,
+          "entries_per_frame": 12961.19
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 12961.19,
+          "entries_per_frame": 12961.19
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 12861.07,
+          "entries_per_frame": 12861.07
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 12298.54,
+          "entries_per_frame": 12298.54
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 12265.87,
+          "entries_per_frame": 12265.87
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12246.34,
+          "entries_per_frame": 12246.34
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 12239.43,
+          "entries_per_frame": 12239.43
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#1}",
+          "units_per_frame": 10606.44,
+          "entries_per_frame": 10606.44
+        },
+        {
+          "name": "<bmux_tui::measured_list::MeasuredListIndex<u64>>::node_at",
+          "units_per_frame": 5907.49,
+          "entries_per_frame": 242.99
+        },
+        {
+          "name": "<bmux_tui::measured_list::MeasuredListIndex<u64>>::size",
+          "units_per_frame": 3538.72,
+          "entries_per_frame": 3198.17
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 3177.74,
+          "entries_per_frame": 1588.87
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 2107.27,
+          "entries_per_frame": 2107.27
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+          "units_per_frame": 1685.86,
+          "entries_per_frame": 1685.86
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
+          "units_per_frame": 1681.13,
+          "entries_per_frame": 1681.13
+        },
+        {
+          "name": "<bmux_tui::measured_list::MeasuredListIndex<u64>>::item_offset",
+          "units_per_frame": 1672.35,
+          "entries_per_frame": 65.99
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
+          "units_per_frame": 1354.77,
+          "entries_per_frame": 1354.77
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write_usize",
+          "units_per_frame": 1020.82,
+          "entries_per_frame": 1020.82
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::new",
+          "units_per_frame": 991.69,
+          "entries_per_frame": 991.69
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::is_empty",
+          "units_per_frame": 808.08,
+          "entries_per_frame": 808.08
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write",
+          "units_per_frame": 612.08,
+          "entries_per_frame": 244.71
+        },
+        {
+          "name": "bmux_tui::ansi::emit_sparse_row_span::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 609.25,
+          "entries_per_frame": 59.8
+        },
+        {
+          "name": "<bmux_tui::paint::PaintCx>::replay_cells",
+          "units_per_frame": 564.3,
+          "entries_per_frame": 56.43
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::SharedTables>::get",
+          "units_per_frame": 538.73,
+          "entries_per_frame": 538.73
+        },
+        {
+          "name": "<bmux_tui::measured_list::MeasuredListIndex<u64>>::heights",
+          "units_per_frame": 518.72,
+          "entries_per_frame": 434.96
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 508.56,
+          "entries_per_frame": 254.28
+        },
+        {
+          "name": "bmux_tui::paint::translate_and_clip",
+          "units_per_frame": 491.56,
+          "entries_per_frame": 491.56
+        },
+        {
+          "name": "<bmux_tui::frame::Frame>::note_written",
+          "units_per_frame": 477.62,
+          "entries_per_frame": 120.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::symbol_bytes::{closure#0}",
+          "units_per_frame": 472.29,
+          "entries_per_frame": 472.29
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::inline_len",
+          "units_per_frame": 472.29,
+          "entries_per_frame": 472.29
+        },
+        {
+          "name": "<bmux_tui::picture::record::Recorder>::finish_with::{closure#1}",
+          "units_per_frame": 472.29,
+          "entries_per_frame": 472.29
+        },
+        {
+          "name": "<bmux_tui::picture::record::Recorder>::finish_with::{closure#3}",
+          "units_per_frame": 472.29,
+          "entries_per_frame": 472.29
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::same_run::{closure#1}",
+          "units_per_frame": 470.96,
+          "entries_per_frame": 235.48
+        },
+        {
+          "name": "bmux_tui::buffer::cell::ascii_run",
+          "units_per_frame": 438.73,
+          "entries_per_frame": 60.98
+        },
+        {
+          "name": "<bmux_tui::paint::LocalRect>::new",
+          "units_per_frame": 437.33,
+          "entries_per_frame": 437.33
+        }
+      ]
+    },
+    {
+      "name": "components/list-rows/no-cache",
+      "frames": 300,
+      "units_per_frame": 333563.63,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 53044.78,
+          "entries_per_frame": 13261.19
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 35866.26,
+          "entries_per_frame": 12079.6
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 26522.39,
+          "entries_per_frame": 13261.19
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 14653.99,
+          "entries_per_frame": 14653.99
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 14534.19,
+          "entries_per_frame": 14534.19
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 13024.43,
+          "entries_per_frame": 13024.43
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 12961.19,
+          "entries_per_frame": 12961.19
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 12961.19,
+          "entries_per_frame": 12961.19
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 12411.4,
+          "entries_per_frame": 12411.4
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12359.2,
+          "entries_per_frame": 12359.2
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 12352.29,
+          "entries_per_frame": 12352.29
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 12265.87,
+          "entries_per_frame": 12265.87
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#1}",
+          "units_per_frame": 10606.44,
+          "entries_per_frame": 10606.44
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 8316.48,
+          "entries_per_frame": 4158.24
+        },
+        {
+          "name": "<bmux_tui::measured_list::MeasuredListIndex<u64>>::node_at",
+          "units_per_frame": 5882.84,
+          "entries_per_frame": 241.99
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 4217.15,
+          "entries_per_frame": 60.0
+        },
+        {
+          "name": "<bmux_tui::measured_list::MeasuredListIndex<u64>>::size",
+          "units_per_frame": 3507.92,
+          "entries_per_frame": 3170.54
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells::{closure#0}",
+          "units_per_frame": 2731.43,
+          "entries_per_frame": 1365.71
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
+          "units_per_frame": 1711.31,
+          "entries_per_frame": 1711.31
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+          "units_per_frame": 1711.3,
+          "entries_per_frame": 1711.3
+        },
+        {
+          "name": "<bmux_tui::measured_list::MeasuredListIndex<u64>>::item_offset",
+          "units_per_frame": 1646.71,
+          "entries_per_frame": 64.99
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 1425.71,
+          "entries_per_frame": 1425.71
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::ascii",
+          "units_per_frame": 1365.71,
+          "entries_per_frame": 1365.71
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
+          "units_per_frame": 1354.77,
+          "entries_per_frame": 1354.77
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 960.0,
+          "entries_per_frame": 480.0
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::is_empty",
+          "units_per_frame": 913.99,
+          "entries_per_frame": 913.99
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::new",
+          "units_per_frame": 858.0,
+          "entries_per_frame": 858.0
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 674.66,
+          "entries_per_frame": 674.66
+        },
+        {
+          "name": "bmux_tui::ansi::emit_sparse_row_span::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 609.25,
+          "entries_per_frame": 59.8
+        },
+        {
+          "name": "<bmux_tui::paint::LocalRect>::new",
+          "units_per_frame": 548.0,
+          "entries_per_frame": 548.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::SharedTables>::get",
+          "units_per_frame": 536.36,
+          "entries_per_frame": 536.36
+        },
+        {
+          "name": "<bmux_tui::measured_list::MeasuredListIndex<u64>>::heights",
+          "units_per_frame": 506.13,
+          "entries_per_frame": 424.49
+        },
+        {
+          "name": "bmux_tui::paint::translate_and_clip",
+          "units_per_frame": 486.99,
+          "entries_per_frame": 486.99
+        },
+        {
+          "name": "bmux_tui::geometry::max_u16",
+          "units_per_frame": 484.0,
+          "entries_per_frame": 484.0
+        },
+        {
+          "name": "bmux_tui::geometry::min_u16",
+          "units_per_frame": 484.0,
+          "entries_per_frame": 484.0
+        },
+        {
+          "name": "<bmux_tui::frame::Frame>::note_written",
+          "units_per_frame": 480.0,
+          "entries_per_frame": 120.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::bits",
+          "units_per_frame": 480.0,
+          "entries_per_frame": 480.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::ascii_run",
+          "units_per_frame": 438.73,
+          "entries_per_frame": 60.98
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 423.76,
+          "entries_per_frame": 212.12
+        }
+      ]
+    },
+    {
+      "name": "components/plane-bodies",
+      "frames": 300,
+      "units_per_frame": 1571946.8,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 255476.34,
+          "entries_per_frame": 63869.08
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 127738.17,
+          "entries_per_frame": 63869.08
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 73377.82,
+          "entries_per_frame": 73377.82
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 71066.68,
+          "entries_per_frame": 71066.68
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 51672.69,
+          "entries_per_frame": 51672.69
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 51672.69,
+          "entries_per_frame": 51672.69
+        },
+        {
+          "name": "bmux_tui::ansi::emit_sparse_row_span::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 45613.53,
+          "entries_per_frame": 48.83
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 42472.74,
+          "entries_per_frame": 42472.74
+        },
+        {
+          "name": "<bmux_tui::paint::PaintCx>::rasterize_chars::<<bmux_tui::subcell::SubcellRaster>::paint::{closure#0}>",
+          "units_per_frame": 36122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::put_blank_run",
+          "units_per_frame": 26357.91,
+          "entries_per_frame": 376.48
+        },
+        {
+          "name": "bmux_tui::buffer::cell::ascii_run",
+          "units_per_frame": 25887.26,
+          "entries_per_frame": 3840.29
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::SharedTables>::get",
+          "units_per_frame": 21572.96,
+          "entries_per_frame": 21572.96
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 21096.91,
+          "entries_per_frame": 12057.67
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 19595.72,
+          "entries_per_frame": 19595.72
+        },
+        {
+          "name": "<bmux_tui::style::Style>::patch",
+          "units_per_frame": 19531.41,
+          "entries_per_frame": 6660.2
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::contains",
+          "units_per_frame": 18833.02,
+          "entries_per_frame": 18833.02
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::same_cell_at",
+          "units_per_frame": 18240.66,
+          "entries_per_frame": 9120.33
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 17630.05,
+          "entries_per_frame": 17630.05
+        },
+        {
+          "name": "bmux_tui::buffer::cell::code_color",
+          "units_per_frame": 16758.23,
+          "entries_per_frame": 11404.62
+        },
+        {
+          "name": "bmux_tui::ansi::write_ansi_style_change::<alloc::vec::Vec<u8>>::{closure#1}",
+          "units_per_frame": 16286.51,
+          "entries_per_frame": 16286.51
+        },
+        {
+          "name": "bmux_tui::ansi::emit_row_cells::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 16206.96,
+          "entries_per_frame": 49.03
+        },
+        {
+          "name": "<bmux_tui::style::Color>::quantized",
+          "units_per_frame": 15892.41,
+          "entries_per_frame": 7946.2
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 15802.01,
+          "entries_per_frame": 15802.01
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::style_bits",
+          "units_per_frame": 15049.3,
+          "entries_per_frame": 15049.3
+        },
+        {
+          "name": "bmux_cell_geometry::sequence_width",
+          "units_per_frame": 15023.0,
+          "entries_per_frame": 5007.66
+        },
+        {
+          "name": "<bmux_tui::frame::Frame>::note_written",
+          "units_per_frame": 14559.68,
+          "entries_per_frame": 3640.48
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 14112.8,
+          "entries_per_frame": 7081.95
+        },
+        {
+          "name": "bmux_tui::ansi::write_ansi_style_change::<alloc::vec::Vec<u8>>::{closure#1}::{closure#0}",
+          "units_per_frame": 13774.0,
+          "entries_per_frame": 13774.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 13048.63,
+          "entries_per_frame": 13048.63
+        },
+        {
+          "name": "bmux_tui::ansi::write_ansi_style_change::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 12487.91,
+          "entries_per_frame": 2588.07
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12165.94,
+          "entries_per_frame": 12165.94
+        },
+        {
+          "name": "<bmux_tui::subcell::SubcellRaster>::paint::{closure#0}",
+          "units_per_frame": 12000.0,
+          "entries_per_frame": 12000.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Tables>::style_of_bits",
+          "units_per_frame": 11404.62,
+          "entries_per_frame": 5702.31
+        },
+        {
+          "name": "bmux_tui::ansi::write_decimal::<core::io::cursor::Cursor<[u8; 96]>>",
+          "units_per_frame": 9981.86,
+          "entries_per_frame": 4990.93
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 9974.94,
+          "entries_per_frame": 4987.47
+        },
+        {
+          "name": "<bmux_tui_components::plane::labels::Occupancy>::block",
+          "units_per_frame": 9399.25,
+          "entries_per_frame": 54.01
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::new",
+          "units_per_frame": 9180.13,
+          "entries_per_frame": 9180.13
+        },
+        {
+          "name": "bmux_tui::buffer::cell::same_cell",
+          "units_per_frame": 9120.33,
+          "entries_per_frame": 9120.33
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::first_len",
+          "units_per_frame": 9007.52,
+          "entries_per_frame": 4400.58
+        }
+      ]
+    },
+    {
+      "name": "components/plane-bodies/no-cache",
+      "frames": 300,
+      "units_per_frame": 1802460.94,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 260133.17,
+          "entries_per_frame": 65033.29
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 130066.58,
+          "entries_per_frame": 65033.29
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 76237.03,
+          "entries_per_frame": 76237.03
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 73046.48,
+          "entries_per_frame": 73046.48
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 51672.69,
+          "entries_per_frame": 51672.69
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 51672.69,
+          "entries_per_frame": 51672.69
+        },
+        {
+          "name": "bmux_tui::ansi::emit_sparse_row_span::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 45613.53,
+          "entries_per_frame": 48.83
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 43899.56,
+          "entries_per_frame": 43899.56
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 37821.26,
+          "entries_per_frame": 18910.63
+        },
+        {
+          "name": "<bmux_tui::paint::PaintCx>::rasterize_chars::<<bmux_tui::subcell::SubcellRaster>::paint::{closure#0}>",
+          "units_per_frame": 36122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::put_blank_run",
+          "units_per_frame": 26357.91,
+          "entries_per_frame": 376.48
+        },
+        {
+          "name": "bmux_tui::buffer::cell::ascii_run",
+          "units_per_frame": 25887.26,
+          "entries_per_frame": 3840.29
+        },
+        {
+          "name": "<bmux_tui::style::Style>::patch",
+          "units_per_frame": 24176.7,
+          "entries_per_frame": 8528.78
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 22941.86,
+          "entries_per_frame": 1029.4
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::first_len",
+          "units_per_frame": 22574.26,
+          "entries_per_frame": 9413.93
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::SharedTables>::get",
+          "units_per_frame": 22480.71,
+          "entries_per_frame": 22480.71
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 21096.91,
+          "entries_per_frame": 12057.67
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::contains",
+          "units_per_frame": 20701.61,
+          "entries_per_frame": 20701.61
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::style_bits",
+          "units_per_frame": 19787.45,
+          "entries_per_frame": 19787.45
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 19595.72,
+          "entries_per_frame": 19595.72
+        },
+        {
+          "name": "bmux_tui::buffer::cell::code_color",
+          "units_per_frame": 19482.6,
+          "entries_per_frame": 13220.87
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::same_cell_at",
+          "units_per_frame": 18240.66,
+          "entries_per_frame": 9120.33
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 18153.41,
+          "entries_per_frame": 18153.41
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 17954.64,
+          "entries_per_frame": 9002.87
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 17263.41,
+          "entries_per_frame": 17263.41
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 16325.37,
+          "entries_per_frame": 16325.37
+        },
+        {
+          "name": "bmux_tui::ansi::write_ansi_style_change::<alloc::vec::Vec<u8>>::{closure#1}",
+          "units_per_frame": 16286.51,
+          "entries_per_frame": 16286.51
+        },
+        {
+          "name": "bmux_tui::ansi::emit_row_cells::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 16206.96,
+          "entries_per_frame": 49.03
+        },
+        {
+          "name": "<bmux_tui::style::Color>::quantized",
+          "units_per_frame": 15892.41,
+          "entries_per_frame": 7946.2
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 15186.23,
+          "entries_per_frame": 8600.46
+        },
+        {
+          "name": "bmux_cell_geometry::sequence_width",
+          "units_per_frame": 15023.0,
+          "entries_per_frame": 5007.66
+        },
+        {
+          "name": "<bmux_tui::frame::Frame>::note_written",
+          "units_per_frame": 14767.06,
+          "entries_per_frame": 3691.76
+        },
+        {
+          "name": "bmux_tui::ansi::write_ansi_style_change::<alloc::vec::Vec<u8>>::{closure#1}::{closure#0}",
+          "units_per_frame": 13774.0,
+          "entries_per_frame": 13774.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Tables>::style_of_bits",
+          "units_per_frame": 13220.87,
+          "entries_per_frame": 6610.43
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12689.3,
+          "entries_per_frame": 12689.3
+        },
+        {
+          "name": "bmux_tui::ansi::write_ansi_style_change::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 12487.91,
+          "entries_per_frame": 2588.07
+        },
+        {
+          "name": "<bmux_unicode_segmentation::GraphemeIndices as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 12220.4,
+          "entries_per_frame": 9413.93
+        },
+        {
+          "name": "bmux_tui::text::line_viewport",
+          "units_per_frame": 12197.63,
+          "entries_per_frame": 222.61
+        },
+        {
+          "name": "<bmux_tui::subcell::SubcellRaster>::paint::{closure#0}",
+          "units_per_frame": 12000.0,
+          "entries_per_frame": 12000.0
+        }
+      ]
+    },
+    {
+      "name": "components/plane-thumbnails",
+      "frames": 300,
+      "units_per_frame": 2544685.96,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 277780.66,
+          "entries_per_frame": 69445.16
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 138470.07,
+          "entries_per_frame": 69235.03
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 82726.89,
+          "entries_per_frame": 82726.89
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 76306.49,
+          "entries_per_frame": 76306.49
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 54552.8,
+          "entries_per_frame": 54552.8
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 54552.8,
+          "entries_per_frame": 54552.8
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 52748.37,
+          "entries_per_frame": 52748.37
+        },
+        {
+          "name": "bmux_tui::ansi::emit_sparse_row_span::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 48264.29,
+          "entries_per_frame": 50.83
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::first_len",
+          "units_per_frame": 41632.07,
+          "entries_per_frame": 19333.73
+        },
+        {
+          "name": "bmux_tui::paint::resample::bilinear::{closure#0}",
+          "units_per_frame": 40344.96,
+          "entries_per_frame": 40344.96
+        },
+        {
+          "name": "bmux_tui::ansi::write_ansi_style_change::<alloc::vec::Vec<u8>>::{closure#1}",
+          "units_per_frame": 38663.4,
+          "entries_per_frame": 38663.4
+        },
+        {
+          "name": "bmux_tui::ansi::emit_row_cells::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 37912.54,
+          "entries_per_frame": 51.03
+        },
+        {
+          "name": "bmux_tui::ansi::write_ansi_style_change::<alloc::vec::Vec<u8>>::{closure#1}::{closure#0}",
+          "units_per_frame": 37519.33,
+          "entries_per_frame": 37519.33
+        },
+        {
+          "name": "<bmux_tui::paint::PaintCx>::rasterize_chars::<<bmux_tui::subcell::SubcellRaster>::paint::{closure#0}>",
+          "units_per_frame": 36122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "bmux_cell_geometry::sequence_width",
+          "units_per_frame": 35697.4,
+          "entries_per_frame": 11899.13
+        },
+        {
+          "name": "bmux_tui::ansi::width_disputed_scalar",
+          "units_per_frame": 34841.13,
+          "entries_per_frame": 7553.61
+        },
+        {
+          "name": "bmux_tui::buffer::cell::code_color",
+          "units_per_frame": 33899.02,
+          "entries_per_frame": 22980.7
+        },
+        {
+          "name": "<bmux_tui::style::Color>::quantized",
+          "units_per_frame": 33802.66,
+          "entries_per_frame": 16901.33
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::landed",
+          "units_per_frame": 33620.8,
+          "entries_per_frame": 6724.16
+        },
+        {
+          "name": "<bmux_tui::style::Style>::patch",
+          "units_per_frame": 29594.29,
+          "entries_per_frame": 10119.96
+        },
+        {
+          "name": "bmux_tui::buffer::cell::ascii_run",
+          "units_per_frame": 28578.37,
+          "entries_per_frame": 8452.57
+        },
+        {
+          "name": "bmux_tui::ansi::write_ansi_style_change::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 27947.61,
+          "entries_per_frame": 4797.58
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::put_blank_run",
+          "units_per_frame": 27782.87,
+          "entries_per_frame": 610.76
+        },
+        {
+          "name": "<bmux_unicode_segmentation::GraphemeIndices as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 27515.53,
+          "entries_per_frame": 19333.73
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 26991.5,
+          "entries_per_frame": 13495.75
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::sampled_cell::{closure#0}",
+          "units_per_frame": 26542.73,
+          "entries_per_frame": 26542.73
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::sampled_cell::{closure#0}::{closure#0}",
+          "units_per_frame": 26542.73,
+          "entries_per_frame": 26542.73
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 24595.76,
+          "entries_per_frame": 24595.76
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 23785.3,
+          "entries_per_frame": 23785.3
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::SharedTables>::get",
+          "units_per_frame": 23599.26,
+          "entries_per_frame": 23599.26
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 23564.09,
+          "entries_per_frame": 11832.97
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Tables>::style_of_bits",
+          "units_per_frame": 22980.7,
+          "entries_per_frame": 11490.35
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 22419.72,
+          "entries_per_frame": 12061.66
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::style_bits",
+          "units_per_frame": 20277.9,
+          "entries_per_frame": 20277.9
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::contains",
+          "units_per_frame": 20095.16,
+          "entries_per_frame": 20095.16
+        },
+        {
+          "name": "<bmux_tui::frame::Frame>::note_written",
+          "units_per_frame": 19582.7,
+          "entries_per_frame": 4898.93
+        },
+        {
+          "name": "<bmux_unicode_segmentation::Graphemes as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 19333.73,
+          "entries_per_frame": 19333.73
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 18944.28,
+          "entries_per_frame": 18944.28
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::same_cell_at",
+          "units_per_frame": 18318.33,
+          "entries_per_frame": 9159.16
+        }
+      ]
+    },
+    {
+      "name": "components/plane-thumbnails/no-cache",
+      "frames": 300,
+      "units_per_frame": 12437439.74,
+      "functions": [
+        {
+          "name": "bmux_tui::paint::resample::bilinear::{closure#0}",
+          "units_per_frame": 931286.4,
+          "entries_per_frame": 931286.4
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::landed",
+          "units_per_frame": 776072.0,
+          "entries_per_frame": 155214.4
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::sampled_cell::{closure#0}",
+          "units_per_frame": 646919.48,
+          "entries_per_frame": 646919.48
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::sampled_cell::{closure#0}::{closure#0}",
+          "units_per_frame": 646919.48,
+          "entries_per_frame": 646919.48
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::minify",
+          "units_per_frame": 391892.96,
+          "entries_per_frame": 4850.45
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Tally<core::option::Option<bmux_tui::style::Color>>>::add",
+          "units_per_frame": 380640.8,
+          "entries_per_frame": 114171.75
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 352761.14,
+          "entries_per_frame": 88190.28
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 347647.06,
+          "entries_per_frame": 173823.53
+        },
+        {
+          "name": "<bmux_tui::resample::glyphs::Class>::summary_inked_at",
+          "units_per_frame": 310428.8,
+          "entries_per_frame": 155214.4
+        },
+        {
+          "name": "bmux_tui::paint::resample::bilinear::{closure#1}",
+          "units_per_frame": 310428.8,
+          "entries_per_frame": 310428.8
+        },
+        {
+          "name": "<bmux_tui::resample::glyphs::Class>::inked_at",
+          "units_per_frame": 270631.71,
+          "entries_per_frame": 155214.4
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 220719.28,
+          "entries_per_frame": 220719.28
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Summary>::tally",
+          "units_per_frame": 209155.15,
+          "entries_per_frame": 4850.45
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::first_len",
+          "units_per_frame": 200469.83,
+          "entries_per_frame": 78431.33
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::sampled_cell",
+          "units_per_frame": 193271.65,
+          "entries_per_frame": 155214.4
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Tally<&str>>::add",
+          "units_per_frame": 183091.31,
+          "entries_per_frame": 28427.5
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::source_cell",
+          "units_per_frame": 171026.75,
+          "entries_per_frame": 38057.25
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 166679.67,
+          "entries_per_frame": 83339.83
+        },
+        {
+          "name": "bmux_tui::buffer::cell::code_color",
+          "units_per_frame": 159298.06,
+          "entries_per_frame": 106580.06
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 155270.78,
+          "entries_per_frame": 81586.73
+        },
+        {
+          "name": "bmux_tui::paint::resample::bilinear",
+          "units_per_frame": 155214.4,
+          "entries_per_frame": 155214.4
+        },
+        {
+          "name": "bmux_tui::text::line_viewport",
+          "units_per_frame": 136947.9,
+          "entries_per_frame": 1884.75
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::joined",
+          "units_per_frame": 130821.5,
+          "entries_per_frame": 43607.16
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 124577.29,
+          "entries_per_frame": 124577.29
+        },
+        {
+          "name": "<bmux_tui::subcell::SubcellMode>::dot_bit",
+          "units_per_frame": 115425.31,
+          "entries_per_frame": 115425.31
+        },
+        {
+          "name": "<bmux_tui::subcell::SubcellMode>::dot_bit::{closure#0}",
+          "units_per_frame": 115425.31,
+          "entries_per_frame": 115425.31
+        },
+        {
+          "name": "bmux_tui::resample::glyphs::dot_bit",
+          "units_per_frame": 115417.31,
+          "entries_per_frame": 115417.31
+        },
+        {
+          "name": "bmux_tui::subcell::braille_dot_bit",
+          "units_per_frame": 115417.31,
+          "entries_per_frame": 115417.31
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 107725.61,
+          "entries_per_frame": 107725.61
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Tables>::style_of_bits",
+          "units_per_frame": 106580.06,
+          "entries_per_frame": 53290.03
+        },
+        {
+          "name": "bmux_unicode_segmentation::properties::lookup",
+          "units_per_frame": 104940.21,
+          "entries_per_frame": 104940.21
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 104509.33,
+          "entries_per_frame": 5532.75
+        },
+        {
+          "name": "<bmux_unicode_segmentation::GraphemeIndices as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 95529.61,
+          "entries_per_frame": 78431.33
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::gcb",
+          "units_per_frame": 87214.33,
+          "entries_per_frame": 87214.33
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 81586.73,
+          "entries_per_frame": 81586.73
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::single_byte",
+          "units_per_frame": 78496.5,
+          "entries_per_frame": 40435.45
+        },
+        {
+          "name": "<bmux_unicode_segmentation::Graphemes as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 78431.33,
+          "entries_per_frame": 78431.33
+        },
+        {
+          "name": "bmux_tui::projection::is_finite",
+          "units_per_frame": 75004.6,
+          "entries_per_frame": 37502.3
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::cell",
+          "units_per_frame": 72756.75,
+          "entries_per_frame": 4850.45
+        },
+        {
+          "name": "<bmux_tui::style::Style>::patch",
+          "units_per_frame": 71410.08,
+          "entries_per_frame": 26012.01
+        }
+      ]
+    },
+    {
+      "name": "components/plane-thumbnail-zoom",
+      "frames": 300,
+      "units_per_frame": 10094716.47,
+      "functions": [
+        {
+          "name": "bmux_tui::paint::resample::bilinear::{closure#0}",
+          "units_per_frame": 855552.0,
+          "entries_per_frame": 855552.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::sampled_cell::{closure#0}",
+          "units_per_frame": 744716.0,
+          "entries_per_frame": 744716.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::sampled_cell::{closure#0}::{closure#0}",
+          "units_per_frame": 744716.0,
+          "entries_per_frame": 744716.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::landed",
+          "units_per_frame": 712960.0,
+          "entries_per_frame": 142592.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Tally<core::option::Option<bmux_tui::style::Color>>>::add",
+          "units_per_frame": 471996.5,
+          "entries_per_frame": 134604.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::minify",
+          "units_per_frame": 358429.0,
+          "entries_per_frame": 4456.0
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 324997.05,
+          "entries_per_frame": 81249.26
+        },
+        {
+          "name": "<bmux_tui::resample::glyphs::Class>::summary_inked_at",
+          "units_per_frame": 285184.0,
+          "entries_per_frame": 142592.0
+        },
+        {
+          "name": "bmux_tui::paint::resample::bilinear::{closure#1}",
+          "units_per_frame": 285184.0,
+          "entries_per_frame": 285184.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Tally<&str>>::add",
+          "units_per_frame": 258877.0,
+          "entries_per_frame": 33776.5
+        },
+        {
+          "name": "<bmux_tui::resample::glyphs::Class>::inked_at",
+          "units_per_frame": 247029.0,
+          "entries_per_frame": 142592.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Summary>::tally",
+          "units_per_frame": 244845.5,
+          "entries_per_frame": 4456.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::source_cell",
+          "units_per_frame": 202157.0,
+          "entries_per_frame": 44868.0
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 198682.01,
+          "entries_per_frame": 198682.01
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::sampled_cell",
+          "units_per_frame": 187460.0,
+          "entries_per_frame": 142592.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::code_color",
+          "units_per_frame": 162538.55,
+          "entries_per_frame": 108734.2
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 153586.52,
+          "entries_per_frame": 76793.26
+        },
+        {
+          "name": "bmux_tui::paint::resample::bilinear",
+          "units_per_frame": 142592.0,
+          "entries_per_frame": 142592.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Tables>::style_of_bits",
+          "units_per_frame": 108734.2,
+          "entries_per_frame": 54367.1
+        },
+        {
+          "name": "<bmux_tui::subcell::SubcellMode>::dot_bit",
+          "units_per_frame": 104445.0,
+          "entries_per_frame": 104445.0
+        },
+        {
+          "name": "<bmux_tui::subcell::SubcellMode>::dot_bit::{closure#0}",
+          "units_per_frame": 104445.0,
+          "entries_per_frame": 104445.0
+        },
+        {
+          "name": "bmux_tui::resample::glyphs::dot_bit",
+          "units_per_frame": 104437.0,
+          "entries_per_frame": 104437.0
+        },
+        {
+          "name": "bmux_tui::subcell::braille_dot_bit",
+          "units_per_frame": 104437.0,
+          "entries_per_frame": 104437.0
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 97149.17,
+          "entries_per_frame": 97149.17
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::single_byte",
+          "units_per_frame": 90526.72,
+          "entries_per_frame": 45426.03
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 88905.77,
+          "entries_per_frame": 88905.77
+        },
+        {
+          "name": "bmux_tui::projection::is_finite",
+          "units_per_frame": 72448.0,
+          "entries_per_frame": 36224.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::cell",
+          "units_per_frame": 66840.0,
+          "entries_per_frame": 4456.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 65758.95,
+          "entries_per_frame": 65758.95
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 64949.76,
+          "entries_per_frame": 64949.76
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 58758.16,
+          "entries_per_frame": 58758.16
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 58758.16,
+          "entries_per_frame": 58758.16
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::from_bits",
+          "units_per_frame": 54367.1,
+          "entries_per_frame": 54367.1
+        },
+        {
+          "name": "bmux_tui::buffer::cell::unpack_style",
+          "units_per_frame": 54367.1,
+          "entries_per_frame": 54367.1
+        },
+        {
+          "name": "bmux_tui::ansi::emit_sparse_row_span::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 52307.56,
+          "entries_per_frame": 58.3
+        },
+        {
+          "name": "bmux_tui::projection::difference_of_products",
+          "units_per_frame": 50976.0,
+          "entries_per_frame": 50976.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Tables>::style",
+          "units_per_frame": 49819.1,
+          "entries_per_frame": 49819.1
+        },
+        {
+          "name": "<bmux_tui::picture::Picture>::inner",
+          "units_per_frame": 45104.4,
+          "entries_per_frame": 45104.4
+        },
+        {
+          "name": "<bmux_tui::picture::Picture>::bounds",
+          "units_per_frame": 45103.0,
+          "entries_per_frame": 45103.0
+        },
+        {
+          "name": "<bmux_tui::picture::Picture>::coverage",
+          "units_per_frame": 44868.0,
+          "entries_per_frame": 44868.0
+        }
+      ]
+    },
+    {
+      "name": "components/plane-thumbnail-zoom/no-cache",
+      "frames": 300,
+      "units_per_frame": 12951007.01,
+      "functions": [
+        {
+          "name": "bmux_tui::paint::resample::bilinear::{closure#0}",
+          "units_per_frame": 855552.0,
+          "entries_per_frame": 855552.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::sampled_cell::{closure#0}",
+          "units_per_frame": 744716.0,
+          "entries_per_frame": 744716.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::sampled_cell::{closure#0}::{closure#0}",
+          "units_per_frame": 744716.0,
+          "entries_per_frame": 744716.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::landed",
+          "units_per_frame": 712960.0,
+          "entries_per_frame": 142592.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Tally<core::option::Option<bmux_tui::style::Color>>>::add",
+          "units_per_frame": 471996.5,
+          "entries_per_frame": 134604.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 385174.0,
+          "entries_per_frame": 192587.0
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 372374.65,
+          "entries_per_frame": 93093.66
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::minify",
+          "units_per_frame": 358429.0,
+          "entries_per_frame": 4456.0
+        },
+        {
+          "name": "<bmux_tui::resample::glyphs::Class>::summary_inked_at",
+          "units_per_frame": 285184.0,
+          "entries_per_frame": 142592.0
+        },
+        {
+          "name": "bmux_tui::paint::resample::bilinear::{closure#1}",
+          "units_per_frame": 285184.0,
+          "entries_per_frame": 285184.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Tally<&str>>::add",
+          "units_per_frame": 258877.0,
+          "entries_per_frame": 33776.5
+        },
+        {
+          "name": "<bmux_tui::resample::glyphs::Class>::inked_at",
+          "units_per_frame": 247029.0,
+          "entries_per_frame": 142592.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Summary>::tally",
+          "units_per_frame": 244845.5,
+          "entries_per_frame": 4456.0
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::first_len",
+          "units_per_frame": 217504.0,
+          "entries_per_frame": 84669.0
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 210530.41,
+          "entries_per_frame": 210530.41
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::source_cell",
+          "units_per_frame": 202157.0,
+          "entries_per_frame": 44868.0
+        },
+        {
+          "name": "<bmux_tui::paint::resample::Resampler>::sampled_cell",
+          "units_per_frame": 187460.0,
+          "entries_per_frame": 142592.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::code_color",
+          "units_per_frame": 180665.75,
+          "entries_per_frame": 120819.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 177275.32,
+          "entries_per_frame": 88637.66
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 172024.5,
+          "entries_per_frame": 89820.5
+        },
+        {
+          "name": "bmux_tui::text::line_viewport",
+          "units_per_frame": 153270.0,
+          "entries_per_frame": 2106.0
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::joined",
+          "units_per_frame": 144498.0,
+          "entries_per_frame": 48166.0
+        },
+        {
+          "name": "bmux_tui::paint::resample::bilinear",
+          "units_per_frame": 142592.0,
+          "entries_per_frame": 142592.0
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 131533.97,
+          "entries_per_frame": 131533.97
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Tables>::style_of_bits",
+          "units_per_frame": 120819.0,
+          "entries_per_frame": 60409.5
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 117026.0,
+          "entries_per_frame": 6195.0
+        },
+        {
+          "name": "bmux_unicode_segmentation::properties::lookup",
+          "units_per_frame": 114934.5,
+          "entries_per_frame": 114934.5
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 113762.17,
+          "entries_per_frame": 113762.17
+        },
+        {
+          "name": "<bmux_tui::subcell::SubcellMode>::dot_bit",
+          "units_per_frame": 104445.0,
+          "entries_per_frame": 104445.0
+        },
+        {
+          "name": "<bmux_tui::subcell::SubcellMode>::dot_bit::{closure#0}",
+          "units_per_frame": 104445.0,
+          "entries_per_frame": 104445.0
+        },
+        {
+          "name": "bmux_tui::resample::glyphs::dot_bit",
+          "units_per_frame": 104437.0,
+          "entries_per_frame": 104437.0
+        },
+        {
+          "name": "bmux_tui::subcell::braille_dot_bit",
+          "units_per_frame": 104437.0,
+          "entries_per_frame": 104437.0
+        },
+        {
+          "name": "<bmux_unicode_segmentation::GraphemeIndices as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 102569.5,
+          "entries_per_frame": 84669.0
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::gcb",
+          "units_per_frame": 96332.0,
+          "entries_per_frame": 96332.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::single_byte",
+          "units_per_frame": 90526.72,
+          "entries_per_frame": 45426.03
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 89820.5,
+          "entries_per_frame": 89820.5
+        },
+        {
+          "name": "<bmux_unicode_segmentation::Graphemes as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 84669.0,
+          "entries_per_frame": 84669.0
+        },
+        {
+          "name": "bmux_tui::text::line_fits",
+          "units_per_frame": 79611.0,
+          "entries_per_frame": 4557.0
+        },
+        {
+          "name": "<bmux_tui::style::Style>::patch",
+          "units_per_frame": 73240.5,
+          "entries_per_frame": 26852.5
+        },
+        {
+          "name": "bmux_tui::projection::is_finite",
+          "units_per_frame": 72448.0,
+          "entries_per_frame": 36224.0
+        }
+      ]
+    },
+    {
+      "name": "components/panel-pulse",
+      "frames": 300,
+      "units_per_frame": 1183729.89,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 219572.8,
+          "entries_per_frame": 54893.2
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 109786.4,
+          "entries_per_frame": 54893.2
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 58969.03,
+          "entries_per_frame": 58969.03
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 57963.68,
+          "entries_per_frame": 57963.68
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 50992.6,
+          "entries_per_frame": 50992.6
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 50992.6,
+          "entries_per_frame": 50992.6
+        },
+        {
+          "name": "bmux_tui::ansi::emit_sparse_row_span::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 38242.1,
+          "entries_per_frame": 54.81
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 31285.36,
+          "entries_per_frame": 12069.63
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 30321.55,
+          "entries_per_frame": 30321.55
+        },
+        {
+          "name": "bmux_tui::buffer::cell::ascii_run",
+          "units_per_frame": 24906.73,
+          "entries_per_frame": 2540.03
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::SharedTables>::get",
+          "units_per_frame": 24678.37,
+          "entries_per_frame": 24678.37
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 23700.86,
+          "entries_per_frame": 23700.86
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 23520.83,
+          "entries_per_frame": 23520.83
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::same_cell_at",
+          "units_per_frame": 21926.66,
+          "entries_per_frame": 10963.33
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::single_byte",
+          "units_per_frame": 17222.4,
+          "entries_per_frame": 8611.2
+        },
+        {
+          "name": "<bmux_tui::style::Style>::patch",
+          "units_per_frame": 15343.6,
+          "entries_per_frame": 5163.6
+        },
+        {
+          "name": "bmux_cell_geometry::sequence_width",
+          "units_per_frame": 14640.0,
+          "entries_per_frame": 4880.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 14531.4,
+          "entries_per_frame": 14531.4
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::style_bits",
+          "units_per_frame": 13735.86,
+          "entries_per_frame": 13735.86
+        },
+        {
+          "name": "bmux_tui::ansi::emit_sparse_row_span::<alloc::vec::Vec<u8>>::{closure#0}",
+          "units_per_frame": 13365.3,
+          "entries_per_frame": 8611.2
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12549.63,
+          "entries_per_frame": 12549.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::new",
+          "units_per_frame": 11023.13,
+          "entries_per_frame": 11023.13
+        },
+        {
+          "name": "bmux_tui::buffer::cell::same_cell",
+          "units_per_frame": 10963.33,
+          "entries_per_frame": 10963.33
+        },
+        {
+          "name": "<bmux_tui::frame::Frame>::note_written",
+          "units_per_frame": 10878.8,
+          "entries_per_frame": 2720.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::same_run_at::{closure#3}",
+          "units_per_frame": 10513.8,
+          "entries_per_frame": 5256.9
+        },
+        {
+          "name": "bmux_tui::ansi::emit_row_cells::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 10396.16,
+          "entries_per_frame": 55.01
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 10387.26,
+          "entries_per_frame": 5193.63
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::first_len",
+          "units_per_frame": 9440.0,
+          "entries_per_frame": 4720.0
+        },
+        {
+          "name": "bmux_tui::ansi::width_disputed_scalar",
+          "units_per_frame": 9220.0,
+          "entries_per_frame": 2305.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::code_color",
+          "units_per_frame": 8989.48,
+          "entries_per_frame": 5765.66
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::put_packed_at",
+          "units_per_frame": 7560.0,
+          "entries_per_frame": 2520.0
+        },
+        {
+          "name": "<bmux_unicode_segmentation::GraphemeIndices as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 7080.0,
+          "entries_per_frame": 4720.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::contains",
+          "units_per_frame": 6619.84,
+          "entries_per_frame": 6619.84
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Tables>::style_of_bits",
+          "units_per_frame": 5765.66,
+          "entries_per_frame": 2882.83
+        },
+        {
+          "name": "<bmux_tui::frame::Frame>::note_moved",
+          "units_per_frame": 5440.0,
+          "entries_per_frame": 2720.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::bits",
+          "units_per_frame": 5193.63,
+          "entries_per_frame": 5193.63
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::union",
+          "units_per_frame": 5163.6,
+          "entries_per_frame": 5163.6
+        },
+        {
+          "name": "bmux_tui::buffer::safe_symbol",
+          "units_per_frame": 5120.0,
+          "entries_per_frame": 2560.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::put_cell",
+          "units_per_frame": 5040.0,
+          "entries_per_frame": 2520.0
+        }
+      ]
+    },
+    {
+      "name": "components/panel-pulse/no-cache",
+      "frames": 300,
+      "units_per_frame": 1220479.53,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 215843.2,
+          "entries_per_frame": 53960.8
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 107921.6,
+          "entries_per_frame": 53960.8
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 57910.63,
+          "entries_per_frame": 57910.63
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 57377.81,
+          "entries_per_frame": 57377.81
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 50600.8,
+          "entries_per_frame": 50600.8
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 50600.8,
+          "entries_per_frame": 50600.8
+        },
+        {
+          "name": "bmux_tui::ansi::emit_sparse_row_span::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 38242.1,
+          "entries_per_frame": 54.81
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 31285.36,
+          "entries_per_frame": 12069.63
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 29569.15,
+          "entries_per_frame": 29569.15
+        },
+        {
+          "name": "bmux_tui::buffer::cell::ascii_run",
+          "units_per_frame": 24906.73,
+          "entries_per_frame": 2540.03
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::SharedTables>::get",
+          "units_per_frame": 24856.3,
+          "entries_per_frame": 24856.3
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 23700.86,
+          "entries_per_frame": 23700.86
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 23520.83,
+          "entries_per_frame": 23520.83
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::same_cell_at",
+          "units_per_frame": 21926.66,
+          "entries_per_frame": 10963.33
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 21240.0,
+          "entries_per_frame": 180.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::style_bits",
+          "units_per_frame": 18992.76,
+          "entries_per_frame": 18992.76
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::single_byte",
+          "units_per_frame": 17222.4,
+          "entries_per_frame": 8611.2
+        },
+        {
+          "name": "<bmux_tui::style::Style>::patch",
+          "units_per_frame": 15700.0,
+          "entries_per_frame": 5520.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 15340.0,
+          "entries_per_frame": 7670.0
+        },
+        {
+          "name": "bmux_cell_geometry::sequence_width",
+          "units_per_frame": 14640.0,
+          "entries_per_frame": 4880.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 14531.4,
+          "entries_per_frame": 14531.4
+        },
+        {
+          "name": "bmux_tui::ansi::emit_sparse_row_span::<alloc::vec::Vec<u8>>::{closure#0}",
+          "units_per_frame": 13365.3,
+          "entries_per_frame": 8611.2
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12549.63,
+          "entries_per_frame": 12549.63
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 11100.06,
+          "entries_per_frame": 5550.03
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::new",
+          "units_per_frame": 11023.13,
+          "entries_per_frame": 11023.13
+        },
+        {
+          "name": "bmux_tui::buffer::cell::same_cell",
+          "units_per_frame": 10963.33,
+          "entries_per_frame": 10963.33
+        },
+        {
+          "name": "<bmux_tui::frame::Frame>::note_written",
+          "units_per_frame": 10880.0,
+          "entries_per_frame": 2720.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells::{closure#0}",
+          "units_per_frame": 10620.0,
+          "entries_per_frame": 5310.0
+        },
+        {
+          "name": "bmux_tui::ansi::emit_row_cells::<alloc::vec::Vec<u8>>",
+          "units_per_frame": 10396.16,
+          "entries_per_frame": 55.01
+        },
+        {
+          "name": "bmux_tui::buffer::cell::code_color",
+          "units_per_frame": 9524.08,
+          "entries_per_frame": 6122.06
+        },
+        {
+          "name": "bmux_unicode_segmentation::engine::first_len",
+          "units_per_frame": 9440.0,
+          "entries_per_frame": 4720.0
+        },
+        {
+          "name": "bmux_tui::ansi::width_disputed_scalar",
+          "units_per_frame": 9220.0,
+          "entries_per_frame": 2305.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 7830.0,
+          "entries_per_frame": 7830.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::put_packed_at",
+          "units_per_frame": 7560.0,
+          "entries_per_frame": 2520.0
+        },
+        {
+          "name": "<bmux_unicode_segmentation::GraphemeIndices as core::iter::traits::iterator::Iterator>::next",
+          "units_per_frame": 7080.0,
+          "entries_per_frame": 4720.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::contains",
+          "units_per_frame": 6976.24,
+          "entries_per_frame": 6976.24
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Tables>::style_of_bits",
+          "units_per_frame": 6122.06,
+          "entries_per_frame": 3061.03
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::bits",
+          "units_per_frame": 5550.03,
+          "entries_per_frame": 5550.03
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::union",
+          "units_per_frame": 5520.0,
+          "entries_per_frame": 5520.0
+        }
+      ]
+    },
+    {
+      "name": "components/selectable-list",
+      "frames": 300,
+      "units_per_frame": 323449.64,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 50604.48,
+          "entries_per_frame": 12651.12
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 35870.84,
+          "entries_per_frame": 11962.38
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 25302.24,
+          "entries_per_frame": 12651.12
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 19121.66,
+          "entries_per_frame": 9560.83
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 13198.7,
+          "entries_per_frame": 13198.7
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 12868.9,
+          "entries_per_frame": 12868.9
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 12593.77,
+          "entries_per_frame": 12593.77
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 12265.83,
+          "entries_per_frame": 12265.83
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 12265.83,
+          "entries_per_frame": 12265.83
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12157.77,
+          "entries_per_frame": 12157.77
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 12157.77,
+          "entries_per_frame": 12157.77
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 12157.37,
+          "entries_per_frame": 12157.37
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 11970.53,
+          "entries_per_frame": 11970.53
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
+          "units_per_frame": 11738.67,
+          "entries_per_frame": 11738.67
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint>::mix",
+          "units_per_frame": 4760.8,
+          "entries_per_frame": 4760.8
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::symbol_bytes::{closure#0}",
+          "units_per_frame": 2438.66,
+          "entries_per_frame": 2438.66
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::inline_len",
+          "units_per_frame": 2438.66,
+          "entries_per_frame": 2438.66
+        },
+        {
+          "name": "<bmux_tui::picture::record::Recorder>::finish_with::{closure#1}",
+          "units_per_frame": 2438.66,
+          "entries_per_frame": 2438.66
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::same_run::{closure#1}",
+          "units_per_frame": 2360.0,
+          "entries_per_frame": 1180.0
+        },
+        {
+          "name": "<bmux_tui::picture::record::Recorder>::finish_with::{closure#3}",
+          "units_per_frame": 2360.0,
+          "entries_per_frame": 2360.0
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write_u64",
+          "units_per_frame": 1767.79,
+          "entries_per_frame": 1767.79
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write",
+          "units_per_frame": 1666.53,
+          "entries_per_frame": 446.51
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 1458.73,
+          "entries_per_frame": 36.4
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write_usize",
+          "units_per_frame": 1328.99,
+          "entries_per_frame": 1328.99
+        },
+        {
+          "name": "bmux_tui::picture::cache::layout_fingerprint::walk",
+          "units_per_frame": 1326.89,
+          "entries_per_frame": 442.99
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableListItem>::height",
+          "units_per_frame": 1320.0,
+          "entries_per_frame": 1320.0
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
+          "units_per_frame": 1047.9,
+          "entries_per_frame": 523.95
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 909.6,
+          "entries_per_frame": 454.8
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells::{closure#0}",
+          "units_per_frame": 904.86,
+          "entries_per_frame": 452.43
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+          "units_per_frame": 671.76,
+          "entries_per_frame": 671.76
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
+          "units_per_frame": 671.36,
+          "entries_per_frame": 671.36
+        },
+        {
+          "name": "<bmux_tui_components::common::hash_text::Writer<std::hash::random::DefaultHasher> as core::fmt::Write>::write_str",
+          "units_per_frame": 658.8,
+          "entries_per_frame": 658.8
+        },
+        {
+          "name": "<bmux_tui::component::LayoutId>::as_str",
+          "units_per_frame": 647.81,
+          "entries_per_frame": 647.81
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 535.03,
+          "entries_per_frame": 535.03
+        },
+        {
+          "name": "<bmux_tui::paint::PaintCx>::replay_cells",
+          "units_per_frame": 469.4,
+          "entries_per_frame": 1.69
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::clear_span_at",
+          "units_per_frame": 460.2,
+          "entries_per_frame": 153.4
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 454.8,
+          "entries_per_frame": 454.8
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::ascii",
+          "units_per_frame": 452.43,
+          "entries_per_frame": 452.43
+        },
+        {
+          "name": "<bmux_tui::fingerprint::Fingerprint as core::hash::Hasher>::write_u8",
+          "units_per_frame": 443.99,
+          "entries_per_frame": 443.99
+        }
+      ]
+    },
+    {
+      "name": "components/selectable-list/no-cache",
+      "frames": 300,
+      "units_per_frame": 316138.29,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 50955.33,
+          "entries_per_frame": 12738.83
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 35870.84,
+          "entries_per_frame": 11962.38
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 25477.66,
+          "entries_per_frame": 12738.83
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 21171.26,
+          "entries_per_frame": 10585.63
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 13486.41,
+          "entries_per_frame": 13486.41
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 13129.22,
+          "entries_per_frame": 13129.22
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 12728.68,
+          "entries_per_frame": 12728.68
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 12265.83,
+          "entries_per_frame": 12265.83
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 12265.83,
+          "entries_per_frame": 12265.83
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12240.37,
+          "entries_per_frame": 12240.37
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 12240.37,
+          "entries_per_frame": 12240.37
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 12239.97,
+          "entries_per_frame": 12239.97
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 11970.53,
+          "entries_per_frame": 11970.53
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
+          "units_per_frame": 11738.67,
+          "entries_per_frame": 11738.67
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 4576.53,
+          "entries_per_frame": 119.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells::{closure#0}",
+          "units_per_frame": 2873.26,
+          "entries_per_frame": 1436.63
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
+          "units_per_frame": 1604.7,
+          "entries_per_frame": 802.35
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableListItem>::height",
+          "units_per_frame": 1600.0,
+          "entries_per_frame": 1600.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::ascii",
+          "units_per_frame": 1436.63,
+          "entries_per_frame": 1436.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 1436.63,
+          "entries_per_frame": 1436.63
+        },
+        {
+          "name": "<bmux_tui::component::LayoutId>::as_str",
+          "units_per_frame": 1202.0,
+          "entries_per_frame": 1202.0
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
+          "units_per_frame": 1197.3,
+          "entries_per_frame": 1197.3
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+          "units_per_frame": 1197.29,
+          "entries_per_frame": 1197.29
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 1156.0,
+          "entries_per_frame": 578.0
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableList>::content_matches_items::{closure#0}",
+          "units_per_frame": 800.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 721.56,
+          "entries_per_frame": 360.78
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::clear_span_at",
+          "units_per_frame": 708.0,
+          "entries_per_frame": 236.0
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 578.0,
+          "entries_per_frame": 578.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells",
+          "units_per_frame": 477.0,
+          "entries_per_frame": 60.0
+        },
+        {
+          "name": "bmux_tui::text::line_fits",
+          "units_per_frame": 477.0,
+          "entries_per_frame": 60.0
+        },
+        {
+          "name": "<bmux_tui::component::LogicalSize>::new",
+          "units_per_frame": 410.0,
+          "entries_per_frame": 410.0
+        },
+        {
+          "name": "<bmux_tui::component::LayoutMetadata>::new",
+          "units_per_frame": 406.0,
+          "entries_per_frame": 406.0
+        },
+        {
+          "name": "<bmux_tui::component::ChildLayout>::new",
+          "units_per_frame": 404.0,
+          "entries_per_frame": 404.0
+        },
+        {
+          "name": "<bmux_tui::component::LayoutId>::new::<alloc::string::String>",
+          "units_per_frame": 402.0,
+          "entries_per_frame": 402.0
+        },
+        {
+          "name": "<bmux_tui::component::LayoutNode>::leaf",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "<bmux_tui::text::Line>::width",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "<bmux_tui::text::Span>::width",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableList>::content_layout::{closure#0}",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableList>::size::{closure#0}",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        }
+      ]
+    },
+    {
+      "name": "components/selectable-list-undeclared",
+      "frames": 300,
+      "units_per_frame": 316791.77,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 50958.48,
+          "entries_per_frame": 12739.62
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 35870.84,
+          "entries_per_frame": 11962.38
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 25479.24,
+          "entries_per_frame": 12739.62
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 21171.26,
+          "entries_per_frame": 10585.63
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 13490.2,
+          "entries_per_frame": 13490.2
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 13135.0,
+          "entries_per_frame": 13135.0
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 12729.47,
+          "entries_per_frame": 12729.47
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 12265.83,
+          "entries_per_frame": 12265.83
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 12265.83,
+          "entries_per_frame": 12265.83
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12240.37,
+          "entries_per_frame": 12240.37
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 12240.37,
+          "entries_per_frame": 12240.37
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 12239.97,
+          "entries_per_frame": 12239.97
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 11970.53,
+          "entries_per_frame": 11970.53
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
+          "units_per_frame": 11738.67,
+          "entries_per_frame": 11738.67
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 4576.53,
+          "entries_per_frame": 119.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells::{closure#0}",
+          "units_per_frame": 2873.26,
+          "entries_per_frame": 1436.63
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
+          "units_per_frame": 1604.7,
+          "entries_per_frame": 802.35
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableListItem>::height",
+          "units_per_frame": 1600.0,
+          "entries_per_frame": 1600.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::ascii",
+          "units_per_frame": 1436.63,
+          "entries_per_frame": 1436.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 1436.63,
+          "entries_per_frame": 1436.63
+        },
+        {
+          "name": "<bmux_tui::component::LayoutId>::as_str",
+          "units_per_frame": 1204.01,
+          "entries_per_frame": 1204.01
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+          "units_per_frame": 1197.36,
+          "entries_per_frame": 1197.36
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
+          "units_per_frame": 1197.35,
+          "entries_per_frame": 1197.35
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 1156.0,
+          "entries_per_frame": 578.0
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableList>::content_matches_items::{closure#0}",
+          "units_per_frame": 800.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 721.56,
+          "entries_per_frame": 360.78
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::clear_span_at",
+          "units_per_frame": 708.0,
+          "entries_per_frame": 236.0
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 578.0,
+          "entries_per_frame": 578.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells",
+          "units_per_frame": 477.0,
+          "entries_per_frame": 60.0
+        },
+        {
+          "name": "bmux_tui::text::line_fits",
+          "units_per_frame": 477.0,
+          "entries_per_frame": 60.0
+        },
+        {
+          "name": "<bmux_tui::component::LogicalSize>::new",
+          "units_per_frame": 410.0,
+          "entries_per_frame": 410.0
+        },
+        {
+          "name": "<bmux_tui::component::LayoutMetadata>::new",
+          "units_per_frame": 406.0,
+          "entries_per_frame": 406.0
+        },
+        {
+          "name": "<bmux_tui::component::ChildLayout>::new",
+          "units_per_frame": 404.0,
+          "entries_per_frame": 404.0
+        },
+        {
+          "name": "<bmux_tui::component::LayoutId>::new::<alloc::string::String>",
+          "units_per_frame": 402.0,
+          "entries_per_frame": 402.0
+        },
+        {
+          "name": "<bmux_tui::component::LayoutNode>::leaf",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "<bmux_tui::text::Line>::width",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "<bmux_tui::text::Span>::width",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableList>::content_layout::{closure#0}",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableList>::size::{closure#0}",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        }
+      ]
+    },
+    {
+      "name": "components/selectable-list-undeclared/no-cache",
+      "frames": 300,
+      "units_per_frame": 316136.29,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 50955.33,
+          "entries_per_frame": 12738.83
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 35870.84,
+          "entries_per_frame": 11962.38
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 25477.66,
+          "entries_per_frame": 12738.83
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 21171.26,
+          "entries_per_frame": 10585.63
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 13486.41,
+          "entries_per_frame": 13486.41
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 13129.22,
+          "entries_per_frame": 13129.22
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 12728.68,
+          "entries_per_frame": 12728.68
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 12265.83,
+          "entries_per_frame": 12265.83
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 12265.83,
+          "entries_per_frame": 12265.83
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12240.37,
+          "entries_per_frame": 12240.37
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 12240.37,
+          "entries_per_frame": 12240.37
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 12239.97,
+          "entries_per_frame": 12239.97
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 11970.53,
+          "entries_per_frame": 11970.53
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
+          "units_per_frame": 11738.67,
+          "entries_per_frame": 11738.67
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 4576.53,
+          "entries_per_frame": 119.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells::{closure#0}",
+          "units_per_frame": 2873.26,
+          "entries_per_frame": 1436.63
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
+          "units_per_frame": 1604.7,
+          "entries_per_frame": 802.35
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableListItem>::height",
+          "units_per_frame": 1600.0,
+          "entries_per_frame": 1600.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::ascii",
+          "units_per_frame": 1436.63,
+          "entries_per_frame": 1436.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 1436.63,
+          "entries_per_frame": 1436.63
+        },
+        {
+          "name": "<bmux_tui::component::LayoutId>::as_str",
+          "units_per_frame": 1202.0,
+          "entries_per_frame": 1202.0
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
+          "units_per_frame": 1197.3,
+          "entries_per_frame": 1197.3
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+          "units_per_frame": 1197.29,
+          "entries_per_frame": 1197.29
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 1156.0,
+          "entries_per_frame": 578.0
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableList>::content_matches_items::{closure#0}",
+          "units_per_frame": 800.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 721.56,
+          "entries_per_frame": 360.78
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::clear_span_at",
+          "units_per_frame": 708.0,
+          "entries_per_frame": 236.0
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 578.0,
+          "entries_per_frame": 578.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells",
+          "units_per_frame": 477.0,
+          "entries_per_frame": 60.0
+        },
+        {
+          "name": "bmux_tui::text::line_fits",
+          "units_per_frame": 477.0,
+          "entries_per_frame": 60.0
+        },
+        {
+          "name": "<bmux_tui::component::LogicalSize>::new",
+          "units_per_frame": 410.0,
+          "entries_per_frame": 410.0
+        },
+        {
+          "name": "<bmux_tui::component::LayoutMetadata>::new",
+          "units_per_frame": 406.0,
+          "entries_per_frame": 406.0
+        },
+        {
+          "name": "<bmux_tui::component::ChildLayout>::new",
+          "units_per_frame": 404.0,
+          "entries_per_frame": 404.0
+        },
+        {
+          "name": "<bmux_tui::component::LayoutId>::new::<alloc::string::String>",
+          "units_per_frame": 402.0,
+          "entries_per_frame": 402.0
+        },
+        {
+          "name": "<bmux_tui::component::LayoutNode>::leaf",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "<bmux_tui::text::Line>::width",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "<bmux_tui::text::Span>::width",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableList>::content_layout::{closure#0}",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        },
+        {
+          "name": "<bmux_tui_components::selectable_list::SelectableList>::size::{closure#0}",
+          "units_per_frame": 400.0,
+          "entries_per_frame": 400.0
+        }
+      ]
+    },
+    {
+      "name": "components/table",
+      "frames": 300,
+      "units_per_frame": 297624.7,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 49768.72,
+          "entries_per_frame": 12442.18
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 35879.59,
+          "entries_per_frame": 11961.99
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 24884.36,
+          "entries_per_frame": 12442.18
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 13186.57,
+          "entries_per_frame": 13186.57
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 12646.77,
+          "entries_per_frame": 12646.77
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 12394.57,
+          "entries_per_frame": 12394.57
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 12128.78,
+          "entries_per_frame": 12128.78
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 12128.78,
+          "entries_per_frame": 12128.78
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12040.78,
+          "entries_per_frame": 12040.78
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 12040.78,
+          "entries_per_frame": 12040.78
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 12040.19,
+          "entries_per_frame": 12040.19
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 11965.18,
+          "entries_per_frame": 11965.18
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
+          "units_per_frame": 11777.14,
+          "entries_per_frame": 11777.14
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 6237.46,
+          "entries_per_frame": 3118.73
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 4052.13,
+          "entries_per_frame": 142.2
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells::{closure#0}",
+          "units_per_frame": 2492.06,
+          "entries_per_frame": 1246.03
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::same_run::{closure#1}",
+          "units_per_frame": 2320.0,
+          "entries_per_frame": 1160.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::symbol_bytes::{closure#0}",
+          "units_per_frame": 2320.0,
+          "entries_per_frame": 2320.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::inline_len",
+          "units_per_frame": 2320.0,
+          "entries_per_frame": 2320.0
+        },
+        {
+          "name": "<bmux_tui::picture::record::Recorder>::finish_with::{closure#1}",
+          "units_per_frame": 2320.0,
+          "entries_per_frame": 2320.0
+        },
+        {
+          "name": "<bmux_tui::picture::record::Recorder>::finish_with::{closure#3}",
+          "units_per_frame": 2320.0,
+          "entries_per_frame": 2320.0
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 1327.23,
+          "entries_per_frame": 1327.23
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::ascii",
+          "units_per_frame": 1246.03,
+          "entries_per_frame": 1246.03
+        },
+        {
+          "name": "<bmux_tui_components::common::hash_text::Writer<std::hash::random::DefaultHasher> as core::fmt::Write>::write_str",
+          "units_per_frame": 969.5,
+          "entries_per_frame": 969.5
+        },
+        {
+          "name": "bmux_tui::text::line_fits",
+          "units_per_frame": 925.8,
+          "entries_per_frame": 37.8
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 681.2,
+          "entries_per_frame": 340.6
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 647.18,
+          "entries_per_frame": 323.59
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+          "units_per_frame": 523.31,
+          "entries_per_frame": 523.31
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
+          "units_per_frame": 522.92,
+          "entries_per_frame": 522.92
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells",
+          "units_per_frame": 465.4,
+          "entries_per_frame": 19.4
+        },
+        {
+          "name": "<bmux_tui_components::table::TableRow>::height",
+          "units_per_frame": 432.9,
+          "entries_per_frame": 432.9
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 340.6,
+          "entries_per_frame": 340.6
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::bits",
+          "units_per_frame": 323.59,
+          "entries_per_frame": 323.59
+        },
+        {
+          "name": "<bmux_tui::paint::PaintCx>::replay_cells",
+          "units_per_frame": 286.3,
+          "entries_per_frame": 0.7
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::contains",
+          "units_per_frame": 274.0,
+          "entries_per_frame": 274.0
+        },
+        {
+          "name": "bmux_tui_components::table::format_cell_line",
+          "units_per_frame": 270.0,
+          "entries_per_frame": 55.2
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::union",
+          "units_per_frame": 266.0,
+          "entries_per_frame": 266.0
+        },
+        {
+          "name": "<bmux_tui::style::Style>::patch",
+          "units_per_frame": 266.0,
+          "entries_per_frame": 266.0
+        },
+        {
+          "name": "<bmux_tui::frame::Frame>::note_written",
+          "units_per_frame": 228.4,
+          "entries_per_frame": 60.0
+        }
+      ]
+    },
+    {
+      "name": "components/table/no-cache",
+      "frames": 300,
+      "units_per_frame": 337634.5,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 51035.12,
+          "entries_per_frame": 12758.78
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 35879.59,
+          "entries_per_frame": 11961.99
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 25517.56,
+          "entries_per_frame": 12758.78
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 19925.26,
+          "entries_per_frame": 9962.63
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 14161.97,
+          "entries_per_frame": 14161.97
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 13137.97,
+          "entries_per_frame": 13137.97
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 12757.57,
+          "entries_per_frame": 12757.57
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 12712.53,
+          "entries_per_frame": 453.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 12128.78,
+          "entries_per_frame": 12128.78
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 12128.78,
+          "entries_per_frame": 12128.78
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12121.98,
+          "entries_per_frame": 12121.98
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 12121.98,
+          "entries_per_frame": 12121.98
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 12121.39,
+          "entries_per_frame": 12121.39
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 11965.18,
+          "entries_per_frame": 11965.18
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
+          "units_per_frame": 11777.14,
+          "entries_per_frame": 11777.14
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells::{closure#0}",
+          "units_per_frame": 7851.26,
+          "entries_per_frame": 3925.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::ascii",
+          "units_per_frame": 3925.63,
+          "entries_per_frame": 3925.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 3925.63,
+          "entries_per_frame": 3925.63
+        },
+        {
+          "name": "bmux_tui::text::line_fits",
+          "units_per_frame": 2953.0,
+          "entries_per_frame": 119.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 2168.0,
+          "entries_per_frame": 1084.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 2052.78,
+          "entries_per_frame": 1026.39
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
+          "units_per_frame": 1589.3,
+          "entries_per_frame": 1589.3
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+          "units_per_frame": 1589.29,
+          "entries_per_frame": 1589.29
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells",
+          "units_per_frame": 1479.0,
+          "entries_per_frame": 60.0
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 1084.0,
+          "entries_per_frame": 1084.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::bits",
+          "units_per_frame": 1026.39,
+          "entries_per_frame": 1026.39
+        },
+        {
+          "name": "bmux_tui_components::table::format_cell_line",
+          "units_per_frame": 865.0,
+          "entries_per_frame": 177.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::contains",
+          "units_per_frame": 855.0,
+          "entries_per_frame": 855.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::union",
+          "units_per_frame": 847.0,
+          "entries_per_frame": 847.0
+        },
+        {
+          "name": "<bmux_tui::style::Style>::patch",
+          "units_per_frame": 847.0,
+          "entries_per_frame": 847.0
+        },
+        {
+          "name": "<bmux_tui_components::table::Table>::row_line::<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::vec::Vec<bmux_tui::text::Line>>, <bmux_tui_components::table::BodyRows as bmux_tui::component::Component>::paint::{closure#1}>>",
+          "units_per_frame": 586.0,
+          "entries_per_frame": 58.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::pack_style",
+          "units_per_frame": 513.19,
+          "entries_per_frame": 513.19
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::SharedTables>::style_bits",
+          "units_per_frame": 512.0,
+          "entries_per_frame": 512.0
+        },
+        {
+          "name": "<bmux_tui_components::table::TableRow>::height",
+          "units_per_frame": 473.5,
+          "entries_per_frame": 473.5
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run::{closure#0}",
+          "units_per_frame": 452.0,
+          "entries_per_frame": 452.0
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
+          "units_per_frame": 436.7,
+          "entries_per_frame": 218.35
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::clear_span_at",
+          "units_per_frame": 354.0,
+          "entries_per_frame": 118.0
+        },
+        {
+          "name": "<bmux_tui::text::Span>::styled::<alloc::string::String>",
+          "units_per_frame": 334.0,
+          "entries_per_frame": 334.0
+        },
+        {
+          "name": "<bmux_tui_components::table::Table>::row_line::<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::vec::Vec<bmux_tui::text::Line>>, <bmux_tui_components::table::BodyRows as bmux_tui::component::Component>::paint::{closure#1}>>::{closure#3}",
+          "units_per_frame": 328.0,
+          "entries_per_frame": 328.0
+        }
+      ]
+    },
+    {
+      "name": "components/table-undeclared",
+      "frames": 300,
+      "units_per_frame": 337645.52,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 51035.12,
+          "entries_per_frame": 12758.78
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 35879.59,
+          "entries_per_frame": 11961.99
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 25517.56,
+          "entries_per_frame": 12758.78
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 19925.26,
+          "entries_per_frame": 9962.63
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 14161.97,
+          "entries_per_frame": 14161.97
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 13137.97,
+          "entries_per_frame": 13137.97
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 12757.57,
+          "entries_per_frame": 12757.57
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 12712.53,
+          "entries_per_frame": 453.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 12128.78,
+          "entries_per_frame": 12128.78
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 12128.78,
+          "entries_per_frame": 12128.78
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12121.98,
+          "entries_per_frame": 12121.98
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 12121.98,
+          "entries_per_frame": 12121.98
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 12121.39,
+          "entries_per_frame": 12121.39
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 11965.18,
+          "entries_per_frame": 11965.18
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
+          "units_per_frame": 11777.14,
+          "entries_per_frame": 11777.14
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells::{closure#0}",
+          "units_per_frame": 7851.26,
+          "entries_per_frame": 3925.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::ascii",
+          "units_per_frame": 3925.63,
+          "entries_per_frame": 3925.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 3925.63,
+          "entries_per_frame": 3925.63
+        },
+        {
+          "name": "bmux_tui::text::line_fits",
+          "units_per_frame": 2953.0,
+          "entries_per_frame": 119.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 2168.0,
+          "entries_per_frame": 1084.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 2052.78,
+          "entries_per_frame": 1026.39
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
+          "units_per_frame": 1589.31,
+          "entries_per_frame": 1589.31
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+          "units_per_frame": 1589.3,
+          "entries_per_frame": 1589.3
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells",
+          "units_per_frame": 1479.0,
+          "entries_per_frame": 60.0
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 1084.0,
+          "entries_per_frame": 1084.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::bits",
+          "units_per_frame": 1026.39,
+          "entries_per_frame": 1026.39
+        },
+        {
+          "name": "bmux_tui_components::table::format_cell_line",
+          "units_per_frame": 865.0,
+          "entries_per_frame": 177.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::contains",
+          "units_per_frame": 855.0,
+          "entries_per_frame": 855.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::union",
+          "units_per_frame": 847.0,
+          "entries_per_frame": 847.0
+        },
+        {
+          "name": "<bmux_tui::style::Style>::patch",
+          "units_per_frame": 847.0,
+          "entries_per_frame": 847.0
+        },
+        {
+          "name": "<bmux_tui_components::table::Table>::row_line::<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::vec::Vec<bmux_tui::text::Line>>, <bmux_tui_components::table::BodyRows as bmux_tui::component::Component>::paint::{closure#1}>>",
+          "units_per_frame": 586.0,
+          "entries_per_frame": 58.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::pack_style",
+          "units_per_frame": 513.19,
+          "entries_per_frame": 513.19
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::SharedTables>::style_bits",
+          "units_per_frame": 512.0,
+          "entries_per_frame": 512.0
+        },
+        {
+          "name": "<bmux_tui_components::table::TableRow>::height",
+          "units_per_frame": 473.5,
+          "entries_per_frame": 473.5
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run::{closure#0}",
+          "units_per_frame": 452.0,
+          "entries_per_frame": 452.0
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
+          "units_per_frame": 436.7,
+          "entries_per_frame": 218.35
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::clear_span_at",
+          "units_per_frame": 354.0,
+          "entries_per_frame": 118.0
+        },
+        {
+          "name": "<bmux_tui::text::Span>::styled::<alloc::string::String>",
+          "units_per_frame": 334.0,
+          "entries_per_frame": 334.0
+        },
+        {
+          "name": "<bmux_tui_components::table::Table>::row_line::<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::vec::Vec<bmux_tui::text::Line>>, <bmux_tui_components::table::BodyRows as bmux_tui::component::Component>::paint::{closure#1}>>::{closure#3}",
+          "units_per_frame": 328.0,
+          "entries_per_frame": 328.0
+        }
+      ]
+    },
+    {
+      "name": "components/table-undeclared/no-cache",
+      "frames": 300,
+      "units_per_frame": 337632.5,
+      "functions": [
+        {
+          "name": "<bmux_tui::geometry::Rect>::contains",
+          "units_per_frame": 51035.12,
+          "entries_per_frame": 12758.78
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::CellMatcher>::same",
+          "units_per_frame": 35879.59,
+          "entries_per_frame": 11961.99
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::index",
+          "units_per_frame": 25517.56,
+          "entries_per_frame": 12758.78
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::debug_assert_valid_wide_spans",
+          "units_per_frame": 24122.0,
+          "entries_per_frame": 1.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width::{closure#0}",
+          "units_per_frame": 19925.26,
+          "entries_per_frame": 9962.63
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::right",
+          "units_per_frame": 14161.97,
+          "entries_per_frame": 14161.97
+        },
+        {
+          "name": "<bmux_tui::geometry::Rect>::bottom",
+          "units_per_frame": 13137.97,
+          "entries_per_frame": 13137.97
+        },
+        {
+          "name": "<bmux_tui::geometry::Point>::new",
+          "units_per_frame": 12757.57,
+          "entries_per_frame": 12757.57
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run",
+          "units_per_frame": 12712.53,
+          "entries_per_frame": 453.0
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw",
+          "units_per_frame": 12128.78,
+          "entries_per_frame": 12128.78
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::raw::{closure#0}",
+          "units_per_frame": 12128.78,
+          "entries_per_frame": 12128.78
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_leader",
+          "units_per_frame": 12121.98,
+          "entries_per_frame": 12121.98
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::width",
+          "units_per_frame": 12121.98,
+          "entries_per_frame": 12121.98
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_wide_continuation",
+          "units_per_frame": 12121.39,
+          "entries_per_frame": 12121.39
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::uses_tables",
+          "units_per_frame": 11965.18,
+          "entries_per_frame": 11965.18
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::changed_run::{closure#0}",
+          "units_per_frame": 11777.14,
+          "entries_per_frame": 11777.14
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells::{closure#0}",
+          "units_per_frame": 7851.26,
+          "entries_per_frame": 3925.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::ascii",
+          "units_per_frame": 3925.63,
+          "entries_per_frame": 3925.63
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::Cell>::is_narrow",
+          "units_per_frame": 3925.63,
+          "entries_per_frame": 3925.63
+        },
+        {
+          "name": "bmux_tui::text::line_fits",
+          "units_per_frame": 2953.0,
+          "entries_per_frame": 119.0
+        },
+        {
+          "name": "bmux_cell_geometry::display_width",
+          "units_per_frame": 2168.0,
+          "entries_per_frame": 1084.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::color_code",
+          "units_per_frame": 2052.78,
+          "entries_per_frame": 1026.39
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
+          "units_per_frame": 1589.3,
+          "entries_per_frame": 1589.3
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+          "units_per_frame": 1589.29,
+          "entries_per_frame": 1589.29
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_line_cells",
+          "units_per_frame": 1479.0,
+          "entries_per_frame": 60.0
+        },
+        {
+          "name": "bmux_tui::text_width::display_width",
+          "units_per_frame": 1084.0,
+          "entries_per_frame": 1084.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::bits",
+          "units_per_frame": 1026.39,
+          "entries_per_frame": 1026.39
+        },
+        {
+          "name": "bmux_tui_components::table::format_cell_line",
+          "units_per_frame": 865.0,
+          "entries_per_frame": 177.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::contains",
+          "units_per_frame": 855.0,
+          "entries_per_frame": 855.0
+        },
+        {
+          "name": "<bmux_tui::style::Modifier>::union",
+          "units_per_frame": 847.0,
+          "entries_per_frame": 847.0
+        },
+        {
+          "name": "<bmux_tui::style::Style>::patch",
+          "units_per_frame": 847.0,
+          "entries_per_frame": 847.0
+        },
+        {
+          "name": "<bmux_tui_components::table::Table>::row_line::<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::vec::Vec<bmux_tui::text::Line>>, <bmux_tui_components::table::BodyRows as bmux_tui::component::Component>::paint::{closure#1}>>",
+          "units_per_frame": 586.0,
+          "entries_per_frame": 58.0
+        },
+        {
+          "name": "bmux_tui::buffer::cell::pack_style",
+          "units_per_frame": 513.19,
+          "entries_per_frame": 513.19
+        },
+        {
+          "name": "<bmux_tui::buffer::cell::SharedTables>::style_bits",
+          "units_per_frame": 512.0,
+          "entries_per_frame": 512.0
+        },
+        {
+          "name": "<bmux_tui_components::table::TableRow>::height",
+          "units_per_frame": 473.5,
+          "entries_per_frame": 473.5
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::write_ascii_run::{closure#0}",
+          "units_per_frame": 452.0,
+          "entries_per_frame": 452.0
+        },
+        {
+          "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
+          "units_per_frame": 436.7,
+          "entries_per_frame": 218.35
+        },
+        {
+          "name": "<bmux_tui::buffer::Buffer>::clear_span_at",
+          "units_per_frame": 354.0,
+          "entries_per_frame": 118.0
+        },
+        {
+          "name": "<bmux_tui::text::Span>::styled::<alloc::string::String>",
+          "units_per_frame": 334.0,
+          "entries_per_frame": 334.0
+        },
+        {
+          "name": "<bmux_tui_components::table::Table>::row_line::<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::vec::Vec<bmux_tui::text::Line>>, <bmux_tui_components::table::BodyRows as bmux_tui::component::Component>::paint::{closure#1}>>::{closure#3}",
+          "units_per_frame": 328.0,
+          "entries_per_frame": 328.0
         }
       ]
     }

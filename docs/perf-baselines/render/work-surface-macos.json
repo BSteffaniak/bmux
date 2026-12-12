@@ -3,7 +3,7 @@
     {
       "name": "surfaces/idle",
       "frames": 300,
-      "units_per_frame": 32377.87,
+      "units_per_frame": 32396.75,
       "functions": [
         {
           "name": "bmux_tui::buffer::cell::ascii_run",
@@ -142,8 +142,8 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 134.55,
-          "entries_per_frame": 134.55
+          "units_per_frame": 134.56,
+          "entries_per_frame": 134.56
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
@@ -210,7 +210,7 @@
     {
       "name": "surfaces/sidebar-card",
       "frames": 300,
-      "units_per_frame": 671136.92,
+      "units_per_frame": 671195.81,
       "functions": [
         {
           "name": "serde_json::ser::format_escaped_str_contents::<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter>",
@@ -294,13 +294,13 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 8579.46,
-          "entries_per_frame": 8579.46
+          "units_per_frame": 8579.47,
+          "entries_per_frame": 8579.47
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
-          "units_per_frame": 8578.62,
-          "entries_per_frame": 8578.62
+          "units_per_frame": 8578.63,
+          "entries_per_frame": 8578.63
         },
         {
           "name": "<&mut serde_json::de::Deserializer<serde_json::read::SliceRead> as serde_core::de::Deserializer>::deserialize_any::<<serde_json::value::Value as serde_core::de::Deserialize>::deserialize::ValueVisitor>",
@@ -417,7 +417,7 @@
     {
       "name": "surfaces/hover-sweep",
       "frames": 300,
-      "units_per_frame": 57111.09,
+      "units_per_frame": 57140.61,
       "functions": [
         {
           "name": "bmux_tui::buffer::cell::ascii_run",
@@ -510,14 +510,14 @@
           "entries_per_frame": 133.28
         },
         {
-          "name": "<bmux_tui::buffer::Buffer>::put_narrow_run::<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, bmux_plugin::render_paint::paint_terminal_text::{closure#1}>, <bmux_tui::paint::PaintCx>::replace_cells<core::iter::adapters::map::Map<core::ops::range::Range<usize>, bmux_plugin::render_paint::paint_terminal_text::{closure#1}>>::{closure#1}>>",
+          "name": "<bmux_tui::buffer::Buffer>::put_narrow_run::<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, bmux_plugin::render_paint::paint_terminal_text::{closure#1}>, <bmux_tui::paint::PaintCx>::put_cells<core::iter::adapters::map::Map<core::ops::range::Range<usize>, bmux_plugin::render_paint::paint_terminal_text::{closure#1}>>::{closure#1}>>",
           "units_per_frame": 525.64,
           "entries_per_frame": 3.64
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 483.46,
-          "entries_per_frame": 483.46
+          "units_per_frame": 483.47,
+          "entries_per_frame": 483.47
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
@@ -624,7 +624,7 @@
     {
       "name": "surfaces/hover-sweep/host",
       "frames": 300,
-      "units_per_frame": 58024.0,
+      "units_per_frame": 58050.53,
       "functions": [
         {
           "name": "bmux_tui::buffer::cell::ascii_run",
@@ -717,7 +717,7 @@
           "entries_per_frame": 143.84
         },
         {
-          "name": "<bmux_tui::buffer::Buffer>::put_narrow_run::<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, bmux_plugin::render_paint::paint_terminal_text::{closure#1}>, <bmux_tui::paint::PaintCx>::replace_cells<core::iter::adapters::map::Map<core::ops::range::Range<usize>, bmux_plugin::render_paint::paint_terminal_text::{closure#1}>>::{closure#1}>>",
+          "name": "<bmux_tui::buffer::Buffer>::put_narrow_run::<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, bmux_plugin::render_paint::paint_terminal_text::{closure#1}>, <bmux_tui::paint::PaintCx>::put_cells<core::iter::adapters::map::Map<core::ops::range::Range<usize>, bmux_plugin::render_paint::paint_terminal_text::{closure#1}>>::{closure#1}>>",
           "units_per_frame": 525.64,
           "entries_per_frame": 3.64
         },
@@ -733,8 +733,8 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 435.74,
-          "entries_per_frame": 435.74
+          "units_per_frame": 435.75,
+          "entries_per_frame": 435.75
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
@@ -831,7 +831,7 @@
     {
       "name": "surfaces/menu",
       "frames": 300,
-      "units_per_frame": 71119.35,
+      "units_per_frame": 71150.23,
       "functions": [
         {
           "name": "bmux_tui::buffer::cell::ascii_run",
@@ -1010,8 +1010,8 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 294.05,
-          "entries_per_frame": 294.05
+          "units_per_frame": 294.06,
+          "entries_per_frame": 294.06
         },
         {
           "name": "<bmux_tui::style::Modifier>::contains",
@@ -1038,7 +1038,7 @@
     {
       "name": "surfaces/toasts",
       "frames": 300,
-      "units_per_frame": 130788.32,
+      "units_per_frame": 130814.81,
       "functions": [
         {
           "name": "<bmux_tui::geometry::Rect>::contains",
