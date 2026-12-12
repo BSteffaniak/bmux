@@ -7,7 +7,7 @@
         "apply": {
           "allocations_per_frame": 0.01,
           "max_allocations": 2,
-          "allocated_bytes_per_frame": 21
+          "allocated_bytes_per_frame": 46
         },
         "frame": {
           "allocations_per_frame": 4.0,
@@ -15,13 +15,13 @@
           "allocated_bytes_per_frame": 5538
         },
         "render": {
-          "allocations_per_frame": 25.0,
-          "max_allocations": 25,
-          "allocated_bytes_per_frame": 10138
+          "allocations_per_frame": 26.0,
+          "max_allocations": 26,
+          "allocated_bytes_per_frame": 7882
         }
       },
       "output_bytes_per_frame": 4348,
-      "live_growth_bytes": 26673
+      "live_growth_bytes": 29920
     },
     {
       "name": "region-linefeed",
@@ -30,7 +30,7 @@
         "apply": {
           "allocations_per_frame": 0.01,
           "max_allocations": 2,
-          "allocated_bytes_per_frame": 21
+          "allocated_bytes_per_frame": 46
         },
         "frame": {
           "allocations_per_frame": 4.0,
@@ -38,13 +38,13 @@
           "allocated_bytes_per_frame": 5538
         },
         "render": {
-          "allocations_per_frame": 25.0,
-          "max_allocations": 25,
-          "allocated_bytes_per_frame": 10138
+          "allocations_per_frame": 26.0,
+          "max_allocations": 26,
+          "allocated_bytes_per_frame": 7882
         }
       },
       "output_bytes_per_frame": 4348,
-      "live_growth_bytes": 26673
+      "live_growth_bytes": 29920
     },
     {
       "name": "full-repaint",
@@ -61,9 +61,9 @@
           "allocated_bytes_per_frame": 119334
         },
         "render": {
-          "allocations_per_frame": 22.0,
-          "max_allocations": 22,
-          "allocated_bytes_per_frame": 9994
+          "allocations_per_frame": 23.0,
+          "max_allocations": 23,
+          "allocated_bytes_per_frame": 7738
         }
       },
       "output_bytes_per_frame": 128475,
@@ -84,9 +84,9 @@
           "allocated_bytes_per_frame": 119334
         },
         "render": {
-          "allocations_per_frame": 22.0,
-          "max_allocations": 22,
-          "allocated_bytes_per_frame": 9994
+          "allocations_per_frame": 23.0,
+          "max_allocations": 23,
+          "allocated_bytes_per_frame": 7738
         }
       },
       "output_bytes_per_frame": 128475,
@@ -107,9 +107,9 @@
           "allocated_bytes_per_frame": 119334
         },
         "render": {
-          "allocations_per_frame": 33.0,
-          "max_allocations": 33,
-          "allocated_bytes_per_frame": 10824
+          "allocations_per_frame": 34.0,
+          "max_allocations": 34,
+          "allocated_bytes_per_frame": 8568
         }
       },
       "output_bytes_per_frame": 128475,
@@ -132,12 +132,12 @@
         "observe": {
           "allocations_per_frame": 12.0,
           "max_allocations": 12,
-          "allocated_bytes_per_frame": 5032
+          "allocated_bytes_per_frame": 5048
         },
         "render": {
-          "allocations_per_frame": 22.0,
-          "max_allocations": 22,
-          "allocated_bytes_per_frame": 9994
+          "allocations_per_frame": 23.0,
+          "max_allocations": 23,
+          "allocated_bytes_per_frame": 7738
         }
       },
       "output_bytes_per_frame": 128475,
@@ -150,7 +150,7 @@
         "apply": {
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
-          "allocated_bytes_per_frame": 111
+          "allocated_bytes_per_frame": 112
         },
         "frame": {
           "allocations_per_frame": 3.0,
@@ -158,9 +158,9 @@
           "allocated_bytes_per_frame": 2770
         },
         "render": {
-          "allocations_per_frame": 25.0,
-          "max_allocations": 26,
-          "allocated_bytes_per_frame": 10138
+          "allocations_per_frame": 26.0,
+          "max_allocations": 27,
+          "allocated_bytes_per_frame": 7882
         }
       },
       "output_bytes_per_frame": 4769,
@@ -173,7 +173,7 @@
         "apply": {
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
-          "allocated_bytes_per_frame": 111
+          "allocated_bytes_per_frame": 112
         },
         "frame": {
           "allocations_per_frame": 3.0,
@@ -181,9 +181,9 @@
           "allocated_bytes_per_frame": 2770
         },
         "render": {
-          "allocations_per_frame": 22.02,
-          "max_allocations": 25,
-          "allocated_bytes_per_frame": 13907
+          "allocations_per_frame": 23.02,
+          "max_allocations": 26,
+          "allocated_bytes_per_frame": 11651
         }
       },
       "output_bytes_per_frame": 126992,
@@ -196,7 +196,7 @@
         "apply": {
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
-          "allocated_bytes_per_frame": 111
+          "allocated_bytes_per_frame": 112
         },
         "frame": {
           "allocations_per_frame": 3.0,
@@ -204,9 +204,9 @@
           "allocated_bytes_per_frame": 2770
         },
         "render": {
-          "allocations_per_frame": 36.0,
-          "max_allocations": 37,
-          "allocated_bytes_per_frame": 10968
+          "allocations_per_frame": 37.0,
+          "max_allocations": 38,
+          "allocated_bytes_per_frame": 8712
         }
       },
       "output_bytes_per_frame": 4769,
@@ -219,7 +219,7 @@
         "apply": {
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
-          "allocated_bytes_per_frame": 111
+          "allocated_bytes_per_frame": 112
         },
         "frame": {
           "allocations_per_frame": 3.0,
@@ -229,12 +229,12 @@
         "observe": {
           "allocations_per_frame": 14.0,
           "max_allocations": 14,
-          "allocated_bytes_per_frame": 1880
+          "allocated_bytes_per_frame": 1896
         },
         "render": {
-          "allocations_per_frame": 25.0,
-          "max_allocations": 26,
-          "allocated_bytes_per_frame": 10138
+          "allocations_per_frame": 26.0,
+          "max_allocations": 27,
+          "allocated_bytes_per_frame": 7882
         }
       },
       "output_bytes_per_frame": 4769,
@@ -247,7 +247,7 @@
         "apply": {
           "allocations_per_frame": 0.01,
           "max_allocations": 2,
-          "allocated_bytes_per_frame": 21
+          "allocated_bytes_per_frame": 46
         },
         "frame": {
           "allocations_per_frame": 3.0,
@@ -255,13 +255,13 @@
           "allocated_bytes_per_frame": 2780
         },
         "render": {
-          "allocations_per_frame": 20.0,
-          "max_allocations": 20,
-          "allocated_bytes_per_frame": 9888
+          "allocations_per_frame": 21.0,
+          "max_allocations": 21,
+          "allocated_bytes_per_frame": 7632
         }
       },
       "output_bytes_per_frame": 0,
-      "live_growth_bytes": 1032729
+      "live_growth_bytes": 1035976
     },
     {
       "name": "full-repaint/two-panes",
@@ -278,9 +278,9 @@
           "allocated_bytes_per_frame": 124728
         },
         "render": {
-          "allocations_per_frame": 25.0,
-          "max_allocations": 25,
-          "allocated_bytes_per_frame": 10612
+          "allocations_per_frame": 27.0,
+          "max_allocations": 27,
+          "allocated_bytes_per_frame": 8364
         }
       },
       "output_bytes_per_frame": 128226,
@@ -293,7 +293,7 @@
         "apply": {
           "allocations_per_frame": 0.05,
           "max_allocations": 6,
-          "allocated_bytes_per_frame": 111
+          "allocated_bytes_per_frame": 112
         },
         "frame": {
           "allocations_per_frame": 5.0,
@@ -301,9 +301,9 @@
           "allocated_bytes_per_frame": 3430
         },
         "render": {
-          "allocations_per_frame": 28.02,
-          "max_allocations": 32,
-          "allocated_bytes_per_frame": 14690
+          "allocations_per_frame": 30.02,
+          "max_allocations": 34,
+          "allocated_bytes_per_frame": 12442
         }
       },
       "output_bytes_per_frame": 127644,
@@ -316,7 +316,7 @@
         "apply": {
           "allocations_per_frame": 0.01,
           "max_allocations": 1,
-          "allocated_bytes_per_frame": 9
+          "allocated_bytes_per_frame": 10
         },
         "frame": {
           "allocations_per_frame": 3.0,
@@ -324,9 +324,9 @@
           "allocated_bytes_per_frame": 1180
         },
         "render": {
-          "allocations_per_frame": 56.01,
-          "max_allocations": 58,
-          "allocated_bytes_per_frame": 23724
+          "allocations_per_frame": 60.01,
+          "max_allocations": 62,
+          "allocated_bytes_per_frame": 21492
         }
       },
       "output_bytes_per_frame": 30929,
@@ -349,7 +349,7 @@
         "render": {
           "allocations_per_frame": 30.0,
           "max_allocations": 30,
-          "allocated_bytes_per_frame": 14240
+          "allocated_bytes_per_frame": 14248
         }
       },
       "output_bytes_per_frame": 0,
@@ -377,7 +377,7 @@
         "render": {
           "allocations_per_frame": 173.0,
           "max_allocations": 173,
-          "allocated_bytes_per_frame": 54898
+          "allocated_bytes_per_frame": 54906
         }
       },
       "output_bytes_per_frame": 43,
@@ -405,7 +405,7 @@
         "render": {
           "allocations_per_frame": 197.0,
           "max_allocations": 197,
-          "allocated_bytes_per_frame": 59506
+          "allocated_bytes_per_frame": 59514
         }
       },
       "output_bytes_per_frame": 43,
@@ -426,14 +426,14 @@
           "allocated_bytes_per_frame": 0
         },
         "relay": {
-          "allocations_per_frame": 145.0,
-          "max_allocations": 145,
-          "allocated_bytes_per_frame": 23470
+          "allocations_per_frame": 87.0,
+          "max_allocations": 87,
+          "allocated_bytes_per_frame": 17062
         },
         "render": {
-          "allocations_per_frame": 163.0,
-          "max_allocations": 163,
-          "allocated_bytes_per_frame": 52036
+          "allocations_per_frame": 152.0,
+          "max_allocations": 152,
+          "allocated_bytes_per_frame": 47520
         }
       },
       "output_bytes_per_frame": 43,
@@ -446,7 +446,7 @@
         "apply": {
           "allocations_per_frame": 1.12,
           "max_allocations": 5,
-          "allocated_bytes_per_frame": 4901
+          "allocated_bytes_per_frame": 4977
         },
         "frame": {
           "allocations_per_frame": 3.0,
@@ -454,13 +454,13 @@
           "allocated_bytes_per_frame": 3149
         },
         "render": {
-          "allocations_per_frame": 27.07,
-          "max_allocations": 30,
-          "allocated_bytes_per_frame": 10545
+          "allocations_per_frame": 28.07,
+          "max_allocations": 31,
+          "allocated_bytes_per_frame": 8289
         }
       },
       "output_bytes_per_frame": 256,
-      "live_growth_bytes": 1009974
+      "live_growth_bytes": 1025206
     },
     {
       "name": "image/kitty/beside-stream",
@@ -469,7 +469,7 @@
         "apply": {
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
-          "allocated_bytes_per_frame": 55
+          "allocated_bytes_per_frame": 56
         },
         "frame": {
           "allocations_per_frame": 3.0,
@@ -477,9 +477,9 @@
           "allocated_bytes_per_frame": 1715
         },
         "render": {
-          "allocations_per_frame": 35.01,
-          "max_allocations": 37,
-          "allocated_bytes_per_frame": 16803
+          "allocations_per_frame": 37.01,
+          "max_allocations": 39,
+          "allocated_bytes_per_frame": 14555
         }
       },
       "output_bytes_per_frame": 64010,
@@ -492,7 +492,7 @@
         "apply": {
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
-          "allocated_bytes_per_frame": 55
+          "allocated_bytes_per_frame": 56
         },
         "frame": {
           "allocations_per_frame": 3.0,
@@ -500,9 +500,9 @@
           "allocated_bytes_per_frame": 1715
         },
         "render": {
-          "allocations_per_frame": 83.01,
-          "max_allocations": 85,
-          "allocated_bytes_per_frame": 24185
+          "allocations_per_frame": 85.01,
+          "max_allocations": 87,
+          "allocated_bytes_per_frame": 21937
         }
       },
       "output_bytes_per_frame": 64092,
@@ -515,7 +515,7 @@
         "apply": {
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
-          "allocated_bytes_per_frame": 55
+          "allocated_bytes_per_frame": 56
         },
         "frame": {
           "allocations_per_frame": 3.0,
@@ -523,9 +523,9 @@
           "allocated_bytes_per_frame": 1715
         },
         "render": {
-          "allocations_per_frame": 35.01,
-          "max_allocations": 37,
-          "allocated_bytes_per_frame": 17244
+          "allocations_per_frame": 37.01,
+          "max_allocations": 39,
+          "allocated_bytes_per_frame": 14996
         }
       },
       "output_bytes_per_frame": 64010,
@@ -538,7 +538,7 @@
         "apply": {
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
-          "allocated_bytes_per_frame": 55
+          "allocated_bytes_per_frame": 56
         },
         "frame": {
           "allocations_per_frame": 3.0,
@@ -546,9 +546,9 @@
           "allocated_bytes_per_frame": 1715
         },
         "render": {
-          "allocations_per_frame": 55.01,
-          "max_allocations": 58,
-          "allocated_bytes_per_frame": 22092
+          "allocations_per_frame": 57.01,
+          "max_allocations": 60,
+          "allocated_bytes_per_frame": 19844
         }
       },
       "output_bytes_per_frame": 85639,

@@ -3,7 +3,7 @@
     {
       "name": "su-scroll",
       "frames": 301,
-      "units_per_frame": 88378.59,
+      "units_per_frame": 88685.16,
       "functions": [
         {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::parameter_run",
@@ -16,14 +16,14 @@
           "entries_per_frame": 946.67
         },
         {
-          "name": "bmux_terminal_grid::parser::sgr_params",
-          "units_per_frame": 4516.84,
-          "entries_per_frame": 303.31
-        },
-        {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::advance_bytes::<bmux_terminal_grid::parser::GridPerformer<bmux_pane_runtime_plugin::runtime::ReaderObserver<bmux_pane_runtime_plugin::runtime::NoFilters, bmux_pane_runtime_plugin::runtime::FollowImages>>>",
           "units_per_frame": 4328.55,
           "entries_per_frame": 1.04
+        },
+        {
+          "name": "bmux_terminal_grid::parser::sgr_params",
+          "units_per_frame": 4216.81,
+          "entries_per_frame": 303.31
         },
         {
           "name": "<bmux_terminal_grid::model::CellText>::from_char",
@@ -101,11 +101,6 @@
           "entries_per_frame": 314.89
         },
         {
-          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
-          "units_per_frame": 1510.0,
-          "entries_per_frame": 303.31
-        },
-        {
           "name": "<bmux_terminal_grid::model::Cell>::blank",
           "units_per_frame": 1384.68,
           "entries_per_frame": 1384.68
@@ -124,6 +119,11 @@
           "name": "<bmux_terminal_grid::style::index::StyleIndex>::find",
           "units_per_frame": 1268.28,
           "entries_per_frame": 300.03
+        },
+        {
+          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
+          "units_per_frame": 1209.97,
+          "entries_per_frame": 303.31
         },
         {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::pointer_string_control::<bmux_terminal_grid::parser::GridPerformer<bmux_pane_runtime_plugin::runtime::ReaderObserver<bmux_pane_runtime_plugin::runtime::NoFilters, bmux_pane_runtime_plugin::runtime::FollowImages>>>",
@@ -201,7 +201,7 @@
           "entries_per_frame": 300.02
         },
         {
-          "name": "bmux_terminal_grid::style::index::key",
+          "name": "<bmux_terminal_grid::style::Style>::is_extended",
           "units_per_frame": 600.02,
           "entries_per_frame": 300.01
         }
@@ -210,7 +210,7 @@
     {
       "name": "region-linefeed",
       "frames": 301,
-      "units_per_frame": 88359.14,
+      "units_per_frame": 88665.71,
       "functions": [
         {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::parameter_run",
@@ -223,14 +223,14 @@
           "entries_per_frame": 946.67
         },
         {
-          "name": "bmux_terminal_grid::parser::sgr_params",
-          "units_per_frame": 4516.84,
-          "entries_per_frame": 303.31
-        },
-        {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::advance_bytes::<bmux_terminal_grid::parser::GridPerformer<bmux_pane_runtime_plugin::runtime::ReaderObserver<bmux_pane_runtime_plugin::runtime::NoFilters, bmux_pane_runtime_plugin::runtime::FollowImages>>>",
           "units_per_frame": 4328.55,
           "entries_per_frame": 1.04
+        },
+        {
+          "name": "bmux_terminal_grid::parser::sgr_params",
+          "units_per_frame": 4216.81,
+          "entries_per_frame": 303.31
         },
         {
           "name": "<bmux_terminal_grid::model::CellText>::from_char",
@@ -308,11 +308,6 @@
           "entries_per_frame": 313.89
         },
         {
-          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
-          "units_per_frame": 1510.0,
-          "entries_per_frame": 303.31
-        },
-        {
           "name": "<bmux_terminal_grid::model::Cell>::blank",
           "units_per_frame": 1384.68,
           "entries_per_frame": 1384.68
@@ -331,6 +326,11 @@
           "name": "<bmux_terminal_grid::style::index::StyleIndex>::find",
           "units_per_frame": 1268.28,
           "entries_per_frame": 300.03
+        },
+        {
+          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
+          "units_per_frame": 1209.97,
+          "entries_per_frame": 303.31
         },
         {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::pointer_string_control::<bmux_terminal_grid::parser::GridPerformer<bmux_pane_runtime_plugin::runtime::ReaderObserver<bmux_pane_runtime_plugin::runtime::NoFilters, bmux_pane_runtime_plugin::runtime::FollowImages>>>",
@@ -408,7 +408,7 @@
           "entries_per_frame": 300.02
         },
         {
-          "name": "bmux_terminal_grid::style::index::key",
+          "name": "<bmux_terminal_grid::style::Style>::is_extended",
           "units_per_frame": 600.02,
           "entries_per_frame": 300.01
         }
@@ -417,7 +417,7 @@
     {
       "name": "full-repaint",
       "frames": 301,
-      "units_per_frame": 2299159.94,
+      "units_per_frame": 2307554.39,
       "functions": [
         {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::parameter_run",
@@ -430,14 +430,14 @@
           "entries_per_frame": 25472.2
         },
         {
-          "name": "bmux_terminal_grid::parser::sgr_params",
-          "units_per_frame": 123691.04,
-          "entries_per_frame": 8306.06
-        },
-        {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::advance_bytes::<bmux_terminal_grid::parser::GridPerformer<bmux_pane_runtime_plugin::runtime::ReaderObserver<bmux_pane_runtime_plugin::runtime::NoFilters, bmux_pane_runtime_plugin::runtime::FollowImages>>>",
           "units_per_frame": 117308.01,
           "entries_per_frame": 16.0
+        },
+        {
+          "name": "bmux_terminal_grid::parser::sgr_params",
+          "units_per_frame": 115474.97,
+          "entries_per_frame": 8306.06
         },
         {
           "name": "<bmux_terminal_grid::model::CellText>::from_char",
@@ -510,11 +510,6 @@
           "entries_per_frame": 8490.06
         },
         {
-          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
-          "units_per_frame": 41350.34,
-          "entries_per_frame": 8306.06
-        },
-        {
           "name": "<bmux_terminal_grid::model::Cell>::blank",
           "units_per_frame": 37890.0,
           "entries_per_frame": 37890.0
@@ -533,6 +528,11 @@
           "name": "<bmux_terminal_grid::style::index::StyleIndex>::find",
           "units_per_frame": 34676.31,
           "entries_per_frame": 8215.55
+        },
+        {
+          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
+          "units_per_frame": 33134.27,
+          "entries_per_frame": 8306.06
         },
         {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::pointer_string_control::<bmux_terminal_grid::parser::GridPerformer<bmux_pane_runtime_plugin::runtime::ReaderObserver<bmux_pane_runtime_plugin::runtime::NoFilters, bmux_pane_runtime_plugin::runtime::FollowImages>>>",
@@ -615,7 +615,7 @@
           "entries_per_frame": 8216.06
         },
         {
-          "name": "bmux_terminal_grid::style::index::key",
+          "name": "<bmux_terminal_grid::style::Style>::is_extended",
           "units_per_frame": 16431.05,
           "entries_per_frame": 8215.52
         }
@@ -624,7 +624,7 @@
     {
       "name": "plain-stream",
       "frames": 301,
-      "units_per_frame": 104535.33,
+      "units_per_frame": 104813.99,
       "functions": [
         {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::parameter_run",
@@ -647,14 +647,14 @@
           "entries_per_frame": 842.04
         },
         {
-          "name": "bmux_terminal_grid::parser::sgr_params",
-          "units_per_frame": 4105.46,
-          "entries_per_frame": 275.69
-        },
-        {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::advance_bytes::<bmux_terminal_grid::parser::GridPerformer<bmux_pane_runtime_plugin::runtime::ReaderObserver<bmux_pane_runtime_plugin::runtime::NoFilters, bmux_pane_runtime_plugin::runtime::FollowImages>>>",
           "units_per_frame": 3883.65,
           "entries_per_frame": 1.0
+        },
+        {
+          "name": "bmux_terminal_grid::parser::sgr_params",
+          "units_per_frame": 3832.76,
+          "entries_per_frame": 275.69
         },
         {
           "name": "<bmux_terminal_grid::model::CellText>::from_char",
@@ -752,11 +752,6 @@
           "entries_per_frame": 278.68
         },
         {
-          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
-          "units_per_frame": 1372.47,
-          "entries_per_frame": 275.69
-        },
-        {
           "name": "<bmux_terminal_grid::model::Cell>::blank",
           "units_per_frame": 1261.49,
           "entries_per_frame": 1261.49
@@ -790,6 +785,11 @@
           "name": "<bmux_terminal_grid::model::TerminalGrid>::push_history_row::{closure#0}",
           "units_per_frame": 1128.93,
           "entries_per_frame": 1128.93
+        },
+        {
+          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
+          "units_per_frame": 1099.77,
+          "entries_per_frame": 275.69
         },
         {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::pointer_string_control::<bmux_terminal_grid::parser::GridPerformer<bmux_pane_runtime_plugin::runtime::ReaderObserver<bmux_pane_runtime_plugin::runtime::NoFilters, bmux_pane_runtime_plugin::runtime::FollowImages>>>",
@@ -831,7 +831,7 @@
     {
       "name": "unclosed-sync",
       "frames": 302,
-      "units_per_frame": 110751.81,
+      "units_per_frame": 111057.17,
       "functions": [
         {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::parameter_run",
@@ -854,14 +854,14 @@
           "entries_per_frame": 923.1
         },
         {
-          "name": "bmux_terminal_grid::parser::sgr_params",
-          "units_per_frame": 4498.95,
-          "entries_per_frame": 302.11
-        },
-        {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::advance_bytes::<bmux_terminal_grid::parser::GridPerformer<bmux_pane_runtime_plugin::runtime::ReaderObserver<bmux_pane_runtime_plugin::runtime::NoFilters, bmux_pane_runtime_plugin::runtime::FollowImages>>>",
           "units_per_frame": 4256.93,
           "entries_per_frame": 1.04
+        },
+        {
+          "name": "bmux_terminal_grid::parser::sgr_params",
+          "units_per_frame": 4200.11,
+          "entries_per_frame": 302.11
         },
         {
           "name": "<bmux_terminal_grid::model::CellText>::from_char",
@@ -959,11 +959,6 @@
           "entries_per_frame": 305.71
         },
         {
-          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
-          "units_per_frame": 1504.02,
-          "entries_per_frame": 302.11
-        },
-        {
           "name": "<bmux_terminal_grid::style::index::StyleIndex>::find",
           "units_per_frame": 1263.95,
           "entries_per_frame": 298.85
@@ -982,6 +977,11 @@
           "name": "<bmux_terminal_grid::model::PhysicalRow>::write_ascii::{closure#0}",
           "units_per_frame": 1253.34,
           "entries_per_frame": 1253.34
+        },
+        {
+          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
+          "units_per_frame": 1205.18,
+          "entries_per_frame": 302.11
         },
         {
           "name": "<bmux_terminal_grid::model::Cell>::is_wide_continuation",
@@ -1038,7 +1038,7 @@
     {
       "name": "kitty-images",
       "frames": 301,
-      "units_per_frame": 129935.84,
+      "units_per_frame": 130222.98,
       "functions": [
         {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::parameter_run",
@@ -1071,14 +1071,14 @@
           "entries_per_frame": 842.22
         },
         {
-          "name": "bmux_terminal_grid::parser::sgr_params",
-          "units_per_frame": 4105.46,
-          "entries_per_frame": 275.69
-        },
-        {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::advance_bytes::<bmux_terminal_grid::parser::GridPerformer<bmux_pane_runtime_plugin::runtime::ReaderObserver<bmux_pane_runtime_plugin::runtime::NoFilters, bmux_pane_runtime_plugin::runtime::FollowImages>>>",
           "units_per_frame": 3885.19,
           "entries_per_frame": 1.1
+        },
+        {
+          "name": "bmux_terminal_grid::parser::sgr_params",
+          "units_per_frame": 3832.76,
+          "entries_per_frame": 275.69
         },
         {
           "name": "png::filter::paeth::filter_paeth_fpnge",
@@ -1196,11 +1196,6 @@
           "entries_per_frame": 278.72
         },
         {
-          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
-          "units_per_frame": 1372.47,
-          "entries_per_frame": 275.69
-        },
-        {
           "name": "<bmux_terminal_grid::model::Cell>::blank",
           "units_per_frame": 1261.49,
           "entries_per_frame": 1261.49
@@ -1239,13 +1234,18 @@
           "name": "<bmux_image::registry::ImageRegistry>::set_alternate_screen",
           "units_per_frame": 1117.0,
           "entries_per_frame": 558.5
+        },
+        {
+          "name": "<bmux_pane_runtime_plugin::runtime::FollowImages as bmux_pane_runtime_plugin::runtime::ReaderImages>::operation",
+          "units_per_frame": 1114.73,
+          "entries_per_frame": 557.36
         }
       ]
     },
     {
       "name": "plain-stream/raw-reader",
       "frames": 301,
-      "units_per_frame": 131062.91,
+      "units_per_frame": 131341.57,
       "functions": [
         {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::parameter_run",
@@ -1273,11 +1273,6 @@
           "entries_per_frame": 842.04
         },
         {
-          "name": "bmux_terminal_grid::parser::sgr_params",
-          "units_per_frame": 4105.46,
-          "entries_per_frame": 275.69
-        },
-        {
           "name": "<bmux_pane_runtime_plugin::runtime::OutputFanoutBuffer>::push_chunk_with_node_cap",
           "units_per_frame": 4003.61,
           "entries_per_frame": 1.0
@@ -1286,6 +1281,11 @@
           "name": "<bmux_terminal_grid::vt_parser::Parser>::advance_bytes::<bmux_terminal_grid::parser::GridPerformer<bmux_pane_runtime_plugin::runtime::ReaderObserver<bmux_pane_runtime_plugin::runtime::NoFilters, bmux_pane_runtime_plugin::runtime::FollowImages>>>",
           "units_per_frame": 3883.65,
           "entries_per_frame": 1.0
+        },
+        {
+          "name": "bmux_terminal_grid::parser::sgr_params",
+          "units_per_frame": 3832.76,
+          "entries_per_frame": 275.69
         },
         {
           "name": "<bmux_terminal_grid::model::CellText>::from_char",
@@ -1398,11 +1398,6 @@
           "entries_per_frame": 278.68
         },
         {
-          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
-          "units_per_frame": 1372.47,
-          "entries_per_frame": 275.69
-        },
-        {
           "name": "<bmux_terminal_grid::model::Cell>::blank",
           "units_per_frame": 1261.49,
           "entries_per_frame": 1261.49
@@ -1443,6 +1438,11 @@
           "entries_per_frame": 1112.75
         },
         {
+          "name": "<bmux_terminal_grid::model::TerminalGrid>::set_graphic_rendition",
+          "units_per_frame": 1099.77,
+          "entries_per_frame": 275.69
+        },
+        {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::pointer_string_control::<bmux_terminal_grid::parser::GridPerformer<bmux_pane_runtime_plugin::runtime::ReaderObserver<bmux_pane_runtime_plugin::runtime::NoFilters, bmux_pane_runtime_plugin::runtime::FollowImages>>>",
           "units_per_frame": 842.04,
           "entries_per_frame": 842.04
@@ -1452,7 +1452,7 @@
     {
       "name": "plain-stream/rewritten",
       "frames": 301,
-      "units_per_frame": 133095.96,
+      "units_per_frame": 133101.96,
       "functions": [
         {
           "name": "<bmux_terminal_grid::vt_parser::Parser>::parameter_run",
