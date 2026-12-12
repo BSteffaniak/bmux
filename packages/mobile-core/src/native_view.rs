@@ -805,8 +805,12 @@ fn attach(
     let mut config = BmuxConfig::default();
     // A touch selection is copied when the finger lifts: a phone has no copy key.
     config.behavior.mouse.selection_release = MouseSelectionReleaseBehavior::Copy;
-    bmux_cli::attach::initialize_native_runtime_state(&config, paths)
-        .map_err(|error| format!("{error:#}"))?;
+    bmux_cli::attach::initialize_native_runtime_state(
+        &config,
+        paths,
+        crate::paired_host::runtime_owner(),
+    )
+    .map_err(|error| format!("{error:#}"))?;
     let ((_prompts, action_port), frontend) =
         EmbedderFrontend::new().map_err(|error| format!("{error:#}"))?;
     let retirement = frontend.retirement();

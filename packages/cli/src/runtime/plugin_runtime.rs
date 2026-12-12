@@ -6,6 +6,7 @@ pub(super) mod recording_binding;
 mod selected;
 pub(super) use selected::{HostSelection, ProductionPlugin};
 
+use bmux_attach_input_protocol::extension_points::presentation_v1 as presentation_point;
 use bmux_config::{BmuxConfig, ConfigPaths, PluginSourceConfig};
 use bmux_error::{Context, Result};
 use bmux_plugin::{PluginManifest, PluginRegistry, PluginRuntime, load_process_plugin};
@@ -730,12 +731,14 @@ fn inventory_component_role(
 pub(super) fn initialize_native_runtime_state(
     config: BmuxConfig,
     paths: ConfigPaths,
+    runtime_owner: &crate::runtime_owner::RuntimeOwner,
 ) -> Result<()> {
     let registry = Arc::new(scan_available_plugins(&config, &paths)?);
     install_enabled_client_adapters(&config, &registry, &paths);
-    // Embedding hosts do not hand over a primary runtime owner, so selected
-    // plugin execution from this state fails explicitly instead of guessing one.
-    let state = build_runtime_command_state(config, paths, registry, None)?;
+    // The embedding host hands over the owner of the runtime its attachments
+    // run on: the instances they keep (presentations, frontends of commands)
+    // execute on it, and it outlives them.
+    let state = build_runtime_command_state(config, paths, registry, Some(runtime_owner))?;
     RUNTIME_COMMAND_STATE_CACHE.with(|slot| *slot.borrow_mut() = Some(state));
     Ok(())
 }
@@ -1132,8 +1135,6 @@ pub(in crate::runtime) fn attach_presentations_for_registry(
     }
 }
 
-use bmux_attach_input_protocol::extension_points::presentation_v1 as presentation_point;
-
 /// What presents UI in an attach client: enabled plugins whose instance the
 /// attachment keeps for their presentation, and enabled plugins that publish
 /// their presentation as forwarded state (`<id>/presentation`).
@@ -1184,6 +1185,9 @@ pub(in crate::runtime) fn keep_attach_presentation(
         None,
         bmux_plugin_sdk::NativeCommandInvocationSource::Unknown,
     );
+    // The activation binds host primitives (a CLI executor among them) from
+    // the command runtime this worker runs for, as a command's would.
+    let _selected = SelectedCommandStateGuard::enter(state);
     frontends.keep_presentation(plugin, state, &context, port)
 }
 
@@ -3757,8 +3761,26 @@ mod tests {
         let mut config = bmux_config::BmuxConfig::default();
         config.plugins.search_paths.clear();
         std::thread::spawn(move || {
-            initialize_native_runtime_state(config, paths.clone())
+            // The embedding host hands over the owner of its attachments'
+            // runtime.
+            let driver = crate::runtime_owner::RuntimeDriver::new(
+                switchy_async::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .unwrap(),
+            )
+            .unwrap();
+            let owner = driver.owner();
+            initialize_native_runtime_state(config, paths.clone(), &owner)
                 .expect("native explicit bootstrap");
+            assert!(
+                runtime_command_state()
+                    .expect("pinned action state")
+                    .runtime_owner
+                    .is_some(),
+                "native attachments can run the plugin instances they keep"
+            );
             let state = runtime_command_state().expect("pinned action state");
             assert_eq!(state.paths.config_dir, paths.config_dir);
             assert_eq!(state.paths.runtime_dir, paths.runtime_dir);
@@ -3784,6 +3806,8 @@ mod tests {
                     .expect("callback joined")
                     .expect("callback preserved selected roots");
                 });
+            drop(owner);
+            driver.shutdown().expect("runtime shut down");
         })
         .join()
         .expect("worker finished");

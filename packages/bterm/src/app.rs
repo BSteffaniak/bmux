@@ -1548,13 +1548,29 @@ impl AttachWorker for BmuxWorker {
             std::thread::Builder::new()
                 .name("bterm-attach".into())
                 .spawn(move || {
+                    let PreparedConnection { client, runtime } = prepared;
+                    // The plugin instances the attachment keeps (its
+                    // presentations among them) run on this runtime: own it
+                    // for them, so it outlives them.
+                    let driver = match bmux_cli::runtime_owner::RuntimeDriver::new(runtime) {
+                        Ok(driver) => driver,
+                        Err(error) => {
+                            drop(client);
+                            let _ =
+                                ready_tx.send(Err(format!("own the attachment runtime: {error}")));
+                            let _ = result_tx.send(Err(bmux_error::Error::from(error)));
+                            let _ = output.wake();
+                            return;
+                        }
+                    };
+                    let owner = driver.owner();
                     let result = (|| -> Result<()> {
                         // This state is thread-local: initialize it on the same
                         // thread that polls attachment, and report failure while
                         // the window is still hidden.
-                        if let Err(error) =
-                            bmux_cli::attach::initialize_native_runtime_state(&config, &paths)
-                        {
+                        if let Err(error) = bmux_cli::attach::initialize_native_runtime_state(
+                            &config, &paths, &owner,
+                        ) {
                             let _ = ready_tx.send(Err(format!("{error:#}")));
                             return Err(error);
                         }
@@ -1566,10 +1582,9 @@ impl AttachWorker for BmuxWorker {
                         admit_rx
                             .recv_timeout(std::time::Duration::from_secs(10))
                             .context("native attachment admission was abandoned")?;
-                        let PreparedConnection { client, runtime } = prepared;
                         // Never retry this operation: default-target resolution
                         // and attach may already have admitted execution effects.
-                        runtime.block_on(async {
+                        owner.handle().block_on(async {
                             let attach = async {
                                 bmux_cli::attach::run_native_with_client(
                                     client, &target, config, host,
@@ -1584,6 +1599,12 @@ impl AttachWorker for BmuxWorker {
                             }
                         })
                     })();
+                    drop(owner);
+                    let result = result.and_then(|()| {
+                        driver.shutdown().map_err(|error| {
+                            bmux_error::err!("attachment runtime shutdown: {error}")
+                        })
+                    });
                     let _ = result_tx.send(result);
                     let _ = output.wake();
                 })

@@ -245,7 +245,7 @@ async fn create_tab(
     Ok((ack.id, session))
 }
 
-async fn exercise() -> Result<()> {
+async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> {
     let mut daemon = OwnedDaemon::start()?;
     let paths = daemon.paths();
     let config = BmuxConfig::load_isolated_with_paths_and_overrides(
@@ -263,7 +263,7 @@ async fn exercise() -> Result<()> {
     let (_second_tab, second_session) = create_tab(&mut control, "second").await?;
     let client_a = connect(&paths).await?;
     let client_b = connect(&paths).await?;
-    initialize_native_runtime_state(&config, &paths)?;
+    initialize_native_runtime_state(&config, &paths, &runtime)?;
     let (a, host_a) = host(&paths)?;
     let (b, host_b) = host(&paths)?;
     let controller = async {
@@ -338,9 +338,5 @@ fn one_clients_tab_switch_does_not_retarget_a_non_following_peer() -> Result<()>
     ));
     // Native plugin configuration is process-global; keep this test alone in
     // its own integration binary.
-    switchy_async::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?
-        .block_on(exercise())
+    support::on_owned_runtime(2, exercise)
 }

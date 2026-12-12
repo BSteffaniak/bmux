@@ -613,7 +613,7 @@ async fn positioned_transition_sizing(
     Ok(())
 }
 
-async fn exercise() -> Result<()> {
+async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> {
     let mut daemon = OwnedDaemon::start()?;
     let paths = daemon.paths();
     let config = BmuxConfig::load_isolated_with_paths_and_overrides(
@@ -669,7 +669,7 @@ async fn exercise() -> Result<()> {
     }
     let client_a = connect(&paths).await?;
     let client_b = connect(&paths).await?;
-    initialize_native_runtime_state(&config, &paths)?;
+    initialize_native_runtime_state(&config, &paths, &runtime)?;
     let sink_a = Arc::new(Mutex::new(Sink::default()));
     let sink_b = Arc::new(Mutex::new(Sink::default()));
     let (a, host_a) = host(Arc::clone(&sink_a), &paths)?;
@@ -868,9 +868,5 @@ fn two_panes_two_views_normal_zoom_and_failed_output_preserve_source_authority()
     ));
     // Run in this integration-test process only. Native plugin configuration is
     // process-global/thread-local; neither attach future migrates across threads.
-    switchy_async::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?
-        .block_on(exercise())
+    support::on_owned_runtime(2, exercise)
 }

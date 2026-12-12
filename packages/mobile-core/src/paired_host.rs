@@ -25,14 +25,32 @@ pub const CLIENT_NAME: &str = "bmux-mobile";
 ///
 /// # Panics
 /// Panics if the runtime cannot start (no threads or I/O driver available).
-pub fn runtime() -> &'static switchy_async::runtime::Runtime {
-    static RUNTIME: OnceLock<switchy_async::runtime::Runtime> = OnceLock::new();
-    RUNTIME.get_or_init(|| {
-        switchy_async::runtime::Builder::new_multi_thread()
+#[must_use]
+pub fn runtime() -> &'static switchy_async::runtime::Handle {
+    runtime_owner().handle()
+}
+
+/// The owner of the mobile core's runtime, kept for the process's lifetime:
+/// the plugin instances an attachment keeps run on it.
+///
+/// # Panics
+/// The runtime cannot start, or cannot be owned.
+#[must_use]
+pub fn runtime_owner() -> &'static bmux_cli::runtime_owner::RuntimeOwner {
+    static OWNER: OnceLock<bmux_cli::runtime_owner::RuntimeOwner> = OnceLock::new();
+    OWNER.get_or_init(|| {
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("bmux-mobile")
             .build()
-            .expect("tokio runtime should initialize for the mobile core")
+            .expect("tokio runtime should initialize for the mobile core");
+        let driver = bmux_cli::runtime_owner::RuntimeDriver::new(runtime)
+            .expect("the mobile core should own its runtime");
+        let owner = driver.owner();
+        // The runtime lives as long as the process: this owner is never
+        // released, so the driver would only wait for it.
+        std::mem::forget(driver);
+        owner
     })
 }
 

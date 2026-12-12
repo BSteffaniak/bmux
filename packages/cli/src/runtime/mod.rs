@@ -168,8 +168,9 @@ pub fn active_runtime_name() -> String {
 pub fn initialize_native_plugins(
     config: &BmuxConfig,
     paths: &bmux_config::ConfigPaths,
+    runtime: &crate::runtime_owner::RuntimeOwner,
 ) -> Result<()> {
-    plugin_runtime::initialize_native_runtime_state(config.clone(), paths.clone())
+    plugin_runtime::initialize_native_runtime_state(config.clone(), paths.clone(), runtime)
 }
 
 pub async fn run_attach_with_client(

@@ -15,27 +15,38 @@ pub use crate::runtime::attach::runtime::{
     QueueMetricsSnapshot, run_native_with_client,
 };
 
-/// Install the same configured client plugin adapters as the standalone CLI.
-/// Uses explicit paths; does not parse CLI arguments or select another runtime.
+/// Install the same configured client plugin adapters as the standalone CLI,
+/// for attachments run on `runtime`'s reactor on this thread.
+///
+/// Uses explicit paths; does not parse CLI arguments or select another
+/// runtime.
+///
+/// The embedding host hands over the owner of the runtime it runs
+/// attachments on (`crate::runtime_owner::RuntimeDriver`): the plugin
+/// instances an attachment keeps (its presentations, the frontends its
+/// commands keep) run on that reactor, which outlives them.
 ///
 /// # Errors
 /// Returns plugin discovery or configuration admission failures.
 pub fn initialize_native_runtime_state(
     config: &bmux_config::BmuxConfig,
     paths: &bmux_config::ConfigPaths,
+    runtime: &crate::runtime_owner::RuntimeOwner,
 ) -> Result<()> {
-    crate::runtime::initialize_native_plugins(config, paths)
+    crate::runtime::initialize_native_plugins(config, paths, runtime)
 }
 
-/// Install native worker plugin configuration using explicit paths.
+/// Install native worker plugin configuration using explicit paths, for
+/// attachments run on `runtime`'s reactor on this thread.
 ///
 /// # Errors
 /// Returns plugin discovery or configuration admission failures.
 pub fn initialize_native_plugins(
     config: &bmux_config::BmuxConfig,
     paths: &bmux_config::ConfigPaths,
+    runtime: &crate::runtime_owner::RuntimeOwner,
 ) -> Result<()> {
-    crate::runtime::initialize_native_plugins(config, paths)
+    crate::runtime::initialize_native_plugins(config, paths, runtime)
 }
 
 pub use crate::runtime::attach::adapters::{

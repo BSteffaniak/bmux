@@ -411,7 +411,7 @@ async fn wait_without(frame: &Frame, label: &str, text: &str) -> Result<()> {
 }
 
 #[allow(clippy::too_many_lines)] // One ordered multi-attachment scenario.
-async fn exercise() -> Result<()> {
+async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> {
     let mut daemon = OwnedDaemon::start()?;
     let paths = daemon.paths();
     let mut control = connect_as(&paths, Uuid::new_v4())
@@ -446,7 +446,7 @@ async fn exercise() -> Result<()> {
         &paths,
         &ConfigLoadOverrides::default(),
     )?;
-    initialize_native_runtime_state(&config, &paths)?;
+    initialize_native_runtime_state(&config, &paths, &runtime)?;
     let (a, host_a, frame_a) = host(&paths)?;
     let (c, host_c, frame_c) = host(&paths)?;
     let (b, host_b, frame_b) = host(&paths)?;
@@ -654,9 +654,5 @@ fn views_labels_and_follow_stay_personal_through_real_attachments() -> Result<()
     ));
     // Native plugin configuration is process-global; keep this test alone in
     // its own integration binary.
-    switchy_async::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?
-        .block_on(exercise())
+    support::on_owned_runtime(2, exercise)
 }

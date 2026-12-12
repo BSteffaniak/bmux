@@ -368,7 +368,7 @@ fn pairs(names: &[(&str, bool)]) -> Vec<(String, bool)> {
         .collect()
 }
 
-async fn exercise() -> Result<()> {
+async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> {
     let mut daemon = OwnedDaemon::start()?;
     let paths = daemon.paths();
     let config = BmuxConfig::load_isolated_with_paths_and_overrides(
@@ -386,7 +386,7 @@ async fn exercise() -> Result<()> {
     // Principal `one` edits its views from an attachment-less connection,
     // as a CLI would.
     let mut editor = connect_as(&paths, one).await?;
-    initialize_native_runtime_state(&config, &paths)?;
+    initialize_native_runtime_state(&config, &paths, &runtime)?;
     let (a, host_a, frame_a) = host(&paths)?;
     let (b, host_b, frame_b) = host(&paths)?;
     let controller = async {
@@ -585,9 +585,5 @@ fn each_attachment_receives_only_its_own_personal_view() -> Result<()> {
     ));
     // Native plugin configuration is process-global; keep this test alone in
     // its own integration binary.
-    switchy_async::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?
-        .block_on(exercise())
+    support::on_owned_runtime(2, exercise)
 }

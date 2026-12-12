@@ -404,6 +404,7 @@ async fn echo_controller(
 }
 
 async fn exercise(
+    runtime: bmux_cli::runtime_owner::RuntimeOwner,
     samples: usize,
     warmup: usize,
     resize_at_startup: bool,
@@ -421,6 +422,7 @@ async fn exercise(
         last_rejection: None,
     }));
     let result = exercise_attached(
+        &runtime,
         &mut daemon,
         Arc::clone(&evidence),
         samples,
@@ -479,6 +481,7 @@ fn sink_evidence(evidence: &Mutex<SinkEvidence>) -> String {
 }
 
 async fn exercise_attached(
+    runtime: &bmux_cli::runtime_owner::RuntimeOwner,
     daemon: &mut Daemon,
     evidence: Arc<Mutex<SinkEvidence>>,
     samples: usize,
@@ -586,7 +589,7 @@ async fn exercise_attached(
     host.set_attach_committed(move || {
         let _ = committed_tx.send(());
     });
-    initialize_native_runtime_state(&config, &paths)
+    initialize_native_runtime_state(&config, &paths, runtime)
         .context("stage=native-plugin-initialization")?;
     let controller = async {
         let result = echo_controller(
@@ -635,11 +638,9 @@ fn run(samples: usize, warmup: usize) -> Result<Vec<u64>> {
     let _guard = NATIVE_RUNTIME.lock().unwrap();
     // Native plugin initialization uses process-global registries. These real
     // runtime exercises must not initialize them concurrently in cargo test.
-    switchy_async::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?
-        .block_on(exercise(samples, warmup, false, false))
+    support::on_owned_runtime(2, |runtime| {
+        exercise(runtime, samples, warmup, false, false)
+    })
 }
 
 #[test]
@@ -659,11 +660,7 @@ fn retained_markers_match_borders_but_not_other_sequences() {
 #[test]
 fn startup_resize_catches_up_before_native_key_echo() -> Result<()> {
     let _guard = NATIVE_RUNTIME.lock().unwrap();
-    let samples = switchy_async::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?
-        .block_on(exercise(2, 0, true, false))?;
+    let samples = support::on_owned_runtime(2, |runtime| exercise(runtime, 2, 0, true, false))?;
     ensure!(samples.len() == 2, "missing resized echo samples");
     Ok(())
 }
@@ -671,11 +668,7 @@ fn startup_resize_catches_up_before_native_key_echo() -> Result<()> {
 #[test]
 fn native_clipboard_paste_reaches_pty_without_outer_capture() -> Result<()> {
     let _guard = NATIVE_RUNTIME.lock().unwrap();
-    let samples = switchy_async::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?
-        .block_on(exercise(1, 0, false, true))?;
+    let samples = support::on_owned_runtime(2, |runtime| exercise(runtime, 1, 0, false, true))?;
     ensure!(samples.len() == 1, "missing clipboard paste ACK");
     Ok(())
 }

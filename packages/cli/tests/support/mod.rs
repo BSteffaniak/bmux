@@ -701,3 +701,30 @@ pub fn assert_success(output: &Output, operation: &str) {
         combined_output(output)
     );
 }
+
+/// Run `work` on a fresh multi-thread runtime of `worker_threads` workers
+/// whose owner is handed to it, as a native attach host hands its runtime's
+/// owner to the attachments it runs; the runtime is shut down after.
+///
+/// # Errors
+/// `work`'s error, or the runtime failing to start or shut down.
+pub fn on_owned_runtime<T, F>(
+    worker_threads: usize,
+    work: impl FnOnce(bmux_cli::runtime_owner::RuntimeOwner) -> F,
+) -> bmux_error::Result<T>
+where
+    F: std::future::Future<Output = bmux_error::Result<T>>,
+{
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
+        .enable_all()
+        .build()?;
+    let driver = bmux_cli::runtime_owner::RuntimeDriver::new(runtime)?;
+    let owner = driver.owner();
+    let result = owner.handle().block_on(work(owner.clone()));
+    drop(owner);
+    driver
+        .shutdown()
+        .map_err(|error| bmux_error::err!("runtime shutdown: {error}"))?;
+    result
+}

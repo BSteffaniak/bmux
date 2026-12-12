@@ -43,13 +43,16 @@ struct Forwarder {
 
 impl Forwarder {
     /// A forwarder whose calls wait for `extension`: the instance's
-    /// contribution, once it activated.
+    /// contribution, once it activated. Its queue runs until the forwarder
+    /// goes (with the instance's presentation port): a call that started
+    /// always finishes, so the instance is never left with an abandoned
+    /// invocation when it deactivates.
     fn start(
         plugin_id: &str,
         extension: switchy_async::sync::oneshot::Receiver<Arc<Extension<point::Point>>>,
-    ) -> (Arc<Self>, switchy_async::task::JoinHandle<()>) {
+    ) -> Arc<Self> {
         let (jobs, mut queued) = switchy_async::sync::mpsc::unbounded_channel::<Job>();
-        let task = switchy_async::task::spawn(async move {
+        drop(switchy_async::task::spawn(async move {
             // An instance that never contributed takes nothing: its queued
             // calls end unanswered.
             let Ok(extension) = extension.await else {
@@ -58,15 +61,12 @@ impl Forwarder {
             while let Some(job) = queued.recv().await {
                 job(Arc::clone(&extension)).await;
             }
-        });
-        (
-            Arc::new(Self {
-                plugin_id: plugin_id.to_owned(),
-                jobs,
-                allocations: Mutex::default(),
-            }),
-            task,
-        )
+        }));
+        Arc::new(Self {
+            plugin_id: plugin_id.to_owned(),
+            jobs,
+            allocations: Mutex::default(),
+        })
     }
 
     /// Queue `request`, answering with its decoded response (the default
@@ -203,7 +203,6 @@ impl PresentationInputForwarder for Forwarder {
 /// with the attachment's other owned frontends.
 pub struct KeptPresentations {
     hosts: Vec<Arc<RegistryPresentationHost>>,
-    tasks: Vec<switchy_async::task::JoinHandle<()>>,
 }
 
 impl KeptPresentations {
@@ -219,10 +218,7 @@ impl KeptPresentations {
         resources: &AttachPresentationResources,
         alerts: &Arc<RwLock<AttachAlerts>>,
     ) -> Self {
-        let mut kept = Self {
-            hosts: Vec::new(),
-            tasks: Vec::new(),
-        };
+        let mut kept = Self { hosts: Vec::new() };
         if plugin_ids.is_empty() {
             return kept;
         }
@@ -245,8 +241,7 @@ impl KeptPresentations {
         for (order, plugin_id) in plugin_ids.iter().enumerate() {
             let order = i64::try_from(order).unwrap_or(i64::MAX);
             let (contributed, extension) = switchy_async::sync::oneshot::channel();
-            let (forwarder, task) = Forwarder::start(plugin_id, extension);
-            kept.tasks.push(task);
+            let forwarder = Forwarder::start(plugin_id, extension);
             let host = Arc::new(port_host(
                 plugin_id, order, &forwarder, resources, alerts, &facts,
             ));
@@ -368,9 +363,6 @@ async fn keep(
 
 impl Drop for KeptPresentations {
     fn drop(&mut self) {
-        for task in &self.tasks {
-            task.abort();
-        }
         for host in &self.hosts {
             host.withdraw();
         }
