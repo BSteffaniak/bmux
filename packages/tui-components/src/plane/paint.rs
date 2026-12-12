@@ -306,14 +306,15 @@ pub struct Plane<'a, S: PlaneItems + ?Sized> {
 enum OverviewChoice {
     /// Shaded with the default shading for planes of at least
     /// [`OVERVIEW_SHADING_THRESHOLD`] items, dotted below.
-    Auto,
-    /// Dotted ([`OverviewLayout::paint`]).
+    ByDensity,
+    /// Dotted ([`OverviewLayout::paint`]): the default.
     Dotted,
     /// Shaded ([`OverviewLayout::paint_shaded`]).
     Shaded(OverviewShading),
 }
 
-/// The fewest items for a plane's overview to be shaded by default.
+/// The fewest items for a plane's overview to be shaded when it shades by density
+/// ([`Plane::overview_shaded_when_dense`]).
 ///
 /// At that density a dotted map turns into a field of full Braille cells, while a shaded one
 /// ([`Plane::overview_shading`]) still reads as density.
@@ -341,7 +342,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             focused: None,
             thumbnails: &ProjectedPictures,
             detail_scale: None,
-            overview_shading: OverviewChoice::Auto,
+            overview_shading: OverviewChoice::Dotted,
         }
     }
 
@@ -468,17 +469,26 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
     /// their [`PlaneItems::overview_tone`], over the outermost zones' hues and the visible
     /// region's tint.
     ///
-    /// By default a plane of at least [`OVERVIEW_SHADING_THRESHOLD`] items draws its overview
-    /// shaded with [`OverviewShading::DEFAULT`] and a smaller one draws every item as dots;
-    /// [`Self::overview_dotted`] keeps the dots at any size.
+    /// By default the overview draws every item as dots ([`Self::overview_dotted`]);
+    /// [`Self::overview_shaded_when_dense`] shades it only for large planes.
     #[must_use]
     pub const fn overview_shading(mut self, shading: OverviewShading) -> Self {
         self.overview_shading = OverviewChoice::Shaded(shading);
         self
     }
 
+    /// Return this frame shading its overview with [`OverviewShading::DEFAULT`] when the plane
+    /// has at least [`OVERVIEW_SHADING_THRESHOLD`] items, where a dotted map would be a field of
+    /// full Braille cells, and drawing it as dots when it has fewer. The recommended choice for
+    /// planes of any size; opt-in so an existing overview never changes with an upgrade.
+    #[must_use]
+    pub const fn overview_shaded_when_dense(mut self) -> Self {
+        self.overview_shading = OverviewChoice::ByDensity;
+        self
+    }
+
     /// Return this frame drawing its overview as dots ([`OverviewLayout::paint`]) however many
-    /// items it has.
+    /// items it has (the default).
     #[must_use]
     pub const fn overview_dotted(mut self) -> Self {
         self.overview_shading = OverviewChoice::Dotted;
@@ -489,10 +499,10 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
     const fn shading(&self) -> Option<OverviewShading> {
         match self.overview_shading {
             OverviewChoice::Shaded(shading) => Some(shading),
-            OverviewChoice::Auto if self.index.len() >= OVERVIEW_SHADING_THRESHOLD => {
+            OverviewChoice::ByDensity if self.index.len() >= OVERVIEW_SHADING_THRESHOLD => {
                 Some(OverviewShading::DEFAULT)
             }
-            OverviewChoice::Auto | OverviewChoice::Dotted => None,
+            OverviewChoice::ByDensity | OverviewChoice::Dotted => None,
         }
     }
 

@@ -919,10 +919,10 @@ fn the_camera_projection_is_its_mapping_bit_for_bit() {
     assert_eq!(projection.translation(), Some([90, 25]));
 }
 
-/// A plane of at least `OVERVIEW_SHADING_THRESHOLD` items draws its overview shaded by
-/// default; a smaller one, or one asking for dots, draws it dotted.
+/// A plane shading by density draws its overview shaded from `OVERVIEW_SHADING_THRESHOLD`
+/// items and dotted below; by default, or asking for dots, it is dotted at any size.
 #[test]
-fn large_planes_shade_their_overview_by_default() {
+fn planes_shading_by_density_shade_large_overviews() {
     use std::collections::BTreeMap;
 
     use bmux_tui::buffer::Buffer;
@@ -933,9 +933,15 @@ fn large_planes_shade_their_overview_by_default() {
     use super::{OVERVIEW_SHADING_THRESHOLD, Plane, PlaneCamera, PlaneItem, PlaneStyles};
     use crate::theme::ComponentTheme;
 
-    // Whether the overview `count` items draw (dotted when `dotted`) holds half-block
-    // shading, and whether it holds Braille dots.
-    let overview = |count: usize, dotted: bool| {
+    // Whether the overview `count` items draw (with no choice, shading by density, or dotted)
+    // holds half-block shading, and how many Braille dots it holds.
+    #[derive(Clone, Copy)]
+    enum Choice {
+        Default,
+        Dense,
+        Dotted,
+    }
+    let overview = |count: usize, choice: Choice| {
         let columns = 40;
         let items: BTreeMap<ItemId, PlaneItem> = (0..count)
             .map(|index| {
@@ -962,10 +968,10 @@ fn large_planes_shade_their_overview_by_default() {
             &index,
             PlaneStyles::from(ComponentTheme::opaque_dark()),
         );
-        let plane = if dotted {
-            plane.overview_dotted()
-        } else {
-            plane
+        let plane = match choice {
+            Choice::Default => plane,
+            Choice::Dense => plane.overview_shaded_when_dense(),
+            Choice::Dotted => plane.overview_dotted(),
         };
         let paint = plane.paint(&mut PaintCx::new(&mut frame), &mut state, viewport);
         let inner = paint.overview.expect("an overview").inner();
@@ -992,10 +998,13 @@ fn large_planes_shade_their_overview_by_default() {
             .count();
         (symbols.iter().any(|symbol| symbol == "▀"), braille)
     };
-    let (shaded, _) = overview(OVERVIEW_SHADING_THRESHOLD + 176, false);
-    assert!(shaded, "a large plane's overview is shaded");
-    let (shaded, braille) = overview(OVERVIEW_SHADING_THRESHOLD + 176, true);
-    assert!(!shaded && braille > 0, "asked for dots");
-    let (shaded, braille) = overview(OVERVIEW_SHADING_THRESHOLD - 1, false);
+    let large = OVERVIEW_SHADING_THRESHOLD + 176;
+    let (shaded, _) = overview(large, Choice::Dense);
+    assert!(shaded, "a large plane shading by density is shaded");
+    let (shaded, braille) = overview(OVERVIEW_SHADING_THRESHOLD - 1, Choice::Dense);
     assert!(!shaded && braille > 0, "a smaller plane keeps the dots");
+    let (shaded, braille) = overview(large, Choice::Default);
+    assert!(!shaded && braille > 0, "the default is dots at any size");
+    let (shaded, braille) = overview(large, Choice::Dotted);
+    assert!(!shaded && braille > 0, "asked for dots");
 }

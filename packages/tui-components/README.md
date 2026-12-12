@@ -804,12 +804,13 @@ the zoom control. Only items the `PlaneIndex` reports as visible are looked up
   one's widened cells; not while dragging), records the viewport
   in the `PlaneState` (write-back), can frame the first frame
   (`PlaneState::frame_initial`) and keep an item in view across resizes, and
-  returns the overview and zoom-control layouts. A plane of at least
-  `OVERVIEW_SHADING_THRESHOLD` (1024) items shades its overview by default
-  (the outermost zones' hues, each item's `PlaneItems::overview_tone`, by
-  default its tone), where a dotted map would be a field of full Braille
-  cells; smaller planes draw dots. `Plane::overview_shading` chooses the
-  shading at any size and `Plane::overview_dotted` keeps the dots.
+  returns the overview and zoom-control layouts. The overview draws items as
+  dots by default. `Plane::overview_shaded_when_dense` (recommended) shades it
+  from `OVERVIEW_SHADING_THRESHOLD` (1024) items (the outermost zones' hues,
+  each item's `PlaneItems::overview_tone`, by default its tone), where a dotted
+  map would be a field of full Braille cells, and keeps dots below;
+  `Plane::overview_shading` chooses the shading at any size. The default stays
+  dotted so an existing overview never changes with an upgrade.
 * `Plane::paint_with_scratch` paints the same frame reusing a caller-owned
   `plane::PlaneScratch` (the visible items, orders, raster, connector selection,
   occupancy and label candidates), and `Plane::connector_source` draws a
