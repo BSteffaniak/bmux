@@ -18,13 +18,14 @@ change any invariant yet.
   painting, events and metadata, with no output or measurable performance change; see
   [F2: one projection type](#f2-one-projection-type)). F3 is complete (pictures; see
   [F3: pictures](#f3-pictures)). F4 is complete (the picture cache, on by
-  default; see [F4: picture cache](#f4-picture-cache)), and F5 is complete (the cell
-  resampler; see [F5: the cell resampler](#f5-the-cell-resampler)). F6 and F8
-  are not started as phases, but parts of F6 have landed ahead of them (see
-  [Plane progress](#plane-progress)). F7's core (capabilities, the native draw
-  channel, the pixel fallback and a reference presenter) has landed; bterm's
-  renderer and the web presenter implement it next (see
-  [F7: presenter capabilities](#f7-presenter-capabilities)).
+  default; see [F4: picture cache](#f4-picture-cache)), F5 is complete (the cell
+  resampler; see [F5: the cell resampler](#f5-the-cell-resampler)), and F6 is
+  complete (the plane, painted from pictures; see
+  [F6: the plane, painted from pictures](#f6-the-plane-painted-from-pictures)).
+  F7's core (capabilities, the native draw channel, the pixel fallback and a
+  reference presenter) has landed; bterm's renderer and the web presenter
+  implement it next (see
+  [F7: presenter capabilities](#f7-presenter-capabilities)). F8 is not started.
 
 ## Plane progress
 
@@ -47,8 +48,10 @@ controller, each with bdag parity fixtures. Live items have landed too:
   through `ThumbnailRenderer` (default `ProjectedPictures`, i.e.
   `PaintCx::draw_picture_projected`). With F5's resampler they draw at any scale
   (`ProjectedPictures::supports` probes the framework; a projection it refuses
-  falls back to the label). Thumbnails are still recorded every frame; caching
-  them through F4's picture cache is follow-up work.
+  falls back to the label). Since F6 they are recorded once per item, content
+  revision, natural size and style through the picture cache, and their scaled
+  drawing is replayed while the plane pans (see
+  [F6](#f6-the-plane-painted-from-pictures)).
 - **`plane-arrange`**: `ArrangedPlane` converts a `bmux_arrange` arrangement into
   items, connectors and zones with one call, its direction and layer gap flowing
   into the plane options.
@@ -1054,7 +1057,7 @@ cached-frame check is unchanged):
   drawing a picture costs about what painting a short line does.
 - A `Plane`'s live item bodies at `Live` and `Reflowed` detail, when their layout is exactly the
   item's size (as `paint_component`); a body of another size paints clipped to the item, as
-  before. A body painting text over the card's interior fill keeps no picture (as any child
+  before (since F6 it too is drawn from a picture, through a wrapper keyed by the item). A body painting text over the card's interior fill keeps no picture (as any child
   writing over its parent's fill); one that paints opaquely is drawn while the plane pans.
 
 The 51 library calls that paint directly, each listed with its reason in
@@ -1084,6 +1087,8 @@ The 51 library calls that paint directly, each listed with its reason in
   frame (cache_showcase: two more entries, a miss on each changing frame, no hit), and it paints
   over the view's background fill, which keeps no picture anyway.
 - **A plane body of another size (1)**, painted clipped to its item as `paint_component` does.
+  Since F6 this call is the plane's own wrapper painting the body it holds as its only child (a
+  body of another size, or a thumbnail's content at its natural size), whose entry covers it.
 - **A virtual list's one-row leaf items (1)**, as above.
 
 `scripts/check-tui-paint-caches.sh` lists every direct `.paint(` call, and every path call such as
@@ -1313,6 +1318,140 @@ thumbnails cached as pictures (F4), which replay at F3's cost.
 - Changed: `PaintCx::draw_picture_projected` resamples every class other than integer translation
   instead of refusing it.
 - Removed: `PictureReplayError::UnsupportedProjection` (nothing returns it).
+
+## F6: the plane, painted from pictures
+
+The `plane` feature has every part the phase table names (items with stable `ItemId`s,
+connectors, zones, the overview, pan and zoom input, detail levels chosen by zoom; see
+[Plane progress](#plane-progress)), and its item content is now painted from pictures: thumbnails
+are recorded once and redrawn through the resampler at each zoom, and every live body is drawn from
+its picture. Item chrome and zones stay painted, by measurement (below). No committed snapshot
+changed.
+
+### Thumbnails from pictures
+
+- **Sources.** `PaintCx::record_component_retained(component, size)` records exactly what
+  `record_component` records (a complete picture, for drawing through a projection), but through
+  the frame's picture cache: the cache keeps it as a *source* entry under the F4 key (`LayoutId`,
+  declared `ComponentRevision`, layout fingerprint, size, inherited style). Drawing through a
+  projection records anyway, so a source needs no warm-up: the first recording is kept, the next
+  of the same key confirms it (`Picture::same_recording`, every operation compared), and from
+  then on it is handed out instead of recording. A source whose paint read the presentation clock
+  is not kept, and whatever draws it notes the clock read too. Sources sit beside the painted
+  entries (an identity may have both), share the memory bound, idle dropping, least-recent
+  eviction and counters (a source handed out is a hit), and with `verify` every reuse records and
+  compares. Nothing outside `bmux_tui` holds them: the plane only asks the frame.
+- **The plane's thumbnail** is a component (`plane::live::Thumbnail`, crate-internal) the size of
+  the content rectangle on screen, keyed `{prefix}.item.{id}.thumbnail` and painted with
+  `paint_retained_at`: it fills the interior as the frame did (so it covers its cells itself and
+  its picture replays over anything), takes the content's picture at its natural size from
+  `record_component_retained` (under `{prefix}.item.{id}.thumbnail.content`, so closures'
+  content, which shares one identity, is keyed by item), and draws it through the scale onto its
+  own origin with the plane's `ThumbnailRenderer`. Its revision combines the content's revision,
+  the renderer's (`ThumbnailRenderer::revision`, declared by `ProjectedPictures`, undeclared by
+  default), the natural size and the fill. So a thumbnail is recorded once per (item, content
+  revision, natural size, style) and drawn at every zoom from that picture; and while the plane
+  pans at one zoom (whole-cell moves), the scaled drawing itself is a cached picture replayed
+  exactly, without resampling.
+- **Content revisions.** `ItemContent::revision(ComponentRevision)` declares a revision for
+  content whose component declares none (a closure's), and `ItemContent::content_revision` is
+  the one used (the given one, else the component's). The examples declare it for their charts
+  and code viewers (fixed data); content with an undeclared revision is recorded every frame, as
+  before.
+- **Translation.** The thumbnail now draws through the scale at its own origin, placed at the
+  item's cell, instead of through the scale and the item's translation from the viewport's origin;
+  for whole-cell placements the two sample alike, which every snapshot and the output digests
+  below confirm.
+
+### Live bodies of any size
+
+A body laid out to exactly its item's content size was already painted with `paint_retained_at`.
+A body that ignored its tight constraints is now painted through a wrapper (`ClippedBody`) keyed
+`{prefix}.item.{id}.body`, whose node is the content size with the body's layout as its only
+child (so the fingerprint covers both), and which paints the body clipped to the item, exactly as
+before: it is drawn from its picture while the plane pans
+(`a_body_ignoring_its_constraints_is_drawn_clipped_from_the_picture_cache`). The one direct paint
+the wrappers need (`paint_body`) replaces the plane's earlier allowlisted one.
+
+### Chrome and zones
+
+Measured with the plane benchmark (`plane_bench`, 3000 items, best frame of 60, three alternating
+rounds, a build that could skip each part; output otherwise unchanged): cards and pills are 6–7%
+of a frame (zoom 1: 0.99 ms to 0.92 ms without them; zoom 0.3: 2.27–2.31 ms to 2.13–2.16 ms),
+zone bands 10–24% (zoom 0.3: 2.07–2.09 ms without them; zoom 1: 0.75 ms).
+
+- **Cards and pills stay painted.** Replaying a card saves part of its paint (F4's cards drew in
+  about a third of their paint), so at most about 4% of these frames, and only with a revision for
+  each item, which `PlaneItems` does not have: one would mean hashing the item's name, emphasis,
+  flags and the caller's `card_lines` (built every frame anyway) per card per frame, about what
+  painting a 30 x 4 card costs. A pill is one row (F4 measured one-row leaves as cheaper painted
+  than drawn) and its cap draws over whatever is under it, which keeps no picture. Hit regions are
+  reported to the caller's `ItemSink` while drawing, which a replay would have to repeat anyway.
+- **Zones stay painted.** A band is as large as its zone, so at any zoom worth caching it runs
+  past the viewport, and F4 records only wholly visible paints; bands are tinted over the canvas
+  and the connectors' cells, which keeps no picture either; and a picture of the viewport's bands
+  changes with every pan. Their cost is filling cells, which a picture's copy would not reduce much.
+
+### Exit criteria
+
+| Criterion | Evidence |
+| --- | --- |
+| Items with stable `ItemId`s, connectors, zones, overview, pan and zoom input | the plane module and its parity fixtures (`plane_parity`, `plane_drawing_parity`, `plane_interaction_parity`), all unchanged |
+| Detail levels chosen by zoom | `DetailThresholds::level` and `content_level`, the showcase and `plane_large` frame snapshots, unchanged |
+| Painted from pictures | thumbnails recorded once per key and resampled from it (`thumbnails_are_recorded_once_across_zooms`: two recordings in 16 frames of changing zoom), their scaled drawing replayed while panning (`thumbnails_are_recorded_once_and_drawn_from_the_picture_cache_while_the_plane_pans`), live bodies of any size drawn from pictures; chrome and zones painted by measurement |
+| Output unchanged | every plane parity fixture, plane frame snapshot and showcase snapshot; cached, verified and uncached runs write the same bytes (`verified_thumbnails_record_every_frame_and_find_no_mismatch`, `showcase_thumbnails_draw_the_same_through_the_picture_cache`, `cached_and_uncached_frames_write_the_same_bytes`); output digests equal before and after |
+| Sources follow F4's rules | `bmux_tui` tests: recorded, confirmed then reused; every key part records again; undeclared never cached; verifying records every reuse; a dishonest revision caught; a clock-reading source never reused (and its drawing reads the clock); idle, invalidated and over-bound sources dropped |
+
+### F6 measurements
+
+Apple M5 Pro shared with parallel builds (load average 10–17). Master and this change were built
+once each and run alternately three times; instruction ranges are over the rounds, allocations
+and bytes repeat exactly.
+
+**Component frames** (`component_bench`, 200x60 through `Terminal::draw` with the cache as release
+builds have it; instructions, allocations and allocated bytes per frame):
+
+| Scenario | Master | F6 | Change |
+| --- | ---: | ---: | ---: |
+| `components/plane-thumbnails` (120 thumbnails, panning) | 108.20–108.29 M, 66,071.71, 5,245,319 B | 16.20–16.21 M, 2,153.99, 261,149 B | −85.0% instr, −96.7% allocs |
+| `components/plane-thumbnail-zoom` (zoom steps every frame) | 112.00–112.12 M, 67,803.49, 5,347,391 B | 62.26–62.36 M, 6,580.35, 1,112,457 B | −44.4% instr, −90.3% allocs |
+| `components/plane-thumbnails/no-cache` | 108.18–108.28 M, 66,071.71 | 103.50–103.55 M, 60,361.8 | −4.3% instr |
+| `components/plane-thumbnail-zoom/no-cache` | 112.03–112.04 M, 67,803.49 | 111.28–111.41 M, 66,940.89 | −0.6% instr |
+| `components/plane-pan` | 5,674,320–5,679,696, 578.79, 36,762 B | 5,674,387–5,679,450, 578.79, 36,762 B | none |
+| `components/plane-bodies` | 8,665,227–8,672,617, 838.73, 189,210 B | 8,663,627–8,671,139, 834.73, 184,917 B | −0.5% allocs, −2.3% bytes |
+
+Bytes written are identical in every scenario. `components-macos.json` records the new scenarios
+and the plane-bodies numbers. Without the cache this scenario's thumbnails also got slightly
+cheaper (their content is recorded under the plane's wrapper; not investigated further). The
+content table of a frame is now reserved once (it grew by doubling, and each entry grew by the
+optional revision), which is the plane-bodies saving.
+
+**A thumbnail-heavy scene** (`plane_showcase` at 200x60, zoom 0.375: its tables, code viewers and
+charts as thumbnails; `thumbnail_metrics` in `tests/plane_showcase_frames.rs`), panning three
+columns a frame, or zooming between 0.35 and 0.4 a step a frame:
+
+| Scenario | Master | F6 | Change |
+| --- | ---: | ---: | ---: |
+| Pan, cached | 6.83–6.85 M, 2,300, 377,259 B, 287–388 µs | 2.33 M, 425, 162,811 B, 100–132 µs | −66% instr, −82% allocs |
+| Zoom steps, cached | 7.28–7.30 M, 2,594, 410,147 B, 329–409 µs | 4.99–5.01 M, 780, 207,364 B, 204–314 µs | −31% instr, −70% allocs |
+| Pan, no cache | 6.76–6.77 M, 2,300, 377,259 B | 6.82–6.85 M, 2,333, 378,728 B | +0.9% instr, +33 allocs |
+| Zoom steps, no cache | 7.27–7.29 M, 2,594, 410,147 B | 7.30–7.33 M, 2,631, 411,836 B | +0.4% instr, +37 allocs |
+
+The frames' output digests are equal before and after (`05e7de28885eb994` panning,
+`3c16421967d1c595` zooming). With the cache opted out, each thumbnail now formats its identities
+and builds its wrapper's node (about six allocations); asking the content's revision once per
+recording (a table's revision formats every cell) keeps the rest at master's cost.
+
+**The plane benchmark** (`plane_bench`, no content): frame snapshots, allocations and bytes are
+identical at every zoom; times are within the machine's noise (zoom 1 source frames 1.09–1.62 ms
+on master and 1.13–1.63 ms with F6, medians over the rounds).
+
+### F6 API changes
+
+- Added: `PaintCx::record_component_retained`; `ItemContent::{revision, content_revision}`;
+  `ThumbnailRenderer::revision` (default undeclared; `ProjectedPictures` declares one).
+- Changed: `PictureCacheStats` counts sources with the painted entries; `PictureCache::invalidate`
+  drops an identity's source too.
 
 ## Plane paint performance
 
