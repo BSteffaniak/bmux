@@ -613,7 +613,7 @@ impl Component for ScrollViewComponent<'_> {
         child.layout.hash(&mut layout);
 
         let mut paint = std::collections::hash_map::DefaultHasher::new();
-        format!("{:?}", self.pointer_intent).hash(&mut paint);
+        crate::common::hash_text(format_args!("{:?}", self.pointer_intent), &mut paint);
         self.offset_x.hash(&mut paint);
         self.offset_y.hash(&mut paint);
         self.follow_bottom.hash(&mut paint);

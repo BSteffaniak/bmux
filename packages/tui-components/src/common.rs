@@ -4,6 +4,24 @@ use bmux_tui::component::LogicalSize;
 use bmux_tui::geometry::{Point, Rect};
 use bmux_tui::style::{Modifier, Style};
 
+/// Hash `text` exactly as hashing the `String` that formatting it builds would (a `str` writes
+/// its bytes, then `0xff`), without building it: revisions hash `Debug` text of types that
+/// implement no `Hash` every frame.
+#[cfg(any(feature = "scroll-view", feature = "virtual-list", test))]
+pub(crate) fn hash_text(text: std::fmt::Arguments<'_>, state: &mut impl std::hash::Hasher) {
+    struct Writer<'a, H>(&'a mut H);
+    impl<H: std::hash::Hasher> std::fmt::Write for Writer<'_, H> {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.write(text.as_bytes());
+            Ok(())
+        }
+    }
+    // Writing into a hasher cannot fail; formatting that reports an error would have made
+    // `format!` panic.
+    let _ = std::fmt::Write::write_fmt(&mut Writer(state), text);
+    state.write_u8(0xff);
+}
+
 /// Translate pointer input without treating a clipped edge as the control origin.
 /// Outside-clip releases still reach controls to cancel pointer capture.
 #[cfg(any(
@@ -353,6 +371,27 @@ mod tests {
         ComponentHitRegion, HitRegionId, InteractionState, InteractionStyles, ResizeBounds,
         hit_region_at,
     };
+
+    #[test]
+    fn hashing_formatted_text_matches_hashing_the_string() {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        for key in [
+            "",
+            "row/7",
+            "a key longer than one sip block, and then some more",
+        ] {
+            let mut expected = DefaultHasher::new();
+            key.to_owned().hash(&mut expected);
+            let mut written = DefaultHasher::new();
+            super::hash_text(format_args!("{key}"), &mut written);
+            assert_eq!(written.finish(), expected.finish(), "{key:?}");
+        }
+        let mut expected = DefaultHasher::new();
+        format!("{:?}{}", Some(42), 12_345_u64).hash(&mut expected);
+        let mut written = DefaultHasher::new();
+        super::hash_text(format_args!("{:?}{}", Some(42), 12_345_u64), &mut written);
+        assert_eq!(written.finish(), expected.finish());
+    }
 
     #[test]
     fn captured_scrollbar_motion_survives_parent_clip() {

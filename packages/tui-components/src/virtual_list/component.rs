@@ -1196,8 +1196,8 @@ where
         }
 
         let mut paint = DefaultHasher::new();
-        format!("{:?}", self.pointer_intent).hash(&mut paint);
-        format!("{:?}", self.chrome).hash(&mut paint);
+        crate::common::hash_text(format_args!("{:?}", self.pointer_intent), &mut paint);
+        crate::common::hash_text(format_args!("{:?}", self.chrome), &mut paint);
         state.scroll.hash(&mut paint);
         for position in state.snapshot.as_ref().map_or(0..0, |snapshot| {
             snapshot.visible.start..snapshot.visible.end.min(len)
