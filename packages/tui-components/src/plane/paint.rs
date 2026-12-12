@@ -787,10 +787,12 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
                     .layout(Constraints::tight(size), &mut cx.layout_cx());
                 let (x, y) = (screen_i32(rect.x), rect.y);
                 cx.with_style(Style::new().bg(bg), |cx| {
-                    if layout.size == LogicalSize::terminal(size) {
+                    if layout.size == LogicalSize::terminal(size) && content.revision.is_none() {
+                        // The body's own revision is the content's: its own cache entry.
                         cx.paint_retained_at(&content.body, x, y, &layout);
                     } else {
                         // A body that ignored its tight constraints paints clipped to the item,
+                        // and a body whose revision the content declares paints under it; both
                         // keyed by the item and both sizes.
                         let id =
                             LayoutId::new(format!("{}.item.{}.body", self.hit_prefix, item.id.0));

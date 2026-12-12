@@ -1370,7 +1370,11 @@ A body that ignored its tight constraints is now painted through a wrapper (`Cli
 `{prefix}.item.{id}.body`, whose node is the content size with the body's layout as its only
 child (so the fingerprint covers both), and which paints the body clipped to the item, exactly as
 before: it is drawn from its picture while the plane pans
-(`a_body_ignoring_its_constraints_is_drawn_clipped_from_the_picture_cache`). The one direct paint
+(`a_body_ignoring_its_constraints_is_drawn_clipped_from_the_picture_cache`). A body laid out to
+exactly its content size whose content declares the revision (`ItemContent::revision`, as the
+examples' charts and code viewers do) is painted through the same wrapper under that revision,
+so it too is drawn from its picture
+(`bodies_whose_revision_their_content_declares_are_drawn_from_the_picture_cache`). The one direct paint
 the wrappers need (`paint_body`) replaces the plane's earlier allowlisted one.
 
 ### Chrome and zones

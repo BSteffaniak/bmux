@@ -174,8 +174,8 @@ impl<'a> ItemContent<'a> {
     /// Return this content declaring `revision` as its paint's: it paints the same while
     /// `revision`, the size it is given and the plane's styles are unchanged (a closure's
     /// content, say, which declares no revision of its own). By default the content's revision
-    /// is its component's ([`Component::revision`]). A declared revision lets its thumbnail be
-    /// recorded once and drawn from the framework's picture cache (see
+    /// is its component's ([`Component::revision`]). A declared revision lets its live body and
+    /// its thumbnail be recorded once and drawn from the framework's picture cache (see
     /// [Thumbnails](self#thumbnails)).
     #[must_use]
     pub const fn revision(mut self, revision: ComponentRevision) -> Self {
@@ -431,8 +431,10 @@ impl Component for Thumbnail<'_, '_> {
 }
 
 /// A live body laid out to a size other than its content rectangle's (it ignored its tight
-/// constraints), painted clipped to the rectangle: one node the rectangle's size holding the
-/// body's layout, so the framework's picture cache keys it by both.
+/// constraints), or one whose revision the content declares ([`ItemContent::revision`]),
+/// painted clipped to the rectangle under the content's revision: one node the rectangle's size
+/// holding the body's layout, so the framework's picture cache keys it by the item and both
+/// sizes.
 pub(crate) struct ClippedBody<'c, 'a> {
     pub(crate) content: &'c ItemContent<'a>,
 }

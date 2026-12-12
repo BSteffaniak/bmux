@@ -716,10 +716,12 @@ fn a_live_item_painted_over_another_takes_its_cells() {
 }
 
 /// An opaque live body (it fills every cell it is given) with a declared revision, counting its
-/// paints; `natural` makes it ignore its tight constraints and take that size instead.
+/// paints; `natural` makes it ignore its tight constraints and take that size instead, and
+/// `undeclared` leaves its revision to its item's content ([`ItemContent::revision`]).
 struct Opaque<'a> {
     id: u64,
     natural: Option<LogicalSize>,
+    undeclared: bool,
     paints: &'a std::cell::Cell<usize>,
 }
 
@@ -750,14 +752,20 @@ impl Component for Opaque<'_> {
     }
 
     fn revision(&self) -> bmux_tui::component::ComponentRevision {
-        bmux_tui::component::ComponentRevision::new(1, self.id)
+        if self.undeclared {
+            bmux_tui::component::ComponentRevision::default()
+        } else {
+            bmux_tui::component::ComponentRevision::new(1, self.id)
+        }
     }
 }
 
-/// Two items with [`Opaque`] bodies, the second ignoring its tight constraints when `natural`.
+/// Two items with [`Opaque`] bodies, the second ignoring its tight constraints when `natural`;
+/// with `by_content`, their contents declare the revisions their bodies leave undeclared.
 struct OpaqueItems<'a> {
     described: BTreeMap<ItemId, PlaneItem<'static>>,
     natural: Option<LogicalSize>,
+    by_content: bool,
     paints: [&'a std::cell::Cell<usize>; 2],
 }
 
@@ -768,19 +776,26 @@ impl PlaneItems for OpaqueItems<'_> {
 
     fn content(&self, id: ItemId) -> Option<ItemContent<'_>> {
         let second = id == ItemId(2);
-        Some(ItemContent::component(Opaque {
+        let content = ItemContent::component(Opaque {
             id: id.0,
             natural: self.natural.filter(|_| second),
+            undeclared: self.by_content,
             paints: self.paints[usize::from(second)],
-        }))
+        });
+        Some(if self.by_content {
+            content.revision(bmux_tui::component::ComponentRevision::new(1, id.0))
+        } else {
+            content
+        })
     }
 }
 
 /// Paint 16 frames of two live items with opaque bodies while the plane pans a column a frame,
 /// with the picture cache or without it: the bytes written, each body's paints and the cache
-/// counters.
+/// counters. With `by_content`, the items' contents declare their bodies' revisions.
 fn pan_opaque(
     natural: Option<LogicalSize>,
+    by_content: bool,
     cached: bool,
 ) -> (
     Vec<Vec<u8>>,
@@ -802,6 +817,7 @@ fn pan_opaque(
     let items = OpaqueItems {
         described,
         natural,
+        by_content,
         paints: [&paints[0], &paints[1]],
     };
     let index = PlaneIndex::from_items(items.described.values().map(|item| (item.id, item.rect)));
@@ -844,8 +860,8 @@ fn pan_opaque(
 
 #[test]
 fn opaque_bodies_are_drawn_from_the_picture_cache_while_the_plane_pans() {
-    let (plain, plain_paints, _) = pan_opaque(None, false);
-    let (cached, cached_paints, stats) = pan_opaque(None, true);
+    let (plain, plain_paints, _) = pan_opaque(None, false, false);
+    let (cached, cached_paints, stats) = pan_opaque(None, false, true);
     assert_eq!(plain, cached, "the cache changes no byte written");
     let stats = stats.expect("a cache");
     assert_eq!(plain_paints, [16, 16]);
@@ -859,12 +875,29 @@ fn opaque_bodies_are_drawn_from_the_picture_cache_while_the_plane_pans() {
 }
 
 #[test]
+fn bodies_whose_revision_their_content_declares_are_drawn_from_the_picture_cache() {
+    // Laid out to exactly their items' size, with no revision of their own: the content's
+    // declared revision keys their pictures.
+    let (plain, plain_paints, _) = pan_opaque(None, true, false);
+    let (cached, cached_paints, stats) = pan_opaque(None, true, true);
+    assert_eq!(plain, cached, "the cache changes no byte written");
+    let stats = stats.expect("a cache");
+    assert_eq!(plain_paints, [16, 16]);
+    assert!(
+        cached_paints.iter().all(|&paints| paints <= 4),
+        "{cached_paints:?}: {stats:?}"
+    );
+    assert!(stats.hits >= 24, "{stats:?}");
+    assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+}
+
+#[test]
 fn a_body_ignoring_its_constraints_is_drawn_clipped_from_the_picture_cache() {
     // Wider and taller than its item's 14 x 6 content: clipped to the item, and drawn from its
     // picture (keyed by the item and both sizes) while the plane pans.
     let natural = Some(LogicalSize::new(40, 12));
-    let (plain, plain_paints, _) = pan_opaque(natural, false);
-    let (cached, cached_paints, stats) = pan_opaque(natural, true);
+    let (plain, plain_paints, _) = pan_opaque(natural, false, false);
+    let (cached, cached_paints, stats) = pan_opaque(natural, false, true);
     assert_eq!(plain, cached, "the cache changes no byte written");
     let stats = stats.expect("a cache");
     assert_eq!(plain_paints, [16, 16]);
@@ -902,6 +935,7 @@ fn thumbnails_through(
     let items = OpaqueItems {
         described,
         natural: None,
+        by_content: false,
         paints: [&paints[0], &paints[1]],
     };
     let index = PlaneIndex::from_items(items.described.values().map(|item| (item.id, item.rect)));
