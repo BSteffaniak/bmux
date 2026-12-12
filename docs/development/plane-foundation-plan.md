@@ -1486,9 +1486,14 @@ Negotiation is explicit, never sniffed from a terminal, an environment or a rend
   tests; wrappers (`PointerContextPresenter`) forward the inner presenter's.
 - Whoever prepares the presenter's frames hands the declaration to the frame authority:
   `PresentationState::set_picture_capabilities(capabilities)`, per presentation, before preparing
-  frames for that presenter. Changing it drops the state's picture cache (the capabilities are
-  part of a picture's environment: a picture recorded for a cell presenter holds no native draws)
-  and makes the next frame full.
+  frames for that presenter. Each presenter that declares more than `CELLS_ONLY` owns this step
+  for its own frame authority (bterm's window, the web host's local surface); the terminal
+  authorities (`bmux_tui::Terminal`, the presenter runtime's engine) prepare for terminal
+  presenters and keep `CELLS_ONLY`, so they never read the declaration. Changing it makes the
+  next frame full and drops the state's picture cache. The capabilities are part of a picture's
+  environment (a picture recorded for a cell presenter holds no native draws), so they are part
+  of the cache's key: a cache lent to frames with different capabilities never replays one's
+  pictures into the other, and dropping it only frees memory.
 - Paints read the result through `PaintCx::picture_capabilities()` (a plane may pick a detail
   level by it); a recording (`PaintCx::picture_recording`) carries it as it carries the clock and
   inherited style.
@@ -1534,7 +1539,8 @@ frame lists every native draw it shows. A frame prepared while the committed fra
 draws is prepared full (as with local grid fragments), so a regional frame never leaves a stale
 draw. Presenters compare draws with `NativePicture::same_draw` (the same recording, mapping, path
 and hidden cells) and redraw `visible()` of the old and new draw where they differ; a texture of a
-picture is reusable while `Picture::same` holds (a pan changes only the mapping).
+picture is reusable while `NativePicture::same_picture` holds (`Picture::same_paint` of the two
+recordings; a pan changes only the mapping).
 
 **Occlusion.** `hidden()` covers both the cells painted over after the draw and later
 occlusions (`PaintCx::occlude`, which overlays use), so a native presenter never draws a picture
@@ -1631,8 +1637,8 @@ Every existing snapshot is unchanged.
 homographies) and pass it to the window's `PresentationState`. For each native picture:
 
 - Render the picture's cell grid into an offscreen texture with the existing glyph and
-  background pipelines at the window's cell metrics (one texture per `Picture::same`
-  recording, kept in an LRU bounded like the raster cache).
+  background pipelines at the window's cell metrics (one texture per recording that
+  `NativePicture::same_picture` matches, kept in an LRU bounded like the raster cache).
 - Draw one textured quad whose four corners are the picture bounds' corners through
   `terminal_projection()` times the cell size. For projective draws, emit clip-space positions
   with `w` from the homography so the GPU interpolates texture coordinates perspective-correct.
@@ -1645,7 +1651,7 @@ homographies) and pass it to the window's `PresentationState`. For each native p
 viewers stay cells only until the wire format negotiates native draws. For each native picture:
 
 - Paint the picture's cells to an offscreen canvas with the existing cell painter (cached per
-  `Picture::same` recording).
+  recording that `NativePicture::same_picture` matches).
 - Show it as a positioned canvas element with `transform: matrix3d(...)` built from
   `terminal_projection()` (the 3x3 homography embedded in a 4x4, scaled by the cell size) and
   `transform-origin: 0 0`, inside a container clipped to `visible()` with a `clip-path` that

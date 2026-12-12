@@ -73,10 +73,11 @@ pub trait Presenter<P> {
     /// What this presenter draws besides cells: the projected pictures it draws itself
     /// ([`bmux_tui::native_picture`]). The default is
     /// [`PictureCapabilities::CELLS_ONLY`](bmux_tui::native_picture::PictureCapabilities::CELLS_ONLY),
-    /// so terminal output keeps the cell resampler. Whoever prepares this presenter's frames
-    /// passes the declaration to
+    /// so terminal output keeps the cell resampler. A presenter that declares more owns handing
+    /// the declaration to its own frame authority's
     /// [`PresentationState::set_picture_capabilities`](bmux_tui::presentation::PresentationState::set_picture_capabilities);
-    /// nothing detects it.
+    /// the terminal frame authorities prepare cells only and do not read it, and nothing
+    /// detects it.
     fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
         bmux_tui::native_picture::PictureCapabilities::CELLS_ONLY
     }
