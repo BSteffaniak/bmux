@@ -384,7 +384,10 @@ decoration, an unclosed synchronized update, under 100,000 instructions a frame,
 an animated title) move by −0.7% to +0.8%, within run-to-run variation on this machine. The
 Linux baselines (`*-linux.json`) cannot be recorded on macOS (allocation counts differ between
 the two, and they were already stale on master: the pane reader, which F1 does not touch, is
-about 2% over them); they must be re-recorded from the CI `render-metrics` artifact.
+about 2% over them), so they are re-recorded from the CI `render-metrics` artifact.
+`pipeline`, `work-pipeline`, `work-ingest` and `components` have been; `surface-linux`,
+`work-surface-linux` and `work-components-linux` are still owed until the first master run
+with the `wasm32` target produces them.
 
 Cell primitives (`cell_bench`, Apple M5 Pro shared with other builds, master and F1 run
 alternately three times each; best and median of the runs). The rich rows paint the same
