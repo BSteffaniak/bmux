@@ -14,10 +14,12 @@ change any invariant yet.
   `scripts/check-tui-paint-caches.sh` the architecture check.
 - **Plan progress:** F0 is complete (frame snapshots and baselines; see
   [F0 deliverables](#f0-deliverables)). F1 is complete (compact cells; see
-  [F1: compact cells](#f1-compact-cells)). F3 is complete (pictures; see
+  [F1: compact cells](#f1-compact-cells)). F2 is complete (one projection type for
+  painting, events and metadata, with no output or measurable performance change; see
+  [F2: one projection type](#f2-one-projection-type)). F3 is complete (pictures; see
   [F3: pictures](#f3-pictures)). F4 is complete (the picture cache, on by
   default; see [F4: picture cache](#f4-picture-cache)), and F5 is complete (the cell
-  resampler; see [F5: the cell resampler](#f5-the-cell-resampler)). F2 and F6 to F8
+  resampler; see [F5: the cell resampler](#f5-the-cell-resampler)). F6 to F8
   are not started as phases, but parts of F6 have landed ahead of them (see
   [Plane progress](#plane-progress)).
 
@@ -535,6 +537,76 @@ On an axis-aligned grid the rectangles are the sampled cells and routing through
 is exact (tested against the registered hit regions); under rotation, skew or perspective,
 components that hit-test by rectangle need events localized first, while `local_point` is exact
 under every class.
+
+### F2 measurements
+
+Nothing that paints with integer translations evaluates a projection, so F2 is measured to show
+it stayed where it was. Master (`68dce5bc8`) and F2 ran alternately on an Apple M5 Pro shared
+with other builds (load average 14 to 50 during the runs).
+
+**Render path** (`scripts/perf-render.py`'s pipeline and components benchmarks, the best of two
+alternating runs each): allocations, allocated bytes and bytes written are identical in every
+scenario. Instructions per frame:
+
+| Scenario | Master | F2 | Change |
+| --- | ---: | ---: | ---: |
+| Pipeline: full repaint, render | 14,638,654 | 14,640,277 | +0.01% |
+| Pipeline: streaming text, render | 760,818 | 761,753 | +0.12% |
+| Pipeline: streaming text, two panes, render | 6,570,601 | 6,569,939 | −0.01% |
+| Pipeline: scattered edits, render | 320,668 | 320,713 | +0.01% |
+| Pipeline: Kitty image moving, render | 4,438,249 | 4,437,933 | −0.01% |
+| Pipeline: animated decoration, render | 580,266 | 583,046 | +0.48% |
+| Pipeline: unclosed synchronized update, render | 63,181 | 63,752 | +0.90% |
+| `components/static-ticker` | 8,534,103 | 8,529,103 | −0.06% |
+| `components/all-change` | 11,474,300 | 11,465,861 | −0.07% |
+| `components/period-2` | 10,558,751 | 10,548,262 | −0.10% |
+| `components/plane-pan` | 5,671,245 | 5,672,310 | +0.02% |
+| `components/plane-pan/no-cache` | 7,582,850 | 7,584,960 | +0.03% |
+
+Every other pipeline scenario moves by less than 0.3%. The pipeline does not call the projection
+code at all; its smallest renders (under 100,000 instructions) move by about a percent between
+builds, as at F1, from code layout.
+
+**Cell primitives** (`cell_bench`, four alternating runs each, best of four, µs):
+
+| Operation (420x90) | Master | F2 |
+| --- | ---: | ---: |
+| `PaintCx::replace_cells`, every row | 223 | 214 |
+| Direct paint into a reset frame | 225 | 214 |
+| Record a picture | 361 | 342 |
+| Replay through cells into a reset frame | 23.8 | 21.0 |
+| Replay through operations into a reset frame | 246 | 241 |
+| 300 cards of 20x6: replay | 62.7 | 64.7 |
+| Picture cache: 300 cards pan, cached | 103 | 100 |
+| Resample: downscale 0.5, Braille | 4,721 | 4,319 |
+| Resample: rotate 0.2 rad | 1,867 | 1,816 |
+| Resample: upscale 2x | 1,108 | 1,091 |
+| Resample: half-cell offset | 1,382 | 1,238 |
+
+Medians move both ways by up to about 10% between runs of the same build on this machine; no
+operation is slower in its best run beyond that, including the resampler, which now evaluates one
+projection per sample where it added the origin by hand (the same operations, in the same
+order).
+
+**Plane** (`plane_bench`, two alternating runs each): frame digests, allocations and bytes are
+identical at every zoom; the lower of the two runs' median frame times (ms):
+
+| Zoom | Master slice | F2 slice | Master source | F2 source |
+| --- | ---: | ---: | ---: | ---: |
+| 0.01 | 1.14 | 1.16 | 1.14 | 1.17 |
+| 0.1 | 2.85 | 2.53 | 2.49 | 2.63 |
+| 0.3 | 2.95 | 2.83 | 2.82 | 2.60 |
+| 1.0 | 1.27 | 1.49 | 1.33 | 1.24 |
+
+**Parity.** No committed snapshot changed: the frame snapshot suites, every
+`check_picture_replay` scene, the plane parity fixtures and the resampler's golden frames pass
+unchanged. New tests check that whole-cell offsets evaluate exactly as the origin arithmetic they
+replace, that a pivot evaluates as the camera's formulas, that composed parts agree with their
+combined matrix, that the plane camera's projection equals `to_screen` and `to_world` bit for
+bit, that `ProjectedBounds::new` is bit for bit the earlier formula, that `paint_projected`
+equals drawing a recording of the paint through the same projection, and that event contexts
+below a projection route every visible cell to the local cell it shows and find the hit regions
+the resampler registered.
 
 ## F3: pictures
 
