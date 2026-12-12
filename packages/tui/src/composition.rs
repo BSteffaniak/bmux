@@ -20,10 +20,9 @@ use crate::style::Style;
 use crate::text::{Line, Text, TextWrap, TextWrapGeometry};
 use crate::text_block::Alignment;
 
-fn stable_revision(hash: impl FnOnce(&mut std::collections::hash_map::DefaultHasher)) -> u64 {
-    let mut state = std::collections::hash_map::DefaultHasher::new();
-    hash(&mut state);
-    state.finish()
+/// A revision of what `hash` writes, the same in every process (see [`crate::fingerprint`]).
+fn stable_revision(hash: impl FnOnce(&mut crate::fingerprint::Fingerprint)) -> u64 {
+    crate::fingerprint::fingerprint(hash)
 }
 
 fn event_single_child(

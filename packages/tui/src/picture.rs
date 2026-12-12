@@ -349,11 +349,9 @@ impl Picture {
             let y = a.bounds.y + u16::try_from(row).unwrap_or(u16::MAX);
             let runs = &a.cover_runs[a.cover_rows[row] as usize..a.cover_rows[row + 1] as usize];
             for run in runs {
-                for x in run.start..run.end {
-                    let point = crate::geometry::Point::new(x, y);
-                    if a.raster.get(point) != b.raster.get(point) {
-                        return false;
-                    }
+                let start = crate::geometry::Point::new(run.start, y);
+                if !a.raster.same_run(&b.raster, start, run.end - run.start) {
+                    return false;
                 }
             }
         }

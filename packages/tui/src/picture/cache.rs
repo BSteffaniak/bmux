@@ -99,8 +99,11 @@
 //! recently drawn first (ties in identity order), until the rest fit. Any picture may be dropped
 //! at any time; no behaviour depends on a hit.
 
-use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
+
+use crate::fingerprint::Fingerprint;
+
+use id_map::IdMap;
 
 use super::{Picture, PictureBudget, ThroughDecline};
 use crate::component::{ComponentRevision, LayoutId, LayoutNode};
@@ -211,49 +214,9 @@ fn layout_fingerprint(layout: &LayoutNode) -> u64 {
             walk(&child.node, state);
         }
     }
-    let mut state = Fingerprint(0);
+    let mut state = Fingerprint::new();
     walk(layout, &mut state);
     state.finish()
-}
-
-/// A fast fixed-key hasher (multiply-rotate over 8-byte words): the same layout fingerprints
-/// the same in every process.
-struct Fingerprint(u64);
-
-impl Fingerprint {
-    const K: u64 = 0x517c_c1b7_2722_0a95;
-
-    const fn mix(&mut self, word: u64) {
-        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
-    }
-}
-
-impl Hasher for Fingerprint {
-    fn write(&mut self, bytes: &[u8]) {
-        let (chunks, rest) = bytes.as_chunks::<8>();
-        for chunk in chunks {
-            self.mix(u64::from_le_bytes(*chunk));
-        }
-        let mut word = [0; 8];
-        word[..rest.len()].copy_from_slice(rest);
-        self.mix(u64::from_le_bytes(word) ^ (rest.len() as u64) << 56);
-    }
-
-    fn write_u8(&mut self, value: u8) {
-        self.mix(u64::from(value));
-    }
-
-    fn write_u64(&mut self, value: u64) {
-        self.mix(value);
-    }
-
-    fn write_usize(&mut self, value: usize) {
-        self.mix(value as u64);
-    }
-
-    fn finish(&self) -> u64 {
-        self.0
-    }
 }
 
 /// What [`crate::paint::PaintCx::paint_retained`] does for one component.
@@ -265,8 +228,9 @@ pub(crate) enum CacheAction {
     Record,
     /// Paint it, recording through the frame, and compare with this picture.
     Confirm(Picture),
-    /// Draw this picture.
-    Draw(Picture),
+    /// Draw this picture (already counted as drawn; the second field is what
+    /// [`PictureCache::replay_declined`] restores when it cannot be).
+    Draw(Picture, u32),
 }
 
 #[derive(Debug)]
@@ -334,8 +298,8 @@ struct Source {
 #[derive(Debug, Default)]
 pub struct PictureCache {
     config: PictureCacheConfig,
-    entries: BTreeMap<LayoutId, Entry>,
-    sources: BTreeMap<LayoutId, Source>,
+    entries: IdMap<Entry>,
+    sources: IdMap<Source>,
     frame: u64,
     bytes: usize,
     stats: PictureCacheStats,
@@ -357,8 +321,8 @@ impl PictureCache {
     pub fn with_config(config: PictureCacheConfig) -> Self {
         Self {
             config,
-            entries: BTreeMap::new(),
-            sources: BTreeMap::new(),
+            entries: IdMap::new(),
+            sources: IdMap::new(),
             frame: 0,
             bytes: 0,
             stats: PictureCacheStats::default(),
@@ -379,7 +343,7 @@ impl PictureCache {
 
     /// The counters.
     #[must_use]
-    pub fn stats(&self) -> PictureCacheStats {
+    pub const fn stats(&self) -> PictureCacheStats {
         let mut stats = self.stats;
         stats.entries = self.entries.len() + self.sources.len();
         stats.bytes = self.bytes;
@@ -532,7 +496,7 @@ impl PictureCache {
     ) {
         let frame = self.frame;
         let max_bytes = self.config.max_bytes;
-        let source = self.sources.entry(id.clone()).or_insert_with(|| Source {
+        let source = self.sources.get_or_insert_with(id, || Source {
             key,
             layout,
             last_frame: frame,
@@ -595,22 +559,19 @@ impl PictureCache {
     ) -> (CacheAction, u64) {
         let frame = self.frame;
         let Some(entry) = self.entries.get_mut(id) else {
-            self.entries.insert(
-                id.clone(),
-                Entry {
-                    key,
-                    layout: None,
-                    streak: 1,
-                    last_frame: frame,
-                    picture: None,
-                    confirmations: 0,
-                    declined: false,
-                    recordings: 0,
-                    draws: 0,
-                    wasted: 0,
-                    untrusted: false,
-                },
-            );
+            self.entries.get_or_insert_with(id, || Entry {
+                key,
+                layout: None,
+                streak: 1,
+                last_frame: frame,
+                picture: None,
+                confirmations: 0,
+                declined: false,
+                recordings: 0,
+                draws: 0,
+                wasted: 0,
+                untrusted: false,
+            });
             self.stats.misses += 1;
             return (CacheAction::Paint, 0);
         };
@@ -648,7 +609,12 @@ impl PictureCache {
                 && !self.config.verify
                 && (whole || !picture.inner().reads_clip)
             {
-                CacheAction::Draw(picture.clone())
+                // Counted as drawn now, so a draw needs no second lookup; the rare replay that
+                // cannot be drawn exactly is taken back by `replay_declined`.
+                let (picture, wasted) = (picture.clone(), entry.wasted);
+                entry.note_draw();
+                self.stats.hits += 1;
+                CacheAction::Draw(picture, wasted)
             } else {
                 self.stats.misses += 1;
                 CacheAction::Paint
@@ -678,17 +644,15 @@ impl PictureCache {
         (action, fingerprint)
     }
 
-    /// The picture drawn for `id` was drawn.
-    pub(crate) fn drew(&mut self, id: &LayoutId) {
-        self.stats.hits += 1;
-        if let Some(entry) = self.entries.get_mut(id) {
-            entry.note_draw();
-        }
-    }
-
-    /// The picture for `id` could not be drawn exactly here; the component painted.
-    pub(crate) const fn replay_declined(&mut self) {
+    /// The picture [`CacheAction::Draw`] handed out for `id` (counted as drawn, its entry's
+    /// wasted recordings `wasted` before) could not be drawn exactly here; the component painted.
+    pub(crate) fn replay_declined(&mut self, id: &LayoutId, wasted: u32) {
+        self.stats.hits -= 1;
         self.stats.replay_declines += 1;
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.draws -= 1;
+            entry.wasted = wasted;
+        }
     }
 
     /// The recording [`CacheAction::Record`] asked for: keep the picture, or note that the key
@@ -774,5 +738,6 @@ impl PictureCache {
     }
 }
 
+mod id_map;
 #[cfg(test)]
 mod tests;

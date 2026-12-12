@@ -226,16 +226,11 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         let budget = cache.config().budget;
         match action {
             CacheAction::Paint => self.with_child_size(x, y, node.size, paint),
-            CacheAction::Draw(picture) => {
-                let drawn = self.draw_picture_cells(&picture, x, y).is_some();
-                if let Some(cache) = self.frame.picture_cache.as_deref_mut() {
-                    if drawn {
-                        cache.drew(&node.id);
-                    } else {
-                        cache.replay_declined();
+            CacheAction::Draw(picture, wasted) => {
+                if self.draw_picture_cells(&picture, x, y).is_none() {
+                    if let Some(cache) = self.frame.picture_cache.as_deref_mut() {
+                        cache.replay_declined(&node.id, wasted);
                     }
-                }
-                if !drawn {
                     self.with_child_size(x, y, node.size, paint);
                 }
             }

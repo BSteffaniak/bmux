@@ -24,6 +24,7 @@ pub mod composition;
 pub mod damage;
 pub mod embedded_surface;
 pub mod event;
+mod fingerprint;
 pub mod focus;
 pub mod frame;
 pub mod geometry;

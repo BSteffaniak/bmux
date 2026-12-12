@@ -1164,6 +1164,29 @@ impl Buffer {
     }
 
     /// The compact cell at `point`.
+    /// Whether the `len` cells along the row from `at` are the same cells in this buffer and in
+    /// `other` (as [`Self::get`] reads them). Cells stored alike are the same without resolving
+    /// them when neither names a table entry or both buffers share their tables; the rest are
+    /// compared resolved.
+    pub(crate) fn same_run(&self, other: &Self, at: Point, len: u16) -> bool {
+        let len = usize::from(len);
+        let (Some(mine), Some(theirs)) = (self.index(at), other.index(at)) else {
+            return self.get(at) == other.get(at);
+        };
+        let (Some(mine), Some(theirs)) = (
+            self.cells.get(mine..mine + len),
+            other.cells.get(theirs..theirs + len),
+        ) else {
+            return (at.x..at.x.saturating_add(u16::try_from(len).unwrap_or(u16::MAX)))
+                .all(|x| self.get(Point::new(x, at.y)) == other.get(Point::new(x, at.y)));
+        };
+        let shared = self.tables.same(&other.tables);
+        mine.iter().zip(theirs).all(|(a, b)| {
+            (a == b && (shared || !a.uses_tables()))
+                || CellRef::new(a, self.tables.get()) == CellRef::new(b, other.tables.get())
+        })
+    }
+
     pub(crate) fn raw(&self, point: Point) -> Option<Cell> {
         self.index(point)
             .and_then(|index| self.cells.get(index))
