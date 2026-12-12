@@ -3696,3 +3696,122 @@ mod tests {
         assert_eq!(ScrollView::capture_source_anchor(&state, &rows, 20), None);
     }
 }
+
+#[cfg(test)]
+mod picture_cache_tests {
+    use bmux_tui::component::{Component, Constraints, LayoutCx, LayoutNode, LogicalSize};
+    use bmux_tui::composition::TextBlock;
+    use bmux_tui::geometry::Rect;
+    use bmux_tui::paint::{LocalRect, PaintCx};
+    use bmux_tui::picture::cache::{PictureCacheConfig, PictureCacheStats};
+    use bmux_tui::terminal::Terminal;
+    use bmux_tui::text::Line;
+
+    use super::{ScrollViewComponent, ScrollViewState};
+
+    /// Content that declares no revision and paints the frame it is given.
+    struct Undeclared(usize);
+
+    impl Component for Undeclared {
+        fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+            LayoutNode::leaf(
+                "undeclared".into(),
+                LogicalSize::new(constraints.max_width(), 3),
+            )
+        }
+
+        fn paint(&self, _layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+            cx.write_line(
+                LocalRect::new(0, 1, 12, 1),
+                &Line::from(format!("frame {}", self.0)),
+            );
+        }
+    }
+
+    /// Frames of `view(frame)` drawn with [`PaintCx::paint_component`] under a ticker row that
+    /// changes every frame: the bytes written each frame and the cache counters.
+    fn frames<'a>(
+        cached: bool,
+        view: impl Fn(usize) -> ScrollViewComponent<'a>,
+    ) -> (Vec<Vec<u8>>, Option<PictureCacheStats>) {
+        let area = Rect::new(0, 0, 12, 5);
+        let mut terminal = Terminal::new(Vec::new(), area);
+        terminal.set_picture_cache(cached.then_some(PictureCacheConfig {
+            verify: false,
+            ..PictureCacheConfig::DEFAULT
+        }));
+        let mut written = Vec::new();
+        for frame in 0..24 {
+            let component = view(frame);
+            terminal
+                .draw(|cx| {
+                    cx.write_line(
+                        LocalRect::new(0, 0, 12, 1),
+                        &Line::from(format!("tick {frame}")),
+                    );
+                    cx.paint_component(&component, Rect::new(0, 1, 12, 4));
+                })
+                .expect("drawn");
+            written.push(std::mem::take(terminal.writer_mut()));
+        }
+        (written, terminal.picture_cache_stats())
+    }
+
+    /// A viewport over content that declares no revision is painted every frame: drawing it
+    /// from a picture of an earlier frame would show that frame's content.
+    #[test]
+    fn a_viewport_of_undeclared_content_is_never_drawn_from_a_picture() {
+        let view = |frame: usize| {
+            ScrollViewComponent::new(
+                "scroll",
+                LogicalSize::new(12, 4),
+                ScrollViewState::new(),
+                Undeclared(frame),
+            )
+        };
+        let (plain, _) = frames(false, view);
+        let (cached, stats) = frames(true, view);
+        assert_eq!(plain, cached, "the cache changes no byte written");
+        assert!(
+            !ScrollViewComponent::new(
+                "scroll",
+                LogicalSize::new(12, 4),
+                ScrollViewState::new(),
+                Undeclared(0),
+            )
+            .revision()
+            .is_declared()
+        );
+        let stats = stats.expect("a cache");
+        assert_eq!(stats.hits, 0, "{stats:?}");
+    }
+
+    /// A viewport over declared content follows its scroll offset: the same content scrolled
+    /// to another row is drawn from that offset's picture, never the previous one.
+    #[test]
+    fn a_viewport_of_declared_content_follows_its_scroll_offset() {
+        let text = bmux_tui::text::Text::from_lines(
+            (0..20)
+                .map(|row| Line::raw(format!("row {row:02}")))
+                .collect::<Vec<_>>(),
+        );
+        let view = |frame: usize| {
+            let mut state = ScrollViewState::new();
+            // Each offset is held for six frames, long enough to be recorded and drawn.
+            state.set_vertical_offset(u64::try_from(frame / 6 % 3).unwrap_or(0));
+            ScrollViewComponent::new(
+                "scroll",
+                LogicalSize::new(12, 4),
+                state,
+                TextBlock::new(text.clone()),
+            )
+        };
+        assert!(view(0).revision().is_declared());
+        let (plain, _) = frames(false, view);
+        let (cached, stats) = frames(true, view);
+        assert_eq!(plain, cached, "the cache changes no byte written");
+        let stats = stats.expect("a cache");
+        assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+        assert!(stats.hits > 0, "{stats:?}");
+    }
+}

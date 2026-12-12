@@ -3010,13 +3010,28 @@ mod tests {
         Vec<Vec<u8>>,
         Option<bmux_tui::picture::cache::PictureCacheStats>,
     ) {
+        ticked_list_with(items_revision, cached, 12, |_, _| {})
+    }
+
+    /// [`ticked_list`] over `frames` frames, `step` setting the caller's state before each frame
+    /// from its phase (the frame's index over six, so each state is held long enough to be
+    /// recorded and drawn). The items and their declared revision stay the same.
+    fn ticked_list_with(
+        items_revision: Option<u64>,
+        cached: bool,
+        frames: usize,
+        step: impl Fn(usize, &mut SelectableListState),
+    ) -> (
+        Vec<Vec<u8>>,
+        Option<bmux_tui::picture::cache::PictureCacheStats>,
+    ) {
         use bmux_tui::picture::cache::PictureCacheConfig;
         use bmux_tui::terminal::Terminal;
 
         let items: Vec<SelectableListItem> = (0..20)
             .map(|index| SelectableListItem::new(format!("i{index}"), format!("item {index}")))
             .collect();
-        let state = SelectableListState::new(Some(2));
+        let mut state = SelectableListState::new(Some(2));
         let area = Rect::new(0, 0, 20, 9);
         let mut terminal = Terminal::new(Vec::new(), area);
         terminal.set_picture_cache(cached.then_some(PictureCacheConfig {
@@ -3024,7 +3039,8 @@ mod tests {
             ..PictureCacheConfig::DEFAULT
         }));
         let mut written = Vec::new();
-        for frame in 0..12 {
+        for frame in 0..frames {
+            step(frame / 6, &mut state);
             let list = items_revision.map_or_else(
                 || SelectableList::new(&items),
                 |revision| SelectableList::new(&items).items_revision(revision),
@@ -3059,6 +3075,42 @@ mod tests {
             stats.hits >= without.hits + 8,
             "{stats:?} against {without:?}"
         );
+    }
+
+    /// Selection, hover, focus and scroll change what the rows paint but not the items, so
+    /// under one declared items revision every one of them must reach the rows' revision: a
+    /// picture of the previous state drawn instead would change the bytes written.
+    #[test]
+    fn item_rows_under_one_items_revision_follow_selection_hover_focus_and_scroll() {
+        type Step = fn(usize, &mut SelectableListState);
+        let steps: [(&str, Step); 5] = [
+            ("selection", |phase, state| {
+                state.set_selected(Some(phase % 3));
+            }),
+            ("hover", |phase, state| state.hovered = Some(phase % 3)),
+            ("focused item", |phase, state| {
+                state.interaction.focused = true;
+                state.set_focused(Some(phase % 3));
+            }),
+            ("control focus", |phase, state| {
+                state.interaction.focused = phase % 2 == 0;
+                state.set_focused(Some(2));
+            }),
+            ("scroll", |phase, state| {
+                state.set_selected(None);
+                state.set_vertical_scroll(u64::try_from(phase % 4).unwrap_or(0));
+            }),
+        ];
+        let (still, _) = ticked_list_with(Some(1), false, 24, |_, _| {});
+        for (name, step) in steps {
+            let (plain, _) = ticked_list_with(Some(1), false, 24, step);
+            assert_ne!(plain, still, "{name}: the state change shows");
+            let (cached, stats) = ticked_list_with(Some(1), true, 24, step);
+            assert_eq!(plain, cached, "{name}: the cache changes no byte written");
+            let stats = stats.expect("a cache");
+            assert_eq!(stats.revision_mismatches, 0, "{name}: {stats:?}");
+            assert!(stats.hits > 0, "{name}: some frame is drawn: {stats:?}");
+        }
     }
 }
 

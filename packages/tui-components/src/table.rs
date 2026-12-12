@@ -1875,7 +1875,7 @@ mod tests {
     use bmux_tui::hit::HitRole;
     use bmux_tui::paint::{LocalRect, PaintCx};
     use bmux_tui::prelude::{Line, Span};
-    use bmux_tui::style::{Color, Style};
+    use bmux_tui::style::{Color, Modifier, Style};
 
     use crate::scroll_view::ScrollView;
     use crate::scrollbar_layout::ScrollbarAxisLayoutMode;
@@ -3092,13 +3092,41 @@ mod tests {
         Vec<Vec<u8>>,
         Option<bmux_tui::picture::cache::PictureCacheStats>,
     ) {
+        ticked_table_with(rows_revision, cached, 12, |_, _| {})
+    }
+
+    /// [`ticked_table`] over `frames` frames, `step` setting the caller's state before each frame
+    /// from its phase (the frame's index over six, so each state is held long enough to be
+    /// recorded and drawn). The rows and their declared revision stay the same.
+    fn ticked_table_with(
+        rows_revision: Option<u64>,
+        cached: bool,
+        frames: usize,
+        step: impl Fn(usize, &mut TableState),
+    ) -> (
+        Vec<Vec<u8>>,
+        Option<bmux_tui::picture::cache::PictureCacheStats>,
+    ) {
         use bmux_tui::picture::cache::PictureCacheConfig;
 
-        let columns = [TableColumn::new("Name"), TableColumn::new("Size")];
+        // Wider than the area, so a horizontal scroll shows; styles by modifier, which the
+        // test terminal writes whatever its colors.
+        let columns = [
+            TableColumn::new("Name").fixed(16),
+            TableColumn::new("Size").fixed(12),
+        ];
+        let styles = TableStyles {
+            selected: Style::new().add_modifier(Modifier::BOLD),
+            selected_column: Style::new().add_modifier(Modifier::ITALIC),
+            selected_cell: Style::new().add_modifier(Modifier::REVERSED),
+            hovered: Style::new().add_modifier(Modifier::UNDERLINE),
+            ..TableStyles::default()
+        };
+        let focus = Style::new().add_modifier(Modifier::CROSSED_OUT);
         let rows: Vec<TableRow> = (0..20)
             .map(|index| TableRow::new([format!("row {index}").as_str(), "12 KB"]))
             .collect();
-        let state = TableState::default();
+        let mut state = TableState::default();
         let area = Rect::new(0, 0, 24, 9);
         let mut terminal = bmux_tui::terminal::Terminal::new(Vec::new(), area);
         terminal.set_picture_cache(cached.then_some(PictureCacheConfig {
@@ -3106,11 +3134,15 @@ mod tests {
             ..PictureCacheConfig::DEFAULT
         }));
         let mut written = Vec::new();
-        for frame in 0..12 {
-            let table = rows_revision.map_or_else(
-                || Table::new(&columns, &rows),
-                |revision| Table::new(&columns, &rows).rows_revision(revision),
-            );
+        for frame in 0..frames {
+            step(frame / 6, &mut state);
+            let table = Table::new(&columns, &rows)
+                .styles(styles)
+                .focus_style(focus);
+            let table = match rows_revision {
+                Some(revision) => table.rows_revision(revision),
+                None => table,
+            };
             terminal
                 .draw(|cx| {
                     cx.write_line(
@@ -3141,6 +3173,45 @@ mod tests {
             stats.hits >= without.hits + 8,
             "{stats:?} against {without:?}"
         );
+    }
+
+    /// Selection, the selected column, hover, focus and scroll change what the body paints but
+    /// not the rows, so under one declared rows revision every one of them must reach the
+    /// body's revision: a picture of the previous state drawn instead would change the bytes
+    /// written.
+    #[test]
+    fn body_rows_under_one_rows_revision_follow_selection_hover_focus_and_scroll() {
+        type Step = fn(usize, &mut TableState);
+        let steps: [(&str, Step); 6] = [
+            ("selection", |phase, state| {
+                state.set_selected(Some(phase % 3));
+            }),
+            ("selected column", |phase, state| {
+                state.set_selected(Some(1));
+                state.set_selected_column(Some(phase % 2));
+            }),
+            ("hover", |phase, state| state.hovered = Some(phase % 3)),
+            ("focus", |phase, state| {
+                state.set_selected(Some(1));
+                state.set_focused(phase % 2 == 0);
+            }),
+            ("scroll", |phase, state| {
+                state.set_scroll(u64::try_from(phase % 4).unwrap_or(0));
+            }),
+            ("horizontal scroll", |phase, state| {
+                state.set_horizontal_scroll(u64::try_from(phase % 3).unwrap_or(0));
+            }),
+        ];
+        let (still, _) = ticked_table_with(Some(1), false, 24, |_, _| {});
+        for (name, step) in steps {
+            let (plain, _) = ticked_table_with(Some(1), false, 24, step);
+            assert_ne!(plain, still, "{name}: the state change shows");
+            let (cached, stats) = ticked_table_with(Some(1), true, 24, step);
+            assert_eq!(plain, cached, "{name}: the cache changes no byte written");
+            let stats = stats.expect("a cache");
+            assert_eq!(stats.revision_mismatches, 0, "{name}: {stats:?}");
+            assert!(stats.hits > 0, "{name}: some frame is drawn: {stats:?}");
+        }
     }
 }
 
