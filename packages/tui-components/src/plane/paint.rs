@@ -197,7 +197,13 @@ struct Visible<'i> {
     item: PlaneItem<'i>,
     level: DetailLevel,
     content: Option<usize>,
+    /// The zoom its level was chosen at: the camera's, times the detail scale when set.
+    zoom: f64,
 }
+
+/// How large a region of the plane is drawn relative to the plane's own zoom, by item
+/// rectangle (see [`Plane::detail_scale`]).
+pub type DetailScale<'a> = &'a dyn Fn(&WorldRect) -> f64;
 
 /// Buffers a plane's paint reuses frame after frame.
 ///
@@ -289,6 +295,7 @@ pub struct Plane<'a, S: PlaneItems + ?Sized> {
     hit_prefix: &'a str,
     focused: Option<ItemId>,
     thumbnails: &'a dyn ThumbnailRenderer,
+    detail_scale: Option<DetailScale<'a>>,
 }
 
 impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
@@ -312,7 +319,35 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             hit_prefix: "plane",
             focused: None,
             thumbnails: &ProjectedPictures,
+            detail_scale: None,
         }
+    }
+
+    /// Return this frame choosing each item's detail level at the plane's zoom times
+    /// `scale(rect)` instead of at its zoom: for a plane drawn through a projection that does
+    /// not draw every region at one size (a plane on a tilted surface in perspective, where
+    /// near items are drawn larger than far ones), so near items are drawn in detail and far
+    /// ones coarser. `scale` gets the item's world rectangle and returns how many screen cells
+    /// one of the plane's cells there finally covers (1 where it is drawn as the plane paints
+    /// it); a non-finite or negative answer is 0 (the item is a point). Only the level changes:
+    /// items are still painted where the camera puts them. Without it (the default) the zoom
+    /// is used as it is.
+    #[must_use]
+    pub const fn detail_scale(mut self, scale: DetailScale<'a>) -> Self {
+        self.detail_scale = Some(scale);
+        self
+    }
+
+    /// The zoom an item at `rect` takes its detail level at.
+    fn detail_zoom(&self, rect: &WorldRect, zoom: f64) -> f64 {
+        self.detail_scale.map_or(zoom, |scale| {
+            let scale = scale(rect);
+            if scale.is_finite() && scale > 0.0 {
+                zoom * scale
+            } else {
+                0.0
+            }
+        })
     }
 
     /// Return this frame drawing `item`'s live content as focused (see
@@ -521,7 +556,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             let (sx, sy) = state.to_screen(n.x, n.y);
             let (ex, ey) = state.to_screen(n.x + n.width, n.y + n.height);
             // Pills are one row, centred.
-            let rows = n.height * zoom;
+            let rows = n.height * v.zoom;
             let pill = if v.content.is_some() {
                 v.level == DetailLevel::Label
             } else {
@@ -579,6 +614,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             let Some(item) = self.items.item(id) else {
                 continue;
             };
+            let zoom = self.detail_zoom(&item.rect, zoom);
             let (level, content) = match self.items.content(id) {
                 None => (detail.level(item.rect.width, item.rect.height, zoom), None),
                 Some(content) => {
@@ -596,6 +632,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
                 item,
                 level,
                 content,
+                zoom,
             });
         }
         (visible, contents)

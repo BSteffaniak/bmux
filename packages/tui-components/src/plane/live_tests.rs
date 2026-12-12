@@ -1026,3 +1026,42 @@ fn verified_thumbnails_record_every_frame_and_find_no_mismatch() {
         assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
     }
 }
+
+/// Every item drawn at the plane's size.
+const fn one(_: &WorldRect) -> f64 {
+    1.0
+}
+
+/// Items right of x = 10 drawn at a fifth of the plane's size (far away).
+fn receding(rect: &WorldRect) -> f64 {
+    if rect.x > 10.0 { 0.2 } else { 1.0 }
+}
+
+/// A scale that makes no sense.
+const fn nonsense(_: &WorldRect) -> f64 {
+    f64::NAN
+}
+
+#[test]
+fn a_detail_scale_chooses_levels_per_item() {
+    let items = Items::new();
+    let mut plain = state_at(35.0, 5.0, 1.0);
+    let unscaled = paint(&items, &mut plain);
+    // A scale of one everywhere changes nothing.
+    let mut state = state_at(35.0, 5.0, 1.0);
+    let same = paint_with(&items, &mut state, |plane| plane.detail_scale(&one));
+    assert_eq!(text(&same.buffer), text(&unscaled.buffer));
+    assert_eq!(same.buffer, unscaled.buffer);
+    assert_eq!(same.hits, unscaled.hits);
+    assert_eq!(same.paint.live, unscaled.paint.live);
+    // The far item (right) drawn at a fifth of its size: no longer live, a label; the near
+    // one (left) still live. A nonsense scale makes an item a point.
+    let mut state = state_at(35.0, 5.0, 1.0);
+    let scaled = paint_with(&items, &mut state, |plane| plane.detail_scale(&receding));
+    let live: Vec<ItemId> = scaled.paint.live.iter().map(|l| l.id).collect();
+    assert_eq!(live, vec![ItemId(1)]);
+    assert_eq!(scaled.paint.live[0].level, DetailLevel::Live);
+    let mut state = state_at(35.0, 5.0, 1.0);
+    let points = paint_with(&items, &mut state, |plane| plane.detail_scale(&nonsense));
+    assert_eq!(points.paint.live, Vec::new());
+}

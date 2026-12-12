@@ -106,7 +106,7 @@ pub use live::{
     ThumbnailRenderer,
 };
 pub use overview::{OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout};
-pub use paint::{InitialFraming, Plane, PlaneOptions, PlanePaint, PlaneScratch};
+pub use paint::{DetailScale, InitialFraming, Plane, PlaneOptions, PlanePaint, PlaneScratch};
 pub use styles::{
     OverviewStyles, PlaneCues, PlanePalette, PlaneStyles, ZoomControlStyles, blend, tint,
 };
