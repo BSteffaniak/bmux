@@ -138,3 +138,5 @@ pub mod uniform_list;
 pub mod virtual_list;
 #[cfg(feature = "world")]
 pub mod world;
+#[cfg(all(test, feature = "all"))]
+mod world_bench;
