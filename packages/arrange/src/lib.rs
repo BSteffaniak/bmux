@@ -40,6 +40,18 @@
 //! share one grid. Coordinates are abstract world units; the caller decides
 //! how big a unit is.
 //!
+//! # Arranging a changing input
+//!
+//! [`arrange`] lays out from scratch, so adding one item can reorder
+//! layers and repack components. For an input that grows over time (a
+//! live task graph), [`arrange_with`] takes [`Hints`]: the previous
+//! [`Arrangement`] and items pinned at positions chosen by hand. Items
+//! placed before keep their layer (unless a new link needs it further
+//! along) and their order within each layer, components stay where they
+//! were, new components are appended below, and pinned items stand where
+//! they are pinned. [`Arranger`] keeps the history and the pins for you;
+//! [`Arranger::rearrange`] (or [`arrange`]) is the full re-arrange.
+//!
 //! # Connector routes
 //!
 //! [`Connector::points`] runs from the upstream item's far side to the
@@ -74,12 +86,14 @@
 //! ```
 
 mod arrange;
+mod hints;
 mod input;
 mod labels;
 mod layers;
 mod output;
 
-pub use arrange::arrange;
+pub use arrange::{arrange, arrange_with};
+pub use hints::{Arranger, Hints};
 pub use input::{Direction, Input, InputKey, Item, Options, Size};
 pub use labels::unique_suffix_labels;
 pub use output::{Arrangement, Connector, Fold, Placement, Reach, Rect, Region};

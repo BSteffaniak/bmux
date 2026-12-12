@@ -24,13 +24,30 @@ pub struct Context<'a, K> {
     pub options: Options,
     /// Which axis is the flow.
     pub direction: Direction,
+    /// Per local id, the layer and the order across the flow (a rank among
+    /// every item placed before) of items that were placed before: layers
+    /// are kept as floors and the order of these items in each layer is
+    /// kept. `None` arranges from scratch.
+    pub prior: Option<&'a [Option<(usize, f64)>]>,
 }
 
 impl<K: Ord> Context<'_, K> {
     const fn key(&self, l: usize) -> &K {
         self.sort_keys[l]
     }
+
+    /// The previous layer and rank of local id `l`.
+    fn prior(&self, l: usize) -> Option<(usize, f64)> {
+        self.prior.and_then(|p| p[l])
+    }
 }
+
+/// The least gap kept between the fitted keys of items whose order is kept.
+const KEPT_ORDER_GAP: f64 = 1e-6;
+
+/// The initial rank of an item placed for the first time: after every
+/// previous item's rank.
+const NEW_RANK: f64 = 1e12;
 
 /// A laid-out component (or the grid of unlinked items) at its own origin,
 /// in world coordinates.
@@ -42,6 +59,9 @@ pub struct Block {
     pub width: f64,
     pub height: f64,
     pub grid: bool,
+    /// Its top-left corner in its own coordinates: `(0, 0)` for a block laid
+    /// out here, the previous corner for a component placed as before.
+    pub origin: (f64, f64),
     /// The zone keys of its first item, for ordering.
     pub zones: Vec<usize>,
     /// Its first item (local id; local ids follow id order).
@@ -79,7 +99,23 @@ pub fn layout_component<K: Ord>(
     let mut state = vec![0u8; m]; // 0 new, 1 on stack, 2 done
     let mut dag: Vec<(usize, usize, bool)> = Vec::new(); // (from, to, reversed)
     let mut roots: Vec<usize> = (0..m).collect();
-    roots.sort_by(|a, b| ctx.key(members[*a]).cmp(ctx.key(members[*b])));
+    let stable = ctx.prior.is_some();
+    if stable {
+        // Items placed before first, in their previous layer and order.
+        let order = |v: usize| {
+            ctx.prior(members[v])
+                .map_or((1, 0, 0.0), |(l, r)| (0, l, r))
+        };
+        roots.sort_by(|a, b| {
+            let (oa, ob) = (order(*a), order(*b));
+            (oa.0, oa.1)
+                .cmp(&(ob.0, ob.1))
+                .then(oa.2.total_cmp(&ob.2))
+                .then_with(|| ctx.key(members[*a]).cmp(ctx.key(members[*b])))
+        });
+    } else {
+        roots.sort_by(|a, b| ctx.key(members[*a]).cmp(ctx.key(members[*b])));
+    }
     for root in roots {
         if state[root] != 0 {
             continue;
@@ -128,18 +164,34 @@ pub fn layout_component<K: Ord>(
         }
     }
     let mut layer = vec![0usize; m];
+    if stable {
+        // Previous layers are floors: an item moves further along only when
+        // an upstream item needs it to.
+        for (v, l) in layer.iter_mut().enumerate() {
+            *l = ctx.prior(members[v]).map_or(0, |(l, _)| l);
+        }
+    }
     for v in &topo {
         for w in &succs[*v] {
             layer[*w] = layer[*w].max(layer[*v] + 1);
         }
     }
     // Pull sources (and chains of single-parent ancestors) toward their
-    // dependents: walk in reverse topological order.
+    // dependents: walk in reverse topological order. Items placed before
+    // keep their layer.
     for v in topo.iter().rev() {
         if preds[*v].is_empty()
+            && !(stable && ctx.prior(members[*v]).is_some())
             && let Some(min_child) = succs[*v].iter().map(|w| layer[*w]).min()
         {
             layer[*v] = min_child.saturating_sub(1);
+        }
+    }
+    if stable {
+        // Start at layer 0 (previous layers of removed items may leave a gap).
+        let lowest = layer.iter().copied().min().unwrap_or(0);
+        for l in &mut layer {
+            *l -= lowest;
         }
     }
 
@@ -217,6 +269,13 @@ pub fn layout_component<K: Ord>(
         {
             rank_of[*v] = r as f64;
         }
+        if stable {
+            // Items placed before start in their previous order, new ones
+            // after them.
+            rank_of[*v] = ctx
+                .prior(members[*v])
+                .map_or(NEW_RANK + rank_of[*v], |(_, r)| r);
+        }
     }
     for v in m..verts.len() {
         rank_of[v] = rank_of[verts[v].preds[0]] + 0.5;
@@ -224,10 +283,28 @@ pub fn layout_component<K: Ord>(
     for (v, vert) in verts.iter().enumerate() {
         layers[vert.layer].push(v);
     }
-    for layer in &mut layers {
-        layer.sort_by(|a, b| rank_of[*a].total_cmp(&rank_of[*b]));
-    }
+    // A vertex's previous rank, when its order is kept.
+    let kept = |v: usize| -> Option<f64> {
+        verts[v]
+            .real
+            .and_then(|r| ctx.prior(members[r]))
+            .map(|(_, r)| r)
+    };
     let mut pos = vec![0usize; verts.len()];
+    if stable {
+        for (i, v) in (0..verts.len()).enumerate() {
+            pos[v] = i;
+        }
+        for layer in &mut layers {
+            let mut keyed: Vec<(f64, usize)> = layer.iter().map(|v| (rank_of[*v], *v)).collect();
+            sort_zoned_kept(&mut keyed, &zones_of, &pos, &kept);
+            *layer = keyed.into_iter().map(|(_, v)| v).collect();
+        }
+    } else {
+        for layer in &mut layers {
+            layer.sort_by(|a, b| rank_of[*a].total_cmp(&rank_of[*b]));
+        }
+    }
     let set_pos = |layers: &Vec<Vec<usize>>, pos: &mut Vec<usize>| {
         for layer in layers {
             for (i, v) in layer.iter().enumerate() {
@@ -266,7 +343,11 @@ pub fn layout_component<K: Ord>(
                     (bary, *v)
                 })
                 .collect();
-            sort_zoned(&mut keyed, &zones_of, &pos);
+            if stable {
+                sort_zoned_kept(&mut keyed, &zones_of, &pos, &kept);
+            } else {
+                sort_zoned(&mut keyed, &zones_of, &pos);
+            }
             layers[l] = keyed.into_iter().map(|(_, v)| v).collect();
             for (i, v) in layers[l].iter().enumerate() {
                 pos[*v] = i;
@@ -422,6 +503,7 @@ pub fn layout_component<K: Ord>(
         width,
         height,
         grid: false,
+        origin: (0.0, 0.0),
         zones: ctx.zone_keys[first].clone(),
         first,
     }
@@ -452,6 +534,67 @@ fn sort_zoned<'z>(
         for d in 0..depth {
             order = order
                 .then(mean(d, za[d]).total_cmp(&mean(d, zb[d])))
+                .then(za[d].cmp(&zb[d]));
+        }
+        order
+            .then(a.0.total_cmp(&b.0))
+            .then(pos[a.1].cmp(&pos[b.1]))
+    });
+}
+
+/// [`sort_zoned`], keeping the order of vertices with a previous rank
+/// (`kept`): their barycenters are first fitted, in previous order, to the
+/// nearest strictly increasing sequence, and a zone holding any of them is
+/// ordered by the first of them rather than by its members' mean. Other
+/// vertices fall between them by barycenter.
+///
+/// The kept order survives whenever it already keeps every zone contiguous
+/// (as a previous arrangement with contiguous zones does).
+fn sort_zoned_kept<'z>(
+    keyed: &mut [(f64, usize)],
+    zones_of: &dyn Fn(usize) -> &'z [usize],
+    pos: &[usize],
+    kept: &dyn Fn(usize) -> Option<f64>,
+) {
+    let mut fixed: Vec<(f64, usize)> = keyed
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, v))| kept(*v).map(|r| (r, i)))
+        .collect();
+    fixed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    if !fixed.is_empty() {
+        let desired: Vec<(f64, f64)> = fixed.iter().map(|(_, i)| (keyed[*i].0, 1.0)).collect();
+        let gaps = vec![KEPT_ORDER_GAP; fixed.len() - 1];
+        for ((_, i), fitted) in fixed.iter().zip(place_ordered(&desired, &gaps)) {
+            keyed[*i].0 = fitted;
+        }
+    }
+    let depth = keyed.first().map_or(0, |(_, v)| zones_of(*v).len());
+    // Per depth and zone: (first kept key, sum of keys, count).
+    let mut zone_keys: Vec<BTreeMap<usize, (f64, f64, f64)>> = vec![BTreeMap::new(); depth];
+    for (bary, v) in keyed.iter() {
+        let is_kept = kept(*v).is_some();
+        for (d, zone) in zones_of(*v).iter().enumerate() {
+            let e = zone_keys[d]
+                .entry(*zone)
+                .or_insert((f64::INFINITY, 0.0, 0.0));
+            if is_kept {
+                e.0 = e.0.min(*bary);
+            }
+            e.1 += bary;
+            e.2 += 1.0;
+        }
+    }
+    let zone_key = |d: usize, k: usize| {
+        let (first, sum, n) = zone_keys[d][&k];
+        if first.is_finite() { first } else { sum / n }
+    };
+    keyed.sort_by(|a, b| {
+        let (za, zb) = (zones_of(a.1), zones_of(b.1));
+        let mut order = std::cmp::Ordering::Equal;
+        for d in 0..depth {
+            order = order
+                .then(zone_key(d, za[d]).total_cmp(&zone_key(d, zb[d])))
                 .then(za[d].cmp(&zb[d]));
         }
         order

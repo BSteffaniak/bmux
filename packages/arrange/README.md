@@ -20,6 +20,14 @@ lay out in the background and drop superseded results, and
 `unique_suffix_labels` names each item by the fewest trailing path segments
 that tell it apart.
 
+For an input that changes over time, `arrange_with` takes `Hints` (the
+previous arrangement and items pinned by hand) and keeps what was placed
+before stable: layers (unless a new link needs an item further along),
+order within each layer, and component positions, with new components
+appended below; an unchanged component is placed exactly as before.
+`Arranger` keeps the history and the pins between calls, and
+`Arranger::rearrange` lays out from scratch again.
+
 The output is deterministic: ordered collections only, and no platform math
 library calls. The tests pin it bit for bit against the layout this crate
 was generalized from (see `tests/parity.rs`).
