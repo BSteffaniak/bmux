@@ -34,6 +34,7 @@ switchy_async = { workspace = true, features = [
     "sync",
     "util",
 ] }
+switchy_connect = { workspace = true, features = ["serde"] }
 switchy_digest = { workspace = true }
 switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native"] }
@@ -65,7 +66,6 @@ windows-sys = { workspace = true, features = [
 bmux_plugin_runtime = { workspace = true }
 bmux_plugin_test    = { workspace = true }
 bmux_test_support   = { workspace = true }
-switchy_connect     = { workspace = true, features = ["serde"] }
 switchy_fs          = { workspace = true, features = ["std"] }
 switchy_p2p         = { workspace = true, features = ["serde"] }
 tokio               = { workspace = true, features = ["macros", "rt-multi-thread"] }
