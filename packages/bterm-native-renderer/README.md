@@ -87,6 +87,61 @@ baseline
 adjustment); this does not alter allocation, selection, images, cursor or IME
 bounds.
 
+## Native pictures
+
+The renderer draws projected pictures itself: `NativeRenderer::picture_capabilities()`
+(the constant `PICTURE_CAPABILITIES`) is `NativeProjections::Projective` with no
+pixel fallback. Whoever prepares its frames hands that declaration to the frame
+authority, explicitly: `PresentationState::set_picture_capabilities` for a
+caller-owned state, or `NativeAttachHost::set_picture_capabilities` for the
+attachment bterm hosts (bterm does this when it starts the attachment). A frame
+prepared for it lists each projected draw in
+`PreparedPresentation::native_pictures()`, beside the resampled fallback cells.
+
+For each native picture, in paint order after the cell grid:
+
+- The picture's cells are rendered into an offscreen texture of the window's
+  format at the window's cell metrics, with the same glyph rasters, atlas and
+  quads as the cell grid: cells the picture replaces outright draw background
+  and glyph, cells it draws over only the glyph, the rest stay transparent.
+  Textures are kept in a least-recently-used set keyed by
+  `NativePicture::same_picture` (the recording, or one of the same paint) and
+  the cell metrics, bounded to 32 textures and 64 MiB (32 MiB each, 4096 pixels
+  a side); a pan reuses the texture, and a texture is never evicted during a
+  frame that draws it. A frame that fails drops the textures it rendered; a font
+  or DPI change drops them all.
+- The draw is one homography: geometry is its shown cells (`visible()` minus
+  `hidden()`, minus retained local grids drawn over the root), clipped like every
+  other quad, and the fragment shader maps each pixel centre back into the
+  texture through the inverse projection, so sampling is perspective correct per
+  pixel. Pixels behind a projective horizon or outside the picture draw nothing,
+  and the fallback cell under them shows.
+- Root images are drawn around it by `image_boundary()`: those contributed
+  before the draw below it, the rest above, in their usual order.
+- Damage: a frame compares its draws with the committed frame's
+  (`NativePicture::same_draw`); a moved, removed, added or newly covered draw
+  repaints the visible cells of both, and other damage inside a draw redraws it
+  clipped to that damage.
+
+A frame without native pictures takes the unchanged path: one atlas draw, the
+same vertices, no picture pipeline (it is created on first use). The
+end-to-end tests (`src/native_render_tests.rs`) run the whole renderer on an
+offscreen adapter without a window and are skipped where there is none.
+
+See it with the resample showcase's scene presented natively (`n` toggles the
+cell resampler; `--measure` prints frame times for both):
+
+```sh
+cargo run --release -p bterm_native_renderer --example native_picture_showcase
+```
+
+Known limits: a native draw inside a resampled picture is flattened (the outer
+draw shows its fallback cells); edge cells that the projected bounds cover only
+in part keep their fallback outside the quad, so a fringe of cell-aligned
+fallback can show along the edges; textures are rendered at the window's cell
+metrics (no mipmaps), so heavy magnification is soft and heavy minification
+aliases.
+
 ## Coordinator quality/performance validation
 
 Run in the Nix/direnv development shell after integration (this lane does not

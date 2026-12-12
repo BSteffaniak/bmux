@@ -199,6 +199,16 @@ cargo run -p bmux_tui_components --example resample_showcase \
   --features table,chart,source-viewer,text-view
 ```
 
+The same scene runs in a bterm window, where the projected picture is drawn
+natively by the GPU renderer (a perspective-correct textured quad at pixel
+resolution, over the resampled cells a terminal shows); it starts spinning in
+perspective, `n` toggles between native drawing and the cell resampler, and the
+other keys are the showcase's:
+
+```sh
+cargo run --release -p bterm_native_renderer --example native_picture_showcase
+```
+
 `tests/resample_showcase_frames.rs` drives the scene
 (`examples/resample_showcase/scene.rs`) and snapshots the identity, half
 scale, a 30 degree rotation, the perspective tilt, and a click through the

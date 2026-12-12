@@ -232,6 +232,21 @@ for the explicitly bounded initial occlusion handling described below. No
 successful CSV is emitted until all requested samples succeed. No target is
 silently substituted.
 
+### Native picture frames
+
+`packages/bterm-native-renderer/examples/native_picture_showcase.rs --measure`
+presents the resample showcase's live component through fixed projections
+(uniform scale, a 30 degree rotation, a perspective tilt, and both), each for
+10 warmup and 60 measured frames drawn natively and then resampled into cells,
+and prints the medians as CSV: `paint_ms` (paint, record and resample) and
+`render_ms` (renderer CPU and GPU wait, excluding surface acquisition and the
+present call). Measurements are in the plan's F7 section.
+
+```sh
+nix develop --command cargo run --locked --release \
+  -p bterm_native_renderer --example native_picture_showcase -- --measure
+```
+
 ### Native startup and rejected acquisitions
 
 The platform creates a hidden window and only calls `set_visible(true)`

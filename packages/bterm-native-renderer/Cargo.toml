@@ -23,9 +23,23 @@ switchy_error_derive  = { workspace = true }
 wgpu                  = { workspace = true }
 
 [dev-dependencies]
+# The native picture showcase presents the resample showcase's scene and keys.
+bmux_keyboard = { workspace = true }
+bmux_tui_components = { workspace = true, features = [
+    "chart",
+    "source-viewer",
+    "table",
+    "text-view",
+] }
 # The workload example opens a real window to draw into.
 bterm_native_platform = { workspace = true, features = ["renderer-adapter"] }
 
 [features]
 default          = []
 fail-on-warnings = ["bmux_tui/fail-on-warnings"]
+
+[package.metadata.cargo-machete]
+ignored = [
+    # Used by the showcase scene the native picture example includes by path.
+    "bmux_tui_components",
+]
