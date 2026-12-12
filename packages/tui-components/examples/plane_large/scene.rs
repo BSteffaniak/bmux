@@ -365,7 +365,7 @@ impl LargePlane {
                 overview: None,
                 zoom_control: None,
                 framed: false,
-                expanded: None,
+                expanded: Vec::new(),
                 live: Vec::new(),
             },
             box_mode: false,
@@ -549,11 +549,10 @@ impl LargePlane {
         {
             mouse.modifiers.ctrl = true;
         }
-        let expanded: Vec<_> = self.painted.expanded.into_iter().collect();
         let context = PlaneInputContext::new(&self.board.plane.index)
             .overview(self.painted.overview.as_ref())
             .selected(self.board.primary)
-            .expanded(&expanded);
+            .expanded(&self.painted.expanded);
         let response = self
             .controller
             .handle_mouse(&mouse, &mut self.state, &context, now);

@@ -258,7 +258,7 @@ impl PlaneItems for BTreeMap<ItemId, PlaneItem<'_>> {
 }
 
 /// Where an [`ItemPainter`] reports what it drew: the cells each item covers (where its hit
-/// region belongs) and the item it drew wider than its world rectangle.
+/// region belongs) and the items it drew wider than their world rectangles.
 pub trait ItemSink {
     /// `id` was drawn over `rect`, its cells inside the viewport, covering whatever was drawn
     /// there before (register its hit region here).
@@ -266,23 +266,27 @@ pub trait ItemSink {
 
     /// `item` was drawn wider than its world rectangle (the hovered card or pill widened to its
     /// whole name), over `item.rect` inside the viewport; reported before the item's
-    /// [`Self::drawn`].
+    /// [`Self::drawn`], which covers the same cells.
     fn expanded(&mut self, item: ExpandedItem);
 }
 
 /// The plane's own [`ItemSink`], registering `{prefix}.item.{id}` hit regions.
 ///
-/// Every drawn item registers that id with [`HitRole::Action`] over its cells (unless hit
-/// regions are off, as while the plane is dragged), and the sink keeps the expanded item and
-/// every item's cells in paint order (for telling which live content a later item covers).
+/// Every drawn item registers that id with [`HitRole::Action`] over its cells, a widened item
+/// over its widened cells (unless hit regions are off, as while the plane is dragged), and the
+/// sink keeps every item's cells in paint order (for telling which live content a later item
+/// covers) and the items a pointer must test before the index ([`Self::expanded`]).
 #[derive(Debug, Clone, Default)]
 pub struct ItemHits<'a> {
     prefix: &'a str,
     hits: bool,
-    /// The item drawn wider than its world rectangle, if any.
-    pub expanded: Option<ExpandedItem>,
-    /// The cells of every item drawn so far, in paint order (an expanded item's widened cells
-    /// first, then its own).
+    /// The items a hit test must try before the index, in paint order (the last one containing
+    /// a cell is on top there): every item drawn wider than its world rectangle, and every item
+    /// drawn after one of these over some of its cells, each with all the cells it was drawn
+    /// over. Empty when nothing was widened. Give it to
+    /// [`PlaneInputContext::expanded`](super::PlaneInputContext::expanded).
+    pub expanded: Vec<ExpandedItem>,
+    /// The cells of every item drawn so far, in paint order.
     pub painted: Vec<Rect>,
 }
 
@@ -293,7 +297,7 @@ impl<'a> ItemHits<'a> {
         Self {
             prefix,
             hits,
-            expanded: None,
+            expanded: Vec::new(),
             painted: Vec::new(),
         }
     }
@@ -316,11 +320,18 @@ impl ItemSink for ItemHits<'_> {
                     .role(HitRole::Action),
             );
         }
+        // Drawn over an item tested before the index: on top there, so tested after it.
+        if self
+            .expanded
+            .iter()
+            .any(|e| e.id != id && !e.rect.intersection(rect).is_empty())
+        {
+            self.expanded.push(ExpandedItem::new(id, rect));
+        }
     }
 
     fn expanded(&mut self, item: ExpandedItem) {
-        self.painted.push(item.rect);
-        self.expanded = Some(item);
+        self.expanded.push(item);
     }
 }
 
@@ -664,12 +675,26 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         let (ex, _) = self.projection.to_screen(n.x + n.width, n.y);
         let (x0, x1, y) = (screen_i32(cell(sx)), screen_i32(cell(ex)), floor_cell(sy));
         let w = (x1 - x0).max(1);
+        // A hovered pill of four or more columns grows to fit its whole name.
+        let (x0w, ww) = if w < 4 {
+            (x0, w)
+        } else {
+            self.span(
+                item,
+                x0,
+                w,
+                i32::try_from(display_width(item.name())).unwrap_or(i32::MAX - 2) + 2,
+            )
+        };
+        if ww > w {
+            self.note_expanded(sink, item.id, (i64::from(x0w), i64::from(ww)), (y, y + 1));
+        }
         self.pointer(
             cx,
             sink,
             item.id,
-            (i64::from(x0), y),
-            (i64::from(x0 + w), y + 1),
+            (i64::from(x0w), y),
+            (i64::from(x0w + ww), y + 1),
         );
         let tone = item.tone;
         let (tinted, fg, name_fg) = match e.role {
@@ -697,15 +722,6 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         let bg_style = self.fade(Style::new().bg(bg), e);
         let faded_bg = bg_style.bg.unwrap_or(bg);
         let name = item.name();
-        let (x0w, ww) = self.span(
-            item,
-            x0,
-            w,
-            i32::try_from(display_width(name)).unwrap_or(i32::MAX - 2) + 2,
-        );
-        if ww > w {
-            self.note_expanded(sink, item.id, (i64::from(x0w), i64::from(ww)), (y, y + 1));
-        }
         let (x0, w) = (x0w, ww);
         // A status stripe on the left, the name, and a soft cap on the right.
         let stripe = if e.role == ItemRole::Selected {

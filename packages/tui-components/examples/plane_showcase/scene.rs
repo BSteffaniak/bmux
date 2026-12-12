@@ -498,7 +498,7 @@ impl Showcase {
                 overview: None,
                 zoom_control: None,
                 framed: false,
-                expanded: None,
+                expanded: Vec::new(),
                 live: Vec::new(),
             },
             thumbnails: &ProjectedPictures,
@@ -610,11 +610,10 @@ impl Showcase {
         }
         match event {
             Event::Mouse(mouse) => {
-                let expanded: Vec<_> = self.painted.expanded.into_iter().collect();
                 let context = PlaneInputContext::new(&self.board.plane.index)
                     .overview(self.painted.overview.as_ref())
                     .selected(self.board.selected)
-                    .expanded(&expanded);
+                    .expanded(&self.painted.expanded);
                 let response = self
                     .controller
                     .handle_mouse(mouse, &mut self.state, &context, now);

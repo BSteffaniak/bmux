@@ -65,7 +65,10 @@ impl Default for PlaneInputConfig {
     }
 }
 
-/// An item drawn larger than its world rectangle, and the screen cells it covers.
+/// An item a hit test tries before the index, and the screen cells it covers: one drawn larger
+/// than its world rectangle, or one drawn over such an item ([`PlanePaint::expanded`]).
+///
+/// [`PlanePaint::expanded`]: super::PlanePaint::expanded
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExpandedItem {
     /// The item.
@@ -92,8 +95,9 @@ pub struct PlaneInputContext<'a> {
     pub overview: Option<&'a OverviewLayout>,
     /// The selected item: an unmodified click on it is [`PlaneOutcome::Activate`].
     pub selected: Option<ItemId>,
-    /// Items drawn beyond their world rectangles, tested before the others; the last one
-    /// containing a cell wins.
+    /// Items drawn beyond their world rectangles, and items drawn over those, in paint order
+    /// ([`PlanePaint::expanded`](super::PlanePaint::expanded)), tested before the others; the
+    /// last one containing a cell wins.
     pub expanded: &'a [ExpandedItem],
 }
 
@@ -315,8 +319,9 @@ fn corners_rect(a: Point, b: Point) -> Rect {
 ///
 /// The item under a cell is [`PlaneState::item_at`] (at least a one-cell target), except that
 /// [`PlaneInputContext::expanded`] items are tested first: an item drawn larger than its world
-/// rectangle (bdag widens the hovered item to show its whole name) is hit wherever it is drawn.
-/// The drawing code records those rectangles while painting (layout write-back), and the
+/// rectangle (bdag widens the hovered item to show its whole name) is hit wherever it is drawn,
+/// and an item drawn after it over some of those cells (the selection) wins there. The drawing
+/// code records those rectangles while painting (layout write-back), and the
 /// application passes them back with the next event, so painting and input use one layout.
 /// Cells outside the viewport, and cells on the overview, hit no item.
 ///

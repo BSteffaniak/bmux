@@ -177,7 +177,7 @@ area 0,0 70x54
  "cards.item.8" 57,14 13x4 layer=0 role=action pointer=auto flags=vp--e tab=0
  "pills.canvas" 0,18 70x18 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
  "pills.item.0" 11,23 12x1 layer=0 role=action pointer=auto flags=vp--e tab=0
- "pills.item.5" 46,25 12x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "pills.item.5" 40,25 30x1 layer=0 role=action pointer=auto flags=vp--e tab=0
  "pills.item.6" 11,28 12x1 layer=0 role=action pointer=auto flags=vp--e tab=0
  "pills.item.11" 46,31 12x1 layer=0 role=action pointer=auto flags=vp--e tab=0
  "pills.item.3" 11,25 12x1 layer=0 role=action pointer=auto flags=vp--e tab=0

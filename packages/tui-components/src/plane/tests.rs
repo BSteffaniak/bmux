@@ -650,13 +650,15 @@ fn widened_hover_is_reported_and_hit() {
         )
         .paint(&mut PaintCx::new(&mut frame), &mut state, viewport)
     };
-    let expanded = paint.expanded.expect("the hovered card is widened");
+    let [expanded] = paint.expanded[..] else {
+        panic!("the hovered card is widened: {:?}", paint.expanded);
+    };
     assert_eq!(expanded.id, id);
     assert!(expanded.rect.width > 12, "{expanded:?}");
     // A click on the widened part, right of the world rectangle, hits the item.
     let x = expanded.rect.right() - 2;
     let y = expanded.rect.y + 1;
-    let context = PlaneInputContext::new(&index).expanded(core::slice::from_ref(&expanded));
+    let context = PlaneInputContext::new(&index).expanded(&paint.expanded);
     let mut controller = PlaneController::default();
     let now = std::time::Instant::now();
     let mut clicked = None;
@@ -675,4 +677,103 @@ fn widened_hover_is_reported_and_hit() {
         }
     }
     assert_eq!(clicked, Some(id));
+}
+
+/// A hovered pill widened over the selection: the pill's hit region covers its widened cells,
+/// and the selection, painted after it, is reported after it with its own cells, so the
+/// pointer hits the selection where it is drawn on top and the pill on the rest of its widening.
+#[test]
+fn what_is_drawn_over_a_widened_pill_is_hit_on_top() {
+    use std::collections::BTreeMap;
+
+    use bmux_tui::buffer::Buffer;
+    use bmux_tui::frame::Frame;
+    use bmux_tui::paint::PaintCx;
+
+    use super::{
+        ExpandedItem, ItemEmphasis, ItemRole, Plane, PlaneCamera, PlaneController,
+        PlaneInputContext, PlaneItem, PlaneOptions, PlaneStyles,
+    };
+    use crate::theme::ComponentTheme;
+
+    let (hovered, selected, other) = (ItemId(1), ItemId(2), ItemId(3));
+    let mut pill = PlaneItem::new(hovered, WorldRect::new(0.0, 0.0, 8.0, 1.0), "short");
+    pill.expanded_label = Some("a much longer name than the pill".into());
+    pill.emphasis = ItemEmphasis {
+        role: ItemRole::Hovered,
+        hovered: true,
+        ..ItemEmphasis::default()
+    };
+    let mut selection = PlaneItem::new(selected, WorldRect::new(12.0, 0.0, 8.0, 1.0), "chosen");
+    selection.emphasis.role = ItemRole::Selected;
+    // Elsewhere: not drawn over the widening, so not reported.
+    let far = PlaneItem::new(other, WorldRect::new(0.0, 4.0, 8.0, 1.0), "other");
+    let items = BTreeMap::from([(hovered, pill), (selected, selection), (other, far)]);
+    let index = PlaneIndex::from_items(items.values().map(|item| (item.id, item.rect)));
+    let viewport = Rect::new(0, 0, 80, 20);
+    let mut state = PlaneState::default();
+    state.set_viewport(viewport);
+    state.set_camera(PlaneCamera::new(20.0, 2.0, 1.0));
+    let mut buffer = Buffer::empty(viewport);
+    let (paint, hits) = {
+        let mut frame = Frame::new(&mut buffer);
+        let paint = Plane::new(
+            &items,
+            &index,
+            PlaneStyles::from(ComponentTheme::opaque_dark()),
+        )
+        .options(PlaneOptions {
+            overview: None,
+            zoom_control: None,
+            ..PlaneOptions::DEFAULT
+        })
+        .paint(&mut PaintCx::new(&mut frame), &mut state, viewport);
+        let hits: Vec<(String, Rect)> = frame
+            .hits()
+            .regions()
+            .iter()
+            .map(|r| (r.id.as_str().to_owned(), r.area))
+            .collect();
+        (paint, hits)
+    };
+    let screen = |item: ItemId| {
+        let rect = index.rect(item).expect("indexed");
+        let (x, y) = state.to_screen(rect.x, rect.y);
+        // Test coordinates are small and on screen.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let cell = (x.floor() as u16, y.floor() as u16);
+        cell
+    };
+    let (x0, y) = screen(hovered);
+    let (sx, _) = screen(selected);
+    // The pill grows to its name plus two columns; the selection keeps its eight.
+    let widened = Rect::new(x0, y, 34, 1);
+    let chosen = Rect::new(sx, y, 8, 1);
+    assert_eq!(
+        paint.expanded,
+        [
+            ExpandedItem::new(hovered, widened),
+            ExpandedItem::new(selected, chosen),
+        ]
+    );
+    // Hit regions in paint order: the widened pill's covers its widened cells.
+    let item_hits: Vec<_> = hits
+        .iter()
+        .filter(|(id, _)| id.contains(".item."))
+        .cloned()
+        .collect();
+    assert_eq!(
+        item_hits,
+        [
+            ("plane.item.3".to_owned(), Rect::new(x0, y + 4, 8, 1)),
+            ("plane.item.1".to_owned(), widened),
+            ("plane.item.2".to_owned(), chosen),
+        ]
+    );
+    let context = PlaneInputContext::new(&index).expanded(&paint.expanded);
+    let controller = PlaneController::default();
+    let at = |x: u16| controller.item_at(&state, &context, x, y);
+    assert_eq!(at(sx + 2), Some(selected));
+    assert_eq!(at(sx + 10), Some(hovered));
+    assert_eq!(at(x0 + 1), Some(hovered));
 }

@@ -39,8 +39,9 @@
 //! The viewport registers a canvas hit region first (`{prefix}.canvas`,
 //! [`HitRole::DragHandle`] with an open hand pointer, or a closed one while
 //! [`Plane::grabbing`]), then every drawn card and pill registers `{prefix}.item.{id}` with
-//! [`HitRole::Action`] (a hand pointer) over the cells it covers, clipped to the viewport, unless
-//! [`Plane::dragging`]. Live content registers its item's region over the whole item, then
+//! [`HitRole::Action`] (a hand pointer) over the cells it covers (a widened card or pill over its
+//! widened cells), clipped to the viewport, unless [`Plane::dragging`]. [`PlanePaint::expanded`]
+//! lists the widened items and what is drawn over them, for the controller's hit test. Live content registers its item's region over the whole item, then
 //! paints its component, whose own hit regions lie above it (they register while dragging too;
 //! the controller holds the pointer then). Points register nothing: hit test them with [`PlaneState::item_at`],
 //! which gives small items a one-cell target. The overview and the zoom control report their
@@ -175,10 +176,12 @@ pub struct PlanePaint {
     pub zoom_control: Option<ZoomControlLayout>,
     /// Whether this paint framed the plane ([`Plane::frame_initially`]).
     pub framed: bool,
-    /// The item drawn wider than its world rectangle (the hovered card or pill widened to its
-    /// whole name), for [`PlaneInputContext::expanded`](super::PlaneInputContext) so a click
-    /// on the widened part hits it.
-    pub expanded: Option<ExpandedItem>,
+    /// The items drawn wider than their world rectangles (the hovered card or pill widened to
+    /// its whole name) and the items drawn after one of them over some of its cells, in paint
+    /// order, each with every cell it was drawn over ([`ItemHits::expanded`]). Give them to
+    /// [`PlaneInputContext::expanded`](super::PlaneInputContext::expanded): a press on a
+    /// widened part hits the widened item, or whatever is drawn on top of it there.
+    pub expanded: Vec<ExpandedItem>,
     /// The items painted live (`Live` or `Reflowed` content with visible cells), in paint
     /// order (the last is on top), with the layouts they were painted from, for
     /// [`LiveInput::route`](super::live::LiveInput::route).
@@ -466,7 +469,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             overview: None,
             zoom_control: None,
             framed,
-            expanded: None,
+            expanded: Vec::new(),
             live: Vec::new(),
         };
         cx.with_child(0, 0, LocalRect::terminal(viewport), |cx| {

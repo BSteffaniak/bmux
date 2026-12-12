@@ -20,7 +20,10 @@
 //! hover, fade, fold, tone and labels) and connector (its ink) — what a migrating caller passes —
 //! and what bdag painted: every cell (symbol and style; the first 24 scenes in full, the rest as
 //! FNV-1a digests of the snapshot), every hit region (area, role and pointer) and the minimap
-//! rectangle. The plane must reproduce all of it exactly.
+//! rectangle. The plane must reproduce all of it exactly, but for one deliberate difference: a
+//! hovered pill widened to its whole name registers its hit region over the widened cells
+//! (bdag's canvas, at that commit, over its box only; bdag has since done the same), so the
+//! comparison maps that one region back to the pill's box ([`bdag_pill_hit`]).
 //!
 //! Regenerate with `plane-drawing-oracle drawing.json 200 24` (200 scenes, the first 24 in full).
 
@@ -30,6 +33,7 @@ use bmux_tui::buffer::Buffer;
 use bmux_tui::chrome::BorderSet;
 use bmux_tui::frame::Frame;
 use bmux_tui::geometry::Rect;
+use bmux_tui::hit::HitRegion;
 use bmux_tui::paint::PaintCx;
 use bmux_tui::snapshot::buffer_snapshot;
 use bmux_tui::style::{Color, Modifier, Style};
@@ -37,9 +41,9 @@ use bmux_tui::text::{Line, Span};
 use bmux_tui::text_width::display_width;
 use bmux_tui_components::plane::connectors::{Connector, ConnectorInk, ItemBounds};
 use bmux_tui_components::plane::{
-    CardInterior, ItemEmphasis, ItemId, ItemRole, OverviewStyles, Plane, PlaneCamera, PlaneCues,
-    PlaneIndex, PlaneItem, PlaneItems, PlaneOptions, PlanePalette, PlaneState, PlaneStyles,
-    WorldBounds, WorldRect, Zone, ZoneConfig, ZoomControlStyles, blend,
+    CardInterior, DetailLevel, ExpandedItem, ItemEmphasis, ItemId, ItemRole, OverviewStyles, Plane,
+    PlaneCamera, PlaneCues, PlaneIndex, PlaneItem, PlaneItems, PlaneOptions, PlanePalette,
+    PlaneState, PlaneStyles, WorldBounds, WorldRect, Zone, ZoneConfig, ZoomControlStyles, blend,
 };
 use serde_json::Value;
 
@@ -249,6 +253,52 @@ fn fnv1a64(text: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// The area bdag's canvas (at the fixture's commit) registered for hit region `region`: a
+/// hovered pill drawn widened registers over its widened cells, where bdag registered its box
+/// (clipped to the canvas); every other region is as bdag registered it.
+fn bdag_pill_hit(
+    items: &[PlaneItem<'_>],
+    state: &PlaneState,
+    expanded: &[ExpandedItem],
+    region: &HitRegion,
+) -> Rect {
+    let widened = expanded
+        .iter()
+        .find(|e| e.rect == region.area && region.id.as_str() == format!("plane.item.{}", e.id.0));
+    let Some(item) = widened.and_then(|e| items.iter().find(|item| item.id == e.id)) else {
+        return region.area;
+    };
+    let n = item.rect;
+    let level = state
+        .config
+        .detail
+        .level(n.width, n.height, state.camera().zoom);
+    // bdag registered a widened card (clipped to one row or not) over its widened cells too;
+    // only a pill (an item at label detail) differs.
+    if !item.emphasis.hovered || level != DetailLevel::Label {
+        return region.area;
+    }
+    let (sx, sy) = state.to_screen(n.x, n.y + n.height / 2.0);
+    let (ex, _) = state.to_screen(n.x + n.width, n.y);
+    // Screen coordinates of a fixture's pills are small.
+    #[allow(clippy::cast_possible_truncation)]
+    let (x0, x1, y) = (
+        (sx + 0.5).floor() as i64,
+        (ex + 0.5).floor() as i64,
+        sy.floor() as i64,
+    );
+    let (x1, view) = (x0 + (x1 - x0).max(1), state.viewport());
+    let (left, right) = (x0.max(i64::from(view.x)), x1.min(i64::from(view.right())));
+    match (
+        u16::try_from(left),
+        u16::try_from(y),
+        u16::try_from(right - left),
+    ) {
+        (Ok(x), Ok(y), Ok(width)) if width > 0 => Rect::new(x, y, width, 1),
+        _ => region.area,
+    }
+}
+
 /// Paint one scene with the plane; returns the cell snapshot, the hits and the overview rect.
 fn paint(scene: &Value) -> (String, Vec<String>, Option<Rect>) {
     let theme = Theme(&scene["theme"]);
@@ -387,9 +437,10 @@ fn paint(scene: &Value) -> (String, Vec<String>, Option<Rect>) {
             .regions()
             .iter()
             .map(|r| {
+                let area = bdag_pill_hit(&source.items, &state, &painted.expanded, r);
                 format!(
                     "{} {} {} {} {:?} {:?}",
-                    r.area.x, r.area.y, r.area.width, r.area.height, r.role, r.pointer_intent
+                    area.x, area.y, area.width, area.height, r.role, r.pointer_intent
                 )
             })
             .collect();

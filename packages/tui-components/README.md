@@ -792,7 +792,8 @@ the zoom control. Only items the `PlaneIndex` reports as visible are looked up
   (`PlanePalette::fade_style`) and for emphasis whose background cannot be
   tinted, with zone bands drawn as a stipple of `·` in the zone's hue.
 * The paint registers a grab/grabbing canvas hit region and an action (hand
-  pointer) region per card and pill (not while dragging), records the viewport
+  pointer) region per card and pill over the cells it is drawn on (a widened
+  one's widened cells; not while dragging), records the viewport
   in the `PlaneState` (write-back), can frame the first frame
   (`PlaneState::frame_initial`) and keep an item in view across resizes, and
   returns the overview and zoom-control layouts.
@@ -805,8 +806,9 @@ the zoom control. Only items the `PlaneIndex` reports as visible are looked up
   `plane::ZonePainter` (bands and zone labels), `LabelPolicy::place_by` (point
   labels for items lent by position, with a reusable `LabelScratch`), and
   `plane::ItemPainter` (cards, pills and points), which reports each drawn
-  item's cells and the widened hovered item to an `ItemSink`; `ItemHits` is the
-  plane's own sink, registering `{prefix}.item.{id}` hit regions.
+  item's cells and every widened item to an `ItemSink`; `ItemHits` is the
+  plane's own sink, registering `{prefix}.item.{id}` hit regions and listing
+  the widened items and what is drawn over them (`ItemHits::expanded`).
 
 With bdag's palette the paint reproduces bdag's asset graph canvas cell for
 cell; `tests/plane_drawing_parity.rs` replays scenes recorded from bdag's own
@@ -835,8 +837,10 @@ its own policy:
 
 `PlaneInputContext` carries the `PlaneIndex`, the overview as drawn, the
 selection and the items drawn beyond their world rectangles
-(`ExpandedItem`s, recorded while painting), which are hit where they are
-drawn. Keys are bound by the application: `pan`, `zoom_in`, `zoom_out`, `fit`,
+(`ExpandedItem`s, recorded while painting: `PlanePaint::expanded`), which are
+hit where they are drawn. The list also holds every item drawn after a widened
+one over some of its cells (the selection), in paint order, so the pointer hits
+whatever is drawn on top. Keys are bound by the application: `pan`, `zoom_in`, `zoom_out`, `fit`,
 `focus` (reading zoom, then detail), `frame_items` and `move_selection` are
 methods. `kick` and `frame` replace a frame timer loop: schedule the instant
 they return with a keyed runtime timer. With the default `PlaneInputConfig`

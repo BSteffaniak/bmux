@@ -656,9 +656,11 @@ fn a_hovered_pill_widened_over_live_content_takes_its_cells() {
     let painted = paint(&items, &mut state);
     let widened = Rect::new(17, 6, 23, 1);
     assert_eq!(
-        painted.paint.expanded.map(|e| (e.id, e.rect)),
-        Some((id, widened))
+        painted.paint.expanded,
+        [super::ExpandedItem::new(id, widened)]
     );
+    // Its hit region covers the widened cells, over the content's.
+    assert!(painted.hits.contains(&("plane.item.4".to_owned(), widened)));
     assert!(row(&painted.buffer, 6).contains("a_very_long_pill_name"));
     let live = &painted.paint.live[0];
     assert_eq!(live.covered, [Rect::new(17, 6, 17, 1)]);

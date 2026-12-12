@@ -1033,7 +1033,7 @@ plane parity fixture (camera, drawing, interaction, connectors) and resampler te
   (visible items, orders, raster, connector selection, occupancy, label candidates).
   `PlaneItems::overview_emphasis` spares the overview from building every item.
 - **Building blocks**: `ZonePainter`, `LabelPolicy::place`/`place_by` and `ItemPainter` (cards,
-  pills and points, reporting drawn cells and the widened hovered item to an `ItemSink`;
+  pills and points, reporting drawn cells and every widened item to an `ItemSink`;
   `ItemHits` is the plane's own) are public for applications composing their own paint.
 
 ### Plane paint measurements
@@ -1072,3 +1072,21 @@ keep; the source path's are mostly the visible items' descriptions (about 150 by
 frame digest (`frame_snapshot`) is identical between master and this change at every zoom, and
 `every_path_paints_the_same_frames` checks the source path against the slice at four camera
 positions per zoom.
+
+### Widened items and the pointer
+
+The hovered card or pill widens to show its whole name, over its neighbours. Two gaps made bdag
+work around the plane after adopting it, both closed:
+
+- `PlanePaint::expanded` held one `ExpandedItem`, the widened item, so the selection (painted
+  after every other item) lost the pointer where it is drawn over a widening: the controller
+  tests expanded items before the index. It is now a list in paint order (`ItemHits::expanded`):
+  every widened item, and every item drawn after one of the listed items over some of its cells,
+  each with all the cells it was drawn over. Passed to `PlaneInputContext::expanded` as is, the
+  last entry containing a cell (the one on top) wins.
+- A widened pill registered its hit region over its box only (a card already covered its
+  widened cells). Both now register over the cells drawn, widened ones included, so painting and
+  interaction use one layout. This is the one deliberate difference from bdag's canvas at the
+  drawing fixture's commit (bdag has since done the same): `plane_drawing_parity` maps a widened
+  pill's region back to its box, and the two `plane_composed_paint` frame snapshots record the
+  hovered pill's widened region. Cells are unchanged everywhere.
