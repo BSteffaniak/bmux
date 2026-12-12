@@ -165,6 +165,9 @@ pub struct Snapshot {
     pub(crate) binary: Option<BinaryPresentation>,
     /// Version 2 of `binary` (cells and native picture draws), when the frame has draws.
     pub(crate) pictures: Option<BinaryPresentation>,
+    /// Version 3 of `binary` (version 2 with each draw's edge cells), when the frame has
+    /// draws.
+    pub(crate) edges: Option<BinaryPresentation>,
     pub(crate) resources: std::collections::BTreeMap<String, Resource>,
     pub(crate) previous_resources: std::collections::BTreeMap<String, Resource>,
 }
@@ -223,7 +226,7 @@ impl SnapshotPublisher {
         self.publish_inner(
             revision,
             Some(bytes),
-            (None, None),
+            (None, None, None),
             std::collections::BTreeMap::new(),
             None,
         )
@@ -233,7 +236,11 @@ impl SnapshotPublisher {
         &self,
         revision: u64,
         bytes: Option<Arc<[u8]>>,
-        (binary, pictures): (Option<BinaryPresentation>, Option<BinaryPresentation>),
+        (binary, pictures, edges): (
+            Option<BinaryPresentation>,
+            Option<BinaryPresentation>,
+            Option<BinaryPresentation>,
+        ),
         resources: std::collections::BTreeMap<String, Resource>,
         document: Option<document::EncodedDocument>,
     ) -> io::Result<()> {
@@ -279,6 +286,13 @@ impl SnapshotPublisher {
                 pictures.as_ref(),
                 current.as_deref(),
             )?;
+            publication::validate_pictures(
+                self.max_bytes,
+                revision,
+                pictures.as_ref(),
+                edges.as_ref(),
+                current.as_deref(),
+            )?;
             current
                 .as_ref()
                 .map_or_else(std::collections::BTreeMap::new, |value| {
@@ -288,7 +302,7 @@ impl SnapshotPublisher {
         let delivery = delivery::Cache::new(
             &bytes,
             binary.as_ref(),
-            pictures.as_ref(),
+            (pictures.as_ref(), edges.as_ref()),
             document.as_ref(),
         );
         sender
@@ -300,6 +314,7 @@ impl SnapshotPublisher {
                 document,
                 binary,
                 pictures,
+                edges,
                 resources,
                 previous_resources,
             })))

@@ -60,9 +60,10 @@ enum Route<'a> {
     Presentation {
         after: Option<u64>,
         base: Option<u64>,
-        /// 1: cells only. 2: cells and native picture draws.
+        /// 1: cells only. 2: cells and native picture draws. 3: version 2 with each draw's
+        /// edge cells.
         version: u8,
-        /// The viewer's declaration; only version 2 accepts one.
+        /// The viewer's declaration; only versions 2 and 3 accept one.
         pictures: Option<crate::ViewerPictures>,
     },
     Resource(&'a str),
@@ -145,10 +146,11 @@ fn route(target: &str) -> Result<Route<'_>, u16> {
             }
             *slot = Some(value.parse::<u64>().map_err(|_| 400_u16)?);
         }
-        // Version 1 is unchanged: a picture declaration needs version 2.
+        // Version 1 is unchanged: a picture declaration needs version 2 or 3.
         let version = match (version, pictures) {
             (Some(1), None) => 1,
             (Some(2), _) => 2,
+            (Some(3), _) => 3,
             _ => return Err(400),
         };
         return Ok(Route::Presentation {
@@ -652,17 +654,23 @@ pub(crate) async fn serve(mut stream: TcpStream, state: Arc<State>, mut feed: Sn
             {
                 Ok(Ok(snapshot)) => {
                     // Version 2 serves the native draws when the frame has any; its version-1
-                    // bytes otherwise (they carry none). Version 1 never sees version 2.
-                    let selected = match (version, &snapshot.pictures, &snapshot.binary) {
-                        (2, Some(pictures), Some(_)) => Some((
-                            pictures,
-                            &snapshot.delivery.picture_full,
-                            &snapshot.delivery.picture_delta,
-                        )),
-                        (_, _, Some(binary)) => {
-                            Some((binary, &snapshot.delivery.full, &snapshot.delivery.delta))
+                    // bytes otherwise (they carry none). Version 3 serves them with their edge
+                    // cells, else what version 2 serves. A version never sees a later one.
+                    let delivery = &snapshot.delivery;
+                    let selected = match (
+                        version,
+                        &snapshot.edges,
+                        &snapshot.pictures,
+                        &snapshot.binary,
+                    ) {
+                        (3, Some(edges), Some(_), Some(_)) => {
+                            Some((edges, &delivery.edge_full, &delivery.edge_delta))
                         }
-                        (_, _, None) => None,
+                        (2 | 3, _, Some(pictures), Some(_)) => {
+                            Some((pictures, &delivery.picture_full, &delivery.picture_delta))
+                        }
+                        (_, _, _, Some(binary)) => Some((binary, &delivery.full, &delivery.delta)),
+                        (_, _, _, None) => None,
                     };
                     if let Some((binary, full, delta_gzip)) = selected {
                         let delta = binary
@@ -676,10 +684,10 @@ pub(crate) async fn serve(mut stream: TcpStream, state: Arc<State>, mut feed: Sn
                         publication_response(
                             &mut stream,
                             &state,
-                            if version == 2 {
-                                "application/vnd.bmux.presentation-v2"
-                            } else {
-                                "application/vnd.bmux.presentation-v1"
+                            match version {
+                                3 => "application/vnd.bmux.presentation-v3",
+                                2 => "application/vnd.bmux.presentation-v2",
+                                _ => "application/vnd.bmux.presentation-v1",
                             },
                             accept_encoding.select(bytes, gzip),
                             snapshot.revision,

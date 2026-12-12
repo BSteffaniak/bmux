@@ -301,12 +301,14 @@ async function run() {
       const timeout = setTimeout(() => controller.abort(), 35000);
       try {
         if (info === null) await refreshInfo(controller);
-        // Presentation version 2 adds native picture draws beside the cells. Declare what
-        // this renderer draws only to a host that offers it; otherwise stay on version 1.
-        // Changing version repairs with a full snapshot: deltas name one version's base.
-        const pictures = info?.presentation_versions?.includes(2) ? renderer.picture_capabilities() : 'none';
-        const version = pictures === 'none' ? 1 : 2;
-        const declaration = version === 2 ? `&pictures=${encodeURIComponent(pictures)}` : '';
+        // Presentation version 2 adds native picture draws beside the cells, and version 3
+        // the cells under each draw's picture along its edges. Declare what this renderer
+        // draws only to a host that offers one; otherwise stay on version 1. Changing version
+        // repairs with a full snapshot: deltas name one version's base.
+        const versions = info?.presentation_versions ?? [];
+        const pictures = versions.includes(2) || versions.includes(3) ? renderer.picture_capabilities() : 'none';
+        const version = pictures === 'none' ? 1 : versions.includes(3) ? 3 : 2;
+        const declaration = version > 1 ? `&pictures=${encodeURIComponent(pictures)}` : '';
         const requestCursor = version === presentationVersion ? pollCursor : null;
         presentationVersion = version;
         const path = requestCursor === null ? `/presentation?version=${version}${declaration}`

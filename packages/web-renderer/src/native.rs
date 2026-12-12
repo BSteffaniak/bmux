@@ -352,7 +352,8 @@ impl BrowserNativeDraw {
     /// Shown cells along the draw's edges where the cell under the picture (in
     /// [`Self::under`]) is drawn under it, in place of the Canvas's fallback cell, so the
     /// picture's edge shows what lies under it (`NativePicture::underlays`). Row runs sorted
-    /// by row and column; empty for a draw decoded from the wire, which carries none.
+    /// by row and column; empty for a draw decoded from the version-6 wire, which carries
+    /// none (version 7 carries them).
     #[must_use]
     pub fn underlays(&self) -> &[Rect] {
         &self.underlays
@@ -363,6 +364,42 @@ impl BrowserNativeDraw {
     #[must_use]
     pub fn under(&self) -> Option<&Buffer> {
         self.under.as_deref()
+    }
+
+    /// Give a decoded draw its underlays: `runs` (shown row runs inside [`Self::visible`],
+    /// sorted) and `under`, the cells over `visible` (blank off the runs).
+    pub(crate) fn set_underlays(
+        &mut self,
+        runs: Vec<Rect>,
+        under: Buffer,
+    ) -> Result<(), DecodeError> {
+        if runs.is_empty() {
+            return Ok(());
+        }
+        if runs.len() > MAX_HIDDEN_RUNS {
+            return Err(DecodeError::Limit("underlay runs"));
+        }
+        if under.area() != self.visible {
+            return Err(DecodeError::Invalid("underlay cells"));
+        }
+        let mut previous: Option<(u16, u16)> = None;
+        for run in &runs {
+            if run.height != 1
+                || run.width == 0
+                || run.intersection(self.visible) != *run
+                || previous.is_some_and(|(y, x)| (run.y, run.x) < (y, x))
+                || self
+                    .hidden
+                    .iter()
+                    .any(|hidden| !hidden.intersection(*run).is_empty())
+            {
+                return Err(DecodeError::Invalid("underlay runs"));
+            }
+            previous = Some((run.y, run.right()));
+        }
+        self.underlays = runs;
+        self.under = Some(Arc::new(under));
+        Ok(())
     }
 
     pub(crate) fn drop_underlays(&mut self) {

@@ -161,11 +161,11 @@ impl BrowserFrame {
         self
     }
 
-    /// This frame as the picture wire (`BMWP\x06`) carries it: its native draws without the
-    /// cells under their pictures along their edges
-    /// ([`crate::native::BrowserNativeDraw::underlays`]), which only frames presented in
-    /// process (a local surface) hold. A viewer of the wire draws those edge cells over their
-    /// fallback.
+    /// This frame as the version-6 picture wire (`BMWP\x06`) carries it: its native draws
+    /// without the cells under their pictures along their edges
+    /// ([`crate::native::BrowserNativeDraw::underlays`]), which frames presented in process
+    /// (a local surface) and the version-7 wire (`BMWP\x07`) hold. A version-6 viewer draws
+    /// those edge cells over their fallback.
     #[must_use]
     pub fn without_native_underlays(mut self) -> Self {
         for draw in &mut self.native.draws {

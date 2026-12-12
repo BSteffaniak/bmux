@@ -53,7 +53,7 @@ impl SnapshotPublisher {
         binary: BinaryPresentation,
         resources: BTreeMap<String, Resource>,
     ) -> io::Result<()> {
-        self.publish_inner(revision, json, (Some(binary), None), resources, None)
+        self.publish_inner(revision, json, (Some(binary), None, None), resources, None)
     }
 
     /// [`Self::publish_representations`] with presentation version 2 beside version 1: the
@@ -72,12 +72,45 @@ impl SnapshotPublisher {
         pictures: Option<BinaryPresentation>,
         resources: BTreeMap<String, Resource>,
     ) -> io::Result<()> {
-        self.publish_inner(revision, json, (Some(binary), pictures), resources, None)
+        self.publish_inner(
+            revision,
+            json,
+            (Some(binary), pictures, None),
+            resources,
+            None,
+        )
+    }
+
+    /// [`Self::publish_picture_representations`] with presentation version 3 beside versions
+    /// 1 and 2: the same frame with its native draws and the cells under each draw's picture
+    /// along its edges (`BMWP\x07`), served only to viewers that subscribe with `version=3`.
+    /// `None` when the frame has no draws (it requires `pictures` otherwise): version-3
+    /// viewers then receive the version-2 bytes, or the version-1 bytes without those.
+    ///
+    /// # Errors
+    /// As [`Self::publish_picture_representations`]; `edges` requires `pictures`, and its
+    /// delta follows the same predecessor rules.
+    pub fn publish_edge_representations(
+        &self,
+        revision: u64,
+        json: Option<Arc<[u8]>>,
+        binary: BinaryPresentation,
+        (pictures, edges): (Option<BinaryPresentation>, Option<BinaryPresentation>),
+        resources: BTreeMap<String, Resource>,
+    ) -> io::Result<()> {
+        self.publish_inner(
+            revision,
+            json,
+            (Some(binary), pictures, edges),
+            resources,
+            None,
+        )
     }
 }
 
 /// Version-2 bytes follow the version-1 rules: bounded, and a delta only against the
-/// immediately preceding binary publication.
+/// immediately preceding binary publication; so do version-3 bytes, which require version 2
+/// (`binary` is then the version-2 representation).
 pub(crate) fn validate_pictures(
     max_bytes: usize,
     revision: u64,

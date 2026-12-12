@@ -17,6 +17,8 @@ pub(crate) struct Cache {
     pub document: Option<Arc<[u8]>>,
     pub picture_full: Option<Arc<[u8]>>,
     pub picture_delta: Option<Arc<[u8]>>,
+    pub edge_full: Option<Arc<[u8]>>,
+    pub edge_delta: Option<Arc<[u8]>>,
 }
 
 struct Budget {
@@ -28,7 +30,10 @@ impl Cache {
     pub(crate) fn new(
         json: &[u8],
         binary: Option<&crate::BinaryPresentation>,
-        pictures: Option<&crate::BinaryPresentation>,
+        (pictures, edges): (
+            Option<&crate::BinaryPresentation>,
+            Option<&crate::BinaryPresentation>,
+        ),
         document: Option<&crate::document::EncodedDocument>,
     ) -> Self {
         let mut budget = Budget {
@@ -45,6 +50,10 @@ impl Cache {
             // Last, so version-1 representations keep their compression under a tight budget.
             picture_full: pictures.and_then(|value| budget.encode(&value.snapshot)),
             picture_delta: pictures
+                .and_then(|value| value.delta.as_ref())
+                .and_then(|(_, bytes)| budget.encode(bytes)),
+            edge_full: edges.and_then(|value| budget.encode(&value.snapshot)),
+            edge_delta: edges
                 .and_then(|value| value.delta.as_ref())
                 .and_then(|(_, bytes)| budget.encode(bytes)),
         }
@@ -204,7 +213,7 @@ mod tests {
     #[test]
     fn negotiated_gzip_decodes_to_identical_bytes_and_reuses_cache() {
         let bytes = vec![b'x'; 4096];
-        let cache = Cache::new(&bytes, None, None, None);
+        let cache = Cache::new(&bytes, None, (None, None), None);
         let selected = AcceptEncoding::parse(Some("gzip"))
             .select(&bytes, cache.json.as_ref())
             .unwrap();
@@ -223,7 +232,7 @@ mod tests {
     #[test]
     fn q_values_require_explicit_gzip_and_honor_identity() {
         let bytes = vec![b'x'; 4096];
-        let cache = Cache::new(&bytes, None, None, None);
+        let cache = Cache::new(&bytes, None, (None, None), None);
         for header in [
             None,
             Some("*"),
@@ -268,7 +277,7 @@ mod tests {
             snapshot: Arc::clone(&bytes),
             delta: Some((1, Arc::clone(&bytes))),
         };
-        let cache = Cache::new(&bytes, Some(&binary), None, None);
+        let cache = Cache::new(&bytes, Some(&binary), (None, None), None);
         assert!(cache.full.is_some());
         assert!(cache.delta.is_some());
         assert!(cache.json.is_none());

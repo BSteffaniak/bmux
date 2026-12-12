@@ -12,6 +12,12 @@
 //! do not hold, and omits draws and layers that did not change, so an unchanged picture is
 //! never resent. Only a viewer that negotiated native pictures receives `\x06`; everyone
 //! else keeps receiving `\x05`, whose cells already hold every draw's fallback.
+//!
+//! `BMWP\x07` ([`EDGE_WIRE_VERSION`]) is the `\x06` message followed by each draw's edge
+//! cells (F7 edges): the shown cells along its edges where the cell under the picture is
+//! drawn under it, and those cells, so a remote viewer shows what lies under the picture
+//! beside it as a local surface does. It is sent only to viewers that negotiated it; `\x06`
+//! viewers keep receiving `\x06`, unchanged.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -34,8 +40,11 @@ use crate::{BrowserFrame, DecodeError, Limits};
 pub const BINARY_WIRE_VERSION: u8 = 5;
 /// The binary version carrying native picture draws beside the cells.
 pub const PICTURE_WIRE_VERSION: u8 = 6;
+/// The binary version carrying native picture draws and their edge cells.
+pub const EDGE_WIRE_VERSION: u8 = 7;
 const MAGIC: &[u8; 5] = b"BMWP\x05";
 const PICTURE_MAGIC: &[u8; 5] = b"BMWP\x06";
+const EDGE_MAGIC: &[u8; 5] = b"BMWP\x07";
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 // Frozen version-6 schema: the version-5 frame message, then the native section.
@@ -48,6 +57,25 @@ struct PictureMessage {
     draws: Option<Vec<WireDraw>>,
     /// Per image placement, the draws below it; `None` in a delta: unchanged.
     layers: Option<Vec<u16>>,
+}
+
+// Frozen version-7 schema: the version-6 message, then per draw its edge cells.
+#[derive(Serialize, Deserialize)]
+struct EdgeMessage {
+    pictures: PictureMessage,
+    /// Per draw of `pictures.draws`, in order; `None` exactly when those are.
+    edges: Option<Vec<WireEdges>>,
+}
+
+/// A draw's edge cells: the shown row runs where the cell under the picture is drawn under
+/// it, and those cells as rows over the draw's visible cells (retained, blank, elsewhere).
+#[derive(Serialize, Deserialize)]
+struct WireEdges {
+    /// Row runs: `(y, x, width)`.
+    runs: Vec<(u16, u16, u16)>,
+    styles: Vec<Style>,
+    glyphs: Vec<Symbol>,
+    rows: Vec<Row>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,6 +103,8 @@ struct NativeSection {
     pictures: Vec<Blob>,
     draws: Option<Vec<WireDraw>>,
     layers: Option<Vec<u16>>,
+    /// Version 7 only: per draw, its edge cells.
+    edges: Option<Vec<WireEdges>>,
 }
 
 /// Immutable content-addressed image payload; placement keys are independent.
@@ -383,6 +413,29 @@ pub fn encode_picture_delta_with_resources(
 ) -> Result<Vec<u8>, DecodeError> {
     encode_pictures(frame, Some(base), false)
 }
+/// Encode `frame` with its native picture draws and their edge cells (`BMWP\x07`), images
+/// inline. Only for a viewer that negotiated edges; [`encode_picture_binary`] carries none.
+pub fn encode_edge_binary(frame: &BrowserFrame) -> Result<Vec<u8>, DecodeError> {
+    encode_edges(frame, None, true)
+}
+/// [`encode_edge_binary`] as a delta: pictures the base's draws hold are not resent.
+pub fn encode_edge_delta(
+    frame: &BrowserFrame,
+    base: &BrowserFrame,
+) -> Result<Vec<u8>, DecodeError> {
+    encode_edges(frame, Some(base), true)
+}
+/// [`encode_edge_binary`] with image resources sent separately.
+pub fn encode_edge_binary_with_resources(frame: &BrowserFrame) -> Result<Vec<u8>, DecodeError> {
+    encode_edges(frame, None, false)
+}
+/// [`encode_edge_delta`] with image resources sent separately.
+pub fn encode_edge_delta_with_resources(
+    frame: &BrowserFrame,
+    base: &BrowserFrame,
+) -> Result<Vec<u8>, DecodeError> {
+    encode_edges(frame, Some(base), false)
+}
 /// Encode placements/resource IDs only; send `extract_resources` separately.
 pub fn encode_binary_with_resources(frame: &BrowserFrame) -> Result<Vec<u8>, DecodeError> {
     encode(frame, None, false)
@@ -473,6 +526,65 @@ fn encode_pictures(
     base: Option<&BrowserFrame>,
     inline: bool,
 ) -> Result<Vec<u8>, DecodeError> {
+    let mut bytes = PICTURE_MAGIC.to_vec();
+    bytes.extend(pack(&picture_message(frame, base, inline)?)?);
+    if bytes.len() > MAX_BYTES {
+        return Err(DecodeError::Limit("binary bytes"));
+    }
+    Ok(bytes)
+}
+
+fn encode_edges(
+    frame: &BrowserFrame,
+    base: Option<&BrowserFrame>,
+    inline: bool,
+) -> Result<Vec<u8>, DecodeError> {
+    let pictures = picture_message(frame, base, inline)?;
+    let edges = match pictures.draws {
+        None => None,
+        Some(_) => Some(
+            frame
+                .native_pictures()
+                .iter()
+                .map(wire_edges)
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+    };
+    let mut bytes = EDGE_MAGIC.to_vec();
+    bytes.extend(pack(&EdgeMessage { pictures, edges })?);
+    if bytes.len() > MAX_BYTES {
+        return Err(DecodeError::Limit("binary bytes"));
+    }
+    Ok(bytes)
+}
+
+/// A draw's edge cells as version 7 carries them.
+fn wire_edges(draw: &BrowserNativeDraw) -> Result<WireEdges, DecodeError> {
+    let mut tables = Tables::default();
+    let rows = match draw.under() {
+        Some(under) if !draw.underlays().is_empty() => {
+            encode_rows(under, Some(&Buffer::empty(under.area())), &mut tables)?
+        }
+        _ => Vec::new(),
+    };
+    Ok(WireEdges {
+        runs: draw
+            .underlays()
+            .iter()
+            .map(|run| (run.y, run.x, run.width))
+            .collect(),
+        styles: tables.styles,
+        glyphs: tables.glyphs,
+        rows,
+    })
+}
+
+/// The version-6 message of `frame` (over `base` for a delta).
+fn picture_message(
+    frame: &BrowserFrame,
+    base: Option<&BrowserFrame>,
+    inline: bool,
+) -> Result<PictureMessage, DecodeError> {
     let message = frame_message(frame, base, inline)?;
     let draws = frame.native_pictures();
     let base_draws = base.map(BrowserFrame::native_pictures);
@@ -512,12 +624,7 @@ fn encode_pictures(
         }),
         layers: (base.map(BrowserFrame::image_layers) != Some(layers)).then(|| layers.to_vec()),
     };
-    let mut bytes = PICTURE_MAGIC.to_vec();
-    bytes.extend(pack(&message)?);
-    if bytes.len() > MAX_BYTES {
-        return Err(DecodeError::Limit("binary bytes"));
-    }
-    Ok(bytes)
+    Ok(message)
 }
 
 /// The native layer a version-6 section describes over `base` (a delta's validated base).
@@ -547,6 +654,9 @@ fn decode_native(
         None => {
             if !inline.is_empty() {
                 return Err(DecodeError::Invalid("unreferenced picture"));
+            }
+            if section.edges.is_some() {
+                return Err(DecodeError::Invalid("edges without draws"));
             }
             base.ok_or(DecodeError::Invalid("missing native draws"))?
                 .native_pictures()
@@ -587,6 +697,14 @@ fn decode_native(
             if !inline.is_empty() {
                 return Err(DecodeError::Invalid("unreferenced picture"));
             }
+            if let Some(edges) = section.edges {
+                if edges.len() != decoded.len() {
+                    return Err(DecodeError::Invalid("edges per draw"));
+                }
+                for (draw, edges) in decoded.iter_mut().zip(edges) {
+                    decode_edges(draw, edges)?;
+                }
+            }
             decoded
         }
     };
@@ -601,6 +719,48 @@ fn decode_native(
         draws,
         image_layers,
     })
+}
+
+/// Give `draw` the edge cells version 7 carries for it.
+fn decode_edges(draw: &mut BrowserNativeDraw, edges: WireEdges) -> Result<(), DecodeError> {
+    if edges.runs.is_empty() {
+        if !edges.rows.is_empty() {
+            return Err(DecodeError::Invalid("edge cells without runs"));
+        }
+        return Ok(());
+    }
+    let visible = draw.visible();
+    let count = usize::from(visible.width) * usize::from(visible.height);
+    if edges.runs.len() > count
+        || edges.styles.len() > count
+        || edges.glyphs.len() > count
+        || edges.rows.len() > usize::from(visible.height)
+    {
+        return Err(DecodeError::Limit("edge cells"));
+    }
+    if edges
+        .glyphs
+        .iter()
+        .any(|symbol| symbol.0.len() > Limits::default().symbol_bytes)
+    {
+        return Err(DecodeError::Limit("symbol"));
+    }
+    let mut under = Buffer::empty(visible);
+    decode_rows(
+        edges.rows,
+        visible,
+        &edges.styles,
+        &edges.glyphs,
+        &mut under,
+        true,
+    )?;
+    crate::contract::validate_cells(&under, Limits::default())?;
+    let runs = edges
+        .runs
+        .into_iter()
+        .map(|(y, x, width)| Rect::new(x, y, width, 1))
+        .collect();
+    draw.set_underlays(runs, under)
 }
 
 /// A picture's frozen encoding: its cells as rows over its bounds, and its coverage runs.
@@ -914,8 +1074,9 @@ pub fn decode_binary(
 }
 /// Decode a snapshot/delta with inline or separately supplied immutable resources.
 ///
-/// Accepts both binary versions: `BMWP\x05` (cells only; the frame has no native draws) and
-/// `BMWP\x06` (with native picture draws, see [`encode_picture_binary`]).
+/// Accepts every binary version: `BMWP\x05` (cells only; the frame has no native draws),
+/// `BMWP\x06` (with native picture draws, see [`encode_picture_binary`]) and `BMWP\x07`
+/// (with their edge cells too, see [`encode_edge_binary`]).
 pub fn decode_binary_with_resources(
     bytes: &[u8],
     base: Option<&BrowserFrame>,
@@ -934,7 +1095,7 @@ pub fn decode_binary_with_resources(
     }
 }
 
-/// The frame message of either binary version, and the native section of version 6.
+/// The frame message of any binary version, and the native section of versions 6 and 7.
 fn read_message(bytes: &[u8]) -> Result<(Message, Option<NativeSection>), DecodeError> {
     if bytes.len() > MAX_BYTES {
         return Err(DecodeError::Limit("binary bytes"));
@@ -950,6 +1111,22 @@ fn read_message(bytes: &[u8]) -> Result<(Message, Option<NativeSection>), Decode
                 pictures: message.pictures,
                 draws: message.draws,
                 layers: message.layers,
+                edges: None,
+            }),
+        ));
+    }
+    if bytes.starts_with(EDGE_MAGIC) {
+        let message: EdgeMessage = unpack(&bytes[EDGE_MAGIC.len()..])?;
+        if message.pictures.draws.is_some() != message.edges.is_some() {
+            return Err(DecodeError::Invalid("edges per draw"));
+        }
+        return Ok((
+            message.pictures.frame,
+            Some(NativeSection {
+                pictures: message.pictures.pictures,
+                draws: message.pictures.draws,
+                layers: message.pictures.layers,
+                edges: message.edges,
             }),
         ));
     }

@@ -202,7 +202,8 @@ pub(crate) struct Viewport {
 struct ViewInfo<'a> {
     protocol_version: u8,
     /// 1: cells only. 2: cells and native picture draws, for a viewer declaring `pictures`.
-    presentation_versions: [u8; 2],
+    /// 3: version 2 with the cells under each draw's picture along its edges.
+    presentation_versions: [u8; 3],
     generation: Option<&'a str>,
     presentation_status: Option<&'a str>,
     viewport_allowed: bool,
@@ -441,7 +442,7 @@ fn info(
 ) -> Result<Vec<u8>, u16> {
     serde_json::to_vec(&ViewInfo {
         protocol_version: 1,
-        presentation_versions: [1, 2],
+        presentation_versions: [1, 2, 3],
         generation,
         presentation_status,
         viewport_allowed: allowed,

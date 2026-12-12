@@ -1,5 +1,5 @@
-//! Native picture draws on the wire (`BMWP\x06`) and their compatibility with cells-only
-//! (`BMWP\x05`) viewers.
+//! Native picture draws on the wire (`BMWP\x06`, and with their edge cells `BMWP\x07`) and
+//! their compatibility with cells-only (`BMWP\x05`) and version-6 viewers.
 use bmux_tui::{
     damage::Damage,
     geometry::Rect,
@@ -15,9 +15,10 @@ use bmux_tui::{
     text::Line,
 };
 use bmux_web_renderer::{
-    BINARY_WIRE_VERSION, BrowserFrame, DecodeError, PICTURE_WIRE_VERSION, decode_binary,
-    encode_binary, encode_delta, encode_picture_binary, encode_picture_binary_with_resources,
-    encode_picture_delta, resource_requirements,
+    BINARY_WIRE_VERSION, BrowserFrame, DecodeError, EDGE_WIRE_VERSION, PICTURE_WIRE_VERSION,
+    decode_binary, encode_binary, encode_delta, encode_edge_binary,
+    encode_edge_binary_with_resources, encode_edge_delta, encode_picture_binary,
+    encode_picture_binary_with_resources, encode_picture_delta, resource_requirements,
 };
 
 const AREA: Rect = Rect::new(0, 0, 40, 14);
@@ -123,9 +124,61 @@ fn versions_are_distinct_and_cells_only_viewers_keep_version_five() {
     // Version 6 is a different magic that a version-5-only decoder rejects as a version.
     let v6 = encode_picture_binary(&native).unwrap();
     assert_eq!(&v6[..5], b"BMWP\x06");
+    assert_eq!(EDGE_WIRE_VERSION, 7);
+    let v7 = encode_edge_binary(&local_frame(PROJECTIVE, 0.0, 1)).unwrap();
+    assert_eq!(&v7[..5], b"BMWP\x07");
     let mut future = v6.clone();
-    future[4] = 7;
+    future[4] = 8;
     assert_eq!(decode_binary(&future, None), Err(DecodeError::Version));
+}
+
+#[test]
+fn version_seven_carries_each_draws_edge_cells() {
+    let native = local_frame(PROJECTIVE, 0.0, 1);
+    assert!(
+        native
+            .native_pictures()
+            .iter()
+            .any(|draw| !draw.underlays().is_empty())
+    );
+    // A remote viewer of version 7 holds exactly what a local surface presents, the cells
+    // under each picture along its edges included.
+    let decoded = decode_binary(&encode_edge_binary(&native).unwrap(), None).unwrap();
+    assert_eq!(decoded, native);
+    for (decoded, local) in decoded
+        .native_pictures()
+        .iter()
+        .zip(native.native_pictures())
+    {
+        assert_eq!(decoded.underlays(), local.underlays());
+        assert_eq!(decoded.under(), local.under());
+    }
+    // Version 6 of the same frame still carries none.
+    assert_eq!(
+        decode_binary(&encode_picture_binary(&native).unwrap(), None).unwrap(),
+        native.clone().without_native_underlays()
+    );
+    // Deltas: a pan resends the draw and its edges, not the picture; an unchanged frame
+    // resends neither, and keeps the base's edges.
+    let panned = local_frame(PROJECTIVE, 3.0, 2);
+    let delta = encode_edge_delta(&panned, &native).unwrap();
+    assert!(delta.len() < encode_edge_binary(&panned).unwrap().len());
+    assert_eq!(decode_binary(&delta, Some(&native)).unwrap(), panned);
+    let same = local_frame(PROJECTIVE, 3.0, 3);
+    let unchanged = encode_edge_delta(&same, &panned).unwrap();
+    assert_eq!(decode_binary(&unchanged, Some(&panned)).unwrap(), same);
+    // A frame without draws, and resources sent separately, as in version 6.
+    let cells = frame(PictureCapabilities::CELLS_ONLY, 0.0, 1);
+    assert_eq!(
+        decode_binary(&encode_edge_binary(&cells).unwrap(), None).unwrap(),
+        cells
+    );
+    let separate = encode_edge_binary_with_resources(&native).unwrap();
+    assert_eq!(resource_requirements(&separate).unwrap().len(), 1);
+    // Edges on a version-6 frame: a version-6 decoder never sees them.
+    let mut as_six = encode_edge_binary(&native).unwrap();
+    as_six[4] = 6;
+    assert!(decode_binary(&as_six, None).is_err());
 }
 
 #[test]

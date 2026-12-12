@@ -2190,9 +2190,9 @@ reports it as a token (`picture_capabilities()`: `none`, `affine` or `projective
 parse_capabilities_token}`). `LocalSurface::present_canvas` hands the renderer's declaration to
 its `PresentationState`; `LocalSurface::set_picture_capabilities` declares another presenter's.
 
-**Negotiation (web host).** `/view` advertises `presentation_versions: [1, 2]`. A viewer that
-draws pictures subscribes with `GET /presentation?version=2&pictures=<token>`; version 1 is
-unchanged and rejects a declaration. The host keeps the union of the declarations seen in the
+**Negotiation (web host).** `/view` advertises `presentation_versions: [1, 2, 3]`. A viewer
+that draws pictures subscribes with `GET /presentation?version=2&pictures=<token>` (or
+`version=3`, below); version 1 is unchanged and rejects a declaration. The host keeps the union of the declarations seen in the
 last 60 seconds (six slots, no viewer identity) as its demand: `ViewControl::picture_demand`,
 `ViewControl::picture_capabilities` and `BrowserPublisher::picture_capabilities`, which the
 frame authority feeding the host applies with `PresentationState::set_picture_capabilities`
@@ -2230,8 +2230,8 @@ picture identity within 128 MiB, least recently used first out), placed with
 are drawn as their own elements over it, by paint order. The elements are kept across frames:
 a pan only updates a draw's `transform` and `clip-path`, its texture is copied again only when
 its picture or the metrics change, and the image elements are rebuilt only when the images
-above draws change. One frame's draw elements hold at most 256 MiB; draws beyond that show their
-fallback cells. Textures are prepared before the Canvas commit and the elements updated after
+above draws change. One frame's draw elements (textures and underlay canvases) hold at most
+256 MiB; draws beyond that show their fallback cells, and an underlay beyond it is left out. Textures are prepared before the Canvas commit and the elements updated after
 it; `sync_layers()` re-places the layer when the Canvas's (fractional) CSS box changes. A draw
 whose corners lie on or behind the projective horizon cannot be a CSS transform and is left to
 its fallback cells. `packages/web-renderer/src/layer.rs` decides all of this without a DOM.
@@ -2248,13 +2248,21 @@ draw covers its cell (`LayerPlan::cursor`). The layer is placed with `getBoundin
 against the Canvas's offset parent, so a Canvas at a fractional position no longer leaves it up
 to a pixel off (`offsetLeft`/`offsetTop` round).
 
+**Edges on the wire.** The picture wire `BMWP\x06` is frozen and does not carry underlays
+(`BrowserFrame::without_native_underlays` is a frame as it does). `BMWP\x07`
+(`EDGE_WIRE_VERSION`, `encode_edge_binary` and its delta and separate-resource variants) is the
+version-6 message followed by each draw's edge cells: its underlay row runs and the cells under
+the picture there, as row spans over its visible cells with their own style and glyph tables
+(retained, blank, off the runs). A delta that omits the draws omits their edges with them, so
+the base's edges stay. The host publishes it as presentation version 3 beside versions 1 and 2
+(`SnapshotPublisher::publish_edge_representations`); the browser subscribes with version 3 when
+`/view` lists it, version 2 when only that is listed. Versions 1 and 2 and their bytes are
+unchanged, so an old viewer keeps what it had. `native_wire.rs` checks that a version-7 viewer
+decodes exactly the frame a local surface presents, underlays included.
+
 **Not done.** The browser has no pixel fallback (`warp_picture` into an image): it declares
-projective or nothing, which covers every browser with CSS 3D transforms. The picture wire
-(`BMWP\x06`) is frozen and does not carry underlays (`BrowserFrame::without_native_underlays`
-is a frame as it does): a remote viewer draws edge cells its draws' fallback replaced over that
-fallback, so a fringe of fallback can still show outside those cells' part of the picture; a
-wire version carrying them, negotiated like version 6, would close it. A native draw inside a
-resampled picture is flattened. Live relay viewers stay on cells; browser viewers of an attach
+projective or nothing, which covers every browser with CSS 3D transforms. A native draw inside
+a resampled picture is flattened. Live relay viewers stay on cells; browser viewers of an attach
 negotiate as above (see [Pictures across process boundaries](#pictures-across-process-boundaries)).
 
 **Tests.** `packages/web-renderer/src/native.rs` (tokens, picture runs and identity, draws match

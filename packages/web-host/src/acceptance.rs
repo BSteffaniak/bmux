@@ -247,8 +247,10 @@ async fn negotiated_binary_resources_and_repair() {
         ("/presentation?version=1&after=2&base=0", 200, "full"),
         // Version 2 serves version-1 bytes when there are no native draws.
         ("/presentation?version=2&after=1&base=1", 200, "delta"),
-        ("/presentation?version=3", 400, ""),
-        // A picture declaration needs version 2, and a known token.
+        // So does version 3.
+        ("/presentation?version=3&after=1&base=1", 200, "delta"),
+        ("/presentation?version=4", 400, ""),
+        // A picture declaration needs version 2 or 3, and a known token.
         ("/presentation?version=1&pictures=projective", 400, ""),
         ("/presentation?version=2&pictures=3d", 400, ""),
         (
@@ -269,7 +271,10 @@ async fn negotiated_binary_resources_and_repair() {
         );
         assert!(response.ends_with(body));
         if path.starts_with("/presentation") && status == 200 {
-            let version = if path.contains("version=2") { 2 } else { 1 };
+            let version = (1..=3)
+                .rev()
+                .find(|version| path.contains(&format!("version={version}")))
+                .unwrap_or(1);
             assert!(response.contains(&format!(
                 "Content-Type: application/vnd.bmux.presentation-v{version}\r\n"
             )));
@@ -304,7 +309,7 @@ async fn negotiated_binary_resources_and_repair() {
         ),
     )
     .await;
-    assert!(view.contains("\"presentation_versions\":[1,2]"));
+    assert!(view.contains("\"presentation_versions\":[1,2,3]"));
     let changed = Resource {
         bytes: Arc::from(b"changed".as_slice()),
         ..resource.clone()
@@ -442,6 +447,90 @@ async fn negotiated_native_pictures_reach_only_version_two_viewers() {
             )
             .is_err(),
         "a pictures delta must name the preceding publication"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn edge_cells_reach_only_version_three_viewers() {
+    use crate::BinaryPresentation;
+    use std::collections::BTreeMap;
+    let (_directory, publisher, host) = host().await;
+    let address = host.address();
+    let bearer = token(&host);
+    let binary = |name: &str, delta: Option<&str>| BinaryPresentation {
+        snapshot: Arc::from(name.as_bytes()),
+        delta: delta.map(|delta| (1, Arc::from(delta.as_bytes()))),
+    };
+    publisher
+        .publish_edge_representations(
+            1,
+            None,
+            binary("cells", None),
+            (Some(binary("pictures", None)), Some(binary("edges", None))),
+            BTreeMap::new(),
+        )
+        .unwrap();
+    publisher
+        .publish_edge_representations(
+            2,
+            None,
+            binary("cells", Some("cells-delta")),
+            (
+                Some(binary("pictures", Some("pictures-delta"))),
+                Some(binary("edges", Some("edges-delta"))),
+            ),
+            BTreeMap::new(),
+        )
+        .unwrap();
+    for (path, body, version) in [
+        // Versions 1 and 2 are unchanged: neither ever sees edge cells.
+        ("/presentation?version=1", "cells", 1),
+        ("/presentation?version=2&pictures=projective", "pictures", 2),
+        (
+            "/presentation?version=2&after=1&base=1&pictures=projective",
+            "pictures-delta",
+            2,
+        ),
+        ("/presentation?version=3&pictures=projective", "edges", 3),
+        (
+            "/presentation?version=3&after=1&base=1&pictures=projective",
+            "edges-delta",
+            3,
+        ),
+    ] {
+        let response = exchange(address, &request(address, "GET", path, &bearer, "")).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        assert!(response.ends_with(body), "{path}: {response}");
+        assert!(response.contains(&format!(
+            "Content-Type: application/vnd.bmux.presentation-v{version}\r\n"
+        )));
+    }
+    // Without edges, version 3 receives what version 2 does.
+    publisher
+        .publish_edge_representations(
+            3,
+            None,
+            binary("cells", None),
+            (Some(binary("pictures", None)), None),
+            BTreeMap::new(),
+        )
+        .unwrap();
+    let path = "/presentation?version=3&pictures=projective";
+    let response = exchange(address, &request(address, "GET", path, &bearer, "")).await;
+    assert!(response.ends_with("pictures"), "{response}");
+    // Edges need the pictures representation beside them.
+    assert!(
+        publisher
+            .publish_edge_representations(
+                4,
+                None,
+                binary("cells", None),
+                (None, Some(binary("edges", None))),
+                BTreeMap::new(),
+            )
+            .is_err(),
+        "edges without pictures"
     );
     host.shutdown().await;
 }

@@ -210,7 +210,12 @@ binary available and makes diagnostic `/snapshot` return `406`. Existing
   `BrowserPublisher::picture_capabilities`) the frame authority prepares its
   frames for. `publish_picture_representations` publishes version 2 beside
   version 1; old viewers keep receiving version 1, unchanged.
-* `/view` advertises `presentation_versions: [1, 2]` in addition to its existing
+* `GET /presentation?version=3[&after=<u64>&base=<u64>][&pictures=<token>]` is
+  version 2 plus the cells under each draw's picture along its edges
+  (`BMWP\x07`), as `application/vnd.bmux.presentation-v3`, for frames that have
+  draws (what version 2 serves otherwise). `publish_edge_representations`
+  publishes it beside versions 1 and 2, which stay unchanged.
+* `/view` advertises `presentation_versions: [1, 2, 3]` in addition to its existing
   control protocol fields. Viewers use version 2 only when it is listed.
 * `GET /resource/<id>` requires the same auth/Origin checks. IDs are lowercase
   SHA-256 hex of opaque bytes, verified on publication. `Resource` contains

@@ -128,29 +128,24 @@ impl BrowserPublisher {
             })
             .filter(|bytes| bytes.len() < binary.len())
             .map(|bytes| (self.revision, Arc::<[u8]>::from(bytes)));
-        // Version 2 for viewers that negotiated native pictures, only when there are draws:
-        // without them its viewers receive the version-1 bytes, which carry none.
-        let pictures = if frame.native_pictures().is_empty() {
-            None
+        // Versions 2 and 3 for viewers that negotiated native pictures (and their edge cells),
+        // only when there are draws: without them their viewers receive the version-1 bytes,
+        // which carry none.
+        let (pictures, edges) = if frame.native_pictures().is_empty() {
+            (None, None)
         } else {
-            let snapshot = bmux_web_renderer::wire::encode_picture_binary_with_resources(&frame)
-                .context("browser picture encoding rejected")?;
-            let delta = self
-                .previous
-                .as_ref()
-                .filter(|base| {
-                    base.generation() == frame.generation()
-                        && base.buffer().area() == frame.buffer().area()
-                })
-                .and_then(|base| {
-                    bmux_web_renderer::wire::encode_picture_delta_with_resources(&frame, base).ok()
-                })
-                .filter(|bytes| bytes.len() < snapshot.len())
-                .map(|bytes| (self.revision, Arc::<[u8]>::from(bytes)));
-            Some(BinaryPresentation {
-                snapshot: snapshot.into(),
-                delta,
-            })
+            (
+                Some(self.native_representation(
+                    &frame,
+                    bmux_web_renderer::wire::encode_picture_binary_with_resources,
+                    bmux_web_renderer::wire::encode_picture_delta_with_resources,
+                )?),
+                Some(self.native_representation(
+                    &frame,
+                    bmux_web_renderer::wire::encode_edge_binary_with_resources,
+                    bmux_web_renderer::wire::encode_edge_delta_with_resources,
+                )?),
+            )
         };
         let resources = bmux_web_renderer::wire::extract_resources(&frame)
             .context("browser resource extraction rejected")?
@@ -183,12 +178,37 @@ impl BrowserPublisher {
                 snapshot: binary.into(),
                 delta,
             },
-            pictures,
+            (pictures, edges),
             resources,
         )?;
         self.revision = next_revision;
         self.previous = Some(frame);
         Ok(next_revision)
+    }
+
+    /// A native representation of `frame` (a full snapshot, and a delta over the previous
+    /// frame when it is smaller) through one wire version's encoders.
+    fn native_representation(
+        &self,
+        frame: &BrowserFrame,
+        full: fn(&BrowserFrame) -> Result<Vec<u8>, bmux_web_renderer::DecodeError>,
+        delta: fn(&BrowserFrame, &BrowserFrame) -> Result<Vec<u8>, bmux_web_renderer::DecodeError>,
+    ) -> Result<BinaryPresentation> {
+        let snapshot = full(frame).context("browser picture encoding rejected")?;
+        let delta = self
+            .previous
+            .as_ref()
+            .filter(|base| {
+                base.generation() == frame.generation()
+                    && base.buffer().area() == frame.buffer().area()
+            })
+            .and_then(|base| delta(frame, base).ok())
+            .filter(|bytes| bytes.len() < snapshot.len())
+            .map(|bytes| (self.revision, Arc::<[u8]>::from(bytes)));
+        Ok(BinaryPresentation {
+            snapshot: snapshot.into(),
+            delta,
+        })
     }
 
     fn publish_encoded(
@@ -197,21 +217,23 @@ impl BrowserPublisher {
         revision: u64,
         json: Option<Arc<[u8]>>,
         mut binary: BinaryPresentation,
-        mut pictures: Option<BinaryPresentation>,
+        (mut pictures, mut edges): (Option<BinaryPresentation>, Option<BinaryPresentation>),
         resources: BTreeMap<String, Resource>,
     ) -> Result<()> {
         self.control
             .publish_generation(generation, || {
                 let deltas = binary.delta.is_some()
-                    || pictures.as_ref().is_some_and(|value| value.delta.is_some());
+                    || [&pictures, &edges]
+                        .iter()
+                        .any(|value| value.as_ref().is_some_and(|value| value.delta.is_some()));
                 if deltas {
                     if self
                         .feed
-                        .publish_picture_representations(
+                        .publish_edge_representations(
                             revision,
                             json.clone(),
                             binary.clone(),
-                            pictures.clone(),
+                            (pictures.clone(), edges.clone()),
                             resources.clone(),
                         )
                         .is_ok()
@@ -220,12 +242,17 @@ impl BrowserPublisher {
                     }
                     // Admission of the optional deltas must not veto the full representations.
                     binary.delta = None;
-                    if let Some(value) = &mut pictures {
+                    for value in [&mut pictures, &mut edges].into_iter().flatten() {
                         value.delta = None;
                     }
                 }
-                self.feed
-                    .publish_picture_representations(revision, json, binary, pictures, resources)
+                self.feed.publish_edge_representations(
+                    revision,
+                    json,
+                    binary,
+                    (pictures, edges),
+                    resources,
+                )
             })
             .context("browser atomic publication rejected (generation/full/resources)")
     }

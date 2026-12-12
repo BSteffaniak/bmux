@@ -12,11 +12,12 @@ pub mod native;
 pub use native::{BrowserNativeDraw, BrowserPicture, DrawPath, PictureCellPaint, PictureCellRun};
 pub mod wire;
 pub use wire::{
-    BINARY_WIRE_VERSION, ImageResource, PICTURE_WIRE_VERSION, ResourceRequirement, decode_binary,
-    decode_binary_with_resources, encode_binary, encode_binary_with_resources, encode_delta,
-    encode_delta_with_resources, encode_picture_binary, encode_picture_binary_with_resources,
-    encode_picture_delta, encode_picture_delta_with_resources, extract_resources,
-    resource_requirements,
+    BINARY_WIRE_VERSION, EDGE_WIRE_VERSION, ImageResource, PICTURE_WIRE_VERSION,
+    ResourceRequirement, decode_binary, decode_binary_with_resources, encode_binary,
+    encode_binary_with_resources, encode_delta, encode_delta_with_resources, encode_edge_binary,
+    encode_edge_binary_with_resources, encode_edge_delta, encode_edge_delta_with_resources,
+    encode_picture_binary, encode_picture_binary_with_resources, encode_picture_delta,
+    encode_picture_delta_with_resources, extract_resources, resource_requirements,
 };
 mod renderer;
 pub use contract::{

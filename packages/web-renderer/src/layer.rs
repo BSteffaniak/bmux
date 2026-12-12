@@ -102,7 +102,9 @@ pub struct LayerPlan {
 impl LayerPlan {
     /// Lay out `frame`'s native draws for a presenter declaring `capabilities` at the given
     /// cell metrics. Draws it cannot show (not drawable, behind the horizon, nowhere visible,
-    /// too large a texture, beyond [`ELEMENT_BUDGET`]) are left to their fallback cells.
+    /// too large a texture, beyond [`ELEMENT_BUDGET`]) are left to their fallback cells; the
+    /// budget counts each draw's texture and its underlay canvas, and an underlay beyond it
+    /// is left out (the draw's edge cells then show over their fallback).
     #[must_use]
     pub fn new(
         frame: &BrowserFrame,
@@ -161,7 +163,13 @@ impl LayerPlan {
                         runs: runs.to_vec(),
                         key,
                     })
-                });
+                })
+                // Its canvas counts toward the budget too; without room the draw is still
+                // shown, its edge cells over their fallback.
+                .filter(|underlay| bytes + surface_bytes(underlay.size) <= ELEMENT_BUDGET);
+            if let Some(underlay) = &underlay {
+                bytes += surface_bytes(underlay.size);
+            }
             draws.push(DrawElement {
                 draw: index,
                 picture: draw.picture().id().to_owned(),

@@ -116,7 +116,7 @@ impl SnapshotPublisher {
         self.publish_inner(
             publication_revision,
             None,
-            (None, None),
+            (None, None, None),
             resources,
             Some(encoded),
         )

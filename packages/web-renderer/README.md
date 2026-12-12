@@ -247,7 +247,11 @@ cells. `encode_picture_binary` (and its delta and separate-resource variants)
 writes `BMWP\x06`: the version-5 frame followed by each draw's picture
 (identified by the SHA-256 of its encoding), projection, visible cells and
 hidden runs. A delta never resends a picture its base already draws.
-`decode_binary` accepts both versions.
+`encode_edge_binary` (and its variants) writes `BMWP\x07`: version 6 followed
+by each draw's edge cells (the shown cells along its edges where the cell under
+the picture is drawn under it, and those cells), so a remote viewer shows what
+lies under a picture beside it as a local surface does. `decode_binary`
+accepts all three versions.
 
 `CanvasRenderer` declares projective draws where the browser supports CSS
 `matrix3d` and `clip-path: path()` (`picture_capabilities()` returns the token a

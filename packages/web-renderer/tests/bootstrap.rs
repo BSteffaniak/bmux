@@ -140,11 +140,14 @@ fn transport_cursor_is_independent_from_native_presentation_revision() {
 #[test]
 fn native_pictures_are_negotiated_explicitly_and_only_with_version_two_hosts() {
     let source = include_str!("../browser/bootstrap.js");
-    // The declaration is the renderer's own, sent only to a host advertising version 2.
+    // The declaration is the renderer's own, sent only to a host advertising version 2 or 3,
+    // and version 3 (draws with their edge cells) is preferred where offered.
     assert!(source.contains(
-        "info?.presentation_versions?.includes(2) ? renderer.picture_capabilities() : 'none'"
+        "versions.includes(2) || versions.includes(3) ? renderer.picture_capabilities() : 'none'"
     ));
-    assert!(source.contains("const version = pictures === 'none' ? 1 : 2;"));
+    assert!(
+        source.contains("const version = pictures === 'none' ? 1 : versions.includes(3) ? 3 : 2;")
+    );
     assert!(source.contains("`&pictures=${encodeURIComponent(pictures)}`"));
     // Each version answers with its own representation, and a version change repairs in full.
     assert!(source.contains("`application/vnd.bmux.presentation-v${version}`"));

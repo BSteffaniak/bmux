@@ -60,14 +60,28 @@ fn optional_delta_admission_failure_repairs_with_full_and_resources_are_atomic()
         delta: None,
     };
     publisher
-        .publish_encoded("initial", 1, None, full.clone(), None, BTreeMap::new())
+        .publish_encoded(
+            "initial",
+            1,
+            None,
+            full.clone(),
+            (None, None),
+            BTreeMap::new(),
+        )
         .unwrap();
     let invalid_delta = BinaryPresentation {
         snapshot: Arc::from([2_u8]),
         delta: Some((99, Arc::from([3_u8]))),
     };
     publisher
-        .publish_encoded("repaired", 2, None, invalid_delta, None, BTreeMap::new())
+        .publish_encoded(
+            "repaired",
+            2,
+            None,
+            invalid_delta,
+            (None, None),
+            BTreeMap::new(),
+        )
         .unwrap();
     assert!(
         feed.receiver
@@ -90,7 +104,7 @@ fn optional_delta_admission_failure_repairs_with_full_and_resources_are_atomic()
         },
     )]);
     publisher
-        .publish_encoded("resource", 3, None, full.clone(), None, resources)
+        .publish_encoded("resource", 3, None, full.clone(), (None, None), resources)
         .unwrap();
     let invalid = BTreeMap::from([(
         id.clone(),
@@ -101,7 +115,7 @@ fn optional_delta_admission_failure_repairs_with_full_and_resources_are_atomic()
     )]);
     assert!(
         publisher
-            .publish_encoded("rejected", 4, None, full, None, invalid)
+            .publish_encoded("rejected", 4, None, full, (None, None), invalid)
             .is_err()
     );
     let current = feed.receiver.borrow();
@@ -120,7 +134,7 @@ fn optional_delta_admission_failure_repairs_with_full_and_resources_are_atomic()
                     snapshot: Arc::from([1_u8]),
                     delta: None,
                 },
-                None,
+                (None, None),
                 BTreeMap::new()
             )
             .is_err()
@@ -137,7 +151,7 @@ fn optional_delta_admission_failure_repairs_with_full_and_resources_are_atomic()
                     snapshot: Arc::from([1_u8]),
                     delta: None,
                 },
-                None,
+                (None, None),
                 BTreeMap::new()
             )
             .is_err()
@@ -190,7 +204,7 @@ fn declared_pictures_reach_the_frame_authority_and_only_version_two() {
         let card = card.clone();
         move |cx: &mut PaintCx<'_, '_>| {
             cx.fill(LocalRect::terminal(AREA), ".", Style::new());
-            let projection = Projection::scale(1.5).unwrap().offset_by(offset, 1);
+            let projection = Projection::scale(1.25).unwrap().offset_by(offset, 1);
             cx.draw_picture_projected(&card, &projection).unwrap();
         }
     };
@@ -246,6 +260,18 @@ fn declared_pictures_reach_the_frame_authority_and_only_version_two() {
     let native = bmux_web_renderer::wire::decode_binary(&pictures.snapshot, None).unwrap();
     assert_eq!(native.native_pictures().len(), 1);
     assert_eq!(native.buffer(), cells.buffer());
+    // Version 3 is version 2 with each draw's edge cells: without them, the same frame.
+    let edges = snapshot.edges.as_ref().unwrap();
+    assert_eq!(&edges.snapshot[..5], b"BMWP\x07");
+    let edged = bmux_web_renderer::wire::decode_binary(&edges.snapshot, None).unwrap();
+    assert!(
+        edged
+            .native_pictures()
+            .iter()
+            .any(|draw| !draw.underlays().is_empty()),
+        "the scaled card's partly covered edge cells show what lies under it"
+    );
+    assert_eq!(edged.clone().without_native_underlays(), native);
 
     // Panning changes only the projection: the version-2 delta reuses the picture.
     let prepared = state.prepare(Damage::Full, paint(5)).unwrap();
@@ -263,6 +289,13 @@ fn declared_pictures_reach_the_frame_authority_and_only_version_two() {
     assert_ne!(
         panned.native_pictures()[0].matrix(),
         native.native_pictures()[0].matrix()
+    );
+    let edges = snapshot.edges.as_ref().unwrap();
+    let (base, delta) = edges.delta.as_ref().unwrap();
+    assert_eq!(*base, 2);
+    assert_eq!(
+        bmux_web_renderer::wire::decode_binary(delta, Some(&edged)).unwrap(),
+        bmux_web_renderer::wire::decode_binary(&edges.snapshot, None).unwrap()
     );
 
     // A viewer that skipped revision 3 still holds revision 2: the host answers its stale
