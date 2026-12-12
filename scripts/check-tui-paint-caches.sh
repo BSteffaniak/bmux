@@ -31,19 +31,22 @@ fi
 # `paint_retained_at`, `paint_component`), so a direct `.paint(` call in the TUI layers' library
 # code must be listed, with why, in scripts/tui-direct-paints.allow: delegation to a component
 # with the same layout node, painters that are not components, and children that cannot keep a
-# picture of their own. Test modules (a `#[cfg(test)] mod name {` at the top level, `tests.rs`,
-# `*_tests.rs`, `tests/`) and benches are not scanned.
+# picture of their own. Method calls (`.paint(`) and path calls (`Component::paint(`) both count.
+# Test modules (from a `#[cfg(test)] mod name {` at the top level to its closing `}` in column
+# one, `tests.rs`, `*_tests.rs`, `tests/`) and benches are not scanned.
 allow="scripts/tui-direct-paints.allow"
 found="$(
-    grep -rlE --include='*.rs' '\.paint\(' packages/tui/src packages/tui-components/src \
+    grep -rlE --include='*.rs' '(\.|::)paint\(' packages/tui/src packages/tui-components/src \
         packages/tui-runtime/src packages/arrange/src | LC_ALL=C sort | while read -r file; do
         case "${file}" in
             */tests.rs | *_tests.rs | */tests/* | *_bench.rs | */bench.rs) continue ;;
         esac
         awk -v file="${file}" '
+            skip && /^\}/ { skip = 0; next }
+            skip { next }
             /^#\[cfg\(test\)\]/ { attribute = NR; next }
-            attribute == NR - 1 && /^(pub(\([a-z]+\))? )?mod [A-Za-z0-9_]+ \{/ { exit }
-            /\.paint\(/ { line = $0; sub(/^[ \t]+/, "", line); print file ": " line }
+            attribute == NR - 1 && /^(pub(\([a-z]+\))? )?mod [A-Za-z0-9_]+ \{/ { skip = 1; next }
+            /(\.|::)paint\(/ { line = $0; sub(/^[ \t]+/, "", line); print file ": " line }
         ' "${file}"
     done | LC_ALL=C sort
 )"

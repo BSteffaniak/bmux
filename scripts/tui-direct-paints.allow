@@ -1,4 +1,4 @@
-# Direct `.paint(` calls the TUI layers' library code may make: every other component a container
+# Direct `.paint(` and `::paint(` calls the TUI layers' library code may make: every other component a container
 # paints goes through the picture cache (`PaintCx::paint_retained`, `paint_retained_at`,
 # `paint_component`). scripts/check-tui-paint-caches.sh fails on a direct call not listed here and
 # on a listed one that no longer exists. Each entry is `path: the call's source line, trimmed`,
@@ -13,6 +13,7 @@ packages/tui/src/paint/retained.rs: let paint = |cx: &mut PaintCx<'_, 'buffer>| 
 packages/tui/src/paint.rs: component.paint(&layout, cx);
 packages/tui/src/picture.rs: |cx| component.paint(&layout, cx),
 packages/tui/src/component.rs: self.component.paint(layout, cx);
+packages/tui/src/component.rs: Element::paint(self, layout, cx);
 
 # Test support (the `testing` feature): the snapshot harness paints scene backgrounds.
 packages/tui/src/snapshot.rs: self.background.paint(&mut cx);
