@@ -136,3 +136,5 @@ pub mod tree_view;
 pub mod uniform_list;
 #[cfg(feature = "virtual-list")]
 pub mod virtual_list;
+#[cfg(feature = "world")]
+pub mod world;

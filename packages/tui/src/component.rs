@@ -745,10 +745,8 @@ impl<'a> EventCx<'a> {
                     .clip
                     .is_none_or(|parent| parent.contains(mouse.position));
             let local = shown.or_else(|| {
-                let sample = mapping.sample(
-                    i64::from(mouse.position.x),
-                    i64::from(mouse.position.y),
-                )?;
+                let sample =
+                    mapping.sample(i64::from(mouse.position.x), i64::from(mouse.position.y))?;
                 let x = crate::resample::floor(sample[0])?;
                 let y = crate::resample::floor(sample[1])?;
                 Some(crate::geometry::Point::new(

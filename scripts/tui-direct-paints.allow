@@ -89,6 +89,11 @@ packages/tui-components/src/text_view.rs: |cx| self.viewport_component(viewport.
 # to the item): the wrapper holds the body's layout as its only child, and its entry covers the body.
 packages/tui-components/src/plane/live.rs: content.body.paint(&body.node, cx);
 
+# A world surface's component inside the world's own wrapper of it (`world::scene::Source`, keyed by
+# the surface): the wrapper is recorded as the surface's picture source, holds the component's
+# layout as its only child, and its entry covers the component.
+packages/tui-components/src/world/scene.rs: element.paint(&body.node, cx);
+
 # A virtual list item that is a one-row leaf (a label, a log line): it paints in about what
 # finding, fingerprinting and drawing its picture would cost (measured: routed, a list of one-line
 # labels scrolling a row a frame cost 3-6% more per frame), so only items with more to paint are
