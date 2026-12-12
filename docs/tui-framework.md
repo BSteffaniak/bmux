@@ -2018,8 +2018,10 @@ declined recordings, replay declines, confirmations, revision mismatches,
 evictions, entries and bytes). Components painted through
 `PaintCx::paint_retained` or `paint_retained_at` (every composition child,
 `Surface`'s child and `Overlay`'s foreground included, the children the
-`bmux_tui_components` containers place, virtual list items other than one-row
-leaves, a plane's live item bodies and thumbnails, and `paint_component` when the layout is
+`bmux_tui_components` containers place, every virtual list item, the rows of a
+selectable list and the body of a table whose caller declares a data revision
+(`items_revision`, `rows_revision`), a plane's live item bodies and thumbnails, and
+`paint_component` when the layout is
 exactly its area; a layout of another size is painted directly, clipped to the
 area) are drawn from a recording of their last paint while all of these are
 unchanged:
@@ -2102,11 +2104,13 @@ pictures are complete (cells with every metadata channel and the write tracking)
 local, keyed and droppable; `scripts/check-tui-paint-caches.sh` rejects
 rendered-row, wrapped-row and line caches in the TUI layers, any use of
 picture cache entries outside `bmux_tui`, and any direct `.paint(` or
-`::paint(` call in the TUI layers' library code not listed, with why it must
-bypass the cache, in `scripts/tui-direct-paints.allow` (delegation to a
-component with the same layout node, painters that are not components,
-children that cannot keep a picture of their own or cost no more to paint than
-to draw); a container paints its children through `paint_retained`.
+`::paint(` call in the library code of the TUI layers and of the component
+hosts built on them (the plugin host's component viewport, the plugin UI's
+element tree, the presenter and its runtime, plugins) not listed, with why it
+must bypass the cache, in `scripts/tui-direct-paints.allow` (delegation to a
+component with the same layout node, roots painted into a frame of their own,
+painters that are not components, children that cannot keep a picture of their
+own); a container paints its children through `paint_retained`.
 Application-side caches of rendered rows, caches of cells without their
 metadata, and caches that substitute for layout or that applications consult as
 state remain forbidden.

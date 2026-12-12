@@ -897,7 +897,8 @@ consults it. Composition containers paint every child through it (`Surface`'s ch
 `Overlay`'s foreground included, since the direct child paint cleanup below), and so do the
 `bmux_tui_components` containers that place children (`Dialog`, `FormField`, `ModalFrame` panel,
 child and title, `PanelGroup`, `PickerFrame` chrome and content, `Pane` surface and title,
-`ScrollView` content, `VirtualList` items other than one-row leaves, a `Plane`'s live item
+`ScrollView` content, `VirtualList` items (one-row leaves too since
+[Cheaper hits](#cheaper-hits)), a `Plane`'s live item
 bodies). `PaintCx::paint_component` paints through it when the component's layout is exactly the
 requested area; a layout of another size (one that ignored its tight constraints) is painted
 directly clipped to the area, as before F4. Components that paint their own pieces
@@ -970,7 +971,7 @@ not list.
   `PaintCx::paint_component` (when the layout is exactly the area), composition children and the
   child-placing `bmux_tui_components` containers paint through `paint_retained`; since the direct
   child paint cleanup, so do `Surface`'s child, `Overlay`'s foreground, `VirtualList` items
-  (except one-row leaves) and a `Plane`'s live item bodies.
+  (except one-row leaves, until [Cheaper hits](#cheaper-hits)) and a `Plane`'s live item bodies.
 
 ### F4 measurements
 
@@ -1056,7 +1057,8 @@ cached-frame check is unchanged):
   over live content keeps a picture and is drawn while the content beneath it changes.
 - `VirtualList` items (built per frame from their source, at their item's layout) that have
   children or span more than one row: scrolling moves items to new rows, and pictures are local,
-  so items shown again are drawn. A one-row leaf (a label, a log line) still paints directly:
+  so items shown again are drawn. A one-row leaf (a label, a log line) still painted directly
+  (until [Cheaper hits](#cheaper-hits) made drawing it cheaper than painting it):
   routed, a list of one-line labels scrolling a row a frame cost 3.2% more per frame scrolling
   every other frame and 6.3% more scrolling every frame, because finding, fingerprinting and
   drawing a picture costs about what painting a short line does.
@@ -1102,7 +1104,8 @@ closing brace in column one, so library code after it is still scanned; `tests.r
 `*_tests.rs`, `tests/`) and benches, and fails on any the allowlist does not name (one entry per
 call: `path: the trimmed source line`) and on any entry that no longer matches a call. The guard
 covers the TUI layers only: component hosts elsewhere (the plugin UI's element tree, the
-presenter's components, plugins) still paint children directly and are left to a follow-up.
+presenter's components, plugins) still painted children directly; [Cheaper hits](#cheaper-hits)
+extends the guard to them.
 
 Tests check that the routed paths draw from the cache, by counting the paints of the routed child
 itself (so hits of an ancestor or descendant cannot satisfy them), and each fails with its routing
@@ -1146,6 +1149,91 @@ content instead of one per row), so the instruction counts above are the measure
 
 The work baselines (`work-components-macos.json`) are not updated: they need a coverage build;
 until they are, the new scenarios have no work baseline and are not gated on units of work.
+
+### Cheaper hits
+
+Drawing a picture cost about what painting a short row does (above), so one-row leaves painted
+directly. A profile of `components/list-rows` with them routed put the hit path's own cost in
+four places, each removed with no change in output:
+
+- **Lookup.** Entries were a `BTreeMap` keyed by `LayoutId`: a text comparison (`memcmp`) at
+  every level, and a second full lookup to count the draw. They are now found by a fixed-key hash
+  of the identity's text first (integers compared down the tree, the text once; identities
+  sharing a hash are kept apart), and a draw is counted when `begin` hands the picture out (the
+  rare replay that cannot be drawn exactly takes it back), so a hit looks its identity up once.
+- **Confirmation.** `Picture::same_paint` resolved every covered cell of both pictures (text
+  decoded, styles looked up); cells stored alike in rasters sharing their tables, or naming no
+  table entry, are now the same without resolving them (`Buffer::same_run`).
+- **Revisions.** A hit asks the component for its revision, and the composition components
+  hashed theirs (and a text block its text, on every `TextBlock::new`) with `SipHash`. They now
+  use the framework's fixed-key multiply-rotate hasher (`bmux_tui`'s internal `fingerprint`
+  module, the one layout fingerprints use): a few instructions a word, the same in every process.
+  This also makes text blocks cheaper without the cache.
+- **Allocations in revisions.** `ScrollViewComponent` and `VirtualListComponent` formatted
+  `Debug` text into a `String` to hash it; they now hash the formatted text without building it
+  (`common::hash_text`, the same value).
+
+With those, a one-row leaf drawn from its picture costs less than painting it, so every virtual
+list item now goes through `paint_retained_at` (`one_row_leaf_items_are_drawn_from_the_picture_cache`,
+which compares every byte written with and without the cache). Measured with the components bench
+(instructions per frame, 200x60; each column's two values are alternating runs of separate
+builds):
+
+| `components/list-rows` | Leaves painted directly | Leaves routed |
+| --- | ---: | ---: |
+| Master's hit path | 1,652,874 / 1,649,343 | 1,760,126 / 1,759,575 (+6.6%) |
+| One lookup, raw-cell confirmation | 1,643,099 / 1,644,405 | 1,648,650 / 1,649,923 (+0.3%) |
+| And the revisions' hasher | 1,617,602 | 1,583,277 (−2.1%) |
+
+**Viewports with data revisions.** `SelectableList`'s `ItemRows` and `Table`'s `BodyRows`
+borrowed paint-time state and declared no revision. The caller can now declare a revision of its
+data (`SelectableList::items_revision`, `SelectableListComponent::items_revision`,
+`Table::rows_revision`, `TableComponent::rows_revision`: it changes whenever any item or row
+does); with it the rows declare a revision of that data, the policy, styles, state, fallback and
+scroll position (and for a table its column widths and body), and their scroll viewport is painted
+through `paint_retained_at`, so they are drawn from a picture while only what surrounds them
+changes (`item_rows_with_a_declared_items_revision_are_drawn_from_the_picture_cache`,
+`body_rows_with_a_declared_rows_revision_are_drawn_from_the_picture_cache`, each comparing every
+byte with and without the cache, and against the undeclared run). With it the component's own
+revision also hashes that revision instead of formatting every item's or cell's text. Without
+it nothing changes. Both calls left the allowlist. `ScrollViewComponent::revision` declared a
+revision even when its content declared none (so a viewport of undeclared content could be drawn
+stale from a picture); it is now undeclared with its content.
+
+**Component hosts.** `scripts/check-tui-paint-caches.sh` now also scans the plugin host's
+component viewport, the plugin UI, the presenter and its runtime, and every plugin's sources: 63
+more direct paints, each listed with its reason (roots painted into a frame of their own, the
+plugin UI's element tree, which is not made of components, painters that are not components,
+delegation to a component of the same layout node, and the presenter viewer's scroll viewport,
+which writes its scroll state back while it paints). The presenter browser's header, a placed
+child of its playbook, is now painted through `paint_retained_at`. Six calls are listed as not
+routed yet: children a plugin lays out during its own paint and places by a rectangle (the
+presenter player's slide, overlay and notes, the sidebar's tab list) and the sidebar card's field
+text; routing them needs a check that each honoured its size and a measurement in the plugin's
+frames.
+
+**All scenarios** (`component_bench`, instructions per frame, master and this change alternating
+twice; allocations and bytes written identical unless noted):
+
+| Scenario | Master | After | Change |
+| --- | ---: | ---: | ---: |
+| `components/static-ticker` | 8,528,914 / 8,536,275 | 8,032,377 / 8,030,818 | −5.8% |
+| `components/all-change` | 11,457,394 / 11,468,800 | 10,987,405 / 10,993,223 | −4.1% |
+| `components/period-2` | 10,545,010 / 10,551,573 | 10,071,893 / 10,068,050 | −4.5% |
+| `components/period-3` | 10,240,039 / 10,250,945 | 9,763,791 / 9,763,967 | −4.7% |
+| `components/plane-pan` | 5,673,522 / 5,672,937 | 5,601,991 / 5,602,128 | −1.3% |
+| `components/overlay` | 8,823,406 / 8,832,823 | 8,270,768 / 8,266,860 | −6.3% |
+| `components/list-cards` | 6,100,233 / 6,101,859 | 5,924,470 / 5,927,215 | −2.9% (577 to 569 allocations) |
+| `components/list-rows` | 1,648,134 / 1,646,999 | 1,566,908 / 1,567,272 | −4.9% (1,875 to 1,776 allocations) |
+| `components/list-rows/no-cache` | 1,584,618 / 1,585,268 | 1,559,869 / 1,560,157 | −1.6% |
+| `components/plane-bodies` | 8,667,633 / 8,672,853 | 8,639,502 / 8,638,613 | −0.3% |
+| `components/plane-thumbnails` | 16,199,617 / 16,207,979 | 16,162,796 / 16,148,257 | −0.3% |
+| `components/plane-thumbnail-zoom` | 62,206,227 / 62,304,698 | 62,308,525 / 62,324,434 | +0.0% to +0.2% |
+
+The uncached scenarios fall by 0–4% too (text blocks hash their text faster). A list of one-line
+labels scrolling a row a frame now costs 0.5% more with the cache than without (it was 4%): the
+list itself changes every frame it scrolls, and its revision still formats each visible key
+(`K: ToString`).
 
 ## F5: the cell resampler
 
@@ -1578,6 +1666,49 @@ the per-dot sampling itself, which both versions do identically.
 | 0.1 | 2.12–2.24 ms | 2.09–2.14 ms | 2.10–2.13 ms | 2.10–2.11 ms |
 | 0.3 | 2.28–2.43 ms | 2.23–2.33 ms | 2.22–2.28 ms | 2.29–2.30 ms |
 | 1.0 | 1.03–1.10 ms | 1.03–1.05 ms | 1.00–1.02 ms | 1.00–1.03 ms |
+
+### Arrowheads far out and the unclipped stroke loop
+
+Two per-frame costs left after [Strokes](#strokes), removed with no change in output:
+
+- **The arrowhead decision.** Every frame asked every connector's target whether it would be
+  drawn larger than a point, so far zoomed out (every item a point, no arrowheads) a frame looked
+  at all 5,371 targets. A source may now offer `ConnectorSource::target_extent`: a width and a
+  height at least as large as every target's. An item's level only rises with its size at a zoom
+  that is not negative, so when a target that large is a point, every target is, and the plane
+  decides there are no arrowheads without asking for any target; otherwise it asks as before (the
+  first target larger than a point decides). `ArrangedPlane` works the extent out when it is made
+  and its `connector_source` offers it while the routes it was worked out for are all there (as a
+  connector's bounds, it goes stale if a route is replaced by one entering a larger item). The
+  default offers none, so other sources behave as before
+  (`a_source_offering_its_target_extent_is_asked_for_no_target_when_every_item_is_a_point`: frames
+  equal with and without it at four zooms, no target asked at 0.02 and 0.05).
+- **The unclipped stroke loop.** A sample's parameter was `(t1 - t0).mul_add(s / steps, t0)`.
+  For every segment not cut by parametric clipping `(t0, t1)` is `(0, 1)`, where that is
+  `1.0 * q + 0.0`, exactly `q`; that case now samples `s / steps` without the multiply-add. A
+  reciprocal of `steps` with a correction step (exact for these quotients) was tried and was
+  slower than the division, so it is not used.
+
+`plane_bench` (source path, medians and fastest of 60 frames, master and this change alternating
+three times on a loaded machine; frame digests, allocations and bytes identical at every zoom):
+
+| Zoom | Master | After |
+| --- | ---: | ---: |
+| 0.01 (every item a point) | 1.549 / 1.219 / 1.451 ms (best 1.182 / 1.018 / 1.230) | 1.439 / 1.085 / 1.348 ms (best 1.058 / 0.972 / 1.020) |
+| 0.1 | 3.259 / 2.455 / 3.195 ms | 3.003 / 2.410 / 2.925 ms |
+| 0.3 | 3.753 / 2.599 / 3.423 ms | 3.584 / 2.881 / 3.241 ms |
+| 1.0 | 1.512 / 1.219 / 1.691 ms | 1.256 / 1.299 / 1.491 ms |
+
+At zoom 0.01 frames are 7–11% faster in each round; the other zooms, which have arrowheads, are
+within the machine's noise. `subcell::bench` (medians of 31 batches, three alternating rounds;
+digests `eedf708ddfa9fe3a` and `2882fb771281d865` identical):
+
+| Case | Before | After |
+| --- | ---: | ---: |
+| 60,000 lines, parametric clipping | 3.29 / 3.44 / 3.46 ms | 3.24 / 3.28 / 3.30 ms |
+| 60,000 lines, snapped clipping | 3.31 / 3.49 / 3.40 ms | 3.30 / 3.39 / 3.40 ms |
+| 6,000 S-curves | 1.12 / 1.22 / 1.20 ms | 1.12 / 1.11 / 1.12 ms |
+| (reciprocal and correction, not shipped) | | 3.43–3.70, 3.47–3.81, 1.21–1.31 ms |
 
 ### Widened items and the pointer
 
