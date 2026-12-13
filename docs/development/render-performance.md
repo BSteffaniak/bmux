@@ -91,7 +91,8 @@ rivals and 40 traffic cars, a scripted driver following the racing line and a
 fixed 30 fps clock: 30 warm-up frames and 120 measured, with the default options
 (`racer/drive`), the 256-colour palette dithered in motion (`racer/drive-dithered`),
 and frames prepared for a presenter that draws pictures, so the view is also drawn
-at 8×16 pixels per cell and staged as an image (`racer/drive-pixels`). See
+at 8×16 pixels per cell and staged as an image (`racer/drive-pixels`, and at night,
+with point lights and lit windows, `racer/night-pixels`). See
 [the raster3d plan](raster3d-and-city-racer.md#r5-results).
 
 `pipeline_soak` and `ingest_soak` replay workloads ten times over and fail when

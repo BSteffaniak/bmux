@@ -27,6 +27,8 @@ of the example that motivates it, an original driving game set in a generated ci
 - **R6** (polish: time of day, night lights, particles, billboards, the ghost,
   accessibility): done; see [R6 results](#r6-results) and
   [R6 measurements](#r6-measurements).
+- **Final polish** (fast point lights, streaks, legible boards on pixel presenters,
+  readable standings, rain and sparks): done; see [Final polish](#final-polish).
 
 ## Purpose and scope
 
@@ -146,8 +148,13 @@ camera and vectors):
   (`surface_at`, `route`, over `world::WorldInput::route_with`).
 - **Effects** (R6). `Sprite` is a square (or, `round`, a disc) facing the camera at a point:
   a world size, a colour, a `coverage` and a tag; `Rasterizer::draw_sprite` draws it unlit
-  at its centre's depth with a depth test, at least one pixel however far, so particles and
-  distant glows stay visible. `Rasterizer::draw_dithered` draws a mesh keeping only
+  at its centre's depth with a depth test, at least one pixel however far (or `at_least` a
+  number of pixels across), so particles and distant glows stay visible. `Streak` is a
+  stroke between two world points (a width in world units and at least `min_pixels`, a
+  head and a tail colour, a `coverage` and a tag); `Rasterizer::draw_streak` cuts it to the
+  near and far planes, projects its ends and covers the pixels whose centres lie within half
+  its width of the segment (a capsule), at the `1 / z` interpolated along it, with a depth
+  test: rain and trails that read as lines at any density. `Rasterizer::draw_dithered` draws a mesh keeping only
   `coverage` of its pixels by a 4 × 4 ordered (Bayer) threshold fixed to the screen (a
   screen door: translucency without blending, independent of draw order; `draw` is
   `draw_dithered` at `1`); sprites take the same `coverage`. `PointLight` (position,
@@ -156,8 +163,12 @@ camera and vectors):
   its depth, every light within reach adds `k · light / 255` (a smooth `(1 − d² / r²)²`
   falloff, times the cone's smooth edge, rounded to `bands` levels when set), and the sum
   brightens the pixel as `c · (1 + sum / ambient)`, treating its colour as lit by the
-  ambient term alone (true of a dark scene). A light visits only the pixels its sphere of
-  reach can cover on screen; the sums live in the rasterizer's scratch.
+  ambient term alone (true of a dark scene). Lights are binned into tiles of `LIGHT_TILE`
+  (16) pixels: each is bounded on screen by what it can light (its sphere, shrunk to where a
+  banded strength still rounds above zero, or the sphere around a narrow cone), a tile takes
+  the lights whose bounds meet both its rectangle and the box its pixels span between their
+  nearest and farthest depth, and each pixel's depth is inverted once per tile. The result
+  is exactly that of every light visiting every pixel (see [Final polish](#final-polish)).
 - **Bucketing.** `UniformGrid::build(cell, items)` buckets bounding spheres (`(id, centre,
   radius)`) in the `xz` plane, once, for a static city; the few moving objects (cars) are
   drawn directly and left to the per-instance cull. `UniformGrid::query(&view, max_distance, &mut
@@ -371,8 +382,9 @@ The same scene, camera and environment produce a bit-identical buffer on every s
 - iteration orders are fixed (submission order, ascending ids from the grid); there is no hash
   map anywhere in the path, and no clock or random number is read;
 - `FrameBuffer::digest` (FNV-1a over every pixel's colour and depth bits) pins it in tests;
-- sprites, screen doors and point lights are the same arithmetic: integer pixel ranges, a
-  fixed threshold matrix, lights summed in the order given and `libm` for the cone's
+- sprites, streaks, screen doors and point lights are the same arithmetic: integer pixel
+  ranges, a fixed threshold matrix, lights summed in the order given (tiles change which
+  pixels a light visits, never the order of a pixel's sum) and `libm` for the cone's
   cosines.
 
 The game built on it (R3) adds a fixed simulation timestep and a seeded generator, as the
@@ -700,8 +712,8 @@ R6 polishes the example and adds three generic pieces to `raster3d`
   scene through point lights in five bands, which read as rings of light and keep a
   terminal's output small (smooth falloff more than doubled the bytes per frame); away from
   the camera tail lights glow as dots, larger when braking. The sky gets stars, fixed to
-  the camera's heading. Rain is streaks of sprites falling through a box fixed to the world
-  around the camera, in exponential fog.
+  the camera's heading. Rain is streaks falling through a box fixed to the world around the
+  camera, in exponential fog (since the final polish, `raster3d` streaks).
 - **Particles** (`effects.rs`): impacts (the game's `Impact` events within 110 m of the
   player) throw sparks along the contact's normal, scaled by the speed change, and hard ones
   a flash and debris in the car's paint that settles on the ground; sliding cars (drift
@@ -834,6 +846,120 @@ pixel scenario first rose to 507 M instructions: 66 M for shading the image per 
 only when the stars, speed lines or the high-contrast palette need it) and 46 M for the
 screen-door test in every opaque fill (now skipped). The output differs by under 2% (cars
 painted differently, the gantries in view).
+
+## Final polish
+
+The last pass over `raster3d` and the racer fixed what R5 and R6 left open: night at a pixel
+presenter's resolution was slow, rain and sparks were too faint to read, boards were texels
+where they should be text, and the standings board could not be read from the chase camera.
+
+- **Point lights in tiles** (`effects.rs`). `Rasterizer::light` used to sum every light into
+  a buffer the size of the frame, each light visiting every pixel of its sphere's screen
+  rectangle (the whole screen once the sphere reached the near plane, as the player's
+  headlights and the nearest lamps always do), then brighten every pixel. Now each light is
+  bounded by what it can light: with `bands`, a strength under half a band rounds to
+  nothing, so the sphere shrinks to `radius · sqrt(1 − sqrt(0.5 / bands))` (83% for five
+  bands); a cone of at most 60° lies in the sphere of radius `r / (2 cos a)` along its axis
+  (16 m instead of 30 m for a headlight). The frame is visited in 16 × 16 tiles: a tile
+  inverts its pixels' depths once, keeps the lights whose rectangles meet it and whose
+  bounds meet the box its pixels span between their nearest and farthest depth, sums them
+  per pixel in a tile-sized scratch (in the lights' order, so each pixel's sum is the same
+  sum), and brightens only its own pixels. A tile's row of a light is computed in sixteen
+  lanes without branches and masked afterwards; a banded strength is looked up instead of
+  divided. Everything a pixel computes is the arithmetic of the per-pixel path, so the
+  result is bit-identical (`binned_lights_match_every_light_on_every_pixel`).
+- **Triangle rows by their edges** (`raster.rs`). Coverage tested every pixel of a
+  triangle's bounding box against its three edge functions; each row now solves the edges
+  for the columns inside them (exact integer division of each edge's value by its step) and
+  visits only those, with the same edge values, so the same pixels are covered (the R1
+  fill-rule tests and every digest unchanged). Thin and slanted triangles, which are most of
+  a city seen at 8 × 16 pixels per cell, no longer pay for their empty halves.
+- **The image's shading** (`FrameBuffer::image_payload_shaded`). The racer's image read each
+  pixel through `FrameBuffer::depth` (a division) and `pixel`; it now takes the pixels a
+  row at a time, the sky's colour per row once, and passes the scene's pixels through as
+  they are unless the speed lines or the high-contrast palette touch them.
+- **Streaks** (`Streak`, `Rasterizer::draw_streak`): see [API](#api). Rain is one streak per
+  drop from where it was an exposure (0.03 s) ago, in its motion relative to the player's
+  car (falling, and rushing past as the car drives through it), so it reads as streaks
+  slanting from the vanishing point at any speed: at least a half-block pixel wide in the
+  cells and two pixels in the dense view. 220 streaks replace 635 sprites.
+- **Sparks and flashes.** A spark is a streak from where it was a fortieth of a second ago,
+  fading from its colour to a dull red, at least 1.5 half-block pixels wide; debris keeps
+  at least a pixel (`Sprite::at_least`). A hard knock's flash lasts twice as long (a sixth
+  of a second, so a 30 fps frame always shows it), sits higher (above a car's bonnet), is a
+  white-hot core of at least 4 half-block pixels in a thinner halo of at least 7, and lights
+  what is around it with a banded point light of 7.5 m. In the dense view the least sizes
+  are half of the half-block view's in its finer pixels.
+- **Legible boards on pixel presenters.** A board seen cell for cell is painted as text in
+  the cells (R2), but the image a pixel presenter shows lies above the cells, so it showed
+  the board's texels there. `SurfaceRaster::text_runs` gives the runs of cells the last paint
+  drew as text, and the racer occludes the image over them after pushing it
+  (`PaintCx::occlude_images`, as for the HUD): the presenter shows those cells, with its own
+  font, where the text is legible, and the image everywhere else. Rasterizing glyphs into
+  the image instead would need a font in the renderer and would differ from the presenter's
+  text; occlusion is F7's own rule for what is painted over an image.
+- **The standings board.** Its table of eight racers in ordinary glyphs (a cell of 0.4 m
+  at 35 m is under a pixel in a 120 × 40 terminal) became the player's position out of the
+  field in the double-size block font (`P5/6`, the size the other headlines use) and, in
+  the 3 × 5 font beneath, the racer the player chases, with its car's colour beside the
+  name (or `YOU LEAD`). The headline reads from the chase camera at 35 m, the line beneath
+  from about 20 m, and the whole board as text close up.
+
+**Measurements.** `racer_frame_metrics` as in [R6 measurements](#r6-measurements), the same
+machine (load average 22 to 50 before, 22 to 25 after; medians in ms, 200 × 60):
+
+| Scenario | Render before | Render after | Paint before | Paint after | Whole draw before | Whole draw after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Night at 8 × 16 | 66.0 | 22.8 | 4.66 | 1.94 | 70.7 | 25.1 |
+| Day at 8 × 16 | 24.6 | 11.6 | 1.51 | 1.45 | 26.3 | 13.1 |
+| Day at 4 × 8 | 11.0 | 4.6 | 0.61 | 0.61 | 12.8 | 5.4 |
+| Night, half blocks | 1.70 | 1.19 | 0.31 | 0.32 | 2.40 | 1.98 |
+| Rain, half blocks | 1.86 | 1.39 | 0.31 | 0.32 | 2.58 | 2.18 |
+| Day, half blocks (the default) | 1.03 | 0.84 | 0.31 | 0.31 | 1.66 | 1.46 |
+
+Timed by phase at night at 8 × 16 (single frames, the same load), the lights went from 40
+to 50 ms to 5 to 8 ms, the city's fill from 17 to 20 ms to 6 to 9 ms, and the image from
+4.7 ms to 1.9 ms; begin (0.5 ms), fog (1.9 ms), the cars and the ground (about 1.5 ms) are
+unchanged. A night frame at full resolution is under 25 ms with the machine shared (about
+20 ms of it the dense view), against the ~20 ms aimed at; at the bterm window's default
+budget of a million pixels that is about 15 ms, inside a 30 fps frame. The rain's output grew 2% (79,690 bytes a
+frame against 77,894: streaks cross more cells than dots did); the other scenarios' bytes
+are unchanged.
+
+**perf-render's `racer` bench** (`docs/perf-baselines/render/racer-macos.json`, re-recorded),
+`draw` instructions per frame; `racer/night-pixels` is new (the night measured on the
+previous commit with the same scenario for the comparison):
+
+| Scenario | Before | After |
+| --- | ---: | ---: |
+| `racer/drive` | 25.6 M | 24.2 M |
+| `racer/drive-dithered` | 34.7 M | 33.3 M |
+| `racer/drive-pixels` | 395 M | 256 M |
+| `racer/night-pixels` | 1,194 M | 413 M |
+
+The terminal scenarios' allocations per frame are within 1% (the standings board formats
+two strings instead of eight rows); the reused particle buffers end the run 12 KB larger,
+since a flash now lives ten steps.
+
+**The two views at distance.** Measured against the dense view, about 3.4% of the
+half-block pixels differ in colour at night and 7.8% in the rain
+(`pixel_presenters_get_the_lights_particles_and_boards`). They are the half-block view's
+far meshes: where a building's storey is under 3 pixels tall there, its windows are one
+glow per band, the average of what the dense view resolves. Compared with the average of
+each half-block pixel's footprint in the dense view instead of its nearest pixels, 2.3%
+and 6.8% differ, the rest being edges a far box moves by a pixel and the rain's nearer far
+threshold (36 m in its fog). Using the far glow in the dense view beyond the same
+distance would close the gap but replace windows 20 to 40 pixels tall at 8 × 16 with flat
+bands, which is the detail the dense view is for, so the difference stays: it is the
+half-block view's level of detail, not an error in either view.
+
+| Area | Tests |
+| --- | --- |
+| Lights | `raster3d::effect_tests::binned_lights_match_every_light_on_every_pixel` (24 seeded streets of boxes at 1 × 2, 3 × 5 and 8 × 16 pixels per cell, 30 lights each: tiny to huge, behind the camera, cones, smooth, 3, 5 and 40 bands: the tiled path's buffer equals the per-pixel path's exactly); `point_lights_brighten_what_they_reach` and the night snapshots unchanged |
+| Streaks | `streaks_are_unbroken_strokes_depth_tested_along_their_length` (a pixel in every column between the ends, depths between the ends', the tag, wider strokes, the colour from tail to head), `streaks_are_cut_at_the_planes_and_never_vanish` (hidden behind a wall, cut at the near plane, nothing behind the camera, a single pixel for a point far away, nothing for a non-finite end), `sprites_keep_their_least_size_far_away` |
+| Racer | `pixel_presenters_get_the_lights_particles_and_boards` (the same streaks in both views; the rain's depths within 1.5%, its streaks being a half-block pixel wide in the cells and two pixels in the dense view), `dusk_and_rain` (rain falls as streaks) |
+| Snapshots | Five racer snapshots changed on purpose, no others: `city_racer_rain` (streaks instead of dots), `city_racer_crash` and `city_racer_sparks` (spark trails, the longer flash and its light), `city_racer_billboard` (the new standings board) and `city_racer_results` (that board far down the street, a few cells). Night, dusk, driving, the drift and the rest are unchanged, the night bit for bit through the new light path. |
+| Looking | `racer_images` also writes the pixel presenter's image before a board close up, with the occluded cells drawn in (`billboard_pixels_120x40.png`) |
 
 ## City racer plan
 
