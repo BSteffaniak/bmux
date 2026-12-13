@@ -127,6 +127,12 @@ impl HeldKeys {
         self.releases
     }
 
+    /// Switch to exact holds for good: the terminal reports releases (one arrived for a key
+    /// that is not a driving control, such as the Enter that started the race).
+    pub const fn expect_releases(&mut self) {
+        self.releases = true;
+    }
+
     /// Record `phase` for `control` at `tick`.
     pub fn key(&mut self, control: Control, phase: KeyPhase, tick: u64) {
         let was_held = self.is_held(control, tick);
@@ -224,6 +230,11 @@ impl InputState {
     /// Record a key event.
     pub fn key(&mut self, control: Control, phase: KeyPhase, tick: u64) {
         self.held.key(control, phase, tick);
+    }
+
+    /// The terminal reports releases; see [`HeldKeys::expect_releases`].
+    pub const fn expect_releases(&mut self) {
+        self.held.expect_releases();
     }
 
     /// Release every key (focus loss, pause, suspend); see [`HeldKeys::release_all`]. The
