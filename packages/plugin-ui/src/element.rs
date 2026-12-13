@@ -1078,10 +1078,8 @@ impl<Msg: Clone> Element<Msg> {
             }
             Kind::Picture(draw) => {
                 if let Some(draw) = picture_within(&draw, inner) {
-                    out.items.push((
-                        format!("{path}#picture"),
-                        RenderLayerItem::Picture(Box::new(draw)),
-                    ));
+                    let item = RenderLayerItem::Picture(Box::new(draw));
+                    out.items.push((format!("{path}#picture"), item));
                 }
             }
             Kind::Live(handle) => {
