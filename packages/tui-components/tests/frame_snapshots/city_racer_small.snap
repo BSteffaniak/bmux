@@ -76,7 +76,7 @@ area 0,0 80x24
  s48 fg=cyan bg=#181a20 mod=bold
  s49 fg=#181c28 bg=#544c40
  s50 fg=#38404c bg=#4c5454
- s51 bg=#687484
+ s51 bg=#707c8c
  s52 bg=#c0cce0
  s53 fg=#a8bcd8 bg=#acc0d8
  s54 bg=#242c34

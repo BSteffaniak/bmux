@@ -2,10 +2,11 @@
 //! buildings with window bands, parks, trees, lamps, barriers, signals), car meshes per body
 //! and paint, and the frame drawn through `raster3d` into a reused buffer.
 //!
-//! Static geometry is baked per block, road and intersection, and trees, lamps and signals are
-//! instances of shared meshes; every static item is bucketed once in a `UniformGrid`, and a
-//! frame submits only what the grid finds in front of the camera within the fog, nearest
-//! first. Cars are instances of one body mesh per body size, tinted by their paint, with
+//! Static geometry is baked per block, building, road and intersection, and trees, lamps and
+//! signals are instances of shared meshes; every static item is bucketed once in a
+//! `UniformGrid`, and a frame submits only what the grid finds in front of the camera within
+//! the fog, nearest first; buildings and roads far enough that their detail would be a few
+//! pixels draw simpler meshes. Cars are instances of one body mesh per body size, tinted by their paint, with
 //! steered wheels and lights. The sky is a gradient from the horizon (the fog colour) up.
 
 use bmux_color::Rgb;
@@ -32,14 +33,20 @@ pub const FOG_END: f64 = 230.0;
 pub const HORIZON: Rgb = Rgb::new(190, 205, 222);
 /// The sky overhead.
 pub const ZENITH: Rgb = Rgb::new(84, 128, 192);
-/// Cars farther than this (m) are drawn without wheels and lights.
+/// Cars farther than this (m) are drawn without wheels and lights (at two pixels per cell; a
+/// denser view moves this and [`CAR_BOX_DISTANCE`] out as it does [`FAR_DISTANCE`]).
 const CAR_DETAIL_DISTANCE: f64 = 80.0;
 /// Cars farther than this (m) are drawn as one box of their size and paint.
 const CAR_BOX_DISTANCE: f64 = 130.0;
-/// Static items whose centre is farther than this (m) draw their far mesh: buildings as plain
-/// boxes in the blend of their wall and window colours, roads without markings. Here the fog
-/// already hides 40% of the colour, and a storey is a few pixels tall at 200 x 60.
+/// Static items whose centre is farther than this (m) may draw their far mesh: buildings as
+/// plain boxes in the blend of their wall and window colours, roads without markings. Here the
+/// fog already hides 40% of the colour. A denser view moves the threshold out to where a storey
+/// is [`FAR_STOREY_PIXELS`] tall (see [`far_distance`]).
 const FAR_DISTANCE: f64 = FOG_START + (FOG_END - FOG_START) * 0.4;
+/// The lowest storey a building has (m).
+const STOREY: f64 = 3.1;
+/// How many pixels tall a storey may be at most where its window bands are left out.
+const FAR_STOREY_PIXELS: f64 = 3.0;
 /// Bucket size of the static grid (m).
 const GRID_CELL: f64 = 24.0;
 
@@ -355,13 +362,14 @@ impl Scene3d {
         // Near to far, so hidden pixels fail the depth test before they are shaded.
         self.order
             .sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let far_from = far_distance(&view);
         let mut far = 0;
         for position in 0..self.order.len() {
             let (distance, id) = self.order[position];
             let item = &self.statics[index(id)];
             let mesh = item
                 .far
-                .filter(|_| distance > FAR_DISTANCE)
+                .filter(|_| distance > far_from)
                 .unwrap_or(item.mesh);
             far += usize::from(mesh != item.mesh);
             self.raster.draw(
@@ -378,7 +386,7 @@ impl Scene3d {
         for car in cars {
             // Past the fog's end a car would be all fog colour against the sky's gradient.
             if (ground(car.pose.pos, 0.0) - eye).length() < FOG_END {
-                self.draw_car(car, eye, &view, &environment);
+                self.draw_car(car, eye, far_from / FAR_DISTANCE, &view, &environment);
             }
         }
         if let Some(ghost) = extras.ghost {
@@ -491,7 +499,15 @@ impl Scene3d {
         self.models.len() - 1
     }
 
-    fn draw_car(&mut self, car: &CarDraw, eye: Vec3, view: &View, environment: &Environment) {
+    /// Draw `car` seen from `eye`, its detail thresholds `detail` times their distances.
+    fn draw_car(
+        &mut self,
+        car: &CarDraw,
+        eye: Vec3,
+        detail: f64,
+        view: &View,
+        environment: &Environment,
+    ) {
         let model = self.model(car.size);
         let yaw = std::f64::consts::FRAC_PI_2 - car.pose.heading;
         let damage = car.damage.clamp(0.0, 1.0);
@@ -509,14 +525,14 @@ impl Scene3d {
         let instance = Instance::new(body).tinted(paint);
         let models = &self.models[model];
         let distance = (ground(car.pose.pos, 0.0) - eye).length();
-        let mesh = if distance > CAR_BOX_DISTANCE {
+        let mesh = if distance > CAR_BOX_DISTANCE * detail {
             &models.far
         } else {
             &models.body
         };
         self.raster
             .draw(&mut self.frame, view, environment, mesh, &instance);
-        if distance > CAR_DETAIL_DISTANCE {
+        if distance > CAR_DETAIL_DISTANCE * detail {
             return;
         }
         let lights = if car.braking {
@@ -644,21 +660,15 @@ fn build_statics(city: &City) -> (Vec<Mesh>, Vec<Static>) {
         meshes.push(mesh);
     };
 
-    let mut blocks: Vec<(Mesh, Mesh)> = city
-        .blocks
-        .iter()
-        .map(|block| (block_mesh(city, block), block_mesh(city, block)))
-        .collect();
-    for building in &city.buildings {
-        if let Some((near, far)) = usize::try_from(building.block)
-            .ok()
-            .and_then(|index| blocks.get_mut(index))
-        {
-            push_building(near, building);
-            push_building_far(far, building);
-        }
+    for block in &city.blocks {
+        add(&mut meshes, block_mesh(city, block), None, None);
     }
-    for (near, far) in blocks {
+    // Each building on its own, so whether it is drawn from afar depends on its own distance,
+    // not on the middle of its block.
+    for building in &city.buildings {
+        let (mut near, mut far) = (Mesh::new(), Mesh::new());
+        push_building(&mut near, building);
+        push_building_far(&mut far, building);
         add(&mut meshes, near, Some(far), None);
     }
     for road in &city.roads {
@@ -754,6 +764,13 @@ const GHOST_SIZE: [f64; 3] = [4.4, 1.9, 1.3];
 const LAMP_HEIGHT: f64 = 6.0;
 /// Wheel radius (m).
 const WHEEL_RADIUS: f64 = 0.34;
+
+/// How far (m) a static item's centre must be from the camera of `view` for its far mesh: past
+/// [`FAR_DISTANCE`], and past where a storey is [`FAR_STOREY_PIXELS`] tall, so a denser view (a
+/// larger terminal, a pixel presenter's image) keeps window bands as far as they show.
+fn far_distance(view: &View) -> f64 {
+    FAR_DISTANCE.max(STOREY * view.lens().fy / FAR_STOREY_PIXELS)
+}
 
 fn index(id: u32) -> usize {
     usize::try_from(id).unwrap_or(usize::MAX)

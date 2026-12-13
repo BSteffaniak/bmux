@@ -854,4 +854,16 @@ fn measure(name: &str, options: Options, area: Rect, pixels: Option<[u16; 2]>) {
         counts.raster.pixels_written,
         game.racer.scene().static_triangles(),
     );
+    if let Some([dx, dy]) = pixels {
+        let dense = game.racer.scene().pixel_counts();
+        println!(
+            "racer {}x{} at {dx}x{dy}, {name}: {} far, triangles {} rasterized of {} submitted, pixels {}",
+            area.width,
+            area.height,
+            dense.far,
+            dense.raster.triangles_rasterized,
+            dense.raster.triangles_submitted,
+            dense.raster.pixels_written,
+        );
+    }
 }
