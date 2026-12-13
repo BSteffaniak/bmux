@@ -350,6 +350,42 @@ impl Racer {
         &self.effects
     }
 
+    /// How far the camera shakes (m): the effects' shake while driving behind the car, never
+    /// in reduced motion or from the orbit camera.
+    #[must_use]
+    pub fn camera_shake(&self) -> f64 {
+        if self.moving_view() && !self.options.access.reduced_motion {
+            self.effects.shake()
+        } else {
+            0.0
+        }
+    }
+
+    /// How strongly speed lines streak the edges of the view (0 to 1) at `speed` (m/s): from
+    /// 30 m/s while driving behind the car, never in reduced motion.
+    #[must_use]
+    pub fn speed_lines(&self, speed: f64) -> f64 {
+        if self.moving_view()
+            && !self.options.access.reduced_motion
+            && self.screen == Screen::Driving
+        {
+            ((speed.abs() - 30.0) / 14.0).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// The chase camera's field of view after the last step (rad).
+    #[must_use]
+    pub const fn chase_fov(&self) -> f64 {
+        self.cameras.chase.fov()
+    }
+
+    /// Whether the view follows the car (so it may shake and streak).
+    fn moving_view(&self) -> bool {
+        self.screen != Screen::Start && self.cameras.mode != CameraMode::Orbit
+    }
+
     /// Where the billboards stand.
     #[must_use]
     pub fn sites(&self) -> &[Site] {
@@ -807,25 +843,18 @@ impl Racer {
         #[allow(clippy::cast_precision_loss)]
         let time = (tick as f64 + self.alpha) / 60.0;
         let access = self.options.access;
-        let moving = self.screen != Screen::Start && self.cameras.mode != CameraMode::Orbit;
         let camera = if let Some(camera) = self.camera_override {
             camera
         } else if self.screen == Screen::Start {
             self.backdrop_camera()
-        } else if moving && !access.reduced_motion {
+        } else {
             shaken(
                 self.cameras.camera(self.alpha, player),
-                self.effects.shake(),
+                self.camera_shake(),
                 time,
             )
-        } else {
-            self.cameras.camera(self.alpha, player)
         };
-        let speed_lines = if moving && !access.reduced_motion && self.screen == Screen::Driving {
-            ((player.speed.abs() - 30.0) / 14.0).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let speed_lines = self.speed_lines(player.speed);
         let look = look::look(self.options.time, tick);
         self.update_boards();
         let extras = self.extras(tick);

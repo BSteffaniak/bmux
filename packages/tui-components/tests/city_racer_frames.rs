@@ -34,9 +34,10 @@ use game::PLAYER;
 use game::input::Control;
 use game::math::Vec2;
 use racer::app::Screen;
-use racer::camera::CameraMode;
+use racer::camera::{CHASE_FOV, CameraMode, Pose};
 use racer::keymap::{Action, Keymap};
 use racer::look::{Access, TimeOfDay};
+use racer::scene3d::{Extras, FrameInput, Scene3d};
 use racer::{Options, Racer};
 
 /// One frame of the fixed clock: three 60 Hz steps.
@@ -994,12 +995,58 @@ fn reduced_motion_calms_the_view() {
         game.run(12);
     }
     assert!(full.racer.effects().shake() > 0.0);
+    assert!(full.racer.camera_shake() > 0.0);
     assert!(calm.racer.effects().shake().abs() < f64::EPSILON);
+    assert!(calm.racer.camera_shake().abs() < f64::EPSILON);
     let (many, few) = (
         full.racer.effects().particles().len(),
         calm.racer.effects().particles().len(),
     );
     assert!(few * 2 < many, "{few} of {many}");
+    // At speed down a long road: the full view widens and streaks, the calm one does neither.
+    let mut full = cruising(Access::default());
+    let mut calm = cruising(reduced);
+    for game in [&full, &calm] {
+        let speed = game.racer.world().player().forward_speed();
+        assert!(speed > 36.0, "{speed} m/s");
+    }
+    assert!(
+        full.racer.chase_fov() > CHASE_FOV + 0.1,
+        "{}",
+        full.racer.chase_fov()
+    );
+    assert!((calm.racer.chase_fov() - CHASE_FOV).abs() < 1e-9);
+    assert!(full.racer.speed_lines(40.0) > 0.5);
+    assert!(calm.racer.speed_lines(40.0).abs() < f64::EPSILON);
+    // And the frames show it: the same moment, drawn differently.
+    let (a, b) = (render(&mut full, AREA), render(&mut calm, AREA));
+    assert_ne!(a, b);
+}
+
+/// Free roam with `access` at 42 m/s and the throttle held, a little way down the longest
+/// road, after half a second.
+fn cruising(access: Access) -> Game {
+    let mut game = Game::kitty(Options {
+        access,
+        ..free_roam()
+    });
+    let city = game.racer.world().city();
+    let road = city
+        .roads
+        .iter()
+        .max_by(|a, b| a.start.distance(a.end).total_cmp(&b.start.distance(b.end)))
+        .expect("a road")
+        .clone();
+    let along = (road.end - road.start).normalized();
+    let lane = city.config.lane_width;
+    let start = road.start + along * 12.0 - along.perp() * (lane * 0.5);
+    game.racer
+        .world_mut()
+        .place_car(PLAYER, start, along.angle(), 42.0);
+    game.racer.snap_camera();
+    game.press(KeyCode::Char('w'));
+    game.run(10);
+    game
 }
 
 #[test]
@@ -1475,4 +1522,68 @@ fn ghost_lap() -> Option<Game> {
         }
     }
     None
+}
+
+/// The best lap's ghost is a screen door: drawn alone on an empty road, it writes only the
+/// pixels whose 4 x 4 Bayer threshold lies below its coverage (7 of every 16), so the road
+/// shows through the rest.
+#[test]
+fn the_ghost_is_a_screen_door() {
+    const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    let game = Game::kitty(free_roam());
+    let racer = &game.racer;
+    let city = racer.world().city();
+    let road = city
+        .roads
+        .iter()
+        .max_by(|a, b| a.start.distance(a.end).total_cmp(&b.start.distance(b.end)))
+        .expect("a road");
+    let along = (road.end - road.start).normalized();
+    let pose = Pose {
+        pos: road.start + along * 30.0,
+        heading: along.angle(),
+        speed: 0.0,
+    };
+    let camera =
+        bmux_tui_components::world::Camera::new(pose.point(-7.0, 2.5), pose.point(0.0, 0.5))
+            .fov(50.0_f64.to_radians())
+            .clip(racer::camera::NEAR, racer::camera::FAR);
+    let look = racer::look::look(TimeOfDay::Day, 0);
+    let mut scene = Scene3d::new(city, None, &[]);
+    let mut draw = |ghost: Option<Pose>| {
+        let mut buffer = Buffer::empty(AREA);
+        let mut frame = Frame::new(&mut buffer);
+        let input = FrameInput {
+            city,
+            tick: 0,
+            alpha: 0.0,
+            cells: AREA.size(),
+            camera: &camera,
+            cars: &[],
+            extras: Extras {
+                next_gate: None,
+                ghost,
+            },
+            look: &look,
+            access: Access::default(),
+            effects: None,
+            boards: None,
+        };
+        scene.render(&mut PaintCx::new(&mut frame), &input);
+        scene.frame().clone()
+    };
+    let (empty, ghosted) = (draw(None), draw(Some(pose)));
+    let size = ghosted.pixels();
+    let mut levels = [0_usize; 16];
+    for y in 0..size.height {
+        for x in 0..size.width {
+            if ghosted.depth(x, y) != empty.depth(x, y) {
+                levels[usize::from(BAYER[usize::from(y % 4)][usize::from(x % 4)])] += 1;
+            }
+        }
+    }
+    let written: usize = levels.iter().sum();
+    assert!(written > 100, "{written} pixels");
+    assert!(levels[..7].iter().all(|&count| count > 0), "{levels:?}");
+    assert!(levels[7..].iter().all(|&count| count == 0), "{levels:?}");
 }

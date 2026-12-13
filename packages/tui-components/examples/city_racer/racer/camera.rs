@@ -15,7 +15,7 @@ pub const NEAR: f64 = 0.25;
 /// Nothing farther is drawn (m): the fog has turned everything into sky by then.
 pub const FAR: f64 = 260.0;
 /// The chase camera's field of view at a standstill (rad).
-const CHASE_FOV: f64 = 58.0 * std::f64::consts::PI / 180.0;
+pub const CHASE_FOV: f64 = 58.0 * std::f64::consts::PI / 180.0;
 /// How much wider it gets at top speed (rad).
 const CHASE_FOV_GAIN: f64 = 22.0 * std::f64::consts::PI / 180.0;
 /// The speed at which the field of view is widest (m/s).
@@ -167,6 +167,12 @@ impl ChaseRig {
         };
         let wanted_fov = CHASE_FOV_GAIN.mul_add(speed, CHASE_FOV);
         self.fov = (wanted_fov - self.fov).mul_add(4.0 * dt, self.fov);
+    }
+
+    /// Its field of view after the last step (rad).
+    #[must_use]
+    pub const fn fov(&self) -> f64 {
+        self.fov
     }
 
     /// The camera `alpha` of the way from the last step to this one, looking at `pose`.
