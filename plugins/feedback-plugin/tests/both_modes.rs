@@ -238,6 +238,7 @@ async fn a_feedback_draft_is_opened_and_submitted_to_bcode_in_both_modes() {
                 auto_export: false,
                 auto_export_dir: None,
                 auto_export_fps: 10,
+                auto_export_scale_percent: 100,
                 startup_recording: None,
             })
             .unwrap(),

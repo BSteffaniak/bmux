@@ -1042,12 +1042,14 @@ impl RecordingOwner {
                 enabled: false,
                 output_dir: None,
                 fps: fps_override.unwrap_or(24).max(1),
+                scale_percent: 100,
             };
         };
         AutoExportSettings {
             enabled: config.auto_export || config.auto_export_dir.is_some(),
             output_dir: config.auto_export_dir.clone(),
             fps: fps_override.unwrap_or(config.auto_export_fps).max(1),
+            scale_percent: config.auto_export_scale_percent.max(1),
         }
     }
     fn cut_filesystem_lock(&self) -> &Mutex<()> {
@@ -1447,11 +1449,12 @@ impl RecordingOwner {
             "recording stop auto-export starting"
         );
         self.publish_recording_export_started(summary.id, output.clone());
-        match export::export_recording_gif_for_recording_dir(
+        match export::export_recording_gif_for_recording_dir_scaled(
             &recording_dir,
             summary.id,
             &output,
             export_settings.fps,
+            export_settings.scale_percent,
         ) {
             Ok(()) => {
                 switchy_log::info!(
@@ -1877,11 +1880,12 @@ impl RecordingOwner {
         });
         self.publish_recording_job_updated(&exporting);
 
-        match export::export_recording_gif_for_recording_dir(
+        match export::export_recording_gif_for_recording_dir_scaled(
             &recording_dir,
             summary.id,
             &output,
             export_settings.fps,
+            export_settings.scale_percent,
         ) {
             Ok(()) => {
                 switchy_log::info!(
@@ -1973,6 +1977,7 @@ impl RecordingOwner {
             .unwrap_or(24)
             .max(1);
         let recordings_root = self.recordings_root_for_command(&context)?;
+        let scale_percent = self.current_auto_export_settings(None).scale_percent;
         let destination = output.clone();
         author::blocking("recording-export", move || {
             export::export_recording_gif_from_root(
@@ -1980,6 +1985,7 @@ impl RecordingOwner {
                 &recording_id,
                 &destination,
                 fps,
+                scale_percent,
             )
         })
         .await?
@@ -2193,6 +2199,8 @@ pub(crate) struct AutoExportSettings {
     pub(crate) enabled: bool,
     pub(crate) output_dir: Option<PathBuf>,
     pub(crate) fps: u32,
+    /// Exported pixel size, percent of the recorded logical pixels.
+    pub(crate) scale_percent: u16,
 }
 
 pub(crate) fn auto_export_output_path(
@@ -2484,6 +2492,7 @@ mod tests {
                 auto_export: false,
                 auto_export_dir: None,
                 auto_export_fps: 24,
+                auto_export_scale_percent: 100,
                 startup_recording: None,
             },
         )

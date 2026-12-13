@@ -191,7 +191,17 @@ auto_export = true
 # Relative paths resolve from the directory that contains bmux.toml.
 # If unset, bmux writes GIFs next to the recording directory.
 auto_export_dir = "recordings/gif"
+
+[recording.export]
+# Exported pixel size as a percentage of the terminal's logical pixels.
+# 100 (the default) exports at 1x even when the recording display was 2x
+# (Retina); 200 keeps 2x detail at four times the pixels.
+scale_percent = 100
 ```
+
+Exports write only the part of each frame that changed, with exact colours
+whenever a frame's changed area has at most 255 colours, and merge frames
+that show nothing new. At most two exports run at once; others wait.
 
 CLI overrides for a single invocation:
 

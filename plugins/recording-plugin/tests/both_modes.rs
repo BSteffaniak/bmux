@@ -79,6 +79,7 @@ fn config(root: &Path) -> RecordingPluginConfig {
         auto_export: false,
         auto_export_dir: None,
         auto_export_fps: 10,
+        auto_export_scale_percent: 100,
         startup_recording: None,
     }
 }

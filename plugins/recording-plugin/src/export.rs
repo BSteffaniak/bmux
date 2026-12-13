@@ -1,23 +1,22 @@
 use ab_glyph::{Font, FontArc, FontVec, PxScale, ScaleFont, point};
 use bmux_error::{Context, Result};
 use bmux_fonts::FontPreset;
-use bmux_raster::gif::{Encoder as GifEncoder, IndexedFrame as GifFrame, Repeat};
+use bmux_raster::gif::{AnimationEncoder, AnimationOptions, Rect};
 use bmux_recording_protocol::{
     DisplayActivityKind, DisplayCursorShape, DisplayTrackEnvelope, DisplayTrackEvent,
     RECORDING_FORMAT_VERSION, read_frames,
 };
 use font8x8::UnicodeFonts;
-use resvg::{tiny_skia, usvg};
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use switchy_uuid::Uuid;
 
+#[cfg(test)]
+mod benchmark;
+mod row_renderer;
 mod terminal_profile;
-
-const GIF_QUANTIZATION_SAMPLE_FACTOR: i32 = 10;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RecordingExportFormat {
@@ -93,17 +92,36 @@ pub(crate) fn export_recording_gif_from_root(
     recording_id_or_prefix: &str,
     output: &str,
     fps: u32,
+    scale_percent: u16,
 ) -> Result<()> {
     let (recording_id, recording_dir) =
         resolve_recording_dir(recordings_root, recording_id_or_prefix)?;
-    export_recording_gif_for_recording_dir(&recording_dir, recording_id, output, fps)
+    export_recording_gif_for_recording_dir_scaled(
+        &recording_dir,
+        recording_id,
+        output,
+        fps,
+        scale_percent,
+    )
 }
 
+/// Export at 1x logical pixels.
 pub(crate) fn export_recording_gif_for_recording_dir(
     recording_dir: &Path,
     recording_id: Uuid,
     output: &str,
     fps: u32,
+) -> Result<()> {
+    export_recording_gif_for_recording_dir_scaled(recording_dir, recording_id, output, fps, 100)
+}
+
+/// Export with pixels `scale_percent` of the recording's logical pixels.
+pub(crate) fn export_recording_gif_for_recording_dir_scaled(
+    recording_dir: &Path,
+    recording_id: Uuid,
+    output: &str,
+    fps: u32,
+    scale_percent: u16,
 ) -> Result<()> {
     export_recording_for_recording_dir(
         recording_dir,
@@ -119,6 +137,7 @@ pub(crate) fn export_recording_gif_for_recording_dir(
         None,
         None,
         None,
+        scale_percent,
         None,
         None,
         None,
@@ -147,6 +166,41 @@ pub(crate) fn export_recording_gif_for_recording_dir(
     Ok(())
 }
 
+/// Exports are CPU and memory heavy: at most this many run at once, and the
+/// rest wait their turn rather than competing for cores.
+const MAX_CONCURRENT_EXPORTS: usize = 2;
+
+static RUNNING_EXPORTS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static EXPORT_FINISHED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// One of the [`MAX_CONCURRENT_EXPORTS`] export slots, released on drop.
+struct ExportSlot;
+
+impl ExportSlot {
+    fn acquire() -> Self {
+        let mut running = RUNNING_EXPORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *running >= MAX_CONCURRENT_EXPORTS {
+            running = EXPORT_FINISHED
+                .wait(running)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *running += 1;
+        Self
+    }
+}
+
+impl Drop for ExportSlot {
+    fn drop(&mut self) {
+        let mut running = RUNNING_EXPORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *running -= 1;
+        EXPORT_FINISHED.notify_one();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn export_recording_for_recording_dir(
     recording_dir: &Path,
@@ -162,6 +216,7 @@ fn export_recording_for_recording_dir(
     cell_size: Option<(u16, u16)>,
     cell_width: Option<u16>,
     cell_height: Option<u16>,
+    scale_percent: u16,
     font_family: Option<&str>,
     font_size: Option<f32>,
     line_height: Option<f32>,
@@ -191,6 +246,7 @@ fn export_recording_for_recording_dir(
         bmux_error::bail!("recording not found: {recording_id}")
     }
     ensure_supported_manifest(recording_dir)?;
+    let _slot = ExportSlot::acquire();
 
     let selected_client = if let Some(id) = view_client {
         id
@@ -240,6 +296,7 @@ fn export_recording_for_recording_dir(
             cell_size,
             cell_width,
             cell_height,
+            scale_percent,
             font_family,
             font_size,
             line_height,
@@ -451,6 +508,7 @@ fn resolve_export_cell_metrics(
     cell_size: Option<(u16, u16)>,
     cell_width: Option<u16>,
     cell_height: Option<u16>,
+    scale_percent: u16,
 ) -> Result<CellMetrics> {
     if cell_size.is_some_and(|(w, h)| w == 0 || h == 0) {
         bmux_error::bail!("--cell-size values must be greater than zero")
@@ -466,7 +524,8 @@ fn resolve_export_cell_metrics(
     let cli_width = cell_width.or_else(|| (size_width > 0).then_some(size_width));
     let cli_height = cell_height.or_else(|| (size_height > 0).then_some(size_height));
 
-    let recorded = recording_cell_metrics(events);
+    let recorded =
+        recording_cell_metrics(events).map(|cell| scale_cell_metrics(cell, scale_percent));
     let current = current_terminal_cell_metrics();
     let width = cli_width
         .or_else(|| recorded.map(|value| value.width))
@@ -477,6 +536,24 @@ fn resolve_export_cell_metrics(
         .or_else(|| current.map(|value| value.height))
         .unwrap_or(16);
     Ok(CellMetrics { width, height })
+}
+
+/// Recorded cell sizes are device pixels. A cell at least 24 pixels tall is
+/// taken as a 2x (Retina) display, 40 as 3x, and so on (a logical cell is
+/// about 16 pixels tall); the result is that logical size times
+/// `scale_percent` / 100, at least one pixel.
+fn scale_cell_metrics(cell: CellMetrics, scale_percent: u16) -> CellMetrics {
+    let device_scale = u32::from(cell.height).saturating_add(8) / 16;
+    let device_scale = device_scale.max(1);
+    let scale = |value: u16| {
+        let scaled = (u32::from(value) * u32::from(scale_percent.max(1)) + device_scale * 50)
+            / (device_scale * 100);
+        u16::try_from(scaled.max(1)).unwrap_or(u16::MAX)
+    };
+    CellMetrics {
+        width: scale(cell.width),
+        height: scale(cell.height),
+    }
 }
 
 fn recording_cell_metrics(events: &[DisplayTrackEnvelope]) -> Option<CellMetrics> {
@@ -1180,6 +1257,7 @@ fn export_recording_gif(
     cell_size: Option<(u16, u16)>,
     cell_width: Option<u16>,
     cell_height: Option<u16>,
+    scale_percent: u16,
     font_family: Option<&str>,
     font_size: Option<f32>,
     line_height: Option<f32>,
@@ -1347,12 +1425,13 @@ fn export_recording_gif(
 
     let (max_cols, max_rows) = infer_export_terminal_bounds(events)?;
 
-    let cell_metrics = resolve_export_cell_metrics(events, cell_size, cell_width, cell_height)?;
+    let cell_metrics =
+        resolve_export_cell_metrics(events, cell_size, cell_width, cell_height, scale_percent)?;
     let cell_w = cell_metrics.width;
     let cell_h = cell_metrics.height;
     let width = max_cols.saturating_mul(cell_w).max(8);
     let height = max_rows.saturating_mul(cell_h).max(8);
-    let render_options = build_render_options(
+    let mut render_options = build_render_options(
         terminal_profile,
         renderer,
         font_family,
@@ -1360,6 +1439,12 @@ fn export_recording_gif(
         line_height,
         font_path,
     )?;
+    if font_size.is_none() {
+        // A profile's font size is in logical pixels, like the scale.
+        render_options.font_size_px = render_options
+            .font_size_px
+            .map(|size| size * f32::from(scale_percent.max(1)) / 100.0);
+    }
     let renderer_init_started_at = profiler.stage_started();
     let palette = resolve_export_palette(
         palette_source,
@@ -1375,7 +1460,14 @@ fn export_recording_gif(
     };
     let mut resvg_renderer = match render_options.mode {
         RecordingRenderMode::Font => Some(
-            ResvgFrameRenderer::new(max_rows, max_cols, cell_w, cell_h, &render_options)
+            row_renderer::RowRenderer::new(
+                usize::from(width),
+                usize::from(height),
+                max_rows,
+                cell_w,
+                cell_h,
+                &render_options,
+            )
                 .map_err(|error| {
                     profiler.note_resvg_fallback();
                     switchy_log::warn!(
@@ -1408,11 +1500,15 @@ fn export_recording_gif(
         .write(true)
         .open(&output_path)
         .with_context(|| format!("failed opening export output {}", output_path.display()))?;
-    let mut encoder =
-        GifEncoder::new(file, width, height, &[]).context("failed creating gif encoder")?;
-    encoder
-        .set_repeat(Repeat::Infinite)
-        .context("failed setting gif repeat")?;
+    // Only each frame's changed rectangle is written, with exact palettes
+    // wherever its colours fit; identical frames extend the one before.
+    let mut encoder = AnimationEncoder::new(
+        io::BufWriter::new(file),
+        width,
+        height,
+        AnimationOptions::default(),
+    )
+    .context("failed creating gif encoder")?;
 
     let mut terminal_grid = bmux_terminal_grid::TerminalGridStream::new(
         max_cols.max(1),
@@ -1424,8 +1520,10 @@ fn export_recording_gif(
     let mut current_rows = max_rows;
     let mut emitted_frames = 0_u32;
     let mut processed_frame_events = 0_u32;
-    let mut pending_frame = None::<(GifFrame, u64)>;
-    let mut previous_pixels = Vec::new();
+    // The frame as encoded: the rendered screen with the cursor drawn over it.
+    let mut pixels = vec![0_u8; usize::from(width) * usize::from(height) * 4];
+    let mut cursor_drawn = None::<Rect>;
+    let mut last_start_cs = None::<u64>;
     let mut cursor_state = CursorReplayState::default();
     let mut snapshot_cursor_state = None::<RecordedCursorSnapshot>;
     let mut cursor_frames = export_metadata.map(|_| Vec::<ExportCursorFrame>::new());
@@ -1588,46 +1686,56 @@ fn export_recording_gif(
         }
 
         let render_started_at = profiler.stage_started();
-        let mut pixels = if render_options.mode == RecordingRenderMode::Font {
-            if let Some(renderer) = resvg_renderer.as_mut() {
+        // Damage: where this frame may differ from the last one encoded
+        // (`None`: anywhere).
+        let mut damage = Some(Vec::<Rect>::new());
+        let drew_fonts = match resvg_renderer.as_mut() {
+            Some(renderer) if render_options.mode == RecordingRenderMode::Font => {
                 match renderer.render(terminal_grid.grid(), current_rows, current_cols, &palette) {
-                    Ok(pixels) => pixels,
+                    Ok(bands) => {
+                        let stride = usize::from(width) * 4;
+                        let base = renderer.pixels();
+                        let mut restore = |rect: Rect| {
+                            let left = usize::from(rect.left) * 4;
+                            let right = left + usize::from(rect.width) * 4;
+                            for y in usize::from(rect.top)..usize::from(rect.top + rect.height) {
+                                let row = y * stride;
+                                pixels[row + left..row + right]
+                                    .copy_from_slice(&base[row + left..row + right]);
+                            }
+                        };
+                        let damage = damage.get_or_insert_with(Vec::new);
+                        for (top, bottom) in bands {
+                            let band = Rect::new(
+                                0,
+                                u16::try_from(top).expect("band within frame"),
+                                width,
+                                u16::try_from(bottom - top).expect("band within frame"),
+                            );
+                            restore(band);
+                            damage.push(band);
+                        }
+                        // Where the cursor was drawn shows the screen again.
+                        if let Some(rect) = cursor_drawn.take() {
+                            restore(rect);
+                            damage.push(rect);
+                        }
+                        true
+                    }
                     Err(error) => {
                         profiler.note_resvg_fallback();
                         switchy_log::warn!(
                             "recording export: resvg frame render failed, falling back to bitmap: {error:#}"
                         );
                         resvg_renderer = None;
-                        render_screen_rgba(
-                            terminal_grid.grid(),
-                            current_rows,
-                            current_cols,
-                            max_rows,
-                            max_cols,
-                            cell_w,
-                            cell_h,
-                            &palette,
-                            glyph_renderer.as_mut(),
-                            &mut bitmap_cache,
-                        )
+                        false
                     }
                 }
-            } else {
-                render_screen_rgba(
-                    terminal_grid.grid(),
-                    current_rows,
-                    current_cols,
-                    max_rows,
-                    max_cols,
-                    cell_w,
-                    cell_h,
-                    &palette,
-                    glyph_renderer.as_mut(),
-                    &mut bitmap_cache,
-                )
             }
-        } else {
-            render_screen_rgba(
+            _ => false,
+        };
+        if !drew_fonts {
+            pixels = render_screen_rgba(
                 terminal_grid.grid(),
                 current_rows,
                 current_cols,
@@ -1638,8 +1746,11 @@ fn export_recording_gif(
                 &palette,
                 glyph_renderer.as_mut(),
                 &mut bitmap_cache,
-            )
-        };
+            );
+            pixels.resize(usize::from(width) * usize::from(height) * 4, 0);
+            damage = None;
+            cursor_drawn = None;
+        }
 
         if cursor_visible && cursor_row < current_rows && cursor_col < current_cols {
             let (cell_foreground, cell_background) = grid_cell_at(
@@ -1651,6 +1762,19 @@ fn export_recording_gif(
                 resolved_grid_cell_colors(terminal_grid.grid(), &cell, &palette)
             });
             let cursor_color_rgb = cursor_options.color_override.unwrap_or(cell_foreground);
+            let cursor_rect = Rect::new(
+                cursor_col.saturating_mul(cell_w),
+                cursor_row.saturating_mul(cell_h),
+                cell_w,
+                cell_h,
+            )
+            .clip(width, height);
+            if !cursor_rect.is_empty() {
+                cursor_drawn = Some(cursor_rect);
+                if let Some(damage) = damage.as_mut() {
+                    damage.push(cursor_rect);
+                }
+            }
             let (paint_mode_used, text_mode_used, paint_fallback_reason) = overlay_cursor_rgba(
                 &mut pixels,
                 usize::from(width),
@@ -1728,7 +1852,11 @@ fn export_recording_gif(
         }
         profiler.record_render(render_started_at);
         let encode_started_at = profiler.stage_started();
-        if previous_pixels == pixels {
+        let start_cs = gif_centiseconds(frame_time_ns);
+        let changed = encoder
+            .add_frame_at(&pixels, damage.as_deref(), start_cs)
+            .context("failed writing gif frame")?;
+        if !changed {
             // Rendering can be unchanged even when raw source bytes changed.
             if let Some(frames) = cursor_frames.as_mut() {
                 frames.pop();
@@ -1737,20 +1865,7 @@ fn export_recording_gif(
             profiler.record_frame_skipped();
             continue;
         }
-        previous_pixels.clone_from(&pixels);
-        let mut frame =
-            GifFrame::from_rgba(width, height, &mut pixels, GIF_QUANTIZATION_SAMPLE_FACTOR)
-                .context("failed quantizing gif frame")?;
-        let start_cs = gif_centiseconds(frame_time_ns);
-        if let Some((mut previous, previous_cs)) = pending_frame.take() {
-            write_gif_hold(
-                &mut encoder,
-                &mut previous,
-                start_cs.saturating_sub(previous_cs),
-            )?;
-        }
-        frame.info.delay = 0;
-        pending_frame = Some((frame, start_cs));
+        last_start_cs = Some(start_cs);
         profiler.record_encode(encode_started_at);
         previous_visual_state = Some(visual_state);
         emitted_frames = emitted_frames.saturating_add(1);
@@ -1758,16 +1873,17 @@ fn export_recording_gif(
         progress.update(processed_frame_events, emitted_frames, false);
     }
 
-    if let Some((mut frame, start_cs)) = pending_frame {
-        write_gif_hold(
-            &mut encoder,
-            &mut frame,
-            gif_centiseconds(end_scaled_ns)
-                .saturating_sub(start_cs)
-                .max(2),
-        )?;
-    }
-    encoder.finish().context("failed finishing gif")?;
+    // The last frame lasts at least two centiseconds; viewers play shorter
+    // delays as a tenth of a second.
+    let end_cs = last_start_cs.map_or(0, |start| {
+        gif_centiseconds(end_scaled_ns).max(start.saturating_add(2))
+    });
+    encoder
+        .finish_at(end_cs)
+        .context("failed finishing gif")?
+        .into_inner()
+        .map_err(io::IntoInnerError::into_error)
+        .context("failed writing gif")?;
     progress.finish(processed_frame_events, emitted_frames);
     profiler.finish(processed_frame_events, emitted_frames);
 
@@ -1866,27 +1982,6 @@ fn gif_centiseconds(nanoseconds: u64) -> u64 {
     nanoseconds.saturating_add(5_000_000) / 10_000_000
 }
 
-/// Split long holds rather than silently truncating their duration. Avoid a
-/// one-centisecond remainder, which common viewers would play as 100ms.
-fn write_gif_hold(
-    encoder: &mut GifEncoder<impl Write>,
-    frame: &mut GifFrame,
-    mut centiseconds: u64,
-) -> Result<()> {
-    while centiseconds > 0 {
-        let mut delay = centiseconds.min(u64::from(u16::MAX));
-        if centiseconds - delay == 1 {
-            delay -= 1;
-        }
-        frame.info.delay = u16::try_from(delay).expect("bounded GIF delay");
-        encoder
-            .write_frame(frame)
-            .context("failed writing gif frame")?;
-        centiseconds -= delay;
-    }
-    Ok(())
-}
-
 #[derive(Debug)]
 struct ExportProfiler {
     enabled: bool,
@@ -1973,7 +2068,7 @@ impl ExportProfiler {
         let considered = self.frames_considered.max(1);
         let avg_render_ms = self.render.as_secs_f64() * 1000.0 / f64::from(considered);
         let avg_encode_ms = self.encode.as_secs_f64() * 1000.0 / f64::from(considered);
-        switchy_log::info!(
+        let report = format!(
             "recording export profile: elapsed={} init={} apply={} render={} encode={} frames_considered={} frames_emitted={} frames_skipped={} processed_frame_events={} emitted_frames={} resvg_fallbacks={} avg_render_ms={avg_render_ms:.3} avg_encode_ms={avg_encode_ms:.3}",
             format_duration_compact(elapsed),
             format_duration_compact(self.renderer_init),
@@ -1987,6 +2082,10 @@ impl ExportProfiler {
             emitted_frames,
             self.resvg_fallbacks,
         );
+        switchy_log::info!("{report}");
+        // Asked for explicitly (BMUX_RECORDING_EXPORT_PROFILE), so also shown
+        // where no logger is installed.
+        eprintln!("{report}");
     }
 }
 
@@ -2245,329 +2344,6 @@ fn render_screen_rgba(
     }
 
     pixels
-}
-
-struct RowRaster {
-    svg: String,
-    pixels: Vec<u8>,
-    top: u32,
-}
-
-#[derive(Default)]
-struct RowRasterCache {
-    entries: std::collections::VecDeque<RowRaster>,
-    bytes: usize,
-}
-impl RowRasterCache {
-    const MAX_BYTES: usize = 128 * 1024 * 1024;
-    const MAX_ENTRIES: usize = 128;
-    fn get(&mut self, svg: &str) -> Option<(u32, Vec<u8>)> {
-        let index = self.entries.iter().position(|entry| entry.svg == svg)?;
-        let entry = self.entries.remove(index)?;
-        let pixels = (entry.top, entry.pixels.clone());
-        self.entries.push_back(entry);
-        Some(pixels)
-    }
-    fn insert(&mut self, svg: String, top: u32, pixels: Vec<u8>) {
-        let size = svg.len().saturating_add(pixels.len());
-        if size > Self::MAX_BYTES {
-            return;
-        }
-        while self.entries.len() >= Self::MAX_ENTRIES
-            || self.bytes.saturating_add(size) > Self::MAX_BYTES
-        {
-            let Some(entry) = self.entries.pop_front() else {
-                break;
-            };
-            self.bytes -= entry.svg.len() + entry.pixels.len();
-        }
-        self.bytes += size;
-        self.entries.push_back(RowRaster { svg, pixels, top });
-    }
-}
-
-struct ResvgFrameRenderer {
-    width: usize,
-    height: usize,
-    width_u32: u32,
-    height_u32: u32,
-    cell_width_px: usize,
-    cell_height_px: usize,
-    background_opacity: f32,
-    backdrop_rgb: (u8, u8, u8),
-    top_to_baseline: f32,
-    font_size: f32,
-    font_family_attr: String,
-    options_usvg: usvg::Options<'static>,
-    svg: String,
-    row_cache: RowRasterCache,
-    cache_enabled: bool,
-}
-
-impl ResvgFrameRenderer {
-    fn new(
-        max_rows: u16,
-        max_cols: u16,
-        cell_w: u16,
-        cell_h: u16,
-        options: &RenderOptions,
-    ) -> Result<Self> {
-        let width = usize::from(max_cols.saturating_mul(cell_w));
-        let height = usize::from(max_rows.saturating_mul(cell_h));
-        let width_u32 = u32::try_from(width).context("render width exceeds u32")?;
-        let height_u32 = u32::try_from(height).context("render height exceeds u32")?;
-        let cell_width_px = usize::from(cell_w);
-        let cell_height_px = usize::from(cell_h);
-        let preset = font_preset_for_options(options);
-
-        let mut families = if options.font_families.is_empty() {
-            bmux_fonts::default_families_for_preset(preset)
-        } else {
-            options.font_families.clone()
-        };
-        if families.is_empty() {
-            families.push("monospace".to_string());
-        }
-
-        let metrics = compute_font_grid_metrics(cell_w, cell_h, options);
-        let font_size = options
-            .font_size_px
-            .or_else(|| metrics.as_ref().map(|value| value.font_size_px))
-            .unwrap_or_else(|| (f32::from(cell_h) * 0.9).max(8.0));
-        let top_to_baseline = metrics
-            .as_ref()
-            .map_or_else(|| f32::from(cell_h) * 0.8, |value| value.top_to_baseline_px);
-        let font_family_attr = svg_font_family_list(&families);
-
-        let font_family = families
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "monospace".to_string());
-        let mut options_usvg = usvg::Options {
-            font_family,
-            font_size,
-            ..usvg::Options::default()
-        };
-        let fontdb = options_usvg.fontdb_mut();
-        let _ = bmux_fonts::register_preset_fonts(fontdb, preset);
-        fontdb.load_system_fonts();
-        for path in &options.font_paths {
-            let Ok(meta) = std::fs::metadata(path) else {
-                continue;
-            };
-            if meta.is_dir() {
-                fontdb.load_fonts_dir(path);
-            } else if meta.is_file() {
-                let _ = fontdb.load_font_file(path);
-            }
-        }
-
-        Ok(Self {
-            width,
-            height,
-            width_u32,
-            height_u32,
-            cell_width_px,
-            cell_height_px,
-            background_opacity: options.background_opacity,
-            backdrop_rgb: options.backdrop_rgb,
-            top_to_baseline,
-            font_size,
-            font_family_attr,
-            options_usvg,
-            svg: String::with_capacity(width.saturating_mul(height / 4).max(1024)),
-            row_cache: RowRasterCache::default(),
-            cache_enabled: true,
-        })
-    }
-
-    fn render_cached_rows(&mut self, sources: &[String]) -> Result<Option<Vec<u8>>> {
-        let mut output = tiny_skia::Pixmap::new(self.width_u32, self.height_u32)
-            .context("failed allocating cached scene")?;
-        for source in sources {
-            let (top, pixels) = if let Some(pixels) = self.row_cache.get(source) {
-                pixels
-            } else {
-                let tree = usvg::Tree::from_str(source, &self.options_usvg)
-                    .context("failed parsing row raster")?;
-                let mut pixmap = tiny_skia::Pixmap::new(self.width_u32, self.height_u32)
-                    .context("failed allocating row raster")?;
-                // Full viewport preserves all overhang and original row paint order.
-                resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
-                let stride = self.width * 4;
-                let first = pixmap
-                    .data()
-                    .chunks_exact(stride)
-                    .position(|row| row.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0))
-                    .unwrap_or(0);
-                let last = pixmap
-                    .data()
-                    .chunks_exact(stride)
-                    .rposition(|row| row.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0))
-                    .unwrap_or(first);
-                let top = u32::try_from(first)?;
-                let pixels = pixmap.data()[first * stride..(last + 1) * stride].to_vec();
-                self.row_cache.insert(source.clone(), top, pixels.clone());
-                (top, pixels)
-            };
-            let image = tiny_skia::PixmapRef::from_bytes(
-                &pixels,
-                self.width_u32,
-                u32::try_from(pixels.len() / (self.width * 4))?,
-            )
-            .context("invalid cached row raster")?;
-            output.draw_pixmap(
-                0,
-                i32::try_from(top)?,
-                image,
-                &tiny_skia::PixmapPaint::default(),
-                tiny_skia::Transform::default(),
-                None,
-            );
-        }
-        Ok(Some(output.take()))
-    }
-
-    #[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
-    fn render(
-        &mut self,
-        grid: &bmux_terminal_grid::TerminalGrid,
-        rows: u16,
-        cols: u16,
-        palette: &ExportPalette,
-    ) -> Result<Vec<u8>> {
-        self.svg.clear();
-        write!(
-            &mut self.svg,
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">",
-            self.width, self.height, self.width, self.height
-        )
-        .expect("svg write cannot fail");
-        write!(
-            &mut self.svg,
-            "<g font-family=\"{}\" font-size=\"{:.3}\" text-rendering=\"optimizeLegibility\" dominant-baseline=\"alphabetic\" font-kerning=\"none\" font-variant-ligatures=\"none\">",
-            xml_escape_attr(&self.font_family_attr),
-            self.font_size
-        )
-        .expect("svg write cannot fail");
-
-        let header = self.svg.clone();
-        let mut row_sources = Vec::with_capacity(usize::from(rows));
-        let mut cache_safe = self.cache_enabled
-            && rows as usize * self.cell_height_px == self.height
-            && cols as usize * self.cell_width_px == self.width;
-        let display_rows = grid.display_rows(0, usize::from(rows));
-        for row in 0..rows {
-            let row_start = self.svg.len();
-            let mut row_runs = Vec::<TextRun>::new();
-            let mut current_run = None::<TextRun>;
-            for col in 0..cols {
-                let cell = display_rows
-                    .get(usize::from(row))
-                    .and_then(|grid_row| grid_row.cells().get(usize::from(col)));
-                let grid_style = cell
-                    .map(|cell| grid.palette().get(cell.style()))
-                    .unwrap_or_default();
-                let (mut fg_rgb, bg_rgb) = cell.map_or_else(
-                    || {
-                        (
-                            resolve_grid_color(None, true, palette),
-                            resolve_grid_color(None, false, palette),
-                        )
-                    },
-                    |cell| resolved_grid_cell_colors(grid, cell, palette),
-                );
-                if grid_style.dim {
-                    fg_rgb = dim_rgb(fg_rgb);
-                }
-                let bg_rgb =
-                    composite_with_backdrop(bg_rgb, self.background_opacity, self.backdrop_rgb);
-                let x0 = usize::from(col).saturating_mul(self.cell_width_px);
-                let y0 = usize::from(row).saturating_mul(self.cell_height_px);
-                write!(
-                    &mut self.svg,
-                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"rgb({},{},{})\"/>",
-                    x0, y0, self.cell_width_px, self.cell_height_px, bg_rgb.0, bg_rgb.1, bg_rgb.2
-                )
-                .expect("svg write cannot fail");
-
-                let cell_text = cell
-                    .filter(|cell| !cell.is_wide_continuation() && !cell.text().is_empty())
-                    .map_or(" ", bmux_terminal_grid::Cell::text);
-                cache_safe &= !grid_style.italic
-                    && !grid_style.bold
-                    && !grid_style.underline
-                    && cell
-                        .is_none_or(|cell| !cell.is_wide_continuation() && cell.text().is_ascii());
-                let style = TextStyle {
-                    fg_rgb,
-                    bold: grid_style.bold,
-                    italic: grid_style.italic,
-                    underline: grid_style.underline,
-                };
-                match current_run.take() {
-                    Some(mut run) if run.style == style => {
-                        run.text.push_str(cell_text);
-                        run.cell_count = run.cell_count.saturating_add(1);
-                        current_run = Some(run);
-                    }
-                    Some(run) => {
-                        row_runs.push(run);
-                        current_run = Some(TextRun {
-                            start_col: col,
-                            text: cell_text.to_string(),
-                            cell_count: 1,
-                            style,
-                        });
-                    }
-                    None => {
-                        current_run = Some(TextRun {
-                            start_col: col,
-                            text: cell_text.to_string(),
-                            cell_count: 1,
-                            style,
-                        });
-                    }
-                }
-            }
-            if let Some(run) = current_run.take() {
-                row_runs.push(run);
-            }
-            for run in row_runs {
-                let x0 = usize::from(run.start_col).saturating_mul(self.cell_width_px);
-                let y0 = usize::from(row).saturating_mul(self.cell_height_px);
-                let text_y = y0 as f32 + self.top_to_baseline;
-                let style_attrs = svg_style_attrs(run.style);
-                let text_length = usize::from(run.cell_count).saturating_mul(self.cell_width_px);
-                write!(
-                    &mut self.svg,
-                    "<text x=\"{}\" y=\"{:.3}\" fill=\"rgb({},{},{})\" xml:space=\"preserve\" textLength=\"{}\" lengthAdjust=\"spacingAndGlyphs\"{}>{}</text>",
-                    x0,
-                    text_y,
-                    run.style.fg_rgb.0,
-                    run.style.fg_rgb.1,
-                    run.style.fg_rgb.2,
-                    text_length,
-                    style_attrs,
-                    xml_escape_text(&run.text)
-                )
-                .expect("svg write cannot fail");
-            }
-            row_sources.push(format!("{header}{}</g></svg>", &self.svg[row_start..]));
-        }
-
-        self.svg.push_str("</g></svg>");
-        if cache_safe && let Some(pixels) = self.render_cached_rows(&row_sources)? {
-            return Ok(pixels);
-        }
-
-        let tree = usvg::Tree::from_str(&self.svg, &self.options_usvg)
-            .context("failed to parse SVG frame")?;
-        let mut pixmap = tiny_skia::Pixmap::new(self.width_u32, self.height_u32)
-            .ok_or_else(|| bmux_error::err!("failed to allocate pixmap for SVG frame"))?;
-        resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
-        Ok(pixmap.take())
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3658,68 +3434,6 @@ mod tests {
         assert_eq!(original, cached);
     }
 
-    #[test]
-    fn row_raster_cache_evicts_lru_and_rejects_oversized_entries() {
-        let mut cache = RowRasterCache::default();
-        for index in 0..RowRasterCache::MAX_ENTRIES {
-            cache.insert(index.to_string(), 0, vec![0; 4]);
-        }
-        assert!(cache.get("0").is_some());
-        cache.insert("new".into(), 0, vec![0; 4]);
-        assert!(cache.get("1").is_none());
-        assert!(cache.get("0").is_some());
-        cache.insert(
-            "oversized".into(),
-            0,
-            vec![0; RowRasterCache::MAX_BYTES + 1],
-        );
-        assert!(cache.get("oversized").is_none());
-        assert!(cache.bytes <= RowRasterCache::MAX_BYTES);
-        assert!(cache.entries.len() <= RowRasterCache::MAX_ENTRIES);
-    }
-
-    #[test]
-    fn row_raster_cache_matches_original_scene_for_every_update() {
-        let options =
-            build_render_options(None, RecordingRenderMode::Font, None, None, None, &[]).unwrap();
-        let mut cached = ResvgFrameRenderer::new(3, 12, 8, 16, &options).unwrap();
-        let mut original = ResvgFrameRenderer::new(3, 12, 8, 16, &options).unwrap();
-        original.cache_enabled = false;
-        let palette = ExportPalette::xterm();
-        let mut stream = bmux_terminal_grid::TerminalGridStream::new(
-            12,
-            3,
-            bmux_terminal_grid::GridLimits::default(),
-        )
-        .unwrap();
-        for bytes in [
-            b"hello\r\nworld".as_slice(),
-            b"\x1b[1;1Hhello",
-            b"\x1b[31mred\x1b[0m",
-            b"\x1b[3mitalic\x1b[0m",
-            "界e\u{301}".as_bytes(),
-            b"\x1b[4munder\x1b[0m",
-            b"\x1b[2J\x1b[Hplain",
-        ] {
-            stream.process(bytes);
-            assert_eq!(
-                cached.render(stream.grid(), 3, 12, &palette).unwrap(),
-                original.render(stream.grid(), 3, 12, &palette).unwrap()
-            );
-        }
-        stream.resize(10, 2).unwrap();
-        assert_eq!(
-            cached.render(stream.grid(), 2, 10, &palette).unwrap(),
-            original.render(stream.grid(), 2, 10, &palette).unwrap()
-        );
-        assert!(cached.row_cache.bytes <= RowRasterCache::MAX_BYTES);
-        assert!(cached.row_cache.entries.len() <= RowRasterCache::MAX_ENTRIES);
-        assert!(
-            !cached.row_cache.entries.is_empty(),
-            "test must exercise cache, not only fallback"
-        );
-    }
-
     fn decoded_final_gif(events: &[DisplayTrackEnvelope]) -> Vec<u8> {
         let directory = std::env::temp_dir().join(format!("bmux-gif-boundary-{}", Uuid::new_v4()));
         std::fs::create_dir(&directory).expect("test directory");
@@ -3742,14 +3456,14 @@ mod tests {
         )
         .expect("export test GIF");
         let bytes = std::fs::read(&output).expect("GIF file");
-        let mut decoder =
-            bmux_raster::gif::Decoder::new(&bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT)
+        let mut compositor =
+            bmux_raster::gif::Compositor::new(&bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT)
                 .expect("decode GIF header");
         let mut final_pixels = None;
-        while let Some(frame) = decoder.next_frame().expect("decode GIF frame") {
-            final_pixels = Some(frame.rgba);
+        while let Some(frame) = compositor.next_frame().expect("decode GIF frame") {
+            final_pixels = Some(frame.rgba.to_vec());
         }
-        drop(decoder);
+        drop(compositor);
         std::fs::remove_dir_all(directory).expect("test cleanup");
         final_pixels.expect("GIF must contain a frame")
     }
@@ -3807,6 +3521,7 @@ mod tests {
             None,
             None,
             None,
+            100,
             None,
             None,
             None,
@@ -3834,13 +3549,14 @@ mod tests {
         )
         .unwrap();
         let bytes = std::fs::read(output).unwrap();
-        let mut decoder =
-            bmux_raster::gif::Decoder::new(&bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT).unwrap();
+        let mut compositor =
+            bmux_raster::gif::Compositor::new(&bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT)
+                .unwrap();
         let mut frames = Vec::new();
-        while let Some(frame) = decoder.next_frame().unwrap() {
-            frames.push((frame.info.delay, frame.rgba));
+        while let Some(frame) = compositor.next_frame().unwrap() {
+            frames.push((frame.info.delay, frame.rgba.to_vec()));
         }
-        drop(decoder);
+        drop(compositor);
         std::fs::remove_dir_all(directory).unwrap();
         frames
     }
@@ -3908,14 +3624,10 @@ mod tests {
 
     #[test]
     fn gif_hold_preserves_long_pauses_without_overflow_or_one_cs_frames() {
-        let mut bytes = Vec::new();
-        {
-            let mut encoder = GifEncoder::new(&mut bytes, 1, 1, &[]).unwrap();
-            let mut pixel = [0, 0, 0, 255];
-            let mut frame = GifFrame::from_rgba(1, 1, &mut pixel, 1).unwrap();
-            write_gif_hold(&mut encoder, &mut frame, 65_536).unwrap();
-            encoder.finish().unwrap();
-        }
+        let mut encoder =
+            AnimationEncoder::new(Vec::new(), 1, 1, AnimationOptions::default()).unwrap();
+        encoder.add_frame_at(&[0, 0, 0, 255], None, 0).unwrap();
+        let bytes = encoder.finish_at(65_536).unwrap();
         let mut decoder =
             bmux_raster::gif::Decoder::new(&bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT).unwrap();
         let mut total = 0;
@@ -3924,6 +3636,25 @@ mod tests {
             total += u64::from(frame.info.delay);
         }
         assert_eq!(total, 65_536);
+    }
+
+    #[test]
+    fn recorded_cells_scale_to_logical_pixels() {
+        let cell = |width, height| CellMetrics { width, height };
+        let scaled = |width, height, percent| {
+            let scaled = scale_cell_metrics(cell(width, height), percent);
+            (scaled.width, scaled.height)
+        };
+        // 1x recordings stay as they are; 2x and 3x ones are halved and thirded.
+        assert_eq!(scaled(8, 16, 100), (8, 16));
+        assert_eq!(scaled(10, 23, 100), (10, 23));
+        assert_eq!(scaled(17, 34, 100), (9, 17));
+        assert_eq!(scaled(14, 28, 100), (7, 14));
+        assert_eq!(scaled(24, 48, 100), (8, 16));
+        // Other scales multiply the logical size.
+        assert_eq!(scaled(17, 34, 200), (17, 34));
+        assert_eq!(scaled(8, 16, 150), (12, 24));
+        assert_eq!(scaled(1, 1, 1), (1, 1));
     }
 
     #[test]

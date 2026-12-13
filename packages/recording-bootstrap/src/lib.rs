@@ -100,6 +100,7 @@ pub fn recording_plugin_config(
         auto_export: config.recording.auto_export || auto_export_dir.is_some(),
         auto_export_dir,
         auto_export_fps: config.recording.export.fps.max(1),
+        auto_export_scale_percent: config.recording.export.scale_percent.max(1),
         startup_recording,
     }
 }

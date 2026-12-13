@@ -337,6 +337,7 @@ fn maybe_auto_export_stopped_recording(
         &recording_id.to_string(),
         &output,
         settings.fps,
+        settings.scale_percent,
     ) {
         Ok(()) => {
             owner.publish_recording_export_completed(recording_id, output.clone());

@@ -303,6 +303,10 @@ pub struct ManualRecordingStartOptions {
     pub event_kinds: Option<Vec<protocol::RecordingEventKind>>,
 }
 
+const fn default_auto_export_scale_percent() -> u16 {
+    100
+}
+
 /// Host-selected configuration the recording plugin's activation builds its
 /// manual and rolling runtimes from. The host composition serves it (as
 /// JSON) through the recording sink bridge in both packaging modes, so the
@@ -328,6 +332,10 @@ pub struct RecordingPluginConfig {
     pub auto_export_dir: Option<std::path::PathBuf>,
     /// Default GIF frames per second for auto-export jobs.
     pub auto_export_fps: u32,
+    /// Exported pixel size as a percentage of the recorded terminal's logical
+    /// pixels (100: 1x, 200: 2x).
+    #[serde(default = "default_auto_export_scale_percent")]
+    pub auto_export_scale_percent: u16,
     /// Optional one-shot manual recording to start during plugin activation.
     pub startup_recording: Option<ManualRecordingStartOptions>,
 }

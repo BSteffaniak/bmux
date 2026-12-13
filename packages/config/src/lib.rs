@@ -1871,6 +1871,11 @@ pub const DEFAULT_RECORDING_EXPORT_FPS: u32 = 24;
 pub struct RecordingExportConfig {
     /// Target frames per second default for GIF exports.
     pub fps: u32,
+    /// Size of exported pixels as a percentage of the terminal's logical pixels:
+    /// 100 exports at 1x however dense the recording display was (a Retina
+    /// display records two device pixels per logical pixel), 200 matches a 2x
+    /// display. Explicit cell sizes given to `recording export` take precedence.
+    pub scale_percent: u16,
     /// Cursor rendering default for `recording export`.
     pub cursor: RecordingExportCursorMode,
     /// Cursor shape default for `recording export`.
@@ -1920,6 +1925,7 @@ impl Default for RecordingExportConfig {
     fn default() -> Self {
         Self {
             fps: DEFAULT_RECORDING_EXPORT_FPS,
+            scale_percent: 100,
             cursor: RecordingExportCursorMode::Auto,
             cursor_shape: RecordingExportCursorShape::Auto,
             cursor_blink: RecordingExportCursorBlinkMode::Auto,
