@@ -6,11 +6,13 @@
 //!
 //! Run with `cargo run --release -p bterm_native_renderer --example city_racer_window`.
 //! Keys are the racer's (arrows or WASD drive, space is the handbrake, `c` changes the camera,
-//! `m` the map, `p` or Esc pauses, `q` quits); the window reports key releases, so holds are
-//! exact. Flags: `--cells` (half-block cells only, as a terminal shows), `--density WxH`
-//! (pixels per cell of the view; by default the window's cell size, scaled down to at most
-//! `--budget` pixels, a million by default, since the view is drawn on the CPU), `--fps N`,
-//! `--seed N`, `--free`, `--stats`.
+//! `m` the map, `t` the time of day, `p` or Esc pauses, `q` quits); the window reports key
+//! releases, so holds are exact. The time of day, its lights, the particles and the billboards
+//! are drawn into the full-resolution view too. Flags: `--cells` (half-block cells only, as a
+//! terminal shows), `--density WxH` (pixels per cell of the view; by default the window's cell
+//! size, scaled down to at most `--budget` pixels, a million by default, since the view is
+//! drawn on the CPU), `--fps N`, `--seed N`, `--free`, `--stats`,
+//! `--time day|dusk|night|rain|cycle`, `--high-contrast`, `--reduced-motion`.
 
 // The game and its front end are the terminal example's; this window uses part of them, and
 // their lints are checked where they are compiled as that example.
@@ -325,6 +327,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--seed" => options.seed = parse("--seed", args.next())?,
             "--free" => options.race = false,
             "--stats" => options.stats = true,
+            "--time" => {
+                let name: String = parse("--time", args.next())?;
+                options.time = racer::look::TimeOfDay::parse(&name).ok_or_else(|| {
+                    format!("--time takes day, dusk, night, rain or cycle, not {name:?}")
+                })?;
+            }
+            "--high-contrast" => options.access.high_contrast = true,
+            "--reduced-motion" => options.access.reduced_motion = true,
             other => return Err(format!("unknown argument {other}").into()),
         }
     }

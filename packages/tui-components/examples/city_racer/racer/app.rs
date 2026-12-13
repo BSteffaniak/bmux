@@ -9,8 +9,10 @@
 //! that fraction of the way from the previous step to the last, so motion is smooth at any
 //! frame rate.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use bmux_color::Rgb;
 use bmux_keyboard::KeyStroke;
 use bmux_keyboard::csi_u::KeyEventKind;
 use bmux_tui::event::{Event, FocusEvent};
@@ -25,11 +27,14 @@ use bmux_tui_components::raster3d::{FrameBuffer, PaintOptions, Palette};
 use bmux_tui_components::world::{Camera, Vec3};
 
 use super::Handled;
-use super::camera::{CameraMode, Cameras, FAR, NEAR, Pose};
-use super::hud::{self, HudInfo, HudLayout, RaceHud, Tone};
+use super::boards::{self, BoardData, Row, Site};
+use super::camera::{CameraMode, Cameras, FAR, NEAR, Pose, shaken};
+use super::effects::Effects;
+use super::hud::{self, HudColors, HudInfo, HudLayout, RaceHud, Tone};
 use super::keymap::{Action, Keymap};
+use super::look::{self, Access, TimeOfDay};
 use super::minimap::{MapFrame, Minimap};
-use super::scene3d::{CarDraw, Extras, Scene3d};
+use super::scene3d::{CarDraw, Extras, FrameInput, Scene3d, ScenePaint, paint_for};
 use crate::game::car::{CarId, Controls, Role};
 use crate::game::city::CityConfig;
 use crate::game::collision::ImpactTarget;
@@ -80,6 +85,10 @@ pub struct Options {
     pub pixel_density: Option<[u16; 2]>,
     /// Show frame timings.
     pub stats: bool,
+    /// The time of day.
+    pub time: TimeOfDay,
+    /// High contrast and reduced motion.
+    pub access: Access,
 }
 
 /// The default pixels per cell of the full-resolution view (a cell of a typical monospace
@@ -107,6 +116,8 @@ impl Default for Options {
             dither_in_motion: false,
             pixel_density: Some(PIXEL_DENSITY),
             stats: false,
+            time: TimeOfDay::Day,
+            access: Access::default(),
         }
     }
 }
@@ -158,7 +169,9 @@ struct Note {
 }
 
 /// The start menu's entries.
-const START_ENTRIES: usize = 6;
+const START_ENTRIES: usize = 9;
+/// Speed samples for the speed board, one every half second.
+const HISTORY_EVERY: u64 = 30;
 /// The pause menu's entries.
 const PAUSE_ENTRIES: usize = 5;
 
@@ -202,6 +215,11 @@ pub struct Racer {
     last_view: Option<(Vec3, Vec3)>,
     /// Frames in a row the camera has stood still.
     still_frames: u32,
+    effects: Effects,
+    sites: Vec<Site>,
+    history: VecDeque<u64>,
+    board_data: BoardData,
+    camera_override: Option<Camera>,
 }
 
 impl Racer {
@@ -209,8 +227,10 @@ impl Racer {
     #[must_use]
     pub fn new(options: Options) -> Self {
         let world = World::new(options.world_config());
-        let scene = Scene3d::new(world.city(), world.race().map(|race| &race.route));
-        let map = Minimap::new(world.city(), world.race().map(|race| &race.route));
+        let route = world.race().map(|race| &race.route);
+        let sites = boards::sites(world.city(), route, world.player().pos);
+        let scene = Scene3d::new(world.city(), route, &sites);
+        let map = Minimap::new(world.city(), route);
         let cameras = Cameras::new(world.player());
         let keymap = Keymap::default();
         let help = keymap.menu_help();
@@ -240,6 +260,11 @@ impl Racer {
             timing: FrameTiming::default(),
             last_view: None,
             still_frames: 0,
+            effects: Effects::new(options.seed, options.access.reduced_motion),
+            sites,
+            history: VecDeque::new(),
+            board_data: BoardData::default(),
+            camera_override: None,
         }
     }
 
@@ -319,6 +344,28 @@ impl Racer {
         self.timing
     }
 
+    /// The particles, skid marks and camera shake.
+    #[must_use]
+    pub const fn effects(&self) -> &Effects {
+        &self.effects
+    }
+
+    /// Where the billboards stand.
+    #[must_use]
+    pub fn sites(&self) -> &[Site] {
+        &self.sites
+    }
+
+    /// Draw with `camera` instead of the game's (for scripted views), or the game's again.
+    pub const fn set_camera(&mut self, camera: Option<Camera>) {
+        self.camera_override = camera;
+    }
+
+    /// Change the time of day.
+    pub const fn set_time(&mut self, time: TimeOfDay) {
+        self.options.time = time;
+    }
+
     /// Put the chase camera back behind the player (after a scripted move).
     pub fn snap_camera(&mut self) {
         self.cameras.snap(self.world.player());
@@ -329,8 +376,11 @@ impl Racer {
     fn begin(&mut self) {
         self.world = World::new(self.options.world_config());
         let route = self.world.race().map(|race| &race.route);
-        self.scene = Scene3d::new(self.world.city(), route);
+        self.sites = boards::sites(self.world.city(), route, self.world.player().pos);
+        self.scene = Scene3d::new(self.world.city(), route, &self.sites);
         self.map = Minimap::new(self.world.city(), route);
+        self.effects = Effects::new(self.options.seed, self.options.access.reduced_motion);
+        self.history.clear();
         let mode = self.cameras.mode;
         self.cameras = Cameras::new(self.world.player());
         self.cameras.mode = mode;
@@ -408,7 +458,23 @@ impl Racer {
         self.prev
             .extend(self.world.cars().iter().map(|car| (car.id, Pose::of(car))));
         self.world.step(controls);
-        self.cameras.chase.step(self.world.player(), DT);
+        let world = &self.world;
+        let contrast = self.options.access.high_contrast;
+        self.effects.step(world, |id| {
+            world
+                .car(id)
+                .map_or(Rgb::WHITE, |car| paint_for(car.role, car.paint, contrast))
+        });
+        self.cameras
+            .chase
+            .step(self.world.player(), DT, self.options.access.reduced_motion);
+        if self.world.tick().is_multiple_of(HISTORY_EVERY) {
+            if self.history.len() >= boards::HISTORY {
+                self.history.pop_front();
+            }
+            self.history
+                .push_back(to_kmh(self.world.player().forward_speed()));
+        }
         if self.screen == Screen::Driving {
             self.driven += 1;
         }
@@ -563,6 +629,15 @@ impl Racer {
                 self.big_map = !self.big_map;
                 Handled::REDRAW
             }
+            Action::Time => {
+                self.options.time = self.options.time.next();
+                self.say(
+                    format!("Time of day: {}", self.options.time.label()),
+                    Tone::Info,
+                    60,
+                );
+                Handled::REDRAW
+            }
             Action::Pause => {
                 self.input.release_all();
                 self.pause_choice = 0;
@@ -603,9 +678,14 @@ impl Racer {
                     2 => options.rivals = options.rivals.saturating_add_signed(step).min(7),
                     3 => options.laps = options.laps.saturating_add_signed(step).clamp(1, 9),
                     4 => options.seed = options.seed.saturating_add_signed(i64::from(step)),
+                    5 => options.time = options.time.step(step),
+                    6 => options.access.high_contrast = !options.access.high_contrast,
+                    7 => options.access.reduced_motion = !options.access.reduced_motion,
                     _ => {}
                 }
-                if *options != before {
+                let world_changed = (options.race, options.rivals, options.laps, options.seed)
+                    != (before.race, before.rivals, before.laps, before.seed);
+                if world_changed {
                     self.back_to_start();
                 }
             }
@@ -618,7 +698,10 @@ impl Racer {
                     self.options.race = !self.options.race;
                     self.back_to_start();
                 }
-                5 => return Handled::QUIT,
+                5 => self.options.time = self.options.time.next(),
+                6 => self.options.access.high_contrast = !self.options.access.high_contrast,
+                7 => self.options.access.reduced_motion = !self.options.access.reduced_motion,
+                8 => return Handled::QUIT,
                 _ => {}
             },
             Action::Quit if pressed => return Handled::QUIT,
@@ -719,14 +802,100 @@ impl Racer {
             .cars
             .first()
             .map_or_else(|| Pose::of(self.world.player()), |car| car.pose);
-        let camera = if self.screen == Screen::Start {
+        let tick = self.world.tick();
+        // Ticks: exact in a double for any game length.
+        #[allow(clippy::cast_precision_loss)]
+        let time = (tick as f64 + self.alpha) / 60.0;
+        let access = self.options.access;
+        let moving = self.screen != Screen::Start && self.cameras.mode != CameraMode::Orbit;
+        let camera = if let Some(camera) = self.camera_override {
+            camera
+        } else if self.screen == Screen::Start {
             self.backdrop_camera()
+        } else if moving && !access.reduced_motion {
+            shaken(
+                self.cameras.camera(self.alpha, player),
+                self.effects.shake(),
+                time,
+            )
         } else {
             self.cameras.camera(self.alpha, player)
         };
-        let tick = self.world.tick();
+        let speed_lines = if moving && !access.reduced_motion && self.screen == Screen::Driving {
+            ((player.speed.abs() - 30.0) / 14.0).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let look = look::look(self.options.time, tick);
+        self.update_boards();
+        let extras = self.extras(tick);
+        let timed = self.options.stats;
+        let started = timed.then(Instant::now);
+        // A presenter that draws pictures shows pixels: the view drawn again at its density,
+        // as an image over the cells (which stay what a cell presenter shows, and what the
+        // pointer hits).
+        let density = self
+            .options
+            .pixel_density
+            .filter(|_| cx.picture_capabilities().draws_pictures());
+        let options = self.paint_options(&camera);
+        let rendered = {
+            let board_world = boards::world(&self.sites, &self.board_data, camera.eye);
+            let layout = board_world.layout(&camera, area);
+            let input = FrameInput {
+                city: self.world.city(),
+                tick,
+                alpha: self.alpha,
+                cells: area.size(),
+                camera: &camera,
+                cars: &self.cars,
+                extras,
+                look: &look,
+                access,
+                effects: Some(&self.effects),
+                boards: Some((&board_world, &layout)),
+            };
+            self.scene.render(cx, &input);
+            if let Some(density) = density {
+                // The same scene (lights, particles, billboards and all) at the density.
+                self.scene.render_pixels(cx, &input, density);
+            }
+            let rendered = timed.then(Instant::now);
+            self.scene.paint(
+                cx,
+                i32::from(area.x),
+                i64::from(area.y),
+                ScenePaint {
+                    options,
+                    hold: self.options.hold,
+                    speed_lines,
+                    boards: Some(&layout),
+                },
+            );
+            if density.is_some() {
+                cx.push_image(FrameBuffer::image(
+                    ImageKey::new(VIEW_IMAGE),
+                    self.scene.image(),
+                    area,
+                ));
+            }
+            rendered
+        };
+        let painted = timed.then(Instant::now);
+        self.paint_screen(cx, area, density.is_some());
+        if let (Some(started), Some(rendered), Some(painted)) = (started, rendered, painted) {
+            self.timing = FrameTiming {
+                render: rendered - started,
+                paint: painted - rendered,
+                hud: painted.elapsed(),
+            };
+        }
+    }
+
+    /// The next gate and the ghost at `tick`.
+    fn extras(&self, tick: u64) -> Extras {
         let race = self.world.race();
-        let extras = Extras {
+        Extras {
             next_gate: race
                 .filter(|race| race.phase != Phase::Finished)
                 .and_then(|race| race.racers.first())
@@ -739,52 +908,12 @@ impl Racer {
                     heading,
                     speed: 0.0,
                 }),
-        };
-        let timed = self.options.stats;
-        let started = timed.then(Instant::now);
-        self.scene.render(
-            self.world.city(),
-            tick,
-            area.size(),
-            &camera,
-            &self.cars,
-            extras,
-        );
-        // A presenter that draws pictures shows pixels: the view drawn again at its density,
-        // as an image over the cells (which stay what a cell presenter shows, and what the
-        // pointer hits).
-        let density = self
-            .options
-            .pixel_density
-            .filter(|_| cx.picture_capabilities().draws_pictures());
-        if let Some(density) = density {
-            self.scene.render_pixels(
-                self.world.city(),
-                tick,
-                area.size(),
-                density,
-                &camera,
-                &self.cars,
-                extras,
-            );
         }
-        let rendered = timed.then(Instant::now);
-        let options = self.paint_options(&camera);
-        self.scene.paint(
-            cx,
-            i32::from(area.x),
-            i64::from(area.y),
-            options,
-            self.options.hold,
-        );
-        if density.is_some() {
-            cx.push_image(FrameBuffer::image(
-                ImageKey::new(VIEW_IMAGE),
-                self.scene.image(),
-                area,
-            ));
-        }
-        let painted = timed.then(Instant::now);
+    }
+
+    /// Paint the screen's HUD, minimap and menus over the view; with `image` (the view staged
+    /// as an image), hide the image under them.
+    fn paint_screen(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect, image: bool) {
         let mut over = Vec::new();
         match self.screen {
             Screen::Start => self.paint_start(cx, area, &mut over),
@@ -795,24 +924,18 @@ impl Racer {
             }
             Screen::Results => self.paint_results(cx, area, &mut over),
         }
-        if density.is_some() {
+        if image {
             // The image is shown above the cells: what the HUD painted over the view hides it.
             for rect in over {
                 cx.occlude_images(LocalRect::terminal(rect));
             }
         }
-        if let (Some(started), Some(rendered), Some(painted)) = (started, rendered, painted) {
-            self.timing = FrameTiming {
-                render: rendered - started,
-                paint: painted - rendered,
-                hud: painted.elapsed(),
-            };
-        }
     }
 
     /// How this frame's cells are painted: the options' palette, dithered only once the
     /// camera has stood still for [`STILL_FRAMES`] frames (unless dithering in motion was asked
-    /// for).
+    /// for). Only the camera decides: particles, rain and lights moving in a still view do not
+    /// switch dithering off.
     fn paint_options(&mut self, camera: &Camera) -> PaintOptions {
         let unmoved = self.last_view.is_some_and(|(eye, target)| {
             (eye - camera.eye).length() < STILL && (target - camera.target).length() < STILL
@@ -833,6 +956,50 @@ impl Racer {
         PaintOptions {
             palette,
             quantize: self.options.quantize,
+        }
+    }
+
+    /// Refresh what the billboards show.
+    fn update_boards(&mut self) {
+        let data = &mut self.board_data;
+        data.high_contrast = self.options.access.high_contrast;
+        data.speed = u32::try_from(to_kmh(self.world.player().forward_speed())).unwrap_or(0);
+        data.history.clear();
+        data.history.extend(self.history.iter().copied());
+        data.driven = self.driven;
+        data.traffic = self.world.traffic().agents.len();
+        data.standings.clear();
+        data.laps.clear();
+        data.best = None;
+        data.racers = 0;
+        let Some(race) = self.world.race() else {
+            return;
+        };
+        data.racers = u32::try_from(race.racers.len()).unwrap_or(0);
+        for standing in race.standings(self.world.cars()) {
+            let Some(car) = self.world.car(standing.car) else {
+                continue;
+            };
+            let progress = race
+                .racers
+                .iter()
+                .find(|progress| progress.car == standing.car);
+            data.standings.push(Row {
+                position: standing.position,
+                name: match car.role {
+                    Role::Player => "YOU".to_owned(),
+                    Role::Rival(n) => format!("R{}", n + 1),
+                    Role::Traffic => "?".to_owned(),
+                },
+                color: paint_for(car.role, car.paint, data.high_contrast),
+                player: standing.car == PLAYER,
+                lap: progress.map_or(1, |progress| (progress.laps + 1).min(race.config.laps)),
+                finished: progress.is_some_and(|progress| progress.finish_tick.is_some()),
+            });
+        }
+        if let Some(progress) = race.racers.first() {
+            data.laps.extend(progress.lap_times.iter().copied());
+            data.best = progress.best_lap;
         }
     }
 
@@ -912,6 +1079,7 @@ impl Racer {
             message,
             help: &self.help,
             stats: stats.as_deref(),
+            colors: HudColors::of(self.options.access.high_contrast),
         };
         hud::paint(cx, area, &info, over);
         let layout = HudLayout::of(area);
@@ -985,13 +1153,37 @@ impl Racer {
             MenuItem::new("rivals", format!("Rivals   ‹ {} ›", options.rivals)),
             MenuItem::new("laps", format!("Laps     ‹ {} ›", options.laps)),
             MenuItem::new("seed", format!("Seed     ‹ {} ›", options.seed)),
+            MenuItem::new("time", format!("Time     ‹ {} ›", options.time.label())),
+            MenuItem::new(
+                "contrast",
+                format!(
+                    "Contrast ‹ {} ›",
+                    if options.access.high_contrast {
+                        "high"
+                    } else {
+                        "normal"
+                    }
+                ),
+            ),
+            MenuItem::new(
+                "motion",
+                format!(
+                    "Motion   ‹ {} ›",
+                    if options.access.reduced_motion {
+                        "reduced"
+                    } else {
+                        "full"
+                    }
+                ),
+            ),
             MenuItem::new("quit", "Quit"),
         ];
         let title = Rect::new(area.x, area.y + 1, area.width, 1);
         let text = "CITY RACER";
+        let colors = HudColors::of(options.access.high_contrast);
         let style = Style::new()
-            .fg(hud::ACCENT)
-            .bg(hud::PANEL)
+            .fg(colors.accent)
+            .bg(colors.panel)
             .add_modifier(Modifier::BOLD);
         let width = u16::try_from(text.len() + 4).unwrap_or(0).min(area.width);
         let title =
@@ -1023,7 +1215,12 @@ impl Racer {
             .iter()
             .map(|(keys, action)| (keys.as_str(), *action))
             .collect();
-        hud::keys(cx, layout.help, &entries);
+        hud::keys(
+            cx,
+            HudColors::of(self.options.access.high_contrast),
+            layout.help,
+            &entries,
+        );
         over.push(layout.help);
     }
 
@@ -1065,7 +1262,9 @@ impl Racer {
             body.push(if standing.car == PLAYER {
                 Line::from_spans([Span::styled(
                     line,
-                    Style::new().fg(hud::ACCENT).add_modifier(Modifier::BOLD),
+                    Style::new()
+                        .fg(HudColors::of(self.options.access.high_contrast).accent)
+                        .add_modifier(Modifier::BOLD),
                 )])
             } else {
                 Line::from(line)
@@ -1084,4 +1283,11 @@ impl Racer {
         ));
         self.paint_help(cx, area, over);
     }
+}
+
+/// A speed (m/s) in whole km/h.
+// Rounded and clamped to a small non-negative range first.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn to_kmh(speed: f64) -> u64 {
+    (speed.abs() * 3.6).round().clamp(0.0, 999.0) as u64
 }

@@ -21,6 +21,8 @@ pub enum Action {
     Quit,
     /// The large map.
     Map,
+    /// The next time of day (day, dusk, night, rain, the cycle).
+    Time,
     /// Choose the menu entry.
     Select,
 }
@@ -57,6 +59,7 @@ impl Default for Keymap {
                 bind(KeyCode::Char('r'), Action::Reset),
                 bind(KeyCode::Char('c'), Action::Camera),
                 bind(KeyCode::Char('m'), Action::Map),
+                bind(KeyCode::Char('t'), Action::Time),
                 bind(KeyCode::Char('p'), Action::Pause),
                 bind(KeyCode::Escape, Action::Pause),
                 bind(KeyCode::Enter, Action::Select),
@@ -123,6 +126,7 @@ impl Keymap {
             (self.keys(Action::Reset), "reset"),
             (self.keys(Action::Camera), "camera"),
             (self.keys(Action::Map), "map"),
+            (self.keys(Action::Time), "time of day"),
         ]
     }
 

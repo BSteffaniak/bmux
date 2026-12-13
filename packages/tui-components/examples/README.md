@@ -380,11 +380,12 @@ release mode:
 
 ```sh
 cargo run --release -p bmux_tui_components --example city_racer \
-  --features raster3d,plane,progress-bar,dialog,menu
+  --features raster3d,plane,progress-bar,dialog,menu,bar-chart,sparkline
 ```
 
 The start screen chooses free roam or a race, the number of rivals and laps,
-and the seed (the city, the traffic and the route all follow it). Controls:
+the seed (the city, the traffic and the route all follow it), the time of day,
+the contrast and the motion (see below). Controls:
 
 | Key | Action |
 | --- | --- |
@@ -395,6 +396,7 @@ and the seed (the city, the traffic and the route all follow it). Controls:
 | R | put the car back on the road |
 | C | camera: chase, hood, orbit (the wheel zooms the orbit camera, dragging turns it) |
 | M | the large map, with the shaded overview of the whole city |
+| T | time of day: day, dusk, night, rain, a cycle through them |
 | P / Esc | pause menu |
 | Q | quit |
 
@@ -410,15 +412,30 @@ moment after each one: it works, a little less precisely. Flags: `--fps N`
 output), `--quantize N` (colour channels rounded to multiples of N, 4 by
 default; 0 for exact colours), `--hold N` (a cell keeps its colours while they
 move less than N per channel), `--cells` (half-block cells even where the
-presenter draws pixels), `--stats` (frame timings in the HUD), and
-`--headless [steps]`, which runs the game core with a scripted driver and
-prints a summary and step times instead of opening the terminal (in the world
-the other flags choose; it builds with the same features).
+presenter draws pixels), `--stats` (frame timings in the HUD),
+`--time day|dusk|night|rain|cycle` (the time of day to start in),
+`--high-contrast`, `--reduced-motion`, and `--headless [steps]`, which runs the
+game core with a scripted driver and prints a summary and step times instead
+of opening the terminal (in the world the other flags choose; it builds with
+the same features).
+
+Accessibility, on the start screen or as flags:
+
+- **High contrast** strengthens the scene's contrast, paints the HUD white and
+  yellow on black, and paints every rival one vivid blue and all traffic one
+  grey, so the player's orange car stands out by brightness as well as hue.
+  In either palette the player's car has white roof stripes and each rival a
+  glowing roof beacon, and traffic is painted in dull, low-saturation colours,
+  so the three are told apart by more than colour.
+- **Reduced motion** turns off the camera shake on hard knocks, the field of
+  view that widens with speed and the speed lines, and spawns about a third as
+  many particles (and less rain).
 
 In a bterm window the same game is drawn at full resolution: the renderer
 draws pictures, so the racer draws its view again at the window's pixel
 density and shows it as an image over the half-block cells (which stay the
-fallback and what the pointer hits):
+fallback and what the pointer hits); lights, particles and billboards are
+drawn into it too:
 
 ```sh
 cargo run --release -p bterm_native_renderer --example city_racer_window
@@ -443,6 +460,19 @@ It demonstrates:
   camera, and `world::OrbitCamera` driven by `world::CameraController`;
 - held keys from the runtime's raw input packets (presses, repeats and
   releases, in order), released on focus loss and pause;
+- the time of day: a sky, light and fog per setting (and a cycle blending
+  them); at night lit windows (a fixed pattern per building), street lamps and
+  headlights lighting the scene through `raster3d` point lights in bands, and
+  tail lights glowing; rain as falling streaks in thick fog;
+- particles as `raster3d` sprites: sparks, a flash and debris from impacts,
+  tyre smoke from slides, all from a seeded generator at the fixed step; skid
+  marks as road decals that fade; a screen-door (dithered) ghost of the best
+  lap; a little camera shake on hard knocks and speed lines at speed;
+- billboards on gantries over the race route: live bmux components (the race
+  order as a table, the laps as a `bar_chart`, the speed as a progress bar and
+  a `sparkline`) on world surfaces in the scene's depth buffer, headlines in a
+  block font large enough to read from the chase camera, and the rest drawn as
+  text where a board is seen cell for cell;
 - a HUD of bmux components over the view: progress bars for speed and damage,
   the lap timer, best and last laps, the race position and gate, transient
   messages, and a minimap that is a `plane::Plane` (blocks as zones, roads and
@@ -453,9 +483,12 @@ It demonstrates:
 `tests/city_racer_frames.rs` drives the real front end
 (`examples/city_racer/racer/`) with scripted keys and a fixed clock: it
 snapshots the start screen, driving behind the chase camera, the moment of a
-crash, the pause menu, the race results and an 80 x 24 terminal; checks the
-full-resolution image a pixel presenter gets and that a still view repaints
-nothing; races a
+crash, the pause menu, the race results and an 80 x 24 terminal, and the city
+at night, at dusk, in the rain and in high contrast, a crash throwing sparks, a
+drift leaving smoke and skid marks, and a billboard close up; checks the
+full-resolution image a pixel presenter gets, that a still view repaints
+nothing, that the particles replay exactly and that reduced motion calms the
+view; races a
 scripted driver (pressing and releasing keys) to the finish twice and checks
 both runs end in the same state; and checks how presses, repeats and releases
 become held controls. `city_racer/README.md` describes the game core.

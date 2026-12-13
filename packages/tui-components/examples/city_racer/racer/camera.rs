@@ -140,8 +140,9 @@ impl ChaseRig {
         pose.point(-back, speed.mul_add(0.012, 2.7))
     }
 
-    /// Advance one simulation step of `dt` seconds after `car` moved.
-    pub fn step(&mut self, car: &Car, dt: f64) {
+    /// Advance one simulation step of `dt` seconds after `car` moved; `steady` (reduced
+    /// motion) keeps the field of view from widening with speed.
+    pub fn step(&mut self, car: &Car, dt: f64, steady: bool) {
         self.prev_eye = self.eye;
         self.prev_fov = self.fov;
         let pose = Pose::of(car);
@@ -159,7 +160,11 @@ impl ChaseRig {
         if distance > 18.0 {
             self.eye = target.add_scaled(along, 18.0 / distance);
         }
-        let speed = (pose.speed.abs() / FOV_SPEED).min(1.0);
+        let speed = if steady {
+            0.0
+        } else {
+            (pose.speed.abs() / FOV_SPEED).min(1.0)
+        };
         let wanted_fov = CHASE_FOV_GAIN.mul_add(speed, CHASE_FOV);
         self.fov = (wanted_fov - self.fov).mul_add(4.0 * dt, self.fov);
     }
@@ -238,5 +243,22 @@ impl Cameras {
                 self.orbit.camera().clip(NEAR, FAR)
             }
         }
+    }
+}
+
+/// `camera` shaken by `amount` (m) at `time` (s): the eye and the target move together along a
+/// few incommensurate sine waves (`libm`), so the shake is smooth and replays exactly.
+#[must_use]
+pub fn shaken(camera: Camera, amount: f64, time: f64) -> Camera {
+    if amount <= 0.0 {
+        return camera;
+    }
+    let wave = |a: f64, b: f64| libm::sin(time * a).mul_add(0.6, libm::sin(time * b) * 0.4);
+    let offset =
+        Vec3::new(wave(37.0, 53.0), wave(41.0, 29.0) * 0.7, wave(47.0, 31.0)).scale(amount);
+    Camera {
+        eye: camera.eye + offset,
+        target: camera.target + offset.scale(0.6),
+        ..camera
     }
 }

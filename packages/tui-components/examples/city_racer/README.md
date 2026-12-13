@@ -9,7 +9,7 @@ the BMUX runtime with raw input packets so key releases arrive:
 
 ```sh
 cargo run --release -p bmux_tui_components --example city_racer \
-  --features raster3d,plane,progress-bar,dialog,menu
+  --features raster3d,plane,progress-bar,dialog,menu,bar-chart,sparkline
 ```
 
 `--headless` runs the core alone with a scripted driver and reports what
@@ -18,6 +18,37 @@ happened and how long each step took; pass a step count to change the length
 `--race`, `--rivals` and `--laps`, and since it is part of the same example it
 needs the same features. See
 [the examples README](../README.md#city-racer) for the controls and flags.
+
+## Looks and accessibility
+
+The city can be drawn at four times of day, and the game has two accessibility
+settings. Each is on the start screen (move to it with ↑ ↓, change it with ← →
+or Enter) and is a flag; the time of day also has a key while driving:
+
+| Setting | Start screen | Flag | Key |
+| --- | --- | --- | --- |
+| Time of day: day, dusk, night, rain, or a cycle through them (a day every four minutes) | Time | `--time day\|dusk\|night\|rain\|cycle` | T cycles them |
+| High contrast: a stronger scene, white and yellow on black panels, every rival one vivid blue and all traffic one grey | Contrast | `--high-contrast` | |
+| Reduced motion: no camera shake, no widening field of view, no speed lines, about a third of the particles | Motion | `--reduced-motion` | |
+
+Whatever the palette, the player's car is orange with white roof stripes,
+rivals are blues, purples and pinks with a glowing roof beacon, and traffic is
+dull and grey-toned, so the three are told apart by shape and brightness as
+well as hue.
+
+## The front end
+
+| Module | Owns |
+| --- | --- |
+| `racer/app.rs` | `Racer`: the screens, the fixed step from the presentation clock, keys, what each frame draws |
+| `racer/scene3d.rs` | the city's meshes, the grid, cars, night lights, skid marks, sprites, billboards' surfaces, the sky |
+| `racer/look.rs` | the time of day (sky, light, fog, what glows) and the accessibility settings |
+| `racer/effects.rs` | particles (sparks, a flash, debris, smoke), skid marks and the camera shake, at the fixed step |
+| `racer/boards.rs` | the billboards: where their gantries stand and the components they show |
+| `racer/font.rs` | a 3 × 5 block font (and its double size) for headlines readable as pixels |
+| `racer/camera.rs` | the chase, hood and orbit cameras, and the shake |
+| `racer/hud.rs`, `racer/minimap.rs` | the HUD, its palettes, the menus and the minimap |
+| `racer/keymap.rs` | every key, once, and the help |
 
 ## The game core
 

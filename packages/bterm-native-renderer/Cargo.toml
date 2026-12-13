@@ -30,6 +30,7 @@ bmux_color = { workspace = true }
 bmux_keyboard = { workspace = true }
 # The showcase's scene, and the city racer window's game and front end.
 bmux_tui_components = { workspace = true, features = [
+    "bar-chart",
     "chart",
     "dialog",
     "menu",
@@ -37,6 +38,7 @@ bmux_tui_components = { workspace = true, features = [
     "progress-bar",
     "raster3d",
     "source-viewer",
+    "sparkline",
     "table",
     "text-view",
 ] }

@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! cargo test --release -p bmux_tui_components \
-//!     --features dialog,menu,plane,progress-bar,raster3d --test city_racer_bench \
+//!     --features bar-chart,dialog,menu,plane,progress-bar,raster3d,sparkline \
+//!     --test city_racer_bench \
 //!     racer_metrics -- --ignored --nocapture
 //! ```
 //!

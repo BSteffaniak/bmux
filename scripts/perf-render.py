@@ -63,7 +63,8 @@ BENCHES = {
         "component_bench::component_metrics",
     ],
     "racer": [
-        "-p", "bmux_tui_components", "--features", "dialog,menu,plane,progress-bar,raster3d",
+        "-p", "bmux_tui_components", "--features",
+        "bar-chart,dialog,menu,plane,progress-bar,raster3d,sparkline",
         "--test", "city_racer_bench", "racer_metrics",
     ],
 }

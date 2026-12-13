@@ -7,6 +7,8 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
 mod frame_snapshot_support;
+#[path = "city_racer_support/images.rs"]
+mod images;
 
 // The tests use part of the core's and the front end's API.
 #[allow(dead_code)]
@@ -34,6 +36,7 @@ use game::math::Vec2;
 use racer::app::Screen;
 use racer::camera::CameraMode;
 use racer::keymap::{Action, Keymap};
+use racer::look::{Access, TimeOfDay};
 use racer::{Options, Racer};
 
 /// One frame of the fixed clock: three 60 Hz steps.
@@ -211,6 +214,66 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
     assert_eq!(frame.image_scene().placements().len(), 0);
 }
 
+/// The view a pixel presenter gets is the same scene as the cells in every time of day: at
+/// night, in the rain and in a crash it has the same point lights, sprites (sparks, rain, and
+/// tail lights as far as its detail reaches), skid marks and billboards, and its pixels match
+/// the half-block view's.
+#[test]
+fn pixel_presenters_get_the_lights_particles_and_boards() {
+    use bmux_tui::damage::Damage;
+    use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
+    use bmux_tui::presentation::PresentationState;
+
+    let pixels = PictureCapabilities::native(NativeProjections::Projective);
+    // Where the half-block view draws far buildings as boxes (their lit windows one glow per
+    // band, at night), the dense view keeps every window: about 3% of the pixels differ in
+    // colour at night and 7% in the rain's nearer threshold, under 1% without far meshes.
+    // Facing a wall in a crash, nothing is far.
+    for (name, mut game, (most_depth, most_colour)) in [
+        (
+            "night",
+            racing(TimeOfDay::Night, Access::default()),
+            (0.01, 0.05),
+        ),
+        ("crash at night", crash(TimeOfDay::Night), (0.01, 0.01)),
+        (
+            "rain",
+            racing(TimeOfDay::Rain, Access::default()),
+            (0.01, 0.1),
+        ),
+    ] {
+        let mut state = PresentationState::new(AREA);
+        state.set_picture_capabilities(pixels);
+        let racer = &mut game.racer;
+        let prepared = state
+            .prepare(Damage::Full, |cx| racer.render(cx, AREA))
+            .expect("a frame");
+        assert_ne!(prepared.image_scene().placements().len(), 0, "{name}");
+        let scene = game.racer.scene();
+        let (half, dense) = (scene.counts(), scene.pixel_counts());
+        assert!(half.lights > 0 && half.sprites > 0, "{name}: {half:?}");
+        // Lamps are gathered from what the view's frustum finds, whose guard band is a few
+        // pixels: wider in cells at two pixels per cell, so a lamp at the edge may light one.
+        assert!(
+            dense.lights.abs_diff(half.lights) <= 2,
+            "{name}: {} and {} lights",
+            dense.lights,
+            half.lights
+        );
+        // The denser view keeps cars' detail farther out, tail lights among it.
+        assert!(dense.sprites >= half.sprites, "{name}: sprites");
+        assert_eq!(dense.skids, half.skids, "{name}: skid marks");
+        assert_eq!(dense.boards, half.boards, "{name}: billboards");
+        let (depth, colour) = mismatches(
+            scene.frame(),
+            scene.pixel_frame(),
+            racer::app::PIXEL_DENSITY,
+        );
+        assert!(depth < most_depth, "{name}: {depth} differ in depth");
+        assert!(colour < most_colour, "{name}: {colour} differ in colour");
+    }
+}
+
 /// The shares of `half`'s pixels (two per cell) whose depth, and whose colour, no pixel of
 /// `dense` (drawn at `density` per cell) next to the same point of the view has: depths within
 /// 4% of each other (or both nothing drawn), colours within 24 in every channel. A pixel of the
@@ -296,6 +359,116 @@ fn a_still_view_repaints_nothing() {
         assert_eq!(draw(&mut game), 0, "{:?}", options.palette);
         assert_eq!(draw(&mut game), 0, "{:?}", options.palette);
     }
+}
+
+/// A race at `time`, three seconds after the start at full throttle.
+fn racing(time: TimeOfDay, access: Access) -> Game {
+    let mut game = Game::kitty(Options {
+        time,
+        access,
+        ..Options::default()
+    });
+    game.run(60);
+    game.press(KeyCode::Up);
+    game.run(40);
+    game
+}
+
+/// Free roam with the car 14 m in front of a building's west wall at 20 m/s and the
+/// throttle held, run to the first frame after the crash.
+fn crash(time: TimeOfDay) -> Game {
+    let mut game = Game::kitty(Options {
+        time,
+        ..free_roam()
+    });
+    let building = game.racer.world().city().buildings[0].clone();
+    let center = building.footprint.center();
+    let start = Vec2::new(building.footprint.min.x - 14.0, center.z);
+    game.racer.world_mut().place_car(PLAYER, start, 0.0, 20.0);
+    game.racer.snap_camera();
+    game.press(KeyCode::Char('w'));
+    let mut frames = 0;
+    while game.racer.note() != Some("CRASH!") {
+        game.run(1);
+        frames += 1;
+        assert!(frames < 40, "no crash");
+    }
+    game.run(1);
+    game
+}
+
+/// Free roam with the car sliding: placed at speed in the middle of a long road, then the
+/// handbrake and a hard left for half a second.
+fn drift(time: TimeOfDay) -> Game {
+    let mut game = Game::kitty(Options {
+        time,
+        ..free_roam()
+    });
+    let city = game.racer.world().city();
+    let road = city
+        .roads
+        .iter()
+        .max_by(|a, b| a.start.distance(a.end).total_cmp(&b.start.distance(b.end)))
+        .expect("a road")
+        .clone();
+    let along = (road.end - road.start).normalized();
+    let lane = city.config.lane_width;
+    let start = road.start + along * 12.0 - along.perp() * (lane * 0.5);
+    game.racer
+        .world_mut()
+        .place_car(PLAYER, start, along.angle(), 22.0);
+    game.racer.snap_camera();
+    game.press(KeyCode::Char('w'));
+    game.run(4);
+    game.press(KeyCode::Space);
+    game.press(KeyCode::Left);
+    game.run(10);
+    game
+}
+
+/// A race with the camera straight in front of the first billboard, 12 m out, with the field
+/// of view that makes one of its cells one cell of `area`, so it is drawn as text.
+fn billboard(area: Rect) -> Game {
+    let mut game = Game::kitty(Options::default());
+    game.run(20);
+    let placement = game.racer.sites()[0].placement;
+    let normal = placement.right.cross(placement.up);
+    let distance = 12.0;
+    // A row is two columns tall: `rows` rows span `rows · 2 · column` metres at `distance`.
+    let fov = 2.0 * libm::atan(f64::from(area.height) * placement.column / distance);
+    let camera = bmux_tui_components::world::Camera::new(
+        placement.center.add_scaled(normal, distance),
+        placement.center,
+    )
+    .fov(fov)
+    .clip(racer::camera::NEAR, racer::camera::FAR);
+    game.racer.set_camera(Some(camera));
+    game
+}
+
+/// A race with the player on the road toward the first billboard's corner, `distance`
+/// metres before it, behind the chase camera.
+fn approaching_board(distance: f64) -> Game {
+    let mut game = Game::kitty(Options::default());
+    game.run(20);
+    let (point, travel) = game.racer.sites()[0].approach;
+    let lane = game.racer.world().city().config.lane_width;
+    let at = point - travel * distance - travel.perp() * (lane * 0.5);
+    game.racer
+        .world_mut()
+        .place_car(PLAYER, at, travel.angle(), 0.0);
+    game.racer.snap_camera();
+    game.run(1);
+    game
+}
+
+/// Render `game` into a buffer of `area`.
+fn render(game: &mut Game, area: Rect) -> Buffer {
+    let mut buffer = Buffer::empty(area);
+    let mut frame = Frame::new(&mut buffer);
+    game.racer.render(&mut PaintCx::new(&mut frame), area);
+    drop(frame);
+    buffer
 }
 
 #[test]
@@ -704,9 +877,166 @@ fn reset_puts_the_car_back_on_the_road() {
     assert_eq!(game.racer.note(), Some("Back on the road"));
 }
 
-/// Frame time at 200 x 60 (rendering, painting the cells, the HUD and minimap) and the bytes a
-/// terminal writes per frame, driving down the city at speed. Run in release:
-/// `cargo test --release -p bmux_tui_components --features raster3d,plane,progress-bar,dialog,menu --test city_racer_frames -- --ignored --nocapture`.
+#[test]
+fn night_lights_the_city() {
+    let mut game = racing(TimeOfDay::Night, Access::default());
+    game.check("city_racer_night", AREA);
+    let counts = game.racer.scene().counts();
+    // Street lamps and headlights light the scene; tail lights glow.
+    assert!(counts.lights > 3, "{} lights", counts.lights);
+    assert!(counts.sprites > 0);
+}
+
+#[test]
+fn dusk_and_rain() {
+    let mut dusk = racing(TimeOfDay::Dusk, Access::default());
+    dusk.check("city_racer_dusk", AREA);
+    let mut rain = racing(TimeOfDay::Rain, Access::default());
+    rain.check("city_racer_rain", AREA);
+    // Rain falls as sprites.
+    assert!(rain.racer.scene().counts().sprites > 500);
+}
+
+#[test]
+fn a_crash_throws_sparks() {
+    let mut game = crash(TimeOfDay::Day);
+    let particles = game.racer.effects().particles();
+    assert!(
+        particles
+            .iter()
+            .any(|particle| particle.kind == racer::effects::Kind::Spark),
+        "no sparks"
+    );
+    assert!(game.racer.effects().shake() > 0.0, "the camera shakes");
+    game.check("city_racer_sparks", AREA);
+}
+
+#[test]
+fn a_drift_leaves_smoke_and_skid_marks() {
+    let mut game = drift(TimeOfDay::Day);
+    let effects = game.racer.effects();
+    assert!(
+        effects
+            .particles()
+            .iter()
+            .any(|particle| particle.kind == racer::effects::Kind::Smoke),
+        "no smoke"
+    );
+    assert!(!effects.skids().is_empty(), "no skid marks");
+    game.check("city_racer_drift", AREA);
+    assert!(game.racer.scene().counts().skids > 0);
+}
+
+#[test]
+fn a_billboard_close_up_is_text() {
+    let mut game = billboard(AREA);
+    game.check("city_racer_billboard", AREA);
+    let surfaces = game.racer.scene().surfaces().stats();
+    assert!(surfaces.surfaces >= 1);
+    assert!(
+        surfaces.text_cells > 100,
+        "{} cells as text",
+        surfaces.text_cells
+    );
+}
+
+#[test]
+fn high_contrast_tells_cars_apart() {
+    let mut game = racing(
+        TimeOfDay::Day,
+        Access {
+            high_contrast: true,
+            reduced_motion: false,
+        },
+    );
+    game.check("city_racer_high_contrast", AREA);
+}
+
+/// The same crash and the same slide make the same particles, skid marks and shake.
+#[test]
+fn particles_are_deterministic() {
+    let digests = |make: fn(TimeOfDay) -> Game| {
+        let mut game = make(TimeOfDay::Day);
+        let mut digests = Vec::new();
+        for _ in 0..20 {
+            game.run(1);
+            digests.push(game.racer.effects().digest());
+        }
+        (digests, game.racer.effects().particles().len())
+    };
+    for make in [crash as fn(TimeOfDay) -> Game, drift] {
+        let (first, alive) = digests(make);
+        let (second, _) = digests(make);
+        assert_eq!(first, second);
+        assert!(alive > 0 || first.windows(2).any(|pair| pair[0] != pair[1]));
+    }
+}
+
+/// Reduced motion: no shake, no widening field of view, fewer particles.
+#[test]
+fn reduced_motion_calms_the_view() {
+    let reduced = Access {
+        high_contrast: false,
+        reduced_motion: true,
+    };
+    let mut full = Game::kitty(free_roam());
+    let mut calm = Game::kitty(Options {
+        access: reduced,
+        ..free_roam()
+    });
+    for game in [&mut full, &mut calm] {
+        let building = game.racer.world().city().buildings[0].clone();
+        let center = building.footprint.center();
+        let start = Vec2::new(building.footprint.min.x - 14.0, center.z);
+        game.racer.world_mut().place_car(PLAYER, start, 0.0, 20.0);
+        game.racer.snap_camera();
+        game.press(KeyCode::Char('w'));
+        game.run(12);
+    }
+    assert!(full.racer.effects().shake() > 0.0);
+    assert!(calm.racer.effects().shake().abs() < f64::EPSILON);
+    let (many, few) = (
+        full.racer.effects().particles().len(),
+        calm.racer.effects().particles().len(),
+    );
+    assert!(few * 2 < many, "{few} of {many}");
+}
+
+#[test]
+fn the_time_key_cycles_the_look() {
+    let mut game = Game::kitty(free_roam());
+    for time in [
+        TimeOfDay::Dusk,
+        TimeOfDay::Night,
+        TimeOfDay::Rain,
+        TimeOfDay::Cycle,
+        TimeOfDay::Day,
+    ] {
+        game.press(KeyCode::Char('t'));
+        assert_eq!(game.racer.options().time, time);
+    }
+    // The start screen sets the time and the accessibility options too.
+    let mut start = Game::new(Racer::new(Options::default()));
+    for _ in 0..5 {
+        start.press(KeyCode::Down);
+    }
+    start.press(KeyCode::Right);
+    assert_eq!(start.racer.options().time, TimeOfDay::Dusk);
+    start.press(KeyCode::Down);
+    start.press(KeyCode::Enter);
+    assert!(start.racer.options().access.high_contrast);
+    start.press(KeyCode::Down);
+    start.press(KeyCode::Right);
+    assert!(start.racer.options().access.reduced_motion);
+    assert_eq!(start.racer.screen(), Screen::Start);
+}
+
+/// Frame time at 200 x 60 and 120 x 40 (rendering, painting the cells, the HUD and minimap)
+/// and the bytes a terminal writes per frame, driving down the city at speed: by day in each
+/// palette and output option, at night with the handbrake pulled now and then (smoke, skid
+/// marks) and in the rain; with `RACER_METRICS=size`, larger terminals and the
+/// full-resolution view at two densities, by day and at night. Run in release:
+/// `cargo test --release -p bmux_tui_components --features raster3d,plane,progress-bar,dialog,menu,bar-chart,sparkline --test city_racer_frames racer_frame_metrics -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, run in release"]
 #[allow(clippy::too_many_lines)] // The table of measured variants.
@@ -718,7 +1048,11 @@ fn racer_frame_metrics() {
         ..Options::default()
     };
     let dithered = Palette::Xterm256 { dither: true };
-    let variants: [(&str, Options); 11] = [
+    let night = Options {
+        time: TimeOfDay::Night,
+        ..Options::default()
+    };
+    let variants: [(&str, Options); 13] = [
         ("true colour", true_colour),
         ("true colour, quantize 4 (the default)", Options::default()),
         (
@@ -790,6 +1124,14 @@ fn racer_frame_metrics() {
                 ..true_colour
             },
         ),
+        ("night, quantize 4 (the default)", night),
+        (
+            "rain, quantize 4 (the default)",
+            Options {
+                time: TimeOfDay::Rain,
+                ..Options::default()
+            },
+        ),
     ];
     for area in [Rect::new(0, 0, 200, 60), Rect::new(0, 0, 120, 40)] {
         for (name, options) in variants {
@@ -808,7 +1150,7 @@ fn racer_frame_metrics() {
             );
         }
         // The full-resolution view a pixel presenter shows: the view drawn again at 8 x 16 and
-        // its image, over the same cells.
+        // its image, over the same cells, by day and at night.
         measure(
             "pixels 8x16",
             Options::default(),
@@ -821,12 +1163,20 @@ fn racer_frame_metrics() {
             Rect::new(0, 0, 200, 60),
             Some([4, 8]),
         );
+        measure(
+            "night, pixels 8x16",
+            night,
+            Rect::new(0, 0, 200, 60),
+            Some([8, 16]),
+        );
     }
 }
 
-/// Drive down the city at speed (steering with the scripted driver) and time 144 frames at
-/// `area` after 16 warm-up frames; with `pixels`, prepare frames for a pixel presenter drawn
-/// at that density instead of drawing them through a terminal.
+/// Drive down the city at speed (steering with the scripted driver; at night pulling the
+/// handbrake for a quarter of a second every two seconds) and time 144 frames at `area` after
+/// 16 warm-up frames; with `pixels`, prepare frames for a pixel presenter drawn at that
+/// density instead of drawing them through a terminal.
+#[allow(clippy::too_many_lines)] // The scripted drive, its timings and its report.
 fn measure(name: &str, options: Options, area: Rect, pixels: Option<[u16; 2]>) {
     use bmux_tui::damage::Damage;
     use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
@@ -853,7 +1203,17 @@ fn measure(name: &str, options: Options, area: Rect, pixels: Option<[u16; 2]>) {
     let mut draw = Vec::new();
     let mut bytes = Vec::new();
     let mut steering = [false; 2];
+    let mut particles = Vec::new();
+    let mut sprites = Vec::new();
+    let mut lights = Vec::new();
+    let slides = options.time == TimeOfDay::Night;
     for frame in 0..160 {
+        if slides && frame % 60 == 30 {
+            game.press(KeyCode::Space);
+        }
+        if slides && frame % 60 == 38 {
+            game.release(KeyCode::Space);
+        }
         let wanted = wanted_keys(&game.racer);
         for (k, code) in [(0, KeyCode::Left), (1, KeyCode::Right)] {
             if wanted[k + 2] != steering[k] {
@@ -889,8 +1249,15 @@ fn measure(name: &str, options: Options, area: Rect, pixels: Option<[u16; 2]>) {
             hud.push(timing.hud);
             draw.push(took);
             bytes.push(terminal.writer().len() - before);
+            let counts = game.racer.scene().counts();
+            particles.push(game.racer.effects().particles().len());
+            sprites.push(counts.sprites);
+            lights.push(counts.lights);
         }
     }
+    particles.sort_unstable();
+    sprites.sort_unstable();
+    lights.sort_unstable();
     let median = |values: &mut Vec<Duration>| {
         values.sort_unstable();
         values[values.len() / 2].as_secs_f64() * 1000.0
@@ -898,7 +1265,7 @@ fn measure(name: &str, options: Options, area: Rect, pixels: Option<[u16; 2]>) {
     bytes.sort_unstable();
     let counts = game.racer.scene().counts();
     println!(
-        "racer {}x{}, {name}: render {:.2} ms, paint {:.2} ms, hud {:.2} ms, whole draw {:.2} ms; bytes per frame median {} (p90 {}, max {}); statics {} of {} ({} far), cars {}, triangles {} rasterized of {} submitted, pixels {}; static triangles {}",
+        "racer {}x{}, {name}: render {:.2} ms, paint {:.2} ms, hud {:.2} ms, whole draw {:.2} ms; bytes per frame median {} (p90 {}, max {}); statics {} of {} ({} far), cars {}, triangles {} rasterized of {} submitted, pixels {}; static triangles {}; particles median {} max {}, sprites median {}, lights median {}",
         area.width,
         area.height,
         median(&mut render),
@@ -916,6 +1283,10 @@ fn measure(name: &str, options: Options, area: Rect, pixels: Option<[u16; 2]>) {
         counts.raster.triangles_submitted,
         counts.raster.pixels_written,
         game.racer.scene().static_triangles(),
+        particles[particles.len() / 2],
+        particles[particles.len() - 1],
+        sprites[sprites.len() / 2],
+        lights[lights.len() / 2],
     );
     if let Some([dx, dy]) = pixels {
         let dense = game.racer.scene().pixel_counts();
@@ -929,4 +1300,179 @@ fn measure(name: &str, options: Options, area: Rect, pixels: Option<[u16; 2]>) {
             dense.raster.pixels_written,
         );
     }
+}
+
+/// Frames as images to look at: day and night at 80 x 24, 120 x 40 and 200 x 60, and the
+/// other looks and moments at 120 x 40, written as PNGs into `CITY_RACER_IMAGES` (default
+/// `/private/tmp/city_racer`).
+#[test]
+#[ignore = "writes images to look at"]
+fn racer_images() {
+    let dir =
+        std::env::var("CITY_RACER_IMAGES").unwrap_or_else(|_| "/private/tmp/city_racer".to_owned());
+    let dir = std::path::Path::new(&dir);
+    let sizes = [
+        Rect::new(0, 0, 80, 24),
+        Rect::new(0, 0, 120, 40),
+        Rect::new(0, 0, 200, 60),
+    ];
+    for time in [TimeOfDay::Day, TimeOfDay::Night] {
+        for area in sizes {
+            let mut game = racing(time, Access::default());
+            let buffer = render(&mut game, area);
+            images::write_png(
+                &buffer,
+                &dir.join(format!(
+                    "{}_{}x{}.png",
+                    time.label(),
+                    area.width,
+                    area.height
+                )),
+            );
+        }
+    }
+    let area = Rect::new(0, 0, 120, 40);
+    let shots: Vec<(&str, Game)> = vec![
+        ("dusk", racing(TimeOfDay::Dusk, Access::default())),
+        ("rain", racing(TimeOfDay::Rain, Access::default())),
+        (
+            "contrast",
+            racing(
+                TimeOfDay::Day,
+                Access {
+                    high_contrast: true,
+                    reduced_motion: false,
+                },
+            ),
+        ),
+        (
+            "contrast_night",
+            racing(
+                TimeOfDay::Night,
+                Access {
+                    high_contrast: true,
+                    reduced_motion: false,
+                },
+            ),
+        ),
+        ("crash", crash(TimeOfDay::Day)),
+        ("crash_night", crash(TimeOfDay::Night)),
+        ("drift", drift(TimeOfDay::Day)),
+        ("drift_night", drift(TimeOfDay::Night)),
+        ("billboard", billboard(area)),
+        ("board_60m", approaching_board(60.0)),
+        ("board_35m", approaching_board(35.0)),
+        ("start", Game::new(Racer::new(Options::default()))),
+    ];
+    for (name, mut game) in shots {
+        let buffer = render(&mut game, area);
+        images::write_png(&buffer, &dir.join(format!("{name}_120x40.png")));
+    }
+    // The ghost of the best lap, ahead in the second lap.
+    if let Some(mut game) = ghost_lap() {
+        let buffer = render(&mut game, area);
+        images::write_png(&buffer, &dir.join("ghost_120x40.png"));
+    }
+    // The view a pixel presenter shows (8 x 16 pixels per cell), in each look.
+    let pixels: Vec<(&str, Game)> = vec![
+        ("day", racing(TimeOfDay::Day, Access::default())),
+        ("night", racing(TimeOfDay::Night, Access::default())),
+        ("rain", racing(TimeOfDay::Rain, Access::default())),
+        ("crash_night", crash(TimeOfDay::Night)),
+        ("drift_night", drift(TimeOfDay::Night)),
+        ("board_35m", approaching_board(35.0)),
+    ];
+    for (name, mut game) in pixels {
+        write_pixel_view(
+            &mut game,
+            area,
+            &dir.join(format!("{name}_pixels_120x40.png")),
+        );
+    }
+}
+
+/// Prepare a frame of `game` at `area` for a presenter that draws pictures and write the
+/// image of the view it stages to `path`.
+fn write_pixel_view(game: &mut Game, area: Rect, path: &std::path::Path) {
+    use bmux_tui::damage::Damage;
+    use bmux_tui::image::ImagePayload;
+    use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
+    use bmux_tui::presentation::PresentationState;
+
+    let mut state = PresentationState::new(area);
+    state.set_picture_capabilities(PictureCapabilities::native(NativeProjections::Projective));
+    let racer = &mut game.racer;
+    let _ = state
+        .prepare(Damage::Full, |cx| racer.render(cx, area))
+        .expect("a frame");
+    if let ImagePayload::Pixels {
+        bytes,
+        width,
+        height,
+        ..
+    } = game.racer.scene().image()
+    {
+        images::write_rgb_png(
+            usize::try_from(width).expect("small"),
+            usize::try_from(height).expect("small"),
+            &bytes,
+            path,
+        );
+    }
+}
+
+/// A two-lap race driven by the scripted driver into its second lap, then braking until the
+/// best lap's ghost (which started its lap from a standstill, so it trails) passes and is
+/// ahead in view (`None` if it never is).
+fn ghost_lap() -> Option<Game> {
+    let mut game = Game::kitty(Options {
+        rivals: 0,
+        laps: 2,
+        ..Options::default()
+    });
+    let codes = [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right];
+    let mut held = [false; 4];
+    let mut stuck = 0;
+    for _ in 0..(4 * 60 * 20) {
+        let world = game.racer.world();
+        let race = world.race()?;
+        let second = race.racers[0].laps == 1;
+        let braking = world.player().forward_speed() > 1.0;
+        stuck = if race.is_live() && !second && world.player().speed() < 0.5 {
+            stuck + 1
+        } else {
+            0
+        };
+        if stuck > 40 {
+            game.press(KeyCode::Char('r'));
+            game.release(KeyCode::Char('r'));
+            stuck = 0;
+        }
+        let mut wanted = wanted_keys(&game.racer);
+        if second {
+            wanted[0] = false;
+            wanted[1] = braking;
+        }
+        for k in 0..4 {
+            if wanted[k] != held[k] {
+                let kind = if wanted[k] {
+                    KeyEventKind::Press
+                } else {
+                    KeyEventKind::Release
+                };
+                game.key(codes[k], kind);
+                held[k] = wanted[k];
+            }
+        }
+        game.run(1);
+        let world = game.racer.world();
+        let player = world.player();
+        if second && let Some((pos, _)) = world.race()?.ghost_at(world.tick()) {
+            let ahead = (pos - player.pos).dot(Vec2::from_angle(player.heading));
+            if ahead > 8.0 && pos.distance(player.pos) < 22.0 {
+                return Some(game);
+            }
+        }
+    }
+    None
 }

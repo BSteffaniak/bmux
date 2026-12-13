@@ -20,14 +20,59 @@ use bmux_tui_components::theme::ComponentTheme;
 
 use crate::game::STEP_HZ;
 
-/// The panels' background.
-pub const PANEL: Color = Color::Rgb(14, 16, 24);
-/// Panel text.
-pub const TEXT: Color = Color::Rgb(226, 228, 236);
-/// Labels.
-pub const MUTED: Color = Color::Rgb(140, 146, 164);
-/// Highlights.
-pub const ACCENT: Color = Color::Rgb(255, 190, 40);
+/// The HUD's colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HudColors {
+    /// The panels' background.
+    pub panel: Color,
+    /// Panel text.
+    pub text: Color,
+    /// Labels.
+    pub muted: Color,
+    /// Highlights.
+    pub accent: Color,
+    /// Good news.
+    pub good: Color,
+    /// Trouble.
+    pub bad: Color,
+    /// The empty part of a gauge.
+    pub empty: Color,
+}
+
+impl HudColors {
+    /// The normal palette.
+    pub const NORMAL: Self = Self {
+        panel: Color::Rgb(14, 16, 24),
+        text: Color::Rgb(226, 228, 236),
+        muted: Color::Rgb(140, 146, 164),
+        accent: Color::Rgb(255, 190, 40),
+        good: Color::Rgb(110, 230, 140),
+        bad: Color::Rgb(255, 90, 80),
+        empty: Color::Rgb(52, 56, 70),
+    };
+
+    /// The high-contrast palette: black panels, white text, yellow highlights, and good and
+    /// bad news told apart by more than red and green.
+    pub const HIGH_CONTRAST: Self = Self {
+        panel: Color::Rgb(0, 0, 0),
+        text: Color::Rgb(255, 255, 255),
+        muted: Color::Rgb(230, 230, 230),
+        accent: Color::Rgb(255, 230, 0),
+        good: Color::Rgb(80, 200, 255),
+        bad: Color::Rgb(255, 120, 0),
+        empty: Color::Rgb(90, 90, 90),
+    };
+
+    /// The palette for `high_contrast`.
+    #[must_use]
+    pub const fn of(high_contrast: bool) -> Self {
+        if high_contrast {
+            Self::HIGH_CONTRAST
+        } else {
+            Self::NORMAL
+        }
+    }
+}
 
 /// How a message is coloured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +131,8 @@ pub struct HudInfo<'a> {
     pub help: &'a [(String, &'static str)],
     /// Timing and counters (with `--stats`).
     pub stats: Option<&'a str>,
+    /// The colours.
+    pub colors: HudColors,
 }
 
 /// Where the HUD's parts go in `area`.
@@ -144,22 +191,25 @@ pub fn lap_time(ticks: u64) -> String {
     )
 }
 
-fn panel(cx: &mut PaintCx<'_, '_>, rect: Rect) {
-    cx.fill(LocalRect::terminal(rect), " ", Style::new().bg(PANEL));
+fn panel(cx: &mut PaintCx<'_, '_>, c: HudColors, rect: Rect) {
+    cx.fill(LocalRect::terminal(rect), " ", Style::new().bg(c.panel));
 }
 
 const fn row(rect: Rect, index: u16) -> Rect {
     Rect::new(rect.x, rect.y.saturating_add(index), rect.width, 1).intersection(rect)
 }
 
-fn label(text: impl Into<String>) -> Span {
-    Span::styled(text.into(), Style::new().fg(MUTED).bg(PANEL))
+fn label(c: HudColors, text: impl Into<String>) -> Span {
+    Span::styled(text.into(), Style::new().fg(c.muted).bg(c.panel))
 }
 
-fn value(text: impl Into<String>) -> Span {
+fn value(c: HudColors, text: impl Into<String>) -> Span {
     Span::styled(
         text.into(),
-        Style::new().fg(TEXT).bg(PANEL).add_modifier(Modifier::BOLD),
+        Style::new()
+            .fg(c.text)
+            .bg(c.panel)
+            .add_modifier(Modifier::BOLD),
     )
 }
 
@@ -170,12 +220,13 @@ fn write(cx: &mut PaintCx<'_, '_>, rect: Rect, spans: Vec<Span>) {
 /// Paint the HUD (everything but the minimap) over `area`, adding the rectangles it covers to
 /// `over`.
 pub fn paint(cx: &mut PaintCx<'_, '_>, area: Rect, info: &HudInfo<'_>, over: &mut Vec<Rect>) {
+    let c = info.colors;
     let layout = HudLayout::of(area);
     paint_status(cx, layout.status, info);
     paint_gauges(cx, layout.gauges, info);
     over.extend([layout.status, layout.gauges]);
     if let Some((text, tone)) = info.message {
-        over.push(paint_message(cx, area, text, tone));
+        over.push(paint_message(cx, c, area, text, tone));
     }
     if let Some(stats) = info.stats {
         let rect = Rect::new(
@@ -185,7 +236,7 @@ pub fn paint(cx: &mut PaintCx<'_, '_>, area: Rect, info: &HudInfo<'_>, over: &mu
             1,
         )
         .intersection(area);
-        write(cx, rect, vec![label(stats)]);
+        write(cx, rect, vec![label(c, stats)]);
         let width = u16::try_from(stats.chars().count()).unwrap_or(u16::MAX);
         over.push(Rect::new(
             rect.x,
@@ -200,25 +251,26 @@ pub fn paint(cx: &mut PaintCx<'_, '_>, area: Rect, info: &HudInfo<'_>, over: &mu
             .iter()
             .map(|(keys, action)| (keys.as_str(), *action))
             .collect();
-        keys(cx, layout.help, &entries);
+        keys(cx, c, layout.help, &entries);
         over.push(layout.help);
     }
 }
 
 fn paint_status(cx: &mut PaintCx<'_, '_>, rect: Rect, info: &HudInfo<'_>) {
+    let c = info.colors;
     if rect.is_empty() {
         return;
     }
-    panel(cx, rect);
+    panel(cx, c, rect);
     if let Some(race) = info.race {
         write(
             cx,
             row(rect, 0),
             vec![
-                label(" LAP "),
-                value(format!("{}/{}", race.lap, race.laps)),
-                label("  "),
-                value(lap_time(race.lap_ticks)),
+                label(c, " LAP "),
+                value(c, format!("{}/{}", race.lap, race.laps)),
+                label(c, "  "),
+                value(c, lap_time(race.lap_ticks)),
             ],
         );
         let best = race.best.map_or_else(|| "-".to_owned(), lap_time);
@@ -226,50 +278,56 @@ fn paint_status(cx: &mut PaintCx<'_, '_>, rect: Rect, info: &HudInfo<'_>) {
         write(
             cx,
             row(rect, 1),
-            vec![label(" BEST "), value(best), label(" LAST "), value(last)],
+            vec![
+                label(c, " BEST "),
+                value(c, best),
+                label(c, " LAST "),
+                value(c, last),
+            ],
         );
         write(
             cx,
             row(rect, 2),
             vec![
-                label(" POS "),
+                label(c, " POS "),
                 Span::styled(
                     format!("{}/{}", race.position, race.racers),
                     Style::new()
-                        .fg(ACCENT)
-                        .bg(PANEL)
+                        .fg(c.accent)
+                        .bg(c.panel)
                         .add_modifier(Modifier::BOLD),
                 ),
-                label("  GATE "),
-                value(format!("{}/{}", race.gate, race.gates)),
+                label(c, "  GATE "),
+                value(c, format!("{}/{}", race.gate, race.gates)),
             ],
         );
     } else {
         write(
             cx,
             row(rect, 0),
-            vec![label(" FREE ROAM  "), value(lap_time(info.driven))],
+            vec![label(c, " FREE ROAM  "), value(c, lap_time(info.driven))],
         );
         write(
             cx,
             row(rect, 1),
-            vec![label(" traffic "), value(info.traffic.to_string())],
+            vec![label(c, " traffic "), value(c, info.traffic.to_string())],
         );
     }
 }
 
 fn paint_gauges(cx: &mut PaintCx<'_, '_>, rect: Rect, info: &HudInfo<'_>) {
+    let c = info.colors;
     if rect.is_empty() {
         return;
     }
-    panel(cx, rect);
+    panel(cx, c, rect);
     write(
         cx,
         row(rect, 0),
         vec![
-            value(format!(" {:>3.0}", info.speed)),
-            label(" km/h"),
-            label(format!("  cam {}", info.camera)),
+            value(c, format!(" {:>3.0}", info.speed)),
+            label(c, " km/h"),
+            label(c, format!("  cam {}", info.camera)),
         ],
     );
     let bar = |row_rect: Rect| {
@@ -280,8 +338,8 @@ fn paint_gauges(cx: &mut PaintCx<'_, '_>, rect: Rect, info: &HudInfo<'_>) {
             1,
         )
     };
-    write(cx, row(rect, 1), vec![label(" SPD")]);
-    write(cx, row(rect, 2), vec![label(" DMG")]);
+    write(cx, row(rect, 1), vec![label(c, " SPD")]);
+    write(cx, row(rect, 2), vec![label(c, " DMG")]);
     // Whole km/h and whole per mille: the bars are drawn from integers.
     let speed = to_u64(info.speed.clamp(0.0, info.top_speed));
     let speed_bar = ProgressBarComponent::new(
@@ -289,10 +347,19 @@ fn paint_gauges(cx: &mut PaintCx<'_, '_>, rect: Rect, info: &HudInfo<'_>) {
         ProgressBarValue::ratio(speed, to_u64(info.top_speed).max(1)),
     )
     .policy(ProgressBarPolicy::bare())
-    .styles(bar_styles(Color::Rgb(90, 200, 250)));
+    .styles(bar_styles(
+        c,
+        if c == HudColors::NORMAL {
+            Color::Rgb(90, 200, 250)
+        } else {
+            c.good
+        },
+    ));
     cx.paint_component(&speed_bar, bar(row(rect, 1)));
     let damage = info.damage.clamp(0.0, 1.0);
-    let tone = if damage > 0.6 {
+    let tone = if c != HudColors::NORMAL {
+        if damage > 0.6 { c.bad } else { c.accent }
+    } else if damage > 0.6 {
         Color::Rgb(240, 70, 60)
     } else if damage > 0.25 {
         Color::Rgb(240, 180, 50)
@@ -304,7 +371,7 @@ fn paint_gauges(cx: &mut PaintCx<'_, '_>, rect: Rect, info: &HudInfo<'_>) {
         ProgressBarValue::ratio(to_u64(damage * 1000.0), 1000),
     )
     .policy(ProgressBarPolicy::bare())
-    .styles(bar_styles(tone));
+    .styles(bar_styles(c, tone));
     cx.paint_component(&damage_bar, bar(row(rect, 2)));
 }
 
@@ -314,25 +381,30 @@ const fn to_u64(value: f64) -> u64 {
     value.round().max(0.0) as u64
 }
 
-const fn bar_styles(tone: Color) -> ProgressBarStyles {
-    let filled = Style::new().fg(tone).bg(PANEL);
+const fn bar_styles(c: HudColors, tone: Color) -> ProgressBarStyles {
+    let filled = Style::new().fg(tone).bg(c.panel);
     ProgressBarStyles {
         filled,
-        empty: Style::new().fg(Color::Rgb(52, 56, 70)).bg(PANEL),
-        label: Style::new().fg(TEXT).bg(PANEL),
+        empty: Style::new().fg(c.empty).bg(c.panel),
+        label: Style::new().fg(c.text).bg(c.panel),
         complete: filled,
         indeterminate: filled,
-        background: Style::new().bg(PANEL),
+        background: Style::new().bg(c.panel),
     }
 }
 
-/// A banner across the upper middle of `area`.
-/// Paint a banner across `area` and return where.
-fn paint_message(cx: &mut PaintCx<'_, '_>, area: Rect, text: &str, tone: Tone) -> Rect {
+/// Paint a banner across the upper middle of `area` and return where.
+fn paint_message(
+    cx: &mut PaintCx<'_, '_>,
+    c: HudColors,
+    area: Rect,
+    text: &str,
+    tone: Tone,
+) -> Rect {
     let color = match tone {
-        Tone::Good => Color::Rgb(110, 230, 140),
-        Tone::Info => ACCENT,
-        Tone::Bad => Color::Rgb(255, 90, 80),
+        Tone::Good => c.good,
+        Tone::Info => c.accent,
+        Tone::Bad => c.bad,
     };
     let width = u16::try_from(text.chars().count() + 4)
         .unwrap_or(u16::MAX)
@@ -344,7 +416,7 @@ fn paint_message(cx: &mut PaintCx<'_, '_>, area: Rect, text: &str, tone: Tone) -
         1,
     )
     .intersection(area);
-    panel(cx, rect);
+    panel(cx, c, rect);
     write(
         cx,
         rect,
@@ -352,7 +424,7 @@ fn paint_message(cx: &mut PaintCx<'_, '_>, area: Rect, text: &str, tone: Tone) -
             format!("  {text}  "),
             Style::new()
                 .fg(color)
-                .bg(PANEL)
+                .bg(c.panel)
                 .add_modifier(Modifier::BOLD),
         )],
     );
@@ -429,8 +501,8 @@ pub fn paint_results(
 
 /// The key help on one row: `(keys, what they do)` pairs, the last dropped when they do not
 /// fit.
-pub fn keys(cx: &mut PaintCx<'_, '_>, rect: Rect, entries: &[(&str, &str)]) {
-    let base = Style::new().fg(MUTED).bg(PANEL);
+pub fn keys(cx: &mut PaintCx<'_, '_>, c: HudColors, rect: Rect, entries: &[(&str, &str)]) {
+    let base = Style::new().fg(c.muted).bg(c.panel);
     cx.fill(LocalRect::terminal(rect), " ", base);
     let mut spans = vec![Span::styled(" ", base)];
     let mut used = 1;
@@ -442,7 +514,7 @@ pub fn keys(cx: &mut PaintCx<'_, '_>, rect: Rect, entries: &[(&str, &str)]) {
         used += width;
         spans.push(Span::styled(
             (*keys).to_owned(),
-            base.fg(ACCENT).add_modifier(Modifier::BOLD),
+            base.fg(c.accent).add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(format!(" {action}  "), base));
     }

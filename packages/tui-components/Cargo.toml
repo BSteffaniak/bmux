@@ -12,8 +12,16 @@ version     = { workspace = true }
 
 # The city racing game: its 3D view, HUD, minimap and menus.
 [[example]]
-name              = "city_racer"
-required-features = ["dialog", "menu", "plane", "progress-bar", "raster3d"]
+name = "city_racer"
+required-features = [
+    "bar-chart",
+    "dialog",
+    "menu",
+    "plane",
+    "progress-bar",
+    "raster3d",
+    "sparkline",
+]
 
 [[example]]
 name              = "virtual_list_benchmark"
@@ -70,13 +78,29 @@ required-features = [
 name = "city_racer_game"
 
 [[test]]
-name              = "city_racer_frames"
-required-features = ["dialog", "menu", "plane", "progress-bar", "raster3d"]
+name = "city_racer_frames"
+required-features = [
+    "bar-chart",
+    "dialog",
+    "menu",
+    "plane",
+    "progress-bar",
+    "raster3d",
+    "sparkline",
+]
 
 # The racer's frame metrics for scripts/perf-render.py (its own binary: it counts allocations).
 [[test]]
-name              = "city_racer_bench"
-required-features = ["dialog", "menu", "plane", "progress-bar", "raster3d"]
+name = "city_racer_bench"
+required-features = [
+    "bar-chart",
+    "dialog",
+    "menu",
+    "plane",
+    "progress-bar",
+    "raster3d",
+    "sparkline",
+]
 
 [[test]]
 name              = "virtual_list_motion"

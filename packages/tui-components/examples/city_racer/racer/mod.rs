@@ -3,9 +3,13 @@
 //! includes it to drive it with scripted keys and a fixed clock.
 
 pub mod app;
+pub mod boards;
 pub mod camera;
+pub mod effects;
+pub mod font;
 pub mod hud;
 pub mod keymap;
+pub mod look;
 pub mod minimap;
 pub mod scene3d;
 
