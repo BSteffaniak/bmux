@@ -58,6 +58,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--race" => options.race = true,
             "--xterm256" => options.palette = Palette::Xterm256 { dither: false },
             "--dither" => options.palette = Palette::Xterm256 { dither: true },
+            "--quantize" => options.quantize = parse("--quantize", args.next().as_deref())?,
+            "--hold" => options.hold = parse("--hold", args.next().as_deref())?,
+            "--cells" => options.pixel_density = None,
             "--stats" => options.stats = true,
             other => return Err(format!("unknown argument {other}").into()),
         }

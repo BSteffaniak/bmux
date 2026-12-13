@@ -20,7 +20,8 @@ use bmux_tui::style::{Modifier, Style};
 use bmux_tui::text::{Line, Span};
 use bmux_tui_components::action_row::ActionButton;
 use bmux_tui_components::menu::MenuItem;
-use bmux_tui_components::raster3d::Palette;
+use bmux_tui::image::ImageKey;
+use bmux_tui_components::raster3d::{FrameBuffer, PaintOptions, Palette};
 use bmux_tui_components::world::{Camera, Vec3};
 
 use super::Handled;
@@ -60,9 +61,24 @@ pub struct Options {
     pub laps: u32,
     /// The cells' colours.
     pub palette: Palette,
+    /// Round the cells' colour channels to multiples of this (`0`: exact).
+    pub quantize: u8,
+    /// Keep a cell's colours while its pixels move less than this per channel (`0`: off).
+    pub hold: u8,
+    /// Pixels per cell (columns, rows) of the full-resolution view a pixel presenter shows
+    /// over the cells, when the frame's presenter draws pictures; `None` always paints cells
+    /// only.
+    pub pixel_density: Option<[u16; 2]>,
     /// Show frame timings.
     pub stats: bool,
 }
+
+/// The default pixels per cell of the full-resolution view (a cell of a typical monospace
+/// font at scale 1).
+pub const PIXEL_DENSITY: [u16; 2] = [8, 16];
+
+/// The image key of the full-resolution view.
+pub const VIEW_IMAGE: &str = "city_racer.view";
 
 impl Default for Options {
     fn default() -> Self {
@@ -73,6 +89,9 @@ impl Default for Options {
             rivals: 5,
             laps: 2,
             palette: Palette::TrueColor,
+            quantize: 0,
+            hold: 0,
+            pixel_density: Some(PIXEL_DENSITY),
             stats: false,
         }
     }
@@ -705,22 +724,59 @@ impl Racer {
             &self.cars,
             extras,
         );
+        // A presenter that draws pictures shows pixels: the view drawn again at its density,
+        // as an image over the cells (which stay what a cell presenter shows, and what the
+        // pointer hits).
+        let density = self
+            .options
+            .pixel_density
+            .filter(|_| cx.picture_capabilities().draws_pictures());
+        if let Some(density) = density {
+            self.scene.render_pixels(
+                self.world.city(),
+                tick,
+                area.size(),
+                density,
+                &camera,
+                &self.cars,
+                extras,
+            );
+        }
         let rendered = timed.then(Instant::now);
+        let options = PaintOptions {
+            palette: self.options.palette,
+            quantize: self.options.quantize,
+        };
         self.scene.paint(
             cx,
             i32::from(area.x),
             i64::from(area.y),
-            self.options.palette,
+            &options,
+            self.options.hold,
         );
+        if density.is_some() {
+            cx.push_image(FrameBuffer::image(
+                ImageKey::new(VIEW_IMAGE),
+                self.scene.image(),
+                area,
+            ));
+        }
         let painted = timed.then(Instant::now);
+        let mut over = Vec::new();
         match self.screen {
-            Screen::Start => self.paint_start(cx, area),
-            Screen::Driving => self.paint_driving(cx, area),
+            Screen::Start => self.paint_start(cx, area, &mut over),
+            Screen::Driving => self.paint_driving(cx, area, &mut over),
             Screen::Paused => {
-                self.paint_driving(cx, area);
-                self.paint_pause(cx, area);
+                self.paint_driving(cx, area, &mut over);
+                self.paint_pause(cx, area, &mut over);
             }
-            Screen::Results => self.paint_results(cx, area),
+            Screen::Results => self.paint_results(cx, area, &mut over),
+        }
+        if density.is_some() {
+            // The image is shown above the cells: what the HUD painted over the view hides it.
+            for rect in over {
+                cx.occlude_images(LocalRect::terminal(rect));
+            }
         }
         if let (Some(started), Some(rendered), Some(painted)) = (started, rendered, painted) {
             self.timing = FrameTiming {
@@ -767,7 +823,9 @@ impl Racer {
         })
     }
 
-    fn paint_driving(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect) {
+    /// Paint the HUD and the minimap over the view, adding the rectangles they cover to
+    /// `over`.
+    fn paint_driving(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect, over: &mut Vec<Rect>) {
         let tick = self.world.tick();
         let countdown = self
             .world
@@ -806,7 +864,7 @@ impl Racer {
             help: &self.help,
             stats: stats.as_deref(),
         };
-        hud::paint(cx, area, &info);
+        hud::paint(cx, area, &info, over);
         let layout = HudLayout::of(area);
         let next_gate = self.world.race().and_then(|race| {
             let progress = race.racers.first()?;
@@ -823,6 +881,7 @@ impl Racer {
                 area.width - area.width / 4,
                 area.height - area.height / 4,
             );
+            over.push(rect);
             self.map.paint(
                 cx,
                 &MapFrame {
@@ -835,6 +894,7 @@ impl Racer {
                 },
             );
         } else {
+            over.push(layout.map);
             self.map.paint(
                 cx,
                 &MapFrame {
@@ -849,7 +909,7 @@ impl Racer {
         }
     }
 
-    fn paint_pause(&self, cx: &mut PaintCx<'_, '_>, area: Rect) {
+    fn paint_pause(&self, cx: &mut PaintCx<'_, '_>, area: Rect, over: &mut Vec<Rect>) {
         let items = [
             MenuItem::new("resume", "Resume"),
             MenuItem::new("restart", "Restart"),
@@ -857,10 +917,17 @@ impl Racer {
             MenuItem::new("start", "Start screen"),
             MenuItem::new("quit", "Quit"),
         ];
-        hud::paint_menu(cx, area, "pause", "Paused", &items, self.pause_choice);
+        over.push(hud::paint_menu(
+            cx,
+            area,
+            "pause",
+            "Paused",
+            &items,
+            self.pause_choice,
+        ));
     }
 
-    fn paint_start(&self, cx: &mut PaintCx<'_, '_>, area: Rect) {
+    fn paint_start(&self, cx: &mut PaintCx<'_, '_>, area: Rect, over: &mut Vec<Rect>) {
         let options = self.options;
         let mode = if options.race { "race" } else { "free roam" };
         let items = [
@@ -881,15 +948,23 @@ impl Racer {
         let title =
             Rect::new(title.x + (title.width - width) / 2, title.y, width, 1).intersection(area);
         cx.fill(LocalRect::terminal(title), " ", style);
+        over.push(title);
         cx.write_line(
             LocalRect::terminal(title),
             &Line::from_spans([Span::styled(format!("  {text}"), style)]),
         );
-        hud::paint_menu(cx, area, "start", "New game", &items, self.start_choice);
-        self.paint_help(cx, area);
+        over.push(hud::paint_menu(
+            cx,
+            area,
+            "start",
+            "New game",
+            &items,
+            self.start_choice,
+        ));
+        self.paint_help(cx, area, over);
     }
 
-    fn paint_help(&self, cx: &mut PaintCx<'_, '_>, area: Rect) {
+    fn paint_help(&self, cx: &mut PaintCx<'_, '_>, area: Rect, over: &mut Vec<Rect>) {
         let layout = HudLayout::of(area);
         if layout.help.is_empty() {
             return;
@@ -900,9 +975,10 @@ impl Racer {
             .map(|(keys, action)| (keys.as_str(), *action))
             .collect();
         hud::keys(cx, layout.help, &entries);
+        over.push(layout.help);
     }
 
-    fn paint_results(&self, cx: &mut PaintCx<'_, '_>, area: Rect) {
+    fn paint_results(&self, cx: &mut PaintCx<'_, '_>, area: Rect, over: &mut Vec<Rect>) {
         let Some(race) = self.world.race() else {
             return;
         };
@@ -950,7 +1026,13 @@ impl Racer {
             ActionButton::new("again", "Race again"),
             ActionButton::new("start", "Start screen"),
         ];
-        hud::paint_results(cx, area, &body, &actions, self.results_choice);
-        self.paint_help(cx, area);
+        over.push(hud::paint_results(
+            cx,
+            area,
+            &body,
+            &actions,
+            self.results_choice,
+        ));
+        self.paint_help(cx, area, over);
     }
 }

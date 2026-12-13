@@ -109,6 +109,91 @@ fn free_roam() -> Options {
     }
 }
 
+/// A presenter that draws pictures (a GPU window, a browser) gets the view drawn again at the
+/// options' pixel density as an image over the cells, hidden wherever the HUD covers it; the
+/// cells are exactly what a cell presenter gets, and `--cells` (no density) stages nothing.
+#[test]
+fn pixel_presenters_get_the_view_at_full_resolution() {
+    use bmux_tui::damage::Damage;
+    use bmux_tui::image::{ImagePayload, ImagePixelFormat};
+    use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
+    use bmux_tui::presentation::{PreparedPresentation, PresentationState};
+
+    fn prepare(racer: &mut Racer, capabilities: PictureCapabilities) -> PreparedPresentation {
+        let mut state = PresentationState::new(AREA);
+        state.set_picture_capabilities(capabilities);
+        state
+            .prepare(Damage::Full, |cx| racer.render(cx, AREA))
+            .expect("a frame")
+    }
+
+    let pixels = PictureCapabilities::native(NativeProjections::Projective);
+    let mut game = Game::kitty(Options::default());
+    game.run(60);
+    game.press(KeyCode::Up);
+    game.run(30);
+    let cells = prepare(&mut game.racer, PictureCapabilities::CELLS_ONLY);
+    assert_eq!(cells.image_scene().placements().len(), 0);
+    let shown = prepare(&mut game.racer, pixels);
+    assert_eq!(shown.buffer(), cells.buffer(), "the cells do not change");
+    let [dx, dy] = racer::app::PIXEL_DENSITY;
+    let expected = game.racer.scene().image();
+    assert_eq!(
+        game.racer.scene().pixel_frame().pixels(),
+        bmux_tui::geometry::Size::new(AREA.width * dx, AREA.height * dy)
+    );
+    let placements: Vec<_> = shown.image_scene().placements().collect();
+    assert!(!placements.is_empty());
+    for placement in &placements {
+        assert_eq!(placement.payload, expected);
+        assert!(matches!(
+            placement.payload,
+            ImagePayload::Pixels {
+                width: 800,
+                height: 480,
+                format: ImagePixelFormat::Rgb8,
+                ..
+            }
+        ));
+        assert_eq!(placement.destination, AREA);
+    }
+    // Where the image shows: the middle of the view, not the HUD's panels.
+    let shows = |x: u16, y: u16| {
+        placements.iter().any(|placement| {
+            let visible = placement.clip.intersection(placement.destination);
+            x >= visible.x && x < visible.right() && y >= visible.y && y < visible.bottom()
+        })
+    };
+    assert!(shows(AREA.width / 2, AREA.height / 2));
+    let layout = racer::hud::HudLayout::of(AREA);
+    for rect in [layout.status, layout.gauges, layout.map, layout.help] {
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                assert!(!shows(x, y), "({x}, {y}) under the HUD");
+            }
+        }
+    }
+    // The pause menu hides it too.
+    game.press(KeyCode::Escape);
+    let paused = prepare(&mut game.racer, pixels);
+    assert!(
+        !paused
+            .image_scene()
+            .placements()
+            .any(|placement| placement.clip.intersection(placement.destination).contains(
+                bmux_tui::geometry::Point::new(AREA.width / 2, AREA.height / 2)
+            ))
+    );
+    // Forced cells: nothing staged, the same cells.
+    let mut cells_only = Game::kitty(Options {
+        pixel_density: None,
+        ..Options::default()
+    });
+    cells_only.run(60);
+    let frame = prepare(&mut cells_only.racer, pixels);
+    assert_eq!(frame.image_scene().placements().len(), 0);
+}
+
 #[test]
 fn start_screen() {
     let mut game = Game::new(Racer::new(Options::default()));

@@ -167,13 +167,15 @@ fn write(cx: &mut PaintCx<'_, '_>, rect: Rect, spans: Vec<Span>) {
     cx.write_line(LocalRect::terminal(rect), &Line::from_spans(spans));
 }
 
-/// Paint the HUD (everything but the minimap) over `area`.
-pub fn paint(cx: &mut PaintCx<'_, '_>, area: Rect, info: &HudInfo<'_>) {
+/// Paint the HUD (everything but the minimap) over `area`, adding the rectangles it covers to
+/// `over`.
+pub fn paint(cx: &mut PaintCx<'_, '_>, area: Rect, info: &HudInfo<'_>, over: &mut Vec<Rect>) {
     let layout = HudLayout::of(area);
     paint_status(cx, layout.status, info);
     paint_gauges(cx, layout.gauges, info);
+    over.extend([layout.status, layout.gauges]);
     if let Some((text, tone)) = info.message {
-        paint_message(cx, area, text, tone);
+        over.push(paint_message(cx, area, text, tone));
     }
     if let Some(stats) = info.stats {
         let rect = Rect::new(
@@ -184,6 +186,8 @@ pub fn paint(cx: &mut PaintCx<'_, '_>, area: Rect, info: &HudInfo<'_>) {
         )
         .intersection(area);
         write(cx, rect, vec![label(stats)]);
+        let width = u16::try_from(stats.chars().count()).unwrap_or(u16::MAX);
+        over.push(Rect::new(rect.x, rect.y, width.min(rect.width), rect.height));
     }
     if !layout.help.is_empty() {
         let entries: Vec<(&str, &str)> = info
@@ -192,6 +196,7 @@ pub fn paint(cx: &mut PaintCx<'_, '_>, area: Rect, info: &HudInfo<'_>) {
             .map(|(keys, action)| (keys.as_str(), *action))
             .collect();
         keys(cx, layout.help, &entries);
+        over.push(layout.help);
     }
 }
 
@@ -317,7 +322,8 @@ const fn bar_styles(tone: Color) -> ProgressBarStyles {
 }
 
 /// A banner across the upper middle of `area`.
-fn paint_message(cx: &mut PaintCx<'_, '_>, area: Rect, text: &str, tone: Tone) {
+/// Paint a banner across `area` and return where.
+fn paint_message(cx: &mut PaintCx<'_, '_>, area: Rect, text: &str, tone: Tone) -> Rect {
     let color = match tone {
         Tone::Good => Color::Rgb(110, 230, 140),
         Tone::Info => ACCENT,
@@ -345,6 +351,7 @@ fn paint_message(cx: &mut PaintCx<'_, '_>, area: Rect, text: &str, tone: Tone) {
                 .add_modifier(Modifier::BOLD),
         )],
     );
+    rect
 }
 
 /// The dark theme's modal styles without its scrim: the scene stays visible around menus.
@@ -356,7 +363,7 @@ fn modal_theme() -> ModalTheme {
 }
 
 /// A menu titled `title` in a modal frame centred in `area`: `items`, the `selected` one
-/// highlighted.
+/// highlighted. Returns the frame's rectangle.
 pub fn paint_menu(
     cx: &mut PaintCx<'_, '_>,
     area: Rect,
@@ -364,7 +371,7 @@ pub fn paint_menu(
     title: &str,
     items: &[MenuItem],
     selected: usize,
-) {
+) -> Rect {
     let mut state = MenuState::new(Some(selected));
     state.set_focused(Some(selected));
     let state = Cell::new(state);
@@ -382,33 +389,37 @@ pub fn paint_menu(
         modal_theme(),
     )
     .title(Line::from(format!(" {title} ")));
+    let panel = frame.panel_area(area);
     let modal = ModalFrameComponent::new(id.to_owned(), frame, menu);
     cx.paint_component(&modal, area);
+    panel
 }
 
 /// The results dialog centred in `area`: `body` lines and `actions`, the `focused` one
-/// highlighted.
+/// highlighted. Returns the dialog's rectangle.
 pub fn paint_results(
     cx: &mut PaintCx<'_, '_>,
     area: Rect,
     body: &[Line],
     actions: &[ActionButton],
     focused: usize,
-) {
+) -> Rect {
     let mut state = ActionRowState::new();
     state.set_focused(Some(focused));
     let state = Cell::new(state);
     let width = body.iter().map(Line::width).max().unwrap_or(20);
     let width = u16::try_from(width + 6).unwrap_or(u16::MAX).max(36);
     let height = u16::try_from(body.len() + 6).unwrap_or(u16::MAX);
+    let sizing = ModalSizing::new(
+        Size::new(width, height),
+        Size::new(width, height),
+        Insets::all(1),
+    );
     let dialog = Dialog::new(body, actions, modal_theme())
         .title(Line::from(" Race results "))
-        .sizing(ModalSizing::new(
-            Size::new(width, height),
-            Size::new(width, height),
-            Insets::all(1),
-        ));
+        .sizing(sizing);
     cx.paint_component(&DialogComponent::new("results", dialog, &state), area);
+    ModalFrame::new(sizing, modal_theme()).panel_area(area)
 }
 
 /// The key help on one row: `(keys, what they do)` pairs, the last dropped when they do not

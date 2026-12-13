@@ -12,9 +12,10 @@ use bmux_color::Rgb;
 use bmux_tui::geometry::Size;
 use bmux_tui::paint::PaintCx;
 use bmux_tui::style::Style;
+use bmux_tui::image::ImagePayload;
 use bmux_tui_components::raster3d::{
-    DirectionalLight, Environment, Fog, FrameBuffer, Instance, Material, Mesh, Palette,
-    RasterStats, Rasterizer, Shading, Transform, UniformGrid, View,
+    ColorHold, DirectionalLight, Environment, Fog, FrameBuffer, Instance, Material, Mesh,
+    PaintOptions, RasterStats, Rasterizer, Shading, Transform, UniformGrid, View,
 };
 use bmux_tui_components::world::{Camera, Vec3};
 
@@ -142,6 +143,18 @@ pub struct Scene3d {
     order: Vec<(f64, u32)>,
     horizon: f64,
     counts: FrameCounts,
+    /// The same frame at a pixel presenter's density, when one was drawn.
+    pixels: PixelFrame,
+    /// What each cell showed last, for [`PaintOptions`]' hold.
+    hold: ColorHold,
+}
+
+/// A frame drawn at more than two pixels per cell, shown as an image by a pixel presenter.
+#[derive(Debug, Clone, Default)]
+struct PixelFrame {
+    frame: FrameBuffer,
+    horizon: f64,
+    counts: FrameCounts,
 }
 
 impl Scene3d {
@@ -206,6 +219,8 @@ impl Scene3d {
             order: Vec::new(),
             horizon: 0.0,
             counts: FrameCounts::default(),
+            pixels: PixelFrame::default(),
+            hold: ColorHold::new(0),
         }
     }
 
@@ -236,8 +251,21 @@ impl Scene3d {
         &self.frame
     }
 
+    /// The last pixel frame's counts.
+    #[must_use]
+    pub const fn pixel_counts(&self) -> FrameCounts {
+        self.pixels.counts
+    }
+
+    /// The last pixel frame's pixels.
+    #[must_use]
+    pub const fn pixel_frame(&self) -> &FrameBuffer {
+        &self.pixels.frame
+    }
+
     /// Draw a frame of `cells` seen by `camera`: the city (signals as at `tick`), `cars` and
-    /// `extras`. A camera without a view (degenerate) leaves the sky.
+    /// `extras`, two pixels per cell for half-block cells. A camera without a view
+    /// (degenerate) leaves the sky.
     pub fn render(
         &mut self,
         city: &City,
@@ -247,11 +275,60 @@ impl Scene3d {
         cars: &[CarDraw],
         extras: Extras,
     ) {
+        self.render_at(city, tick, cells, [1, 2], camera, cars, extras);
+    }
+
+    /// Draw the same frame at `density` pixels per cell into the pixel frame, which
+    /// [`Self::image`] shows: what a pixel presenter shows over the cells of [`Self::render`].
+    #[allow(clippy::too_many_arguments)] // The frame's inputs, as `render` takes them.
+    pub fn render_pixels(
+        &mut self,
+        city: &City,
+        tick: u64,
+        cells: Size,
+        density: [u16; 2],
+        camera: &Camera,
+        cars: &[CarDraw],
+        extras: Extras,
+    ) {
+        // Draw through the same code into the other buffer: swap it in, draw, swap it back.
+        std::mem::swap(&mut self.frame, &mut self.pixels.frame);
+        let (horizon, counts) = (self.horizon, self.counts);
+        self.render_at(city, tick, cells, density, camera, cars, extras);
+        self.pixels.horizon = std::mem::replace(&mut self.horizon, horizon);
+        self.pixels.counts = std::mem::replace(&mut self.counts, counts);
+        std::mem::swap(&mut self.frame, &mut self.pixels.frame);
+    }
+
+    /// The pixel frame as an image (its sky the gradient the cells paint).
+    #[must_use]
+    pub fn image(&self) -> ImagePayload {
+        let frame = &self.pixels.frame;
+        let horizon = self.pixels.horizon;
+        let pixels = f64::from(frame.pixels().height.max(1));
+        frame.image_payload_with(|row| Some(sky(horizon, f64::from(row), pixels)))
+    }
+
+    #[allow(clippy::too_many_arguments)] // The frame's inputs and its density.
+    fn render_at(
+        &mut self,
+        city: &City,
+        tick: u64,
+        cells: Size,
+        density: [u16; 2],
+        camera: &Camera,
+        cars: &[CarDraw],
+        extras: Extras,
+    ) {
         let environment = environment();
-        let Some(view) = View::new(camera, cells, 2.0) else {
-            self.frame.resize(cells);
+        let Some(view) = View::with_density(camera, cells, 2.0, density) else {
+            let pixels = Size::new(
+                cells.width.saturating_mul(density[0]),
+                cells.height.saturating_mul(density[1]),
+            );
+            self.frame.resize_pixels(pixels);
             self.frame.clear(HORIZON);
-            self.horizon = f64::from(cells.height) * 2.0;
+            self.horizon = f64::from(pixels.height);
             self.counts = FrameCounts::default();
             return;
         };
@@ -317,7 +394,7 @@ impl Scene3d {
                     if camera.target.y < camera.eye.y {
                         -1.0
                     } else {
-                        f64::from(cells.height) * 2.0
+                        f64::from(view.pixels().height)
                     }
                 },
                 |[_, y]| y,
@@ -461,9 +538,22 @@ impl Scene3d {
     }
 
     /// Paint the last frame with its top-left cell at local `(x, y)`: half blocks, two pixels
-    /// per cell, the sky a gradient from the horizon up, in `palette`.
-    pub fn paint(&self, cx: &mut PaintCx<'_, '_>, x: i32, y: i64, palette: Palette) {
+    /// per cell, the sky a gradient from the horizon up, under `options`; with a `hold`
+    /// threshold, a cell whose pixels moved less than that keeps what it showed (see
+    /// [`ColorHold`]).
+    pub fn paint(
+        &mut self,
+        cx: &mut PaintCx<'_, '_>,
+        x: i32,
+        y: i64,
+        options: &PaintOptions,
+        hold: u8,
+    ) {
         let cells = self.frame.cells();
+        if self.hold.threshold() != hold {
+            self.hold = ColorHold::new(hold);
+        }
+        self.hold.resize(cells);
         let pixels = f64::from(self.frame.pixels().height.max(1));
         for row in 0..cells.height {
             let (upper_y, lower_y) = (row * 2, row * 2 + 1);
@@ -477,8 +567,12 @@ impl Scene3d {
                         sky
                     }
                 };
-                let upper = palette.color(pixel(upper_y, sky_upper), column, upper_y);
-                let lower = palette.color(pixel(lower_y, sky_lower), column, lower_y);
+                let mut shown = [pixel(upper_y, sky_upper), pixel(lower_y, sky_lower)];
+                if hold > 0 {
+                    shown = self.hold.hold(column, row, shown);
+                }
+                let upper = options.color(shown[0], column, upper_y);
+                let lower = options.color(shown[1], column, lower_y);
                 let (symbol, style) = if upper == lower {
                     (" ", Style::new().bg(lower))
                 } else {
