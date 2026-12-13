@@ -2,16 +2,20 @@
 
 `city_racer` is an original arcade racing game set in a procedural city: free
 roam through traffic, or checkpoint races against AI rivals, with cars that hit
-each other and the city around them. This directory holds the game; the
-terminal front end (a 3D view drawn with the raster renderer) comes later. For
-now `main.rs` runs the game core headless and reports what happened and how
-long each step took:
+each other and the city around them. `game/` holds the deterministic core;
+`racer/` is the terminal front end (the 3D view drawn with `raster3d`, the
+cameras, the HUD and minimap, the menus and the keys), and `run.rs` runs it on
+the BMUX runtime with raw input packets so key releases arrive:
 
 ```sh
-cargo run --release -p bmux_tui_components --example city_racer
+cargo run --release -p bmux_tui_components --example city_racer \
+  --features raster3d,plane,progress-bar,dialog,menu
 ```
 
-Pass a step count to change the length (`-- 7200` for two simulated minutes).
+`--headless` runs the core alone with a scripted driver and reports what
+happened and how long each step took; pass a step count to change the length
+(`--headless 7200` for two simulated minutes). See
+[the examples README](../README.md#city-racer) for the controls and flags.
 
 ## The game core
 
@@ -194,7 +198,9 @@ Without release events, each press (an auto-repeat arrives as another press)
 holds the key for a window: longer after the first press, to cover the delay
 before auto-repeat starts, then just longer than the repeat interval.
 `HeldKeys` starts in this mode and switches to exact holds the first time it
-sees a release. In that mode a key stays held until its release arrives, and
+sees a release (of any key: the front end calls `InputState::expect_releases`
+for the release of a menu key such as the Enter that started the race). In that
+mode a key stays held until its release arrives, and
 a terminal does not send releases while it is unfocused, so the front end calls
 `InputState::release_all` on focus loss (`Event::Focus(FocusEvent::Lost)`), on
 pause and on suspend. `InputState::controls` ramps steering and pedals toward

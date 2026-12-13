@@ -17,7 +17,12 @@ of the example that motivates it, an original driving game set in a generated ci
 - **R2** (billboards: textured quads, world surfaces in the depth buffer, input through it):
   done; see [Surfaces in the depth buffer (R2)](#surfaces-in-the-depth-buffer-r2),
   [R2 results](#r2-results) and [R2 measurements](#r2-measurements).
-- **R3 to R6**: planned; see [City racer plan](#city-racer-plan).
+- **R3** (the game core, in `examples/city_racer/game/`): done; see the example's
+  `README.md`.
+- **R4** (the playable example): done; see [R4 results](#r4-results) and
+  [R4 measurements](#r4-measurements).
+- **R2, R5 and R6**: planned; see [City racer plan](#city-racer-plan).
+- **R5 and R6**: planned; see [City racer plan](#city-racer-plan).
 
 ## Purpose and scope
 
@@ -377,6 +382,82 @@ changes, a rebuild of its 24 × 16 texels), which this scenario does not measure
 layouts); rasterizing and drawing textures allocate nothing once their textures are sized. The
 R1 scenarios measured in the same runs were unchanged (true colour 0.59–0.60 ms a frame, same
 digest).
+
+## R4 results
+
+`examples/city_racer` is a playable game (features `raster3d`, `plane`, `progress-bar`,
+`dialog`, `menu`); `examples/README.md` gives the command and the controls. Its front end is
+`examples/city_racer/racer/`, shared with `tests/city_racer_frames.rs`:
+
+- **Scene** (`scene3d.rs`): built once from the game's `City`. Each block (kerb slab, sidewalk,
+  plaza or park, and its buildings: a shopfront, then floors of wall and window bands as
+  per-face colours, a roof, a plant room on tall ones), each road (asphalt, a double centre
+  line, dashed lane lines, stop lines, zebra crossings) and each intersection is baked into one
+  mesh; barriers are baked in runs; trees, lamps and signal poles are instances of shared meshes.
+  The 1,276 static items (81,318 triangles as placed, seed 42) are bucketed once in a
+  `UniformGrid` (24 m cells); a frame queries it out to the fog's end and submits what it
+  returns nearest first, then the cars, the ghost, the next race gate and the ground. Signal
+  heads are drawn with the intersections the grid returns, in their current aspect. Cars are
+  instances of one body mesh per body size (white, tinted by the paint; damage darkens the
+  tint and lowers and leans the body), with lights (brake lights on a second mesh) and steered
+  wheels within 80 m. Linear fog from 70 to 230 m fades into the horizon colour, and pixels
+  nothing covers are painted as a sky gradient from the horizon (found by projecting a far
+  point straight ahead) to a zenith blue, so the fog meets the sky without a seam. The frame
+  buffer, the rasterizer's scratch and the grid's output are reused every frame.
+- **Hook for R2**: `Scene3d::submit_billboards` is called after the opaque scene and before
+  the fog, where billboards will be drawn into the same depth buffer; it draws nothing yet.
+- **Time** (`app.rs`): the runtime's frame timer hands in instants; each frame adds the time
+  since the last (at most a quarter of a second) to an accumulator in sixtieths of a
+  nanosecond, so 60 Hz steps are exact, runs the steps due, and draws the cars that fraction of
+  the way between their last two poses. The frame rate is capped by the timer (`--fps`, 30 by
+  default). Nothing reads a clock, so a fixed clock replays a game exactly.
+- **Cameras** (`camera.rs`): a chase camera on a critically damped spring advanced with the
+  fixed steps (interpolated between them), pulled back and widened (58° to 80°) with speed; a
+  hood camera; and `world::OrbitCamera` around the car, turned and zoomed by
+  `world::CameraController` (drag, wheel). `C` cycles them.
+- **Input** (`run.rs`, `keymap.rs`): the runtime's raw packets (`start_raw_packets`), keys
+  and the mouse through one ordered channel so a release never overtakes its press, resizes
+  through the runtime. A keymap binds every key once and writes the help. `game::input` holds
+  the driving keys: exact holds once any release has been seen, the legacy press-and-repeat
+  window before; focus loss and pause release everything.
+- **HUD** (`hud.rs`, `minimap.rs`): panels of styled lines, progress bars for speed and
+  damage, the lap timer, best and last laps, position and gate, banners for gates, laps,
+  crashes and the countdown, and the key help. The minimap is a `plane::Plane`: blocks are
+  zones, roads and the race route are connectors between points (so no arrowheads), cars and
+  the next gate are items (the player selected and labelled); `M` shows a larger map with the
+  plane's shaded overview of the whole city. The start and pause menus are a `menu` in a
+  `modal_frame`, the results a `dialog` with actions.
+
+| Area | Tests (`tests/city_racer_frames.rs`) |
+| --- | --- |
+| Frames | `start_screen` (the start menu over the orbiting city, and a seed change rebuilding it), `driving_behind_the_chase_camera`, `a_crash_darkens_the_car_and_says_so`, `pause_menu_freezes_the_game` (no frame is scheduled and no step runs while paused; a stall is not replayed after), `a_small_terminal_keeps_the_hud` (80 x 24, also replayed from its picture and through the picture cache) |
+| Playthrough | `a_scripted_driver_finishes_a_race`: a driver following the racing line by pressing and releasing keys (and pressing `R` when stuck) finishes a one-lap race against two rivals through the real front end; the results dialog is snapshotted; a second run reaches the same `World::digest` |
+| Input | `keys_map_to_controls` (arrows and WASD, either case, space; ctrl+c quits), `a_release_ends_a_hold_exactly` (exact holds after the first release, a tap shorter than a frame, focus loss), `a_legacy_press_holds_for_a_while` (one press holds for its window, presses as auto-repeat keep the hold) |
+| Other | `cameras_cycle` (each camera draws the city), `reset_puts_the_car_back_on_the_road` |
+
+## R4 measurements
+
+`racer_frame_metrics` (`cargo test --release -p bmux_tui_components --features
+raster3d,plane,progress-bar,dialog,menu --test city_racer_frames racer_frame_metrics --
+--ignored --nocapture`): a race with 5 rivals and 40 traffic cars at 200 x 60 cells, driving at
+speed down the route behind the chase camera, 144 frames at 30 fps after 16 warm-up frames,
+drawn by a `Terminal` into memory. Render is the 3D scene (begin, grid query, draws, fog),
+paint is its cells, HUD is the HUD and the minimap; the whole draw adds the terminal's diff and
+output. Apple M5 Pro shared with other builds (load average 14 to 17), two runs, medians in
+ms:
+
+| Palette | Render | Paint | HUD | Whole draw | Bytes per frame (median, p90, max) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| True colour | 1.18–1.22 | 0.24 | 0.08 | 1.71–1.81 | 46,480, 51,630, 57,109 |
+| xterm 256 | 1.19–1.21 | 0.35 | 0.08 | 1.80–1.82 | 31,650, 36,460, 41,130 |
+| xterm 256, dithered | 1.17–1.22 | 0.43–0.46 | 0.08 | 2.15–2.25 | 158,661, 195,754, 239,712 |
+
+A frame draws 192 of the 1,276 static items and the 46 cars: 9,104 of 23,822 submitted
+triangles reach the rasterizer and 26,537 pixels are written (1.1 per pixel). The whole frame is under a quarter of the 8 ms budget. The output is
+what a moving 3D view costs: nearly every cell changes every frame, so a true-colour frame
+writes about 4 bytes per cell (runs of equal colours share their escape sequences); the
+256-colour palette writes a third less, and dithering, which makes neighbouring cells differ,
+writes three to four times as much. At 30 fps a true-colour view is about 1.4 MB/s.
 
 ## City racer plan
 

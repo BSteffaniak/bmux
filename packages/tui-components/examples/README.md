@@ -373,16 +373,68 @@ selection and live focus.
 
 ## City racer
 
-`city_racer` is an original arcade racing game in a procedural city: free roam
-through traffic, or checkpoint races against AI rivals, with collisions between
-cars and with the city. Its deterministic game core (`city_racer/game/`: city
-generation, lanes and signals, car physics, collisions, traffic, races and
-held-key input) is plain Rust shared by the example and
-`tests/city_racer_game.rs`; until the terminal front end lands, the example runs
-it headless and reports the step time:
+`city_racer` is an original arcade racing game in a procedural city, drawn in
+3D in the terminal by `raster3d`: free roam through traffic, or checkpoint
+races against AI rivals, with cars that hit each other and the city. Run it in
+release mode:
 
 ```sh
-cargo run --release -p bmux_tui_components --example city_racer
+cargo run --release -p bmux_tui_components --example city_racer \
+  --features raster3d,plane,progress-bar,dialog,menu
 ```
 
-`city_racer/README.md` describes the core's design.
+The start screen chooses free roam or a race, the number of rivals and laps,
+and the seed (the city, the traffic and the route all follow it). Controls:
+
+| Key | Action |
+| --- | --- |
+| ↑ / W | throttle |
+| ↓ / S | brake, then reverse from a standstill |
+| ← / A, → / D | steer |
+| space | handbrake (slides the rear) |
+| R | put the car back on the road |
+| C | camera: chase, hood, orbit (the wheel zooms the orbit camera, dragging turns it) |
+| M | the large map, with the shaded overview of the whole city |
+| P / Esc | pause menu |
+| Q | quit |
+
+Driving needs held keys. A terminal with the kitty keyboard protocol (kitty,
+WezTerm, foot, Ghostty and others) reports key releases, so the car stops
+accelerating or turning the moment a key comes up: the best controls. Other
+terminals report only presses and auto-repeats, so a key counts as held for a
+moment after each one: it works, a little less precisely. Flags: `--fps N`
+(frame rate, default 30; the simulation always steps at 60 Hz), `--seed N`,
+`--free` or `--race`, `--rivals N`, `--laps N`, `--xterm256` or `--dither`
+(the 256-colour palette, plain or dithered), `--stats` (frame timings in the
+HUD), and `--headless [steps]`, which runs the game core with a scripted
+driver and prints a summary and step times instead of opening the terminal.
+
+It demonstrates:
+
+- `raster3d` at scale: the city's meshes are built once (roads with lane
+  markings, stop lines and crossings, kerbs, buildings with window bands as
+  per-face colours, parks and trees, lamps, barriers, signals that change
+  colour), static items are bucketed in a `UniformGrid` and submitted nearest
+  first, cars are instances of one mesh per body tinted by their paint (a
+  damaged car darkens and sags), with steered wheels and brake lights; linear
+  fog into a sky gradient; one reused frame buffer;
+- a fixed 60 Hz simulation accumulated from the presentation clock (a keyed
+  runtime timer), drawn at a capped frame rate and interpolated between steps;
+- a spring-damped chase camera whose field of view widens with speed, a hood
+  camera, and `world::OrbitCamera` driven by `world::CameraController`;
+- held keys from the runtime's raw input packets (presses, repeats and
+  releases, in order), released on focus loss and pause;
+- a HUD of bmux components over the view: progress bars for speed and damage,
+  the lap timer, best and last laps, the race position and gate, transient
+  messages, and a minimap that is a `plane::Plane` (blocks as zones, roads and
+  the race route as connectors, cars and the next gate as items, the player
+  selected); the pause and start menus are a `menu` in a `modal_frame`, the
+  results a `dialog`.
+
+`tests/city_racer_frames.rs` drives the real front end
+(`examples/city_racer/racer/`) with scripted keys and a fixed clock: it
+snapshots the start screen, driving behind the chase camera, the moment of a
+crash, the pause menu, the race results and an 80 x 24 terminal; races a
+scripted driver (pressing and releasing keys) to the finish twice and checks
+both runs end in the same state; and checks how presses, repeats and releases
+become held controls. `city_racer/README.md` describes the game core.
