@@ -370,3 +370,19 @@ cargo run --release -p bmux_tui_components --example plane_large \
 a zoomed-in region with cards, pills and points and the overview, a live table
 at zoom 1, and a selection box being drawn, and checks click, box and keyboard
 selection and live focus.
+
+## City racer
+
+`city_racer` is an original arcade racing game in a procedural city: free roam
+through traffic, or checkpoint races against AI rivals, with collisions between
+cars and with the city. Its deterministic game core (`city_racer/game/`: city
+generation, lanes and signals, car physics, collisions, traffic, races and
+held-key input) is plain Rust shared by the example and
+`tests/city_racer_game.rs`; until the terminal front end lands, the example runs
+it headless and reports the step time:
+
+```sh
+cargo run --release -p bmux_tui_components --example city_racer
+```
+
+`city_racer/README.md` describes the core's design.
