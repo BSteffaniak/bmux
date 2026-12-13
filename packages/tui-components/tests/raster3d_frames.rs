@@ -250,6 +250,7 @@ fn the_quantized_palette() {
         &street().render(),
         PaintOptions {
             palette: Palette::Xterm256 { dither: true },
+            ..PaintOptions::default()
         },
         no_overlay,
     );

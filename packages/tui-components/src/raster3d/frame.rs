@@ -1,7 +1,11 @@
 //! The pixel buffer and how it becomes cells.
 
 use bmux_color::Rgb;
-use bmux_tui::geometry::Size;
+use bmux_tui::geometry::{Rect, Size};
+use bmux_tui::image::{
+    ImageContribution, ImageFit, ImageKey, ImageLifecycle, ImagePayload, ImagePixelFormat,
+    ImagePlacement,
+};
 use bmux_tui::paint::PaintCx;
 use bmux_tui::style::{Color, Style};
 
@@ -47,8 +51,14 @@ impl FrameBuffer {
     /// than 32,767 rows is cut to that. Keeps the allocation when it is large enough; the
     /// contents are unspecified until the next clear.
     pub fn resize(&mut self, cells: Size) {
-        let width = cells.width;
-        let height = cells.height.min(u16::MAX / 2) * 2;
+        self.resize_pixels(Size::new(cells.width, cells.height.min(u16::MAX / 2) * 2));
+    }
+
+    /// Size the buffer to `pixels` (as [`super::View::pixels`] gives for a view at any
+    /// density). Keeps the allocation when it is large enough; the contents are unspecified
+    /// until the next clear.
+    pub fn resize_pixels(&mut self, pixels: Size) {
+        let (width, height) = (pixels.width, pixels.height);
         if width == self.width && height == self.height {
             return;
         }
@@ -60,7 +70,7 @@ impl FrameBuffer {
         self.tags.resize(count, 0);
     }
 
-    /// The viewport size in cells.
+    /// The viewport size in cells, for a buffer of two pixels per cell (half blocks).
     #[must_use]
     pub const fn cells(&self) -> Size {
         Size::new(self.width, self.height / 2)
@@ -140,13 +150,10 @@ impl FrameBuffer {
         let upper_y = y.checked_mul(2)?;
         let upper = self.pixel(x, upper_y)?;
         let lower = self.pixel(x, upper_y + 1)?;
-        let upper = options.palette.color(upper, x, upper_y);
-        let lower = options.palette.color(lower, x, upper_y + 1);
-        Some(if upper == lower {
-            (" ", Style::new().bg(lower))
-        } else {
-            ("▀", Style::new().fg(upper).bg(lower))
-        })
+        Some(half_block(
+            options.color(upper, x, upper_y),
+            options.color(lower, x, upper_y + 1),
+        ))
     }
 
     /// Paint the buffer with its top-left cell at local `(x, y)`: one cell per pair of pixel
@@ -167,6 +174,181 @@ impl FrameBuffer {
             }
         }
     }
+
+    /// [`Self::paint`] through `hold`: a cell whose two pixels are each within the hold's
+    /// threshold of what it painted there last keeps that (see [`ColorHold`]), so shading that
+    /// drifts by a step or two does not repaint the cell.
+    pub fn paint_held(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        x: i32,
+        y: i64,
+        options: &PaintOptions,
+        hold: &mut ColorHold,
+    ) {
+        let cells = self.cells();
+        hold.resize(cells);
+        for row in 0..cells.height {
+            let upper_y = row * 2;
+            for column in 0..cells.width {
+                let (Some(upper), Some(lower)) =
+                    (self.pixel(column, upper_y), self.pixel(column, upper_y + 1))
+                else {
+                    continue;
+                };
+                let [upper, lower] = hold.hold(column, row, [upper, lower]);
+                let (symbol, style) = half_block(
+                    options.color(upper, column, upper_y),
+                    options.color(lower, column, upper_y + 1),
+                );
+                cx.replace_cell(
+                    x.saturating_add(i32::from(column)),
+                    y.saturating_add(i64::from(row)),
+                    symbol,
+                    style,
+                );
+            }
+        }
+    }
+
+    /// The pixels as an image (three bytes per pixel, red, green and blue, rows top to bottom),
+    /// for a presenter that shows images at pixel resolution: see [`Self::image`].
+    #[must_use]
+    pub fn image_payload(&self) -> ImagePayload {
+        self.image_payload_with(|_| None)
+    }
+
+    /// [`Self::image_payload`] with the pixels nothing covered (the sky) coloured by
+    /// `uncovered(row)` where it gives a colour (a gradient behind the scene).
+    #[must_use]
+    pub fn image_payload_with(&self, mut uncovered: impl FnMut(u16) -> Option<Rgb>) -> ImagePayload {
+        let mut bytes = Vec::with_capacity(self.color.len() * 3);
+        let width = usize::from(self.width);
+        for row in 0..self.height {
+            let start = usize::from(row) * width;
+            let sky = uncovered(row);
+            for (color, depth) in self.color[start..start + width]
+                .iter()
+                .zip(&self.depth[start..start + width])
+            {
+                let color = match sky {
+                    Some(sky) if *depth <= 0.0 => sky,
+                    _ => *color,
+                };
+                bytes.extend_from_slice(&[color.r, color.g, color.b]);
+            }
+        }
+        ImagePayload::Pixels {
+            bytes: bytes.into(),
+            width: u32::from(self.width),
+            height: u32::from(self.height),
+            format: ImagePixelFormat::Rgb8,
+        }
+    }
+
+    /// An image contribution showing `payload` (from [`Self::image_payload`]) stretched over
+    /// `area` (cells, local to the paint context it is pushed through with
+    /// [`PaintCx::push_image`]), for this frame only.
+    ///
+    /// This is the full-resolution path for pixel presenters (a GPU window, a browser): draw
+    /// the scene at the presenter's pixel density ([`super::View::with_density`]), paint the
+    /// half-block cells of a two-pixel-per-cell render as usual (they stay what a cell-only
+    /// presenter shows, and the authority for hit regions and selection), then push this over
+    /// them. Whatever is painted over the view afterwards (a HUD) must call
+    /// [`PaintCx::occlude_images`] over its area, since an image is shown above the cells.
+    #[must_use]
+    pub fn image(key: ImageKey, payload: ImagePayload, area: Rect) -> ImageContribution {
+        ImageContribution::Present(ImagePlacement {
+            key,
+            payload,
+            destination: area,
+            fit: ImageFit::Stretch,
+            allocation: Some(area.into()),
+            clip: area,
+            lifecycle: ImageLifecycle::Frame,
+            z: 0,
+        })
+    }
+}
+
+/// The glyph and style of a cell whose upper and lower pixels are `upper` and `lower`.
+fn half_block(upper: Color, lower: Color) -> (&'static str, Style) {
+    if upper == lower {
+        (" ", Style::new().bg(lower))
+    } else {
+        ("▀", Style::new().fg(upper).bg(lower))
+    }
+}
+
+/// What a cell showed last, per cell, so small colour changes need not repaint it: an opt-in
+/// way to cut terminal output for a moving scene whose shading drifts by a step or two a frame
+/// (fog, Gouraud gradients, sub-pixel motion), where a terminal must rewrite every cell whose
+/// colour changed at all.
+///
+/// [`Self::hold`] returns the colours a cell showed last when both of its new pixels are within
+/// `threshold` (per channel) of them, and the new colours otherwise. A held cell is never more
+/// than `threshold` from the scene, and anything that moves farther repaints at once. Caller-
+/// owned and reused; [`Self::clear`] (or a resize) forgets everything.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ColorHold {
+    threshold: u8,
+    cells: Size,
+    shown: Vec<Option<[Rgb; 2]>>,
+}
+
+impl ColorHold {
+    /// A hold of `threshold` per channel (`0` holds only exact repeats, which change nothing).
+    #[must_use]
+    pub const fn new(threshold: u8) -> Self {
+        Self {
+            threshold,
+            cells: Size::new(0, 0),
+            shown: Vec::new(),
+        }
+    }
+
+    /// The threshold per channel.
+    #[must_use]
+    pub const fn threshold(&self) -> u8 {
+        self.threshold
+    }
+
+    /// Forget what every cell showed.
+    pub fn clear(&mut self) {
+        self.shown.fill(None);
+    }
+
+    /// Track a viewport of `cells`; a new size forgets everything.
+    pub fn resize(&mut self, cells: Size) {
+        if cells != self.cells {
+            self.cells = cells;
+            self.shown.clear();
+            self.shown
+                .resize(usize::from(cells.width) * usize::from(cells.height), None);
+        }
+    }
+
+    /// The colours cell `(column, row)` shows for new pixels `pixels` (upper, lower): what it
+    /// showed last when both are within the threshold of that, else `pixels`, which it then
+    /// remembers. Outside the tracked size, `pixels` unchanged.
+    pub fn hold(&mut self, column: u16, row: u16, pixels: [Rgb; 2]) -> [Rgb; 2] {
+        if column >= self.cells.width || row >= self.cells.height {
+            return pixels;
+        }
+        let index = usize::from(row) * usize::from(self.cells.width) + usize::from(column);
+        let close = |a: Rgb, b: Rgb| {
+            a.r.abs_diff(b.r) <= self.threshold
+                && a.g.abs_diff(b.g) <= self.threshold
+                && a.b.abs_diff(b.b) <= self.threshold
+        };
+        match self.shown[index] {
+            Some(shown) if close(shown[0], pixels[0]) && close(shown[1], pixels[1]) => shown,
+            _ => {
+                self.shown[index] = Some(pixels);
+                pixels
+            }
+        }
+    }
 }
 
 /// How a buffer is painted into cells.
@@ -174,6 +356,35 @@ impl FrameBuffer {
 pub struct PaintOptions {
     /// The colours cells are painted in.
     pub palette: Palette,
+    /// Round each channel to a multiple of this step before the palette (`0` and `1` leave
+    /// colours as they are). Steps are even in sRGB values, which are already spaced about
+    /// evenly for the eye, so a step of 4 to 8 is hard to see while shading that differs by
+    /// less than a step paints identical cells: neighbouring cells share their escape
+    /// sequences and slow gradients repaint less often.
+    pub quantize: u8,
+}
+
+impl PaintOptions {
+    /// The cell colour of pixel `(x, y)` of colour `color`: quantized, then in the palette.
+    #[must_use]
+    pub fn color(&self, color: Rgb, x: u16, y: u16) -> Color {
+        self.palette.color(quantize(color, self.quantize), x, y)
+    }
+}
+
+/// `color` with each channel rounded to the nearest multiple of `step` (at most 255); `0` and
+/// `1` change nothing.
+#[must_use]
+pub fn quantize(color: Rgb, step: u8) -> Rgb {
+    if step <= 1 {
+        return color;
+    }
+    let step = u16::from(step);
+    let round = |channel: u8| {
+        let value = (u16::from(channel) + step / 2) / step * step;
+        u8::try_from(value.min(255)).unwrap_or(u8::MAX)
+    };
+    Rgb::new(round(color.r), round(color.g), round(color.b))
 }
 
 /// The colours a buffer's pixels become in cells.

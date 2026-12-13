@@ -1016,3 +1016,211 @@ fn clipped_shared_edges_stay_watertight() {
         }
     }
 }
+
+/// A view at any density covers the same scene: its projection is the half-block view's scaled
+/// by the density, and a street drawn at 4 x 8 pixels per cell covers the same share of the
+/// viewport as at 1 x 2.
+#[test]
+fn denser_views_show_the_same_scene() {
+    let camera = Camera::new(Vec3::new(2.0, 3.0, 18.0), Vec3::new(0.0, 1.0, -10.0));
+    for cells in [CELLS, Size::new(47, 15)] {
+        let base = View::new(&camera, cells, 2.0).expect("a view");
+        assert_eq!(
+            View::with_density(&camera, cells, 2.0, [1, 2]),
+            Some(base),
+            "View::new is a density of [1, 2]"
+        );
+        let dense = View::with_density(&camera, cells, 2.0, [4, 8]).expect("a view");
+        assert_eq!(
+            dense.pixels(),
+            Size::new(cells.width * 4, cells.height * 8)
+        );
+        let mut seeded = Seeded(7);
+        for _ in 0..200 {
+            let point = Vec3::new(
+                seeded.range(-20.0, 20.0),
+                seeded.range(-5.0, 10.0),
+                seeded.range(-80.0, 15.0),
+            );
+            let (Some([x, y]), Some([dx, dy])) = (base.project(point), dense.project(point)) else {
+                continue;
+            };
+            assert!((x * 4.0 - dx).abs() < 1e-9 && (y * 4.0 - dy).abs() < 1e-9);
+        }
+    }
+    assert_eq!(View::with_density(&camera, CELLS, 2.0, [0, 2]), None);
+    assert_eq!(
+        View::with_density(&camera, Size::new(9000, 10), 2.0, [8, 16]),
+        None
+    );
+
+    let scene = street();
+    let draws: Vec<(&Mesh, Instance)> = scene
+        .iter()
+        .map(|(mesh, instance)| (mesh, *instance))
+        .collect();
+    let covered = |density: [u16; 2]| {
+        let view = View::with_density(&camera, CELLS, 2.0, density).expect("a view");
+        let mut frame = FrameBuffer::new();
+        let mut raster = Rasterizer::new();
+        let environment = Environment::DEFAULT;
+        raster.begin(&mut frame, &view, &environment);
+        for (mesh, instance) in &draws {
+            raster.draw(&mut frame, &view, &environment, mesh, instance);
+        }
+        assert_eq!(frame.pixels(), view.pixels());
+        let size = frame.pixels();
+        let count = (0..size.height)
+            .flat_map(|y| (0..size.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| frame.depth(x, y).is_some())
+            .count();
+        #[allow(clippy::cast_precision_loss)] // Small counts, exact.
+        let share = count as f64 / (f64::from(size.width) * f64::from(size.height));
+        share
+    };
+    let (base, dense) = (covered([1, 2]), covered([4, 8]));
+    assert!(base > 0.3 && (base - dense).abs() < 0.02, "{base} {dense}");
+}
+
+/// The image of a buffer is its pixels, three bytes each, rows top to bottom, with the sky
+/// replaced only where nothing was drawn.
+#[test]
+fn a_buffer_becomes_an_image_of_its_pixels() {
+    let camera = Camera::new(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO);
+    let view = View::with_density(&camera, Size::new(10, 4), 2.0, [3, 5]).expect("a view");
+    let mut frame = FrameBuffer::new();
+    let mut raster = Rasterizer::new();
+    let environment = Environment::DEFAULT;
+    raster.begin(&mut frame, &view, &environment);
+    raster.draw(
+        &mut frame,
+        &view,
+        &environment,
+        &unit_box(RED),
+        &Instance::IDENTITY,
+    );
+    let pixel_bytes = |payload: &bmux_tui::image::ImagePayload| match payload {
+        bmux_tui::image::ImagePayload::Pixels {
+            bytes,
+            width,
+            height,
+            format: bmux_tui::image::ImagePixelFormat::Rgb8,
+        } => {
+            assert_eq!((*width, *height), (30, 20));
+            bytes.to_vec()
+        }
+        other => panic!("{other:?}"),
+    };
+    let plain = pixel_bytes(&frame.image_payload());
+    let sky = Rgb::new(1, 2, 3);
+    let graded = pixel_bytes(&frame.image_payload_with(|row| (row % 2 == 0).then_some(sky)));
+    assert_eq!(plain.len(), 30 * 20 * 3);
+    let mut drawn = 0;
+    for y in 0..20_u16 {
+        for x in 0..30_u16 {
+            let at = (usize::from(y) * 30 + usize::from(x)) * 3;
+            let color = frame.pixel(x, y).expect("a pixel");
+            assert_eq!(plain[at..at + 3], [color.r, color.g, color.b]);
+            let expected = if frame.depth(x, y).is_none() && y % 2 == 0 {
+                sky
+            } else {
+                color
+            };
+            drawn += usize::from(frame.depth(x, y).is_some());
+            assert_eq!(graded[at..at + 3], [expected.r, expected.g, expected.b]);
+        }
+    }
+    assert!(drawn > 0 && drawn < 600, "{drawn}");
+    let area = bmux_tui::geometry::Rect::new(2, 1, 10, 4);
+    let bmux_tui::image::ImageContribution::Present(placement) =
+        FrameBuffer::image("view".into(), frame.image_payload(), area)
+    else {
+        panic!("a placement");
+    };
+    assert_eq!((placement.destination, placement.clip), (area, area));
+    assert_eq!(placement.fit, bmux_tui::image::ImageFit::Stretch);
+    assert_eq!(placement.lifecycle, bmux_tui::image::ImageLifecycle::Frame);
+}
+
+#[test]
+fn quantizing_rounds_each_channel_to_its_step() {
+    assert_eq!(quantize(Rgb::new(1, 2, 3), 0), Rgb::new(1, 2, 3));
+    assert_eq!(quantize(Rgb::new(1, 2, 3), 1), Rgb::new(1, 2, 3));
+    assert_eq!(quantize(Rgb::new(1, 2, 3), 4), Rgb::new(0, 4, 4));
+    assert_eq!(quantize(Rgb::new(254, 253, 130), 8), Rgb::new(255, 255, 128));
+    for value in 0..=255_u8 {
+        for step in [2_u8, 3, 4, 6, 8, 16] {
+            let q = quantize(Rgb::new(value, value, value), step).r;
+            assert!(q.abs_diff(value) <= step / 2 + 1, "{value} {step} {q}");
+        }
+    }
+    let options = PaintOptions {
+        quantize: 8,
+        ..PaintOptions::default()
+    };
+    assert_eq!(
+        options.color(Rgb::new(101, 99, 3), 0, 0),
+        bmux_tui::style::Color::Rgb(104, 96, 0)
+    );
+}
+
+/// A held cell keeps what it showed while both pixels stay within the threshold, never drifts
+/// farther than that from the scene, and repaints as soon as either pixel moves farther.
+#[test]
+fn a_hold_keeps_cells_that_barely_change() {
+    let mut hold = ColorHold::new(4);
+    hold.resize(Size::new(2, 1));
+    let a = [Rgb::new(100, 100, 100), Rgb::new(10, 20, 30)];
+    assert_eq!(hold.hold(0, 0, a), a);
+    let near = [Rgb::new(104, 97, 100), Rgb::new(12, 20, 26)];
+    assert_eq!(hold.hold(0, 0, near), a);
+    let far = [Rgb::new(105, 100, 100), Rgb::new(10, 20, 30)];
+    assert_eq!(hold.hold(0, 0, far), far);
+    // Outside the tracked size, nothing is held.
+    assert_eq!(hold.hold(5, 0, a), a);
+    // A slow drift is followed within the threshold.
+    let mut seeded = Seeded(3);
+    let mut scene = 100.0_f64;
+    for _ in 0..500 {
+        scene = (scene + seeded.range(-1.5, 2.0)).clamp(0.0, 255.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Within 0..=255.
+        let value = scene.round() as u8;
+        let pixels = [Rgb::new(value, value, value); 2];
+        let shown = hold.hold(1, 0, pixels);
+        assert!(shown[0].r.abs_diff(value) <= 4);
+    }
+    hold.clear();
+    assert_eq!(hold.hold(0, 0, near), near);
+}
+
+/// Painting through a hold writes the same cells for a slightly changed buffer, and every cell
+/// of a changed one.
+#[test]
+fn held_paints_skip_small_changes() {
+    use bmux_tui::buffer::Buffer;
+    use bmux_tui::frame::Frame;
+    let cells = Size::new(6, 3);
+    let paint = |frame: &FrameBuffer, hold: &mut ColorHold| {
+        let mut buffer = Buffer::empty(bmux_tui::geometry::Rect::new(0, 0, 6, 3));
+        let mut target = Frame::new(&mut buffer);
+        frame.paint_held(
+            &mut bmux_tui::paint::PaintCx::new(&mut target),
+            0,
+            0,
+            &PaintOptions::default(),
+            hold,
+        );
+        drop(target);
+        buffer
+    };
+    let mut frame = FrameBuffer::for_cells(cells);
+    frame.clear(Rgb::new(100, 120, 140));
+    let mut hold = ColorHold::new(3);
+    let first = paint(&frame, &mut hold);
+    frame.clear(Rgb::new(102, 118, 141));
+    assert_eq!(paint(&frame, &mut hold), first);
+    frame.clear(Rgb::new(110, 120, 140));
+    assert_ne!(paint(&frame, &mut hold), first);
+    let mut fresh = ColorHold::new(3);
+    assert_eq!(paint(&frame, &mut hold), paint(&frame, &mut fresh));
+}

@@ -306,7 +306,10 @@ impl Bench {
                 },
                 ..Environment::DEFAULT
             },
-            options: PaintOptions { palette },
+            options: PaintOptions {
+                palette,
+                ..PaintOptions::default()
+            },
             bucketed: true,
             through_terminal: false,
             billboards: false,

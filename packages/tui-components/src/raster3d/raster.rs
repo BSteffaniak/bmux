@@ -182,7 +182,7 @@ impl Rasterizer {
 
     /// Start a frame: size `frame` for the view, clear it to the sky and reset the statistics.
     pub fn begin(&mut self, frame: &mut FrameBuffer, view: &View, environment: &Environment) {
-        frame.resize(view.cells());
+        frame.resize_pixels(view.pixels());
         frame.clear(environment.sky);
         self.stats = RasterStats::default();
     }
@@ -203,7 +203,7 @@ impl Rasterizer {
         instance: &Instance,
     ) {
         if frame.pixels() != view.pixels() {
-            frame.resize(view.cells());
+            frame.resize_pixels(view.pixels());
             frame.clear(environment.sky);
         }
         let Some((center, radius)) = mesh.bounding_sphere() else {
@@ -400,7 +400,7 @@ impl Rasterizer {
         tag: u32,
     ) {
         if frame.pixels() != view.pixels() {
-            frame.resize(view.cells());
+            frame.resize_pixels(view.pixels());
             frame.clear(environment.sky);
         }
         let corners = quad.corners;

@@ -66,13 +66,38 @@ impl View {
     /// empty or taller than 32,767 rows, or the aspect is not finite and positive.
     #[must_use]
     pub fn new(camera: &Camera, cells: Size, cell_aspect: f64) -> Option<Self> {
-        let height = cells.height.checked_mul(2)?;
-        let width = cells.width;
-        let mut lens = Lens::new(camera, Size::new(width, height), cell_aspect / 2.0)?;
-        // The world's lens puts the principal point on the whole cell row `floor(rows / 2)`:
-        // pixel row twice that (for an odd number of rows, one pixel above the buffer's middle),
+        Self::with_density(camera, cells, cell_aspect, [1, 2])
+    }
+
+    /// The view of `camera` over a viewport of `cells` drawn at `density` pixels per cell
+    /// (columns, rows), for a presenter that shows the buffer as an image at that resolution
+    /// rather than as half-block cells ([`super::FrameBuffer::image_payload`]). [`Self::new`]
+    /// is `[1, 2]`. The lens covers the same part of the scene at any density: the principal
+    /// point sits on the corner of cell `(floor(columns / 2), floor(rows / 2))`, as in the
+    /// world, and pixel `(px, py)` is sampled at cell position `((px + 0.5) / dx, (py + 0.5) /
+    /// dy)`. `None` as for [`Self::new`], and when either density is zero or the buffer would
+    /// be wider than 65,535 or taller than 65,534 pixels.
+    #[must_use]
+    pub fn with_density(
+        camera: &Camera,
+        cells: Size,
+        cell_aspect: f64,
+        density: [u16; 2],
+    ) -> Option<Self> {
+        let [dx, dy] = density;
+        if dx == 0 || dy == 0 {
+            return None;
+        }
+        let width = cells.width.checked_mul(dx)?;
+        let height = cells.height.checked_mul(dy).filter(|&h| h < u16::MAX)?;
+        let aspect = cell_aspect * f64::from(dx) / f64::from(dy);
+        let mut lens = Lens::new(camera, Size::new(width, height), aspect)?;
+        // The world's lens puts the principal point on the whole cell row `floor(rows / 2)` and
+        // column `floor(columns / 2)`: the pixel row and column where that cell begins (with
+        // two pixels per cell and an odd number of rows, one pixel above the buffer's middle),
         // so a world surface's cells land on exactly the pixels under them.
-        lens.cy = f64::from(cells.height / 2) * 2.0;
+        lens.cx = f64::from(cells.width / 2) * f64::from(dx);
+        lens.cy = f64::from(cells.height / 2) * f64::from(dy);
         let (w, h) = (f64::from(width), f64::from(height));
         let (fx, fy, cx, cy) = (lens.fx, lens.fy, lens.cx, lens.cy);
         let near = lens.camera.near;
@@ -137,7 +162,8 @@ impl View {
         self.cells
     }
 
-    /// The buffer's size in pixels: the viewport's width and twice its height.
+    /// The buffer's size in pixels: the viewport's size times the density (for [`Self::new`],
+    /// its width and twice its height).
     #[must_use]
     pub const fn pixels(&self) -> Size {
         Size::new(self.width, self.height)

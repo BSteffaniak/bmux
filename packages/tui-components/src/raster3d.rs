@@ -87,7 +87,7 @@ mod texture;
 mod transform;
 mod view;
 
-pub use frame::{FrameBuffer, PaintOptions, Palette, xterm_256};
+pub use frame::{ColorHold, FrameBuffer, PaintOptions, Palette, quantize, xterm_256};
 pub use grid::UniformGrid;
 pub use mesh::{CuboidColors, Material, Mesh, Shading, Triangle, Vertex};
 pub use raster::{Instance, RasterStats, Rasterizer};
