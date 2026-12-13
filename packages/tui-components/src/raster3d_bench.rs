@@ -16,6 +16,14 @@
 //! A third scenario, `every-instance`, submits all 750 static instances without the grid (each
 //! still culled by its sphere), to show the cost the grid saves.
 //!
+//! Two more paint through a [`Terminal`] with a picture cache (diffing and encoding the frame
+//! as a driver does) instead of into a cell buffer: `terminal`, the city alone, and
+//! `billboards`, which adds six live components on world surfaces standing beside the street
+//! ahead (24 x 8 cells each, the farthest changing every frame), drawn into the depth buffer by
+//! a [`SurfaceRaster`]: their recording (reused from the cache while unchanged), their textures
+//! (rebuilt only for the changing one), their quads, the fog and the terminal's draw all count
+//! in its paint time.
+//!
 //! A frame is the render (begin, query, draw, finish) and the paint of the buffer into a reused
 //! cell buffer, true colour (`default`) or the dithered xterm palette (`quantized`). The report
 //! gives the median and fastest time of each part, the allocations per frame of each, the
@@ -26,15 +34,22 @@ use std::time::{Duration, Instant};
 
 use bmux_color::Rgb;
 use bmux_tui::buffer::Buffer;
+use bmux_tui::component::{
+    Component, ComponentRevision, Constraints, LayoutCx, LayoutId, LayoutNode, LogicalSize,
+};
 use bmux_tui::frame::Frame;
 use bmux_tui::geometry::{Rect, Size};
-use bmux_tui::paint::PaintCx;
+use bmux_tui::paint::{LocalRect, PaintCx};
+use bmux_tui::picture::cache::PictureCacheConfig;
+use bmux_tui::style::{Color, Style};
+use bmux_tui::terminal::Terminal;
+use bmux_tui::text::{Line, Span};
 
 use crate::raster3d::{
     Environment, Fog, FrameBuffer, Instance, Mesh, PaintOptions, Palette, RasterStats, Rasterizer,
-    Transform, UniformGrid, View,
+    SurfaceRaster, SurfaceRasterStats, Transform, UniformGrid, View,
 };
-use crate::world::{Camera, Vec3};
+use crate::world::{Camera, Placement, Surface, SurfaceId, Vec3, World};
 
 const COLS: u16 = 200;
 const ROWS: u16 = 60;
@@ -191,6 +206,72 @@ impl City {
     }
 }
 
+/// The billboards: how many, their size in cells, and their column width.
+const BILLBOARDS: u64 = 6;
+const BOARD: Size = Size::new(24, 8);
+const BOARD_COLUMN: f64 = 0.15;
+
+/// A live board: rows of text, the first showing a counter.
+struct Board {
+    index: u64,
+    tick: u32,
+}
+
+impl Component for Board {
+    fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+        LayoutNode::leaf(
+            LayoutId::new("board"),
+            constraints.constrain(LogicalSize::terminal(BOARD)),
+        )
+    }
+
+    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        let area = layout.terminal_rect(0, 0);
+        let style = Style::new().fg(Color::Rgb(240, 240, 220)).bg(Color::Rgb(
+            20,
+            30,
+            70 + 20 * u8::try_from(self.index).unwrap_or(0),
+        ));
+        for y in 0..area.height {
+            cx.replace_blanks(0, i64::from(y), area.width, style);
+            let text = if y == 0 {
+                format!(" board {} tick {:>5}", self.index, self.tick)
+            } else {
+                format!(" row {y:>2}  {:>6}", u64::from(y) * 37 + self.index)
+            };
+            cx.write_line(
+                LocalRect::new(0, i64::from(y), area.width, 1),
+                &Line::from_spans(vec![Span::styled(text, style)]),
+            );
+        }
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        ComponentRevision::new(self.index, u64::from(self.tick))
+    }
+}
+
+/// The billboards' world at `tick`: boards beside the street ahead, facing up it, the
+/// farthest one changing every frame.
+fn boards(tick: u32) -> World<'static> {
+    let mut world = World::new("bench.boards");
+    for index in 0..BILLBOARDS {
+        let side = if index % 2 == 0 { -2.6 } else { 2.6 };
+        #[allow(clippy::cast_precision_loss)] // Six.
+        let z = -(index as f64).mul_add(14.0, 40.0);
+        world.push(Surface::component(
+            SurfaceId(index),
+            Placement::facing_viewer(Vec3::new(64.0 + side, 4.0, z), BOARD_COLUMN),
+            BOARD,
+            Board {
+                index,
+                tick: if index == BILLBOARDS - 1 { tick } else { 0 },
+            },
+        ));
+    }
+    world
+}
+
 struct Bench {
     city: City,
     frame: FrameBuffer,
@@ -201,6 +282,12 @@ struct Bench {
     options: PaintOptions,
     /// Submit statics through the grid (true) or every one of them (false).
     bucketed: bool,
+    /// Paint through a terminal (with a picture cache) instead of into a cell buffer.
+    through_terminal: bool,
+    /// Draw the billboards (in the paint, with the fog; through the terminal).
+    billboards: bool,
+    surfaces: SurfaceRaster,
+    terminal: Terminal<Vec<u8>>,
     tick: u32,
 }
 
@@ -221,6 +308,19 @@ impl Bench {
             },
             options: PaintOptions { palette },
             bucketed: true,
+            through_terminal: false,
+            billboards: false,
+            surfaces: SurfaceRaster::new(),
+            terminal: {
+                let mut terminal = Terminal::new(Vec::new(), AREA);
+                // Drawing from the cache, as a release build does (debug builds verify by
+                // default, re-recording every frame).
+                terminal.set_picture_cache(Some(PictureCacheConfig {
+                    verify: false,
+                    ..PictureCacheConfig::DEFAULT
+                }));
+                terminal
+            },
             tick: 0,
         }
     }
@@ -287,17 +387,52 @@ impl Bench {
                 &instance,
             );
         }
-        self.raster.finish(&mut self.frame, &environment);
-        self.tick += 1;
+        if !self.billboards {
+            self.raster.finish(&mut self.frame, &environment);
+            self.tick += 1;
+        }
         self.raster.stats()
     }
 
-    /// Paint the pixel buffer into the cell buffer.
+    /// Paint the pixel buffer into the cell buffer, or through the terminal (with the
+    /// billboards: draw them, then the fog, then paint).
     fn paint(&mut self) {
-        self.cells.reset(AREA);
-        let mut frame = Frame::new(&mut self.cells);
-        self.frame
-            .paint(&mut PaintCx::new(&mut frame), 0, 0, &self.options);
+        if !self.through_terminal {
+            self.cells.reset(AREA);
+            let mut frame = Frame::new(&mut self.cells);
+            self.frame
+                .paint(&mut PaintCx::new(&mut frame), 0, 0, &self.options);
+            return;
+        }
+        let camera = self.camera();
+        let view = View::new(&camera, Size::new(COLS, ROWS), 2.0).expect("a view");
+        let world = boards(self.tick);
+        let layout = world.layout(&camera, AREA);
+        let Self {
+            frame,
+            raster,
+            surfaces,
+            terminal,
+            environment,
+            options,
+            billboards,
+            ..
+        } = self;
+        terminal.writer_mut().clear();
+        terminal
+            .draw(|cx| {
+                if *billboards {
+                    surfaces.draw(cx, raster, frame, &view, environment, &world, &layout);
+                    raster.finish(frame, environment);
+                    surfaces.paint(cx, frame, &layout, options);
+                } else {
+                    frame.paint(cx, 0, 0, options);
+                }
+            })
+            .expect("drawn");
+        if self.billboards {
+            self.tick += 1;
+        }
     }
 }
 
@@ -308,6 +443,7 @@ struct Measured {
     paint_allocations: u64,
     paint_bytes: u64,
     stats: RasterStats,
+    surfaces: SurfaceRasterStats,
     digest: u64,
 }
 
@@ -316,9 +452,11 @@ fn median_and_best(mut times: Vec<Duration>) -> (Duration, Duration) {
     (times[times.len() / 2], times[0])
 }
 
-fn measure(palette: Palette, bucketed: bool) -> Measured {
+fn measure(palette: Palette, bucketed: bool, through_terminal: bool, billboards: bool) -> Measured {
     let mut bench = Bench::new(palette);
     bench.bucketed = bucketed;
+    bench.through_terminal = through_terminal;
+    bench.billboards = billboards;
     for _ in 0..WARMUP {
         bench.render();
         bench.paint();
@@ -330,14 +468,14 @@ fn measure(palette: Palette, bucketed: bool) -> Measured {
     let mut stats = RasterStats::default();
     for _ in 0..FRAMES {
         let started = Instant::now();
-        let (frame_stats, cost) = bmux_bench::allocations::measure(|| bench.render());
+        let (_, cost) = bmux_bench::allocations::measure(|| bench.render());
         render_times.push(started.elapsed());
         render_cost += cost;
-        stats = frame_stats;
         let started = Instant::now();
         let ((), cost) = bmux_bench::allocations::measure(|| bench.paint());
         paint_times.push(started.elapsed());
         paint_cost += cost;
+        stats = bench.raster.stats();
     }
     let frames = u64::try_from(FRAMES).unwrap_or(1);
     Measured {
@@ -347,6 +485,7 @@ fn measure(palette: Palette, bucketed: bool) -> Measured {
         paint_allocations: paint_cost.count / frames,
         paint_bytes: paint_cost.bytes / frames,
         stats,
+        surfaces: bench.surfaces.stats(),
         digest: bench.frame.digest(),
     }
 }
@@ -359,18 +498,26 @@ fn raster3d_metrics() {
         + 600 * city.tile.triangles().len()
         + 12 * city.car.triangles().len();
     println!("raster3d: {triangles} triangles in the scene, {COLS}x{ROWS} cells");
-    for (name, palette, bucketed) in [
-        ("default", Palette::TrueColor, true),
-        ("quantized", Palette::Xterm256 { dither: true }, true),
-        ("every-instance", Palette::TrueColor, false),
+    for (name, palette, bucketed, through_terminal, billboards) in [
+        ("default", Palette::TrueColor, true, false, false),
+        (
+            "quantized",
+            Palette::Xterm256 { dither: true },
+            true,
+            false,
+            false,
+        ),
+        ("every-instance", Palette::TrueColor, false, false, false),
+        ("terminal", Palette::TrueColor, true, true, false),
+        ("billboards", Palette::TrueColor, true, true, true),
     ] {
-        let m = measure(palette, bucketed);
+        let m = measure(palette, bucketed, through_terminal, billboards);
         let ms = |duration: Duration| duration.as_secs_f64() * 1e3;
         println!(
             "raster3d/{name}: render median {:.3} ms (best {:.3}), paint median {:.3} ms (best \
              {:.3}), frame {:.3} ms; allocations per frame: render {}, paint {} ({} bytes); last \
              frame: {} instances drawn, {} culled, {} triangles rasterized, {} clipped, {} \
-             pixels written; digest {:016x}",
+             pixels written; surfaces {:?}; digest {:016x}",
             ms(m.render.0),
             ms(m.render.1),
             ms(m.paint.0),
@@ -384,6 +531,7 @@ fn raster3d_metrics() {
             m.stats.triangles_rasterized,
             m.stats.triangles_clipped,
             m.stats.pixels_written,
+            m.surfaces,
             m.digest,
         );
     }
@@ -424,4 +572,28 @@ fn steady_state_frames_allocate_nothing() {
         again.render();
     }
     assert_eq!(again.frame.digest(), bench.frame.digest());
+}
+
+#[test]
+fn billboard_frames_rebuild_only_what_changed() {
+    let run = || {
+        let mut bench = Bench::new(Palette::TrueColor);
+        bench.through_terminal = true;
+        bench.billboards = true;
+        let mut built = Vec::new();
+        for _ in 0..6 {
+            bench.render();
+            bench.paint();
+            built.push(bench.surfaces.stats());
+        }
+        (bench.frame.digest(), built)
+    };
+    let (digest, built) = run();
+    let last = built.last().expect("frames");
+    assert!(last.surfaces >= 4, "{last:?}");
+    // Once the cache holds the boards, only the changing one is rasterized again.
+    assert_eq!(last.textures_built, 1, "{built:?}");
+    assert_eq!(last.textures_reused, last.surfaces - 1, "{built:?}");
+    // The same frames every run.
+    assert_eq!(run().0, digest);
 }
