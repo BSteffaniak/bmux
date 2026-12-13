@@ -28,3 +28,11 @@ formats          = ["gif", "jpeg"]
 gif = []
 # Baseline and progressive JPEG decoding.
 jpeg = []
+
+[[example]]
+name              = "gif_oracle"
+required-features = ["gif"]
+
+[[example]]
+name              = "gif_codec_benchmark"
+required-features = ["gif"]

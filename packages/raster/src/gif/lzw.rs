@@ -608,6 +608,97 @@ pub(super) fn encode(indices: &[u8], min_size: u8, out: &mut Vec<u8>) {
     writer.finish();
 }
 
+/// A GIF LZW encoder that remembers every string until its table fills
+/// (4096 codes), then emits a clear code and starts again. Its dictionary is
+/// indexed directly by (prefix code, byte), with entries tagged by generation
+/// so clearing costs nothing; it is kept between frames.
+pub(super) struct FullEncoder {
+    children: Vec<u16>,
+    tags: Vec<u16>,
+    generation: u16,
+}
+
+impl Default for FullEncoder {
+    fn default() -> Self {
+        Self {
+            children: vec![0; MAX_ENTRIES * 256],
+            tags: vec![0; MAX_ENTRIES * 256],
+            generation: 0,
+        }
+    }
+}
+
+impl FullEncoder {
+    fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.tags.fill(0);
+            self.generation = 1;
+        }
+    }
+
+    /// Compress `indices` (each below `1 << min_size`, 2 to 8) into `out`: a
+    /// clear code, the codes, the end code, padded to a whole byte.
+    pub(super) fn encode(&mut self, indices: &[u8], min_size: u8, out: &mut Vec<u8>) {
+        let mut writer = CodeWriter {
+            out,
+            buffer: 0,
+            bits: 0,
+            code_size: min_size + 1,
+        };
+        let clear_code = 1_u16 << min_size;
+        let end_code = clear_code + 1;
+        // `next` is the code the next new entry gets (the decoder is one behind).
+        let mut next = clear_code + 2;
+        self.clear();
+        writer.put(clear_code);
+        let mut bytes = indices.iter();
+        let Some(&first) = bytes.next() else {
+            writer.put(end_code);
+            writer.finish();
+            return;
+        };
+        let mut current = u16::from(first);
+        for &byte in bytes {
+            let slot = usize::from(current) * 256 + usize::from(byte);
+            if self.tags[slot] == self.generation {
+                current = self.children[slot];
+                continue;
+            }
+            writer.put(current);
+            if usize::from(next) < MAX_ENTRIES {
+                self.tags[slot] = self.generation;
+                self.children[slot] = next;
+                next += 1;
+                if usize::from(next) > usize::from(writer.max_code()) + 1
+                    && writer.code_size < MAX_CODE_SIZE
+                {
+                    writer.code_size += 1;
+                }
+            } else {
+                // The table is full: start again.
+                writer.put(clear_code);
+                self.clear();
+                next = clear_code + 2;
+                writer.code_size = min_size + 1;
+            }
+            current = u16::from(byte);
+        }
+        writer.put(current);
+        // The decoder adds one more entry when it reads the last code.
+        if usize::from(next) < MAX_ENTRIES {
+            next += 1;
+            if usize::from(next) > usize::from(writer.max_code()) + 1
+                && writer.code_size < MAX_CODE_SIZE
+            {
+                writer.code_size += 1;
+            }
+        }
+        writer.put(end_code);
+        writer.finish();
+    }
+}
+
 struct CodeWriter<'a> {
     out: &'a mut Vec<u8>,
     buffer: u64,
@@ -623,17 +714,17 @@ impl CodeWriter<'_> {
     fn put(&mut self, code: u16) {
         self.buffer |= u64::from(code) << self.bits;
         self.bits += self.code_size;
-        while self.bits >= 8 {
-            self.out.push(self.buffer.to_le_bytes()[0]);
-            self.buffer >>= 8;
-            self.bits -= 8;
+        if self.bits >= 32 {
+            self.out.extend_from_slice(&self.buffer.to_le_bytes()[..4]);
+            self.buffer >>= 32;
+            self.bits -= 32;
         }
     }
 
     fn finish(&mut self) {
-        if self.bits > 0 {
-            self.out.push(self.buffer.to_le_bytes()[0]);
-        }
+        let bytes = usize::from(self.bits.div_ceil(8));
+        self.out
+            .extend_from_slice(&self.buffer.to_le_bytes()[..bytes]);
         self.buffer = 0;
         self.bits = 0;
     }

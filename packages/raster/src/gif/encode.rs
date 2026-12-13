@@ -249,17 +249,55 @@ impl<W: Write> Encoder<W> {
     /// Returns an error if the frame has fewer indices than pixels, no usable
     /// palette, or writing fails.
     pub fn write_frame(&mut self, frame: &IndexedFrame) -> Result<(), EncodeError> {
-        let info = frame.info;
-        if frame.indices.len() < usize::from(info.width) * usize::from(info.height) {
+        self.write_indexed(frame.info, frame.palette.as_deref(), &frame.indices)
+    }
+
+    /// [`Self::write_frame`] from borrowed parts: placement and timing, the frame's
+    /// own palette (RGB triples; `None` for the global one) and its indices.
+    ///
+    /// # Errors
+    /// Returns an error if there are fewer indices than pixels, no usable palette,
+    /// or writing fails.
+    pub fn write_indexed(
+        &mut self,
+        info: FrameInfo,
+        palette: Option<&[u8]>,
+        indices: &[u8],
+    ) -> Result<(), EncodeError> {
+        if indices.len() < usize::from(info.width) * usize::from(info.height) {
             return Err(EncodeError::InvalidInput(
                 "frame buffer too small for dimensions",
             ));
         }
+        if palette.is_none() && !self.has_global_palette {
+            return Err(EncodeError::MissingPalette);
+        }
+        let min_size = min_code_size(indices);
+        let mut buffer = core::mem::take(&mut self.buffer);
+        buffer.clear();
+        buffer
+            .try_reserve(indices.len() / 4)
+            .map_err(|_| EncodeError::InvalidInput("out of memory"))?;
+        lzw::encode(indices, min_size, &mut buffer);
+        let written = self.write_compressed(info, palette, min_size, &buffer);
+        self.buffer = buffer;
+        written
+    }
+
+    /// Write a frame whose image data is already compressed: `data` is the LZW
+    /// stream for `min_code_size` (without sub-block framing).
+    pub(super) fn write_compressed(
+        &mut self,
+        info: FrameInfo,
+        palette: Option<&[u8]>,
+        min_code_size: u8,
+        data: &[u8],
+    ) -> Result<(), EncodeError> {
         let mut flags = 0;
         if info.interlaced {
             flags |= 0b0100_0000;
         }
-        let table = match &frame.palette {
+        let table = match palette {
             Some(palette) => {
                 let table = ColorTable::new(palette)?;
                 flags |= 0x80 | table.size_flag;
@@ -268,12 +306,12 @@ impl<W: Write> Encoder<W> {
             None if self.has_global_palette => None,
             None => return Err(EncodeError::MissingPalette),
         };
-
         let control = u8::from(info.transparent.is_some())
             | (u8::from(info.needs_user_input) << 1)
             | (info.dispose.bits() << 2);
         let [delay_low, delay_high] = info.delay.to_le_bytes();
-        self.writer.write_all(&[
+        let mut head = [0; 18];
+        head[..8].copy_from_slice(&[
             0x21,
             0xf9,
             4,
@@ -282,34 +320,18 @@ impl<W: Write> Encoder<W> {
             delay_high,
             info.transparent.unwrap_or(0),
             0,
-        ])?;
-
-        let mut descriptor = [0; 10];
-        descriptor[0] = 0x2c;
-        descriptor[1..3].copy_from_slice(&info.left.to_le_bytes());
-        descriptor[3..5].copy_from_slice(&info.top.to_le_bytes());
-        descriptor[5..7].copy_from_slice(&info.width.to_le_bytes());
-        descriptor[7..9].copy_from_slice(&info.height.to_le_bytes());
-        descriptor[9] = flags;
-        self.writer.write_all(&descriptor)?;
+        ]);
+        head[8] = 0x2c;
+        head[9..11].copy_from_slice(&info.left.to_le_bytes());
+        head[11..13].copy_from_slice(&info.top.to_le_bytes());
+        head[13..15].copy_from_slice(&info.width.to_le_bytes());
+        head[15..17].copy_from_slice(&info.height.to_le_bytes());
+        head[17] = flags;
+        self.writer.write_all(&head)?;
         if let Some(table) = table {
             table.write(&mut self.writer)?;
         }
-
-        let min_size = min_code_size(&frame.indices);
-        self.buffer.clear();
-        self.buffer
-            .try_reserve(frame.indices.len() / 4)
-            .map_err(|_| EncodeError::InvalidInput("out of memory"))?;
-        lzw::encode(&frame.indices, min_size, &mut self.buffer);
-        self.writer.write_all(&[min_size])?;
-        for block in self.buffer.chunks(0xff) {
-            // Chunks are at most 255 bytes.
-            self.writer
-                .write_all(&[u8::try_from(block.len()).unwrap_or(0xff)])?;
-            self.writer.write_all(block)?;
-        }
-        self.writer.write_all(&[0])?;
+        write_image_data(&mut self.writer, min_code_size, data)?;
         Ok(())
     }
 
@@ -323,9 +345,23 @@ impl<W: Write> Encoder<W> {
     }
 }
 
+/// The minimum code size, the compressed data in sub-blocks of up to 255 bytes,
+/// and the block terminator.
+fn write_image_data(writer: &mut impl Write, min_size: u8, data: &[u8]) -> std::io::Result<()> {
+    let mut framed = Vec::with_capacity(data.len() + data.len() / 255 + 3);
+    framed.push(min_size);
+    for block in data.chunks(0xff) {
+        // Chunks are at most 255 bytes.
+        framed.push(u8::try_from(block.len()).unwrap_or(0xff));
+        framed.extend_from_slice(block);
+    }
+    framed.push(0);
+    writer.write_all(&framed)
+}
+
 /// The smallest LZW code size for the indices (at least 2). Scanning stops at the
 /// first index above 127, which already needs all 8 bits.
-fn min_code_size(indices: &[u8]) -> u8 {
+pub(super) fn min_code_size(indices: &[u8]) -> u8 {
     let mut max = 0;
     for &index in indices {
         if index > max {

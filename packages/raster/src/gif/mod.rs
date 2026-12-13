@@ -1,17 +1,26 @@
 //! GIF decoding (every frame, with its placement and disposal) and encoding.
 //!
 //! [`Decoder`] reads a GIF from a byte slice frame by frame, expanding palette
-//! indices to RGBA8 (transparent pixels keep their palette colour with alpha 0).
-//! [`IndexedFrame::from_rgba`] palettizes RGBA pixels and [`Encoder`] writes them
-//! as GIF89a.
+//! indices to RGBA8 (transparent pixels keep their palette colour with alpha 0),
+//! and [`Compositor`] draws those frames into the screens a viewer shows.
+//! [`AnimationEncoder`] writes RGBA animations compactly: only the changed
+//! rectangle of each frame, exact palettes where they fit, duplicates merged.
+//! [`IndexedFrame::from_rgba`] palettizes one RGBA image and [`Encoder`] writes
+//! indexed frames as GIF89a.
 
+mod anim;
+mod compose;
 mod decode;
 mod encode;
 mod lzw;
 mod neuquant;
 #[cfg(test)]
+mod properties;
+#[cfg(test)]
 mod tests;
 
+pub use anim::{AnimationEncoder, AnimationOptions, PaletteMode, Rect};
+pub use compose::{ComposedFrame, Compositor};
 pub use decode::Decoder;
 pub use encode::{EncodeError, Encoder, IndexedFrame, Repeat};
 
