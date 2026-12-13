@@ -419,7 +419,8 @@ digest).
   and the mouse through one ordered channel so a release never overtakes its press, resizes
   through the runtime. A keymap binds every key once and writes the help. `game::input` holds
   the driving keys: exact holds once any release has been seen, the legacy press-and-repeat
-  window before; focus loss and pause release everything.
+  window before; focus loss (`run.rs` turns on the terminal's focus reports) and pause
+  release everything, and a release ends its key's hold whatever modifiers come with it.
 - **HUD** (`hud.rs`, `minimap.rs`): panels of styled lines, progress bars for speed and
   damage, the lap timer, best and last laps, position and gate, banners for gates, laps,
   crashes and the countdown, and the key help. The minimap is a `plane::Plane`: blocks are
@@ -432,8 +433,9 @@ digest).
 | --- | --- |
 | Frames | `start_screen` (the start menu over the orbiting city, and a seed change rebuilding it), `driving_behind_the_chase_camera`, `a_crash_darkens_the_car_and_says_so`, `pause_menu_freezes_the_game` (no frame is scheduled and no step runs while paused; a stall is not replayed after), `a_small_terminal_keeps_the_hud` (80 x 24, also replayed from its picture and through the picture cache) |
 | Playthrough | `a_scripted_driver_finishes_a_race`: a driver following the racing line by pressing and releasing keys (and pressing `R` when stuck) finishes a one-lap race against two rivals through the real front end; the results dialog is snapshotted; a second run reaches the same `World::digest` |
-| Input | `keys_map_to_controls` (arrows and WASD, either case, space; ctrl+c quits), `a_release_ends_a_hold_exactly` (exact holds after the first release, a tap shorter than a frame, focus loss), `a_legacy_press_holds_for_a_while` (one press holds for its window, presses as auto-repeat keep the hold) |
-| Other | `cameras_cycle` (each camera draws the city), `reset_puts_the_car_back_on_the_road` |
+| Input | `keys_map_to_controls` (arrows and WASD, either case, space; ctrl+c quits; a release counts with any modifiers), `a_release_ends_a_hold_exactly` (exact holds after the first release, a tap shorter than a frame, a release with ctrl held, focus loss), `a_legacy_press_holds_for_a_while` (one press holds for its window, presses as auto-repeat keep the hold), `pause_releases_held_keys` |
+| Clock | `frames_between_steps_interpolate` (a half-step frame draws the car halfway between its last two poses), `a_long_stall_is_capped` (ten seconds without a frame run a quarter of a second of steps) |
+| Other | `cameras_cycle` (each camera draws the city), `reset_puts_the_car_back_on_the_road`, `the_gate_count_starts_at_zero` (the HUD shows gate 0 before the start line) |
 
 ## R4 measurements
 

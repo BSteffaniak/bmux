@@ -246,7 +246,8 @@ impl Minimap {
     }
 }
 
-/// The frame's items, sorted by id.
+/// The frame's items (gates, then traffic, rivals and the player; looked up by a linear
+/// search, so in no particular id order).
 struct MapView<'a> {
     items: &'a [PlaneItem<'static>],
 }

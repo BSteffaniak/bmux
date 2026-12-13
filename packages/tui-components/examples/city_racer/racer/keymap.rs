@@ -76,6 +76,17 @@ impl Keymap {
             // Ctrl and Alt chords belong to the terminal and the host, except ctrl+c.
             return (key == KeyCode::Char('c') && stroke.modifiers.ctrl).then_some(Action::Quit);
         }
+        self.bound(key)
+    }
+
+    /// The action a release of `stroke` ends: a release ends its key's hold whatever modifiers
+    /// come with it (ctrl pressed while W is held must not leave the throttle stuck).
+    #[must_use]
+    pub fn released(&self, stroke: KeyStroke) -> Option<Action> {
+        self.bound(normalize(stroke.key))
+    }
+
+    fn bound(&self, key: KeyCode) -> Option<Action> {
         self.bindings
             .iter()
             .find(|binding| binding.key == key)
@@ -93,7 +104,7 @@ impl Keymap {
             .join("/")
     }
 
-    /// The driving help, most important first: `(keys, what they do)`.
+    /// The driving help, most important first (a narrow row keeps a prefix): `(keys, what they do)`.
     #[must_use]
     pub fn driving_help(&self) -> Vec<(String, &'static str)> {
         let steer = format!(
@@ -105,12 +116,13 @@ impl Keymap {
             (self.keys(Action::Drive(Control::Throttle)), "throttle"),
             (self.keys(Action::Drive(Control::Brake)), "brake/reverse"),
             (steer, "steer"),
+            // Pause and quit before the extras: a narrow help row drops entries from the end.
+            (self.keys(Action::Pause), "pause"),
+            (self.keys(Action::Quit), "quit"),
             (self.keys(Action::Drive(Control::Handbrake)), "handbrake"),
             (self.keys(Action::Reset), "reset"),
             (self.keys(Action::Camera), "camera"),
             (self.keys(Action::Map), "map"),
-            (self.keys(Action::Pause), "pause"),
-            (self.keys(Action::Quit), "quit"),
         ]
     }
 

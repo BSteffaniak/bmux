@@ -262,6 +262,12 @@ impl Racer {
             .map(|note| note.text.as_str())
     }
 
+    /// The cars the last `render` drew, at their poses between the last two steps.
+    #[must_use]
+    pub fn drawn_cars(&self) -> &[CarDraw] {
+        &self.cars
+    }
+
     /// The last frame's timing (measured only with `stats`).
     #[must_use]
     pub const fn timing(&self) -> FrameTiming {
@@ -456,7 +462,12 @@ impl Racer {
             // Any release shows the terminal reports them: hold keys exactly from now on.
             self.input.expect_releases();
         }
-        let Some(action) = self.keymap.action(stroke) else {
+        let action = if kind == KeyEventKind::Release {
+            self.keymap.released(stroke)
+        } else {
+            self.keymap.action(stroke)
+        };
+        let Some(action) = action else {
             return Handled::NONE;
         };
         let phase = match kind {
@@ -720,7 +731,9 @@ impl Racer {
         }
     }
 
-    fn race_hud(&self) -> Option<RaceHud> {
+    /// What the race panel of the HUD shows (`None` in free roam).
+    #[must_use]
+    pub fn race_hud(&self) -> Option<RaceHud> {
         let race = self.world.race()?;
         let progress = race.racers.first()?;
         let tick = self.world.tick();
@@ -743,10 +756,12 @@ impl Racer {
             last: progress.lap_times.last().copied(),
             position,
             racers: u32::try_from(race.racers.len()).unwrap_or(0),
-            gate: if progress.next == 0 {
-                gates
-            } else {
-                progress.next
+            // Before the start line: no gate yet; after the last gate (`next` wraps to the
+            // line): all of them.
+            gate: match (progress.started, progress.next) {
+                (false, _) => 0,
+                (true, 0) => gates,
+                (true, next) => next,
             },
             gates,
         })

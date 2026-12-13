@@ -198,6 +198,72 @@ fn pause_menu_freezes_the_game() {
 }
 
 #[test]
+fn pause_releases_held_keys() {
+    let mut game = Game::kitty(free_roam());
+    game.press(KeyCode::Char('w'));
+    game.run(30);
+    assert!(game.throttle() > 0.99, "throttle {}", game.throttle());
+    // W's release arrives while the pause menu shows, where it means nothing.
+    game.press(KeyCode::Char('p'));
+    game.press(KeyCode::Escape);
+    assert_eq!(game.racer.screen(), Screen::Driving);
+    game.run(3);
+    assert!(game.throttle() < 1e-9, "throttle {}", game.throttle());
+}
+
+#[test]
+fn a_long_stall_is_capped() {
+    let mut game = Game::driving(free_roam());
+    game.run(2);
+    let tick = game.racer.world().tick();
+    // Ten seconds without a frame catch up a quarter of a second (15 steps), no more.
+    game.now += Duration::from_secs(10);
+    let _ = game.racer.frame(game.now);
+    assert_eq!(game.racer.world().tick(), tick + 15);
+}
+
+#[test]
+fn frames_between_steps_interpolate() {
+    let mut game = Game::kitty(free_roam());
+    game.press(KeyCode::Char('w'));
+    game.run(40);
+    let before = game.racer.world().player().pos;
+    // Half a frame is 1.5 steps: one step runs and half a step is left over, so the car is
+    // drawn halfway between its poses before and after that step.
+    game.now += FRAME / 2;
+    let _ = game.racer.frame(game.now);
+    let after = game.racer.world().player().pos;
+    assert!((after - before).length() > 0.1, "the car moves");
+    let mut buffer = Buffer::empty(SMALL);
+    let mut frame = Frame::new(&mut buffer);
+    game.racer.render(&mut PaintCx::new(&mut frame), SMALL);
+    let drawn = game
+        .racer
+        .drawn_cars()
+        .iter()
+        .find(|car| car.id == PLAYER)
+        .expect("the player is drawn")
+        .pose
+        .pos;
+    let halfway = before.lerp(after, 0.5);
+    assert!(
+        (drawn - halfway).length() < 1e-9,
+        "drawn {drawn:?}, halfway {halfway:?}"
+    );
+}
+
+#[test]
+fn the_gate_count_starts_at_zero() {
+    let mut game = Game::kitty(Options::default());
+    game.run(1);
+    let race = game.racer.world().race().expect("a race");
+    assert!(!race.racers[0].started);
+    let hud = game.racer.race_hud().expect("a race panel");
+    assert_eq!(hud.gate, 0);
+    assert!(hud.gates > 0);
+}
+
+#[test]
 fn a_small_terminal_keeps_the_hud() {
     let mut game = Game::driving(Options::default());
     game.run(40);
@@ -355,6 +421,14 @@ fn keys_map_to_controls() {
     };
     assert_eq!(action(KeyCode::Char('c'), ctrl), Some(Action::Quit));
     assert_eq!(action(KeyCode::Char('w'), ctrl), None);
+    // A release ends its key's hold whatever modifiers come with it.
+    assert_eq!(
+        keymap.released(KeyStroke {
+            key: KeyCode::Char('w'),
+            modifiers: ctrl,
+        }),
+        Some(Action::Drive(Control::Throttle))
+    );
     assert_eq!(keymap.keys(Action::Drive(Control::Throttle)), "↑/W");
 }
 
@@ -380,6 +454,23 @@ fn a_release_ends_a_hold_exactly() {
     game.release(KeyCode::Up);
     game.run(3);
     assert!(game.throttle() < 1e-9);
+    game.press(KeyCode::Up);
+    game.run(60);
+    assert!(game.throttle() > 0.99);
+    // A release with ctrl held (pressed while W was down) still lets go.
+    let _ = game.racer.key(
+        KeyStroke {
+            key: KeyCode::Up,
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Modifiers::NONE
+            },
+        },
+        KeyEventKind::Release,
+        game.now,
+    );
+    game.run(3);
+    assert!(game.throttle() < 1e-9, "throttle {}", game.throttle());
     game.press(KeyCode::Up);
     game.run(60);
     assert!(game.throttle() > 0.99);
