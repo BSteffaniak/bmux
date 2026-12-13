@@ -144,7 +144,6 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual((destination / self.declaration.name).read_bytes(),
                          self.declaration.read_bytes())
 
-    @unittest.skipIf(sys.platform == "win32", "POSIX durable publisher")
     def test_immutable_receipt_repeat_inventory_and_tamper_rejection(self):
         destination = self.publish()
         receipt = (destination / "artifact.json").read_bytes()
@@ -159,7 +158,6 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.publish()
 
-    @unittest.skipIf(sys.platform == "win32", "POSIX durable publisher")
     def test_receipt_mismatch_is_rejected_without_overwriting_it(self):
         destination = self.publish()
         receipt_path = destination / "artifact.json"
@@ -173,7 +171,6 @@ class PublicationTests(unittest.TestCase):
             self.publish()
         self.assertEqual(receipt_path.read_bytes(), corrupted)
 
-    @unittest.skipIf(sys.platform == "win32", "POSIX durable publisher")
     def test_v3_receipt_preserves_negotiated_capabilities(self):
         self.observed["version"] = 3
         self.observed["capabilities"] = 31
@@ -183,7 +180,6 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(inventory[0]["shared_descriptor"]["version"], 3)
         self.assertEqual(inventory[0]["shared_descriptor"]["capabilities"], 31)
 
-    @unittest.skipIf(sys.platform == "win32", "POSIX durable publisher")
     def test_identity_role_version_declaration_and_capability_mismatches_do_not_publish(self):
         for field, value in (("plugin_id", "wrong"), ("version", "2.0.0"),
                              ("roles", ["frontend"]), ("manifest_toml", "wrong"),
@@ -261,8 +257,12 @@ class DirectPackagingTests(unittest.TestCase):
         self.assertEqual(pack.sdk_source(self.METADATA, package), "git+file:///repo/bmux?branch=master#abc")
         local = copy.deepcopy(self.METADATA)
         local["packages"][1]["source"] = None
-        self.assertEqual(pack.sdk_source(local, package),
-                         "path+file:///cargo/git/bmux/packages/plugin-sdk")
+        # Cargo reports absolute, native paths: rooted at a drive on Windows.
+        sdk = Path(ROOT.anchor, "cargo", "git", "bmux", "packages", "plugin-sdk")
+        local["packages"][1]["manifest_path"] = str(sdk / "Cargo.toml")
+        expected = ("path+file:///C:/cargo/git/bmux/packages/plugin-sdk".replace("C:", ROOT.drive)
+                    if ROOT.drive else "path+file:///cargo/git/bmux/packages/plugin-sdk")
+        self.assertEqual(pack.sdk_source(local, package), expected)
         orphan = copy.deepcopy(self.METADATA)
         orphan["resolve"]["nodes"][0]["deps"] = []
         with self.assertRaises(RuntimeError):
@@ -310,7 +310,7 @@ class DirectPackagingTests(unittest.TestCase):
             seen = {}
 
             class Process:
-                def __init__(self, command, stdout, text, env):
+                def __init__(self, command, stdout, text, encoding, env):
                     seen.update(command=command, env=env)
                     self.stdout = iter([json.dumps({
                         "reason": "compiler-artifact", "package_id": metadata["packages"][0]["id"],

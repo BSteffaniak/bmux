@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 from contextlib import contextmanager
 import hashlib
 import json
@@ -96,7 +97,7 @@ def cargo_metadata(manifest: Path) -> dict:
     """Resolve the crate's own workspace: its Cargo.lock and dependency graph."""
     result = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--manifest-path", str(manifest)],
-        check=True, stdout=subprocess.PIPE, text=True)
+        check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8")
     return json.loads(result.stdout)
 
 
@@ -142,7 +143,9 @@ def sdk_source(metadata: dict, package: dict) -> str:
         versions = ", ".join(sorted(found))
         raise RuntimeError(f"{package['name']} links more than one {SDK_PACKAGE} ({versions}); a plugin speaks one ABI")
     candidate = next(iter(found.values()))
-    return candidate.get("source") or f"path+file://{Path(candidate['manifest_path']).parent}"
+    # Cargo reports absolute manifest paths; a path source is the directory's
+    # file URL, as Cargo itself spells it (``file:///C:/...`` on Windows).
+    return candidate.get("source") or f"path+{Path(candidate['manifest_path']).parent.as_uri()}"
 
 
 def direct_target_dir(metadata: dict, cargo_target_dir: Path | None) -> Path:
@@ -158,7 +161,7 @@ def build_direct(implementation: Path, role: str, features: list[str], release: 
                  target: str | None, cargo_target_dir: Path | None, artifact_id: str,
                  locked: bool = False) -> tuple[Path, dict]:
     """Build the crate itself as a cdylib for one role; return the library and provenance."""
-    manifest = tomllib.loads(implementation.read_text())
+    manifest = tomllib.loads(implementation.read_text(encoding="utf-8"))
     if not packages_itself(manifest, role):
         raise ValueError(f"{implementation} does not declare the {ROLE_FEATURE.format(role)!r} feature")
     metadata = cargo_metadata(implementation)
@@ -185,7 +188,8 @@ def build_direct(implementation: Path, role: str, features: list[str], release: 
     # snapshotting the library hold the target directory exclusively, across
     # processes, so the returned library is always the one this build made.
     with target_directory_lock(target_dir):
-        with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, env=environment) as process:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, text=True,
+                              encoding="utf-8", env=environment) as process:
             assert process.stdout is not None
             for line in process.stdout:
                 message = json.loads(line)
@@ -221,7 +225,16 @@ def target_directory_lock(target_dir: Path):
         if os.name == "nt":
             import msvcrt
             stream.seek(0)
-            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+            # LK_LOCK gives up after ten one-second retries; a build can
+            # hold the lock far longer, so keep waiting like flock does.
+            while True:
+                try:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError as error:
+                    # Only the retries running out is worth waiting through.
+                    if error.errno != errno.EDEADLK:
+                        raise
         else:
             import fcntl
             fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
@@ -258,15 +271,53 @@ def snapshot_library(built: Path, target_dir: Path, artifact_id: str) -> Path:
     return destination
 
 
+def sync_file(path: Path) -> None:
+    """Flush a file's data and metadata to stable storage.
+
+    Opened for writing: Windows' ``FlushFileBuffers`` (``os.fsync``) requires
+    write access to the handle.
+    """
+    with path.open("r+b") as stream:
+        os.fsync(stream.fileno())
+
+
 def sync_directory(path: Path) -> None:
-    """Persist publication on platforms supporting directory fsync."""
+    """Persist the entries of ``path`` (creations and renames inside it).
+
+    POSIX needs an fsync of the directory itself. Windows cannot open a
+    directory for fsync and needs none: NTFS journals directory changes in
+    order, and the journal is committed by the write-through move that
+    publishes an artifact (``durable_rename``) and by flushing a file
+    (``sync_file``), which take every earlier directory change with them.
+    """
     if os.name == "nt":
-        raise RuntimeError("durable directory publication is not implemented on Windows; build artifacts without --install-root")
+        return
     descriptor = os.open(path, os.O_RDONLY)
     try:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def durable_rename(source: Path, destination: Path) -> None:
+    """Rename ``source`` to a ``destination`` that must not exist, durably.
+
+    POSIX renames, then fsyncs the parent. Windows moves with
+    ``MOVEFILE_WRITE_THROUGH``, which returns only once the move is on disk.
+    Either way an existing destination is never replaced: the rename raises.
+    """
+    if os.name != "nt":
+        source.rename(destination)
+        sync_directory(destination.parent)
+        return
+    move_file_write_through = 0x8
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    move = kernel32.MoveFileExW
+    move.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    move.restype = ctypes.c_int
+    if not move(str(source), str(destination), move_file_write_through):
+        error = ctypes.get_last_error()
+        raise OSError(None, ctypes.FormatError(error), str(source), error, str(destination))
 
 
 def artifact_metadata(library: Path) -> dict:
@@ -339,7 +390,7 @@ def discover(root: Path) -> list[dict]:
             raise RuntimeError("artifact inventory limit exceeded")
         if receipt_path.stat().st_size > 2 * 1024 * 1024:
             raise RuntimeError(f"oversized artifact receipt: {receipt_path}")
-        receipt = json.loads(receipt_path.read_text())
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         if receipt.get("schema_version") != 1:
             raise RuntimeError(f"unsupported artifact receipt: {receipt_path}")
         for key, digest_key in (("library", "sha256"), ("declaration", "declaration_sha256")):
@@ -354,14 +405,15 @@ def discover(root: Path) -> list[dict]:
                 or receipt_path.parent.name != f'{receipt["sha256"]}-{receipt["declaration_sha256"]}'):
             raise RuntimeError(f"artifact identity/layout mismatch: {receipt_path}")
         embedded = receipt["shared_descriptor"]["metadata"]
-        declaration = tomllib.loads((receipt_path.parent / receipt["declaration"]).read_text())
+        declaration_text = (receipt_path.parent / receipt["declaration"]).read_bytes().decode()
+        declaration = tomllib.loads(declaration_text)
         descriptor_version = receipt["shared_descriptor"]["version"]
         if (descriptor_version not in CAPABILITIES_BY_ABI
                 or receipt["shared_descriptor"]["capabilities"] not in SUPPORTED_CAPABILITIES_BY_ABI[descriptor_version]
                 or embedded.get("plugin_id") != receipt["plugin_id"]
                 or embedded.get("roles") != [receipt["component"]]
                 or embedded.get("version") != declaration["version"]
-                or embedded.get("manifest_toml") != (receipt_path.parent / receipt["declaration"]).read_text()
+                or embedded.get("manifest_toml") != declaration_text
                 or sorted(embedded.get("required_capabilities", [])) != sorted(declaration.get("required_capabilities", []))):
             raise RuntimeError(f"artifact descriptor/declaration mismatch: {receipt_path}")
         found.append({**receipt, "receipt_path": str(receipt_path.resolve())})
@@ -388,8 +440,6 @@ def install(library: Path, root: Path, component: str, artifact_id: str) -> Path
     records observed bytes, not proof of ABI compatibility. No active plugin,
     selection file, daemon or prior artifact is replaced or removed.
     """
-    if os.name == "nt":
-        raise RuntimeError("durable installation is not implemented on Windows")
     library_bytes = library.read_bytes()
     observed = artifact_metadata(library)
     embedded = observed["metadata"]
@@ -431,10 +481,13 @@ def install(library: Path, root: Path, component: str, artifact_id: str) -> Path
                "declaration_sha256": manifest_digest, "library": library.name,
                "declaration": DECLARATION_NAME, "shared_descriptor": observed}
     if destination.exists():
-        if (json.loads((destination / "artifact.json").read_text()) != receipt
+        if (json.loads((destination / "artifact.json").read_text(encoding="utf-8")) != receipt
                 or hashlib.sha256((destination / library.name).read_bytes()).hexdigest() != digest
                 or (destination / DECLARATION_NAME).read_bytes() != declaration_bytes):
             raise RuntimeError(f"existing immutable artifact differs: {destination}")
+        # A concurrent publisher may not have made it durable yet.
+        for file in (destination / library.name, destination / DECLARATION_NAME, destination / "artifact.json"):
+            sync_file(file)
         sync_directory(destination)
         sync_directory(parent)
         return destination
@@ -445,19 +498,17 @@ def install(library: Path, root: Path, component: str, artifact_id: str) -> Path
         # The embedded generated manifest is written verbatim. artifact.json resolves
         # the platform-specific library; old loaders must not guess this layout.
         (stage / DECLARATION_NAME).write_bytes(declaration_bytes)
-        (stage / "artifact.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        (stage / "artifact.json").write_bytes((json.dumps(receipt, indent=2) + "\n").encode())
         for file in stage.iterdir():
-            with file.open("rb") as stream:
-                os.fsync(stream.fileno())
+            sync_file(file)
         sync_directory(stage)
         try:
-            stage.rename(destination)
+            durable_rename(stage, destination)
         except OSError:
             if not destination.exists():
                 raise
             # A concurrent publisher must agree exactly, not merely share a name.
             return install(library, root, component, artifact_id)
-        sync_directory(parent)
     return destination
 
 
@@ -517,7 +568,7 @@ def main() -> None:
         parser.error("--install-root requires --build")
     artifact_id = args.artifact_id or str(uuid.uuid4())
     implementation = args.implementation_manifest.resolve()
-    if not packages_itself(tomllib.loads(implementation.read_text()), args.component):
+    if not packages_itself(tomllib.loads(implementation.read_text(encoding="utf-8")), args.component):
         parser.error(f"{implementation} cannot be packaged as a {args.component}: declare the "
                      f"{ROLE_FEATURE.format(args.component)!r} feature and define the plugin with plugin!")
     if not args.build:
@@ -528,8 +579,8 @@ def main() -> None:
     if args.output:
         output = args.output.resolve()
         output.mkdir(parents=True, exist_ok=True)
-        (output / "packaging.json").write_text(json.dumps(
-            {"schema_version": 2, **provenance, "library": str(library)}, indent=2) + "\n")
+        (output / "packaging.json").write_bytes((json.dumps(
+            {"schema_version": 2, **provenance, "library": str(library)}, indent=2) + "\n").encode())
     print(library)
     if args.install_root:
         print(install(library, args.install_root.resolve(), args.component, artifact_id))
