@@ -12,7 +12,8 @@
 //!   why the others are [`Culled`]. [`World::paint`] draws that layout.
 //! - [`WorldInput`]: caller-owned focus and pointer capture, routing each event to the
 //!   front-most surface showing the pointer's cell, localized into its cells with
-//!   [`bmux_tui::component::EventCx::with_mapping`].
+//!   [`bmux_tui::component::EventCx::with_mapping`] (or, with [`WorldInput::route_with`], to
+//!   the surface another pick chooses, such as a depth buffer's).
 //! - [`OrbitCamera`] and [`CameraController`]: caller-owned camera state and its controls
 //!   (orbit, pan, dolly, field of view, fit everything, face one surface).
 //!

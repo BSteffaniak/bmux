@@ -9,6 +9,7 @@ use bmux_tui::component::{
 };
 use bmux_tui::geometry::{Point, Rect, Size};
 use bmux_tui::paint::{LocalRect, PaintCx};
+use bmux_tui::picture::{Picture, PictureError};
 use bmux_tui::resample::{PictureMapping, ResampleOptions};
 
 use super::camera::{Camera, Lens};
@@ -197,6 +198,37 @@ impl<'a> World<'a> {
     }
 }
 
+impl World<'_> {
+    /// The identity a surface's picture is recorded under.
+    fn source_id(&self, id: SurfaceId) -> LayoutId {
+        LayoutId::new(format!("{}.surface.{}", self.prefix, id.0))
+    }
+
+    /// Record the picture of the surface `placed` shows (its content over its fill, at its
+    /// size) through the frame's picture cache, exactly as [`Self::paint`] records it for a
+    /// resampled draw: under the same identity, so both share one cache entry.
+    ///
+    /// # Errors
+    /// [`PictureError`] when the recording does not fit the default budget; `Ok(None)` when
+    /// `placed` is not one of this world's surfaces.
+    pub(crate) fn record_surface(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        placed: &PlacedSurface,
+    ) -> Result<Option<Picture>, PictureError> {
+        let Some(surface) = self.placed_surface(placed) else {
+            return Ok(None);
+        };
+        let source = Source {
+            id: self.source_id(surface.id),
+            surface,
+            view: &placed.view,
+        };
+        cx.record_component_retained(&source, surface.size)
+            .map(Some)
+    }
+}
+
 /// Where a camera shows a world's surfaces: see [`World::layout`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorldLayout {
@@ -311,7 +343,7 @@ impl Component for Scene<'_, '_> {
                 continue;
             };
             let source = Source {
-                id: LayoutId::new(format!("{}.surface.{}", self.world.prefix, surface.id.0)),
+                id: self.world.source_id(surface.id),
                 surface,
                 view: &placed.view,
             };

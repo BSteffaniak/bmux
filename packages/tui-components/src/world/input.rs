@@ -105,9 +105,24 @@ impl WorldInput {
         world: &World<'_>,
         layout: &WorldLayout,
     ) -> WorldRouting {
+        self.route_with(event, world, layout, |point| layout.surface_at(point))
+    }
+
+    /// [`Self::route`] with `surface_at` deciding which drawn surface (and which of its local
+    /// cells) shows a terminal cell, in place of [`WorldLayout::surface_at`]'s painter's order:
+    /// for a world drawn some other way, such as into a depth buffer where solid geometry may
+    /// hide a surface (`raster3d`). Focus, capture and localization are as for
+    /// [`Self::route`]; a cell `surface_at` assigns to no surface routes nothing.
+    pub fn route_with<'l>(
+        &mut self,
+        event: &Event,
+        world: &World<'_>,
+        layout: &'l WorldLayout,
+        surface_at: impl Fn(Point) -> Option<(&'l PlacedSurface, Point)>,
+    ) -> WorldRouting {
         match event {
             Event::Mouse(mouse) => {
-                self.route_mouse(event, mouse.kind, mouse.position, world, layout)
+                self.route_mouse(event, mouse.kind, mouse.position, world, layout, surface_at)
             }
             Event::Key(_) | Event::Paste(_) => {
                 let Some(id) = self.focused else {
@@ -132,13 +147,14 @@ impl WorldInput {
         }
     }
 
-    fn route_mouse(
+    fn route_mouse<'l>(
         &mut self,
         event: &Event,
         kind: MouseEventKind,
         point: Point,
         world: &World<'_>,
-        layout: &WorldLayout,
+        layout: &'l WorldLayout,
+        surface_at: impl Fn(Point) -> Option<(&'l PlacedSurface, Point)>,
     ) -> WorldRouting {
         if let Some(id) = self.captured
             && matches!(kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_))
@@ -159,7 +175,7 @@ impl WorldInput {
             };
         }
         let pressing = matches!(kind, MouseEventKind::Down(_));
-        let Some((placed, local)) = layout.surface_at(point) else {
+        let Some((placed, local)) = surface_at(point) else {
             let focus_changed = pressing && self.focus(None);
             return WorldRouting {
                 focus_changed,
