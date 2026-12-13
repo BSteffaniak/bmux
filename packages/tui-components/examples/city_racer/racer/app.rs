@@ -28,7 +28,7 @@ use bmux_tui_components::world::{Camera, Vec3};
 
 use super::Handled;
 use super::boards::{self, BoardData, Row, Site};
-use super::camera::{CameraMode, Cameras, FAR, NEAR, Pose, shaken};
+use super::camera::{CameraMode, Cameras, FAR, NEAR, Pose, ground, shaken};
 use super::effects::Effects;
 use super::hud::{self, HudColors, HudInfo, HudLayout, RaceHud, Tone};
 use super::keymap::{Action, Keymap};
@@ -39,6 +39,7 @@ use crate::game::car::{CarId, Controls, Role};
 use crate::game::city::CityConfig;
 use crate::game::collision::ImpactTarget;
 use crate::game::input::{Control, InputState, KeyPhase, LegacyHold};
+use crate::game::math::Vec2;
 use crate::game::race::{Phase, RaceConfig, RaceEvent};
 use crate::game::{DT, GameEvent, ModeConfig, PLAYER, World, WorldConfig};
 
@@ -220,6 +221,8 @@ pub struct Racer {
     history: VecDeque<u64>,
     board_data: BoardData,
     camera_override: Option<Camera>,
+    /// The camera the last frame was drawn with.
+    drawn_camera: Option<Camera>,
 }
 
 impl Racer {
@@ -265,6 +268,7 @@ impl Racer {
             history: VecDeque::new(),
             board_data: BoardData::default(),
             camera_override: None,
+            drawn_camera: None,
         }
     }
 
@@ -390,6 +394,12 @@ impl Racer {
     #[must_use]
     pub fn sites(&self) -> &[Site] {
         &self.sites
+    }
+
+    /// The camera the last frame was drawn with (none before the first).
+    #[must_use]
+    pub const fn drawn_camera(&self) -> Option<Camera> {
+        self.drawn_camera
     }
 
     /// Draw with `camera` instead of the game's (for scripted views), or the game's again.
@@ -821,12 +831,8 @@ impl Racer {
     fn backdrop_camera(&self) -> Camera {
         let center = self.world.city().bounds.center();
         let angle = self.backdrop_time.mul_add(0.06, 0.7);
-        let eye = Vec3::new(
-            110.0f64.mul_add(libm::sin(angle), center.x),
-            48.0,
-            110.0f64.mul_add(libm::cos(angle), center.z),
-        );
-        Camera::new(eye, Vec3::new(center.x, 6.0, center.z))
+        let eye = center + Vec2::new(libm::sin(angle), libm::cos(angle)) * 110.0;
+        Camera::new(ground(eye, 48.0), ground(center, 6.0))
             .fov(60.0_f64.to_radians())
             .clip(NEAR, FAR)
     }
@@ -854,6 +860,7 @@ impl Racer {
                 time,
             )
         };
+        self.drawn_camera = Some(camera);
         let speed_lines = self.speed_lines(player.speed);
         let look = look::look(self.options.time, tick);
         self.update_boards();

@@ -1,10 +1,12 @@
 //! Ground-plane vector math for the game core.
 //!
-//! The world is a ground plane seen from above: `x` points east and `z` points north (a
-//! renderer places a ground point at `(x, 0, z)` with `y` up). Angles turn from `+x` toward
-//! `+z`, so heading 0 faces east and heading π/2 faces north; positive angular velocity turns
-//! the same way. Every transcendental goes through `libm`, so results are the same bits on
-//! every platform.
+//! The world is a ground plane seen from above: `x` points east and `z` points north. Angles
+//! turn from `+x` toward `+z` (counter-clockwise seen from above), so heading 0 faces east,
+//! heading π/2 faces north, and a quarter turn toward `+z` is a turn to the left; positive
+//! angular velocity turns the same way. A right-handed renderer with `y` up places a ground
+//! point at `(x, 0, −z)`: at `(x, 0, z)` it would draw the mirror image, left turns going
+//! right. Every transcendental goes through `libm`, so results are the same bits on every
+//! platform.
 
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 

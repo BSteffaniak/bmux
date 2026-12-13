@@ -11,6 +11,7 @@ use bmux_color::Rgb;
 use bmux_tui_components::raster3d::{PointLight, Sprite, Streak};
 use bmux_tui_components::world::Vec3;
 
+use super::camera::{flat, ground};
 use super::look::{Look, mix};
 use crate::game::car::CarId;
 use crate::game::collision::ImpactTarget;
@@ -51,7 +52,7 @@ pub enum Kind {
 pub struct Particle {
     /// What it is.
     pub kind: Kind,
-    /// Where it is.
+    /// Where it is, in the world (see [`ground`]).
     pub pos: Vec3,
     /// Where it was a step ago.
     pub prev: Vec3,
@@ -193,7 +194,7 @@ impl Effects {
             }
             self.sparks(impact.point, impact.normal, change);
             if change >= DEBRIS {
-                let pos = Vec3::new(impact.point.x, 1.0, impact.point.z);
+                let pos = ground(impact.point, 1.0);
                 self.spawn(Particle {
                     kind: Kind::Flash,
                     pos,
@@ -242,8 +243,8 @@ impl Effects {
             let speed = self.rng.range(3.0, change.mul_add(1.2, 6.0));
             let side = self.rng.range(-1.2, 1.2);
             let dir = (away + along * side).normalized();
-            let pos = Vec3::new(point.x, self.rng.range(0.25, 0.8), point.z);
-            let vel = Vec3::new(dir.x * speed, self.rng.range(1.5, 5.5), dir.z * speed);
+            let pos = ground(point, self.rng.range(0.25, 0.8));
+            let vel = flat(dir * speed) + Vec3::Y.scale(self.rng.range(1.5, 5.5));
             // 0.25 to 0.75 s.
             let life = 15 + self.rng.below(30);
             self.spawn(Particle {
@@ -265,8 +266,8 @@ impl Effects {
         for k in 0..count {
             let angle = self.rng.range(0.0, std::f64::consts::TAU);
             let spread = Vec2::from_angle(angle) * self.rng.range(0.5, 2.5) - normal * 1.5;
-            let pos = Vec3::new(point.x, self.rng.range(0.3, 0.9), point.z);
-            let vel = Vec3::new(spread.x, self.rng.range(1.5, 4.0), spread.z);
+            let pos = ground(point, self.rng.range(0.3, 0.9));
+            let vel = flat(spread) + Vec3::Y.scale(self.rng.range(1.5, 4.0));
             let color = if k % 3 == 2 {
                 Rgb::new(40, 40, 44)
             } else {
@@ -329,12 +330,13 @@ impl Effects {
             for wheel in wheels {
                 if self.rng.chance(chance) {
                     let drift = car.vel * 0.35;
-                    let pos = Vec3::new(wheel.x, 0.3, wheel.z);
-                    let vel = Vec3::new(
-                        drift.x + self.rng.range(-0.6, 0.6),
+                    let pos = ground(wheel, 0.3);
+                    let (east, rise, north) = (
+                        self.rng.range(-0.6, 0.6),
                         self.rng.range(0.3, 0.9),
-                        drift.z + self.rng.range(-0.6, 0.6),
+                        self.rng.range(-0.6, 0.6),
                     );
+                    let vel = flat(drift + Vec2::new(east, north)) + Vec3::Y.scale(rise);
                     // About 1.2 to 2 seconds.
                     let life = 70 + self.rng.below(50);
                     self.spawn(Particle {

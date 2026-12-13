@@ -88,11 +88,10 @@ impl Pose {
         }
     }
 
-    /// The unit vector it faces, in 3D.
+    /// The unit vector it faces, in the world.
     #[must_use]
     pub fn forward(self) -> Vec3 {
-        let forward = Vec2::from_angle(self.heading);
-        Vec3::new(forward.x, 0.0, forward.z)
+        flat(Vec2::from_angle(self.heading))
     }
 
     /// A point `ahead` metres in front of it, `up` metres above the ground.
@@ -102,10 +101,41 @@ impl Pose {
     }
 }
 
-/// A ground point `(x, z)` at height `y`.
+/// The world point of the game's ground point `point` at height `y`: `(x, y, −z)`.
+///
+/// This is the one mapping from the game to the 3D world (and, seen from above, the minimap).
+/// The game's ground plane turns from `+x` (east) toward `+z` (north), counter-clockwise seen
+/// from above, so a car's left ([`Car::left`]) is a quarter turn toward `+z`. The world
+/// (`raster3d`, `world::Camera`) is right-handed with `y` up: seen from above, `+z` lies a
+/// quarter turn clockwise from `+x`, to the right of a camera looking along `+x`. Placing the
+/// game's north on the world's `−z` keeps the turn the same way, so what is on a car's left in
+/// the game is on its left on screen; placing it on `+z` would draw the mirror image.
 #[must_use]
 pub const fn ground(point: Vec2, y: f64) -> Vec3 {
-    Vec3::new(point.x, y, point.z)
+    Vec3::new(point.x, y, -point.z)
+}
+
+/// The world direction of the game's ground direction `direction` (level, see [`ground`]).
+#[must_use]
+pub const fn flat(direction: Vec2) -> Vec3 {
+    ground(direction, 0.0)
+}
+
+/// The yaw (a `raster3d::Transform`'s, which turns a model's `+z` toward `+x`) that turns a
+/// model's front, `+z`, to the game's ground direction `direction`. A model seen from behind
+/// then has its `+x` on its left: in a right-handed world, `+z` forward and `y` up leave `−x`
+/// on the right.
+#[must_use]
+pub fn yaw_toward(direction: Vec2) -> f64 {
+    let direction = flat(direction);
+    libm::atan2(direction.x, direction.z)
+}
+
+/// The yaw that turns a model's front, `+z`, to the game's `heading` ([`yaw_toward`] its
+/// direction); a larger heading (a turn to the left) is a larger yaw.
+#[must_use]
+pub const fn heading_yaw(heading: f64) -> f64 {
+    heading + std::f64::consts::FRAC_PI_2
 }
 
 /// The chase camera: an eye pulled toward a point behind and above the car by a critically

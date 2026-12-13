@@ -29,15 +29,19 @@ use bmux_tui::frame::Frame;
 use bmux_tui::geometry::Rect;
 use bmux_tui::paint::PaintCx;
 use bmux_tui::terminal::Terminal;
-use bmux_tui_components::raster3d::Palette;
+use bmux_tui_components::raster3d::{Palette, Transform, View};
+use bmux_tui_components::world::{Camera, Vec3};
 
 use game::PLAYER;
+use game::car::Role;
+use game::city::{City, Lane, LaneKind, Road};
 use game::input::Control;
 use game::math::Vec2;
 use racer::app::Screen;
-use racer::camera::{CHASE_FOV, CameraMode, Pose};
+use racer::camera::{CHASE_FOV, CameraMode, Pose, flat, ground, heading_yaw};
 use racer::keymap::{Action, Keymap};
 use racer::look::{Access, TimeOfDay};
+use racer::minimap;
 use racer::scene3d::{Extras, FrameInput, Scene3d};
 use racer::{Options, Racer};
 
@@ -682,6 +686,189 @@ fn cameras_cycle() {
         game.racer.render(&mut PaintCx::new(&mut frame), SMALL);
         assert!(game.racer.scene().counts().raster.pixels_written > 1000);
     }
+}
+
+/// The longest road of `game`'s city: its number, itself, its direction, and its kerbside
+/// lane that runs along it.
+fn long_road(game: &Game) -> (u32, Road, Vec2, Lane) {
+    let city = game.racer.world().city();
+    let (number, road) = city
+        .roads
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.start.distance(a.end).total_cmp(&b.start.distance(b.end)))
+        .expect("a road");
+    let number = u32::try_from(number).expect("few roads");
+    let along = (road.end - road.start).normalized();
+    let lane = road_lanes(city, number)
+        .find(|lane| {
+            matches!(lane.kind, LaneKind::Road { index: 0, .. })
+                && lane.tangent(0.0).dot(along) > 0.99
+        })
+        .expect("a kerbside lane along the road")
+        .clone();
+    (number, road.clone(), along, lane)
+}
+
+/// The lanes of road `number`, both ways.
+fn road_lanes(city: &City, number: u32) -> impl Iterator<Item = &Lane> {
+    city.lanes
+        .iter()
+        .filter(move |lane| matches!(lane.kind, LaneKind::Road { road, .. } if road == number))
+}
+
+/// The pixel `point` projects to through `camera` over [`AREA`] (half blocks), if in front.
+fn on_screen(camera: &Camera, point: Vec3) -> Option<[f64; 2]> {
+    View::new(camera, AREA.size(), 2.0).and_then(|view| view.project(point))
+}
+
+/// The game's left is the screen's left: holding Left turns the car's heading toward `+z` in
+/// the game (the core's convention), and on screen the car's nose swings left of its tail
+/// while the world ahead swings right; on the minimap the same point ends up to the right of
+/// the car's heading too.
+#[test]
+fn left_turns_left_on_screen_and_on_the_map() {
+    let mut game = Game::kitty(free_roam());
+    let (_, _, along, lane) = long_road(&game);
+    game.racer
+        .world_mut()
+        .place_car(PLAYER, lane.point(10.0), along.angle(), 14.0);
+    game.racer.snap_camera();
+    game.press(KeyCode::Char('w'));
+    game.run(2);
+    let _ = render(&mut game, AREA);
+    let before = game.racer.drawn_camera().expect("a camera");
+    let player = game.racer.world().player().clone();
+    // A fixed point 40 m straight ahead, near the middle of the view.
+    let landmark = player.pos + player.forward() * 40.0;
+    let [start_x, _] = on_screen(&before, ground(landmark, 1.0)).expect("ahead");
+    let middle = f64::from(AREA.width) / 2.0;
+    assert!((start_x - middle).abs() < 8.0, "landmark at {start_x}");
+
+    game.press(KeyCode::Left);
+    game.run(12);
+    let _ = render(&mut game, AREA);
+    let turned = game.racer.world().player().heading - player.heading;
+    assert!(turned > 0.15, "the core turns left, toward +z: {turned}");
+    let after = game.racer.drawn_camera().expect("a camera");
+    let [end_x, _] = on_screen(&after, ground(landmark, 1.0)).expect("still ahead");
+    assert!(
+        end_x > start_x + 4.0,
+        "turning left swings the world right: {start_x} -> {end_x}"
+    );
+    // The car's body as the scene places it (its model's front is +z): nose left of tail.
+    let pose = game.racer.drawn_cars()[0].pose;
+    for heading in [0.0, 1.0, -2.5, pose.heading] {
+        let front = Transform::IDENTITY
+            .yawed(heading_yaw(heading))
+            .affine()
+            .apply_vector(Vec3::Z);
+        assert!((front - flat(Vec2::from_angle(heading))).length() < 1e-12);
+    }
+    let body = Transform::at(ground(pose.pos, 0.6))
+        .yawed(heading_yaw(pose.heading))
+        .affine();
+    let [nose, _] = on_screen(&after, body.apply(Vec3::Z.scale(2.0))).expect("in view");
+    let [tail, _] = on_screen(&after, body.apply(Vec3::Z.scale(-2.0))).expect("in view");
+    assert!(nose < tail - 1.0, "nose {nose}, tail {tail}");
+    // On the map (its y down), the landmark is now to the right of the car's heading.
+    let (cx, cy) = minimap::on_plane(pose.pos);
+    let (hx, hy) = minimap::on_plane(pose.pos + Vec2::from_angle(pose.heading));
+    let (lx, ly) = minimap::on_plane(landmark);
+    let side = (hx - cx).mul_add(ly - cy, -((hy - cy) * (lx - cx)));
+    assert!(
+        side > 0.0,
+        "the landmark is right of the heading on the map: {side}"
+    );
+}
+
+/// Traffic keeps right, as the core lays its lanes out, and the driver sees it so: from the
+/// kerbside lane of a road, every lane running the same way is drawn right of the centre line
+/// and every lane running the other way left of it, and an oncoming car is drawn on the left.
+#[test]
+fn traffic_drives_on_the_right_of_the_drivers_view() {
+    let mut game = Game::kitty(free_roam());
+    let (number, road, along, lane) = long_road(&game);
+    let city = game.racer.world().city().clone();
+    let ahead = road.start + along * 40.0;
+    // A traffic car in the kerbside lane the other way, coming at the player 40 m ahead.
+    let other = road_lanes(&city, number)
+        .find(|other| {
+            matches!(other.kind, LaneKind::Road { index: 0, .. })
+                && other.tangent(0.0).dot(along) < -0.99
+        })
+        .expect("a kerbside lane the other way");
+    let towards = other.tangent(0.0);
+    let oncoming_at = other.point((ahead - other.point(0.0)).dot(towards));
+    let oncoming = game
+        .racer
+        .world()
+        .cars()
+        .iter()
+        .find(|car| car.role == Role::Traffic)
+        .expect("traffic")
+        .id;
+    let world = game.racer.world_mut();
+    world.place_car(PLAYER, lane.point(8.0), along.angle(), 0.0);
+    world.place_car(oncoming, oncoming_at, towards.angle(), 0.0);
+    game.racer.snap_camera();
+    game.run(1);
+    let _ = render(&mut game, AREA);
+    let camera = game.racer.drawn_camera().expect("a camera");
+    let [centre, _] = on_screen(&camera, ground(ahead, 0.0)).expect("ahead");
+    let (mut same, mut opposite) = (0, 0);
+    for candidate in road_lanes(&city, number) {
+        let start = candidate.point(0.0);
+        let tangent = candidate.tangent(0.0);
+        let point = start + tangent * (ahead - start).dot(tangent);
+        let [x, _] = on_screen(&camera, ground(point, 0.0)).expect("ahead");
+        if tangent.dot(along) > 0.0 {
+            same += 1;
+            assert!(
+                x > centre + 1.0,
+                "a lane our way at {x}, the centre line at {centre}"
+            );
+        } else {
+            opposite += 1;
+            assert!(
+                x < centre - 1.0,
+                "a lane the other way at {x}, the centre line at {centre}"
+            );
+        }
+    }
+    assert!(
+        same > 0 && opposite > 0,
+        "{same} lanes our way, {opposite} the other"
+    );
+    // The oncoming car is drawn left of the centre line: the nearest thing at its pixel is
+    // its body, at its depth.
+    let drawn = game
+        .racer
+        .drawn_cars()
+        .iter()
+        .find(|car| car.id == oncoming)
+        .expect("the oncoming car is drawn")
+        .pose;
+    let middle = ground(drawn.pos, 0.8);
+    let [x, y] = on_screen(&camera, middle).expect("ahead");
+    assert!(
+        x < centre - 1.0,
+        "the oncoming car at {x}, the centre line at {centre}"
+    );
+    let basis = camera.basis().expect("a basis");
+    let depth = (middle - camera.eye).dot(basis.forward);
+    // Whole pixels: the projection is on screen, well inside the buffer.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let drawn_depth = game
+        .racer
+        .scene()
+        .frame()
+        .depth(x as u16, y as u16)
+        .expect("something drawn there");
+    assert!(
+        (drawn_depth - depth).abs() < 1.5,
+        "the car's body ({depth} m) is what is drawn there ({drawn_depth} m)"
+    );
 }
 
 /// The controls a scripted driver wants: which of throttle, brake, left and right to hold.

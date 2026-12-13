@@ -31,7 +31,7 @@ use bmux_tui_components::raster3d::{
 use bmux_tui_components::world::{Camera, Vec3, World, WorldLayout};
 
 use super::boards::{BOARD_BASE, Site, board_size};
-use super::camera::{Pose, ground};
+use super::camera::{Pose, flat, ground, heading_yaw, yaw_toward};
 use super::effects::{Effects, ParticleDraws, SKID_LIFE};
 use super::look::{Access, DAY, Look, high_contrast};
 use crate::game::car::{CarId, Role};
@@ -308,11 +308,12 @@ impl Scene3d {
         let bounds = city.bounds.inflate(600.0);
         let ground_mesh = Mesh::quad(
             [
-                Vec3::new(bounds.min.x, -0.03, bounds.max.z),
-                Vec3::new(bounds.max.x, -0.03, bounds.max.z),
-                Vec3::new(bounds.max.x, -0.03, bounds.min.z),
-                Vec3::new(bounds.min.x, -0.03, bounds.min.z),
-            ],
+                Vec2::new(bounds.min.x, bounds.min.z),
+                Vec2::new(bounds.max.x, bounds.min.z),
+                Vec2::new(bounds.max.x, bounds.max.z),
+                Vec2::new(bounds.min.x, bounds.max.z),
+            ]
+            .map(|corner| ground(corner, -0.03)),
             GRASS,
         );
         let gates = route.map_or_else(Vec::new, |route| {
@@ -739,7 +740,7 @@ impl Scene3d {
                 continue;
             }
             let along = (skid.to - skid.from).normalized();
-            let side = Vec3::new(-along.z, 0.0, along.x).scale(0.11);
+            let side = flat(along.perp()).scale(0.11);
             let (from, to) = (ground(skid.from, 0.0), ground(skid.to, 0.0));
             // Ages below a few thousand ticks: exact in a double.
             #[allow(clippy::cast_precision_loss)]
@@ -876,7 +877,7 @@ impl Scene3d {
         environment: &Environment,
     ) {
         let model = self.model(car.size);
-        let yaw = std::f64::consts::FRAC_PI_2 - car.pose.heading;
+        let yaw = heading_yaw(car.pose.heading);
         let damage = car.damage.clamp(0.0, 1.0);
         // Dents: a wrecked car sits lower and leans.
         let lean = if car.id.0.is_multiple_of(2) {
@@ -955,9 +956,10 @@ impl Scene3d {
             let pos = car.pose.pos
                 + forward * (end * length * 0.32)
                 + right * (side * width.mul_add(0.5, -0.12));
+            // A wheel turned left (a positive angle) turns the yaw the same way as a left turn.
             let steer = if end > 0.0 { car.wheel_angle } else { 0.0 };
             let wheel = Transform::at(ground(pos, WHEEL_RADIUS))
-                .rotated(yaw - steer, 0.0, std::f64::consts::FRAC_PI_2)
+                .rotated(yaw + steer, 0.0, std::f64::consts::FRAC_PI_2)
                 .affine();
             self.raster.draw(
                 &mut self.frame,
@@ -997,7 +999,7 @@ impl Scene3d {
 
     fn draw_ghost(&mut self, ghost: Pose, view: &View, environment: &Environment) {
         let model = self.model(GHOST_SIZE);
-        let yaw = std::f64::consts::FRAC_PI_2 - ghost.heading;
+        let yaw = heading_yaw(ghost.heading);
         let instance = Instance::new(Transform::at(ground(ghost.pos, 0.0)).yawed(yaw).affine())
             .tinted(Rgb::new(170, 220, 255));
         // A screen door: every other pixel or so, so the road and cars show through it.
@@ -1104,10 +1106,12 @@ impl Shade {
         contrast: bool,
     ) -> Self {
         // The column a star at a fixed heading lands on shifts by the turn times the focal
-        // length; rounding makes it whole. A heading of a few radians times a focal length of
-        // a few hundred pixels.
+        // length; rounding makes it whole. The heading (`atan2(x, z)`) grows as the camera
+        // turns left, which carries the stars right: a star drawn from sky column `x + shift`
+        // moves right as `shift` falls. A heading of a few radians times a focal length of a
+        // few hundred pixels.
         #[allow(clippy::cast_possible_truncation)]
-        let shift = (sky.heading * sky.focal / f64::from(density[0].max(1))).round() as i64;
+        let shift = (-sky.heading * sky.focal / f64::from(density[0].max(1))).round() as i64;
         Self {
             sky: *sky,
             horizon,
@@ -1411,7 +1415,7 @@ fn build_statics(city: &City) -> (Vec<Mesh>, Vec<Static>) {
         });
     }
     for item in &city.lamps {
-        let yaw = libm::atan2(item.facing.x, item.facing.z);
+        let yaw = yaw_toward(item.facing);
         let instance = Instance::new(
             Transform::at(ground(item.pos, 0.0))
                 .yawed(yaw)
@@ -1548,18 +1552,28 @@ const fn faces(side: Rgb, top: Rgb) -> [Rgb; 6] {
 /// A flat strip on the ground from `a` to `b`, `half_width` to each side, at height `y`, facing
 /// up.
 fn strip(mesh: &mut Mesh, a: Vec2, b: Vec2, half_width: f64, y: f64, color: Rgb) {
-    let side = (b - a).normalized().perp() * half_width;
-    let corners = [a + side, b + side, b - side, a - side].map(|point| ground(point, y));
+    // Counter-clockwise seen from above in the world: its right side first.
+    let right = -(b - a).normalized().perp() * half_width;
+    let corners = [a + right, b + right, b - right, a - right].map(|point| ground(point, y));
     mesh.push_quad(corners, color);
 }
 
-/// The four walls of an axis-aligned box between heights `y0` and `y1`.
+/// The world corners (least, greatest) of the axis-aligned box over the ground rectangle
+/// `min`..`max` between heights `y0` and `y1` ([`ground`] turns the game's `z` around, so its
+/// least `z` comes from `max`).
+fn ground_box(min: Vec2, max: Vec2, y0: f64, y1: f64) -> (Vec3, Vec3) {
+    (Vec3::new(min.x, y0, -max.z), Vec3::new(max.x, y1, -min.z))
+}
+
+/// The four walls of the box over the ground rectangle `min`..`max` between heights `y0` and
+/// `y1`.
 fn push_walls(mesh: &mut Mesh, min: Vec2, max: Vec2, y0: f64, y1: f64, color: Rgb) {
+    let (low, high) = ground_box(min, max, y0, y1);
     let corner = |x: bool, y: bool, z: bool| {
         Vec3::new(
-            if x { max.x } else { min.x },
-            if y { y1 } else { y0 },
-            if z { max.z } else { min.z },
+            if x { high.x } else { low.x },
+            if y { high.y } else { low.y },
+            if z { high.z } else { low.z },
         )
     };
     let (t, f) = (true, false);
@@ -1603,7 +1617,9 @@ fn push_turned_box(
     side: Rgb,
     top: Rgb,
 ) {
-    let across = axis.perp();
+    // Its local `z` is the right of `axis`: in the world, `axis`, up and its right turn as `x`,
+    // `y` and `z` do, so the faces below keep their winding.
+    let across = -axis.perp();
     let corner = |x: bool, y: bool, z: bool| {
         let point = center
             + axis * if x { half.x } else { -half.x }
@@ -1668,11 +1684,8 @@ fn push_turned_box(
 fn block_mesh(city: &City, block: &crate::game::city::Block) -> Mesh {
     let mut mesh = Mesh::new();
     let area = block.area;
-    mesh.push_cuboid(
-        Vec3::new(area.min.x, -0.05, area.min.z),
-        Vec3::new(area.max.x, 0.15, area.max.z),
-        faces(KERB_SIDE, KERB_TOP),
-    );
+    let (low, high) = ground_box(area.min, area.max, -0.05, 0.15);
+    mesh.push_cuboid(low, high, faces(KERB_SIDE, KERB_TOP));
     let lot = block.lot;
     let color = match block.kind {
         crate::game::city::BlockKind::Park => PARK,
@@ -1756,9 +1769,10 @@ fn push_building(mesh: &mut Mesh, building: &Building) {
     );
     if height > 28.0 {
         let half = building.footprint.half() * 0.35;
+        let (low, high) = ground_box(middle - half, middle + half, height, height + 3.0);
         mesh.push_cuboid(
-            Vec3::new(middle.x - half.x, height, middle.z - half.z),
-            Vec3::new(middle.x + half.x, height + 3.0, middle.z + half.z),
+            low,
+            high,
             faces(Rgb::new(130, 132, 136), Rgb::new(110, 112, 116)),
         );
     }
@@ -1799,9 +1813,10 @@ fn push_building_far(mesh: &mut Mesh, building: &Building) {
     );
     if height > 28.0 {
         let half = building.footprint.half() * 0.35;
+        let (low, high) = ground_box(middle - half, middle + half, height, height + 3.0);
         mesh.push_cuboid(
-            Vec3::new(middle.x - half.x, height, middle.z - half.z),
-            Vec3::new(middle.x + half.x, height + 3.0, middle.z + half.z),
+            low,
+            high,
             faces(Rgb::new(130, 132, 136), Rgb::new(110, 112, 116)),
         );
     }
@@ -2316,7 +2331,8 @@ impl Light {
 }
 
 /// A lit rectangle on a wall from `start` running along `along`, between `from` and `to`
-/// metres along it and the heights `y`, facing out (to the right of `along` seen from above).
+/// metres along it and the heights `y`, facing out (to the left of `along`, the way
+/// `along.perp()` points).
 fn push_run(
     mesh: &mut Mesh,
     start: Vec2,
@@ -2330,12 +2346,13 @@ fn push_run(
         return;
     }
     let (a, b) = (start + along * from, start + along * to);
+    // Counter-clockwise seen from its left in the world.
     mesh.push_quad(
         [
-            ground(a, y.0),
             ground(b, y.0),
-            ground(b, y.1),
+            ground(a, y.0),
             ground(a, y.1),
+            ground(b, y.1),
         ],
         color,
     );

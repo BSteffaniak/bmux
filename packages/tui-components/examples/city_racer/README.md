@@ -72,9 +72,12 @@ same files with `#[path]`, as the other showcases share their scenes.
 ### Coordinates and time
 
 The world is a ground plane: `x` points east and `z` points north, in metres.
-A renderer places a ground point at `(x, 0, z)` with `y` up. Angles turn from
-`+x` toward `+z`, so heading 0 faces east; positive yaw rate turns the same
-way. `World::step` advances one fixed step of `DT` (1/60 s) with the player's
+Angles turn from `+x` toward `+z` (counter-clockwise seen from above), so
+heading 0 faces east and a quarter turn toward `+z` is a left turn; positive yaw
+rate turns the same way. A right-handed renderer with `y` up places a ground
+point at `(x, 0, −z)` (`racer::camera::ground`): at `(x, 0, z)` it would draw
+the mirror image, left turns going right and traffic keeping left.
+`World::step` advances one fixed step of `DT` (1/60 s) with the player's
 `Controls`; a renderer interpolates between steps if it draws faster.
 
 ### Determinism

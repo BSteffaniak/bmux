@@ -26,6 +26,7 @@ use bmux_tui_components::progress_bar::{
 use bmux_tui_components::sparkline::{SparklineComponent, SparklinePolicy, SparklineStyles};
 use bmux_tui_components::world::{Placement, Surface, SurfaceId, Vec3, World};
 
+use super::camera::{flat, ground};
 use super::font;
 use crate::game::city::{City, Route};
 use crate::game::math::Vec2;
@@ -209,10 +210,12 @@ pub fn sites(city: &City, route: Option<&Route>, start: Vec2) -> Vec<Site> {
         .into_iter()
         .zip(kinds)
         .filter_map(|((point, travel), kind)| {
-            let out = Vec3::new(-travel.x, 0.0, -travel.z);
+            // It faces back along `travel`; its columns run to the right of a driver facing
+            // it, so its text reads left to right.
+            let out = flat(-travel);
             let right = Vec3::Y.cross(out);
             let placement = Placement::new(
-                Vec3::new(point.x, height.mul_add(0.5, BOARD_BASE), point.z),
+                ground(point, height.mul_add(0.5, BOARD_BASE)),
                 right,
                 Vec3::Y,
                 column,

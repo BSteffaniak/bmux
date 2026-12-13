@@ -4,8 +4,9 @@
 //! player selected (highlighted and labelled), rivals in their paint, the next gate marked.
 //!
 //! The plane's units are metres east and half-metres south (a cell is twice as tall as it is
-//! wide, so the city keeps its shape). The large map shows more of the city and the plane's
-//! shaded overview of the whole of it.
+//! wide, so the city keeps its shape): the 3D world seen from above with north up, through the
+//! same mapping ([`ground`]), so a turn to the left on screen is a turn to the left on the map.
+//! The large map shows more of the city and the plane's shaded overview of the whole of it.
 
 use std::borrow::Cow;
 
@@ -21,6 +22,7 @@ use bmux_tui_components::plane::{
 };
 use bmux_tui_components::theme::ComponentTheme;
 
+use super::camera::ground;
 use super::scene3d::{CarDraw, paint_of};
 use crate::game::car::Role;
 use crate::game::city::{BlockKind, City, Route};
@@ -31,9 +33,11 @@ const CAR_ITEMS: u64 = 1_000;
 /// The id of the next gate's item.
 const GATE_ITEM: u64 = 1;
 
-/// A ground point on the plane.
-fn on_plane(point: Vec2) -> (f64, f64) {
-    (point.x, -point.z * 0.5)
+/// A ground point on the plane: its world point seen from above, the world's `+x` (east) to
+/// the right and `+z` (south) down.
+pub fn on_plane(point: Vec2) -> (f64, f64) {
+    let world = ground(point, 0.0);
+    (world.x, world.z * 0.5)
 }
 
 /// A straight connector's route and the two points it joins.
