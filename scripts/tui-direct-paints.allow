@@ -92,6 +92,11 @@ packages/tui-components/src/plane/live.rs: content.body.paint(&body.node, cx);
 # layout as its only child, and its entry covers the component.
 packages/tui-components/src/world/scene.rs: element.paint(&body.node, cx);
 
+# raster3d's pixel buffer, which is not a component: `SurfaceRaster::paint` writes it as cells
+# (changing every frame the scene moves) before drawing legible surfaces' pictures over it; the
+# surfaces' pictures themselves are recorded through the cache.
+packages/tui-components/src/raster3d/surfaces.rs: frame.paint(cx, i32::from(viewport.x), i64::from(viewport.y), options);
+
 # Component hosts outside the TUI layers (the plugin host's component viewport, the plugin UI's
 # element tree, the presenter and its runtime, and plugins).
 

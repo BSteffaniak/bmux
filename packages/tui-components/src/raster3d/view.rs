@@ -46,8 +46,10 @@ impl Plane {
 ///
 /// The lens is [`crate::world::Lens`] over the pixel grid (`width × 2 · rows` pixels, each
 /// `cell_aspect / 2` times as tall as wide): the world's field-of-view and principal-point
-/// conventions at twice the vertical resolution. Camera space is `x` right, `y` up and `z`
-/// along the view direction; pixel `(px, py)` is sampled at its centre `(px + 0.5, py + 0.5)`.
+/// conventions at twice the vertical resolution, with the principal point on the pixel row
+/// of the world's (`2 · floor(rows / 2)`), so pixel row `2 · r` begins where the world draws
+/// cell row `r`. Camera space is `x` right, `y` up and `z` along the view direction; pixel
+/// `(px, py)` is sampled at its centre `(px + 0.5, py + 0.5)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct View {
     lens: Lens,
@@ -66,7 +68,11 @@ impl View {
     pub fn new(camera: &Camera, cells: Size, cell_aspect: f64) -> Option<Self> {
         let height = cells.height.checked_mul(2)?;
         let width = cells.width;
-        let lens = Lens::new(camera, Size::new(width, height), cell_aspect / 2.0)?;
+        let mut lens = Lens::new(camera, Size::new(width, height), cell_aspect / 2.0)?;
+        // The world's lens puts the principal point on the whole cell row `floor(rows / 2)`:
+        // pixel row twice that (for an odd number of rows, one pixel above the buffer's middle),
+        // so a world surface's cells land on exactly the pixels under them.
+        lens.cy = f64::from(cells.height / 2) * 2.0;
         let (w, h) = (f64::from(width), f64::from(height));
         let (fx, fy, cx, cy) = (lens.fx, lens.fy, lens.cx, lens.cy);
         let near = lens.camera.near;

@@ -4,6 +4,7 @@ use bmux_color::Rgb;
 
 use super::frame::FrameBuffer;
 use super::mesh::{Material, Mesh, Shading, Triangle};
+use super::texture::{Texture, TextureMaterial, TexturedQuad, Wrap};
 use super::transform::{Affine, transform_normal};
 use super::view::{Containment, Environment, Plane, View};
 use crate::world::Vec3;
@@ -263,19 +264,7 @@ impl Rasterizer {
         polygon: &[ClipVertex],
         flat: Option<Rgb>,
     ) {
-        let lens = view.lens();
-        let mut screen = [ScreenVertex::default(); MAX_CLIPPED];
-        for (out, vertex) in screen.iter_mut().zip(polygon) {
-            let [right, up, depth] = vertex.position;
-            // Clipping keeps the depth at least the near distance, which is positive.
-            let inverse = 1.0 / depth;
-            *out = ScreenVertex {
-                x: (lens.fx * right).mul_add(inverse, lens.cx),
-                y: (-lens.fy * up).mul_add(inverse, lens.cy),
-                inverse_depth: inverse,
-                color: vertex.color.map(|channel| channel * inverse),
-            };
-        }
+        let screen = project_polygon(view, polygon);
         for index in 1..polygon.len().saturating_sub(1) {
             self.stats.triangles_rasterized += 1;
             self.stats.pixels_written +=
@@ -384,11 +373,280 @@ impl Rasterizer {
         true
     }
 
+    /// Draw `texture` on `quad` into `frame` with a depth test, writing `tag` into every pixel
+    /// it shows ([`FrameBuffer::tag`]; use a tag other than `0`, which meshes and the sky
+    /// write, to tell the quad's pixels apart).
+    ///
+    /// The quad is culled whole when its bounding sphere lies outside the frustum, and each of
+    /// its two triangles is culled, clipped and filled as a mesh triangle is, with texture
+    /// coordinates interpolated with perspective in place of colours and the nearest texel
+    /// sampled per pixel. A transparent texel writes nothing (not even depth), so what lies
+    /// behind shows through. `material` lights it (or not), decides whether its back is drawn
+    /// and how far its coordinates wrap, and biases its depth (see [`TextureMaterial`]).
+    ///
+    /// `view` should be the one given to [`Self::begin`], as for [`Self::draw`].
+    #[allow(clippy::too_many_arguments)] // One draw's target, scene, geometry and look.
+    pub fn draw_textured(
+        &mut self,
+        frame: &mut FrameBuffer,
+        view: &View,
+        environment: &Environment,
+        quad: &TexturedQuad,
+        texture: &Texture,
+        material: &TextureMaterial,
+        tag: u32,
+    ) {
+        if frame.pixels() != view.pixels() {
+            frame.resize(view.cells());
+            frame.clear(environment.sky);
+        }
+        let corners = quad.corners;
+        if !corners.iter().all(|corner| corner.is_finite()) || texture.size().width == 0 {
+            return;
+        }
+        let center = corners
+            .iter()
+            .fold(Vec3::ZERO, |sum, corner| sum.add_scaled(*corner, 0.25));
+        let radius = corners
+            .iter()
+            .map(|corner| (*corner - center).length())
+            .fold(0.0, f64::max);
+        let containment = view.sphere_test(center, radius);
+        if containment == Containment::Outside {
+            self.stats.instances_culled += 1;
+            return;
+        }
+        self.stats.instances_drawn += 1;
+        let setup = QuadSetup {
+            light: Light::new(environment),
+            emissive: if material.emissive.is_finite() {
+                material.emissive.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            bias: if material.depth_bias.is_finite() {
+                material.depth_bias.max(0.0)
+            } else {
+                0.0
+            },
+            eye: view.camera().eye,
+            camera: corners.map(|corner| view.to_camera(corner)),
+            containment,
+        };
+        for indices in [[0, 1, 2], [0, 2, 3]] {
+            self.stats.triangles_submitted += 1;
+            if !self.textured_triangle(frame, view, quad, texture, material, &setup, indices, tag) {
+                self.stats.triangles_culled += 1;
+            }
+        }
+    }
+
+    /// Cull, light, clip and fill one triangle of a textured quad; false when it was culled.
+    #[allow(clippy::too_many_arguments)] // One triangle of one draw_textured call.
+    fn textured_triangle(
+        &mut self,
+        frame: &mut FrameBuffer,
+        view: &View,
+        quad: &TexturedQuad,
+        texture: &Texture,
+        material: &TextureMaterial,
+        setup: &QuadSetup,
+        indices: [usize; 3],
+        tag: u32,
+    ) -> bool {
+        let [first, second, third] = indices.map(|index| quad.corners[index]);
+        // Front faces turn clockwise as seen (top-left, top-right, bottom-right).
+        let Some(mut normal) = (third - first).cross(second - first).normalized() else {
+            return false;
+        };
+        if normal.dot(first - setup.eye) >= 0.0 {
+            if !material.two_sided {
+                return false;
+            }
+            normal = -normal;
+        }
+        let factor = match material.shading {
+            Shading::Unlit => [1.0; 3],
+            Shading::Flat | Shading::Gouraud => setup.light.shade([1.0; 3], normal, setup.emissive),
+        };
+        let camera = &setup.camera;
+        let mut polygon = [ClipVertex::default(); MAX_CLIPPED];
+        for (out, index) in polygon.iter_mut().zip(indices) {
+            let uv = quad.uv[index];
+            *out = ClipVertex {
+                position: camera[index],
+                color: [uv[0], uv[1], 0.0],
+            };
+        }
+        let mut crossing = false;
+        if setup.containment != Containment::Inside {
+            for plane in view.planes() {
+                let outside = indices
+                    .iter()
+                    .filter(|&&index| plane.distance(camera[index]) < 0.0)
+                    .count();
+                if outside == 3 {
+                    return false;
+                }
+                crossing |= outside > 0;
+            }
+        }
+        let mut count = 3;
+        if crossing {
+            self.stats.triangles_clipped += 1;
+            count = clip_polygon(&mut polygon, count, view.planes());
+            if count < 3 {
+                return false;
+            }
+        }
+        let screen = project_polygon(view, &polygon[..count]);
+        for index in 1..count - 1 {
+            let vertices = [screen[0], screen[index], screen[index + 1]];
+            let fill = TexturedFill {
+                texture,
+                wrap: material.wrap,
+                factor,
+                scale: 1.0 + setup.bias,
+                // Two coplanar triangles snapped differently disagree about `1 / z` by up to its
+                // change over a fraction of a pixel; a biased quad clears that too.
+                offset: if setup.bias > 0.0 {
+                    depth_slope(&vertices) / 64.0
+                } else {
+                    0.0
+                },
+                tag,
+            };
+            self.stats.triangles_rasterized += 1;
+            self.stats.pixels_written += fill_textured(frame, vertices, &fill);
+        }
+        true
+    }
+
     /// Finish a frame: mix every covered pixel toward the sky by the environment's fog at its
     /// depth (once per pixel, whatever was drawn over it).
     pub fn finish(&mut self, frame: &mut FrameBuffer, environment: &Environment) {
         apply_fog(frame, environment);
     }
+}
+
+/// Project a clipped polygon: pixel positions, `1 / z`, and attributes over `z`.
+fn project_polygon(view: &View, polygon: &[ClipVertex]) -> [ScreenVertex; MAX_CLIPPED] {
+    let lens = view.lens();
+    let mut screen = [ScreenVertex::default(); MAX_CLIPPED];
+    for (out, vertex) in screen.iter_mut().zip(polygon) {
+        let [right, up, depth] = vertex.position;
+        // Clipping keeps the depth at least the near distance, which is positive.
+        let inverse = 1.0 / depth;
+        *out = ScreenVertex {
+            x: (lens.fx * right).mul_add(inverse, lens.cx),
+            y: (-lens.fy * up).mul_add(inverse, lens.cy),
+            inverse_depth: inverse,
+            color: vertex.color.map(|channel| channel * inverse),
+        };
+    }
+    screen
+}
+
+/// How fast `1 / z` changes across a projected triangle: the sum of its gradient's absolute
+/// components, per pixel (`0` for a degenerate triangle).
+fn depth_slope(vertices: &[ScreenVertex; 3]) -> f64 {
+    let [a, b, c] = vertices;
+    let (dx1, dy1, di1) = (b.x - a.x, b.y - a.y, b.inverse_depth - a.inverse_depth);
+    let (dx2, dy2, di2) = (c.x - a.x, c.y - a.y, c.inverse_depth - a.inverse_depth);
+    let determinant = dx1.mul_add(dy2, -(dx2 * dy1));
+    if determinant == 0.0 || !determinant.is_finite() {
+        return 0.0;
+    }
+    let along_x = di1.mul_add(dy2, -(di2 * dy1)) / determinant;
+    let along_y = di2.mul_add(dx1, -(di1 * dx2)) / determinant;
+    let slope = along_x.abs() + along_y.abs();
+    if slope.is_finite() { slope } else { 0.0 }
+}
+
+/// What both triangles of a textured quad share.
+struct QuadSetup {
+    light: Light,
+    emissive: f64,
+    /// The material's depth bias, sanitized.
+    bias: f64,
+    eye: Vec3,
+    /// The corners in camera space.
+    camera: [[f64; 3]; 4],
+    containment: Containment,
+}
+
+/// What every pixel of a textured triangle shares.
+struct TexturedFill<'t> {
+    texture: &'t Texture,
+    wrap: Wrap,
+    /// The light per channel, multiplied into each texel.
+    factor: [f64; 3],
+    /// The factor `1 / z` is multiplied by for the depth test, and what is added after.
+    scale: f64,
+    offset: f64,
+    tag: u32,
+}
+
+/// Fill a projected triangle whose attributes are texture coordinates `(u, v)` with its
+/// texels, with a depth test; transparent texels write nothing. Returns the pixels written.
+fn fill_textured(
+    frame: &mut FrameBuffer,
+    vertices: [ScreenVertex; 3],
+    fill: &TexturedFill<'_>,
+) -> u64 {
+    let Some(triangle) = FixedTriangle::snap(vertices.map(|vertex| [vertex.x, vertex.y])) else {
+        return 0;
+    };
+    let size = frame.pixels();
+    let width = usize::from(size.width);
+    let mut written = 0;
+    let depth = vertices.map(|vertex| vertex.inverse_depth);
+    let uv = vertices.map(|vertex| [vertex.color[0], vertex.color[1]]);
+    let FrameBuffer {
+        color: frame_color,
+        depth: frame_depth,
+        tags: frame_tags,
+        ..
+    } = frame;
+    cover(triangle, size.width, size.height, |x, y, weights, area| {
+        #[allow(clippy::cast_precision_loss)] // Weights and areas are far below 2^52.
+        let (w0, w1, w2, scale) = (
+            weights[0] as f64,
+            weights[1] as f64,
+            weights[2] as f64,
+            1.0 / area as f64,
+        );
+        let inverse = w0.mul_add(depth[0], w1.mul_add(depth[1], w2 * depth[2])) * scale;
+        let biased = inverse.mul_add(fill.scale, fill.offset);
+        let index = usize::from(y) * width + usize::from(x);
+        let Some(stored) = frame_depth.get_mut(index) else {
+            return;
+        };
+        if biased <= *stored {
+            return;
+        }
+        let z = 1.0 / inverse;
+        let [u, v] = [0, 1].map(|axis| {
+            w0.mul_add(uv[0][axis], w1.mul_add(uv[1][axis], w2 * uv[2][axis])) * scale * z
+        });
+        let Some(texel) = fill.texture.sample(u, v, fill.wrap) else {
+            return;
+        };
+        *stored = biased;
+        let color = to_rgb([
+            f64::from(texel.r) * fill.factor[0],
+            f64::from(texel.g) * fill.factor[1],
+            f64::from(texel.b) * fill.factor[2],
+        ]);
+        if let Some(pixel) = frame_color.get_mut(index) {
+            *pixel = color;
+        }
+        if let Some(pixel_tag) = frame_tags.get_mut(index) {
+            *pixel_tag = fill.tag;
+        }
+        written += 1;
+    });
+    written
 }
 
 /// Mix every covered pixel toward the sky by the fog at its depth.
@@ -633,6 +891,7 @@ fn fill(frame: &mut FrameBuffer, vertices: [ScreenVertex; 3], flat: Option<Rgb>)
     let FrameBuffer {
         color: frame_color,
         depth: frame_depth,
+        tags: frame_tags,
         ..
     } = frame;
     cover(triangle, size.width, size.height, |x, y, weights, area| {
@@ -664,6 +923,9 @@ fn fill(frame: &mut FrameBuffer, vertices: [ScreenVertex; 3], flat: Option<Rgb>)
         });
         if let Some(pixel) = frame_color.get_mut(index) {
             *pixel = color;
+        }
+        if let Some(tag) = frame_tags.get_mut(index) {
+            *tag = 0;
         }
         written += 1;
     });

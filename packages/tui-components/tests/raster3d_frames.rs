@@ -1,7 +1,9 @@
 //! Frame snapshots of solid 3D scenes drawn by `raster3d` and painted as half blocks: a street
 //! of boxes, interpenetrating meshes, a ground crossing the near plane, the quantized palette,
-//! and a HUD painted over the scene. Each scene also replays from its picture and through the
-//! picture cache exactly as it paints.
+//! a HUD painted over the scene, world surfaces drawn into the depth buffer (a sign behind a
+//! post, a see-through sign over the road and a crossing painted on it), and a surface seen
+//! cell for cell drawn as text where nothing hides it. Each scene also replays from its picture
+//! and through the picture cache exactly as it paints.
 
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
@@ -9,6 +11,7 @@ mod frame_snapshot_support;
 
 use bmux_color::Rgb;
 use bmux_tui::buffer::Buffer;
+use bmux_tui::component::ComponentRevision;
 use bmux_tui::frame::Frame;
 use bmux_tui::geometry::{Rect, Size};
 use bmux_tui::paint::{LocalRect, PaintCx};
@@ -16,9 +19,12 @@ use bmux_tui::style::{Color, Style};
 use bmux_tui::text::{Line, Span};
 use bmux_tui_components::raster3d::{
     Environment, Fog, FrameBuffer, Instance, Material, Mesh, PaintOptions, Palette, Rasterizer,
-    Shading, Transform, View,
+    Shading, SurfaceRaster, SurfaceStyle, TextMode, Texture, TextureMaterial, TexturedQuad,
+    Transform, View,
 };
-use bmux_tui_components::world::{Camera, Vec3};
+use bmux_tui_components::world::{
+    Camera, OrbitCamera, Placement, Surface, SurfaceFrame, SurfaceId, Vec3, World,
+};
 
 const WIDTH: u16 = 48;
 const HEIGHT: u16 = 16;
@@ -270,4 +276,194 @@ fn a_hud_over_the_scene() {
         PaintOptions::default(),
         hud,
     );
+}
+
+/// Paint `paint` into a frame and check its snapshot, its picture replay and its cached frames.
+fn check_painted(name: &str, paint: impl Fn(&mut PaintCx<'_, '_>)) {
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    let mut cells = Buffer::empty(area);
+    let mut frame = Frame::new(&mut cells);
+    paint(&mut PaintCx::new(&mut frame));
+    frame_snapshot_support::check(name, &frame);
+    frame_snapshot_support::check_replay(name, WIDTH, HEIGHT, paint);
+}
+
+/// A surface painting `lines` in `style`, one per row, with a declared revision.
+fn sign<'a>(
+    id: u64,
+    placement: Placement,
+    size: Size,
+    lines: &'a [&'a str],
+    style: Style,
+) -> Surface<'a> {
+    Surface::paint(
+        SurfaceId(id),
+        placement,
+        size,
+        move |cx: &mut PaintCx<'_, '_>, frame: &SurfaceFrame<'_>| {
+            for (row, line) in lines.iter().enumerate() {
+                let row = i64::try_from(row).expect("few");
+                if style.bg.is_some() {
+                    cx.replace_blanks(0, row, frame.size.width, style);
+                }
+                cx.write_line(
+                    LocalRect::new(0, row, frame.size.width, 1),
+                    &Line::from_spans(vec![Span::styled(*line, style)]),
+                );
+            }
+        },
+    )
+    .revision(ComponentRevision::new(id, id))
+}
+
+/// Draw `meshes` and `world`'s surfaces seen by `camera` into the depth buffer, plus `decals`,
+/// and paint the result over the whole frame.
+fn paint_world(
+    cx: &mut PaintCx<'_, '_>,
+    world: &World<'_>,
+    surfaces: &mut SurfaceRaster,
+    camera: &Camera,
+    environment: &Environment,
+    meshes: &[(Mesh, Instance)],
+    decals: &[(TexturedQuad, Texture)],
+) {
+    let viewport = Rect::new(0, 0, WIDTH, HEIGHT);
+    let layout = world.layout(camera, viewport);
+    let view = View::new(camera, viewport.size(), world.aspect()).expect("a view");
+    let mut frame = FrameBuffer::new();
+    let mut raster = Rasterizer::new();
+    raster.begin(&mut frame, &view, environment);
+    for (mesh, instance) in meshes {
+        raster.draw(&mut frame, &view, environment, mesh, instance);
+    }
+    for (quad, texture) in decals {
+        raster.draw_textured(
+            &mut frame,
+            &view,
+            environment,
+            quad,
+            texture,
+            &TextureMaterial::DECAL,
+            0,
+        );
+    }
+    surfaces.draw(
+        cx,
+        &mut raster,
+        &mut frame,
+        &view,
+        environment,
+        world,
+        &layout,
+    );
+    raster.finish(&mut frame, environment);
+    surfaces.paint(cx, &frame, &layout, &PaintOptions::default());
+}
+
+#[test]
+fn billboards_in_the_street() {
+    const SHOP: [&str; 3] = [" NOODLES 24H ", " hot  cheap  ", " >>> open <<<"];
+    const GANTRY: [&str; 2] = ["  CENTRE  2 km  ", "  ^  ^  ^  ^    "];
+    let paint = |cx: &mut PaintCx<'_, '_>| {
+        let scene = street();
+        let mut meshes = scene.meshes;
+        // A lamp post standing in front of the shop sign.
+        meshes.push((
+            Mesh::cylinder(Vec3::ZERO, 0.15, 6.0, 8, Rgb::new(40, 40, 46)),
+            at(-2.7, 0.0, -6.0),
+        ));
+        let world = World::new("street")
+            .with(sign(
+                1,
+                // Hanging from the left building, facing down the street.
+                Placement::facing_viewer(Vec3::new(-3.0, 3.6, -8.0), 0.16),
+                Size::new(13, 3),
+                &SHOP,
+                Style::new()
+                    .fg(Color::Rgb(255, 230, 120))
+                    .bg(Color::Rgb(150, 20, 40)),
+            ))
+            .with(sign(
+                2,
+                Placement::facing_viewer(Vec3::new(0.0, 6.0, -30.0), 0.35),
+                Size::new(16, 2),
+                &GANTRY,
+                Style::new().fg(Color::Rgb(120, 255, 140)),
+            ));
+        let mut surfaces = SurfaceRaster::new();
+        surfaces.set_style(
+            SurfaceId(2),
+            Some(SurfaceStyle::DEFAULT.transparent_background(true)),
+        );
+        // A zebra crossing: white bars across the road.
+        let zebra = Texture::from_fn(12, 1, |x, _| {
+            (x % 2 == 0).then_some(Rgb::new(235, 235, 230))
+        });
+        let decals = [(TexturedQuad::ground(-3.0, 3.0, -2.0, 1.0, 0.0), zebra)];
+        paint_world(
+            cx,
+            &world,
+            &mut surfaces,
+            &scene.camera,
+            &scene.environment,
+            &meshes,
+            &decals,
+        );
+    };
+    check_painted("raster3d_billboards", paint);
+}
+
+#[test]
+fn a_legible_billboard_as_text() {
+    const BOARD: [&str; 4] = ["LAP  2/3   ", "BEST 1:02.4", "LAST 1:04.9", "POS  3rd   "];
+    let paint = |cx: &mut PaintCx<'_, '_>| {
+        let world = World::new("board").with(sign(
+            1,
+            Placement::facing_viewer(Vec3::new(0.0, 1.5, 0.0), 0.2),
+            Size::new(11, 4),
+            &BOARD,
+            Style::new()
+                .fg(Color::Rgb(250, 250, 250))
+                .bg(Color::Rgb(30, 40, 90)),
+        ));
+        let mut orbit = OrbitCamera::DEFAULT;
+        assert!(orbit.face(&world, SurfaceId(1), Rect::new(0, 0, WIDTH, HEIGHT)));
+        let camera = orbit.camera();
+        let meshes = vec![
+            (
+                Mesh::quad(
+                    [
+                        Vec3::new(-20.0, 0.0, 20.0),
+                        Vec3::new(20.0, 0.0, 20.0),
+                        Vec3::new(20.0, 0.0, -40.0),
+                        Vec3::new(-20.0, 0.0, -40.0),
+                    ],
+                    Rgb::new(90, 110, 90),
+                ),
+                Instance::IDENTITY,
+            ),
+            // A crate in front of the board's lower right.
+            (
+                Mesh::cuboid(
+                    Vec3::new(-0.5, 0.0, -0.5),
+                    Vec3::new(0.5, 1.0, 0.5),
+                    Rgb::new(170, 120, 60),
+                ),
+                Instance::new(Transform::at(Vec3::new(0.9, 0.0, 1.0)).yawed(0.4).affine()),
+            ),
+        ];
+        let mut surfaces =
+            SurfaceRaster::new().with_style(SurfaceStyle::DEFAULT.text(TextMode::LEGIBLE));
+        paint_world(
+            cx,
+            &world,
+            &mut surfaces,
+            &camera,
+            &Environment::DEFAULT,
+            &meshes,
+            &[],
+        );
+        assert!(surfaces.stats().text_cells > 0);
+    };
+    check_painted("raster3d_billboard_text", paint);
 }

@@ -10,13 +10,16 @@ use bmux_tui::style::{Color, Style};
 ///
 /// Caller-owned and reused across frames: resizing to the size it has, clearing and drawing
 /// allocate nothing. Depth is stored as `1 / z` (view depth): `0` where nothing was drawn,
-/// larger nearer.
+/// larger nearer. Each pixel also keeps the tag of the draw that wrote it ([`Self::tag`]): `0`
+/// for meshes and the sky, the tag given to [`super::Rasterizer::draw_textured`] otherwise, so
+/// a pointer can be routed to the textured quad it sees.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FrameBuffer {
     width: u16,
     height: u16,
     pub(super) color: Vec<Rgb>,
     pub(super) depth: Vec<f64>,
+    pub(super) tags: Vec<u32>,
 }
 
 impl FrameBuffer {
@@ -28,6 +31,7 @@ impl FrameBuffer {
             height: 0,
             color: Vec::new(),
             depth: Vec::new(),
+            tags: Vec::new(),
         }
     }
 
@@ -53,6 +57,7 @@ impl FrameBuffer {
         let count = usize::from(width) * usize::from(height);
         self.color.resize(count, Rgb::BLACK);
         self.depth.resize(count, 0.0);
+        self.tags.resize(count, 0);
     }
 
     /// The viewport size in cells.
@@ -67,10 +72,11 @@ impl FrameBuffer {
         Size::new(self.width, self.height)
     }
 
-    /// Fill every pixel with `sky` and clear the depth.
+    /// Fill every pixel with `sky` and clear the depth and the tags.
     pub fn clear(&mut self, sky: Rgb) {
         self.color.fill(sky);
         self.depth.fill(0.0);
+        self.tags.fill(0);
     }
 
     fn index(&self, x: u16, y: u16) -> Option<usize> {
@@ -90,6 +96,13 @@ impl FrameBuffer {
     pub fn depth(&self, x: u16, y: u16) -> Option<f64> {
         let inverse = *self.depth.get(self.index(x, y)?)?;
         (inverse > 0.0).then(|| 1.0 / inverse)
+    }
+
+    /// The tag of the draw that wrote pixel `(x, y)`: `0` for the sky and meshes, the tag a
+    /// textured quad was drawn with otherwise ([`super::Rasterizer::draw_textured`]).
+    #[must_use]
+    pub fn tag(&self, x: u16, y: u16) -> Option<u32> {
+        self.tags.get(self.index(x, y)?).copied()
     }
 
     /// FNV-1a over the size and every pixel's colour and depth bits: equal buffers have equal

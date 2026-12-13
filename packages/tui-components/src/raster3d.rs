@@ -23,6 +23,15 @@
 //!   is any component painted after it, over the same area.
 //! - [`UniformGrid`]: buckets static bounds on the ground, so a large scene submits only what
 //!   may show.
+//! - [`Texture`] and [`TexturedQuad`]: pixels that may be transparent (from a picture's cells,
+//!   two per cell, or from a procedure) on a quad, drawn by [`Rasterizer::draw_textured`] with
+//!   perspective-correct coordinates, a depth test and a tag per pixel
+//!   ([`FrameBuffer::tag`]); [`TextureMaterial`] lights it or not and biases decals over the
+//!   ground.
+//! - [`SurfaceRaster`]: a [`World`](crate::world::World)'s surfaces drawn into the depth
+//!   buffer as textured quads (their pictures recorded through the picture cache, rasterized
+//!   once per recording), optionally as text where seen cell for cell ([`TextMode`]), with
+//!   pointer input routed to the surface the depth buffer shows ([`SurfaceRaster::route`]).
 //!
 //! # Example
 //!
@@ -73,6 +82,8 @@ mod frame;
 mod grid;
 mod mesh;
 mod raster;
+mod surfaces;
+mod texture;
 mod transform;
 mod view;
 
@@ -80,8 +91,12 @@ pub use frame::{FrameBuffer, PaintOptions, Palette, xterm_256};
 pub use grid::UniformGrid;
 pub use mesh::{CuboidColors, Material, Mesh, Shading, Triangle, Vertex};
 pub use raster::{Instance, RasterStats, Rasterizer};
+pub use surfaces::{SurfaceRaster, SurfaceRasterStats, SurfaceStyle, TextMode};
+pub use texture::{TEXT_INK, Texture, TextureMaterial, TextureOptions, TexturedQuad, Wrap};
 pub use transform::{Affine, Transform};
 pub use view::{DirectionalLight, Environment, Fog, GUARD_BAND, View};
 
+#[cfg(test)]
+mod surface_tests;
 #[cfg(test)]
 mod tests;
