@@ -1780,4 +1780,23 @@ mod tests {
         assert_eq!(result.frames, envelopes);
         assert_eq!(result.bytes_remaining, 0);
     }
+
+    #[test]
+    fn hostile_nested_deadline_chain_is_refused_without_overflowing() {
+        // Enough for the deepest chain the decoder accepts, even unoptimized.
+        const STACK: usize = 1024 * 1024;
+        let leaf = encode(&Request::Ping).expect("encode leaf");
+        let one = encode(&Request::Ping.with_deadline(std::time::Duration::ZERO))
+            .expect("encode one level");
+        let prefix = one[..one.len() - leaf.len()].to_vec();
+        let mut bytes = prefix.repeat(100_000);
+        bytes.extend_from_slice(&leaf);
+        let decoded = std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn(move || decode::<Request>(&bytes).is_err())
+            .expect("spawn decoder thread")
+            .join()
+            .expect("decoding a hostile frame must not overflow the stack");
+        assert!(decoded, "a 100k-deep deadline chain must be refused");
+    }
 }

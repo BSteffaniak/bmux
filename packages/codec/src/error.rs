@@ -33,6 +33,8 @@ pub enum Error {
     UnknownCompressionAlgorithm(u8),
     /// Decompressed payload length did not match the expected length.
     DecompressedLengthMismatch { expected: usize, actual: usize },
+    /// The input nests containers deeper than the decoder follows.
+    DepthLimitExceeded,
 }
 
 impl fmt::Display for Error {
@@ -60,6 +62,7 @@ impl fmt::Display for Error {
                 f,
                 "decompressed length mismatch: expected {expected} bytes, got {actual} bytes"
             ),
+            Error::DepthLimitExceeded => write!(f, "nesting depth limit exceeded"),
         }
     }
 }

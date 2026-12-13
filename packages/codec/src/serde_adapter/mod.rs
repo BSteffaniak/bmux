@@ -11,3 +11,8 @@ pub mod stable;
 pub mod typed_stable;
 
 pub mod serde_bytes_vec;
+
+#[cfg(test)]
+pub(crate) const fn de_max_depth() -> usize {
+    de::MAX_DEPTH
+}

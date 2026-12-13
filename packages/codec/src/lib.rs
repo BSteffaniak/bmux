@@ -1422,4 +1422,67 @@ mod tests {
             m
         );
     }
+
+    // ── Nesting depth limit ──────────────────────────────────────────────────
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum Chain {
+        Leaf,
+        Wrap(Box<Chain>),
+    }
+
+    fn chain(depth: usize) -> Chain {
+        let mut value = Chain::Leaf;
+        for _ in 0..depth {
+            value = Chain::Wrap(Box::new(value));
+        }
+        value
+    }
+
+    #[test]
+    fn hostile_deep_nesting_is_refused_without_overflowing_the_stack() {
+        // Positional `Wrap` is variant index 1; 100k of them then `Leaf`.
+        // Before the depth limit this overflowed even a 2 MiB stack.
+        let mut bytes = vec![1_u8; 100_000];
+        bytes.push(0);
+        let result = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let positional = from_positional_bytes::<Chain>(&bytes).map(|_| ());
+                let limits = DecodeLimits {
+                    max_input_bytes: usize::MAX,
+                    max_blob_bytes: usize::MAX,
+                    max_container_entries: usize::MAX,
+                    max_total_entries: usize::MAX,
+                };
+                let bounded = from_positional_bytes_bounded::<Chain>(&bytes, limits).map(|_| ());
+                (positional, bounded)
+            })
+            .expect("spawn decoder thread")
+            .join()
+            .expect("decoder thread must not overflow");
+        assert!(matches!(result.0, Err(Error::DepthLimitExceeded)));
+        assert!(matches!(result.1, Err(Error::DepthLimitExceeded)));
+    }
+
+    #[test]
+    fn deep_but_legitimate_nesting_round_trips_in_every_mode() {
+        let value = chain(serde_adapter::de_max_depth() - 1);
+        let decoded: Chain = from_positional_bytes(&to_positional_vec(&value).unwrap()).unwrap();
+        assert_eq!(decoded, value);
+        let decoded: Chain = from_bytes(&to_vec(&value).unwrap()).unwrap();
+        assert_eq!(decoded, value);
+        let decoded: Chain = from_typed_bytes(&to_typed_vec(&value).unwrap()).unwrap();
+        assert_eq!(decoded, value);
+
+        let too_deep = chain(serde_adapter::de_max_depth());
+        assert!(matches!(
+            from_positional_bytes::<Chain>(&to_positional_vec(&too_deep).unwrap()),
+            Err(Error::DepthLimitExceeded)
+        ));
+        assert!(matches!(
+            from_typed_bytes::<Chain>(&to_typed_vec(&too_deep).unwrap()),
+            Err(Error::DepthLimitExceeded)
+        ));
+    }
 }

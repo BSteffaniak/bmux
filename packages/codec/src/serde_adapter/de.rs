@@ -16,7 +16,17 @@ pub struct Deserializer<'de> {
     tagged_identifier: bool,
     limits: Option<crate::DecodeLimits>,
     remaining_entries: usize,
+    depth: usize,
 }
+
+/// Maximum container nesting the deserializer follows before refusing the input.
+///
+/// Every nested option, newtype, sequence, map, struct and enum costs one level.
+/// Decoding recurses once per level, so without a bound a small hostile frame
+/// (for example thousands of nested enum variants) overflows the decoding
+/// thread's stack and aborts the process. Legitimate messages, including deep
+/// layout trees, stay far below this.
+pub(crate) const MAX_DEPTH: usize = 256;
 
 impl<'de> Deserializer<'de> {
     fn new(input: &'de [u8], mode: EncodingMode) -> Self {
@@ -27,7 +37,19 @@ impl<'de> Deserializer<'de> {
             tagged_identifier: false,
             limits: None,
             remaining_entries: usize::MAX,
+            depth: 0,
         }
+    }
+
+    /// Runs `f` one nesting level deeper, refusing input nested beyond [`MAX_DEPTH`].
+    fn nested<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, Error>) -> Result<R, Error> {
+        if self.depth >= MAX_DEPTH {
+            return Err(Error::DepthLimitExceeded);
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
     }
 
     fn remaining(&self) -> &'de [u8] {
@@ -238,29 +260,35 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
             TypeTag::String => visitor.visit_borrowed_str(self.read_str()?),
             TypeTag::Bytes => visitor.visit_borrowed_bytes(self.read_bytes()?),
             TypeTag::None => visitor.visit_none(),
-            TypeTag::Some => visitor.visit_some(self),
+            TypeTag::Some => self.nested(|de| visitor.visit_some(de)),
             TypeTag::Seq => {
                 let len = self.read_varint_usize()?;
-                visitor.visit_seq(CountedAccess {
-                    de: self,
-                    remaining: len,
-                    raw_keys: false,
+                self.nested(|de| {
+                    visitor.visit_seq(CountedAccess {
+                        de,
+                        remaining: len,
+                        raw_keys: false,
+                    })
                 })
             }
             TypeTag::Map => {
                 let len = self.read_varint_usize()?;
-                visitor.visit_map(CountedAccess {
-                    de: self,
-                    remaining: len,
-                    raw_keys: false,
+                self.nested(|de| {
+                    visitor.visit_map(CountedAccess {
+                        de,
+                        remaining: len,
+                        raw_keys: false,
+                    })
                 })
             }
             TypeTag::Struct => {
                 let len = self.read_varint_usize()?;
-                visitor.visit_map(CountedAccess {
-                    de: self,
-                    remaining: len,
-                    raw_keys: true,
+                self.nested(|de| {
+                    visitor.visit_map(CountedAccess {
+                        de,
+                        remaining: len,
+                        raw_keys: true,
+                    })
                 })
             }
             TypeTag::Enum => {
@@ -269,10 +297,12 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
                 if len == 0 {
                     visitor.visit_borrowed_str(variant)
                 } else {
-                    visitor.visit_enum(InternallyTaggedEnum {
-                        de: self,
-                        variant,
-                        remaining: len,
+                    self.nested(|de| {
+                        visitor.visit_enum(InternallyTaggedEnum {
+                            de,
+                            variant,
+                            remaining: len,
+                        })
                     })
                 }
             }
@@ -374,7 +404,7 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
         if self.mode == EncodingMode::TypedStable {
             return match self.read_tag()? {
                 Some(TypeTag::None) => visitor.visit_none(),
-                Some(TypeTag::Some) => visitor.visit_some(self),
+                Some(TypeTag::Some) => self.nested(|de| visitor.visit_some(de)),
                 Some(actual) => Err(Error::Message(format!(
                     "unexpected option type tag: {actual:?}"
                 ))),
@@ -383,7 +413,7 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
         }
         match self.read_u8()? {
             0 => visitor.visit_none(),
-            1 => visitor.visit_some(self),
+            1 => self.nested(|de| visitor.visit_some(de)),
             _ => Err(Error::InvalidBool),
         }
     }
@@ -407,16 +437,18 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
         _name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Error> {
-        visitor.visit_newtype_struct(self)
+        self.nested(|de| visitor.visit_newtype_struct(de))
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         self.expect_tag(TypeTag::Seq)?;
         let len = self.read_varint_usize()?;
-        visitor.visit_seq(CountedAccess {
-            de: self,
-            remaining: len,
-            raw_keys: false,
+        self.nested(|de| {
+            visitor.visit_seq(CountedAccess {
+                de,
+                remaining: len,
+                raw_keys: false,
+            })
         })
     }
 
@@ -427,10 +459,12 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
         } else {
             len
         };
-        visitor.visit_seq(CountedAccess {
-            de: self,
-            remaining,
-            raw_keys: false,
+        self.nested(|de| {
+            visitor.visit_seq(CountedAccess {
+                de,
+                remaining,
+                raw_keys: false,
+            })
         })
     }
 
@@ -446,20 +480,24 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
         } else {
             len
         };
-        visitor.visit_seq(CountedAccess {
-            de: self,
-            remaining,
-            raw_keys: false,
+        self.nested(|de| {
+            visitor.visit_seq(CountedAccess {
+                de,
+                remaining,
+                raw_keys: false,
+            })
         })
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         self.expect_tag(TypeTag::Map)?;
         let len = self.read_varint_usize()?;
-        visitor.visit_map(CountedAccess {
-            de: self,
-            remaining: len,
-            raw_keys: false,
+        self.nested(|de| {
+            visitor.visit_map(CountedAccess {
+                de,
+                remaining: len,
+                raw_keys: false,
+            })
         })
     }
 
@@ -473,16 +511,20 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
         match self.mode {
             EncodingMode::Stable | EncodingMode::TypedStable => {
                 let len = self.read_varint_usize()?;
-                visitor.visit_map(CountedAccess {
-                    de: self,
-                    remaining: len,
-                    raw_keys: true,
+                self.nested(|de| {
+                    visitor.visit_map(CountedAccess {
+                        de,
+                        remaining: len,
+                        raw_keys: true,
+                    })
                 })
             }
-            EncodingMode::Positional => visitor.visit_seq(CountedAccess {
-                de: self,
-                remaining: fields.len(),
-                raw_keys: false,
+            EncodingMode::Positional => self.nested(|de| {
+                visitor.visit_seq(CountedAccess {
+                    de,
+                    remaining: fields.len(),
+                    raw_keys: false,
+                })
             }),
         }
     }
@@ -502,7 +544,7 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
         // `TypedStable` mode with "unexpected type tag: expected String".
         let previous = self.tagged_identifier;
         self.tagged_identifier = false;
-        let result = visitor.visit_enum(&mut *self);
+        let result = self.nested(|de| visitor.visit_enum(de));
         self.tagged_identifier = previous;
         result
     }
