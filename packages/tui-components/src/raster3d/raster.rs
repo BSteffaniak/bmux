@@ -155,8 +155,8 @@ impl Light {
 #[derive(Debug, Clone, Default)]
 pub struct Rasterizer {
     transformed: Vec<Transformed>,
-    /// The light each pixel gathers in [`Self::light`], per channel.
-    pub(super) gathered: Vec<[f64; 3]>,
+    /// [`Self::light`]'s scratch.
+    pub(super) lighting: super::effects::LightScratch,
     pub(super) stats: RasterStats,
 }
 
@@ -166,7 +166,7 @@ impl Rasterizer {
     pub const fn new() -> Self {
         Self {
             transformed: Vec::new(),
-            gathered: Vec::new(),
+            lighting: super::effects::LightScratch::new(),
             stats: RasterStats {
                 instances_drawn: 0,
                 instances_culled: 0,

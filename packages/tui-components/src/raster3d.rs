@@ -92,7 +92,7 @@ mod texture;
 mod transform;
 mod view;
 
-pub use effects::{PointLight, Spot, Sprite};
+pub use effects::{LIGHT_TILE, PointLight, Spot, Sprite, Streak};
 pub use frame::{ColorHold, FrameBuffer, PaintOptions, Palette, quantize, xterm_256};
 pub use grid::UniformGrid;
 pub use mesh::{CuboidColors, Material, Mesh, Shading, Triangle, Vertex};

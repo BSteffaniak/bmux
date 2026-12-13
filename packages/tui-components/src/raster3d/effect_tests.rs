@@ -344,3 +344,246 @@ fn banded_lights_give_flat_rings() {
         assert!(lit > 0 && lit <= smooth_lit, "{lit} vs {smooth_lit}");
     }
 }
+
+/// The pixel a point of the view falls in (it lies inside the view).
+fn pixel_of([x, y]: [f64; 2]) -> (u16, u16) {
+    // Inside the view: non-negative and below its size.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let pixel = (x.floor() as u16, y.floor() as u16);
+    pixel
+}
+
+/// A frame with a wall at `wall_at` (if any) and then `streak` drawn into it.
+fn streak_frame(view: &View, streak: &Streak, wall_at: Option<f64>) -> FrameBuffer {
+    let environment = Environment::DEFAULT;
+    let mut frame = FrameBuffer::new();
+    let mut raster = Rasterizer::new();
+    raster.begin(&mut frame, view, &environment);
+    if let Some(z) = wall_at {
+        raster.draw(
+            &mut frame,
+            view,
+            &environment,
+            &wall(z),
+            &Instance::IDENTITY,
+        );
+    }
+    raster.draw_streak(&mut frame, view, &environment, streak);
+    frame
+}
+
+#[test]
+fn streaks_are_unbroken_strokes_depth_tested_along_their_length() {
+    let view = View::new(&camera(), CELLS, 2.0).expect("a view");
+    // A slanted streak receding from the camera, in front of the wall: one unbroken stroke
+    // (every column between its ends has a pixel of it), each pixel at a depth between its
+    // ends' and nearer than the wall, with its tag.
+    let from = Vec3::new(-2.5, -1.0, 4.0);
+    let to = Vec3::new(2.5, 1.5, 1.0);
+    let streak = Streak::new(from, to, 0.0, SPARK).tagged(7);
+    let frame = streak_frame(&view, &streak, Some(-5.0));
+    assert_eq!(
+        frame.digest(),
+        streak_frame(&view, &streak, Some(-5.0)).digest(),
+        "deterministic"
+    );
+    let pixels = covered(&frame, SPARK);
+    let (tail_x, tail_y) = pixel_of(view.project(from).expect("in view"));
+    let (head_x, head_y) = pixel_of(view.project(to).expect("in view"));
+    assert!(tail_x > 2 && head_x + 2 < frame.pixels().width);
+    for x in tail_x..=head_x {
+        assert!(
+            pixels.iter().any(|&(px, _)| px == x),
+            "column {x} has a pixel"
+        );
+    }
+    for &(x, y) in &pixels {
+        let depth = frame.depth(x, y).expect("drawn");
+        assert!(
+            (6.0 - 1e-9..=9.0 + 1e-9).contains(&depth),
+            "({x}, {y}) at {depth}"
+        );
+        assert_eq!(frame.tag(x, y), Some(7));
+    }
+    // Wider than a pixel when it is near enough, its colour going from tail to head.
+    let wide = streak_frame(&view, &Streak::new(from, to, 1.2, SPARK).tail(WALL), None);
+    let drawn = (0..wide.pixels().height)
+        .flat_map(|y| (0..wide.pixels().width).map(move |x| (x, y)))
+        .filter(|&(x, y)| wide.depth(x, y).is_some())
+        .count();
+    assert!(drawn > pixels.len() * 2, "{drawn} and {}", pixels.len());
+    let head = wide.pixel(head_x, head_y).expect("a pixel");
+    let tail = wide.pixel(tail_x, tail_y).expect("a pixel");
+    assert!(
+        head.r.abs_diff(SPARK.r) < 30 && tail.r.abs_diff(WALL.r) < 30,
+        "{head:?} {tail:?}"
+    );
+}
+
+#[test]
+fn streaks_are_cut_at_the_planes_and_never_vanish() {
+    let view = View::new(&camera(), CELLS, 2.0).expect("a view");
+    // Behind the wall, nothing shows.
+    let hidden = Streak::new(
+        Vec3::new(-3.0, 0.0, -8.0),
+        Vec3::new(3.0, 1.0, -9.0),
+        0.2,
+        SPARK,
+    );
+    assert_eq!(
+        covered(&streak_frame(&view, &hidden, Some(-5.0)), SPARK),
+        []
+    );
+    // Partly behind the camera: only what lies past the near plane is drawn.
+    let through = Streak::new(
+        Vec3::new(0.5, -0.5, 20.0),
+        Vec3::new(0.5, -0.5, 0.0),
+        0.05,
+        SPARK,
+    );
+    let frame = streak_frame(&view, &through, None);
+    let drawn = covered(&frame, SPARK);
+    assert_ne!(drawn, []);
+    for &(x, y) in &drawn {
+        let depth = frame.depth(x, y).expect("drawn");
+        assert!((0.5 - 1e-9..=10.0 + 1e-9).contains(&depth), "{depth}");
+    }
+    // Wholly behind the camera nothing; of no length far away a single pixel.
+    let behind = Streak::new(
+        Vec3::new(0.0, 0.0, 30.0),
+        Vec3::new(1.0, 0.0, 40.0),
+        1.0,
+        SPARK,
+    );
+    assert_eq!(covered(&streak_frame(&view, &behind, None), SPARK), []);
+    let dot = Streak::new(
+        Vec3::new(0.0, 0.0, -150.0),
+        Vec3::new(0.0, 0.0, -150.0),
+        0.01,
+        SPARK,
+    );
+    assert_eq!(covered(&streak_frame(&view, &dot, None), SPARK).len(), 1);
+    // Non-finite ends draw nothing.
+    let broken = Streak::new(Vec3::new(f64::NAN, 0.0, 0.0), Vec3::ZERO, 0.1, SPARK);
+    assert_eq!(covered(&streak_frame(&view, &broken, None), SPARK), []);
+}
+
+#[test]
+fn sprites_keep_their_least_size_far_away() {
+    let view = View::new(&camera(), CELLS, 2.0).expect("a view");
+    let environment = Environment::DEFAULT;
+    let mut frame = FrameBuffer::new();
+    let mut raster = Rasterizer::new();
+    raster.begin(&mut frame, &view, &environment);
+    let far = Sprite::new(Vec3::new(0.0, 0.0, -150.0), 0.05, SPARK).at_least(3.0);
+    raster.draw_sprite(&mut frame, &view, &environment, &far);
+    // Three pixels across: the pixels whose centres lie within one and a half of its centre.
+    let count = covered(&frame, SPARK).len();
+    assert!([9, 12, 16].contains(&count), "{count}");
+}
+
+/// A small seeded generator for the scenes below.
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        f64::from(u32::try_from(self.0 >> 40).unwrap_or(0)) / f64::from(1_u32 << 24)
+    }
+
+    fn range(&mut self, low: f64, high: f64) -> f64 {
+        self.next().mul_add(high - low, low)
+    }
+
+    fn color(&mut self, low: f64) -> Rgb {
+        let mut channel = || {
+            // Within 0..=255.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let byte = self.range(low, 255.0) as u8;
+            byte
+        };
+        Rgb::new(channel(), channel(), channel())
+    }
+}
+
+#[test]
+fn binned_lights_match_every_light_on_every_pixel() {
+    // Random streets of boxes on a ground, lit by random lamps and cones (some reaching
+    // behind the camera, some huge, some tiny, some banded), at several densities: the tiled
+    // path gives exactly the buffer of every light visiting every pixel of its rectangle.
+    let mut random = Seeded(0x004C_4947_4854);
+    let mut lit_somewhere = 0;
+    for scene in 0..24 {
+        let eye = Vec3::new(random.range(-4.0, 4.0), random.range(1.0, 8.0), 24.0);
+        let target = Vec3::new(random.range(-6.0, 6.0), 0.0, random.range(-20.0, 0.0));
+        let camera = Camera::new(eye, target).clip(0.5, 300.0);
+        let density = [[1, 2], [3, 5], [8, 16]][scene % 3];
+        let view = View::with_density(&camera, Size::new(40, 14), 2.0, density).expect("a view");
+        let environment = Environment {
+            ambient: random.range(0.0, 0.4),
+            ..Environment::DEFAULT
+        };
+        let mut frame = FrameBuffer::new();
+        let mut raster = Rasterizer::new();
+        raster.begin(&mut frame, &view, &environment);
+        let ground = Mesh::quad(
+            [
+                Vec3::new(-80.0, 0.0, -120.0),
+                Vec3::new(-80.0, 0.0, 40.0),
+                Vec3::new(80.0, 0.0, 40.0),
+                Vec3::new(80.0, 0.0, -120.0),
+            ],
+            Rgb::new(50, 52, 60),
+        );
+        raster.draw(
+            &mut frame,
+            &view,
+            &environment,
+            &ground,
+            &Instance::IDENTITY,
+        );
+        for _ in 0..12 {
+            let size = Vec3::new(
+                random.range(1.0, 8.0),
+                random.range(1.0, 14.0),
+                random.range(1.0, 8.0),
+            );
+            let at = Vec3::new(random.range(-30.0, 30.0), 0.0, random.range(-90.0, 20.0));
+            let block = Mesh::cuboid(at, at + size, random.color(30.0));
+            raster.draw(&mut frame, &view, &environment, &block, &Instance::IDENTITY);
+        }
+        let lights: Vec<PointLight> = (0..30)
+            .map(|k| {
+                let position = Vec3::new(
+                    random.range(-30.0, 30.0),
+                    random.range(0.2, 9.0),
+                    random.range(-100.0, 30.0),
+                );
+                let radius = [0.3, 4.0, 14.0, 30.0, 120.0][k % 5] * random.range(0.6, 1.4);
+                let mut light = PointLight::new(position, random.color(80.0), radius)
+                    .intensity(random.range(0.1, 1.5))
+                    .bands([0, 40, 5, 3][k % 4]);
+                if k % 3 == 0 {
+                    let direction = Vec3::new(
+                        random.range(-1.0, 1.0),
+                        random.range(-1.0, 0.2),
+                        random.range(-1.0, 1.0),
+                    );
+                    let inner = random.range(0.05, 0.7);
+                    light = light.spot(direction, inner, inner + random.range(0.0, 0.6));
+                }
+                light
+            })
+            .collect();
+        let unlit = frame.clone();
+        let mut naive = frame.clone();
+        super::effects::light_naive(&mut naive, &view, &environment, &lights);
+        raster.light(&mut frame, &view, &environment, &lights);
+        assert!(frame == naive, "scene {scene}");
+        lit_somewhere += usize::from(frame != unlit);
+    }
+    assert!(lit_somewhere > 20, "{lit_somewhere} scenes lit");
+}
