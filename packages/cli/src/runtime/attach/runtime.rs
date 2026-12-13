@@ -9634,6 +9634,14 @@ async fn relay_scene_delta(
     }
 }
 
+/// Channels on an attachment's event bus that only the attachment publishes.
+const CLIENT_OWNED_CHANNEL_PREFIX: &str = "bmux.attach/";
+
+/// Whether a host-forwarded plugin-bus event names a channel this client owns.
+fn is_client_owned_channel(kind: &str) -> bool {
+    kind.starts_with(CLIENT_OWNED_CHANNEL_PREFIX)
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn handle_attach_stream_server_event(
     server_event: bmux_client::ServerEvent,
@@ -10032,6 +10040,13 @@ async fn handle_attach_stream_server_event(
                     );
                 }
             }
+        } else if is_client_owned_channel(kind) {
+            // This attachment's own channels (its presentation and the facts
+            // its plugins publish) are written here, never by a host.
+            switchy_log::debug!(
+                kind = %kind,
+                "dropped host-forwarded event for a client-owned channel",
+            );
         } else if let Err(error) = view_state.presentation_events.emit_from_bytes(
             &bmux_plugin::PluginEventKind::from_owned(kind.clone()),
             payload,
@@ -33900,6 +33915,19 @@ server_timeout = 2345
             &layout,
             &damage_config,
             geometry,
+        ));
+    }
+
+    #[test]
+    fn host_cannot_publish_on_client_owned_channels() {
+        assert!(is_client_owned_channel(
+            ATTACH_LOCAL_PRESENTATION_STATE_KIND.as_str()
+        ));
+        assert!(is_client_owned_channel(
+            bmux_plugin::attach_presentation_port::PRESENTATION_FACTS_KIND
+        ));
+        assert!(!is_client_owned_channel(
+            bmux_tabs_plugin_api::tabs_list::STATE_KIND.as_str()
         ));
     }
 
