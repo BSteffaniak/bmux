@@ -50,9 +50,9 @@ pub use crate::model::PLUGIN_CASE_PREFIX as CASE_PREFIX;
 const CALLS: u64 = 200;
 const COMMANDS: u64 = 50;
 const TICKS: u64 = 256;
-// One streaming invocation may emit at most 1024 events and 1 MiB of payload
-// of encoded payload (the loader's per-invocation budget): stay well inside both.
-const STREAM_FRAMES: u64 = 256;
+// Streams have no per-call budget (they flow under the consumer's credit), so
+// the stream is long enough to measure steady throughput: 4 MiB in 4096 frames.
+const STREAM_FRAMES: u64 = 4096;
 const STREAM_FRAME_BYTES: u32 = 1024;
 const TCP_BYTES: u64 = 4 * 1024 * 1024;
 const WAKEUPS: u64 = 20;
@@ -80,7 +80,7 @@ const CASES: [(&str, &str, &str); 7] = [
     (
         "service-stream",
         "Streaming service call throughput",
-        "A streaming call of 256 frames of 1 KiB (one invocation may emit at most 1024 events and 1 MiB of encoded payload) through the host's credit window to the caller's sink; bytes per second.",
+        "A streaming call of 4096 frames of 1 KiB, each awaiting the caller's credit, to the caller's sink; bytes per second.",
     ),
     (
         "host-io-tcp",
