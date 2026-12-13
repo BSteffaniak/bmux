@@ -771,15 +771,34 @@ fn transforms_turn_scale_and_mirror() {
         &Environment::DEFAULT,
         &[(&mirrored, Instance::IDENTITY)],
     );
-    let covered = |frame: &FrameBuffer| frame.depth.iter().filter(|depth| **depth > 0.0).count();
-    assert_eq!(covered(&plain), covered(&copy));
     let flip = Instance::new(
         Transform::IDENTITY
             .scaled(Vec3::new(1.0, -1.0, 1.0))
             .affine(),
     );
     let flipped = render(&camera, &Environment::DEFAULT, &[(&cube, flip)]);
-    assert_eq!(covered(&plain), covered(&flipped));
+    // The box is symmetric, so a mirrored copy drawn with its front faces is the same picture:
+    // the same pixels at the same depth (within the 1/256-pixel snapping of a different
+    // triangulation) in the same colours. Drawing the back faces instead would cover the same
+    // pixels further away, so comparing coverage alone could not tell them apart.
+    for (name, mirror) in [("append", &copy), ("instance", &flipped)] {
+        let mut covered = 0;
+        for y in 0..32 {
+            for x in 0..48 {
+                let (expected, actual) = (plain.depth(x, y), mirror.depth(x, y));
+                assert_eq!(expected.is_some(), actual.is_some(), "{name} ({x}, {y})");
+                if let (Some(expected), Some(actual)) = (expected, actual) {
+                    covered += 1;
+                    assert!(
+                        (expected - actual).abs() < 1e-3 * expected,
+                        "{name} ({x}, {y}) {expected} {actual}"
+                    );
+                    assert_eq!(plain.pixel(x, y), mirror.pixel(x, y), "{name} ({x}, {y})");
+                }
+            }
+        }
+        assert!(covered > 100, "{name} {covered}");
+    }
 }
 
 #[test]
@@ -880,4 +899,120 @@ fn a_resized_buffer_keeps_its_allocation() {
     assert_eq!(frame.cells(), Size::new(40, 10));
     assert_eq!(frame.pixel(40, 0), None);
     assert_eq!(frame.depth(0, 20), None);
+}
+
+#[test]
+fn colour_is_interpolated_with_perspective() {
+    // A ground strip from black at z = 0 to white at z = −100, seen along it: its colour is
+    // linear in world z, so with perspective-correct interpolation each pixel shows
+    // 255 · depth / 100 (the eye is at z = 0, looking along −z). Screen-linear interpolation
+    // would brighten the near rows several-fold.
+    let mut strip = Mesh::new().with_material(
+        Material::DEFAULT
+            .shading(Shading::Unlit)
+            .cull_back_faces(false),
+    );
+    let near_left = strip.push_vertex(Vec3::new(-50.0, 0.0, 0.0), Rgb::BLACK);
+    let near_right = strip.push_vertex(Vec3::new(50.0, 0.0, 0.0), Rgb::BLACK);
+    let far_right = strip.push_vertex(Vec3::new(50.0, 0.0, -100.0), Rgb::WHITE);
+    let far_left = strip.push_vertex(Vec3::new(-50.0, 0.0, -100.0), Rgb::WHITE);
+    assert!(strip.push_triangle([near_left, near_right, far_right], None));
+    assert!(strip.push_triangle([near_left, far_right, far_left], None));
+    let camera = Camera::new(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -10.0)).clip(0.1, 500.0);
+    let frame = render(
+        &camera,
+        &Environment::DEFAULT,
+        &[(&strip, Instance::IDENTITY)],
+    );
+    let mut checked = 0;
+    for y in 0..32 {
+        for x in 0..48 {
+            let Some(depth) = frame.depth(x, y) else {
+                continue;
+            };
+            let pixel = frame.pixel(x, y).expect("in the buffer");
+            assert!(
+                pixel.r == pixel.g && pixel.g == pixel.b,
+                "({x}, {y}) {pixel:?}"
+            );
+            let expected = 255.0 * depth / 100.0;
+            assert!(
+                (f64::from(pixel.r) - expected).abs() <= 1.0,
+                "({x}, {y}) depth {depth}: {} not {expected}",
+                pixel.r
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 200, "{checked}");
+    // The bottom row is the ground about 2.4 units ahead: nearly black (screen-linear
+    // interpolation between the clipped near edge and the far edge gives several times more).
+    let bottom = frame.pixel(24, 31).expect("covered");
+    let depth = frame.depth(24, 31).expect("covered");
+    assert!(depth < 5.0, "{depth}");
+    assert!(bottom.r <= 12, "{bottom:?}");
+}
+
+#[test]
+fn clipped_shared_edges_stay_watertight() {
+    // An oblique wall of jittered, randomly split triangles that fills the view, turned so it
+    // runs behind the camera beside the view: triangles there cross the near plane and a side
+    // plane at once. Every pixel is covered (no crack along a clipped shared edge), within the
+    // planes.
+    for seed in 0..300 {
+        let mut random = Seeded(seed);
+        let yaw = random.range(0.25, 0.5) * if seed % 2 == 0 { 1.0 } else { -1.0 };
+        let tilt = random.range(-0.25, 0.25);
+        // The wall's in-plane axes and a point on it, 6 units ahead.
+        let across = Vec3::new(libm::cos(yaw), 0.0, -libm::sin(yaw));
+        let up = Vec3::new(0.0, libm::cos(tilt), libm::sin(tilt));
+        let center = Vec3::new(0.0, 0.0, -6.0);
+        let mut wall = Mesh::new().with_material(Material::DEFAULT.cull_back_faces(false));
+        let size = 8_u32;
+        for row in 0..=size {
+            for column in 0..=size {
+                let interior = |index: u32| index != 0 && index != size;
+                let mut u = (f64::from(column) / f64::from(size)).mul_add(400.0, -200.0);
+                let mut v = (f64::from(row) / f64::from(size)).mul_add(400.0, -200.0);
+                if interior(column) {
+                    u += random.range(-15.0, 15.0);
+                }
+                if interior(row) {
+                    v += random.range(-15.0, 15.0);
+                }
+                wall.push_vertex(center + across.scale(u) + up.scale(v), RED);
+            }
+        }
+        for row in 0..size {
+            for column in 0..size {
+                let corner = |dx: u32, dy: u32| (row + dy) * (size + 1) + column + dx;
+                let (a, b, c, d) = (corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1));
+                let mut triangles = if random.next().is_multiple_of(2) {
+                    [[a, b, c], [a, c, d]]
+                } else {
+                    [[a, b, d], [b, c, d]]
+                };
+                for triangle in &mut triangles {
+                    if random.next().is_multiple_of(2) {
+                        triangle.swap(1, 2);
+                    }
+                    assert!(wall.push_triangle(*triangle, None));
+                }
+            }
+        }
+        let camera = Camera::new(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0)).clip(0.5, 5000.0);
+        let scene = [(&wall, Instance::IDENTITY)];
+        let frame = render(&camera, &Environment::DEFAULT, &scene);
+        let stats = stats(&camera, &scene);
+        assert!(stats.triangles_clipped > 0, "seed {seed} {stats:?}");
+        assert_depths_within(&frame, 0.5, 5000.0);
+        for y in 0..32 {
+            for x in 0..48 {
+                assert!(
+                    frame.depth(x, y).is_some(),
+                    "seed {seed} hole at ({x}, {y})"
+                );
+            }
+        }
+    }
 }
