@@ -423,6 +423,13 @@ pub(crate) fn peer_of(frame: &[u8]) -> io::Result<SocketAddr> {
 /// The largest datagram UDP carries.
 const MAX_DATAGRAM: usize = 65_535;
 
+/// Copy as much of `datagram` as fits into `buf`, returning the length copied.
+fn cut(datagram: &[u8], buf: &mut [u8]) -> usize {
+    let length = datagram.len().min(buf.len());
+    buf[..length].copy_from_slice(&datagram[..length]);
+    length
+}
+
 enum Socket {
     #[cfg(not(bmux_plugin_dylib))]
     Local(switchy_async::net::UdpSocket),
@@ -508,15 +515,21 @@ impl UdpSocket {
     /// The socket is not connected, or the receive failed.
     pub async fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
         match &self.inner {
-            #[cfg(not(bmux_plugin_dylib))]
+            // Windows fills a short buffer and fails with `WSAEMSGSIZE`
+            // instead of cutting the datagram: read it whole, then cut it.
+            #[cfg(all(not(bmux_plugin_dylib), windows))]
+            Socket::Local(socket) => {
+                let mut whole = vec![0; MAX_DATAGRAM];
+                let received = socket.recv(&mut whole).await?;
+                Ok(cut(&whole[..received], buf))
+            }
+            #[cfg(all(not(bmux_plugin_dylib), not(windows)))]
             Socket::Local(socket) => socket.recv(buf).await,
             Socket::Remote(object) => {
                 let mut whole = vec![0; MAX_DATAGRAM];
                 let mut read = ReadBuf::new(&mut whole);
                 std::future::poll_fn(|cx| object.poll_read(cx, &mut read)).await?;
-                let length = read.filled().len().min(buf.len());
-                buf[..length].copy_from_slice(&read.filled()[..length]);
-                Ok(length)
+                Ok(cut(read.filled(), buf))
             }
         }
     }
@@ -546,7 +559,14 @@ impl UdpSocket {
     /// The socket is connected, or the receive failed.
     pub async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         match &self.inner {
-            #[cfg(not(bmux_plugin_dylib))]
+            // As in `recv`: Windows does not cut a datagram itself.
+            #[cfg(all(not(bmux_plugin_dylib), windows))]
+            Socket::Local(socket) => {
+                let mut whole = vec![0; MAX_DATAGRAM];
+                let (received, peer) = socket.recv_from(&mut whole).await?;
+                Ok((cut(&whole[..received], buf), peer))
+            }
+            #[cfg(all(not(bmux_plugin_dylib), not(windows)))]
             Socket::Local(socket) => socket.recv_from(buf).await,
             Socket::Remote(object) => {
                 let mut whole = vec![0; PEER_HEADER + MAX_DATAGRAM];
@@ -555,9 +575,7 @@ impl UdpSocket {
                 let frame = read.filled();
                 let peer = peer_of(frame)?;
                 let payload = frame.get(PEER_HEADER..).unwrap_or_default();
-                let length = payload.len().min(buf.len());
-                buf[..length].copy_from_slice(&payload[..length]);
-                Ok((length, peer))
+                Ok((cut(payload, buf), peer))
             }
         }
     }
