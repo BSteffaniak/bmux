@@ -720,7 +720,7 @@ fn exported_descriptor_negotiates_host_wake_tail() {
         Some(UNSUPPORTED)
     );
     // Unknown bits beyond the guest-wide contracts remain rejected.
-    legacy.base.capabilities = SCOPED_CAPABILITIES | (CAP_STREAM_FRAME_BYTES_V1 << 1);
+    legacy.base.capabilities = SCOPED_CAPABILITIES | (CAP_STREAM_CREDIT_V1 << 1);
     assert_eq!(
         unsafe { validate_descriptor(&raw const legacy.base) }.err(),
         Some(UNSUPPORTED)

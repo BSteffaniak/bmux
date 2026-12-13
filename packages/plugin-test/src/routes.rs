@@ -670,6 +670,13 @@ impl Routes {
 /// invocation identity.
 struct Retagged(ServiceStreamContext);
 impl ServiceEventSink for Retagged {
+    fn poll_ready(
+        &self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<bmux_plugin_sdk::Result<()>> {
+        self.0.events.poll_ready(cx)
+    }
+
     fn emit_event(&self, event: ServiceEvent) -> bmux_plugin_sdk::Result<()> {
         self.0.events.emit_event(ServiceEvent {
             invocation_id: self.0.invocation_id.clone(),

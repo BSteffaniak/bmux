@@ -667,6 +667,105 @@ async fn dynamic_streams_deliver_frames_in_order_within_credit_then_the_outcome(
     );
 }
 
+/// Streams `FRAMES` frames of `FRAME` bytes, awaiting the consumer's
+/// credit before each, and records the most frames and bytes it ever saw
+/// queued; counts a provider whose credit wait ended with the stream.
+struct CreditPorts {
+    peak: Arc<std::sync::Mutex<(usize, usize)>>,
+    ended: Arc<AtomicUsize>,
+}
+const CREDIT_FRAMES: usize = 3000;
+const CREDIT_FRAME: usize = 1024;
+impl super::services::PortServices for CreditPorts {
+    fn call(&self, _port: u64, _request: Vec<u8>) -> super::services::ServiceOutcome {
+        Box::pin(async { Vec::new() })
+    }
+    fn stream(
+        &self,
+        _port: u64,
+        request: Vec<u8>,
+        events: super::services::StreamEvents,
+    ) -> Option<super::services::ServiceOutcome> {
+        let peak = Arc::clone(&self.peak);
+        let ended = Arc::clone(&self.ended);
+        Some(Box::pin(async move {
+            /// Counts a provider that did not finish: its wait ended with
+            /// the stream (refused, or its future dropped by the host).
+            struct Unfinished(Arc<AtomicUsize>, bool);
+            impl Drop for Unfinished {
+                fn drop(&mut self) {
+                    if !self.1 {
+                        self.0.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
+            let mut guard = Unfinished(ended, false);
+            for frame in 0..CREDIT_FRAMES {
+                if std::future::poll_fn(|cx| events.poll_credit(cx))
+                    .await
+                    .is_err()
+                {
+                    return Vec::new();
+                }
+                let byte = u8::try_from(frame % 251).unwrap();
+                events.push(vec![byte; CREDIT_FRAME]).unwrap();
+                let queued = events.queued();
+                let mut peak = peak.lock().unwrap();
+                *peak = (peak.0.max(queued.0), peak.1.max(queued.1));
+            }
+            guard.1 = true;
+            request
+        }))
+    }
+}
+
+#[switchy_async::test]
+async fn credit_paced_streams_run_past_any_count_within_one_window() {
+    use super::services::StreamItem;
+    let (host, client) = dynamic(true);
+    let tasks = BackgroundTasks::new();
+    host.bind_scope(52, tasks.clone());
+    let peak = Arc::new(std::sync::Mutex::new((0, 0)));
+    let ended = Arc::new(AtomicUsize::new(0));
+    host.set_port_services(Arc::new(CreditPorts {
+        peak: Arc::clone(&peak),
+        ended: Arc::clone(&ended),
+    }));
+
+    // A slow consumer with a window of 4: the provider waits on its credit
+    // instead of failing, every frame arrives in order, and no more than the
+    // window was ever queued (well past 1024 frames and 1 MiB in all).
+    let mut stream = client.service_stream(52, 1, &[7], 4);
+    for frame in 0..CREDIT_FRAMES {
+        if frame.is_multiple_of(500) {
+            switchy_async::time::sleep(Duration::from_millis(5)).await;
+        }
+        let byte = u8::try_from(frame % 251).unwrap();
+        assert_eq!(
+            stream.next().await.unwrap(),
+            StreamItem::Event(vec![byte; CREDIT_FRAME])
+        );
+    }
+    assert_eq!(stream.next().await.unwrap(), StreamItem::Terminal(vec![7]));
+    let (frames, bytes) = *peak.lock().unwrap();
+    assert!(
+        frames <= 4 && bytes <= 4 * CREDIT_FRAME,
+        "{frames} frames, {bytes} bytes"
+    );
+
+    // A consumer that stops taking frames and goes away ends the provider's
+    // credit wait promptly (the stream closes; nothing polls on a timer).
+    let mut stream = client.service_stream(52, 1, &[8], 2);
+    assert!(matches!(stream.next().await.unwrap(), StreamItem::Event(_)));
+    drop(stream);
+    eventually("the provider's credit wait to end with the stream", || {
+        ended.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    assert_eq!(host.service_stream_count(), 0);
+    tasks.shutdown(HANG_GUARD).await.unwrap();
+}
+
 /// Serves `echo`: one event frame carrying the request, then the request
 /// reversed as the outcome.
 struct EchoScope;

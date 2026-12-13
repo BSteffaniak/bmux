@@ -798,12 +798,33 @@ nearest forwarded ancestor.
 A BPDL operation with `emits T` streams: the provider gets a
 `TypedServiceEventSink<T>` and a `ServiceCancellation`, and every event it
 emits reaches the caller in order before the single terminal value.
+`emit` is async: it waits for the consumer's credit, then delivers.
+
+```rust
+for value in 0..to {
+    events.emit(value).await?;
+}
+```
+
+A stream may run as long as the provider likes: there is no per-call budget
+of events or bytes. It flows at the consumer's pace instead. Every sink on
+the way (`ServiceEventSink::poll_ready`) reports whether the consumer holds
+credit for the next frame; while it does not, `emit` suspends the provider
+and is woken when credit returns, so memory stays within the consumer's
+window and nothing is dropped. Cancellation, or a consumer that goes away,
+ends the wait promptly with an error.
 
 ```rust
 let last = counter_commands::v1::Client::remote(host)
     .count(10, TypedServiceEventSink::new(|value: u64| Ok(record(value))), ServiceCancellation::new())
     .await?;
 ```
+
+A sink made with `TypedServiceEventSink::new` handles each event as it is
+delivered, so it is always ready. A consumer that queues events for a slower
+task bounds its queue with `TypedServiceEventSink::with_credit(deliver,
+ready)`: `ready` returns `Pending` (keeping the waker) while its queue is
+full, and the consumer wakes it as it takes events.
 
 `PluginHostServices` implements `supports_service_streaming` and
 `invoke_service_stream_raw` whenever the host bound a streaming route
@@ -816,19 +837,17 @@ let last = counter_commands::v1::Client::remote(host)
   routes it through `ServiceInvokeContext::invoke_service_stream` to the
   provider's streaming handler (`register_checked_service_stream_handler`;
   checked BPDL frames only); `TestHost` routes it to the provider plugin or a
-  fake.
+  fake. The caller's sink's credit is the provider's.
 - **Dynamic consumer:** the call is a host task owned by the instance scope
   (`service_stream`, `service_stream_poll`, `service_stream_cancel`). The
-  plugin grants a credit window (`MAX_STREAM_WINDOW` = 1024 frames, the
-  same bound the loader puts on one invocation's events); the host queues at
-  most that many undelivered frames and refuses a provider event beyond it,
-  so a stalled consumer fails the provider's `emit` instead of growing memory
-  or dropping an event. Each frame the plugin takes returns its credit and
-  wakes it with a real waker.
+  plugin grants a credit window (at most `MAX_STREAM_WINDOW` = 1024 frames,
+  and `MAX_STREAM_WINDOW_BYTES` = 1 MiB queued); the host queues at most
+  that, and a provider awaiting `emit` waits while the window is full (one
+  that pushes without waiting is refused). Each frame the plugin takes
+  returns its credit and wakes the provider with a real waker.
 
 A sink that refuses a frame fails the call (it never ends in success), and
-dropping the call cancels the provider. Providers keep a synchronous
-`emit`, so backpressure is bounded refusal, not a suspended provider.
+dropping the call cancels the provider, ending any wait for credit.
 A refusal fails the provider's `emit` and so that one call; the provider's
 instance keeps serving, bundled or as a dylib. A dylib provider learns of it
 through the native event port's `STREAM_REFUSED` status (version 3 ports,
@@ -841,7 +860,12 @@ A dylib provider's frames cross that port as they are: a guest declaring
 `CAP_STREAM_FRAME_BYTES_V1` gets it selected on its version 3 tables, and
 `emit_event` then carries the payload bytes alone (the port names the
 invocation) instead of a JSON `ServiceEvent`, whose payload is an array of
-numbers. When either side predates it, frames stay JSON.
+numbers. When either side predates it, frames stay JSON. A guest declaring
+`CAP_STREAM_CREDIT_V1` gets the port's `emit_ready` tail, which it asks
+before each frame: `PENDING` keeps the guest's waker (lent as a
+`NativeHostWakerV1`) until credit returns, so a dylib provider waits on the
+consumer exactly as a bundled one does. Against a host that predates it,
+a frame beyond the consumer's window is refused at `emit_event` instead.
 Unsupported hosts reject the call; nothing falls back to a unary dispatch.
 
 ## Packaging without wrapper crates

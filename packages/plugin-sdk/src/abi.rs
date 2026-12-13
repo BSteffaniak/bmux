@@ -33,21 +33,22 @@ pub use callback_projection::entered_port;
 pub mod host_wake;
 pub use host_wake::{
     CAP_HOST_WAKE_V1, HOST_WAKE_VERSION, HostWaker, NATIVE_DESCRIPTOR_SIZE_HOST_WAKE_V1,
-    NativeHostWakerV1, NativePluginDescriptorV3HostWakeV1, NativeReadWakeV1,
+    NativeHostWakerV1, NativePluginDescriptorV3HostWakeV1, NativeReadWakeV1, adopt_native_waker,
 };
 mod ports;
 pub mod retained;
 pub use ports::{
     CAP_ACTIVATION_REGISTRATIONS, CAP_ASYNC_ACTIVATION, CAP_HOST_SERVICES, CAP_KERNEL_REQUESTS,
     CAP_LIVE_CANCELLATION, CAP_RETAINED_ASYNC_HOST_V1, CAP_RETAINED_HOST_LOOKUP_V2,
-    CAP_RETAINED_LIFECYCLE, CAP_SELECTED_SERVICE_AVAILABILITY_V1, CAP_STREAM_EVENTS,
-    CAP_STREAM_FRAME_BYTES_V1, CAP_STREAM_REFUSAL_V1, NativeHostRequest, NativeInvocationPorts,
-    NativeInvocationPortsV3, NativeInvocationPortsV3Availability,
-    NativeInvocationPortsV3RetainedHost, NativeInvocationPortsV3RetainedHostV2, NativeSlice,
+    CAP_RETAINED_LIFECYCLE, CAP_SELECTED_SERVICE_AVAILABILITY_V1, CAP_STREAM_CREDIT_V1,
+    CAP_STREAM_EVENTS, CAP_STREAM_FRAME_BYTES_V1, CAP_STREAM_REFUSAL_V1, NativeEmitReadyV1,
+    NativeHostRequest, NativeInvocationPorts, NativeInvocationPortsV3,
+    NativeInvocationPortsV3Availability, NativeInvocationPortsV3RetainedHost,
+    NativeInvocationPortsV3RetainedHostV2, NativeInvocationPortsV3StreamCreditV1, NativeSlice,
     PORTS_VERSION, PORTS_VERSION_V3, SCOPED_CAPABILITIES, SCOPED_CAPABILITIES_V2,
     SCOPED_CAPABILITIES_V3_AVAILABILITY, SCOPED_CAPABILITIES_V3_CALLBACK_AUTHORITY_V1,
-    SCOPED_CAPABILITIES_V3_LEGACY, SCOPED_CAPABILITIES_V3_RECOVERY_V2,
-    SCOPED_CAPABILITIES_V3_RETAINED_V1,
+    SCOPED_CAPABILITIES_V3_FRAME_BYTES_V1, SCOPED_CAPABILITIES_V3_LEGACY,
+    SCOPED_CAPABILITIES_V3_RECOVERY_V2, SCOPED_CAPABILITIES_V3_RETAINED_V1,
 };
 
 use crate::definition::{

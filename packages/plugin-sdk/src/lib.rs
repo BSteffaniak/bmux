@@ -138,7 +138,8 @@ pub use bmux_plugin_runtime::rt;
 /// TOML values, as plugin settings arrive.
 pub use bmux_toml as toml;
 pub use cancellation::{
-    CancellationToken, PluginCancellationToken, PluginInvocationId, ServiceCancellation,
+    CancellationToken, CancellationWaiter, PluginCancellationToken, PluginInvocationId,
+    ServiceCancellation,
 };
 pub use capability::{HostScope, PluginFeature};
 pub use command::{

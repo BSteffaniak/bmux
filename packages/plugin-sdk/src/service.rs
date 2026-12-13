@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Instant;
 
 pub const SERVICE_STREAM_MAGIC_V1: &[u8] = b"BMUXSTR1";
@@ -326,7 +327,28 @@ pub struct ServiceEvent {
 }
 
 /// Sink for request-scoped service event frames.
+///
+/// A stream flows under its consumer's credit window: a producer awaits
+/// [`Self::poll_ready`] before each [`Self::emit_event`], and a sink that
+/// queues frames for a slower consumer stays `Pending` while its window is
+/// full, waking the producer when credit returns (or with an error when the
+/// stream ends). A sink that handles each frame before `emit_event` returns
+/// keeps the default: always ready. Either way nothing is queued without a
+/// bound, and nothing is dropped.
 pub trait ServiceEventSink: Send + Sync {
+    /// Whether the next frame may be emitted: `Ready(Ok)` once the consumer
+    /// holds credit for it, `Pending` (waking `cx` later) while it does
+    /// not, `Ready(Err)` once the stream can take no more frames.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that ended the stream (a consumer that went away,
+    /// a cancelled invocation).
+    fn poll_ready(&self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        let _ = cx;
+        Poll::Ready(Ok(()))
+    }
+
     /// Emit one event frame for the current service invocation.
     ///
     /// # Errors
@@ -353,6 +375,24 @@ impl ServiceEventSinkHandle {
     #[must_use]
     pub fn noop() -> Self {
         Self::new(NoopServiceEventSink)
+    }
+
+    /// Whether the next frame may be emitted ([`ServiceEventSink::poll_ready`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that ended the stream.
+    pub fn poll_ready(&self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        self.0.poll_ready(cx)
+    }
+
+    /// Wait until the next frame may be emitted.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that ended the stream.
+    pub async fn ready(&self) -> Result<()> {
+        std::future::poll_fn(|cx| self.poll_ready(cx)).await
     }
 
     /// Emit one event frame for the current service invocation.
@@ -383,36 +423,83 @@ impl ServiceEventSink for NoopServiceEventSink {
     }
 }
 
+/// Whether a typed sink may take its next event (see [`TypedServiceEventSink::with_credit`]).
+type Readiness = dyn Fn(&mut Context<'_>) -> Poll<Result<()>> + Send + Sync;
+
 /// A typed, fallible sink shared by direct and portable streaming calls.
 ///
-/// Delivery is synchronous: returning an error applies backpressure or aborts the
-/// invocation; implementations must not silently drop events or queue without a bound.
-/// The callback owns application effects; the SDK owns no domain state.
+/// A provider awaits [`Self::emit`], which waits for the consumer's credit
+/// window and then delivers: a slow consumer suspends the provider rather
+/// than failing it, and memory stays within the window. Delivery itself is
+/// synchronous: an error ends the stream. Implementations must not silently
+/// drop events or queue without a bound. The callback owns application
+/// effects; the SDK owns no domain state.
 pub struct TypedServiceEventSink<E> {
     deliver: Arc<dyn Fn(E) -> Result<()> + Send + Sync>,
+    ready: Option<Arc<Readiness>>,
 }
 
 impl<E> Clone for TypedServiceEventSink<E> {
     fn clone(&self) -> Self {
         Self {
             deliver: self.deliver.clone(),
+            ready: self.ready.clone(),
         }
     }
 }
 
 impl<E> TypedServiceEventSink<E> {
+    /// A sink that handles each event as it is delivered: always ready.
     #[must_use]
     pub fn new(deliver: impl Fn(E) -> Result<()> + Send + Sync + 'static) -> Self {
         Self {
             deliver: Arc::new(deliver),
+            ready: None,
         }
     }
 
-    /// Deliver one event, propagating consumer rejection to the producer.
+    /// A sink with a credit window: `ready` says whether the next event may
+    /// be delivered (`Pending` registers the waker to wake when it may),
+    /// and `deliver` then takes it. A queueing consumer bounds its queue
+    /// this way.
+    #[must_use]
+    pub fn with_credit(
+        deliver: impl Fn(E) -> Result<()> + Send + Sync + 'static,
+        ready: impl Fn(&mut Context<'_>) -> Poll<Result<()>> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            deliver: Arc::new(deliver),
+            ready: Some(Arc::new(ready)),
+        }
+    }
+
+    /// Whether the next event may be delivered now.
     ///
     /// # Errors
-    /// Returns the consumer's delivery or backpressure error.
-    pub fn emit(&self, event: E) -> Result<()> {
+    /// Returns the error that ended the stream.
+    pub fn poll_ready(&self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        self.ready
+            .as_ref()
+            .map_or(Poll::Ready(Ok(())), |ready| ready(cx))
+    }
+
+    /// Deliver one event once the consumer holds credit for it, suspending
+    /// while it does not; propagates consumer rejection to the producer.
+    ///
+    /// # Errors
+    /// Returns the consumer's delivery error, or the error that ended the
+    /// stream (cancellation, a consumer that went away) while waiting.
+    pub async fn emit(&self, event: E) -> Result<()> {
+        std::future::poll_fn(|cx| self.poll_ready(cx)).await?;
+        (self.deliver)(event)
+    }
+
+    /// Deliver one event now, without waiting for credit: the synchronous
+    /// hand-off a consumer's own adapters use once their caller waited.
+    ///
+    /// # Errors
+    /// Returns the consumer's delivery or refusal error.
+    pub fn try_emit(&self, event: E) -> Result<()> {
         (self.deliver)(event)
     }
 }
@@ -441,27 +528,57 @@ impl ServiceStreamContext {
         (Self { events, ..self }, ServiceStreamCompletion { state })
     }
 
-    /// Bind typed provider events to this invocation and its live cancellation.
+    /// Bind typed provider events to this invocation and its live
+    /// cancellation: [`TypedServiceEventSink::emit`] waits on the consumer's
+    /// credit window, and cancellation ends that wait.
     #[must_use]
     pub fn typed_sink<E: Serialize + 'static>(&self) -> TypedServiceEventSink<E> {
+        let ready = {
+            let context = self.clone();
+            let waiter = self.cancellation.waiter();
+            move |cx: &mut Context<'_>| {
+                let cancelled = || {
+                    Poll::Ready(Err(PluginError::ServiceProtocol {
+                        details: "service stream cancelled".to_string(),
+                    }))
+                };
+                if context.cancellation.is_cancelled() {
+                    return cancelled();
+                }
+                match context.events.poll_ready(cx) {
+                    // Cancellation wakes the wait too (and is checked again
+                    // as it registers, so it is never missed).
+                    Poll::Pending if waiter.poll_cancelled(cx).is_ready() => cancelled(),
+                    Poll::Pending => Poll::Pending,
+                    Poll::Ready(Err(error)) => {
+                        context.cancellation.cancel();
+                        Poll::Ready(Err(error))
+                    }
+                    Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
+                }
+            }
+        };
         let context = self.clone();
-        TypedServiceEventSink::new(move |event| {
-            if context.cancellation.is_cancelled() {
-                return Err(PluginError::ServiceProtocol {
-                    details: "service stream cancelled".to_string(),
+        TypedServiceEventSink::with_credit(
+            move |event| {
+                if context.cancellation.is_cancelled() {
+                    return Err(PluginError::ServiceProtocol {
+                        details: "service stream cancelled".to_string(),
+                    });
+                }
+                let result = encode_service_message(&event).and_then(|payload| {
+                    context.events.emit_event(ServiceEvent {
+                        invocation_id: context.invocation_id.clone(),
+                        payload,
+                    })
                 });
-            }
-            let result = encode_service_message(&event).and_then(|payload| {
-                context.events.emit_event(ServiceEvent {
-                    invocation_id: context.invocation_id.clone(),
-                    payload,
-                })
-            });
-            if result.is_err() {
-                context.cancellation.cancel();
-            }
-            result
-        })
+                if result.is_err() {
+                    context.cancellation.cancel();
+                }
+                result
+            },
+            ready,
+        )
     }
 }
 
@@ -513,6 +630,22 @@ fn stream_failure() -> PluginError {
 }
 
 impl ServiceEventSink for ScopedServiceEventSink {
+    fn poll_ready(&self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        use std::sync::atomic::Ordering;
+        if self.state.closed.load(Ordering::Acquire)
+            || self.state.failed.load(Ordering::Acquire)
+            || self.context.cancellation.is_cancelled()
+        {
+            self.state.failed.store(true, Ordering::Release);
+            return Poll::Ready(Err(stream_failure()));
+        }
+        let ready = self.context.events.poll_ready(cx);
+        if matches!(ready, Poll::Ready(Err(_))) {
+            self.state.failed.store(true, Ordering::Release);
+        }
+        ready
+    }
+
     fn emit_event(&self, event: ServiceEvent) -> Result<()> {
         use std::sync::atomic::Ordering;
         // No queue, no waiting on another producer, and no recursive callback
@@ -1176,8 +1309,8 @@ mod tests {
         assert_eq!(drained[1].payload, vec![2]);
     }
 
-    #[test]
-    fn scoped_stream_rejects_late_mismatched_and_failed_delivery() {
+    #[switchy_async::test]
+    async fn scoped_stream_rejects_late_mismatched_and_failed_delivery() {
         let invocation_id = crate::PluginInvocationId::new();
         let context = super::ServiceStreamContext {
             invocation_id: invocation_id.clone(),
@@ -1186,10 +1319,10 @@ mod tests {
         };
         let (context, completion) = context.scoped();
         let sink = context.typed_sink::<u32>();
-        sink.emit(1).unwrap();
-        assert!(sink.emit(2).is_err());
+        sink.emit(1).await.unwrap();
+        assert!(sink.emit(2).await.is_err());
         assert!(completion.finish().is_err());
-        assert!(sink.emit(3).is_err());
+        assert!(sink.emit(3).await.is_err());
 
         let (context, completion) = super::ServiceStreamContext {
             invocation_id,
@@ -1209,8 +1342,8 @@ mod tests {
         assert!(completion.finish().is_err());
     }
 
-    #[test]
-    fn scoped_stream_success_and_drop_close_retained_sinks() {
+    #[switchy_async::test]
+    async fn scoped_stream_success_and_drop_close_retained_sinks() {
         let (context, completion) = super::ServiceStreamContext {
             invocation_id: crate::PluginInvocationId::new(),
             cancellation: crate::ServiceCancellation::new(),
@@ -1218,12 +1351,12 @@ mod tests {
         }
         .scoped();
         let sink = context.typed_sink::<u32>();
-        sink.emit(1).unwrap();
+        sink.emit(1).await.unwrap();
         completion.finish().unwrap();
-        assert!(sink.emit(2).is_err());
+        assert!(sink.emit(2).await.is_err());
         let (context, completion) = context.scoped();
         drop(completion);
-        assert!(context.typed_sink::<u32>().emit(3).is_err());
+        assert!(context.typed_sink::<u32>().emit(3).await.is_err());
     }
 
     #[test]

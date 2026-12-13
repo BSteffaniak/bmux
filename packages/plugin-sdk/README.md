@@ -358,6 +358,12 @@ and these `unsafe extern "C"` function pointers:
 - `emit_event(handle:u64, data:*const u8, len:usize) -> i32` (a JSON
   `ServiceEvent`, or the frame's payload bytes alone on a version 3 table
   selecting `CAP_STREAM_FRAME_BYTES_V1 = 8192`);
+- with `CAP_STREAM_CREDIT_V1 = 16384` on a version 3 stream table, the
+  `NativeInvocationPortsV3StreamCreditV1` tail's `emit_ready(handle:u64,
+  waker:*const NativeHostWakerV1) -> i32`: `OK` when the consumer holds
+  credit for the next frame, `PENDING` while it does not (a non-null waker is
+  retained and woken when credit returns or the stream ends; a null one
+  probes);
 - `host_begin(handle:u64, request:*const NativeHostRequest, child:*mut u64) -> i32`;
 - `host_read(handle:u64, child:u64, out:*mut u8, cap:usize, len:*mut usize) -> i32`;
 - `host_ack(handle:u64, child:u64) -> i32`;

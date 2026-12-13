@@ -32,6 +32,7 @@ impl counter::v1::Counter for Counter {
         for value in 0..limit {
             events
                 .emit(value)
+                .await
                 .map_err(|error| bmux_plugin_sdk::PluginCommandError::failed(error.to_string()))?;
         }
         Ok(limit)

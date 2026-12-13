@@ -70,6 +70,11 @@ pub trait ScopeServices: Send + Sync {
 /// The most event frames a plugin may leave undelivered on one stream.
 pub const MAX_STREAM_WINDOW: u32 = 1024;
 
+/// The most bytes of event frames a stream queues before its consumer has
+/// no credit: a frame is admitted while fewer are queued, so at most this
+/// plus one frame is held.
+pub const MAX_STREAM_WINDOW_BYTES: usize = 1024 * 1024;
+
 /// Why a frame was not queued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamRefused {
@@ -95,11 +100,15 @@ pub(crate) struct StreamSlot {
     pub(crate) scope: u64,
     window: usize,
     frames: VecDeque<Vec<u8>>,
+    /// The bytes of `frames`.
+    queued: usize,
     pub(crate) outcome: Option<Vec<u8>>,
     waiter: Option<Waker>,
     /// Host threads blocked in [`StreamEvents::push_blocking`] until a frame
     /// is taken or the stream ends.
     credit_waiters: Vec<std::thread::Thread>,
+    /// The provider task awaiting credit ([`StreamEvents::poll_credit`]).
+    credit_waker: Option<Waker>,
     closed: bool,
     pub(crate) abort: Option<switchy_async::task::AbortHandle>,
 }
@@ -109,18 +118,33 @@ impl StreamSlot {
             scope,
             window: usize::try_from(window.clamp(1, MAX_STREAM_WINDOW)).unwrap_or(1),
             frames: VecDeque::new(),
+            queued: 0,
             outcome: None,
             waiter: None,
             credit_waiters: Vec::new(),
+            credit_waker: None,
             closed: false,
             abort: None,
         }
     }
-    /// Wake every host thread waiting for credit.
+    /// Wake every host thread and task waiting for credit.
     fn wake_credit_waiters(&mut self) {
         for waiter in self.credit_waiters.drain(..) {
             waiter.unpark();
         }
+        if let Some(waker) = self.credit_waker.take() {
+            waker.wake();
+        }
+    }
+    /// Whether the consumer holds credit for one more frame: fewer than
+    /// `window` frames and [`MAX_STREAM_WINDOW_BYTES`] bytes are queued.
+    fn has_credit(&self) -> bool {
+        self.frames.len() < self.window && self.queued < MAX_STREAM_WINDOW_BYTES
+    }
+    fn enqueue(&mut self, frame: Vec<u8>) -> Option<Waker> {
+        self.queued += frame.len();
+        self.frames.push_back(frame);
+        self.waiter.take()
     }
     /// Stop admitting frames and wake the plugin (and blocked pushers).
     pub(crate) fn close(&mut self) -> Option<Waker> {
@@ -147,7 +171,9 @@ impl StreamSlot {
     /// Drop the item [`Self::peek`] returned (its credit returns).
     pub(crate) fn taken(&mut self, terminal: bool) {
         if !terminal {
-            self.frames.pop_front();
+            if let Some(frame) = self.frames.pop_front() {
+                self.queued -= frame.len();
+            }
             self.wake_credit_waiters();
         }
     }
@@ -181,18 +207,54 @@ impl StreamEvents {
             if slot.closed {
                 return Err(StreamRefused::Closed);
             }
-            if slot.frames.len() >= slot.window {
+            if !slot.has_credit() {
                 return Err(StreamRefused::NoCredit {
                     window: slot.window,
                 });
             }
-            slot.frames.push_back(frame);
-            slot.waiter.take()
+            slot.enqueue(frame)
         };
         if let Some(waker) = waker {
             waker.wake();
         }
         Ok(())
+    }
+
+    /// Whether the consumer holds credit for the next frame: `Pending` while
+    /// its window is full, waking `cx` once it takes a frame or the stream
+    /// ends. A provider that awaits this before each [`Self::push`] never
+    /// sees [`StreamRefused::NoCredit`]: the stream flows at the consumer's
+    /// pace, with at most one window queued.
+    ///
+    /// # Errors
+    /// The stream ended ([`StreamRefused::Closed`]).
+    pub fn poll_credit(&self, cx: &Context<'_>) -> Poll<Result<(), StreamRefused>> {
+        let mut slot = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.closed {
+            return Poll::Ready(Err(StreamRefused::Closed));
+        }
+        if slot.has_credit() {
+            return Poll::Ready(Ok(()));
+        }
+        // Registered under the lock `taken` and `close` wake under.
+        match &mut slot.credit_waker {
+            Some(waker) if waker.will_wake(cx.waker()) => {}
+            waker => *waker = Some(cx.waker().clone()),
+        }
+        Poll::Pending
+    }
+
+    /// The frames and bytes queued for the plugin now.
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> (usize, usize) {
+        let slot = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (slot.frames.len(), slot.queued)
     }
 
     /// End the stream from the provider side: no more frames are admitted,
@@ -231,17 +293,14 @@ impl StreamEvents {
                 if slot.closed {
                     return Err(StreamRefused::Closed);
                 }
-                if slot.frames.len() >= slot.window {
+                if slot.has_credit() {
+                    frame.take().map(|frame| slot.enqueue(frame))
+                } else {
                     // Registered under the slot lock every `taken` and
                     // `close` takes, so their unpark cannot be missed; a
                     // spurious wake re-checks.
                     slot.credit_waiters.push(std::thread::current());
                     None
-                } else {
-                    if let Some(frame) = frame.take() {
-                        slot.frames.push_back(frame);
-                    }
-                    Some(slot.waiter.take())
                 }
             };
             match waker {

@@ -35,10 +35,11 @@ CAPABILITIES_BY_ABI = {2: 15, 3: 31}
 # host requires for selected lifecycle activation. 4095 adds host wake v1
 # (bit 2048), which requires the size-checked `read_wake` descriptor tail.
 # 8191 adds stream refusal v1 (bit 4096). 16383 adds stream frame bytes v1
-# (bit 8192), the SDK's DESCRIPTOR_CAPABILITIES.
+# (bit 8192). 32767 adds stream credit v1 (bit 16384), the SDK's
+# DESCRIPTOR_CAPABILITIES.
 SUPPORTED_CAPABILITIES_BY_ABI = {
     2: frozenset({15}),
-    3: frozenset({31, 127, 255, 511, 1023, 2047, 4095, 8191, 16383}),
+    3: frozenset({31, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767}),
 }
 CAP_HOST_WAKE_V1 = 2048
 REQUIRED_CAPABILITIES = CAPABILITIES_BY_ABI[ABI_VERSION]

@@ -207,6 +207,22 @@ pub(crate) unsafe fn guest_waker(pointer: *const NativeHostWakerV1) -> Result<Wa
     Ok(unsafe { Waker::from_raw(RawWaker::new(Box::into_raw(Box::new(held)).cast(), &VTABLE)) })
 }
 
+/// Adopt a [`NativeHostWakerV1`] lent by the other image as a Rust waker.
+///
+/// The waker holds its own reference. This is the host side of
+/// `emit_ready`, where the guest lends its emitting future's waker (made by
+/// [`HostWaker::new`]).
+///
+/// # Errors
+/// The table is null, misaligned, of another version or size, or its
+/// owner refused the retain.
+///
+/// # Safety
+/// `pointer` must be null or readable for its advertised size during this call.
+pub unsafe fn adopt_native_waker(pointer: *const NativeHostWakerV1) -> Result<Waker, AbiStatus> {
+    unsafe { guest_waker(pointer) }
+}
+
 /// Guest-local progress waiters: readers that returned `BUSY` or a pending
 /// terminal drain. Any release of a concurrent poll, callback admission, entry
 /// lease or cancellation subscription wakes them to retry; spurious wakes are

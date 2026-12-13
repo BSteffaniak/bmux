@@ -98,9 +98,23 @@ async fn contract(mode: Mode) -> author::Result<()> {
         bmux_example_watcher_plugin::follow(&remote, 18).await?,
         vec![16, 17, 18]
     );
+    // A stream past what one call could once emit (1024 frames) and past
+    // the plug-rt consumer's window: the counter waits on the watcher's
+    // credit (as a dylib, the plug-rt window) instead of failing.
+    assert_eq!(
+        host.command("example.watcher", "tally", &["--to", "3018"])
+            .await?,
+        0
+    );
+    assert_eq!(
+        bmux_example_watcher_plugin::follow(&remote, 4518)
+            .await?
+            .len(),
+        1500
+    );
 
     // Provider failures reach consumers on either path.
-    direct.incr(u64::MAX - 18).await?;
+    direct.incr(u64::MAX - 4518).await?;
     for client in [&direct, &remote] {
         let error = client.incr(1).await.unwrap_err();
         assert!(error.message.contains("counter overflow"), "{error:?}");
@@ -216,7 +230,9 @@ impl counter_commands::v1::CounterCommands for FakeCounter {
         _cancellation: bmux_plugin_sdk::ServiceCancellation,
     ) -> author::Result<u64> {
         while self.0.load(Ordering::SeqCst) < to {
-            events.emit(self.0.fetch_add(1, Ordering::SeqCst) + 1)?;
+            events
+                .emit(self.0.fetch_add(1, Ordering::SeqCst) + 1)
+                .await?;
         }
         Ok(self.0.load(Ordering::SeqCst))
     }

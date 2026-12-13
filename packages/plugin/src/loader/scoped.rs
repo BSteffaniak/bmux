@@ -2349,7 +2349,7 @@ impl LoadedExecution {
         let table = if matches!(self.backend, ExecutionBackend::Dynamic { .. }) {
             Some(
                 ports::HostPorts::new(invocation.clone(), Some(context.events.clone()), host)
-                    .with_frame_bytes(descriptor_capabilities(&self.backend), &call.invocation_id)
+                    .with_stream_contracts(guest_contracts(&self.backend), &call.invocation_id)
                     .with_callback(callback)
                     .with_retained_execution(self.retained_execution()?)
                     .install_for(artifact_version(&self.backend), kernel)?,
@@ -2408,7 +2408,7 @@ impl LoadedExecution {
             invocation: invocation.clone(),
             downstream: context.events.clone(),
             identity: identity.clone(),
-            remaining: Mutex::new((1024, abi::MAX_BUFFER_BYTES)),
+            gate: Mutex::new(()),
             failed: failed.clone(),
         });
         failed
@@ -3734,14 +3734,31 @@ impl Drop for ControlGuard<'_> {
     }
 }
 
+/// A provider's event frames for one invocation, under that invocation's
+/// admission. Frames flow at the consumer's pace: the provider awaits
+/// [`ServiceEventSink::poll_ready`], which is the consumer's credit window,
+/// so memory stays within that window however long the stream runs.
 struct ScopedEventSink {
     invocation: InvocationScope,
     identity: PluginInvocationId,
     downstream: ServiceEventSinkHandle,
-    remaining: Mutex<(usize, usize)>,
+    /// Orders one producer's frames.
+    gate: Mutex<()>,
     failed: Arc<AtomicBool>,
 }
 impl ServiceEventSink for ScopedEventSink {
+    fn poll_ready(&self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        let _admission = match self.invocation.try_admit() {
+            Ok(admission) => admission,
+            Err(error) => return Poll::Ready(Err(scope_error(error))),
+        };
+        let ready = self.downstream.poll_ready(cx);
+        if matches!(ready, Poll::Ready(Err(_))) {
+            self.failed.store(true, Ordering::Release);
+        }
+        ready
+    }
+
     fn emit_event(&self, mut event: ServiceEvent) -> Result<()> {
         let _admission = self.invocation.try_admit().map_err(scope_error)?;
         let fail = || {
@@ -3749,17 +3766,14 @@ impl ServiceEventSink for ScopedEventSink {
         };
         // try_lock is deliberate: concurrent/reentrant publication reports
         // backpressure, never waits for a callback that might need its parent.
-        let mut remaining = self.remaining.try_lock().map_err(|_| {
+        let _ordered = self.gate.try_lock().map_err(|_| {
             fail();
             failure("stream callback busy; explicit backpressure")
         })?;
-        if remaining.0 == 0 || event.payload.len() > remaining.1 {
+        if event.payload.len() > abi::MAX_BUFFER_BYTES {
             fail();
-            return Err(failure("stream event count/byte budget exhausted"));
+            return Err(failure("stream event exceeds the frame bound"));
         }
-        remaining.0 -= 1;
-        remaining.1 -= event.payload.len();
-        drop(remaining);
         event.invocation_id = self.identity.clone();
         let result = self.downstream.emit_event(event);
         if result.is_err() {
@@ -3823,7 +3837,7 @@ fn reject_executable_context(present: bool) -> Result<()> {
 }
 /// The guest contracts a dynamic library's descriptor declares; none for a
 /// bundled plugin.
-fn descriptor_capabilities(backend: &ExecutionBackend) -> u64 {
+fn guest_contracts(backend: &ExecutionBackend) -> u64 {
     match backend {
         ExecutionBackend::Dynamic { artifact, .. } => artifact.descriptor.capabilities,
         ExecutionBackend::Static(_) => 0,
@@ -5481,7 +5495,28 @@ mod tests {
     }
 
     #[switchy_async::test]
-    async fn stream_callbacks_are_byte_bounded_and_closed_with_the_invocation() {
+    async fn stream_frames_flow_past_any_count_under_the_consumers_credit() {
+        /// A consumer with a window of one frame: ready only once the
+        /// previous frame was taken.
+        struct Window {
+            queued: Mutex<Option<Vec<u8>>>,
+            waker: Mutex<Option<Waker>>,
+        }
+        impl ServiceEventSink for Window {
+            fn poll_ready(&self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+                *self.waker.lock().unwrap() = Some(cx.waker().clone());
+                if self.queued.lock().unwrap().is_some() {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(Ok(()))
+                }
+            }
+            fn emit_event(&self, event: ServiceEvent) -> Result<()> {
+                let previous = self.queued.lock().unwrap().replace(event.payload);
+                assert!(previous.is_none(), "a frame arrived without credit");
+                Ok(())
+            }
+        }
         let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
             switchy_uuid::Uuid::from_u128(3),
         ));
@@ -5490,34 +5525,47 @@ mod tests {
             .unwrap();
         activation.mark_active().unwrap();
         let invocation = activation.begin_invocation().unwrap();
-        let downstream = bmux_plugin_sdk::BoundedServiceEventSink::new(2);
+        let window = Arc::new(Window {
+            queued: Mutex::new(None),
+            waker: Mutex::new(None),
+        });
+        let failed = Arc::new(AtomicBool::new(false));
         let sink = ScopedEventSink {
             invocation: invocation.clone(),
             identity: PluginInvocationId::new(),
-            downstream: ServiceEventSinkHandle::new(downstream),
-            remaining: Mutex::new((1, 2)),
-            failed: Arc::new(AtomicBool::new(false)),
+            downstream: ServiceEventSinkHandle::from_arc(window.clone()),
+            gate: Mutex::new(()),
+            failed: failed.clone(),
         };
-        assert!(
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        // No lifetime budget: frames keep flowing while the consumer takes
+        // them, well past 1024 frames and 1 MiB.
+        for frame in 0..3000_u32 {
+            assert!(sink.poll_ready(&mut cx).is_ready());
             sink.emit_event(ServiceEvent {
                 invocation_id: PluginInvocationId::new(),
-                payload: vec![0; 3]
+                payload: vec![u8::try_from(frame % 251).unwrap(); 1024],
             })
-            .is_err()
-        );
-        sink.emit_event(ServiceEvent {
-            invocation_id: PluginInvocationId::new(),
-            payload: vec![0; 2],
-        })
-        .unwrap();
+            .unwrap();
+            // Without credit the producer waits instead of failing.
+            assert!(sink.poll_ready(&mut cx).is_pending());
+            assert_eq!(
+                window.queued.lock().unwrap().take().unwrap()[0],
+                u8::try_from(frame % 251).unwrap()
+            );
+        }
+        assert!(!failed.load(Ordering::Acquire));
+        // One frame stays bounded by the buffer size.
         assert!(
             sink.emit_event(ServiceEvent {
                 invocation_id: PluginInvocationId::new(),
-                payload: vec![]
+                payload: vec![0; abi::MAX_BUFFER_BYTES + 1]
             })
             .is_err()
         );
         invocation.close().unwrap();
+        assert!(matches!(sink.poll_ready(&mut cx), Poll::Ready(Err(_))));
         assert!(
             sink.emit_event(ServiceEvent {
                 invocation_id: PluginInvocationId::new(),

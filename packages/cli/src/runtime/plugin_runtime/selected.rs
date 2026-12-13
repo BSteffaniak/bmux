@@ -429,6 +429,13 @@ impl KernelServices {
 /// A provider's frames delivered under the calling invocation's identity.
 struct CallerFrames(bmux_plugin_sdk::ServiceStreamContext);
 impl bmux_plugin_sdk::ServiceEventSink for CallerFrames {
+    fn poll_ready(
+        &self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<bmux_plugin_sdk::Result<()>> {
+        self.0.events.poll_ready(cx)
+    }
+
     fn emit_event(&self, event: bmux_plugin_sdk::ServiceEvent) -> bmux_plugin_sdk::Result<()> {
         self.0.events.emit_event(bmux_plugin_sdk::ServiceEvent {
             invocation_id: self.0.invocation_id.clone(),

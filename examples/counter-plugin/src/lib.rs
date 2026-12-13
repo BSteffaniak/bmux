@@ -67,7 +67,7 @@ impl counter_commands::v1::CounterCommands for Counter {
                 .is_ok()
             {
                 cx.emit(counter_events::v1::Changed { value: current + 1 })?;
-                events.emit(current + 1)?;
+                events.emit(current + 1).await?;
             }
         }
     }

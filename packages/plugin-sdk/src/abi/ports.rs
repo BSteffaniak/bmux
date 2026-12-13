@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{HostServiceRequest, PluginError, ServiceEvent, ServiceEventSink};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
 pub const PORTS_VERSION: u32 = 2;
 pub const PORTS_VERSION_V3: u32 = 3;
@@ -50,8 +51,18 @@ pub const SCOPED_CAPABILITIES_V3_CALLBACK_AUTHORITY_V1: u64 =
 /// payload. A host selects it on a version 3 table only for a guest whose
 /// descriptor declares it, so either side may predate it.
 pub const CAP_STREAM_FRAME_BYTES_V1: u64 = 8192;
-pub const SCOPED_CAPABILITIES: u64 =
+pub const SCOPED_CAPABILITIES_V3_FRAME_BYTES_V1: u64 =
     SCOPED_CAPABILITIES_V3_CALLBACK_AUTHORITY_V1 | CAP_STREAM_FRAME_BYTES_V1;
+/// Stream frames flow under the consumer's credit window
+/// ([`NativeInvocationPortsV3StreamCreditV1::emit_ready`]).
+///
+/// Without it a frame beyond the window is refused at `emit_event`. With it
+/// the guest asks `emit_ready` before each frame and suspends its emitting
+/// future while the consumer holds no credit, so a slow consumer slows the
+/// provider instead of failing it. A host selects it on a version 3 table of
+/// a streaming invocation only for a guest whose descriptor declares it.
+pub const CAP_STREAM_CREDIT_V1: u64 = 16384;
+pub const SCOPED_CAPABILITIES: u64 = SCOPED_CAPABILITIES_V3_FRAME_BYTES_V1 | CAP_STREAM_CREDIT_V1;
 pub const MAX_CALLBACKS: usize = 32;
 /// Guest-wide descriptor contract for consumer refusals.
 ///
@@ -173,6 +184,30 @@ pub struct NativeInvocationPortsV3RetainedHostV2 {
     pub retained_host_open_v2: super::retained::NativeRetainedHostOpenV2,
 }
 
+/// `emit_ready(handle, waker)`: whether the stream's consumer holds credit
+/// for the next frame.
+///
+/// `OK`: emit the frame now. `PENDING`: no credit; with a non-null `waker`
+/// the host retained it (as [`super::NativeHostWakerV1`]'s contract says)
+/// and wakes it once credit returns or the stream ends, with a null one
+/// (a probe) nothing was registered. `STREAM_REFUSED`: the consumer ended
+/// the stream (the provider's emission fails, the port stays healthy).
+/// `CANCELLED`: the invocation was cancelled. Anything else is a port
+/// failure. It never delivers or consumes a frame.
+pub type NativeEmitReadyV1 =
+    unsafe extern "C" fn(u64, *const super::NativeHostWakerV1) -> AbiStatus;
+
+/// Stream-credit tail ([`CAP_STREAM_CREDIT_V1`]), after every earlier tail.
+///
+/// The bit and this full size are both required before reading the tail;
+/// the earlier tails' callbacks need valid pointers even when unselected.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NativeInvocationPortsV3StreamCreditV1 {
+    pub base: super::NativeInvocationPortsV3CallbackAuthorityV1,
+    pub emit_ready: NativeEmitReadyV1,
+}
+
 #[derive(Default)]
 struct Gate {
     closed: bool,
@@ -193,6 +228,7 @@ pub struct InvocationPorts {
     availability_begin:
         Option<unsafe extern "C" fn(u64, u16, *const u8, usize, *mut u64) -> AbiStatus>,
     kernel_begin: Option<unsafe extern "C" fn(u64, *const u8, usize, *mut u64) -> AbiStatus>,
+    emit_ready: Option<NativeEmitReadyV1>,
     cancellation: Mutex<Option<crate::ServiceCancellation>>,
     gate: Mutex<Gate>,
     events: Mutex<()>,
@@ -328,6 +364,7 @@ impl InvocationPorts {
         };
         let callback_authority_open =
             unsafe { Self::callback_open(pointer, header, table.capabilities) }?;
+        let emit_ready = unsafe { Self::emit_ready_tail(pointer, header, table.capabilities) }?;
         if retain {
             let status = unsafe { (table.retain)(table.handle) };
             if status != OK {
@@ -341,10 +378,33 @@ impl InvocationPorts {
             retained_host_open,
             callback_authority_open,
             retained_host_open_v2,
+            emit_ready,
             cancellation: Mutex::new(None),
             gate: Mutex::new(Gate::default()),
             events: Mutex::new(()),
         }))
+    }
+    unsafe fn emit_ready_tail(
+        pointer: *const NativeInvocationPorts,
+        header: super::NativeDescriptorHeader,
+        capabilities: u64,
+    ) -> Result<Option<NativeEmitReadyV1>, AbiStatus> {
+        if capabilities & CAP_STREAM_CREDIT_V1 == 0 {
+            return Ok(None);
+        }
+        if header.version != PORTS_VERSION_V3
+            || (header.size as usize) < std::mem::size_of::<NativeInvocationPortsV3StreamCreditV1>()
+        {
+            return Err(UNSUPPORTED);
+        }
+        Ok(Some(
+            unsafe {
+                pointer
+                    .cast::<NativeInvocationPortsV3StreamCreditV1>()
+                    .read()
+            }
+            .emit_ready,
+        ))
     }
     unsafe fn callback_open(
         pointer: *const NativeInvocationPorts,
@@ -932,6 +992,38 @@ pub struct NativeEventSink {
     pub invocation_id: crate::PluginInvocationId,
 }
 impl ServiceEventSink for NativeEventSink {
+    /// Asks the host for credit; without [`CAP_STREAM_CREDIT_V1`] the host
+    /// refuses a frame beyond the window at `emit_event` instead.
+    fn poll_ready(&self, cx: &mut Context<'_>) -> Poll<crate::Result<()>> {
+        let Some(emit_ready) = self.ports.emit_ready else {
+            return Poll::Ready(Ok(()));
+        };
+        let _admitted = match self.ports.admit(CAP_STREAM_EVENTS) {
+            Ok(admitted) => admitted,
+            Err(error) => return Poll::Ready(Err(error)),
+        };
+        let handle = self.ports.table.handle;
+        // Probe first: a frame with credit costs no waker.
+        let mut status = unsafe { emit_ready(handle, std::ptr::null()) };
+        if status == super::PENDING {
+            // The host retains its own reference to the lent waker.
+            let waker = super::HostWaker::new(cx.waker());
+            status = unsafe { emit_ready(handle, waker.as_ptr()) };
+        }
+        match status {
+            OK => Poll::Ready(Ok(())),
+            super::PENDING => Poll::Pending,
+            STREAM_REFUSED => Poll::Ready(Err(PluginError::ServiceProtocol {
+                details: "the stream's consumer ended the stream".to_owned(),
+            })),
+            super::CANCELLED => Poll::Ready(Err(PluginError::InvocationCancelled)),
+            status => {
+                self.ports.failed(status);
+                Poll::Ready(Err(protocol(status)))
+            }
+        }
+    }
+
     fn emit_event(&self, event: ServiceEvent) -> crate::Result<()> {
         if event.invocation_id != self.invocation_id {
             self.ports.failed(INVALID_ARGUMENT);

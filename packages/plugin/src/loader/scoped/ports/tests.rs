@@ -1332,7 +1332,7 @@ fn raw_frames_are_selected_on_v3_tables_of_declaring_guests_only() {
             Some(ServiceEventSinkHandle::new(Sink(delivered.clone()))),
             None,
         )
-        .with_frame_bytes(declared_capabilities, &identity)
+        .with_stream_contracts(declared_capabilities, &identity)
         .install_for(version, None)
         .unwrap();
         let raw = version == abi::ABI_VERSION && declared;
@@ -1377,6 +1377,125 @@ fn raw_frames_are_selected_on_v3_tables_of_declaring_guests_only() {
                 .all(|event| event.invocation_id == identity)
         );
         assert_eq!(unsafe { (table.release)(table.handle) }, abi::OK);
+        HostPorts::retire(&table).unwrap();
+    }
+}
+
+#[test]
+fn emit_ready_reports_the_consumers_credit_and_wakes_the_lent_waker() {
+    /// A consumer whose credit the test grants by hand.
+    struct Credit {
+        open: std::sync::atomic::AtomicBool,
+        waker: Mutex<Option<std::task::Waker>>,
+    }
+    impl bmux_plugin_sdk::ServiceEventSink for Credit {
+        fn poll_ready(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<()>> {
+            if self.open.load(Ordering::SeqCst) {
+                return std::task::Poll::Ready(Ok(()));
+            }
+            *self.waker.lock().unwrap() = Some(cx.waker().clone());
+            std::task::Poll::Pending
+        }
+        fn emit_event(&self, _: bmux_plugin_sdk::ServiceEvent) -> Result<()> {
+            Ok(())
+        }
+    }
+    struct Woken(std::sync::atomic::AtomicUsize);
+    impl std::task::Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let identity = bmux_plugin_sdk::PluginInvocationId::new();
+    let instance = InstanceScope::new(PluginRuntimeScopeId::new());
+    let activation = instance
+        .begin_activation(PluginConcurrencyConfig::Concurrent)
+        .unwrap();
+    activation.mark_active().unwrap();
+    let invocation = activation.begin_invocation().unwrap();
+    let credit = Arc::new(Credit {
+        open: std::sync::atomic::AtomicBool::new(true),
+        waker: Mutex::new(None),
+    });
+    let table = HostPorts::new(
+        invocation.clone(),
+        Some(ServiceEventSinkHandle::from_arc(credit.clone())),
+        None,
+    )
+    .with_stream_contracts(abi::DESCRIPTOR_CAPABILITIES, &identity)
+    .install_for(abi::ABI_VERSION, None)
+    .unwrap();
+    assert_ne!(table.capabilities & abi::CAP_STREAM_CREDIT_V1, 0);
+    let InvocationTable::V3StreamCredit(extension) = table else {
+        panic!("stream credit selects the complete table");
+    };
+    assert_eq!(
+        table.size as usize,
+        std::mem::size_of::<abi::NativeInvocationPortsV3StreamCreditV1>()
+    );
+    let emit_ready = extension.emit_ready;
+    assert_eq!(unsafe { (table.retain)(table.handle) }, abi::OK);
+    assert_eq!(
+        unsafe { emit_ready(table.handle, std::ptr::null()) },
+        abi::OK
+    );
+    // Without credit a probe registers nothing; a lent waker is kept and
+    // woken once the consumer grants credit.
+    credit.open.store(false, Ordering::SeqCst);
+    assert_eq!(
+        unsafe { emit_ready(table.handle, std::ptr::null()) },
+        abi::PENDING
+    );
+    let woken = Arc::new(Woken(std::sync::atomic::AtomicUsize::new(0)));
+    let lent = abi::HostWaker::new(&std::task::Waker::from(woken.clone()));
+    assert_eq!(
+        unsafe { emit_ready(table.handle, lent.as_ptr()) },
+        abi::PENDING
+    );
+    drop(lent);
+    credit.open.store(true, Ordering::SeqCst);
+    credit.waker.lock().unwrap().take().unwrap().wake();
+    assert_eq!(woken.0.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        unsafe { emit_ready(table.handle, std::ptr::null()) },
+        abi::OK
+    );
+    // A cancelled invocation reports CANCELLED, never credit.
+    invocation.close().unwrap();
+    assert_eq!(
+        unsafe { emit_ready(table.handle, std::ptr::null()) },
+        abi::CANCELLED
+    );
+    assert_eq!(unsafe { (table.release)(table.handle) }, abi::OK);
+    HostPorts::retire(&table).unwrap();
+}
+
+#[test]
+fn stream_credit_is_selected_on_v3_tables_of_declaring_guests_only() {
+    let identity = bmux_plugin_sdk::PluginInvocationId::new();
+    // Selected only for a guest declaring it, on version 3 stream tables.
+    for (declared, version) in [
+        (
+            abi::DESCRIPTOR_CAPABILITIES & !abi::CAP_STREAM_CREDIT_V1,
+            abi::ABI_VERSION,
+        ),
+        (abi::DESCRIPTOR_CAPABILITIES, abi::ABI_VERSION_V2),
+    ] {
+        let instance = InstanceScope::new(PluginRuntimeScopeId::new());
+        let activation = instance
+            .begin_activation(PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        activation.mark_active().unwrap();
+        let table = HostPorts::new(
+            activation.begin_invocation().unwrap(),
+            Some(ServiceEventSinkHandle::noop()),
+            None,
+        )
+        .with_stream_contracts(declared, &identity)
+        .install_for(version, None)
+        .unwrap();
+        assert_eq!(table.capabilities & abi::CAP_STREAM_CREDIT_V1, 0);
+        assert!(!matches!(table, InvocationTable::V3StreamCredit(_)));
         HostPorts::retire(&table).unwrap();
     }
 }

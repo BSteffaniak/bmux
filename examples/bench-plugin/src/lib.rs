@@ -70,7 +70,7 @@ impl bench_service::v1::BenchService for Bench {
             if cancellation.is_cancelled() {
                 return Err(PluginCommandError::failed("stream cancelled"));
             }
-            events.emit(frame.clone())?;
+            events.emit(frame.clone()).await?;
         }
         Ok(frames * u64::from(size))
     }

@@ -798,8 +798,8 @@ mod tests {
 
     struct StreamProvider;
     impl StreamProvider {
-        fn run(value: u32, stream: &ServiceStreamContext) -> Result<u32> {
-            stream.typed_sink::<u32>().emit(value)?;
+        async fn run(value: u32, stream: &ServiceStreamContext) -> Result<u32> {
+            stream.typed_sink::<u32>().emit(value).await?;
             Ok(value + 1)
         }
     }
@@ -823,7 +823,8 @@ mod tests {
                 let response = Self::run(
                     value,
                     &stream.ok_or_else(|| dispatch_failure("missing stream"))?,
-                )?;
+                )
+                .await?;
                 Ok(crate::service_contract::encode_response(
                     &crate::encode_service_message(&response)?,
                 ))
@@ -867,7 +868,7 @@ mod tests {
                     41,
                     Some(stream),
                     |_provider, request, stream| async move {
-                        StreamProvider::run(request, &stream.unwrap())
+                        StreamProvider::run(request, &stream.unwrap()).await
                     },
                 )
                 .await;

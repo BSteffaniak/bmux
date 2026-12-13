@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 const INVOCATION_ID_ALPHABET: [char; 64] = [
@@ -61,9 +63,31 @@ impl std::fmt::Display for PluginInvocationId {
 }
 
 /// Cloneable host-owned cancellation state for a plugin invocation.
-#[derive(Debug, Clone, Default)]
+///
+/// Cancelling wakes every [`CancellationWaiter`] registered on it, so a
+/// provider suspended on something else (a stream's credit window) ends its
+/// wait promptly instead of only at its next poll.
+#[derive(Clone, Default)]
 pub struct ServiceCancellation {
-    cancelled: Arc<AtomicBool>,
+    state: Arc<CancellationState>,
+}
+
+#[derive(Default)]
+struct CancellationState {
+    cancelled: AtomicBool,
+    /// The latest waker of each live waiter, by waiter key.
+    waiters: Mutex<BTreeMap<u64, Waker>>,
+}
+
+static NEXT_WAITER: AtomicU64 = AtomicU64::new(1);
+
+impl std::fmt::Debug for ServiceCancellation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ServiceCancellation")
+            .field("cancelled", &self.is_cancelled())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ServiceCancellation {
@@ -82,12 +106,86 @@ impl ServiceCancellation {
     /// Return whether this invocation has been cancelled.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        self.state.cancelled.load(Ordering::Acquire)
     }
 
-    /// Mark this invocation as cancelled.
+    /// Mark this invocation as cancelled and wake every registered waiter.
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
+        self.state.cancelled.store(true, Ordering::Release);
+        let waiters = std::mem::take(
+            &mut *self
+                .state
+                .waiters
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for waker in waiters.into_values() {
+            waker.wake();
+        }
+    }
+
+    /// A waiter that is woken when this invocation is cancelled.
+    #[must_use]
+    pub fn waiter(&self) -> CancellationWaiter {
+        CancellationWaiter {
+            state: Arc::clone(&self.state),
+            key: NEXT_WAITER.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+}
+
+/// One registration for a [`ServiceCancellation`]'s wake.
+///
+/// It keeps only the waker of its latest poll, and dropping it withdraws
+/// that waker, so a long wait polled many times holds one waker.
+pub struct CancellationWaiter {
+    state: Arc<CancellationState>,
+    key: u64,
+}
+
+impl CancellationWaiter {
+    /// Ready once cancelled; otherwise registers `cx`'s waker, replacing
+    /// the one this waiter registered before.
+    pub fn poll_cancelled(&self, cx: &Context<'_>) -> Poll<()> {
+        if self.state.cancelled.load(Ordering::Acquire) {
+            return Poll::Ready(());
+        }
+        let mut waiters = self
+            .state
+            .waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Checked again under the lock `cancel` drains: no wake is lost.
+        if self.state.cancelled.load(Ordering::Acquire) {
+            return Poll::Ready(());
+        }
+        match waiters.get_mut(&self.key) {
+            Some(waker) if waker.will_wake(cx.waker()) => {}
+            Some(waker) => waker.clone_from(cx.waker()),
+            None => {
+                waiters.insert(self.key, cx.waker().clone());
+            }
+        }
+        Poll::Pending
+    }
+}
+
+impl std::fmt::Debug for CancellationWaiter {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CancellationWaiter")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for CancellationWaiter {
+    fn drop(&mut self) {
+        self.state
+            .waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
     }
 }
 

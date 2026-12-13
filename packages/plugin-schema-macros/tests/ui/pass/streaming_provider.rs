@@ -21,7 +21,7 @@ impl stream::StreamService for Provider {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = u32> + Send + 'a>> {
         Box::pin(async move {
             if !cancellation.is_cancelled() {
-                events.emit(value).expect("event accepted");
+                events.emit(value).await.expect("event accepted");
             }
             value + 1
         })

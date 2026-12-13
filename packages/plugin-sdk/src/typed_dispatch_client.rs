@@ -312,17 +312,20 @@ where
     let invocation_id = crate::PluginInvocationId::new();
     let expected_id = invocation_id.clone();
     let delivery_cancellation = cancellation.clone();
-    let sink = crate::ServiceEventSinkHandle::new(TypedClientEventSink(
-        move |event: crate::ServiceEvent| {
+    let sink = crate::ServiceEventSinkHandle::new(TypedClientEventSink {
+        ready: events.clone(),
+        cancellation: cancellation.clone(),
+        waiter: cancellation.waiter(),
+        deliver: move |event: crate::ServiceEvent| {
             if delivery_cancellation.is_cancelled() || event.invocation_id != expected_id {
                 return Err(crate::PluginError::ServiceProtocol {
                     details: "cancelled or mismatched service event invocation".to_string(),
                 });
             }
             let event = crate::decode_service_message::<E::Event>(&event.payload)?;
-            events.emit(event)
+            events.try_emit(event)
         },
-    ));
+    });
     if cancellation.is_cancelled() {
         return Err(TypedDispatchClientError::transport(
             E::INTERFACE_ID.as_str(),
@@ -374,14 +377,38 @@ where
     })
 }
 
-struct TypedClientEventSink<F>(F);
+/// The consumer's typed sink seen by the provider: frames are decoded into
+/// it, and its credit window (ended by the call's cancellation) is the
+/// provider's.
+struct TypedClientEventSink<E, F> {
+    ready: crate::service::TypedServiceEventSink<E>,
+    cancellation: crate::ServiceCancellation,
+    waiter: crate::CancellationWaiter,
+    deliver: F,
+}
 
-impl<F> crate::ServiceEventSink for TypedClientEventSink<F>
+impl<E, F> crate::ServiceEventSink for TypedClientEventSink<E, F>
 where
+    E: 'static,
     F: Fn(crate::ServiceEvent) -> crate::Result<()> + Send + Sync,
 {
+    fn poll_ready(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<crate::Result<()>> {
+        let cancelled = || {
+            std::task::Poll::Ready(Err(crate::PluginError::ServiceProtocol {
+                details: "service stream cancelled".to_string(),
+            }))
+        };
+        if self.cancellation.is_cancelled() {
+            return cancelled();
+        }
+        match self.ready.poll_ready(cx) {
+            std::task::Poll::Pending if self.waiter.poll_cancelled(cx).is_ready() => cancelled(),
+            other => other,
+        }
+    }
+
     fn emit_event(&self, event: crate::ServiceEvent) -> crate::Result<()> {
-        (self.0)(event)
+        (self.deliver)(event)
     }
 }
 

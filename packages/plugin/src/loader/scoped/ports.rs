@@ -20,6 +20,7 @@ fn registry() -> &'static Mutex<BTreeMap<u64, Arc<HostPorts>>> {
 }
 #[derive(Clone, Copy)]
 pub(super) enum InvocationTable {
+    V3StreamCredit(abi::NativeInvocationPortsV3StreamCreditV1),
     V3Callback(abi::callback_authority::NativeInvocationPortsV3CallbackAuthorityV1),
     V2(NativeInvocationPorts),
     V3(abi::NativeInvocationPortsV3),
@@ -30,6 +31,7 @@ impl std::ops::Deref for InvocationTable {
     type Target = NativeInvocationPorts;
     fn deref(&self) -> &Self::Target {
         match self {
+            Self::V3StreamCredit(table) => &table.base.base.base.base.base.base,
             Self::V3Callback(table) => &table.base.base.base.base.base,
             Self::V2(base) => base,
             Self::V3(table) => &table.base,
@@ -41,6 +43,7 @@ impl std::ops::Deref for InvocationTable {
 impl std::ops::DerefMut for InvocationTable {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
+            Self::V3StreamCredit(table) => &mut table.base.base.base.base.base.base,
             Self::V3Callback(table) => &mut table.base.base.base.base.base,
             Self::V2(base) => base,
             Self::V3(table) => &mut table.base,
@@ -67,6 +70,9 @@ pub(super) struct HostPorts {
     /// tables select it, and their `emit_event` bytes are a frame of this
     /// invocation.
     frame_bytes: Option<bmux_plugin_sdk::PluginInvocationId>,
+    /// The guest declared [`abi::CAP_STREAM_CREDIT_V1`]: its version 3
+    /// stream tables carry `emit_ready`.
+    stream_credit: bool,
     invocation: InvocationScope,
     events: Option<ServiceEventSinkHandle>,
     host: Option<BoundHostServicePort>,
@@ -101,6 +107,7 @@ impl HostPorts {
             activation_host: None,
             native_v3: std::sync::atomic::AtomicBool::new(false),
             frame_bytes: None,
+            stream_credit: false,
             invocation,
             events,
             host,
@@ -194,18 +201,19 @@ impl HostPorts {
         self
     }
 
-    /// Select raw event frames ([`abi::CAP_STREAM_FRAME_BYTES_V1`]) of
-    /// invocation `identity` on this port's version 3 tables when the
-    /// guest's descriptor declares them.
-    pub(super) fn with_frame_bytes(
+    /// Select the stream contracts the guest's descriptor declares on this
+    /// port's version 3 tables: raw event frames
+    /// ([`abi::CAP_STREAM_FRAME_BYTES_V1`]) of invocation `identity`, and
+    /// the consumer's credit window ([`abi::CAP_STREAM_CREDIT_V1`]).
+    pub(super) fn with_stream_contracts(
         mut self: Arc<Self>,
         descriptor_capabilities: u64,
         identity: &bmux_plugin_sdk::PluginInvocationId,
     ) -> Arc<Self> {
-        Arc::get_mut(&mut self)
-            .expect("unpublished port has one owner")
-            .frame_bytes = (descriptor_capabilities & abi::CAP_STREAM_FRAME_BYTES_V1 != 0)
+        let port = Arc::get_mut(&mut self).expect("unpublished port has one owner");
+        port.frame_bytes = (descriptor_capabilities & abi::CAP_STREAM_FRAME_BYTES_V1 != 0)
             .then(|| identity.clone());
+        port.stream_credit = descriptor_capabilities & abi::CAP_STREAM_CREDIT_V1 != 0;
         self
     }
 
@@ -286,8 +294,15 @@ impl HostPorts {
         self.validate_installation(version, kernel.is_some())?;
         let has_callback = self.callback.is_some();
         let has_availability = self.host.is_some() || self.activation_host.is_some();
+        // Entry ports carry callbacks, never a stream's frames.
+        let stream_credit = self.stream_credit
+            && self.events.is_some()
+            && self.owned_entry.is_none()
+            && version == abi::ABI_VERSION;
         let v3_size =
-            u32::try_from(if has_callback {
+            u32::try_from(if stream_credit {
+                std::mem::size_of::<abi::NativeInvocationPortsV3StreamCreditV1>()
+            } else if has_callback {
                 std::mem::size_of::<
                     abi::callback_authority::NativeInvocationPortsV3CallbackAuthorityV1,
                 >()
@@ -324,48 +339,40 @@ impl HostPorts {
         if has_kernel {
             base.capabilities |= abi::CAP_KERNEL_REQUESTS;
         }
-        if has_callback {
-            base.capabilities |= abi::callback_authority::CAP_CALLBACK_AUTHORITY_V1;
-            if self.retained_execution.is_some() {
+        let retained = self.retained_execution.is_some();
+        if stream_credit || has_callback {
+            // Stream credit takes the complete chain of tails: each one this
+            // invocation does not select keeps a valid callback the guest
+            // never calls.
+            if stream_credit {
+                base.capabilities |= abi::CAP_STREAM_CREDIT_V1;
+            }
+            if has_callback {
+                base.capabilities |= abi::callback_authority::CAP_CALLBACK_AUTHORITY_V1;
+            }
+            if retained {
                 base.capabilities |=
                     abi::CAP_RETAINED_ASYNC_HOST_V1 | abi::CAP_RETAINED_HOST_LOOKUP_V2;
             }
             if has_availability {
                 base.capabilities |= abi::CAP_SELECTED_SERVICE_AVAILABILITY_V1;
             }
-            return Ok(InvocationTable::V3Callback(
-                abi::callback_authority::NativeInvocationPortsV3CallbackAuthorityV1 {
-                    base: abi::NativeInvocationPortsV3RetainedHostV2 {
-                        base: abi::NativeInvocationPortsV3RetainedHost {
-                            base: abi::NativeInvocationPortsV3Availability {
-                                base: abi::NativeInvocationPortsV3 { base, kernel_begin },
-                                availability_begin,
-                            },
-                            retained_host_open,
-                        },
-                        retained_host_open_v2,
-                    },
-                    callback_authority_open: callback_authority::open,
-                },
-            ));
+            let chain = callback_chain(base);
+            return Ok(if stream_credit {
+                InvocationTable::V3StreamCredit(abi::NativeInvocationPortsV3StreamCreditV1 {
+                    base: chain,
+                    emit_ready,
+                })
+            } else {
+                InvocationTable::V3Callback(chain)
+            });
         }
-        if self.retained_execution.is_some() {
+        if retained {
             base.capabilities |= abi::CAP_RETAINED_ASYNC_HOST_V1 | abi::CAP_RETAINED_HOST_LOOKUP_V2;
             if has_availability {
                 base.capabilities |= abi::CAP_SELECTED_SERVICE_AVAILABILITY_V1;
             }
-            return Ok(InvocationTable::V3Retained(
-                abi::NativeInvocationPortsV3RetainedHostV2 {
-                    base: abi::NativeInvocationPortsV3RetainedHost {
-                        base: abi::NativeInvocationPortsV3Availability {
-                            base: abi::NativeInvocationPortsV3 { base, kernel_begin },
-                            availability_begin,
-                        },
-                        retained_host_open,
-                    },
-                    retained_host_open_v2,
-                },
-            ));
+            return Ok(InvocationTable::V3Retained(retained_chain(base)));
         }
         if has_availability {
             base.capabilities |= abi::CAP_SELECTED_SERVICE_AVAILABILITY_V1;
@@ -449,6 +456,28 @@ pub(super) fn entry_async_command_route(
         return None;
     }
     port.callback.as_ref()?.async_command_route_for(instance)
+}
+/// The version 3 tails through recovery-v2 retained host lookup.
+fn retained_chain(base: NativeInvocationPorts) -> abi::NativeInvocationPortsV3RetainedHostV2 {
+    abi::NativeInvocationPortsV3RetainedHostV2 {
+        base: abi::NativeInvocationPortsV3RetainedHost {
+            base: abi::NativeInvocationPortsV3Availability {
+                base: abi::NativeInvocationPortsV3 { base, kernel_begin },
+                availability_begin,
+            },
+            retained_host_open,
+        },
+        retained_host_open_v2,
+    }
+}
+/// The version 3 tails through callback authority.
+fn callback_chain(
+    base: NativeInvocationPorts,
+) -> abi::callback_authority::NativeInvocationPortsV3CallbackAuthorityV1 {
+    abi::callback_authority::NativeInvocationPortsV3CallbackAuthorityV1 {
+        base: retained_chain(base),
+        callback_authority_open: callback_authority::open,
+    }
 }
 fn lookup(handle: u64) -> Result<Arc<HostPorts>> {
     registry()
@@ -564,6 +593,55 @@ unsafe extern "C" fn emit_event(handle: u64, bytes: *const u8, length: usize) ->
         return result;
     }
     refused.map_or(code, emit_refusal_status)
+}
+/// `emit_ready`: whether the consumer holds credit for the stream's next
+/// frame ([`abi::NativeEmitReadyV1`]). A non-null `waker` is adopted and
+/// woken by the consumer's window once credit returns or the stream ends.
+unsafe extern "C" fn emit_ready(handle: u64, waker: *const abi::NativeHostWakerV1) -> AbiStatus {
+    let mut code = abi::OK;
+    let result = guarded(|| {
+        let port = lookup(handle)?;
+        let _admission = match host_start_admission(&port)? {
+            Ok(admission) => admission,
+            Err(cancelled) => {
+                code = cancelled;
+                return Ok(());
+            }
+        };
+        let state = port
+            .state
+            .lock()
+            .map_err(|_| failure("native port state poisoned"))?;
+        if state.closed || !state.retained {
+            return Err(failure("native callback is closed"));
+        }
+        drop(state);
+        let events = port
+            .events
+            .as_ref()
+            .ok_or_else(|| failure("stream events not negotiated"))?;
+        let ready = if waker.is_null() {
+            // A probe registers nothing the consumer would keep.
+            events.poll_ready(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        } else {
+            let waker = unsafe { abi::adopt_native_waker(waker) }
+                .map_err(|status| failure(format!("invalid emit_ready waker: {status}")))?;
+            events.poll_ready(&mut std::task::Context::from_waker(&waker))
+        };
+        code = match ready {
+            std::task::Poll::Ready(Ok(())) => abi::OK,
+            std::task::Poll::Pending => abi::PENDING,
+            std::task::Poll::Ready(Err(error)) => {
+                switchy_log::debug!(target: "bmux_plugin::native_ports", %error, "stream consumer ended the stream");
+                abi::STREAM_REFUSED
+            }
+        };
+        Ok(())
+    });
+    if result != abi::OK {
+        return result;
+    }
+    code
 }
 /// The status for a frame the consumer's sink returned `error` for.
 ///
@@ -1300,6 +1378,12 @@ impl bmux_plugin_runtime::rt::services::PortServices for AsyncHostRoute {
 /// Provider event frames queued for a dynamic consumer within its credit.
 struct QueuedFrames(bmux_plugin_runtime::rt::services::StreamEvents);
 impl bmux_plugin_sdk::ServiceEventSink for QueuedFrames {
+    fn poll_ready(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<()>> {
+        self.0
+            .poll_credit(cx)
+            .map_err(|refused| failure(refused.to_string()))
+    }
+
     fn emit_event(&self, event: bmux_plugin_sdk::ServiceEvent) -> Result<()> {
         self.0
             .push(event.payload)
