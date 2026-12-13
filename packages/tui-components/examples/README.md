@@ -442,7 +442,10 @@ cargo run --release -p bterm_native_renderer --example city_racer_window
 ```
 
 (`--cells` shows the cells only, `--density WxH` sets the pixels per cell,
-`--budget N` the most pixels the view is drawn with, a million by default.)
+`--budget N` the most pixels the view is drawn with, a million by default;
+`--time`, `--high-contrast` and `--reduced-motion` as in the terminal. Point
+lights visit every pixel they reach, so at night a lower budget keeps the
+frame rate up.)
 
 It demonstrates:
 
@@ -452,8 +455,10 @@ It demonstrates:
   colour), static items are bucketed in a `UniformGrid` and submitted nearest
   first, cars are instances of one mesh per body tinted by their paint (a
   damaged car darkens and sags), with steered wheels and brake lights; linear
-  fog into a sky gradient; one reused frame buffer; past 142 m buildings are
-  drawn as plain boxes and roads without markings, past 130 m cars as boxes;
+  fog into a sky gradient; one reused frame buffer; buildings far enough that
+  the fog hides 40% of them and a storey is under 3 pixels are drawn as plain
+  boxes (at night with a glow for their lit windows) and roads without
+  markings, far cars as boxes;
 - a fixed 60 Hz simulation accumulated from the presentation clock (a keyed
   runtime timer), drawn at a capped frame rate and interpolated between steps;
 - a spring-damped chase camera whose field of view widens with speed, a hood

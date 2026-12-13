@@ -675,7 +675,8 @@ fixed 30 fps clock, 120 measured frames), per frame:
 The step allocates 2.2 times a frame (491 bytes: events and the ghost's samples); the draw's
 allocations are the HUD's components (their lines, layouts and pictures), the same in every
 scenario but the pixel one, which adds the image and its placement. Each scenario keeps 8 KB
-more live after its frames than after warm-up (the best lap's ghost growing).
+more live after its frames than after warm-up (the best lap's ghost growing). The baseline
+was recorded again with R6 (see [R6 measurements](#r6-measurements)).
 
 ## R6 results
 
@@ -690,10 +691,11 @@ R6 polishes the example and adds three generic pieces to `raster3d`
   day, dusk and night (it never rains) through a day every four minutes of simulation, a
   pure function of the tick. `T`
   cycles the setting, the start screen and `--time` choose it.
-- **Night**: each block bakes a second, unlit mesh of its buildings' lit windows (runs of
-  2.6 m windows on each floor's glass band, lit or dark by a fixed hash of building, wall,
-  floor and window, warm or cool per building) and lit shopfront panes, drawn tinted by
-  the look's window glow; lamp heads glow; the nearest 28 lamps within 120 m and the
+- **Night**: each building bakes a second, unlit mesh of its lit windows (runs of 2.6 m
+  windows on each floor's glass band, lit or dark by a fixed hash of building, wall, floor
+  and window, warm or cool per building) and lit shopfront panes, drawn tinted by the
+  look's window glow, and a far glow for its far mesh (see
+  [R5 and R6 together](#r5-and-r6-together)); lamp heads glow; the nearest 28 lamps within 120 m and the
   headlights of the player and the two nearest cars within 70 m (spot cones) light the
   scene through point lights in five bands, which read as rings of light and keep a
   terminal's output small (smooth falloff more than doubled the bytes per frame); away from
@@ -743,30 +745,95 @@ debris. Evidence:
 | Frames | `tests/city_racer_frames.rs`: `night_lights_the_city`, `dusk_and_rain`, `a_crash_throws_sparks`, `a_drift_leaves_smoke_and_skid_marks`, `a_billboard_close_up_is_text` (more than 100 cells as text), `high_contrast_tells_cars_apart` |
 | Determinism | `particles_are_deterministic` (a crash and a drift twice: the same particle, skid mark and shake digests every frame) |
 | Options | `reduced_motion_calms_the_view` (no shake, under half the particles), `the_time_key_cycles_the_look` (the key and the start screen's entries) |
-| Looking | `racer_images` (ignored) writes PNGs of day and night at 80 × 24, 120 × 40 and 200 × 60 and of dusk, rain, high contrast, crashes, drifts, billboards and the ghost, which is how the look above was tuned |
+| Looking | `racer_images` (ignored) writes PNGs of day and night at 80 × 24, 120 × 40 and 200 × 60 and of dusk, rain, high contrast, crashes, drifts, billboards and the ghost, which is how the look above was tuned, and of the image a pixel presenter gets by day, at night, in the rain, in a crash and a drift at night, and before a board |
+
+### R5 and R6 together
+
+R6 was built beside R5 and rebased onto it; where the two meet:
+
+- **The full-resolution view draws everything the cells do.** `Scene3d::render_pixels` draws
+  the same `FrameInput` at the density: the time of day, point lights, sprites (particles,
+  tail lights, rain), skid marks, the ghost's screen door and the billboards (the same
+  `SurfaceRaster`, whose tags follow the layout's order, so the cells' legible text still
+  finds its surfaces in the half-block frame). The stars, the speed lines and the
+  high-contrast palette are applied to the image as to the cells (`Shade`), the stars the
+  size and place of a half-block pixel. At two pixels per cell a rain streak is three drops
+  at least a pixel each; at a pixel presenter's density that is a few dots, so there a streak
+  is a line of drops two pixels wide.
+- **Far meshes at night.** R5's far meshes are per building, so R6's lit windows are too (one
+  glow mesh per building instead of per block). A building drawn from afar draws a far glow:
+  each wall's shopfront band and floors as one quad in the average colour of its lit windows
+  over the dark wall, weighted by the share they light, so a far block at night is a lit
+  block, not a dark box. The far threshold follows the look's fog (where it hides 40% of the
+  colour: 134 m by day, 110 m at night, 36 m in the rain's exponential fog) or the storey
+  rule, whichever is farther; car detail scales with the day's threshold, and cars past the
+  look's draw distance are skipped.
+- **Output.** Quantization applies to the cells after everything (lighting, stars, speed
+  lines, the high-contrast palette), with `--hold` after those too. The "still view" that
+  turns dithering on is decided by the camera alone, so particles, rain and lights moving in
+  a still view do not switch it off; the shake of a hard impact moves the camera and does.
+- **Cost.** `draw_dithered`'s per-pixel screen-door test ran for every opaque draw too and
+  cost a tenth of the full-resolution draw; opaque fills skip it now. The image is shaded per
+  pixel only when something but the sky's gradient needs it.
+
+| Area | Tests |
+| --- | --- |
+| Pixel view | `pixel_presenters_get_the_lights_particles_and_boards` (at night, in a crash at night and in the rain: the same point lights within two, at least as many sprites, the same skid marks and boards; depths match within 1%; colours within 5%, 1% and 10%, the gap being far meshes in the half-block view where the dense one keeps every window, under 1% without them) |
+| Snapshots | The six R4 snapshots and R6's seven new ones were regenerated once on top of R5: quantized colours, far meshes per building (lit far glows at night and dusk), R6's look. No other snapshot changed. |
 
 ## R6 measurements
 
-`racer_frame_metrics` as in [R4 measurements](#r4-measurements) (now with features
+`racer_frame_metrics` as in [R5 measurements](#r5-measurements) (now with features
 `raster3d,plane,progress-bar,dialog,menu,bar-chart,sparkline`), with two scenarios added:
 night, pulling the handbrake for a quarter of a second every two seconds (smoke and skid
-marks), and rain. Same machine (load average 18 to 28), two runs, medians in ms:
+marks), and rain; measured with R5 and R6 together. Same machine (load average 16 to 27),
+two runs, 200 × 60, medians in ms:
 
 | Scenario | Render | Paint | HUD | Whole draw | Bytes per frame (median, p90, max) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Day, true colour | 1.14–1.35 | 0.23–0.29 | 0.06–0.08 | 1.65–1.96 | 47,530, 52,800, 58,222 |
-| Day, xterm 256 | 1.09–1.33 | 0.30–0.41 | 0.05–0.08 | 1.60–2.03 | 32,550, 37,960, 41,463 |
-| Day, xterm 256, dithered | 1.15–1.33 | 0.38–0.50 | 0.06–0.08 | 2.01–2.39 | 159,860, 196,399, 240,176 |
-| Night with particles, true colour | 1.77–2.33 | 0.23–0.30 | 0.05–0.09 | 2.34–3.07 | 72,916, 81,300, 84,001 |
-| Rain, true colour | 2.04–2.38 | 0.24–0.28 | 0.06–0.08 | 2.71–3.18 | 97,450, 109,700, 115,052 |
+| Day, true colour, exact | 0.92–1.01 | 0.22–0.28 | 0.06–0.07 | 1.43–1.61 | 47,219, 52,753, 58,208 |
+| Day, quantized to 4 (the default) | 1.01–1.03 | 0.30–0.31 | 0.07–0.08 | 1.62–1.65 | 44,699, 50,775, 54,634 |
+| Day, xterm 256 | 1.01–1.10 | 0.38–0.39 | 0.08–0.09 | 1.67–1.96 | 32,265, 37,668, 41,119 |
+| Day, xterm 256, dithered in motion | 1.01–1.02 | 0.49 | 0.08 | 2.04–2.07 | 159,883, 196,449, 240,232 |
+| Night with particles, the default | 1.79–1.81 | 0.31 | 0.08 | 2.55–2.56 | 69,924, 78,706, 81,196 |
+| Rain, the default | 1.99–2.24 | 0.32 | 0.09 | 2.78–3.27 | 77,917, 86,610, 92,498 |
 
-Render now includes recording the billboards' pictures and drawing their surfaces. At night
-a frame draws 164 static items, rasterizes 11,356 of 31,544 submitted triangles (the lit
-windows add about a third), applies 22 point lights and draws about 40 sprites (up to 96
-particles alive); in the rain about 635 sprites. Night with particles takes 2.3 to 3.1 ms,
-well within the 8 ms budget. Banding the lights matters for output: with a smooth falloff a
-night frame wrote 174 KB (every lit cell differs from its neighbours), with five bands 73
-KB; rain's exponential fog grades every pixel by its depth and writes about 97 KB.
+Render includes recording the billboards' pictures and drawing their surfaces. At night a
+frame draws 197 static items (50 of them far), rasterizes 5,406 of 18,716 submitted
+triangles (R6 alone, without far meshes: 11,356 of 31,544), applies 22 point lights and draws
+about 40 sprites (up to 96 particles alive); in the rain about 635 sprites. Night with
+particles takes about 2.6 ms, well within the 8 ms budget. Banding the lights matters for
+output: with a smooth falloff a night frame wrote 174 KB (every lit cell differs from its
+neighbours), with five bands 70 KB; the rain's exponential fog grades every pixel by its
+depth, and quantized to 4 it writes 78 KB (97 KB in exact colour).
+
+**At full resolution** (200 × 60, frames prepared for a presenter that draws pictures, as in
+[R5 measurements](#r5-measurements)): by day at 8 × 16 the render takes 26 to 49 ms (the
+machine's load moved it; 8,764 of 22,542 triangles, 1.6 million pixels) and the image 1.6 ms,
+at 4 × 8 8.1 to 8.3 ms and 0.6 ms. At night at 8 × 16 the render takes 62 to 74 ms and the
+image 4.9 to 5.0 ms: the 22 point lights each visit every pixel their sphere covers on
+screen, sixty-four times as many as at two pixels per cell, and the stars make the image
+shaded per pixel. A pixel presenter at night wants a lower density than by day (the bterm
+window's pixel budget).
+
+**perf-render's `racer` bench**, recorded again for R5 and R6 together
+(`docs/perf-baselines/render/racer-macos.json`), per frame, with R5's baseline in brackets:
+
+| Scenario | `step` instructions | `draw` instructions | `draw` allocations (bytes) | Output bytes |
+| --- | ---: | ---: | ---: | ---: |
+| `racer/drive` | 0.70 M (0.66 M) | 25.6 M (24.8 M) | 399.7 (48,966) (375.6 (46,438)) | 40,753 (39,988) |
+| `racer/drive-dithered` | 0.70 M (0.66 M) | 34.7 M (34.0 M) | 399.7 (48,966) (375.6 (46,438)) | 145,060 (146,203) |
+| `racer/drive-pixels` | 0.70 M (0.66 M) | 395 M (397 M) | 492.6 (9,467,518) (463.6 (9,464,786)) | 0 |
+
+What grew is R6's: the step updates particles, skid marks and the speed history (2.46
+allocations, 641 bytes); the draw records the billboards' pictures and draws them, the cars'
+stripes and beacons and the gantries (24 more allocations, 2 to 3% more instructions in the
+terminal scenarios; a frame that rebuilds a board's texture allocates up to 490 times); the
+board textures and the speed history keep 36 KB live after the frames instead of 8 KB. The
+pixel scenario first rose to 507 M instructions: 66 M for shading the image per pixel (now
+only when the stars, speed lines or the high-contrast palette need it) and 46 M for the
+screen-door test in every opaque fill (now skipped). The output differs by under 2% (cars
+painted differently, the gantries in view).
 
 ## City racer plan
 
