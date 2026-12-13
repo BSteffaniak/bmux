@@ -1,0 +1,93 @@
+# fixture	decoder	screens (digest:delay, space separated) or err
+animated-background.gif	imagemagick	22560fb97acf:4 4c8e2f42b965:4 a9935f8aaf35:4 df0d8853a600:4 7342fc4c6c6d:4
+animated-background.gif	giflib	22560fb97acf:4 4c8e2f42b965:4 a9935f8aaf35:4 df0d8853a600:4 7342fc4c6c6d:4
+animated-interlaced.gif	imagemagick	22560fb97acf:0 573deb8522f4:7 442508abdefd:13 aa35b6f20d18:0 ee61c8855d8d:250
+animated-interlaced.gif	giflib	22560fb97acf:0 573deb8522f4:7 442508abdefd:13 aa35b6f20d18:0 ee61c8855d8d:250
+animated-transparent.gif	imagemagick	7636c9f8da9a:0 4c8e2f42b965:7 eef5e2408f89:13 3e8ed8594fc3:0 7342fc4c6c6d:250
+animated-transparent.gif	giflib	7636c9f8da9a:0 4c8e2f42b965:7 eef5e2408f89:13 3e8ed8594fc3:0 7342fc4c6c6d:250
+animated.gif	imagemagick	22560fb97acf:0 573deb8522f4:7 442508abdefd:13 aa35b6f20d18:0 7342fc4c6c6d:250
+animated.gif	giflib	22560fb97acf:0 573deb8522f4:7 442508abdefd:13 aa35b6f20d18:0 7342fc4c6c6d:250
+colors-128.gif	imagemagick	5ae8c8cb6566:0
+colors-128.gif	giflib	5ae8c8cb6566:0
+colors-16.gif	imagemagick	e8a170677a0b:0
+colors-16.gif	giflib	e8a170677a0b:0
+colors-2.gif	imagemagick	74c95311d273:0
+colors-2.gif	giflib	74c95311d273:0
+colors-256.gif	imagemagick	94a60e6623a5:0
+colors-256.gif	giflib	94a60e6623a5:0
+colors-32.gif	imagemagick	003a038d334a:0
+colors-32.gif	giflib	003a038d334a:0
+colors-4.gif	imagemagick	907e71a99245:0
+colors-4.gif	giflib	907e71a99245:0
+colors-64.gif	imagemagick	99e97189fba8:0
+colors-64.gif	giflib	99e97189fba8:0
+colors-8.gif	imagemagick	bfd51957fc03:0
+colors-8.gif	giflib	bfd51957fc03:0
+interlaced.gif	imagemagick	99e97189fba8:0
+interlaced.gif	giflib	99e97189fba8:0
+synth-after-end.gif	imagemagick	677b67d50e96:0
+synth-after-end.gif	giflib	677b67d50e96:0
+synth-bad-magic.gif	imagemagick	err
+synth-bad-magic.gif	giflib	12399853dbdb:0
+synth-beyond-palette.gif	imagemagick	err
+synth-beyond-palette.gif	giflib	deca2b394229:0
+synth-byte-sub-blocks.gif	imagemagick	1233dcaade5b:0
+synth-byte-sub-blocks.gif	giflib	1233dcaade5b:0
+synth-control-bad-length.gif	imagemagick	1c6753d94308:1
+synth-control-bad-length.gif	giflib	err
+synth-deferred-clear.gif	imagemagick	ce1dad1b21da:0
+synth-deferred-clear.gif	giflib	ce1dad1b21da:0
+synth-early-end.gif	imagemagick	err
+synth-early-end.gif	giflib	err
+synth-extensions.gif	imagemagick	b634932bb2da:30 1690610ad739:9
+synth-extensions.gif	giflib	err
+synth-gif87a.gif	imagemagick	12399853dbdb:0
+synth-gif87a.gif	giflib	12399853dbdb:0
+synth-huge-frame.gif	imagemagick	err
+synth-huge-frame.gif	giflib	err
+synth-huge-screen.gif	imagemagick	err
+synth-huge-screen.gif	giflib	0e991266bd61:0
+synth-invalid-code.gif	imagemagick	err
+synth-invalid-code.gif	giflib	err
+synth-local-only.gif	imagemagick	0827bf0159b0:0
+synth-local-only.gif	giflib	0827bf0159b0:0
+synth-min-code-1.gif	imagemagick	err
+synth-min-code-1.gif	giflib	db76a3c21ded:0
+synth-min-code-11.gif	imagemagick	2e32d48b6a0a:0
+synth-min-code-11.gif	giflib	err
+synth-min-code-12.gif	imagemagick	err
+synth-min-code-12.gif	giflib	err
+synth-no-end-code.gif	imagemagick	e25889049ceb:0
+synth-no-end-code.gif	giflib	e25889049ceb:0
+synth-no-leading-clear.gif	imagemagick	e25889049ceb:0
+synth-no-leading-clear.gif	giflib	e25889049ceb:0
+synth-no-palette.gif	imagemagick	err
+synth-no-palette.gif	giflib	4fea5e6a3ec5:0
+synth-offscreen-far.gif	imagemagick	5d89f0568650:5 7837eeacd2dc:5
+synth-offscreen-far.gif	giflib	5d89f0568650:5 7837eeacd2dc:0
+synth-offscreen-partial.gif	imagemagick	f4f325cefdfc:5 7837eeacd2dc:5
+synth-offscreen-partial.gif	giflib	f4f325cefdfc:5 7837eeacd2dc:0
+synth-offset-full-width.gif	imagemagick	5611485b760c:5 7837eeacd2dc:5
+synth-offset-full-width.gif	giflib	5611485b760c:5 7837eeacd2dc:0
+synth-overrun.gif	imagemagick	677b67d50e96:0
+synth-overrun.gif	giflib	677b67d50e96:0
+synth-taller.gif	imagemagick	bf65aa9cf78b:5 7837eeacd2dc:5
+synth-taller.gif	giflib	bf65aa9cf78b:5 7837eeacd2dc:0
+synth-trailer-only-padded.gif	imagemagick	err
+synth-trailer-only-padded.gif	giflib	none
+synth-trailer-only.gif	imagemagick	err
+synth-trailer-only.gif	giflib	none
+synth-unknown-extension.gif	imagemagick	1c6753d94308:0
+synth-unknown-extension.gif	giflib	1c6753d94308:0
+synth-wider.gif	imagemagick	fd6054a9b042:5 7837eeacd2dc:5
+synth-wider.gif	giflib	fd6054a9b042:5 7837eeacd2dc:0
+synth-zero-height-interlaced.gif	imagemagick	err
+synth-zero-height-interlaced.gif	giflib	err
+synth-zero-width-interlaced.gif	imagemagick	err
+synth-zero-width-interlaced.gif	giflib	err
+synth-zero-width.gif	imagemagick	err
+synth-zero-width.gif	giflib	err
+table-full.gif	imagemagick	f2ddbec9fb51:0
+table-full.gif	giflib	f2ddbec9fb51:0
+transparent.gif	imagemagick	cce650703ae0:0
+transparent.gif	giflib	cce650703ae0:0

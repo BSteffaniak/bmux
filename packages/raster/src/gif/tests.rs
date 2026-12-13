@@ -502,3 +502,78 @@ fn frame_and_metadata_allocation_is_bounded_by_the_memory_limit() {
         Some(super::Error::MemoryLimit)
     );
 }
+
+/// Screens `Compositor` shows, as `fixtures/composite.tsv` records them.
+fn composited(bytes: &[u8]) -> String {
+    let Ok(mut compositor) = super::Compositor::new(bytes, DEFAULT_MEMORY_LIMIT) else {
+        return "err".to_owned();
+    };
+    let mut screens = Vec::new();
+    loop {
+        match compositor.next_frame() {
+            Ok(Some(frame)) => {
+                let screen: Vec<u8> = frame
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|p| if p[3] == 0 { [0; 4] } else { [p[0], p[1], p[2], 255] })
+                    .collect();
+                screens.push(format!("{}:{}", &hex_digest(&screen)[..DIGEST], frame.info.delay));
+            }
+            Ok(None) if screens.is_empty() => return "none".to_owned(),
+            Ok(None) => return screens.join(" "),
+            Err(_) => return "err".to_owned(),
+        }
+    }
+}
+
+#[test]
+fn compositing_matches_imagemagick_and_giflib_where_they_agree() {
+    let table = std::fs::read_to_string(format!("{FIXTURES}/composite.tsv")).unwrap();
+    let mut references: std::collections::BTreeMap<&str, Vec<&str>> = std::collections::BTreeMap::new();
+    for line in table.lines().filter(|line| !line.starts_with('#')) {
+        let [name, _decoder, screens] = line.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("malformed line {line}");
+        };
+        references.entry(name).or_default().push(screens);
+    }
+    let digests = |screens: &str| -> Vec<String> {
+        screens
+            .split(' ')
+            .map(|screen| screen.split(':').next().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let mut agreed = 0;
+    let mut failures = Vec::new();
+    for (name, screens) in &references {
+        // Only files both references read; the rest are in composite.tsv for
+        // the record (each rejects some the other reads).
+        if screens.contains(&"err") {
+            continue;
+        }
+        let ours = composited(&fixture(name));
+        // Unknown extension labels are an error here, as in gif 0.14.2, whose
+        // decoding `decode.tsv` freezes; both references skip them.
+        if *name == "synth-unknown-extension.gif" {
+            assert_eq!(ours, "err");
+            continue;
+        }
+        if screens.windows(2).all(|pair| pair[0] == pair[1]) {
+            agreed += 1;
+            if ours != screens[0] {
+                failures.push(format!("{name}: expected {}, got {ours}", screens[0]));
+            }
+        } else if screens.windows(2).all(|pair| digests(pair[0]) == digests(pair[1])) {
+            // ImageMagick carries a delay over to frames without a control
+            // block; giflib (and the GIF specification) does not. The screens
+            // must still agree.
+            agreed += 1;
+            if digests(&ours) != digests(screens[0]) {
+                failures.push(format!("{name}: expected screens {}, got {ours}", screens[0]));
+            }
+        }
+    }
+    assert!(agreed >= 10, "only {agreed} fixtures to compare");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
