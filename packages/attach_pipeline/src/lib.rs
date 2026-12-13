@@ -46,7 +46,7 @@ pub use compositor::{
     retained_damage_from_absolute_rects, retained_frame_damage_from_frame_damage,
     retained_layer_order, retained_repaint_plan_from_frame_damage,
     retained_surfaces_from_attach_scene, retained_surfaces_from_plugin_surfaces,
-    retained_surfaces_from_plugin_surfaces_within,
+    retained_surfaces_from_plugin_surfaces_within, retained_surfaces_of_attach_scene,
 };
 pub use mouse::{
     Button as AttachMouseButton, Event as AttachMouseEvent, EventKind as AttachMouseEventKind,

@@ -2343,8 +2343,9 @@ pub fn retained_repaint_plan_from_frame_damage(
     }
     let mut compositor = RetainedCompositor::new();
     let damage = retained_frame_damage_from_frame_damage(scene, frame_damage, viewport, policy);
+    // Lowered as the map is built: no intermediate list of surfaces.
     let _ = compositor.replace_surfaces(
-        retained_surfaces_from_attach_scene(scene),
+        retained_surfaces_of_attach_scene(scene),
         viewport,
         DamageCoalescingPolicy {
             max_rects: usize::MAX,
@@ -2377,6 +2378,14 @@ pub fn frame_damage_from_retained_repaint_plan(
 
 #[must_use]
 pub fn retained_surfaces_from_attach_scene(scene: &AttachScene) -> Vec<RetainedSurface> {
+    retained_surfaces_of_attach_scene(scene).collect()
+}
+
+/// [`retained_surfaces_from_attach_scene`], lowered one at a time: what keeps the surfaces in
+/// another collection (a compositor's map, a list of `Arc`s) builds no intermediate list.
+pub fn retained_surfaces_of_attach_scene(
+    scene: &AttachScene,
+) -> impl Iterator<Item = RetainedSurface> + '_ {
     scene
         .surfaces
         .iter()
@@ -2407,7 +2416,6 @@ pub fn retained_surfaces_from_attach_scene(scene: &AttachScene) -> Vec<RetainedS
                     .collect(),
             )
         })
-        .collect()
 }
 
 fn mark_retained_surface_repaint_damage(

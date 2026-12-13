@@ -24,7 +24,8 @@ use bmux_attach_pipeline::{
     frame_damage_from_retained_repaint_plan, merge_retained_damages,
     queue_render_ops_with_pictures, retained_damage_from_absolute_rects,
     retained_frame_damage_from_frame_damage, retained_layer_order,
-    retained_surfaces_from_attach_scene, update_protocol_hints_from_state,
+    retained_surfaces_from_attach_scene, retained_surfaces_of_attach_scene,
+    update_protocol_hints_from_state,
 };
 use bmux_attach_view_protocol::{AttachLocalPresentationSnapshot, AttachViewComponent};
 use bmux_client::{
@@ -14084,14 +14085,16 @@ fn replace_retained_surfaces(
 
 #[allow(clippy::too_many_arguments)] // Retained planning bridges frame damage, UI surfaces, and compositor state.
 /// The scene's surfaces, retained; embedded content stacks just above the
-/// surface that embeds it.
+/// surface that embeds it. The list has room for the plugin surfaces kept beside them.
 fn retained_scene_surfaces(
     view_state: &AttachViewState,
     layout_state: &AttachLayoutState,
 ) -> Vec<Arc<RetainedSurface>> {
-    retained_surfaces_from_attach_scene(&layout_state.scene)
-        .into_iter()
-        .map(|mut surface| {
+    let mut surfaces = Vec::with_capacity(
+        layout_state.scene.surfaces.len() + view_state.retained_plugin_surface_ids.len(),
+    );
+    surfaces.extend(
+        retained_surfaces_of_attach_scene(&layout_state.scene).map(|mut surface| {
             if let Some(embed) = view_state
                 .embeds
                 .iter()
@@ -14101,8 +14104,9 @@ fn retained_scene_surfaces(
                 surface.z = embed.z;
             }
             Arc::new(surface)
-        })
-        .collect()
+        }),
+    );
+    surfaces
 }
 
 fn build_retained_frame_plan(
