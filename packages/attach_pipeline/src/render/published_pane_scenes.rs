@@ -267,7 +267,7 @@ impl AttachRenderExtension for PublishedPaneScenes {
                             else {
                                 continue;
                             };
-                            RenderLayerItem::Picture(draw)
+                            RenderLayerItem::Picture(Box::new(draw))
                         }
                     },
                 };

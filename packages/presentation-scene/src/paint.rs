@@ -809,8 +809,10 @@ pub enum RenderLayerItem {
     /// Live terminal content the host composes in place (see [`ContentEmbed`]).
     Embed(ContentEmbed),
     /// A picture a native presenter draws over the cells painted before it, which hold its
-    /// fallback (see [`crate::picture`]); other presenters show those cells.
-    Picture(crate::picture::PictureDraw),
+    /// fallback (see [`crate::picture`]); other presenters show those cells. Boxed: a draw is
+    /// several times the size of the other items, which every item would otherwise pay for
+    /// (serialized the same either way).
+    Picture(Box<crate::picture::PictureDraw>),
 }
 
 /// Live terminal content the host shows inside a surface, at `rect`.

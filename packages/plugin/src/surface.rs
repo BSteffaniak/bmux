@@ -651,7 +651,7 @@ pub fn publication_picture_draws(
             },
         )
         .filter_map(|item| match &mut item.item {
-            crate::RenderLayerItem::Picture(draw) => Some(draw),
+            crate::RenderLayerItem::Picture(draw) => Some(&mut **draw),
             _ => None,
         })
 }
@@ -664,7 +664,7 @@ pub fn surface_picture_draws(
         .iter_mut()
         .flat_map(|surface| surface.items.iter_mut())
         .filter_map(|item| match &mut item.item {
-            crate::RenderLayerItem::Picture(draw) => Some(draw),
+            crate::RenderLayerItem::Picture(draw) => Some(&mut **draw),
             _ => None,
         })
 }
@@ -3079,7 +3079,7 @@ mod tests {
         crate::RenderSceneItem {
             key: crate::RenderSceneItemKey::new(key),
             z: 0,
-            item: crate::RenderLayerItem::Picture(PictureDraw {
+            item: crate::RenderLayerItem::Picture(Box::new(PictureDraw {
                 id: PictureId(bytes),
                 picture: Some(std::sync::Arc::new(ScenePicture::new(
                     ExtensionRect::new(0, 0, side, side),
@@ -3087,7 +3087,7 @@ mod tests {
                 ))),
                 matrix: PictureDraw::matrix_bits([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
                 shown: vec![ExtensionRect::new(1, 2, 1, 1)],
-            }),
+            })),
         }
     }
 

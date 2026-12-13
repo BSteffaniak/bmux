@@ -264,7 +264,7 @@ fn local_item(mut item: RenderSceneItem, x: u16, y: u16) -> Option<RenderSceneIt
         }
         // Inside the pane, so it always moves; one that cannot is left to its cells.
         RenderLayerItem::Picture(draw) => {
-            RenderLayerItem::Picture(draw.offset(-i32::from(x), -i32::from(y))?)
+            RenderLayerItem::Picture(Box::new(draw.offset(-i32::from(x), -i32::from(y))?))
         }
     };
     Some(item)

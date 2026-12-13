@@ -500,7 +500,7 @@ fn a_follower_resyncs_on_pictures_it_cannot_resolve_or_keep() {
         .items
         .iter()
         .find_map(|item| match &item.item {
-            bmux_plugin::RenderLayerItem::Picture(draw) => Some(draw.clone()),
+            bmux_plugin::RenderLayerItem::Picture(draw) => Some((**draw).clone()),
             _ => None,
         })
         .expect("the plugin's draw");
@@ -517,7 +517,7 @@ fn a_follower_resyncs_on_pictures_it_cannot_resolve_or_keep() {
                     bmux_plugin::RenderSceneItem {
                         key: bmux_plugin::RenderSceneItemKey::new(format!("{item:03}")),
                         z: 0,
-                        item: bmux_plugin::RenderLayerItem::Picture(draw),
+                        item: bmux_plugin::RenderLayerItem::Picture(Box::new(draw)),
                     }
                 })
                 .collect();

@@ -100,7 +100,7 @@ fn draws(surfaces: &[PluginSurface]) -> Vec<PictureDraw> {
         .iter()
         .flat_map(|surface| &surface.items)
         .filter_map(|item| match &item.item {
-            RenderLayerItem::Picture(draw) => Some(draw.clone()),
+            RenderLayerItem::Picture(draw) => Some((**draw).clone()),
             _ => None,
         })
         .collect()
