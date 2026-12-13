@@ -12,7 +12,8 @@ of the example that motivates it, an original driving game set in a generated ci
 ## Status
 
 - **R0** (this document): done.
-- **R1** (the rasterizer, feature `raster3d` of `bmux_tui_components`): in progress.
+- **R1** (the rasterizer, feature `raster3d` of `bmux_tui_components`): done; see
+  [R1 results](#r1-results) and [R1 measurements](#r1-measurements).
 - **R2 to R6**: planned; see [City racer plan](#city-racer-plan).
 
 ## Purpose and scope
@@ -60,10 +61,14 @@ camera and vectors):
 - **Meshes.** `Mesh` holds vertices (position `world::Vec3`, colour, optional normal) and
   triangles (three vertex indices and an optional face colour that overrides the vertex
   colours), a `Material` (shading `Flat`, `Gouraud` or `Unlit`, `emissive` in `[0, 1]`,
-  `cull_back_faces`, default true) and a bounding sphere kept up to date as it grows. Builders:
-  `Mesh::cuboid` (an axis-aligned box with one colour per face), `Mesh::quad` (four corners),
+  `cull_back_faces`, default true) and bounds kept up to date as it grows (a box, and the
+  sphere around it). Vertices and triangles are added with `push_vertex`,
+  `push_vertex_with_normal` and `push_triangle` (which refuses out-of-range indices). Builders,
+  each also a `push_*` method that adds to an existing mesh: `Mesh::cuboid` (an axis-aligned
+  box; `push_cuboid` takes one colour per face), `Mesh::quad` (four corners),
   `Mesh::extruded` (a footprint polygon in the `xz` plane raised between two heights, with
-  side and top colours; convex or simple concave footprints, triangulated by ear clipping),
+  wall and roof colours and an open bottom; convex or simple concave footprints in either
+  orientation, the roof triangulated by ear clipping),
   `Mesh::cylinder` (around `y`, with smooth side normals for Gouraud shading) and
   `Mesh::append` (another mesh through a transform, to bake static geometry into one mesh).
   Front faces are counter-clockwise seen from outside (right-handed, `y` up).
@@ -82,14 +87,16 @@ camera and vectors):
   `Rasterizer::begin(&mut frame, &view, &environment)` resizes the buffer when the viewport
   changed and clears it to the sky; `Rasterizer::draw(&mut frame, &view, &environment, &mesh,
   &instance)` culls the instance by its bounding sphere and draws its triangles;
-  `Rasterizer::finish(&mut frame, &view, &environment)` applies fog once per covered pixel.
+  `Rasterizer::finish(&mut frame, &environment)` applies fog once per covered pixel.
   `RasterStats` counts instances culled and drawn, triangles submitted, clipped, culled and
   rasterized, and pixels written.
 - **Output.** `FrameBuffer::paint(cx, x, y, &options)` paints the buffer with its top-left
-  cell at local `(x, y)`. `FrameBuffer::pixel`, `depth` and `digest` read it back (for tests
-  and for picking: the depth under a cell is what a pointer hits).
-- **Bucketing.** `UniformGrid` buckets instance bounds in the `xz` plane, built once for a
-  static city (and updated for moving objects). `UniformGrid::query(&view, max_distance, &mut
+  cell at local `(x, y)`; `FrameBuffer::cell` gives one cell's glyph and style.
+  `FrameBuffer::pixel`, `depth` and `digest` read it back (for tests and for picking: the depth
+  under a cell is what a pointer hits). `xterm_256` is the palette's arithmetic quantizer.
+- **Bucketing.** `UniformGrid::build(cell, items)` buckets bounding spheres (`(id, centre,
+  radius)`) in the `xz` plane, once, for a static city; the few moving objects (cars) are
+  drawn directly and left to the per-instance cull. `UniformGrid::query(&view, max_distance, &mut
   out)` writes the ids whose buckets meet the frustum's footprint (out to `max_distance`) and
   whose spheres pass the frustum test, sorted ascending, into a caller-owned `Vec`; callers
   submit only those. Each item is reported once however many buckets it spans (a generation
@@ -149,7 +156,9 @@ Three levels, from coarsest:
    spheres. Each frame the caller asks for the ids near the view, within a distance it chooses
    (usually the fog's end, beyond which everything is sky anyway), and draws only those.
 2. **Instances**: `Rasterizer::draw` tests the instance's bounding sphere (the mesh's, moved by
-   the transform and grown by its largest scale) against the frustum and skips it whole.
+   the transform and grown by `Affine::stretch`, an upper bound of how much the transform
+   lengthens anything) against the frustum and skips it whole; an instance wholly inside
+   skips the per-triangle plane tests too.
 3. **Triangles**: per-triangle plane tests and back-face culling, then clipping.
 
 Draw order does not change the image except for exact depth ties, but drawing near to far lets
@@ -196,8 +205,48 @@ simulation rules require.
 A terminal frame of 200 × 60 cells is 24,000 pixels. The budget for a city-sized scene (about
 5,000 triangles: buildings, a road grid and a dozen cars) is under 4 ms a frame for rendering
 and painting the cells, and no allocation in a steady state: the buffer, the rasterizer's
-scratch and the grid's output are all caller-owned and reused. `raster3d_bench` measures it, and its numbers
-are recorded here when R1 lands.
+scratch and the grid's output are all caller-owned and reused. `raster3d_bench` measures it;
+see [R1 measurements](#r1-measurements).
+
+## R1 results
+
+R1 landed as designed above, in `packages/tui-components/src/raster3d/` (feature `raster3d`,
+in `all`). Evidence:
+
+| Area | Tests (`raster3d::tests` unless named) |
+| --- | --- |
+| Fill rule | `shared_edges_are_painted_exactly_once` (jittered grids of triangles and grids with every interior vertex on a pixel centre, random diagonals and windings, seeded: every pixel covered exactly once), `a_fan_around_a_pixel_centre_covers_each_pixel_once`, `degenerate_triangles_cover_nothing` |
+| Clipping | `near_plane_crossing_draws_only_in_front` (every depth within the planes), `points_behind_the_camera_never_draw` (a triangle reaching behind the eye is cut at the near plane, never wrapped through infinity), `clipping_covers_exactly_the_viewport_for_a_huge_plane` (a wall of 2·10^6 units crossing four planes: every pixel exactly once, at its depth), `huge_and_degenerate_input_stays_finite` (10^12 and 10^30 coordinates, collinear, point, edge-on, NaN, infinite, through the eye, scales of 10^12 and 10^-12) |
+| Depth | `interpenetrating_boxes_resolve_per_pixel` (each pixel shows the nearer of the two boxes rendered alone, in both orders, both boxes winning somewhere), `nearer_draws_win_whatever_the_order` |
+| Shading | `flat_lighting_follows_the_normal` (the exact Lambert value, back faces lit from behind or culled), `gouraud_interpolates_vertex_light`, `emissive_ignores_the_light` |
+| Fog | `fog_fades_toward_the_sky_with_distance` (linear values exactly, exponential monotonic, degenerate settings within `[0, 1]`) |
+| Culling | `instances_outside_the_frustum_are_culled`, `the_grid_returns_each_visible_item_once` (600 seeded items, five headings: sorted, each once, nothing the frustum test rejects, everything whose centre shows) |
+| Meshes | `builders_face_outward` (cuboid, cylinder, concave extrusion), `transforms_turn_scale_and_mirror` (yaw and pitch carry `+z` to `world::direction`, normals under non-uniform scale, mirrored instances and mirrored `append`) |
+| Output | `xterm_palette_maps_cube_and_grey_exactly`, `a_resized_buffer_keeps_its_allocation` |
+| Determinism | `the_same_scene_gives_the_same_digest` (pinned digest `f00fb1fbf79dc123`); `raster3d_bench::steady_state_frames_allocate_nothing` (the same digest from a fresh city) |
+| Frames | `tests/raster3d_frames.rs`: a box street in fog with two cars, interpenetrating meshes (Gouraud cylinder through a box), a checkerboard ground crossing the near plane in exponential fog, the street in the dithered xterm palette, and a HUD painted over the street; each also replayed from its picture and through the picture cache |
+
+## R1 measurements
+
+`raster3d_bench` (`cargo test --release -p bmux_tui_components --features all --lib
+raster3d_bench::raster3d_metrics -- --ignored --nocapture`): the city of
+[Performance budget](#performance-budget), 4,824 triangles (150 instanced buildings, 600
+instanced ground tiles, 12 cars of 152 triangles), driven down a street at 200 x 60 cells
+(200 x 120 pixels) in linear fog, 120 timed frames after eight warm-up frames. Apple M5 Pro
+shared with other builds (load average 14–17); two runs, median (fastest) in ms; allocations
+are per frame on the drawing thread:
+
+| Scenario | Render | Paint | Frame | Allocations |
+| --- | ---: | ---: | ---: | ---: |
+| True colour, grid query | 0.43–0.49 (0.36) | 0.16–0.19 (0.15) | 0.59–0.68 | 0 |
+| Dithered xterm 256, grid query | 0.43–0.48 (0.38) | 0.33–0.44 (0.30) | 0.77–0.92 | 0 |
+| True colour, every instance submitted | 0.44–0.49 (0.38) | 0.16–0.21 (0.15) | 0.60–0.70 | 0 |
+
+A frame draws about 355 of the 762 instances, rasterizes about 1,650 triangles (175 of them
+clipped) and writes 33,252 pixels (1.4 per pixel), about a sixth of the 4 ms budget. The grid
+saves little at this size (a sphere test per instance is cheap); it is what keeps a larger city
+from costing a test per instance. Quantizing to the xterm palette with dithering roughly
+doubles the paint. The last frame's digest is the same in all three scenarios.
 
 ## City racer plan
 
