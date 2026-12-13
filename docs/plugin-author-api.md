@@ -896,11 +896,6 @@ component roles from the same package.
 
 ## Known gaps
 
-- An attachment whose embedder supplies its own frontend bindings
-  (`NativeAttachHost::set_frontend_bindings`) keeps no plugin instances, so
-  no presentations either: the embedder's bindings carry no activation binder
-  for kept instances. Attachments that own their frontends (every one the CLI
-  and the native hosts start) keep them.
 - `block_in_place` and private executors have no plug-rt equivalent by
   design: synchronous work goes to `rt::spawn_blocking` (or
   `HostAsyncHandle::run_blocking`), and bodies awaiting it become async.

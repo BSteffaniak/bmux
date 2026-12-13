@@ -198,9 +198,6 @@ pub trait AttachTerminal: Write {
 }
 
 trait AttachHost {
-    fn take_frontend_bindings(&mut self) -> Option<super::frontend_bindings::FrontendBindings> {
-        None
-    }
     fn take_presentation_events_tap(&mut self) -> Option<PresentationEventsTap> {
         None
     }
@@ -781,7 +778,6 @@ pub struct NativeAttachHost {
     attach_committed: Option<Box<dyn FnOnce() + Send>>,
     config_paths: Option<ConfigPaths>,
     config_loader: Option<NativeConfigLoader>,
-    frontend_bindings: Option<super::frontend_bindings::FrontendBindings>,
     clipboard: Option<NativeClipboardCallback>,
     viewport_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     client_label: Option<String>,
@@ -804,11 +800,6 @@ impl NativeAttachHost {
         if let Some(observer) = &mut self.observer {
             observer.set_picture_capabilities(capabilities);
         }
-    }
-
-    /// Install bounded activation-owned prompt/action receivers before running.
-    pub fn set_frontend_bindings(&mut self, bindings: super::frontend_bindings::FrontendBindings) {
-        self.frontend_bindings = Some(bindings);
     }
 
     /// One-shot notification after the server commits this native attachment.
@@ -950,7 +941,6 @@ impl NativeAttachHost {
                 attach_committed: None,
                 config_paths: None,
                 config_loader: None,
-                frontend_bindings: None,
                 clipboard: None,
                 viewport_guard: None,
                 client_label: None,
@@ -962,9 +952,6 @@ impl NativeAttachHost {
     }
 }
 impl AttachHost for NativeAttachHost {
-    fn take_frontend_bindings(&mut self) -> Option<super::frontend_bindings::FrontendBindings> {
-        self.frontend_bindings.take()
-    }
     fn viewport_guard(&self) -> Option<Arc<dyn Fn() -> bool + Send + Sync>> {
         self.viewport_guard.clone()
     }
@@ -7171,32 +7158,27 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     view_state.link = super::state::AttachLinkHealth::new(
         super::state::LinkLiveness::for_transport(local_transport),
     );
-    // An embedder may supply its own scoped frontend host; otherwise this
-    // attachment owns one, plus the frontend instances bound to it.
-    let embedder_frontend_bindings = terminal.take_frontend_bindings();
+    // This attachment owns its frontend host, plus the frontend instances
+    // bound to it.
     let embedder_frontend = terminal.take_embedder_frontend();
     // The startup gates this attachment's frontends register (in either
     // packaging mode, through their activations' startup gate port).
     let startup_gates = std::sync::Arc::new(bmux_plugin::StartupReadyGateRegistry::new());
-    let mut frontend_bindings = embedder_frontend_bindings.or_else(|| {
-        let (registrar, bindings) = super::frontend_bindings::FrontendBindings::channel();
-        // Frontends see this attachment's presentation bus, never a
-        // process-wide copy.
-        view_state.owned_frontends = Some(std::sync::Arc::new(
-            crate::runtime::plugin_runtime::OwnedFrontends::new(registrar.activation_binder())
-                .with_host_handles(
-                    presentation_events.clone(),
-                    startup_gate_binder(&startup_gates),
-                ),
-        ));
-        Some(bindings)
-    });
+    let (registrar, mut frontend_bindings) = super::frontend_bindings::FrontendBindings::channel();
+    // Frontends see this attachment's presentation bus, never a process-wide
+    // copy.
+    view_state.owned_frontends = Some(std::sync::Arc::new(
+        crate::runtime::plugin_runtime::OwnedFrontends::new(registrar.activation_binder())
+            .with_host_handles(
+                presentation_events.clone(),
+                startup_gate_binder(&startup_gates),
+            ),
+    ));
     // The embedding program's own frontend is served alongside the plugin
     // frontends until this attachment ends.
-    let _embedder_frontend = match (embedder_frontend, frontend_bindings.as_mut()) {
-        (Some(frontend), Some(bindings)) => Some(bindings.install_embedder(frontend)?),
-        _ => None,
-    };
+    let _embedder_frontend = embedder_frontend
+        .map(|frontend| frontend_bindings.install_embedder(frontend))
+        .transpose()?;
     view_state.presentation_only = terminal.presentation_only();
     view_state.observation_only = terminal.observation_only();
     if view_state.observation_only {
@@ -8326,12 +8308,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 }
             }
 
-            frontend_event = async {
-                match frontend_bindings.as_mut() {
-                    Some(bindings) => bindings.next().await,
-                    None => std::future::pending().await,
-                }
-            } => {
+            frontend_event = frontend_bindings.next() => {
                 match frontend_event? {
                     super::frontend_bindings::FrontendEvent::Prompt(prompt) => {
                         perf_window.record_wake(AttachWakeSource::Prompt);
