@@ -246,7 +246,9 @@ dump_ui() {
 
 # ui_query FILE MODE [ARG]: MODE list prints every meaningful node; MODE text prints
 # "X Y" for the first node whose text or content description is ARG (else the first
-# that contains it); MODE id for the first whose resource id is or ends with ARG.
+# that contains it); MODE id for the first whose resource id is or ends with ARG; MODE
+# field prints "text:" and the focused text field's text, or "password:" and how many
+# characters it holds when it masks them, or nothing when no text field has focus.
 ui_query() {
   python3 -I - "$@" <<'PY'
 import re
@@ -303,6 +305,17 @@ for node in root.iter("node"):
             partial.append(point)
     elif mode == "id" and rid and (rid == needle or rid.endswith("/" + needle)):
         exact.append(point)
+    elif (
+        mode == "field"
+        and node.get("focused") == "true"
+        and node.get("class", "").endswith("EditText")
+    ):
+        # A password field shows one bullet per character.
+        if node.get("password") == "true":
+            print(f"password:{len(text)}")
+        else:
+            print("text:" + text)
+        sys.exit(0)
 
 matches = exact or partial
 if matches:
@@ -352,14 +365,78 @@ tap() {
   echo "tapped ($x,$y)"
 }
 
+# What the focused text field holds ("text:TEXT" or "password:COUNT", as `ui_query
+# field` prints it); status 1 when no text field has focus.
+focused_field() {
+  local out
+  out="$(ui_query "$(dump_ui)" field)"
+  [[ "$out" == text:* || "$out" == password:* ]] || return 1
+  printf '%s' "$out"
+}
+
+# focused_field once the field stops changing: injected text lands after `input text`
+# returns.
+settled_field() {
+  local last now _
+  last="$(focused_field)" || return 1
+  for _ in 1 2 3 4 5; do
+    now="$(focused_field)" || return 1
+    [[ "$now" == "$last" ]] && break
+    last="$now"
+  done
+  printf '%s' "$now"
+}
+
+# Inject TEXT in small pieces: one long `input text` outruns a slow device's input
+# connection, which drops characters (a Compose field on an emulator loses some of a
+# pairing link's 146).
+send_text() {
+  local text="$1" chunk i
+  for ((i = 0; i < ${#text}; i += 16)); do
+    chunk="${text:i:16}"
+    # `input text` takes %s for a space and needs shell metacharacters escaped.
+    chunk="${chunk// /%s}"
+    adb shell input text "$(printf '%q' "$chunk")"
+  done
+}
+
+# Type TEXT into the focused view. Into a text field, check the field then holds all of
+# it (by its text, or a password field's by its length); when it does not, clear the
+# field and type all it should hold again.
 type_text() {
   require_device
   [[ $# -ge 1 ]] || usage
-  # `input text` takes %s for a space and needs shell metacharacters escaped.
-  local text="$*"
-  text="${text// /%s}"
-  text="$(printf '%q' "$text")"
-  adb shell input text "$text"
+  local text="$*" field before after full got attempt
+  if ! field="$(focused_field)"; then
+    # Not a field whose content can be read (the terminal, say): nothing to check.
+    send_text "$text"
+    return
+  fi
+  before="${field#*:}"
+  send_text "$text"
+  for attempt in 1 2 3; do
+    field="$(settled_field)" || die "the text field lost focus while typing"
+    after="${field#*:}"
+    if [[ "$field" == text:* ]]; then
+      [[ "$after" == "$before$text" ]] && return
+      full="$before$text"
+      got="${#after}"
+    else
+      ((after == before + ${#text})) && return
+      # Masked: what it held before is unknown, so only an empty field is retyped.
+      ((before == 0)) || die "the password field took $((after - before)) of ${#text} characters"
+      full="$text"
+      got="$after"
+    fi
+    echo "the field took $got of ${#full} characters; typing them again (attempt $attempt)" >&2
+    if ((got)); then
+      adb shell input keyevent KEYCODE_MOVE_END
+      # shellcheck disable=SC2046 # one key event per character
+      adb shell input keyevent $(printf 'KEYCODE_DEL %.0s' $(seq "$got"))
+    fi
+    send_text "$full"
+  done
+  die "the text field did not take all of '$text'"
 }
 
 key() {
@@ -644,9 +721,14 @@ host_stop() {
     done
     kill -9 "$pid" 2>/dev/null || true
   fi
-  "$BMUX" drive -s android-pair stop --no-screen >/dev/null 2>&1 || true
+  stop_pair_drive
   rm -rf "$HOST_DIR"
   echo "host stopped"
+}
+
+# End the private terminal `host pair` runs `bmux remote pair` in, with its drive sandbox.
+stop_pair_drive() {
+  "$BMUX" drive -s android-pair stop --no-screen >/dev/null 2>&1 || true
 }
 
 # Pair the app with the host: the owner side runs `bmux remote pair` in a private
@@ -654,7 +736,7 @@ host_stop() {
 host_pair() {
   require_device
   host_running || die "the host is not running; run '$0 host start' first"
-  "$BMUX" drive -s android-pair stop --no-screen >/dev/null 2>&1 || true
+  stop_pair_drive
   # Start clean on both sides: the host will not pair a device it already has, and the
   # app keeps one host per alias. Clearing the app's data gives it a new device key.
   # Revoked devices keep their name, so revoke by key.
@@ -674,6 +756,10 @@ for device in json.load(sys.stdin)["host"].get("devices") or []:
   while IFS='=' read -r name value; do
     env_args+=(--env "$name=$value")
   done < <(host_env env | grep -E '^(BMUX_[A-Z_]*|HOME|XDG_CONFIG_HOME|TERM)=')
+  # However this ends (a failed step, an interrupt), the drive session goes with it.
+  trap stop_pair_drive EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   "$BMUX" drive start --name android-pair --size 400x60 --no-screen "${env_args[@]}" \
     -- "$BMUX" remote pair --role full --name emulator >/dev/null
   "$BMUX" drive -s android-pair wait --text 'Pairing link:' --timeout 60 >/dev/null
@@ -695,7 +781,7 @@ for device in json.load(sys.stdin)["host"].get("devices") or []:
   # ending it sooner can close the pairing connection before the approval arrives.
   local saved=0
   wait_for --text "Paired." --timeout 30 >/dev/null && saved=1
-  "$BMUX" drive -s android-pair stop --no-screen >/dev/null 2>&1 || true
+  stop_pair_drive
   ((saved)) || die "the app did not save the host: $(ui | grep -i 'fail' | head -1)"
   echo "paired the app with the host as '$HOST_ALIAS'"
 }
