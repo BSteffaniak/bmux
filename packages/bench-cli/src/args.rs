@@ -78,6 +78,7 @@ pub(crate) struct RunArgs {
     /// Explicitly disable artifact retention.
     pub no_artifacts: bool [.long().conflicts_with("output")],
     pub internal: InternalFlag [flatten],
+    pub plugin: PluginFlag [flatten],
     /// Disable inline decoration (real-terminal measurements still require a tty).
     pub plain: bool [.long()],
     /// Emit exactly one RunRecord JSON value on stdout; benchmark writes go to /dev/tty.
@@ -114,6 +115,31 @@ impl Args for InternalFlag {
 
     fn from_matches(matches: &Matches) -> Result<Self, Error> {
         Ok(Self(matches.flag("internal")))
+    }
+}
+
+/// `--plugin`: benchmark one plugin bundled and as a dynamic library
+/// (`bmux_bench::plugin`). Declared only with the `plugin` feature; otherwise
+/// the flag is unknown and this is always false.
+#[derive(Debug, Clone, Copy)]
+// Read only by the `plugin` feature's code paths.
+#[cfg_attr(not(feature = "plugin"), allow(dead_code))]
+pub(crate) struct PluginFlag(pub bool);
+
+impl Args for PluginFlag {
+    fn augment_args(cmd: CliCommand) -> CliCommand {
+        #[cfg(feature = "plugin")]
+        let cmd = cmd.arg(
+            bmux_cli_args::Arg::new("plugin")
+                .long()
+                .action(bmux_cli_args::Action::Flag)
+                .help("Benchmark a plugin bundled and as a dynamic library; needs this bmux checkout (python3 3.11+, cargo)"),
+        );
+        cmd
+    }
+
+    fn from_matches(matches: &Matches) -> Result<Self, Error> {
+        Ok(Self(matches.flag("plugin")))
     }
 }
 

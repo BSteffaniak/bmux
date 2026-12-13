@@ -80,7 +80,11 @@ where
             Ok(0)
         }
         Command::Explain { case, json } => {
-            let spec = workload::catalog()
+            #[cfg_attr(not(feature = "plugin"), allow(unused_mut))]
+            let mut catalog = workload::catalog();
+            #[cfg(feature = "plugin")]
+            catalog.extend(bmux_bench::plugin::catalog());
+            let spec = catalog
                 .into_iter()
                 .find(|spec| spec.id == case)
                 .ok_or_else(|| format!("unknown benchmark case: {}", safe(&case)))?;
@@ -100,6 +104,10 @@ where
                 ))?;
             }
             Ok(0)
+        }
+        #[cfg(feature = "plugin")]
+        Command::Run(args) if args.plugin.0 => {
+            execute_plugin_run(&args, &cancelled.unwrap_or_default())
         }
         Command::Run(args) => match cancelled {
             Some(cancelled) => execute_run_with_cancel(&args, cancelled, false),
@@ -156,9 +164,9 @@ where
     }
 }
 
-fn resolve_run(args: &RunArgs) -> Result<RunConfig, String> {
-    let source = args
-        .config
+/// The `--config` file's text, bounded.
+fn read_config(args: &RunArgs) -> Result<Option<String>, String> {
+    args.config
         .as_ref()
         .map(|path| {
             let file = std::fs::File::open(path)
@@ -172,7 +180,11 @@ fn resolve_run(args: &RunArgs) -> Result<RunConfig, String> {
             }
             Ok::<_, String>(text)
         })
-        .transpose()?;
+        .transpose()
+}
+
+fn resolve_run(args: &RunArgs) -> Result<RunConfig, String> {
+    let source = read_config(args)?;
     let mut resolved = config::resolve(source.as_deref(), &args.profile)?;
     if !args.category.is_empty() {
         resolved.suites.clone_from(&args.category);
@@ -205,6 +217,47 @@ fn resolve_run(args: &RunArgs) -> Result<RunConfig, String> {
     // Validate selection before touching terminal modes or installing signal handling.
     config::select(&resolved)?;
     Ok(resolved)
+}
+
+/// `run --plugin`: the plugin benchmarks, with the profile's sampling. They
+/// own no terminal, so no signal handling is installed; the caller's flag
+/// (when embedded) cancels between samples.
+#[cfg(feature = "plugin")]
+fn execute_plugin_run(args: &RunArgs, cancelled: &AtomicBool) -> Result<u8, String> {
+    if args.internal.0 {
+        return Err("--plugin and --internal are separate runners".into());
+    }
+    if !args.category.is_empty()
+        || args.columns.is_some()
+        || args.rows.is_some()
+        || args.probe.is_some()
+        || args.synchronized_updates.is_some()
+    {
+        return Err("--plugin takes --case, --profile, --config, --samples and --seed; terminal categories and settings do not apply".into());
+    }
+    if args.label.len() > 256 || args.label.chars().any(char::is_control) {
+        return Err("label must be at most 256 bytes without control characters".into());
+    }
+    let source = read_config(args)?;
+    let mut resolved = config::resolve(source.as_deref(), &args.profile)?;
+    if let Some(samples) = args.samples {
+        resolved.samples = samples;
+    }
+    if let Some(seed) = args.seed {
+        resolved.seed = seed;
+    }
+    config::validate(&resolved)?;
+    bmux_bench::plugin::select(&args.cases)?;
+    let interactive = ui::enabled(args.plain, args.json);
+    if interactive {
+        ui::announce(&format!(
+            "BMUX bench · plugin · {} · {} samples · bundled and dylib",
+            safe(&resolved.profile),
+            resolved.samples,
+        ))?;
+    }
+    let record = bmux_bench::plugin::run(resolved, &args.cases, args.label.clone(), cancelled)?;
+    finalize_run(args, &record, interactive)
 }
 
 fn execute_run(args: &RunArgs) -> Result<u8, String> {

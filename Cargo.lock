@@ -4883,6 +4883,9 @@ dependencies = [
 name = "bmux_bench"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_example_bench_plugin",
+ "bmux_plugin_sdk",
+ "bmux_plugin_test",
  "bmux_replay_marker",
  "bmux_terminal_grid",
  "bmux_toml",
@@ -4891,6 +4894,7 @@ dependencies = [
  "rustc-demangle",
  "serde",
  "serde_json",
+ "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_digest",
 ]
 
@@ -5630,6 +5634,19 @@ name = "bmux_event_models"
 version = "0.0.1-alpha.4"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "bmux_example_bench_plugin"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_plugin_test",
+ "serde",
+ "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
 ]
 
 [[package]]

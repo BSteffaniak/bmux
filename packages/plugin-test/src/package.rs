@@ -60,19 +60,29 @@ fn failure(details: impl Into<String>) -> PluginError {
     }
 }
 
+/// The Python 3 interpreter that runs the packager: `python3`, except on
+/// Windows, whose Python installs name it `python`.
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
 /// The packager script of the bmux checkout this harness was built from.
 fn packager() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/package-plugin.py")
 }
 
-/// `<target>` and whether the running test binary is a release build, from
-/// the binary's own path (`<target>/<profile>/deps/<test>`).
-fn target_of_current_test() -> bmux_plugin_sdk::Result<(PathBuf, bool)> {
+/// `<target>` and whether the running binary is a release build, from the
+/// binary's own path: `<target>/<profile>/deps/<test>` for a test or bench,
+/// `<target>/<profile>/<binary>` for a binary (the plugin benchmarks).
+fn target_of_current_binary() -> bmux_plugin_sdk::Result<(PathBuf, bool)> {
     let exe = std::env::current_exe().map_err(|error| failure(error.to_string()))?;
-    let profile = exe
+    let directory = exe
         .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| failure("test binary is not under <target>/<profile>/deps"))?;
+        .ok_or_else(|| failure("the running binary has no directory"))?;
+    let profile = if directory.file_name().is_some_and(|name| name == "deps") {
+        directory.parent()
+    } else {
+        Some(directory)
+    }
+    .ok_or_else(|| failure("the running binary is not under <target>/<profile>"))?;
     let target = profile
         .parent()
         .ok_or_else(|| failure("test binary has no target directory"))?;
@@ -92,7 +102,7 @@ fn backend_dylib(manifest: &str) -> bmux_plugin_sdk::Result<PathBuf> {
     if let Some(library) = packaged.get(manifest) {
         return Ok(library.clone());
     }
-    let (target, release) = target_of_current_test()?;
+    let (target, release) = target_of_current_binary()?;
     let crate_dir = Path::new(manifest)
         .parent()
         .ok_or_else(|| failure(format!("{manifest} has no crate directory")))?;
@@ -105,7 +115,7 @@ fn backend_dylib(manifest: &str) -> bmux_plugin_sdk::Result<PathBuf> {
     // across processes and returns a snapshot of the library only builds with
     // this artifact id replace (atomically), never Cargo's shared output path.
     let dylib_target = target.join("plugin-dylib");
-    let mut command = Command::new("python3");
+    let mut command = Command::new(PYTHON);
     command
         .arg("-B")
         .arg(packager())
@@ -120,7 +130,7 @@ fn backend_dylib(manifest: &str) -> bmux_plugin_sdk::Result<PathBuf> {
     }
     let output = command
         .output()
-        .map_err(|error| failure(format!("run the plugin packager (python3 3.11+): {error}")))?;
+        .map_err(|error| failure(format!("run the plugin packager ({PYTHON} 3.11+): {error}")))?;
     if !output.status.success() {
         return Err(failure(format!(
             "packaging {manifest} failed:\n{}{}",

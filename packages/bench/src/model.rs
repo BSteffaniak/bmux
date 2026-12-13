@@ -6,6 +6,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const SOURCE_SHA256: &str = env!("BMUX_BENCH_SOURCE_SHA256");
 pub const GIT_REVISION: &str = env!("BMUX_BENCH_GIT_REV");
 pub type BenchResult<T> = Result<T, String>;
+/// The prefix of every plugin benchmark case id (`plugin` feature, `bmux_bench::plugin`).
+pub const PLUGIN_CASE_PREFIX: &str = "plugin-v1/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

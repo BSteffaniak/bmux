@@ -94,7 +94,11 @@ pub(crate) fn validate(run: &RunRecord) -> BenchResult<()> {
                         | "tui_plain_text_layout_paint_ns"
                         | "tui_ansi_encode_ns"
                 );
-            let byte_limit = if internal_metric {
+            // Plugin cases (`plugin`) write to no terminal; a sample counts the
+            // bytes its batch moved, if any.
+            let plugin_metric = id.starts_with(crate::model::PLUGIN_CASE_PREFIX);
+            let tty_free = internal_metric || plugin_metric;
+            let byte_limit = if tty_free {
                 64 * 1024 * 1024
             } else {
                 config.max_bytes_per_sample as u64
@@ -108,8 +112,8 @@ pub(crate) fn validate(run: &RunRecord) -> BenchResult<()> {
                 || (positive_unit(&sample.unit) && sample.value <= 0.0)
                 || sample.elapsed_ns == 0
                 || sample.bytes > byte_limit
-                || (!internal_metric && (sample.bytes == 0 || sample.write_calls == 0))
-                || (internal_metric && sample.write_calls != 0)
+                || (!tty_free && (sample.bytes == 0 || sample.write_calls == 0))
+                || (tty_free && sample.write_calls != 0)
                 || sample.operations == 0
                 || sample.write_calls > sample.bytes
                 || sample.missed_deadlines > sample.write_calls

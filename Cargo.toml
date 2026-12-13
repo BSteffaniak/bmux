@@ -4,6 +4,7 @@
 exclude = ["simulation", "fuzz"]
 members = [
     "xtask",
+    "examples/bench-plugin",
     "examples/counter-plugin",
     "examples/counter-plugin-api",
     "examples/hello-plugin",
@@ -326,6 +327,7 @@ bmux_diagnostic_log = { version = "0.0.1-alpha.4", default-features = false, pat
 bmux_env = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bmux-env" }
 bmux_error = { version = "0.0.1-alpha.4", default-features = false, path = "packages/error" }
 bmux_event_models = { version = "0.0.1-alpha.4", default-features = false, path = "packages/event/models" }
+bmux_example_bench_plugin = { version = "0.0.1-alpha.4", default-features = false, path = "examples/bench-plugin" }
 bmux_example_counter_plugin = { version = "0.0.1-alpha.4", default-features = false, path = "examples/counter-plugin" }
 bmux_example_counter_plugin_api = { version = "0.0.1-alpha.4", default-features = false, path = "examples/counter-plugin-api" }
 bmux_example_native_plugin = { version = "0.0.1-alpha.4", default-features = false, path = "examples/native-plugin" }

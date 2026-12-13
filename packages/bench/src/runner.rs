@@ -335,7 +335,7 @@ fn measure_case<B: Backend>(
     outcome
 }
 
-fn overall(outcomes: &[CaseOutcome]) -> Status {
+pub(crate) fn overall(outcomes: &[CaseOutcome]) -> Status {
     if outcomes.iter().any(|o| o.status == Status::Failed) {
         Status::Failed
     } else if outcomes.iter().any(|o| o.status == Status::Cancelled) {

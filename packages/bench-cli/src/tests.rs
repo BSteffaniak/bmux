@@ -592,3 +592,33 @@ fn stress_cli_headless_run_reports_pass_fail_and_cancelled_exit_codes() {
     .unwrap();
     assert_eq!(cancel_code, 130);
 }
+
+#[cfg(feature = "plugin")]
+#[test]
+fn plugin_runs_reject_terminal_settings_and_unknown_cases_before_packaging() {
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    for options in [
+        &["--plugin", "--internal"][..],
+        &["--plugin", "--category", "unicode"],
+        &["--plugin", "--columns", "80"],
+        &["--plugin", "--probe"],
+        &["--plugin", "--case", "plain-logs"],
+        &["--plugin", "--case", "timers", "--case", "timers"],
+    ] {
+        let args = run_args(options);
+        assert!(args.plugin.0);
+        assert!(
+            super::execute_plugin_run(&args, &cancelled).is_err(),
+            "{options:?}"
+        );
+    }
+}
+
+#[cfg(feature = "plugin")]
+#[test]
+fn plugin_cases_are_explained() {
+    assert_eq!(
+        super::run_from(["bmux-bench", "explain", "plugin-v1/service-call"]).unwrap(),
+        0
+    );
+}

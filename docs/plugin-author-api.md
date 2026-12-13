@@ -361,6 +361,11 @@ Both modes run the same contract tests: every example's
 packaged as dylibs in a real server, including the watcher observing the
 counter's changes).
 
+`bmux-bench run --plugin` measures what the dylib path costs: service
+calls, commands, events, streams, host IO, timers and activation of one
+plugin (`examples/bench-plugin`) in both modes (see
+`packages/bench-cli/README.md`, "Plugin benchmarks").
+
 `cx.service::<counter::v1::Client>()` (Wave 2) resolves the provider's
 registry handle and returns `Client::direct` when the provider is bundled in
 the same host, otherwise `Client::remote` over the scope's host services.

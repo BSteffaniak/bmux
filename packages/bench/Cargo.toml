@@ -11,17 +11,34 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_replay_marker = { workspace = true }
-bmux_terminal_grid = { workspace = true, optional = true }
-bmux_toml          = { workspace = true }
-bmux_tui           = { workspace = true, optional = true }
-rustc-demangle     = { workspace = true }
-serde              = { workspace = true, features = ["derive"] }
-serde_json         = { workspace = true }
-switchy_digest     = { workspace = true }
+bmux_example_bench_plugin = { workspace = true, optional = true }
+bmux_plugin_sdk           = { workspace = true, optional = true }
+bmux_plugin_test          = { workspace = true, optional = true }
+bmux_replay_marker        = { workspace = true }
+bmux_terminal_grid        = { workspace = true, optional = true }
+bmux_toml                 = { workspace = true }
+bmux_tui                  = { workspace = true, optional = true }
+rustc-demangle            = { workspace = true }
+serde                     = { workspace = true, features = ["derive"] }
+# Exact float parsing: bundles are checked against analysis recomputed from them,
+# and a median absolute deviation of large values magnifies a last-bit misparse.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+switchy_async = { workspace = true, optional = true, features = [
+    "rt-multi-thread",
+    "time",
+] }
+switchy_digest = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+# The plugin benchmarks' runtime: native, except on Windows, which keeps the Tokio backend
+# until the native Windows driver is verified on Windows (as the plugin test host does).
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, optional = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, optional = true, features = ["tokio"] }
 
 [build-dependencies]
 switchy_digest = { workspace = true }
@@ -33,11 +50,21 @@ path = "src/bin/work.rs"
 [features]
 default = []
 fail-on-warnings = [
+    "bmux_example_bench_plugin?/fail-on-warnings",
+    "bmux_plugin_sdk?/fail-on-warnings",
+    "bmux_plugin_test?/fail-on-warnings",
     "bmux_replay_marker/fail-on-warnings",
     "bmux_terminal_grid?/fail-on-warnings",
     "bmux_tui?/fail-on-warnings",
 ]
 internal = ["dep:bmux_terminal_grid", "dep:bmux_tui"]
+# Plugin benchmarks: one plugin bundled and as a dynamic library (`plugin`).
+plugin = [
+    "dep:bmux_example_bench_plugin",
+    "dep:bmux_plugin_sdk",
+    "dep:bmux_plugin_test",
+    "dep:switchy_async",
+]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]

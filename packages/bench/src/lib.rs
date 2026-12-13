@@ -9,6 +9,8 @@ pub mod instructions;
 pub mod internal;
 pub mod metrics;
 pub mod model;
+#[cfg(feature = "plugin")]
+pub mod plugin;
 pub mod runner;
 pub mod stress;
 pub mod terminal;

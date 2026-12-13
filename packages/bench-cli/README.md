@@ -15,6 +15,8 @@ bmux-bench run --internal --profile quick --output results-internal
 bmux-bench run --category unicode --samples 12 --label terminal-a --output results-a
 bmux-bench run --case plain-logs --case paced-updates --seed 42 --plain
 bmux-bench run --profile standard --probe --json --output results-machine
+bmux-bench run --plugin --profile standard --output results-plugin
+bmux-bench run --plugin --case service-call --case lifecycle --samples 20
 bmux-bench compare results-a results-b
 bmux-bench compare results-a results-b --json
 bmux-bench report results-a --format markdown
@@ -67,6 +69,34 @@ byte, warmup, and timeout caps. Labels are limited to 256 bytes without control
 characters. Unknown flags, profiles, suites, cases, TOML fields, unsupported
 schema
 versions, and invalid numeric values fail explicitly.
+
+### Plugin benchmarks
+
+`run --plugin` (the default-enabled `plugin` feature, `bmux_bench::plugin`)
+measures what crossing into a plugin dynamic library costs. One plugin,
+`examples/bench-plugin`, runs under `bmux_plugin_test`'s `TestHost` twice:
+bundled, and as a real dylib that `scripts/package-plugin.py` builds from the
+same crate in this binary's profile (so it needs this bmux checkout, Python
+3.11+ and Cargo; benchmark a `--release` build). Each iteration measures both
+modes on the same host routes, alternating which goes first; every sample is
+the mean of a batch:
+
+| Case             | Metrics (`bundled_*`, `dylib_*`)                                              |
+| ---------------- | ----------------------------------------------------------------------------- |
+| `service-call`   | `ns_per_call`: typed round trips through the host; `bundled_direct_*` too     |
+| `command`        | `ns_per_command`: plugin commands, each in its own callback entry             |
+| `event-publish`  | `ns_per_event`: from the publishing call until a host bus subscriber has them |
+| `service-stream` | `bytes_per_second`: a streaming call's frames through the credit window       |
+| `host-io-tcp`    | `bytes_per_second`: plug-rt TCP sockets the plugin opens, echoed              |
+| `timers`         | `wakeup_late_ns`: how late `rt::time` sleeps wake past their deadline         |
+| `lifecycle`      | `activation_ns`, `deactivation_ns`: load and shut down a fresh host's plugin  |
+
+`--case` takes these names (or `plugin-v1/<name>`); the profile supplies
+`samples`, `warmup` and `max_case_ms` (each mode's sample), and `--seed` the
+bootstrap seed. Terminal categories and settings are rejected. Records are
+ordinary bundles: `report` renders one and `compare` compares two runs of the
+same harness (a baseline and a candidate build of the plugin runtime, say).
+No terminal is opened and no signal handling is installed.
 
 ## Profile TOML
 

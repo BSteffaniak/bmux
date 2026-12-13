@@ -1,0 +1,47 @@
+// Workloads the plugin benchmarks (`bmux_bench::plugin`) measure, the same
+// author code bundled and as a dynamic library: a service round trip, a
+// streaming call, event publication, host IO streams and plug-rt timers.
+plugin example.bench version 1;
+
+capability BENCH = example.bench.call;
+
+/// The measured operations.
+@capability(BENCH)
+@interface-version(1)
+interface bench-service {
+    /// Return `value`: one typed service round trip.
+    command echo(value: u64) -> u64;
+    /// Stream `frames` frames of `size` bytes each; returns the bytes sent.
+    command stream(frames: u64, size: u32) -> u64 emits bytes;
+    /// Publish `count` ticks numbered `first..first + count` on the bench
+    /// event channel; returns the last number published.
+    command publish(first: u64, count: u64) -> u64;
+    /// Write `bytes` bytes through a plug-rt TCP connection to a listener
+    /// of the plugin's own and read them back; returns the nanoseconds the
+    /// transfer took on the plugin's clock.
+    command tcp(bytes: u64) -> u64;
+    /// Sleep `count` times for `micros` microseconds through `rt::time`;
+    /// returns the nanoseconds the sleeps took on the plugin's clock.
+    command timers(count: u64, micros: u64) -> u64;
+}
+
+/// Ticks the bench publishes, delivered to every subscriber in order.
+interface bench-events {
+    record tick { seq: u64 }
+    events tick;
+}
+
+/// Do nothing: one plugin command invocation.
+command noop() title "Do nothing";
+
+world bench {
+    provide bench-service;
+    provide bench-events capability example.bench.call;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "Plugin Benchmark Workloads";
+    roles backend;
+}

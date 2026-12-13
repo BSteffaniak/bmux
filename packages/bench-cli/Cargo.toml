@@ -31,7 +31,7 @@ libc = { workspace = true }
 bmux_test_support = { workspace = true }
 
 [features]
-default = ["internal"]
+default = ["internal", "plugin"]
 fail-on-warnings = [
     "bmux_bench/fail-on-warnings",
     "bmux_cli_args/fail-on-warnings",
@@ -40,3 +40,5 @@ fail-on-warnings = [
     "bmux_tui_components/fail-on-warnings",
 ]
 internal = ["bmux_bench/internal"]
+# `run --plugin`: one plugin bundled and as a dynamic library (`bmux_bench::plugin`).
+plugin = ["bmux_bench/plugin"]
