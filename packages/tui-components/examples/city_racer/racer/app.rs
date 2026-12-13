@@ -907,6 +907,11 @@ impl Racer {
                     self.scene.image(),
                     area,
                 ));
+                // A billboard seen cell for cell was painted as text: the image would cover
+                // it with the board's texels, so it shows the cells there.
+                for &run in self.scene.surfaces().text_runs() {
+                    cx.occlude_images(LocalRect::terminal(run));
+                }
             }
             rendered
         };

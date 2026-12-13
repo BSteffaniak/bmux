@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 
 use bmux_color::Rgb;
-use bmux_tui_components::raster3d::Sprite;
+use bmux_tui_components::raster3d::{PointLight, Sprite, Streak};
 use bmux_tui_components::world::Vec3;
 
 use super::look::{Look, mix};
@@ -193,14 +193,15 @@ impl Effects {
             }
             self.sparks(impact.point, impact.normal, change);
             if change >= DEBRIS {
-                let pos = Vec3::new(impact.point.x, 0.6, impact.point.z);
+                let pos = Vec3::new(impact.point.x, 1.0, impact.point.z);
                 self.spawn(Particle {
                     kind: Kind::Flash,
                     pos,
                     prev: pos,
                     vel: Vec3::ZERO,
                     age: 0,
-                    life: 5,
+                    // A sixth of a second: long enough to be seen at 30 frames a second.
+                    life: 10,
                     color: Rgb::new(255, 248, 210),
                 });
                 self.debris(impact.point, impact.normal, change, paint(impact.car));
@@ -353,14 +354,18 @@ impl Effects {
         self.wheels = sliding;
     }
 
-    /// Every particle's sprite, `alpha` of the way from its last position to its current
-    /// one, coloured for `look`, into `out`.
-    pub fn sprites(&self, alpha: f64, look: &Look, out: &mut Vec<Sprite>) {
+    /// Every particle drawn `alpha` of the way from its last position to its current one,
+    /// coloured for `look`: sparks as short streaks along their flight (a trail), the rest as
+    /// sprites, into `sprites` and `streaks`; each flash also lights the scene around it, into
+    /// `lights`. `pixel` is how many of the view's pixels make one half-block pixel's height
+    /// (`1` at two pixels per cell), so sparks and flashes keep their least size on screen
+    /// at any density.
+    pub fn draw(&self, alpha: f64, look: &Look, pixel: f64, out: &mut ParticleDraws<'_>) {
         let shade = look.ambient.mul_add(1.6, 0.3).min(1.0);
         for particle in &self.particles {
             let pos = particle.prev.lerp(particle.pos, alpha);
             let t = f64::from(particle.age) / f64::from(particle.life.max(1));
-            let sprite = match particle.kind {
+            match particle.kind {
                 Kind::Spark => {
                     let color = if t < 0.4 {
                         mix(particle.color, Rgb::new(255, 160, 50), t / 0.4)
@@ -371,7 +376,15 @@ impl Effects {
                             (t - 0.4) / 0.6,
                         )
                     };
-                    Sprite::new(pos, 0.18, color)
+                    // A trail of how far it flies in a fortieth of a second, fading to a dull
+                    // red: a streak along its motion on the screen, at least a pixel and a
+                    // half wide, so a spark reads from across a junction.
+                    let tail = pos - particle.vel.scale(SPARK_TRAIL);
+                    out.streaks.push(
+                        Streak::new(tail, pos, 0.07, color)
+                            .tail(mix(color, Rgb::new(120, 24, 10), 0.6))
+                            .at_least(1.5 * pixel),
+                    );
                 }
                 Kind::Smoke => {
                     // Round puffs that grow, then thin out (a screen door) as they fade.
@@ -382,22 +395,55 @@ impl Effects {
                     } else {
                         ((1.0 - t) / 0.5).mul_add(0.7, 0.1)
                     };
-                    Sprite::new(pos, t.mul_add(0.6, 0.3), color)
-                        .coverage(coverage)
-                        .round(true)
+                    out.sprites.push(
+                        Sprite::new(pos, t.mul_add(0.6, 0.3), color)
+                            .coverage(coverage)
+                            .round(true),
+                    );
                 }
                 Kind::Flash => {
-                    Sprite::new(pos, (1.0 - t).mul_add(0.9, 0.5), particle.color).round(true)
+                    // A white-hot core in a thinner halo, both at least a few pixels across,
+                    // and a short burst of light on what is around.
+                    let fade = 1.0 - t;
+                    out.sprites.push(
+                        Sprite::new(pos, fade.mul_add(1.8, 0.8), Rgb::new(255, 214, 120))
+                            .coverage(0.5)
+                            .round(true)
+                            .at_least(7.0 * pixel),
+                    );
+                    out.sprites.push(
+                        Sprite::new(pos, fade.mul_add(1.0, 0.5), Rgb::new(255, 252, 236))
+                            .round(true)
+                            .at_least(4.0 * pixel),
+                    );
+                    out.lights.push(
+                        PointLight::new(pos, Rgb::new(255, 226, 170), 7.5)
+                            .intensity(fade * 1.1)
+                            .bands(5),
+                    );
                 }
                 Kind::Debris => {
                     let color = mix(Rgb::new(0, 0, 0), particle.color, shade);
-                    Sprite::new(pos, 0.2, color)
+                    out.sprites
+                        .push(Sprite::new(pos, 0.2, color).at_least(1.0 * pixel));
                 }
-            };
-            out.push(sprite);
+            }
         }
     }
 }
+
+/// Where [`Effects::draw`] puts what it draws.
+pub struct ParticleDraws<'a> {
+    /// Sprites: smoke, flashes, debris.
+    pub sprites: &'a mut Vec<Sprite>,
+    /// Streaks: sparks.
+    pub streaks: &'a mut Vec<Streak>,
+    /// Point lights: flashes.
+    pub lights: &'a mut Vec<PointLight>,
+}
+
+/// How long a spark's trail is, in seconds of its flight.
+const SPARK_TRAIL: f64 = 0.025;
 
 /// One step of a particle's flight.
 fn move_particle(particle: &mut Particle) {

@@ -14,25 +14,25 @@
 //! on, lit windows (a fixed pattern per building, baked into a glowing mesh per building, and
 //! for a building drawn from afar a glow of their average), lamp
 //! heads and tail lights glow, and street lamps and headlights light the scene through
-//! `raster3d` point lights. Skid marks are decals on the road, particles are sprites, the
-//! best lap's ghost is a screen-door (dithered) car, and billboards are world surfaces in the
-//! same depth buffer.
+//! `raster3d` point lights. Skid marks are decals on the road, particles are sprites and
+//! streaks (sparks, rain), the best lap's ghost is a screen-door (dithered) car, and
+//! billboards are world surfaces in the same depth buffer.
 
 use bmux_color::Rgb;
 use bmux_tui::geometry::Size;
-use bmux_tui::image::{ImagePayload, ImagePixelFormat};
+use bmux_tui::image::ImagePayload;
 use bmux_tui::paint::PaintCx;
 use bmux_tui::style::Style;
 use bmux_tui_components::raster3d::{
     ColorHold, Environment, Fog, FrameBuffer, Instance, Material, Mesh, PaintOptions, PointLight,
-    RasterStats, Rasterizer, Shading, Sprite, SurfaceRaster, SurfaceStyle, TextMode, Texture,
-    TextureMaterial, TexturedQuad, Transform, UniformGrid, View,
+    RasterStats, Rasterizer, Shading, Sprite, Streak, SurfaceRaster, SurfaceStyle, TextMode,
+    Texture, TextureMaterial, TexturedQuad, Transform, UniformGrid, View,
 };
 use bmux_tui_components::world::{Camera, Vec3, World, WorldLayout};
 
 use super::boards::{BOARD_BASE, Site, board_size};
 use super::camera::{Pose, ground};
-use super::effects::{Effects, SKID_LIFE};
+use super::effects::{Effects, ParticleDraws, SKID_LIFE};
 use super::look::{Access, DAY, Look, high_contrast};
 use crate::game::car::{CarId, Role};
 use crate::game::city::{Building, City, Dir, ObstacleKind, Route, Signal};
@@ -185,8 +185,10 @@ pub struct FrameCounts {
     pub cars: usize,
     /// Point lights applied.
     pub lights: usize,
-    /// Sprites (particles, glows, rain) drawn.
+    /// Sprites (particles, glows) drawn.
     pub sprites: usize,
+    /// Streaks (sparks, rain) drawn.
+    pub streaks: usize,
     /// Skid marks drawn.
     pub skids: usize,
     /// Billboards drawn.
@@ -229,6 +231,7 @@ pub struct Scene3d {
     lamps: Vec<(f64, Vec3)>,
     lights: Vec<PointLight>,
     sprites: Vec<Sprite>,
+    strokes: Vec<Streak>,
     horizon: f64,
     sky: SkyPaint,
     access: Access,
@@ -357,6 +360,7 @@ impl Scene3d {
             lamps: Vec::new(),
             lights: Vec::new(),
             sprites: Vec::new(),
+            strokes: Vec::new(),
             horizon: 0.0,
             sky: SkyPaint {
                 horizon: DAY.horizon,
@@ -468,21 +472,14 @@ impl Scene3d {
             // Nothing but the sky's gradient to add.
             return frame.image_payload_with(|row| Some(shade.sky(row)));
         }
-        let mut bytes = Vec::with_capacity(usize::from(size.width) * usize::from(size.height) * 3);
-        for y in 0..size.height {
-            let sky_color = shade.sky(y);
-            for x in 0..size.width {
-                let scene = frame.depth(x, y).and_then(|_| frame.pixel(x, y));
-                let color = shade.color(scene, sky_color, x, y);
-                bytes.extend_from_slice(&[color.r, color.g, color.b]);
-            }
-        }
-        ImagePayload::Pixels {
-            bytes: bytes.into(),
-            width: u32::from(size.width),
-            height: u32::from(size.height),
-            format: ImagePixelFormat::Rgb8,
-        }
+        // The sky's colour per row once, and the scene's pixels as they are unless the speed
+        // lines or the palette touch them.
+        let skies: Vec<Rgb> = (0..size.height).map(|y| shade.sky(y)).collect();
+        let touches = shade.touches_scene();
+        frame.image_payload_shaded(|x, y, scene| match scene {
+            Some(color) if !touches => color,
+            _ => shade.color(scene, skies[usize::from(y)], x, y),
+        })
     }
 
     fn render_at(&mut self, cx: &mut PaintCx<'_, '_>, input: &FrameInput<'_>, density: [u16; 2]) {
@@ -520,11 +517,23 @@ impl Scene3d {
         let far = self.draw_statics(input, far_from, &view, &environment);
         self.lights.clear();
         self.sprites.clear();
+        self.strokes.clear();
         self.draw_cars(input, &view, &environment);
         let mut skids = 0;
         if let Some(effects) = input.effects {
             skids = self.draw_skids(effects, input.tick, eye, &view, &environment);
-            effects.sprites(input.alpha, look, &mut self.sprites);
+            // How many of this view's pixel rows make one of the half-block view's.
+            let pixel = (f64::from(density[1]) / 2.0).max(1.0);
+            effects.draw(
+                input.alpha,
+                look,
+                pixel_scale(pixel),
+                &mut ParticleDraws {
+                    sprites: &mut self.sprites,
+                    streaks: &mut self.strokes,
+                    lights: &mut self.lights,
+                },
+            );
         }
         if look.rain > 0.0 {
             self.rain(look, input, &view);
@@ -532,6 +541,10 @@ impl Scene3d {
         for sprite in &self.sprites {
             self.raster
                 .draw_sprite(&mut self.frame, &view, &environment, sprite);
+        }
+        for streak in &self.strokes {
+            self.raster
+                .draw_streak(&mut self.frame, &view, &environment, streak);
         }
         let boards = if let Some((world, layout)) = input.boards {
             self.submit_billboards(cx, &view, &environment, world, layout);
@@ -564,6 +577,7 @@ impl Scene3d {
             cars: input.cars.len(),
             lights: self.lights.len(),
             sprites: self.sprites.len(),
+            streaks: self.strokes.len(),
             skids,
             boards,
             raster: self.raster.stats(),
@@ -748,23 +762,36 @@ impl Scene3d {
     }
 
     /// Rain: streaks falling through a box around the eye, fixed to the world so they do not
-    /// move with the camera. At two pixels per cell a streak is three drops, each at least a
-    /// pixel; in a denser view, where a pixel is far smaller, a streak is a line of drops two
-    /// pixels wide, so it still reads as rain.
+    /// move with the camera. Each drop is a streak along its motion relative to the player's
+    /// car over a short exposure (falling, and rushing past as the car drives through it), at
+    /// least a pixel wide (two in a denser view), so rain reads as streaks at any density.
     fn rain(&mut self, look: &Look, input: &FrameInput<'_>, view: &View) {
-        /// A streak's length (m).
-        const STREAK: f64 = 0.32;
+        /// How fast a drop falls (m/s).
+        const FALL: f64 = 13.0;
+        /// The exposure a streak shows (s).
+        const EXPOSURE: f64 = 0.03;
         const BOX: f64 = 36.0;
         const TOP: f64 = 14.0;
-        let full: u32 = if input.access.reduced_motion { 70 } else { 200 };
+        let full: u32 = if input.access.reduced_motion { 70 } else { 220 };
         // A share of a few hundred drops.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let drops = (f64::from(full) * look.rain.clamp(0.0, 1.0)) as u32;
         let time = self.time;
-        let color = mix(look.horizon, Rgb::new(200, 210, 228), 0.45);
+        let color = mix(look.horizon, Rgb::new(200, 210, 228), 0.5);
+        let tail = mix(look.horizon, Rgb::new(200, 210, 228), 0.2);
         let eye = view.camera().eye;
-        let dense = view.pixels().width > view.cells().width;
-        let focal = view.lens().fx;
+        let wide = if view.pixels().width > view.cells().width {
+            2.0
+        } else {
+            1.0
+        };
+        // The drops' motion seen from the player's car: falling, and coming at it as it drives.
+        let moving = input
+            .cars
+            .iter()
+            .find(|car| car.role == Role::Player)
+            .map_or(Vec3::ZERO, |car| car.pose.forward().scale(car.pose.speed));
+        let motion = Vec3::new(-moving.x, -FALL, -moving.z).scale(EXPOSURE);
         for drop in 0..drops {
             let bits = hash(u64::from(drop) ^ 0x5241_494E);
             let unit = |shift: u32| {
@@ -772,25 +799,13 @@ impl Scene3d {
             };
             let x = BOX.mul_add(-0.5, eye.x) + unit(0).mul_add(BOX, -eye.x).rem_euclid(BOX);
             let z = BOX.mul_add(-0.5, eye.z) + unit(16).mul_add(BOX, -eye.z).rem_euclid(BOX);
-            let y = TOP - time.mul_add(13.0, unit(32) * TOP).rem_euclid(TOP);
-            // A streak: a short column of fine drops.
-            let (size, count) = if dense {
-                let at = Vec3::new(x, y, z);
-                let size = (2.0 * (at - eye).length() / focal).max(0.03);
-                // A drop a size apart, a few at least and at most a dozen.
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let count = (STREAK / size).ceil().clamp(3.0, 12.0) as u8;
-                (size, count)
-            } else {
-                (0.03, 3)
-            };
-            let step = STREAK / f64::from(count - 1);
-            for k in 0..count {
-                self.sprites.push(
-                    Sprite::new(Vec3::new(x, f64::from(k).mul_add(step, y), z), size, color)
-                        .coverage(0.8),
-                );
-            }
+            let y = TOP - time.mul_add(FALL, unit(32) * TOP).rem_euclid(TOP);
+            let head = Vec3::new(x, y, z);
+            self.strokes.push(
+                Streak::new(head - motion, head, 0.012, color)
+                    .tail(tail)
+                    .at_least(wide),
+            );
         }
     }
 
@@ -1151,6 +1166,13 @@ impl Shade {
         }
         color
     }
+}
+
+/// The least size particles keep, in this view's pixels, for `pixel` of them per half-block
+/// pixel: the same on screen as at two pixels per cell, but half as much in a denser view,
+/// whose pixels are finer.
+fn pixel_scale(pixel: f64) -> f64 {
+    if pixel > 1.0 { pixel * 0.5 } else { 1.0 }
 }
 
 /// The pixel row of the horizon straight ahead (along the ground direction `flat`): above the

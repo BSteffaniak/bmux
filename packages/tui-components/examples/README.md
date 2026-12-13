@@ -444,8 +444,8 @@ cargo run --release -p bterm_native_renderer --example city_racer_window
 (`--cells` shows the cells only, `--density WxH` sets the pixels per cell,
 `--budget N` the most pixels the view is drawn with, a million by default;
 `--time`, `--high-contrast` and `--reduced-motion` as in the terminal. Point
-lights visit every pixel they reach, so at night a lower budget keeps the
-frame rate up.)
+lights are binned into tiles of the view, so a night frame at full resolution
+costs about what a day frame does plus a few milliseconds.)
 
 It demonstrates:
 
@@ -468,16 +468,20 @@ It demonstrates:
 - the time of day: a sky, light and fog per setting (and a cycle blending
   them); at night lit windows (a fixed pattern per building), street lamps and
   headlights lighting the scene through `raster3d` point lights in bands, and
-  tail lights glowing; rain as falling streaks in thick fog;
-- particles as `raster3d` sprites: sparks, a flash and debris from impacts,
-  tyre smoke from slides, all from a seeded generator at the fixed step; skid
+  tail lights glowing; rain as `raster3d` streaks along each drop's motion
+  past the car, in thick fog;
+- particles as `raster3d` sprites and streaks: sparks trailing along their
+  flight, a flash (with a burst of light) and debris from impacts, kept a few
+  pixels across however far, tyre smoke from slides, all from a seeded
+  generator at the fixed step; skid
   marks as road decals that fade; a screen-door (dithered) ghost of the best
   lap; a little camera shake on hard knocks and speed lines at speed;
-- billboards on gantries over the race route: live bmux components (the race
-  order as a table, the laps as a `bar_chart`, the speed as a progress bar and
-  a `sparkline`) on world surfaces in the scene's depth buffer, headlines in a
-  block font large enough to read from the chase camera, and the rest drawn as
-  text where a board is seen cell for cell;
+- billboards on gantries over the race route: live bmux components (the
+  position out of the field and the racer chased, the laps as a `bar_chart`,
+  the speed as a progress bar and a `sparkline`) on world surfaces in the
+  scene's depth buffer, headlines in a block font large enough to read from the
+  chase camera, and the rest drawn as text where a board is seen cell for cell
+  (a pixel presenter's image is cut away there, so the text shows);
 - a HUD of bmux components over the view: progress bars for speed and damage,
   the lap timer, best and last laps, the race position and gate, transient
   messages, and a minimap that is a `plane::Plane` (blocks as zones, roads and

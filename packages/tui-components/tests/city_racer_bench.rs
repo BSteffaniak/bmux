@@ -17,7 +17,8 @@
 //! - `racer/drive`: the default options (true colour, quantized to 4);
 //! - `racer/drive-dithered`: the 256-colour palette dithered in motion too;
 //! - `racer/drive-pixels`: frames prepared for a presenter that draws pictures, so the view is
-//!   also drawn at 8 x 16 pixels per cell and staged as an image (no terminal output).
+//!   also drawn at 8 x 16 pixels per cell and staged as an image (no terminal output);
+//! - `racer/night-pixels`: the same at night, with point lights and lit windows.
 //!
 //! See docs/development/raster3d-and-city-racer.md (R5).
 
@@ -44,6 +45,7 @@ use bmux_tui::presentation::PresentationState;
 use bmux_tui::terminal::Terminal;
 use bmux_tui_components::raster3d::Palette;
 
+use racer::look::TimeOfDay;
 use racer::{Options, Racer};
 
 // Allocations are counted in this test binary: the metrics report them per frame.
@@ -67,10 +69,11 @@ enum Presenter {
     Pixels,
 }
 
-const SCENARIOS: [(&str, Presenter); 3] = [
+const SCENARIOS: [(&str, Presenter); 4] = [
     ("racer/drive", Presenter::Terminal),
     ("racer/drive-dithered", Presenter::Terminal),
     ("racer/drive-pixels", Presenter::Pixels),
+    ("racer/night-pixels", Presenter::Pixels),
 ];
 
 fn options(name: &str) -> Options {
@@ -78,6 +81,10 @@ fn options(name: &str) -> Options {
         "racer/drive-dithered" => Options {
             palette: Palette::Xterm256 { dither: true },
             dither_in_motion: true,
+            ..Options::default()
+        },
+        "racer/night-pixels" => Options {
+            time: TimeOfDay::Night,
             ..Options::default()
         },
         _ => Options::default(),

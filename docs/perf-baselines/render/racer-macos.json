@@ -5,60 +5,80 @@
       "frames": 120,
       "phases": {
         "draw": {
-          "allocations_per_frame": 399.71,
-          "max_allocations": 490,
-          "allocated_bytes_per_frame": 48966,
-          "instructions_per_frame": 25645925
+          "allocations_per_frame": 398.82,
+          "max_allocations": 434,
+          "allocated_bytes_per_frame": 49294,
+          "instructions_per_frame": 24228888
         },
         "step": {
           "allocations_per_frame": 2.46,
           "max_allocations": 6,
           "allocated_bytes_per_frame": 641,
-          "instructions_per_frame": 698646
+          "instructions_per_frame": 694802
         }
       },
-      "output_bytes_per_frame": 40753,
-      "live_growth_bytes": 35981
+      "output_bytes_per_frame": 40742,
+      "live_growth_bytes": 48236
     },
     {
       "name": "racer/drive-dithered",
       "frames": 120,
       "phases": {
         "draw": {
-          "allocations_per_frame": 399.71,
-          "max_allocations": 490,
-          "allocated_bytes_per_frame": 48966,
-          "instructions_per_frame": 34743351
+          "allocations_per_frame": 398.82,
+          "max_allocations": 434,
+          "allocated_bytes_per_frame": 49294,
+          "instructions_per_frame": 33309368
         },
         "step": {
           "allocations_per_frame": 2.46,
           "max_allocations": 6,
           "allocated_bytes_per_frame": 641,
-          "instructions_per_frame": 698664
+          "instructions_per_frame": 694775
         }
       },
-      "output_bytes_per_frame": 145060,
-      "live_growth_bytes": 35981
+      "output_bytes_per_frame": 145064,
+      "live_growth_bytes": 48236
     },
     {
       "name": "racer/drive-pixels",
       "frames": 120,
       "phases": {
         "draw": {
-          "allocations_per_frame": 492.57,
-          "max_allocations": 673,
-          "allocated_bytes_per_frame": 9467518,
-          "instructions_per_frame": 395132980
+          "allocations_per_frame": 491.68,
+          "max_allocations": 561,
+          "allocated_bytes_per_frame": 9467845,
+          "instructions_per_frame": 256260754
         },
         "step": {
           "allocations_per_frame": 2.46,
           "max_allocations": 6,
           "allocated_bytes_per_frame": 641,
-          "instructions_per_frame": 698844
+          "instructions_per_frame": 694469
         }
       },
       "output_bytes_per_frame": 0,
-      "live_growth_bytes": 35981
+      "live_growth_bytes": 48236
+    },
+    {
+      "name": "racer/night-pixels",
+      "frames": 120,
+      "phases": {
+        "draw": {
+          "allocations_per_frame": 498.66,
+          "max_allocations": 568,
+          "allocated_bytes_per_frame": 9471603,
+          "instructions_per_frame": 412520946
+        },
+        "step": {
+          "allocations_per_frame": 2.46,
+          "max_allocations": 6,
+          "allocated_bytes_per_frame": 641,
+          "instructions_per_frame": 694968
+        }
+      },
+      "output_bytes_per_frame": 0,
+      "live_growth_bytes": 46956
     }
   ]
 }

@@ -3,8 +3,9 @@
 //! drawn into the scene's depth buffer through `raster3d::SurfaceRaster`.
 //!
 //! The headline of each board is drawn in a 3 × 5 block font (`font.rs`), so it reads as
-//! pixels from the chase camera; the smaller rows read when the board is near (and as text
-//! where the board is seen cell for cell, `TextMode::Legible`). Where the boards stand is
+//! pixels from the chase camera, and the standings are the player's position and the racer
+//! it chases in the same letters rather than a table; the smaller rows read when the board is near (and as text where
+//! the board is seen cell for cell, `TextMode::Legible`). Where the boards stand is
 //! chosen once per city: on gantries spanning the road, facing the traffic, at points spread
 //! along the race route away from the start line (or around the start in free roam).
 
@@ -14,7 +15,7 @@ use bmux_tui::component::{
 };
 use bmux_tui::geometry::{Rect, Size};
 use bmux_tui::paint::{LocalRect, PaintCx};
-use bmux_tui::style::{Color, Modifier, Style};
+use bmux_tui::style::{Color, Style};
 use bmux_tui::text::{Line, Span};
 use bmux_tui_components::bar_chart::{
     BarChartComponent, BarChartItem, BarChartPolicy, BarChartStyles,
@@ -316,38 +317,60 @@ impl Board<'_> {
 
     fn paint_standings(&self, cx: &mut PaintCx<'_, '_>, colors: Colors) {
         let data = self.data;
-        let player = data.standings.iter().find(|row| row.player);
-        let headline = player.map_or_else(|| "P-".to_owned(), |row| format!("P{}", row.position));
-        font::paint_double(cx, 1, 0, 14, &headline, colors.accent, colors.paper);
-        cx.write_line(
-            LocalRect::new(1, 6, 14, 1),
-            &Line::from_spans([Span::styled(
-                format!("of {} racers", data.racers),
-                Style::new().fg(colors.muted).bg(colors.paper),
-            )]),
+        let player = data.standings.iter().position(|row| row.player);
+        // Everything in big letters, which read from the chase camera where a table of small
+        // ones did not: the position out of the field in double size, then who the player
+        // chases (with that car's colour beside its name), or that the player leads.
+        let headline = player
+            .and_then(|index| data.standings.get(index))
+            .map_or_else(
+                || "P-".to_owned(),
+                |row| format!("P{}/{}", row.position, data.racers),
+            );
+        font::paint_double(
+            cx,
+            1,
+            0,
+            BOARD.width - 1,
+            &headline,
+            colors.accent,
+            colors.paper,
         );
-        // The table: one row per racer, its car's colour, position, name and lap.
-        for (index, row) in data.standings.iter().take(8).enumerate() {
-            let y = i64::try_from(index).unwrap_or(0);
-            let base = if row.player {
-                Style::new().fg(colors.paper).bg(colors.accent)
-            } else {
-                Style::new().fg(colors.ink).bg(colors.paper)
-            };
-            let swatch = Color::Rgb(row.color.r, row.color.g, row.color.b);
-            let lap = if row.finished {
-                "FIN".to_owned()
-            } else {
-                format!("L{}", row.lap)
-            };
-            let line = Line::from_spans([
-                Span::styled("███", base.fg(swatch)),
-                Span::styled(
-                    format!(" {} {:<4}{:>4} ", row.position, row.name, lap),
-                    base.add_modifier(Modifier::BOLD),
-                ),
-            ]);
-            cx.write_line(LocalRect::new(15, y, BOARD.width - 15, 1), &line);
+        let ahead = player
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|index| data.standings.get(index));
+        match (player, ahead) {
+            (Some(_), Some(row)) => {
+                // "CHASE", the chased car's colour as a bar, then its name.
+                let name_at = 1 + 6 * font::ADVANCE;
+                font::paint(cx, 1, 5, name_at - 1, "CHASE", colors.muted, colors.paper);
+                cx.fill(
+                    LocalRect::new(i32::from(name_at) - 4, 5, 2, font::ROWS),
+                    " ",
+                    Style::new().bg(Color::Rgb(row.color.r, row.color.g, row.color.b)),
+                );
+                font::paint(
+                    cx,
+                    i32::from(name_at),
+                    5,
+                    BOARD.width - name_at,
+                    &row.name,
+                    colors.ink,
+                    colors.paper,
+                );
+            }
+            (Some(_), None) => {
+                font::paint(
+                    cx,
+                    1,
+                    5,
+                    BOARD.width - 1,
+                    "YOU LEAD",
+                    colors.ink,
+                    colors.paper,
+                );
+            }
+            (None, _) => {}
         }
     }
 

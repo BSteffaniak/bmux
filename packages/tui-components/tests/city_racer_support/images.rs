@@ -116,6 +116,48 @@ fn pixels(buffer: &Buffer) -> (usize, usize, Vec<u8>) {
     (width, height, out)
 }
 
+/// Draw `buffer`'s cells in `rects` over `rgb` (`width` pixels a row) at `cell` pixels a
+/// cell, as a presenter shows cells where an image is occluded.
+pub fn paint_cells_over(
+    rgb: &mut [u8],
+    width: usize,
+    buffer: &Buffer,
+    rects: &[bmux_tui::geometry::Rect],
+    cell: [usize; 2],
+) {
+    for rect in rects {
+        for row in rect.y..rect.bottom() {
+            for column in rect.x..rect.right() {
+                let Some(found) = buffer.get(bmux_tui::geometry::Point::new(column, row)) else {
+                    continue;
+                };
+                let style = found.style;
+                let mut fg = rgb_of(style.fg, Rgb::new(220, 220, 220));
+                let mut bg = rgb_of(style.bg, Rgb::new(0, 0, 0));
+                if style.modifiers.contains(Modifier::REVERSED) {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                for y in 0..cell[1] {
+                    for x in 0..cell[0] {
+                        let amount = ink(&found.symbol, x * CELL_W / cell[0], y * CELL_H / cell[1]);
+                        let color = blend(bg, fg, amount);
+                        let px = usize::from(column) * cell[0] + x;
+                        let py = usize::from(row) * cell[1] + y;
+                        let index = (py * width + px) * 3;
+                        if let Some(out) = rgb.get_mut(index..index + 3) {
+                            out.copy_from_slice(&[color.r, color.g, color.b]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rgb_of(color: Option<Color>, default: Rgb) -> Rgb {
+    rgb(color, default)
+}
+
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFF_u32;
     for &byte in bytes {

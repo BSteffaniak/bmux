@@ -20,6 +20,7 @@ mod racer;
 
 use std::time::{Duration, Instant};
 
+use bmux_color::Rgb;
 use bmux_keyboard::csi_u::KeyEventKind;
 use bmux_keyboard::{KeyCode, KeyStroke, Modifiers};
 use bmux_tui::buffer::Buffer;
@@ -148,7 +149,7 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
     );
     // The image shows the scene the cells show: each half-block pixel matches the pixels of
     // the dense frame around the same point, in what was drawn there (its depth) and its colour.
-    let (depth, colour) = mismatches(
+    let (depth, colour, _) = mismatches(
         game.racer.scene().frame(),
         game.racer.scene().pixel_frame(),
         [dx, dy],
@@ -228,9 +229,12 @@ fn pixel_presenters_get_the_lights_particles_and_boards() {
     let pixels = PictureCapabilities::native(NativeProjections::Projective);
     // Where the half-block view draws far buildings as boxes (their lit windows one glow per
     // band, at night), the dense view keeps every window: about 3% of the pixels differ in
-    // colour at night and 7% in the rain's nearer threshold, under 1% without far meshes.
-    // Facing a wall in a crash, nothing is far.
-    for (name, mut game, (most_depth, most_colour)) in [
+    // colour at night and 8% in the rain's nearer threshold, under 1% without far meshes;
+    // against the average of each half-block pixel's footprint in the dense view (what a far
+    // glow stands for), 2% and 7%. Facing a wall in a crash, nothing is far. Rain streaks
+    // are a half-block pixel wide in the cells and two pixels wide in the dense view, so
+    // about 1% of the rain's half-block pixels show a streak the dense view draws finer.
+    let cases = vec![
         (
             "night",
             racing(TimeOfDay::Night, Access::default()),
@@ -240,9 +244,10 @@ fn pixel_presenters_get_the_lights_particles_and_boards() {
         (
             "rain",
             racing(TimeOfDay::Rain, Access::default()),
-            (0.01, 0.1),
+            (0.015, 0.1),
         ),
-    ] {
+    ];
+    for (name, mut game, (most_depth, most_colour)) in cases {
         let mut state = PresentationState::new(AREA);
         state.set_picture_capabilities(pixels);
         let racer = &mut game.racer;
@@ -263,13 +268,15 @@ fn pixel_presenters_get_the_lights_particles_and_boards() {
         );
         // The denser view keeps cars' detail farther out, tail lights among it.
         assert!(dense.sprites >= half.sprites, "{name}: sprites");
+        assert_eq!(dense.streaks, half.streaks, "{name}: streaks");
         assert_eq!(dense.skids, half.skids, "{name}: skid marks");
         assert_eq!(dense.boards, half.boards, "{name}: billboards");
-        let (depth, colour) = mismatches(
+        let (depth, colour, averaged) = mismatches(
             scene.frame(),
             scene.pixel_frame(),
             racer::app::PIXEL_DENSITY,
         );
+        eprintln!("{name}: depth {depth:.4} colour {colour:.4} averaged {averaged:.4}");
         assert!(depth < most_depth, "{name}: {depth} differ in depth");
         assert!(colour < most_colour, "{name}: {colour} differ in colour");
     }
@@ -284,11 +291,12 @@ fn mismatches(
     half: &bmux_tui_components::raster3d::FrameBuffer,
     dense: &bmux_tui_components::raster3d::FrameBuffer,
     [dx, dy]: [u16; 2],
-) -> (f64, f64) {
+) -> (f64, f64, f64) {
     let size = half.pixels();
     let (hx, hy) = (dx / 2, dy / 4);
     let mut depth = 0_u32;
     let mut colour = 0_u32;
+    let mut averaged = 0_u32;
     for y in 0..size.height {
         for x in 0..size.width {
             let near = [(hx - 1, hy - 1), (hx, hy - 1), (hx - 1, hy), (hx, hy)]
@@ -304,18 +312,42 @@ fn mismatches(
             {
                 depth += 1;
             }
-            if !near.iter().any(|&(px, py)| {
-                let got = dense.pixel(px, py).expect("a pixel");
+            let close = |got: Rgb| {
                 want.r.abs_diff(got.r) <= 24
                     && want.g.abs_diff(got.g) <= 24
                     && want.b.abs_diff(got.b) <= 24
-            }) {
+            };
+            if !near
+                .iter()
+                .any(|&(px, py)| close(dense.pixel(px, py).expect("a pixel")))
+            {
                 colour += 1;
+                // The half cell's whole footprint in the dense view, averaged: what a pixel
+                // of the half-block view stands for, where a far mesh shows the blend of
+                // what the dense view resolves.
+                let mut sum = [0_u32; 3];
+                for py in y * (dy / 2)..(y + 1) * (dy / 2) {
+                    for px in x * dx..(x + 1) * dx {
+                        let got = dense.pixel(px, py).expect("a pixel");
+                        sum[0] += u32::from(got.r);
+                        sum[1] += u32::from(got.g);
+                        sum[2] += u32::from(got.b);
+                    }
+                }
+                let count = u32::from(dx) * u32::from(dy / 2);
+                let mean = sum.map(|value| u8::try_from(value / count).unwrap_or(u8::MAX));
+                if !close(Rgb::new(mean[0], mean[1], mean[2])) {
+                    averaged += 1;
+                }
             }
         }
     }
     let total = f64::from(size.width) * f64::from(size.height);
-    (f64::from(depth) / total, f64::from(colour) / total)
+    (
+        f64::from(depth) / total,
+        f64::from(colour) / total,
+        f64::from(averaged) / total,
+    )
 }
 
 /// Dithering is anchored to the screen and decided by the pixels alone, so a view that does not
@@ -894,8 +926,8 @@ fn dusk_and_rain() {
     dusk.check("city_racer_dusk", AREA);
     let mut rain = racing(TimeOfDay::Rain, Access::default());
     rain.check("city_racer_rain", AREA);
-    // Rain falls as sprites.
-    assert!(rain.racer.scene().counts().sprites > 500);
+    // Rain falls as streaks.
+    assert!(rain.racer.scene().counts().streaks > 150);
 }
 
 #[test]
@@ -1298,7 +1330,7 @@ fn measure(name: &str, options: Options, area: Rect, pixels: Option<[u16; 2]>) {
             bytes.push(terminal.writer().len() - before);
             let counts = game.racer.scene().counts();
             particles.push(game.racer.effects().particles().len());
-            sprites.push(counts.sprites);
+            sprites.push(counts.sprites + counts.streaks);
             lights.push(counts.lights);
         }
     }
@@ -1312,7 +1344,7 @@ fn measure(name: &str, options: Options, area: Rect, pixels: Option<[u16; 2]>) {
     bytes.sort_unstable();
     let counts = game.racer.scene().counts();
     println!(
-        "racer {}x{}, {name}: render {:.2} ms, paint {:.2} ms, hud {:.2} ms, whole draw {:.2} ms; bytes per frame median {} (p90 {}, max {}); statics {} of {} ({} far), cars {}, triangles {} rasterized of {} submitted, pixels {}; static triangles {}; particles median {} max {}, sprites median {}, lights median {}",
+        "racer {}x{}, {name}: render {:.2} ms, paint {:.2} ms, hud {:.2} ms, whole draw {:.2} ms; bytes per frame median {} (p90 {}, max {}); statics {} of {} ({} far), cars {}, triangles {} rasterized of {} submitted, pixels {}; static triangles {}; particles median {} max {}, sprites and streaks median {}, lights median {}",
         area.width,
         area.height,
         median(&mut render),
@@ -1428,6 +1460,7 @@ fn racer_images() {
         ("crash_night", crash(TimeOfDay::Night)),
         ("drift_night", drift(TimeOfDay::Night)),
         ("board_35m", approaching_board(35.0)),
+        ("billboard", billboard(area)),
     ];
     for (name, mut game) in pixels {
         write_pixel_view(
@@ -1449,7 +1482,7 @@ fn write_pixel_view(game: &mut Game, area: Rect, path: &std::path::Path) {
     let mut state = PresentationState::new(area);
     state.set_picture_capabilities(PictureCapabilities::native(NativeProjections::Projective));
     let racer = &mut game.racer;
-    let _ = state
+    let prepared = state
         .prepare(Damage::Full, |cx| racer.render(cx, area))
         .expect("a frame");
     if let ImagePayload::Pixels {
@@ -1459,12 +1492,18 @@ fn write_pixel_view(game: &mut Game, area: Rect, path: &std::path::Path) {
         ..
     } = game.racer.scene().image()
     {
-        images::write_rgb_png(
-            usize::try_from(width).expect("small"),
-            usize::try_from(height).expect("small"),
-            &bytes,
-            path,
+        // Where the image is occluded by legible board text, the cells show.
+        let width = usize::try_from(width).expect("small");
+        let mut rgb = bytes.to_vec();
+        let [dx, dy] = racer::app::PIXEL_DENSITY;
+        images::paint_cells_over(
+            &mut rgb,
+            width,
+            prepared.buffer(),
+            game.racer.scene().surfaces().text_runs(),
+            [usize::from(dx), usize::from(dy)],
         );
+        images::write_rgb_png(width, usize::try_from(height).expect("small"), &rgb, path);
     }
 }
 
