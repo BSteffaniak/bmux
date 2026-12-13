@@ -1,118 +1,65 @@
-//! `city_racer`, headless for now: runs the deterministic game core (a procedural city, 40
-//! traffic cars, a race against 5 rivals) for a minute of simulated time with a scripted
-//! player, then prints a summary and the time each 60 Hz step took.
+//! `city_racer`: an original arcade racing game in a procedural city, drawn in 3D in the
+//! terminal. Free roam through traffic, or race rivals around a checkpoint route.
 //!
-//! Run with `cargo run --release -p bmux_tui_components --example city_racer`; pass a step
-//! count to change the length (`-- 7200` for two minutes).
+//! Run with
+//! `cargo run --release -p bmux_tui_components --example city_racer --features raster3d,plane,progress-bar,dialog,menu`.
+//!
+//! Keys: arrows or WASD drive (hold them), space is the handbrake, `r` puts the car back on the
+//! road, `c` changes the camera (chase, hood, orbit; the wheel zooms the orbit camera and
+//! dragging turns it), `m` shows the large map, `p` or Esc pauses, `q` quits. A terminal with
+//! the kitty keyboard protocol reports key releases, so the car stops accelerating the moment a
+//! key comes up; elsewhere a key counts as held for a moment after each press and auto-repeat.
+//!
+//! Flags: `--fps N` (frame rate, default 30), `--seed N`, `--free` (free roam) or `--race`,
+//! `--rivals N`, `--laps N`, `--xterm256` (the 256-colour palette), `--dither` (the same,
+//! dithered: smoother, but about three times the output), `--stats` (frame timings in the HUD), and `--headless [steps]` (no terminal: run the core with a scripted
+//! driver and print a summary).
 
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
-// The terminal front end uses the rest of the core.
+// The front end uses part of the core's API; the tests use the rest.
 #[allow(dead_code)]
 mod game;
+mod headless;
+#[allow(dead_code)] // Accessors the frame tests use.
+mod racer;
+mod run;
 
-use std::time::{Duration, Instant};
+use bmux_tui_components::raster3d::Palette;
 
-use game::car::Controls;
-use game::race::{Phase, RaceConfig};
-use game::{GameEvent, ModeConfig, World, WorldConfig};
+use racer::{Options, Racer};
 
-/// A simple scripted driver: full throttle, steering toward the race's racing line.
-fn script(world: &World) -> Controls {
-    let player = world.player();
-    let Some(race) = world.race() else {
-        return Controls {
-            throttle: 0.6,
-            ..Controls::default()
-        };
-    };
-    let index = race.line.nearest(player.pos, 0, race.line.points.len());
-    let target = race.line.point(index + 8);
-    let steer = game::traffic::pursue(player, target);
-    let wanted = race.line.speed(index + 2) * 0.9;
-    game::traffic::speed_controls(player.forward_speed(), wanted, steer)
+fn parse<T: std::str::FromStr>(flag: &str, value: Option<&str>) -> Result<T, String> {
+    value
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| format!("{flag} needs a number"))
 }
 
-fn main() {
-    let steps: u32 = std::env::args()
-        .nth(1)
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(3600);
-    let config = WorldConfig {
-        seed: 42,
-        mode: ModeConfig::Race(RaceConfig {
-            laps: 2,
-            rivals: 5,
-            ..RaceConfig::default()
-        }),
-        ..WorldConfig::default()
-    };
-    let started = Instant::now();
-    let mut world = World::new(config);
-    let built = started.elapsed();
-    let mut times = Vec::with_capacity(usize::try_from(steps).unwrap_or(0));
-    let mut impacts = 0_usize;
-    let mut laps = 0_usize;
-    for _ in 0..steps {
-        let controls = script(&world);
-        let before = Instant::now();
-        world.step(controls);
-        times.push(before.elapsed());
-        for event in world.events() {
-            match event {
-                GameEvent::Impact(_) => impacts += 1,
-                GameEvent::Race(game::race::RaceEvent::Lap { .. }) => laps += 1,
-                _ => {}
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut options = Options::default();
+    let mut args = std::env::args().skip(1).peekable();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--headless" => {
+                let steps = args
+                    .next_if(|value| value.parse::<u32>().is_ok())
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(3600);
+                headless::run(steps);
+                return Ok(());
             }
+            "--fps" => options.fps = parse::<u32>("--fps", args.next().as_deref())?.clamp(1, 240),
+            "--seed" => options.seed = parse("--seed", args.next().as_deref())?,
+            "--rivals" => options.rivals = parse::<u32>("--rivals", args.next().as_deref())?.min(7),
+            "--laps" => options.laps = parse::<u32>("--laps", args.next().as_deref())?.clamp(1, 9),
+            "--free" => options.race = false,
+            "--race" => options.race = true,
+            "--xterm256" => options.palette = Palette::Xterm256 { dither: false },
+            "--dither" => options.palette = Palette::Xterm256 { dither: true },
+            "--stats" => options.stats = true,
+            other => return Err(format!("unknown argument {other}").into()),
         }
     }
-    times.sort_unstable();
-    let total: Duration = times.iter().sum();
-    let mean = total / steps.max(1);
-    let percentile = |p: usize| {
-        times
-            .get(times.len().saturating_sub(1) * p / 100)
-            .copied()
-            .unwrap_or_default()
-    };
-    let city = world.city();
-    println!(
-        "city: {} blocks, {} buildings, {} lamps, {} trees, {} lanes, {} obstacles (built in {built:?})",
-        city.blocks.len(),
-        city.buildings.len(),
-        city.lamps.len(),
-        city.trees.len(),
-        city.lanes.len(),
-        city.obstacles.len(),
-    );
-    println!(
-        "cars: {} ({} traffic), steps: {steps}, impacts: {impacts}, laps: {laps}",
-        world.cars().len(),
-        world.traffic().agents.len(),
-    );
-    if let Some(race) = world.race() {
-        let phase = match race.phase {
-            Phase::Countdown => "countdown",
-            Phase::Running => "running",
-            Phase::Finished => "finished",
-        };
-        println!("race: {phase}");
-        for standing in race.standings(world.cars()) {
-            println!(
-                "  P{} car {} laps {} next gate {}{}",
-                standing.position,
-                standing.car.0,
-                standing.laps,
-                standing.next,
-                if standing.finished { " (finished)" } else { "" },
-            );
-        }
-    }
-    println!(
-        "step time: mean {mean:?}, p50 {:?}, p99 {:?}, max {:?}",
-        percentile(50),
-        percentile(99),
-        times.last().copied().unwrap_or_default(),
-    );
-    println!("digest: {:016x}", world.digest());
+    run::run(Racer::new(options))?;
+    Ok(())
 }

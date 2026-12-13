@@ -10,9 +10,10 @@ readme      = "README.md"
 repository  = { workspace = true }
 version     = { workspace = true }
 
-# The game core of the city racing example, run headless (no features needed yet).
+# The city racing game: its 3D view, HUD, minimap and menus.
 [[example]]
-name = "city_racer"
+name              = "city_racer"
+required-features = ["dialog", "menu", "plane", "progress-bar", "raster3d"]
 
 [[example]]
 name              = "virtual_list_benchmark"
