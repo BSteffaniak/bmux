@@ -22,6 +22,10 @@
 //!
 //! [`HeldKeys`] starts in the legacy mode and switches to release tracking for good the first
 //! time it sees a release. Time is measured in simulation ticks, so input replays exactly.
+//! In exact mode a key stays held until its release arrives, so a release the terminal never
+//! delivers (focus moved to another window or pane mid-press) would leave it stuck: the front
+//! end must call [`HeldKeys::release_all`] (through [`InputState::release_all`]) when it sees
+//! focus loss (`Event::Focus(FocusEvent::Lost)`), when it pauses, and when it suspends.
 //! [`InputState`] turns held keys into analog [`Controls`]: steering and pedals ramp toward
 //! their targets instead of jumping, and holding the brake at a standstill selects reverse.
 
@@ -155,7 +159,8 @@ impl HeldKeys {
         }
     }
 
-    /// Release everything (focus lost, pause).
+    /// Release everything. Call it on focus loss, pause and suspend: in exact mode a key is
+    /// held until its release arrives, and a release sent while unfocused never does.
     pub fn release_all(&mut self) {
         self.keys = [KeyHold::default(); 5];
     }
@@ -219,6 +224,13 @@ impl InputState {
     /// Record a key event.
     pub fn key(&mut self, control: Control, phase: KeyPhase, tick: u64) {
         self.held.key(control, phase, tick);
+    }
+
+    /// Release every key (focus loss, pause, suspend); see [`HeldKeys::release_all`]. The
+    /// pedals and steering then ramp back as usual.
+    pub fn release_all(&mut self) {
+        self.held.release_all();
+        self.reversing = false;
     }
 
     /// The controls for the step at `tick` of length `dt`, for a car moving forward at

@@ -11,8 +11,10 @@
 //! saps power and grip.
 //!
 //! [`simulate`] advances every car by one fixed step, split into substeps short enough that no
-//! car moves more than [`MAX_TRAVEL_PER_SUBSTEP`] per substep (so nothing tunnels through a
-//! lamp post at top speed), resolving collisions after each substep.
+//! car moves more than [`MAX_TRAVEL_PER_SUBSTEP`] per substep (so a car hitting a lamp post
+//! at top speed stops against it instead of jumping past), resolving collisions after each
+//! substep. A corner that clips an obstacle by less than one substep's travel is pushed
+//! aside as a glancing contact.
 
 use super::car::Car;
 use super::city::Surface;

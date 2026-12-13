@@ -44,7 +44,8 @@ way. `World::step` advances one fixed step of `DT` (1/60 s) with the player's
 
 The same seed and the same per-step controls always reach the same
 `World::digest` (a hash of every car's position, heading, velocity, yaw rate,
-steering and damage, the traffic agents and the race progress):
+steering and damage; every traffic agent's lane, plan and behaviour; and the
+race's phase, progress, lap times, best laps, finishes, rivals and ghost):
 
 - every random choice comes from an `Rng` seeded from the world seed (the city
   has its own seed in `CityConfig::seed`);
@@ -113,8 +114,11 @@ The sports car reaches 100 km/h in about 7.5 s and tops out near 46 m/s
 ### Collisions
 
 `physics::simulate` splits each step into substeps so that no car moves more
-than 0.25 m per substep (at most eight), which keeps even a car far above top
-speed from passing through a 0.4 m lamp post. After each substep
+than 0.25 m per substep (at most eight), so a car far above top speed that
+hits a 0.4 m lamp post squarely, or with a good part of its front, stops
+against it instead of passing through. A corner that clips the post by less
+than a substep's travel is resolved sideways, as a glancing contact: the car is
+nudged aside and keeps most of its speed, with no `Impact`. After each substep
 `collision::resolve` gathers contacts: cars against cars by sweep and prune
 along `x`, cars against the obstacles the grid returns. The separating-axis
 test gives the contact normal and depth; the contact point is the incident
@@ -128,6 +132,12 @@ point, so an off-centre hit spins the struck car. A positional correction then
 removes most of the remaining overlap. Each car and target pair that exchanged
 a meaningful impulse during a step becomes one `Impact` (car, target, point,
 normal, total impulse, closing speed) for sparks, sounds, damage and the AI.
+
+Six iterations make a soft arcade solver, not a stacking one: a long row of
+cars pushed bumper to bumper (ten at full throttle between two walls) settles
+with some pairs overlapping by more than 0.1 m. Nothing gains energy and every
+value stays finite, but a renderer will show those cars slightly inside each
+other.
 
 ### Traffic
 
@@ -153,7 +163,9 @@ crossed out of turn raises `RaceEvent::WrongCheckpoint` and does not count.
 The first lap is timed from the start signal, later ones from line to line.
 Each racer keeps its lap times and best lap; the player's best lap is kept as a
 `Ghost` (positions and headings every three ticks) that `Race::ghost_at`
-interpolates. `Race::standings` orders finishers by finishing time and the
+interpolates. Recording stops once the current lap is slower than the best one
+(it cannot replace the ghost) and in any case after ten minutes, so a car
+parked mid-lap does not grow it without bound. `Race::standings` orders finishers by finishing time and the
 rest by gates passed and closeness to the next gate.
 
 Rivals follow a racing line built from the route: straight down the middle,
@@ -182,9 +194,12 @@ Without release events, each press (an auto-repeat arrives as another press)
 holds the key for a window: longer after the first press, to cover the delay
 before auto-repeat starts, then just longer than the repeat interval.
 `HeldKeys` starts in this mode and switches to exact holds the first time it
-sees a release. `InputState::controls` ramps steering and pedals toward their
-targets (returning to centre faster than turning in) and engages reverse when
-the brake is held at a standstill.
+sees a release. In that mode a key stays held until its release arrives, and
+a terminal does not send releases while it is unfocused, so the front end calls
+`InputState::release_all` on focus loss (`Event::Focus(FocusEvent::Lost)`), on
+pause and on suspend. `InputState::controls` ramps steering and pedals toward
+their targets (returning to centre faster than turning in) and engages reverse
+when the brake is held at a standstill.
 
 ### What a renderer reads
 
@@ -201,6 +216,7 @@ the brake is held at a standstill.
 ### Cost
 
 The headless run (a race with 5 rivals and 40 traffic cars for one simulated
-minute) steps in 20 to 40 µs on average, with a 99th percentile under 0.2 ms,
+minute) steps in about 15 to 20 µs on average, with a 99th percentile under
+0.1 ms and rare steps up to about 0.25 ms,
 on an Apple M-series laptop in release mode: well under the 1 ms budget for the
 core and the 16.7 ms of a 60 Hz frame.
