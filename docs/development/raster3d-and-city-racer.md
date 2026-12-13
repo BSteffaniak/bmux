@@ -1,0 +1,232 @@
+# Solid 3D in the terminal: the raster3d renderer and the city racer plan
+
+The F8 world ([plane foundation plan](plane-foundation-plan.md#f8-projective-planes-and-a-3d-world))
+puts components on flat surfaces in perspective and draws them with the cell resampler. It is
+the right tool for panels of text in space; it is the wrong tool for solid scenes made of
+thousands of small coloured triangles that hide each other (a city, cars, a road). This document
+designs a second, independent path for those scenes: a z-buffered triangle rasterizer that draws
+into a caller-owned pixel buffer and paints that buffer into cells. It also lays out the phases
+of the example that motivates it, an original driving game set in a generated city
+(`city_racer`), so that later phases follow one plan.
+
+## Status
+
+- **R0** (this document): done.
+- **R1** (the rasterizer, feature `raster3d` of `bmux_tui_components`): in progress.
+- **R2 to R6**: planned; see [City racer plan](#city-racer-plan).
+
+## Purpose and scope
+
+`raster3d` draws solid meshes: triangles with colours, lit by one directional light and an
+ambient term, hidden by a depth buffer, faded into a sky colour by distance. It knows nothing
+about games, cities or cars; the city racer is an application of it, as the plane showcase is of
+the plane.
+
+The F8 world stays what it is: the way to show components (live tables, text, charts) on
+surfaces in space, with input routed through each surface's inverse projection. The two meet in
+R2, where F8 surfaces become textured quads inside the same depth buffer (see
+[Surfaces in the depth buffer (R2)](#surfaces-in-the-depth-buffer-r2)).
+
+## Pixels and cells
+
+The renderer draws into a `FrameBuffer` of pixels: `width` pixels per row and `2 · rows`
+pixel rows for a viewport of `width × rows` cells, two pixels per cell stacked vertically. Each
+pixel holds a true colour (`bmux_color::Rgb`) and a depth.
+
+A buffer is painted into a `PaintCx` region one cell per pixel pair, through the half-block
+glyph `▀` (U+2580): the foreground is the upper pixel and the background the lower one. A cell
+whose two pixels are equal is painted as a space with that background, so a flat region
+compresses well and survives terminals whose half-block glyph does not reach the cell edges
+exactly. Every cell is written with `PaintCx::replace_cell`, the normal paint path: the frame's
+diffing, damage tracking, picture recording and the picture cache all see ordinary cells, and a
+HUD (any component) is painted over the 3D view afterwards like any other overlay.
+
+A pixel is half a cell tall, so with the default cell aspect of 2 (a cell twice as tall as it is
+wide) pixels are square. The lens is the F8 `world::Lens` over the pixel grid (`width × 2 ·
+rows`, aspect `cell_aspect / 2`): the same field-of-view and principal-point conventions as the
+world, at twice the vertical resolution.
+
+**Palettes.** `PaintOptions::palette` chooses true colour (default) or the xterm 256-colour cube
+and grey ramp (indices 16 to 255, which terminals do not redefine), mapped arithmetically per
+channel, never by searching. With `dither`, an ordered 4 × 4 Bayer threshold is added per pixel
+before quantizing, so gradients (fog, Gouraud shading) band less. Quantizing happens only at
+paint time; the buffer always holds true colour.
+
+## API
+
+The module `bmux_tui_components::raster3d` (feature `raster3d`, which enables `world` for its
+camera and vectors):
+
+- **Meshes.** `Mesh` holds vertices (position `world::Vec3`, colour, optional normal) and
+  triangles (three vertex indices and an optional face colour that overrides the vertex
+  colours), a `Material` (shading `Flat`, `Gouraud` or `Unlit`, `emissive` in `[0, 1]`,
+  `cull_back_faces`, default true) and a bounding sphere kept up to date as it grows. Builders:
+  `Mesh::cuboid` (an axis-aligned box with one colour per face), `Mesh::quad` (four corners),
+  `Mesh::extruded` (a footprint polygon in the `xz` plane raised between two heights, with
+  side and top colours; convex or simple concave footprints, triangulated by ear clipping),
+  `Mesh::cylinder` (around `y`, with smooth side normals for Gouraud shading) and
+  `Mesh::append` (another mesh through a transform, to bake static geometry into one mesh).
+  Front faces are counter-clockwise seen from outside (right-handed, `y` up).
+- **Instances.** `Transform` (translation, yaw, pitch and roll in radians as in
+  `world::direction`, per-axis scale) compiles once to an `Affine` (a 3 × 3 matrix and a
+  translation, through `libm` sine and cosine). `Instance` is an `Affine` and an optional tint
+  (multiplied into every colour), so one car mesh draws every car.
+- **The view.** `View::new(&camera, cells, cell_aspect)` is the pixel lens plus the frustum's
+  planes in camera space; `None` when the camera has no basis or the viewport is empty (nothing
+  is drawn, as in F8). `View::sphere_visible` and `View::box_visible` test bounds against the
+  frustum.
+- **The environment.** `Environment`: the sky colour, a `DirectionalLight` (direction toward
+  the scene, colour), an ambient level, and `Fog` (`None`, `Linear { start, end }` or
+  `Exponential { density }`, in view depth).
+- **Drawing.** `Rasterizer` is caller-owned scratch (transformed vertices), reused every frame.
+  `Rasterizer::begin(&mut frame, &view, &environment)` resizes the buffer when the viewport
+  changed and clears it to the sky; `Rasterizer::draw(&mut frame, &view, &environment, &mesh,
+  &instance)` culls the instance by its bounding sphere and draws its triangles;
+  `Rasterizer::finish(&mut frame, &view, &environment)` applies fog once per covered pixel.
+  `RasterStats` counts instances culled and drawn, triangles submitted, clipped, culled and
+  rasterized, and pixels written.
+- **Output.** `FrameBuffer::paint(cx, x, y, &options)` paints the buffer with its top-left
+  cell at local `(x, y)`. `FrameBuffer::pixel`, `depth` and `digest` read it back (for tests
+  and for picking: the depth under a cell is what a pointer hits).
+- **Bucketing.** `UniformGrid` buckets instance bounds in the `xz` plane, built once for a
+  static city (and updated for moving objects). `UniformGrid::query(&view, max_distance, &mut
+  out)` writes the ids whose buckets meet the frustum's footprint (out to `max_distance`) and
+  whose spheres pass the frustum test, sorted ascending, into a caller-owned `Vec`; callers
+  submit only those. Each item is reported once however many buckets it spans (a generation
+  stamp per item, no set, no allocation after the first query).
+
+## Clipping
+
+Vertices are transformed into camera space through the instance and the lens basis (fused
+multiply-adds). Each triangle is tested against six planes in camera space: near (`z ≥ near`),
+far (`z ≤ far`) and the four sides of the viewport widened by a guard band of two pixels
+(`fx · x + (cx + 2) · z ≥ 0` and its three siblings). A triangle wholly outside one plane is
+dropped; one wholly inside every plane takes the fast path; any other is clipped
+(Sutherland–Hodgman, up to nine vertices, in fixed arrays) and drawn as a fan. Clipping happens
+before the divide by depth, so a vertex behind the camera never reaches a division, and every
+projected coordinate lies inside the guard band: huge world coordinates stay bounded on screen.
+
+The point where a clip plane cuts an edge is computed from the edge's endpoints in a canonical
+order (lexicographic by their camera-space coordinates), so two triangles sharing a clipped
+edge compute bit-identical points and stay watertight at the near plane.
+
+A triangle with a non-finite vertex, or one whose projected area is zero (edge-on or
+degenerate), is skipped. No NaN or infinity reaches the buffer.
+
+## Rasterizing and depth
+
+Projected vertices snap to a fixed-point grid of 1/256 pixel, and coverage is decided by
+integer edge functions at pixel centres with the top-left fill rule: a pixel on an edge shared
+by two triangles belongs to exactly one of them, so nothing is painted twice or left as a crack.
+
+Depth is `1/z` (view depth), which is affine in screen space and so interpolated exactly by the
+barycentric weights; the buffer stores it (`0` is the cleared sky, larger is nearer), and a
+pixel is written when its `1/z` is strictly greater than the stored one (the first drawn of two
+equal depths wins, deterministically by submission order). Colours are interpolated
+perspective-correctly (colour / z, divided by the interpolated `1/z`).
+
+## Shading and fog
+
+`Flat` shading lights each triangle with its world-space normal (the cross product of its
+transformed edges, so any transform, including non-uniform scale and mirroring, lights
+correctly); `Gouraud` lights each vertex with its normal transformed by the inverse transpose
+of the instance's matrix (falling back to the face normal for vertices without one) and
+interpolates the colours; `Unlit` takes the colours as they are. The light is Lambertian:
+`ambient + (1 − ambient) · max(0, n · −direction)`, multiplied by the light colour, then mixed
+toward full brightness by the material's `emissive` (headlights, windows, signs). A two-sided
+triangle seen from behind is lit with its normal flipped.
+
+Fog is applied once per covered pixel after every draw (`Rasterizer::finish`), not per
+fragment, so overdraw does not pay for it: the pixel's colour is mixed toward the sky by
+`clamp((z − start) / (end − start), 0, 1)` (linear) or `1 − exp(−density · z)`
+(exponential, `libm::exp`). Pixels nothing covered are already the sky.
+
+## Culling and submitting large scenes
+
+Three levels, from coarsest:
+
+1. **Buckets** (`UniformGrid`): a city's static instances are bucketed once by their bounding
+   spheres. Each frame the caller asks for the ids near the view, within a distance it chooses
+   (usually the fog's end, beyond which everything is sky anyway), and draws only those.
+2. **Instances**: `Rasterizer::draw` tests the instance's bounding sphere (the mesh's, moved by
+   the transform and grown by its largest scale) against the frustum and skips it whole.
+3. **Triangles**: per-triangle plane tests and back-face culling, then clipping.
+
+Draw order does not change the image except for exact depth ties, but drawing near to far lets
+the depth test reject hidden pixels before they are shaded; a caller that cares sorts the
+queried ids by distance (the grid returns them by id, for determinism).
+
+## Surfaces in the depth buffer (R2)
+
+R2 composites F8 surfaces (components) into the solid scene: a billboard on a building, a
+screen in a car, a menu standing in the street. The surface's picture (recorded through the
+picture cache exactly as the world records it) is rasterized once per content revision into a
+texture of pixels, two per cell as in the buffer, with its glyph ink approximated as the F7
+`ReferenceRasterizer` does (or each cell's background and foreground mixed by coverage). The
+surface's quad is then drawn as two triangles in the same depth buffer, with perspective-correct
+texture coordinates in place of colours, so buildings and cars hide it and it hides them.
+Interaction keeps F8's rules: the depth buffer tells which surface shows at a pointer's cell,
+and the surface's `PictureMapping` (from the same `world::Lens`) localizes the event.
+
+## Full resolution on pixel presenters (R5)
+
+A presenter that declared the F7 pixel path (bterm's window, the web presenter) can show the
+buffer itself rather than its half-block cells: the application paints the cells as usual (they
+stay the fallback and the interaction authority) and stages the buffer as an image contribution
+over the same area, rendered at the presenter's pixel size. R5 adds a `FrameBuffer::render_at`
+path that draws the same scene at a chosen pixel size (for example 8 × 16 pixels per cell) and
+measures it; nothing about the scene or the game changes.
+
+## Determinism
+
+The same scene, camera and environment produce a bit-identical buffer on every system:
+
+- arithmetic is IEEE basic operations and fused multiply-adds; transcendentals are `libm`
+  (`sin`, `cos`, `tan` for the lens, `exp` for fog, `sqrt` is IEEE);
+- coverage is integer arithmetic on snapped coordinates;
+- iteration orders are fixed (submission order, ascending ids from the grid); there is no hash
+  map anywhere in the path, and no clock or random number is read;
+- `FrameBuffer::digest` (FNV-1a over every pixel's colour and depth bits) pins it in tests.
+
+The game built on it (R3) adds a fixed simulation timestep and a seeded generator, as the
+simulation rules require.
+
+## Performance budget
+
+A terminal frame of 200 × 60 cells is 24,000 pixels. The budget for a city-sized scene (about
+5,000 triangles: buildings, a road grid and a dozen cars) is under 4 ms a frame for rendering
+and painting the cells, and no allocation in a steady state: the buffer, the rasterizer's
+scratch and the grid's output are all caller-owned and reused. `raster3d_bench` measures it, and its numbers
+are recorded here when R1 lands.
+
+## City racer plan
+
+An original arcade driving game in a generated city: the player's car, traffic, and collisions
+between them, rendered by `raster3d` at terminal frame rates. Everything here is new; no name,
+track, character, artwork or music comes from an existing game. The phases:
+
+- **R0: this plan.** The design above and the phases below.
+- **R1: the rasterizer.** Feature `raster3d`: meshes, instances, the view, clipping, depth,
+  shading, fog, culling, the grid, half-block output, tests and the bench.
+- **R2: billboards.** F8 surfaces as textured quads in the depth buffer (signs, a dashboard
+  screen, the pause menu in the street), with input through the depth buffer and each
+  surface's mapping; plus flat textured quads for road markings.
+- **R3: the game core** (in the example, not in the library): a fixed-timestep simulation
+  (60 Hz, accumulated from the presentation clock), a seeded city generator (a road grid,
+  blocks, buildings of varied heights and colours, parks), the car model (throttle, brake,
+  steering with speed-dependent grip, a simple drift), traffic following lanes with spacing,
+  and collisions: oriented boxes in the ground plane, separated along the axis of least
+  penetration, with an impulse response, so the player's car bumps and pushes traffic and is
+  stopped by buildings. Pure, deterministic and tested headless (a recorded input sequence
+  yields the same positions and digests every run).
+- **R4: the example** `examples/city_racer`: chase camera with lag and speed-based field of
+  view, a HUD (speed, lap or checkpoint timer, minimap) painted as components over the view,
+  keys through a keymap, pause, a checkpoint race through the city; frame snapshots of key
+  states and a headless playthrough test.
+- **R5: performance and presenters.** Profiling at 200 × 60 and larger; near-to-far
+  submission, level of detail for far buildings, the grid tuned; the F7 pixel path so pixel
+  presenters show the scene at full resolution (see
+  [Full resolution on pixel presenters (R5)](#full-resolution-on-pixel-presenters-r5)).
+- **R6: polish.** Day and night palettes (emissive windows, headlights), weather by fog,
+  particles for impacts as small billboards, sound cues left to the host, a ghost of the best
+  run, accessibility (a high-contrast palette, reduced motion).

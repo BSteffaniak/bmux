@@ -31,6 +31,10 @@ change any invariant yet.
   complete (projective planes and a 3D world of surfaces, with input through the
   inverse projection; see
   [F8: projective planes and a 3D world](#f8-projective-planes-and-a-3d-world)).
+- **Solid 3D:** scenes of solid meshes (the planned `city_racer` example) are drawn by a
+  separate z-buffered rasterizer, feature `raster3d`, beside the F8 world, which stays the path
+  for component surfaces; its design, results and the city racer's phases are in
+  [Solid 3D in the terminal](raster3d-and-city-racer.md).
 
 ## Plane progress
 
