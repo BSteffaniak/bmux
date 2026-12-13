@@ -12436,12 +12436,15 @@ impl ServerSessionRuntimeAdapter {
 }
 
 /// Frames bringing `client_id`'s replicas of `panes` level with their grids (see
-/// `attach_pane_frames`), and whether more remain for the next call.
+/// `attach_pane_frames`), and whether more remain for the next call. Clipboard
+/// writes the panes' programs made reach only a client allowed to write to
+/// them (`clipboard_allowed`); anyone else's are dropped.
 fn frames_for_panes(
     panes: &[PaneAttachDataRef],
     client_id: ClientId,
     max_history_lines: usize,
     reader: OutputReader,
+    clipboard_allowed: bool,
 ) -> Result<(Vec<bmux_pane_runtime_state::AttachPaneFrame>, bool), SessionRuntimeError> {
     // As an output read does: output after this tells (or wakes) the client again.
     for pane in panes {
@@ -12464,6 +12467,9 @@ fn frames_for_panes(
             .lock()
             .map_err(|_| SessionRuntimeError::Closed)?;
         let replica = replicas.entry(client_id).or_default();
+        if !clipboard_allowed {
+            replica.clipboard_writes.clear();
+        }
         let revision = grid.grid().committed_frame_revision();
         if replica.cursor.epoch != 0
             && replica.revision == revision
@@ -14090,7 +14096,14 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 m.attach_pane_data_refs_for_scene_panes(session_id, client_id, pane_ids)
             })
             .unwrap_or(Err(SessionRuntimeError::Closed))?;
-        frames_for_panes(&panes, client_id, max_history_lines, reader)
+        let clipboard_allowed = self.client_can_write(session_id, client_id);
+        frames_for_panes(
+            &panes,
+            client_id,
+            max_history_lines,
+            reader,
+            clipboard_allowed,
+        )
     }
 
     fn observe_pane_frames(
@@ -14104,8 +14117,14 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 m.pane_data_refs_for_targets(targets)
             })
             .ok_or(SessionRuntimeError::Closed)?;
-        // An observer's frames are only ever pushed.
-        frames_for_panes(&panes, client_id, max_history_lines, OutputReader::Push)
+        // An observer's frames are only ever pushed, and never write its clipboard.
+        frames_for_panes(
+            &panes,
+            client_id,
+            max_history_lines,
+            OutputReader::Push,
+            false,
+        )
     }
 
     fn reset_observed_pane_frames(
@@ -20908,8 +20927,8 @@ exit 7"#
         assert_eq!(clipboard_write(b"no separator"), None);
     }
 
-    /// A clipboard write queued for a client reaches it in a frame, even when the grid did not
-    /// otherwise change, and only once.
+    /// A clipboard write queued for a client allowed to write reaches it in a frame, even when
+    /// the grid did not otherwise change, and only once.
     #[switchy_async::test]
     async fn queued_clipboard_writes_reach_the_client_in_its_next_frame() {
         use bmux_pane_runtime_state::SessionRuntimeManagerApi as Api;
@@ -20936,13 +20955,20 @@ exit 7"#
         };
         assert_eq!(frames().len(), 1);
         assert!(frames().is_empty());
-        replicas
-            .lock()
-            .unwrap()
-            .get_mut(&client_id)
-            .unwrap()
-            .clipboard_writes
-            .push(("c".into(), "copied".into()));
+        let queue = |text: &str| {
+            replicas
+                .lock()
+                .unwrap()
+                .get_mut(&client_id)
+                .unwrap()
+                .clipboard_writes
+                .push(("c".into(), text.into()));
+        };
+        // A client that may not write to the pane never gets its clipboard written.
+        queue("withheld");
+        assert!(frames().is_empty(), "dropped, not sent");
+        Api::set_client_write_permission(&adapter, session_id, client_id, true);
+        queue("copied");
         let sent = frames();
         assert_eq!(
             sent[0].clipboard_writes,
@@ -24319,7 +24345,10 @@ exit 7"#
         assert_eq!(reply(b"\x1b[?u"), b"\x1b[?0u");
         assert_eq!(reply(b"\x1b[>3u\x1b[?u"), b"\x1b[?3u");
         assert_eq!(reply(b"\x1b[=8;2u\x1b[?u"), b"\x1b[?11u");
-        assert_eq!(reply(b"\x1b[?1049h\x1b[?u\x1b[>1u\x1b[?u"), b"\x1b[?0u\x1b[?1u");
+        assert_eq!(
+            reply(b"\x1b[?1049h\x1b[?u\x1b[>1u\x1b[?u"),
+            b"\x1b[?0u\x1b[?1u"
+        );
         assert_eq!(reply(b"\x1b[?1049l\x1b[?u"), b"\x1b[?11u");
         assert_eq!(reply(b"\x1b[<u\x1b[?u"), b"\x1b[?0u");
         let modes = tracker.terminal_grid.grid().protocol_state();
