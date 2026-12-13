@@ -4,13 +4,17 @@
 //! | --------- | --------------------------------------- | --------------------------------------------- | ----------------------------- |
 //! | config    | `$XDG_CONFIG_HOME/<app>` or `~/.config/<app>` | same                                    | `%APPDATA%\<app>`             |
 //! | data      | `~/Library/Application Support/<app>`   | `$XDG_DATA_HOME/<app>` or `~/.local/share/<app>` | `%LOCALAPPDATA%\<app>\data` |
+//! | state     | `$XDG_STATE_HOME/<app>` or `~/.local/state/<app>` | same                              | `%LOCALAPPDATA%\<app>\state` |
 //! | cache     | `~/Library/Caches/<app>`                | `$XDG_CACHE_HOME/<app>` or `~/.cache/<app>`   | `%LOCALAPPDATA%\<app>\cache`  |
 //! | runtime   | `<data>/run`                            | `$XDG_RUNTIME_DIR/<app>` or `<data>/run`      | `%LOCALAPPDATA%\<app>\run`    |
 //!
 //! Configuration uses `~/.config` on macOS too, matching [`crate::Layer::UserXdg`]
-//! and most command-line tools. As everywhere in this crate the environment is
-//! caller-supplied, never sampled from the process. Empty or relative base
-//! variables are ignored, as the XDG Base Directory specification requires.
+//! and most command-line tools. State (histories, logs, remembered window
+//! layout: what a user may inspect or delete beside their configuration)
+//! follows the same XDG layout on macOS, so the two stay side by side. As
+//! everywhere in this crate the environment is caller-supplied, never sampled
+//! from the process. Empty or relative base variables are ignored, as the XDG
+//! Base Directory specification requires.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -49,6 +53,9 @@ pub struct AppDirs {
     pub config: PathBuf,
     /// Persistent application data.
     pub data: PathBuf,
+    /// Persistent state that is not worth backing up as data: histories,
+    /// logs, remembered layouts (XDG `STATE_HOME`).
+    pub state: PathBuf,
     /// Disposable caches.
     pub cache: PathBuf,
     /// Runtime files such as sockets and lock files.
@@ -82,6 +89,7 @@ impl AppDirs {
                 Self {
                     config: base("APPDATA", &["AppData", "Roaming"])?.join(application),
                     data: local.join("data"),
+                    state: local.join("state"),
                     cache: local.join("cache"),
                     runtime: local.join("run"),
                 }
@@ -91,6 +99,7 @@ impl AppDirs {
                 let data = library.join("Application Support").join(application);
                 Self {
                     config: base("XDG_CONFIG_HOME", &[".config"])?.join(application),
+                    state: base("XDG_STATE_HOME", &[".local", "state"])?.join(application),
                     runtime: data.join("run"),
                     data,
                     cache: library.join("Caches").join(application),
@@ -100,6 +109,7 @@ impl AppDirs {
                 let data = base("XDG_DATA_HOME", &[".local", "share"])?.join(application);
                 Self {
                     config: base("XDG_CONFIG_HOME", &[".config"])?.join(application),
+                    state: base("XDG_STATE_HOME", &[".local", "state"])?.join(application),
                     runtime: absolute_var(environment, "XDG_RUNTIME_DIR")
                         .map_or_else(|| data.join("run"), |dir| dir.join(application)),
                     data,

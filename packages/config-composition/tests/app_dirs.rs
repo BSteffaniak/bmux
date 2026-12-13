@@ -11,10 +11,11 @@ fn env(vars: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn dirs(config: &str, data: &str, cache: &str, runtime: &str) -> AppDirs {
+fn dirs(config: &str, data: &str, state: &str, cache: &str, runtime: &str) -> AppDirs {
     AppDirs {
         config: config.into(),
         data: data.into(),
+        state: state.into(),
         cache: cache.into(),
         runtime: runtime.into(),
     }
@@ -28,6 +29,7 @@ fn unix_uses_xdg_bases_with_home_fallbacks() {
         dirs(
             "/home/u/.config/app",
             "/home/u/.local/share/app",
+            "/home/u/.local/state/app",
             "/home/u/.cache/app",
             "/home/u/.local/share/app/run",
         )
@@ -36,6 +38,7 @@ fn unix_uses_xdg_bases_with_home_fallbacks() {
         ("HOME", "/home/u"),
         ("XDG_CONFIG_HOME", "/x/config"),
         ("XDG_DATA_HOME", "/x/data"),
+        ("XDG_STATE_HOME", "/x/state"),
         ("XDG_CACHE_HOME", "/x/cache"),
         ("XDG_RUNTIME_DIR", "/run/user/1"),
     ]);
@@ -44,6 +47,7 @@ fn unix_uses_xdg_bases_with_home_fallbacks() {
         dirs(
             "/x/config/app",
             "/x/data/app",
+            "/x/state/app",
             "/x/cache/app",
             "/run/user/1/app"
         )
@@ -51,7 +55,7 @@ fn unix_uses_xdg_bases_with_home_fallbacks() {
 }
 
 #[test]
-fn macos_uses_dot_config_and_library() {
+fn macos_uses_xdg_config_and_state_and_library() {
     let environment = env(&[("HOME", "/Users/u"), ("XDG_RUNTIME_DIR", "/ignored")]);
     let resolved = AppDirs::resolve("app", &environment, Platform::MacOs).unwrap();
     assert_eq!(
@@ -59,6 +63,7 @@ fn macos_uses_dot_config_and_library() {
         dirs(
             "/Users/u/.config/app",
             "/Users/u/Library/Application Support/app",
+            "/Users/u/.local/state/app",
             "/Users/u/Library/Caches/app",
             "/Users/u/Library/Application Support/app/run",
         )
@@ -66,6 +71,19 @@ fn macos_uses_dot_config_and_library() {
     assert_eq!(
         resolved.config_file(),
         PathBuf::from("/Users/u/.config/app/config.toml")
+    );
+    let xdg = env(&[
+        ("HOME", "/Users/u"),
+        ("XDG_CONFIG_HOME", "/x/config"),
+        ("XDG_STATE_HOME", "/x/state"),
+        ("XDG_DATA_HOME", "/ignored"),
+    ]);
+    let resolved = AppDirs::resolve("app", &xdg, Platform::MacOs).unwrap();
+    assert_eq!(resolved.config, PathBuf::from("/x/config/app"));
+    assert_eq!(resolved.state, PathBuf::from("/x/state/app"));
+    assert_eq!(
+        resolved.data,
+        PathBuf::from("/Users/u/Library/Application Support/app")
     );
 }
 
@@ -77,6 +95,7 @@ fn windows_uses_appdata_and_nests_local_directories() {
         dirs(
             "/roaming/app",
             "/local/app/data",
+            "/local/app/state",
             "/local/app/cache",
             "/local/app/run",
         )
@@ -96,9 +115,11 @@ fn empty_or_relative_bases_are_ignored() {
         ("HOME", "/home/u"),
         ("XDG_CONFIG_HOME", ""),
         ("XDG_DATA_HOME", "relative"),
+        ("XDG_STATE_HOME", "relative"),
     ]);
     let resolved = AppDirs::resolve("app", &environment, Platform::Unix).unwrap();
     assert_eq!(resolved.config, PathBuf::from("/home/u/.config/app"));
+    assert_eq!(resolved.state, PathBuf::from("/home/u/.local/state/app"));
     assert_eq!(resolved.data, PathBuf::from("/home/u/.local/share/app"));
 }
 
