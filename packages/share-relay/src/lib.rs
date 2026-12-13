@@ -14,26 +14,35 @@
 //! stream whether the share still reaches anything, so expiry and
 //! revocation take effect at once.
 //!
-//! [`run`] runs one relay: its QUIC endpoint (whose key is kept in a file, so
-//! the address machines are configured with survives restarts) and its
+//! [`start`] runs one relay: its QUIC endpoint (whose key is kept in a file,
+//! so the address machines are configured with survives restarts) and its
 //! public HTTP front, serving HTTPS itself from a wildcard certificate for
 //! `*.<domain>` when given one, or plain HTTP for a TLS-terminating proxy in
 //! front. The relay sees the traffic it carries, as any HTTPS proxy does.
+//!
+//! The relay itself is `switchy_share_relay`'s, speaking bmux's names
+//! ([`bmux_remote_transport::transport::share::config`]); this crate keeps
+//! what is bmux's: the pages and their text ([`BmuxSite`]), the notice
+//! before a link's first page and the response scoping ([`screen`]), which
+//! slugs it routes (bmux labels), the QUIC endpoint on bmux's transport, and
+//! the command line.
 
 use bmux_error::{Context, Result};
 use bmux_plugin_runtime::background::BackgroundTasks;
 use bmux_plugin_runtime::rt::io::{HostIo, HostIoSet};
 use bmux_plugin_runtime::rt::quic;
+use bmux_plugin_runtime::rt::quic::p2p::P2pEndpoint;
 pub mod screen;
 
-use bmux_ports_gateway::{Connecting, Listing, Router, Screened, Unreachable, Upstream, serve_any};
-use bmux_ports_model::{Label, Route};
+use bmux_ports_model::Label;
 use bmux_remote_transport::relay::RelayPolicy;
-use bmux_remote_transport::transport::forward::Refusal;
-use bmux_remote_transport::transport::share::{PublicBase, Relay, RelayAddr, SHARE_ALPN};
+use bmux_remote_transport::transport::share::{self, RelayAddr, SHARE_ALPN};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use switchy_share_relay::front::{Page, PageText, Screened, Site, Upstream, Visit, escape};
+use switchy_share_relay::server::{BLOCKLIST_INTERVAL, Server};
+use switchy_share_relay::{PublicBase, ShareRelay};
 
 /// One relay's configuration.
 #[derive(Clone, Debug)]
@@ -64,10 +73,9 @@ pub struct Config {
 /// The endpoint keys in a blocklist file's text.
 #[must_use]
 pub fn parse_blocked(text: &str) -> std::collections::BTreeSet<quic::PublicKey> {
-    text.lines()
-        .map(|line| line.split('#').next().unwrap_or("").trim())
-        .filter(|line| !line.is_empty())
-        .filter_map(|line| line.parse().ok())
+    switchy_share_relay::parse_blocked(text)
+        .iter()
+        .filter_map(|peer| quic::PublicKey::from_bytes(peer.as_bytes()).ok())
         .collect()
 }
 
@@ -78,109 +86,90 @@ pub fn parse_blocked(text: &str) -> std::collections::BTreeSet<quic::PublicKey> 
 ///
 /// Fails when the file can't be read or written, or holds no key.
 pub fn load_or_create_key(path: &Path) -> Result<quic::SecretKey> {
-    if let Ok(text) = std::fs::read_to_string(path) {
-        let bytes: Vec<u8> = (0..text.trim().len())
-            .step_by(2)
-            .filter_map(|at| u8::from_str_radix(text.trim().get(at..at + 2)?, 16).ok())
-            .collect();
-        let bytes: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| bmux_error::err!("{} holds no relay key", path.display()))?;
-        return Ok(quic::SecretKey::from_bytes(&bytes));
-    }
-    let key = quic::SecretKey::generate();
-    let hex: String = key.to_bytes().iter().fold(String::new(), |mut hex, byte| {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    });
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .with_context(|| format!("create {}", path.display()))?;
-    std::io::Write::write_all(&mut file, hex.as_bytes())?;
-    Ok(key)
+    let key = switchy_share_relay::load_or_create_key(path).map_err(bmux_error::Error::new)?;
+    Ok(quic::SecretKey::from_bytes(&key.to_bytes()))
 }
 
-/// Routes the public front's requests to shares.
-struct Shares {
-    relay: Arc<Relay>,
-    contact: Option<String>,
+/// The share relay's site: bmux's pages, the notice before a link's first
+/// page and the response scoping ([`screen`]), for slugs that are bmux
+/// labels.
+pub struct BmuxSite {
+    /// Where to report abuse, shown on the index page and the notice.
+    pub contact: Option<String>,
 }
 
-impl Shares {
-    fn secure(&self) -> bool {
-        self.relay.base().scheme == "https"
-    }
-}
-
-impl Router for Shares {
-    fn connect<'a>(&'a self, route: &'a Route) -> Connecting<'a> {
-        Box::pin(async move {
-            match self.relay.open(route.app.as_str()).await {
-                Ok(forwarded) if forwarded.datagrams => Err(Unreachable::Unavailable(
-                    "this share is a UDP app, which a browser can't reach".to_owned(),
-                )),
-                Ok(forwarded) => Ok(Box::new(forwarded.stream) as Upstream),
-                Err(Refusal::NotFound) => Err(Unreachable::NotFound),
-                Err(Refusal::Forbidden) => Err(Unreachable::Forbidden),
-                Err(Refusal::Busy) => Err(Unreachable::Unavailable(
-                    "the machine sharing this app is busy; try again".to_owned(),
-                )),
-                Err(Refusal::Unavailable(reason)) => Err(Unreachable::Unavailable(reason)),
-                // An application's own refusal, which bmux hosts never send.
-                Err(refusal) => Err(Unreachable::Unavailable(refusal.to_string())),
-            }
-        })
+impl Site for BmuxSite {
+    fn accepts(&self, slug: &str) -> bool {
+        Label::new(slug).is_ok()
     }
 
-    fn apps(&self) -> Listing<'_> {
-        // A relay never lists the shares it carries.
-        Box::pin(async { Vec::new() })
+    fn screen(&self, visit: &Visit<'_>, head: &[u8]) -> Screened {
+        screen::screen(head, visit.secure, self.contact.as_deref())
     }
 
-    fn route(&self, host: &str) -> Option<Route> {
-        let slug = self.relay.base().slug_of(host)?;
-        Some(Route {
-            app: Label::new(&slug).ok()?,
-            workspace: None,
-            host: None,
-        })
+    fn wrap(&self, visit: &Visit<'_>, upstream: Upstream) -> Upstream {
+        Box::new(screen::ScopedResponse::new(upstream, visit.secure))
     }
 
-    fn host_name(&self, route: &Route) -> String {
-        format!("{}.{}", route.app, self.relay.base().domain)
-    }
-
-    fn index(&self) -> Option<(String, String)> {
-        let contact = self.contact.as_deref().map_or_else(String::new, |contact| {
-            format!("<p>Report abuse: <a href=\"mailto:{contact}\">{contact}</a></p>")
-        });
-        Some((
-            "bmux share relay".to_owned(),
-            format!(
-                "<p>This relay carries links to apps shared from machines running bmux \
-                 (<code>bmux ports share</code>). A link names its app; this page names none.</p>\
-                 {contact}"
+    fn page(&self, page: &Page<'_>) -> PageText {
+        match page {
+            Page::NotFound { host } => PageText::new(
+                "No such app",
+                format!(
+                    "<p>No app is called <b>{}</b>.</p><p><i>None yet. Start a server in a bmux \
+                     pane, or name a port with <code>bmux ports expose</code>.</i></p>",
+                    escape(host)
+                ),
             ),
-        ))
+            Page::Forbidden { host } => PageText::new(
+                "Not shared with this device",
+                format!("<p>This device may not reach <b>{}</b>.</p>", escape(host)),
+            ),
+            Page::Unavailable { host, reason } => PageText::new(
+                "App unreachable",
+                format!(
+                    "<p><b>{}</b> could not be reached: {}</p>",
+                    escape(host),
+                    escape(reason)
+                ),
+            ),
+            Page::BadRequest => PageText::new(
+                "Bad request",
+                "<p>That isn't an HTTP request the gateway can read.</p>",
+            ),
+            Page::TooLarge => {
+                PageText::new("Request too large", "<p>The request head is too large.</p>")
+            }
+            _ => {
+                let contact = self.contact.as_deref().map_or_else(String::new, |contact| {
+                    format!("<p>Report abuse: <a href=\"mailto:{contact}\">{contact}</a></p>")
+                });
+                PageText::new(
+                    "bmux share relay",
+                    format!(
+                        "<p>This relay carries links to apps shared from machines running bmux \
+                         (<code>bmux ports share</code>). A link names its app; this page names none.</p>\
+                         {contact}"
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/// The public front's TCP listener, as the relay's server takes it.
+struct Visitors(tokio::net::TcpListener);
+
+#[async_trait::async_trait]
+impl switchy_connect::forward::tunnel::Listener for Visitors {
+    type Stream = tokio::net::TcpStream;
+
+    async fn accept(&self) -> std::io::Result<Self::Stream> {
+        self.0.accept().await.map(|(stream, _)| stream)
     }
 
-    fn screen(&self, _route: &Route, head: &[u8]) -> Screened {
-        screen::screen(head, self.secure(), self.contact.as_deref())
-    }
-
-    fn wrap(&self, upstream: Upstream) -> Upstream {
-        Box::new(screen::ScopedResponse::new(upstream, self.secure()))
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.0.local_addr()
     }
 }
 
@@ -191,50 +180,16 @@ pub struct Running {
     pub address: String,
     /// Where the public front listens.
     pub http: SocketAddr,
-    pub relay: Arc<Relay>,
-    endpoint: quic::Endpoint,
+    pub relay: Arc<ShareRelay>,
+    server: switchy_share_relay::server::Running<P2pEndpoint>,
     scope: BackgroundTasks,
-    tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl Running {
     /// Stop serving: every machine's connection closes.
     pub async fn stop(self) {
-        for task in &self.tasks {
-            task.abort();
-        }
-        self.scope.scoped(self.endpoint.close()).await;
+        self.scope.scoped(self.server.stop()).await;
     }
-}
-
-/// Accept machines on `endpoint` until it closes, serving each on `relay`.
-async fn accept_hosts(endpoint: quic::Endpoint, relay: Arc<Relay>, scope: BackgroundTasks) {
-    loop {
-        // One failed accept (a stray or refused handshake) must not stop
-        // the relay accepting: only the endpoint closing does.
-        let incoming = match endpoint.accept().await {
-            Ok(Some(incoming)) => incoming,
-            Ok(None) => break,
-            Err(error) => {
-                switchy_log::warn!(error = %error, "share.relay.accept_failed");
-                continue;
-            }
-        };
-        let relay = Arc::clone(&relay);
-        tokio::spawn(scope.scoped(async move {
-                match incoming.accept().await {
-                    Ok(connection) => {
-                        switchy_log::info!(host = %connection.remote_id(), "share.relay.host_connected");
-                        relay.serve_host(connection).await;
-                        switchy_log::info!("share.relay.host_gone");
-                    }
-                    Err(error) => {
-                        switchy_log::info!(error = %error, "share.relay.handshake_failed");
-                    }
-                }
-            }));
-    }
-    switchy_log::warn!("share.relay.endpoint_closed");
 }
 
 /// Start a relay with `config` on the current Tokio runtime.
@@ -264,51 +219,26 @@ pub async fn start(config: &Config) -> Result<Running> {
     } else {
         config.advertise.clone()
     };
-    let relay = Relay::new(config.public.clone());
-    let tls = config
-        .tls
-        .as_ref()
-        .map(|(cert, key)| server_config(cert, key))
-        .transpose()?;
+    let relay = ShareRelay::new(config.public.clone(), share::config());
     let listener = tokio::net::TcpListener::bind(config.http)
         .await
         .with_context(|| format!("listen on {}", config.http))?;
     let http = listener.local_addr()?;
-
-    let accepting = endpoint.clone();
-    let hosts = Arc::clone(&relay);
-    let accept_scope = scope.clone();
-    let quic = tokio::spawn(scope.scoped(accept_hosts(accepting, hosts, accept_scope)));
-    let router: Arc<dyn Router> = Arc::new(Shares {
-        relay: Arc::clone(&relay),
+    let site = Arc::new(BmuxSite {
         contact: config.contact.clone(),
     });
-    let mut tasks = Vec::new();
-    if let Some(path) = config.blocked.clone() {
-        let relay = Arc::clone(&relay);
-        tasks.push(tokio::spawn(async move {
-            loop {
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    relay.set_blocked(parse_blocked(&text));
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-            }
-        }));
+    let tasks = scope.clone();
+    let mut server = Server::new(Arc::clone(&relay), site)
+        .with_spawner(move |task| drop(tokio::spawn(tasks.scoped(task))));
+    if let Some((cert, key)) = &config.tls {
+        server = server.with_tls(
+            switchy_share_relay::front::load_tls(cert, key).map_err(bmux_error::Error::new)?,
+        );
     }
-    let port = config.public.port;
-    let visit_scope = scope.clone();
-    let front = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                continue;
-            };
-            let (router, tls) = (Arc::clone(&router), tls.clone());
-            tokio::spawn(visit_scope.scoped(async move {
-                let _ = serve_any(stream, router.as_ref(), port, tls.as_ref()).await;
-            }));
-        }
-    });
+    if let Some(path) = &config.blocked {
+        server = server.with_blocklist(path, BLOCKLIST_INTERVAL);
+    }
+    let running = server.start(P2pEndpoint::new(endpoint), Visitors(listener))?;
     let address = RelayAddr {
         key: key.public(),
         address: advertise,
@@ -320,32 +250,7 @@ pub async fn start(config: &Config) -> Result<Running> {
         address: address.to_string(),
         http,
         relay,
-        endpoint,
+        server: running,
         scope,
-        tasks: {
-            tasks.extend([quic, front]);
-            tasks
-        },
     })
-}
-
-/// A TLS configuration serving the certificate chain at `cert` with `key`.
-fn server_config(cert: &Path, key: &Path) -> Result<Arc<bmux_ports_tls::rustls::ServerConfig>> {
-    use bmux_ports_tls::rustls;
-    let chain = rustls_pemfile::certs(&mut std::io::BufReader::new(
-        std::fs::File::open(cert).with_context(|| format!("open {}", cert.display()))?,
-    ))
-    .collect::<std::result::Result<Vec<_>, _>>()?;
-    let key = rustls_pemfile::private_key(&mut std::io::BufReader::new(
-        std::fs::File::open(key).with_context(|| format!("open {}", key.display()))?,
-    ))?
-    .ok_or_else(|| bmux_error::err!("no private key in {}", key.display()))?;
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(chain, key)?;
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(Arc::new(config))
 }

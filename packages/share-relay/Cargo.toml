@@ -15,19 +15,21 @@ name = "bmux-share-relay"
 path = "src/main.rs"
 
 [dependencies]
+async-trait           = { workspace = true }
 bmux_cli_args         = { workspace = true }
 bmux_error            = { workspace = true }
 bmux_plugin_runtime   = { workspace = true, features = ["quic"] }
-bmux_ports_gateway    = { workspace = true }
 bmux_ports_model      = { workspace = true }
-bmux_ports_tls        = { workspace = true }
 bmux_remote_transport = { workspace = true }
 httparse              = { workspace = true }
-rustls-pemfile        = { workspace = true }
+# The relay itself: hosts, slugs, the public front and the blocklist.
+switchy_connect     = { workspace = true, features = ["forward"] }
+switchy_share_relay = { workspace = true, features = ["server"] }
 # The Tokio backend: the gateway then speaks Tokio's I/O traits, which the
 # relay's sockets and QUIC streams implement.
 switchy_async = { workspace = true, features = ["tokio", "io", "net"] }
-switchy_log = { workspace = true, features = ["fmt", "tracing"] }
+# The relay logs through `log`, the QUIC stack through `tracing`.
+switchy_log = { workspace = true, features = ["fmt", "log", "tracing"] }
 tokio = { workspace = true, features = [
     "macros",
     "net",
@@ -49,8 +51,6 @@ default = []
 fail-on-warnings = [
     "bmux_cli_args/fail-on-warnings",
     "bmux_error/fail-on-warnings",
-    "bmux_ports_gateway/fail-on-warnings",
     "bmux_ports_model/fail-on-warnings",
-    "bmux_ports_tls/fail-on-warnings",
     "bmux_remote_transport/fail-on-warnings",
 ]

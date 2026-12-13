@@ -22,12 +22,12 @@
 //! front end, so this costs a connection per request between the relay and
 //! the machine's app, not between the browser and the relay.
 
-use bmux_ports_gateway::{Screened, Upstream};
 use std::fmt::Write as _;
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
+use switchy_share_relay::front::{Screened, Upstream};
 
 /// The consent cookie a link's notice sets, for its own host only.
 pub const CONSENT_COOKIE: &str = "__bmux_share_seen";

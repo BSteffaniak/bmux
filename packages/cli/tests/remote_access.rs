@@ -1821,7 +1821,8 @@ struct ShareRelay {
 #[cfg(feature = "bundled-plugin-ports")]
 impl ShareRelay {
     fn start() -> Self {
-        use bmux_remote_transport::transport::share::{PublicBase, Relay, SHARE_ALPN};
+        use bmux_remote_transport::transport::share::{self, SHARE_ALPN};
+        use switchy_share_relay::{PublicBase, ShareRelay};
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1848,11 +1849,14 @@ impl ShareRelay {
             .await
             .expect("bind the relay endpoint");
             let address = format!("{}@{}", secret.public(), endpoint.bound_sockets()[0]);
-            let relay = Relay::new(PublicBase {
-                scheme: "http".to_owned(),
-                domain: "share.localhost".to_owned(),
-                port: 80,
-            });
+            let relay = ShareRelay::new(
+                PublicBase {
+                    scheme: "http".to_owned(),
+                    domain: "share.localhost".to_owned(),
+                    port: 80,
+                },
+                share::config(),
+            );
             let hosts = std::sync::Arc::clone(&relay);
             let accepting = scope.clone();
             tokio::spawn(scope.scoped(async move {
@@ -1860,7 +1864,7 @@ impl ShareRelay {
                     let relay = std::sync::Arc::clone(&hosts);
                     tokio::spawn(accepting.scoped(async move {
                         if let Ok(connection) = incoming.accept().await {
-                            relay.serve_host(connection).await;
+                            relay.serve_host(share::session(connection)).await;
                         }
                     }));
                 }
@@ -1883,7 +1887,7 @@ impl ShareRelay {
                         let slug = text
                             .lines()
                             .find_map(|line| line.strip_prefix("Host: "))
-                            .and_then(|host| relay.base().slug_of(host.trim()));
+                            .and_then(|host| relay.links().slug_of(host.trim()));
                         let opened = match slug {
                             Some(slug) => relay.open(&slug).await.ok(),
                             None => None,

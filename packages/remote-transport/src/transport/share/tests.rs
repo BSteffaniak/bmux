@@ -1,6 +1,10 @@
 use super::*;
 use crate::relay::RelayPolicy;
+use crate::transport::forward::Refusal;
 use crate::transport::forward::Target;
+use std::sync::Mutex;
+use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use switchy_share_relay::{PublicBase, ShareRelay as Relay};
 
 async fn bind(secret: &quic::SecretKey, alpns: Vec<Vec<u8>>) -> quic::Endpoint {
     quic::Endpoint::bind(&quic::EndpointConfig {
@@ -20,11 +24,14 @@ async fn bind(secret: &quic::SecretKey, alpns: Vec<Vec<u8>>) -> quic::Endpoint {
 async fn relay() -> (Arc<Relay>, RelayAddr) {
     let secret = quic::SecretKey::generate();
     let endpoint = bind(&secret, vec![SHARE_ALPN.to_vec()]).await;
-    let relay = Relay::new(PublicBase {
-        scheme: "http".to_owned(),
-        domain: "share.localhost".to_owned(),
-        port: 8000,
-    });
+    let relay = Relay::new(
+        PublicBase {
+            scheme: "http".to_owned(),
+            domain: "share.localhost".to_owned(),
+            port: 8000,
+        },
+        config(),
+    );
     let address = RelayAddr {
         key: secret.public(),
         address: endpoint.bound_sockets()[0].to_string(),
@@ -36,7 +43,7 @@ async fn relay() -> (Arc<Relay>, RelayAddr) {
             let relay = Arc::clone(&serving);
             drop(rt::spawn(async move {
                 if let Ok(connection) = incoming.accept().await {
-                    relay.serve_host(connection).await;
+                    relay.serve_host(session(connection)).await;
                 }
             }));
         }
@@ -117,7 +124,7 @@ async fn published_share_reaches_its_app() {
     assert_eq!(url, format!("http://{slug}.share.localhost:8000/"));
     assert_eq!(
         relay
-            .base()
+            .links()
             .slug_of(&format!("{slug}.share.localhost:8000"))
             .as_deref(),
         Some(slug.as_str())
@@ -190,9 +197,11 @@ fn slugs_are_dns_labels_and_addresses_parse() {
         slug.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     );
-    assert_eq!(base32(b"foobar"), "mzxw6ytboi");
+    assert_eq!(switchy_connect::publish::base32(b"foobar"), "mzxw6ytboi");
     assert_eq!(
-        secret_from_hex(&secret_hex(&[0xab; SECRET_LEN])),
+        switchy_connect::publish::decode_secret(&switchy_connect::publish::encode_secret(
+            &[0xab; SECRET_LEN]
+        )),
         Some([0xab; SECRET_LEN])
     );
     let text = format!("{key}@relay.example.com:4433");

@@ -5,11 +5,12 @@ use bmux_plugin_runtime::background::BackgroundTasks;
 use bmux_plugin_runtime::rt::io::HostIo;
 use bmux_plugin_runtime::rt::quic;
 use bmux_remote_transport::transport::forward::{Refusal, Resolve, Target};
-use bmux_remote_transport::transport::share::{HostSession, PublicBase, RelayAddr, SECRET_LEN};
+use bmux_remote_transport::transport::share::{HostSession, RelayAddr, SECRET_LEN};
 use bmux_share_relay::{Config, start};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use switchy_share_relay::PublicBase;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// An HTTP app answering every request with `body`.
@@ -185,9 +186,12 @@ async fn a_shared_app_is_reached_through_its_link() {
     );
 
     // A blocked machine's link goes offline, and it can't publish again.
-    running
-        .relay
-        .set_blocked(std::iter::once(secret.public()).collect());
+    running.relay.set_blocked(
+        std::iter::once(bmux_remote_transport::transport::share::peer_id(
+            &secret.public(),
+        ))
+        .collect(),
+    );
     let blocked = get(running.http, &host).await;
     assert!(blocked.starts_with("HTTP/1.1 404"), "{blocked}");
     assert!(

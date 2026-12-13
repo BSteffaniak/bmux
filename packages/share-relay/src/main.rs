@@ -16,11 +16,11 @@
 
 use bmux_cli_args::Parser;
 use bmux_remote_transport::relay::{self, RelayPolicy};
-use bmux_remote_transport::transport::share::PublicBase;
 use bmux_share_relay::{Config, start};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use switchy_share_relay::PublicBase;
 
 bmux_cli_args::args! {
 struct Cli {
@@ -74,8 +74,9 @@ fn main() -> ExitCode {
             switchy_log::fmt::Stderr,
         ))],
     ));
-    // The QUIC stack logs through `tracing`.
+    // The QUIC stack logs through `tracing`, the relay through `log`.
     let _ = switchy_log::tracing_bridge::TracingBridge::init();
+    let _ = switchy_log::log_bridge::LogBridge::init();
     let Some(quic) = std::net::ToSocketAddrs::to_socket_addrs(cli.quic.as_str())
         .ok()
         .and_then(|mut addrs| addrs.find(SocketAddr::is_ipv4))

@@ -34,9 +34,15 @@ switchy_uuid = { workspace = true, features = ["native", "serde"] }
 # selects: the host's runtime, or the executor plug-rt installs into a
 # dynamic plugin (`switchy_async/injected`, which `tokio` would override: so
 # no `tokio` here; hosts get Tokio from iroh, which needs it).
-async-trait     = { workspace = true }
-switchy_connect = { workspace = true, features = ["forward", "resume", "serde", "switchy_log"] }
-switchy_p2p     = { workspace = true, features = ["serde"] }
+async-trait = { workspace = true }
+switchy_connect = { workspace = true, features = [
+    "forward",
+    "publish",
+    "resume",
+    "serde",
+    "switchy_log",
+] }
+switchy_p2p = { workspace = true, features = ["serde"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -52,8 +58,10 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 # Shared waits on test conditions (a deadline is only a hang guard).
 bmux_test_support = { workspace = true }
+# The relay's side of share links, for the share tests.
 proptest = { workspace = true }
 switchy_fs = { workspace = true, features = ["std"] }
+switchy_share_relay = { workspace = true }
 tokio = { workspace = true, features = [
     "io-util",
     "macros",

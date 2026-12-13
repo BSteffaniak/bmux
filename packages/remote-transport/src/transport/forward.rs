@@ -156,7 +156,7 @@ pub fn forwarding(streams: usize) -> Forwarding {
 }
 
 /// The requester of a stream whose target `resolve` decides, on `route`.
-fn requester(resolve: Resolve, route: ForwardRoute) -> Requester {
+pub(crate) fn requester(resolve: Resolve, route: ForwardRoute) -> Requester {
     Requester::new(route).with_credential(Credential::new(resolve))
 }
 

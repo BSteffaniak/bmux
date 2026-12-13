@@ -4,7 +4,10 @@
 //! first.
 use super::*;
 use crate::relay::RelayPolicy;
+use crate::transport::forward::Refusal;
 use crate::transport::forward::Target;
+use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use switchy_share_relay::{PublicBase, ShareRelay as Relay};
 
 /// A key that never changes, so the slugs it makes never do.
 fn fixed_key(byte: u8) -> quic::SecretKey {
@@ -29,11 +32,14 @@ async fn bind(secret: &quic::SecretKey, alpns: Vec<Vec<u8>>) -> quic::Endpoint {
 async fn relay() -> (Arc<Relay>, quic::EndpointAddr) {
     let secret = quic::SecretKey::generate();
     let endpoint = bind(&secret, vec![SHARE_ALPN.to_vec()]).await;
-    let relay = Relay::new(PublicBase {
-        scheme: "http".to_owned(),
-        domain: "share.localhost".to_owned(),
-        port: 8000,
-    });
+    let relay = Relay::new(
+        PublicBase {
+            scheme: "http".to_owned(),
+            domain: "share.localhost".to_owned(),
+            port: 8000,
+        },
+        config(),
+    );
     let address =
         super::super::endpoint_addr(secret.public(), &endpoint.bound_sockets(), None).unwrap();
     let serving = Arc::clone(&relay);
@@ -42,7 +48,7 @@ async fn relay() -> (Arc<Relay>, quic::EndpointAddr) {
             let relay = Arc::clone(&serving);
             drop(rt::spawn(async move {
                 if let Ok(connection) = incoming.accept().await {
-                    relay.serve_host(connection).await;
+                    relay.serve_host(session(connection)).await;
                 }
             }));
         }
@@ -273,7 +279,7 @@ async fn quota_and_blocklist(relay: &Relay, host: &mut RawHost, publish: &str) {
     );
 
     // A blocked host is refused, and its shares go offline.
-    relay.set_blocked(std::iter::once(fixed_key(1).public()).collect());
+    relay.set_blocked(std::iter::once(peer_id(&fixed_key(1).public())).collect());
     assert!(relay.is_empty());
     assert_eq!(
         host.ask(publish).await,

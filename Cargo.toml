@@ -503,6 +503,7 @@ switchy_pty           = { git = "https://github.com/MoosicBox/MoosicBox", branch
 switchy_random        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_regex         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_rustls        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_share_relay   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_simulation    = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_thread        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_time          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }

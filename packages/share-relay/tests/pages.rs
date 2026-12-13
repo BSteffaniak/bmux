@@ -7,11 +7,12 @@ use bmux_plugin_runtime::background::BackgroundTasks;
 use bmux_plugin_runtime::rt::io::HostIo;
 use bmux_plugin_runtime::rt::quic;
 use bmux_remote_transport::transport::forward::{Refusal, Resolve, Target};
-use bmux_remote_transport::transport::share::{HostSession, PublicBase, RelayAddr, SECRET_LEN};
+use bmux_remote_transport::transport::share::{HostSession, RelayAddr, SECRET_LEN};
 use bmux_share_relay::{Config, Running, start};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use switchy_share_relay::PublicBase;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// An HTTP app answering every request with the request head it received.
