@@ -15,11 +15,11 @@ use game::city::{City, CityConfig, LaneKind, Obstacle, ObstacleKind, Signal, Sur
 use game::collision::{Ground, Impact, ImpactTarget, Obb, Scratch, overlapping_pairs};
 use game::input::{Control, InputState, KeyPhase, LegacyHold};
 use game::math::{Aabb, Vec2, index_u32, index_usize};
-use game::physics;
 use game::race::{Phase, RaceConfig, RaceEvent};
 use game::rng::Rng;
 use game::traffic::{AgentState, TrafficConfig};
 use game::{DT, GameEvent, ModeConfig, PLAYER, World, WorldConfig};
+use game::{collision, physics};
 
 const KMH_100: f64 = 100.0 / 3.6;
 
@@ -296,6 +296,37 @@ fn reverses_slowly() {
 }
 
 #[test]
+fn the_wheel_angle_shrinks_with_speed() {
+    let probe = sports_car();
+    let (parked, fast) = (
+        physics::max_steer_at(&probe, 0.0),
+        physics::max_steer_at(&probe, 30.0),
+    );
+    assert!((parked - probe.spec.max_steer).abs() < 1e-12);
+    assert!(
+        fast < parked * 0.5,
+        "{fast} rad at 30 m/s vs {parked} parked"
+    );
+    // Full lock at speed turns the wheels only as far as the limit.
+    let mut car = sports_car();
+    car.vel = Vec2::new(30.0, 0.0);
+    let controls = Controls {
+        throttle: 0.3,
+        steer: 1.0,
+        ..Controls::default()
+    };
+    drive(&mut car, controls, 30, Surface::Road);
+    let limit = physics::max_steer_at(&car, car.forward_speed());
+    assert!(car.steer > 0.0, "wheels did not turn");
+    assert!(
+        car.steer <= limit.mul_add(1.05, 0.01) && car.steer < parked * 0.6,
+        "wheel angle {} at {} m/s",
+        car.steer,
+        car.forward_speed()
+    );
+}
+
+#[test]
 fn steering_tightens_with_speed() {
     let turn_radius = |speed: f64| {
         let mut car = sports_car();
@@ -381,7 +412,26 @@ fn head_on_cars_bounce_apart() {
         moving_car(1, Vec2::new(-12.0, 0.0), 0.0, 20.0),
         moving_car(2, Vec2::new(12.0, 0.0), std::f64::consts::PI, 20.0),
     ];
-    let impacts = run(&mut cars, &arena, 90);
+    // Up to the step of the crash: the cars must leave it moving apart at about the
+    // restitution times the closing speed (0.3 × 40 m/s shared between equal cars).
+    let mut impacts = Vec::new();
+    for _ in 0..60 {
+        impacts = run(&mut cars, &arena, 1);
+        if !impacts.is_empty() {
+            break;
+        }
+    }
+    assert!(!impacts.is_empty(), "never met");
+    let rebound = (cars[0].vel.x, cars[1].vel.x);
+    assert!(
+        rebound.0 < -4.0 && rebound.1 > 4.0,
+        "no rebound: {rebound:?}"
+    );
+    assert!(
+        rebound.0 > -8.0 && rebound.1 < 8.0,
+        "rebound too lively: {rebound:?}"
+    );
+    impacts.extend(run(&mut cars, &arena, 89));
     let hit = impacts
         .iter()
         .find(|impact| impact.target == ImpactTarget::Car(CarId(2)))
@@ -441,6 +491,58 @@ fn glancing_blow_scrapes_along_a_wall() {
 }
 
 #[test]
+fn a_wall_contact_bounces_and_rubs() {
+    // A car flush against a wall, sliding along it at 20 m/s and into it at 5 m/s: one
+    // collision pass bounces it back at the wall restitution (0.2 × 5 m/s) and friction takes
+    // some of the slide (at most 0.25 × the normal impulse).
+    let spec = CarSpec::sports();
+    let face = spec.width.mul_add(0.5, -0.02);
+    let arena = Arena::new(&[Aabb::new(
+        Vec2::new(-20.0, face),
+        Vec2::new(20.0, face + 1.0),
+    )]);
+    let mut cars = [moving_car(1, Vec2::ZERO, 0.0, 0.0)];
+    cars[0].vel = Vec2::new(20.0, 5.0);
+    let mut scratch = Scratch::default();
+    collision::resolve(&mut cars, &arena, &mut scratch);
+    let vel = cars[0].vel;
+    assert!((vel.z + 1.0).abs() < 0.05, "bounce {vel:?}");
+    let slowed = 20.0 - vel.x;
+    assert!(
+        slowed > 0.5 && slowed <= 1.5 + 1e-6,
+        "friction took {slowed} m/s"
+    );
+}
+
+#[test]
+fn hard_hits_damage_both_cars() {
+    let mut world = free_roam(2, 0);
+    let city = world.city().clone();
+    let (lane_id, lane) = city
+        .lanes
+        .iter()
+        .enumerate()
+        .find(|(_, lane)| matches!(lane.kind, LaneKind::Road { .. }) && lane.length > 70.0)
+        .expect("a long lane");
+    let parked = world.spawn_traffic(index_u32(lane_id), 45.0, 0.0);
+    let start = lane.point(10.0);
+    world.place_car(PLAYER, start, lane.tangent(10.0).angle(), 30.0);
+    let mut hit = false;
+    for _ in 0..90 {
+        world.step(Controls::default());
+        hit |= world.events().iter().any(|event| {
+            matches!(event, GameEvent::Impact(impact)
+                if impact.car == PLAYER || impact.target == ImpactTarget::Car(PLAYER))
+        });
+    }
+    assert!(hit, "never hit the parked car");
+    let player = world.player().damage;
+    let other = world.car(parked).expect("car kept").damage;
+    assert!(player > 0.05 && other > 0.05, "damage {player} and {other}");
+    assert!(player <= 1.0 && other <= 1.0);
+}
+
+#[test]
 fn a_building_stops_a_car() {
     let arena = Arena::new(&[Aabb::new(Vec2::new(30.0, -20.0), Vec2::new(50.0, 20.0))]);
     let mut cars = [moving_car(1, Vec2::ZERO, 0.0, 25.0)];
@@ -459,17 +561,36 @@ fn a_building_stops_a_car() {
 
 #[test]
 fn nothing_tunnels_at_top_speed() {
-    // A lamp post and a thin barrier, hit far faster than the car's top speed.
+    // A lamp post and a thin barrier, hit far faster than the car's top speed. The offset
+    // cases hit the post with the car's side half: there the car overlaps the post by only a
+    // few tenths of a metre across, so without substeps it would jump past it in one step
+    // (1.33 m at 80 m/s) and the shallower lateral overlap would shove it aside.
     let post = Aabb::around(Vec2::new(40.0, 0.0), Vec2::new(0.2, 0.2));
     let wall = Aabb::new(Vec2::new(60.0, 2.0), Vec2::new(60.3, 8.0));
-    for (start, target) in [(Vec2::ZERO, post), (Vec2::new(0.0, 5.0), wall)] {
+    let cases = [
+        (Vec2::ZERO, 80.0, post),
+        (Vec2::new(0.0, 0.7), 80.0, post),
+        (Vec2::new(0.0, -0.7), 80.0, post),
+        (Vec2::new(0.0, 0.9), 60.0, post),
+        (Vec2::new(0.0, 5.0), 80.0, wall),
+    ];
+    for (start, speed, target) in cases {
         let arena = Arena::new(&[target]);
-        let mut cars = [moving_car(1, start, 0.0, 80.0)];
+        let mut cars = [moving_car(1, start, 0.0, speed)];
         let impacts = run(&mut cars, &arena, 60);
-        assert!(!impacts.is_empty(), "no impact with {target:?}");
         assert!(
-            cars[0].pos.x < target.min.x,
-            "tunnelled through {target:?}: {:?}",
+            impacts.iter().any(|impact| impact.speed > speed * 0.5),
+            "no hard impact from {start:?} at {speed} m/s: {impacts:?}"
+        );
+        let front = cars[0]
+            .obb()
+            .corners()
+            .iter()
+            .map(|corner| corner.x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            cars[0].pos.x < target.min.x && front < target.max.x + 0.05,
+            "passed {target:?} from {start:?} at {speed} m/s: {:?}",
             cars[0].pos
         );
     }
@@ -615,6 +736,45 @@ fn traffic_stops_at_a_red_light_and_goes_on_green() {
     }
     let agent = &world.traffic().agents[0];
     assert_ne!(agent.lane, index_u32(lane_id), "never crossed on green");
+}
+
+#[test]
+fn traffic_keeps_its_distance_behind_a_stopped_car() {
+    let mut world = free_roam(2, 0);
+    let city = world.city().clone();
+    // A long road lane: the player waits stopped in the middle, a traffic car comes up behind.
+    let (lane_id, lane) = city
+        .lanes
+        .iter()
+        .enumerate()
+        .find(|(_, lane)| matches!(lane.kind, LaneKind::Road { .. }) && lane.length > 65.0)
+        .expect("a long lane");
+    let stop = lane.length - 12.0;
+    world.place_car(PLAYER, lane.point(stop), lane.tangent(stop).angle(), 0.0);
+    let follower = world.spawn_traffic(index_u32(lane_id), 5.0, lane.speed_limit);
+    let mut closest = f64::INFINITY;
+    for _ in 0..seconds(12.0) {
+        world.step(Controls::BRAKE);
+        assert!(
+            !world.events().iter().any(|event| matches!(event,
+                GameEvent::Impact(impact) if impact.car == follower
+                    || impact.target == ImpactTarget::Car(follower))),
+            "ran into the stopped car at tick {}",
+            world.tick()
+        );
+        let car = world.car(follower).expect("car kept");
+        let gap = world.player().pos.distance(car.pos)
+            - f64::midpoint(car.spec.length, world.player().spec.length);
+        closest = closest.min(gap);
+    }
+    let car = world.car(follower).expect("car kept");
+    let s = lane.project(car.pos, stop - 6.0);
+    assert!(s > stop - 12.0, "stopped far back, at {s} of {stop}");
+    assert!(car.speed() < 0.3, "still moving at {}", car.speed());
+    assert!(
+        (0.8..4.5).contains(&closest),
+        "closest bumper gap {closest} m"
+    );
 }
 
 #[test]
@@ -825,6 +985,11 @@ fn release_events_make_holds_exact() {
     input.key(Control::Left, KeyPhase::Repeat, 5000);
     input.key(Control::Left, KeyPhase::Release, 5001);
     assert!(!input.held.is_held(Control::Left, 5001));
+    // A release lost while unfocused: the front end releases everything on focus loss.
+    input.key(Control::Throttle, KeyPhase::Press, 6000);
+    input.release_all();
+    assert!(!input.held.is_held(Control::Throttle, 6001));
+    assert!(input.held.tracks_releases());
 }
 
 #[test]
