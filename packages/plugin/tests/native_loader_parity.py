@@ -14,7 +14,7 @@ SUFFIX = {"darwin": ".dylib", "linux": ".so", "win32": ".dll"}[sys.platform]
 def run(*args, **kwargs):
     print(*args, flush=True)
     try:
-        return subprocess.run(args, cwd=PACKAGE, check=True, text=True, **kwargs)
+        return subprocess.run(args, cwd=PACKAGE, check=True, text=True, encoding="utf-8", **kwargs)
     except subprocess.CalledProcessError as error:
         if error.stdout:
             print(error.stdout, file=sys.stderr)

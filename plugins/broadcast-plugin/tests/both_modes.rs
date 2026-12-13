@@ -3,11 +3,16 @@
 //! proves local authority, registers a source, starts a publication whose
 //! relay requests and publisher WebSocket run on plug-rt sockets, publishes a
 //! frame the relay acknowledges, pauses, resumes and stops it, observes a
-//! terminal through a real child process and private Unix rendezvous, and
+//! terminal through a real child process and private rendezvous, and
 //! finally retires the instance with a publication still live, which tells
 //! the relay it stopped.
 //!
-//! Unix only: the terminal rendezvous is a private Unix socket.
+//! Unix only, for its fixtures rather than the plugin: the owner-private
+//! directories and credential are made private by POSIX mode bits, and the
+//! observer runtime is a `/bin/sh` script. The plugin runs on Windows too (a
+//! named-pipe rendezvous and owner-only ACLs, which `platform::windows`'s own
+//! tests cover); a Windows run of this test needs owner-only ACL fixtures
+//! created as the plugin creates its own files, and a native observer.
 #![cfg(unix)]
 use bmux_broadcast_plugin_api::{
     broadcast_control_v1, broadcast_diagnostics_v1, broadcast_output_v1, broadcast_turnkey_v1,

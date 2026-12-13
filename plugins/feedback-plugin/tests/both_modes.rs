@@ -7,7 +7,8 @@
 //!
 //! The fake Bcode is a small Python program speaking the bridge protocol on stdio (the plugin
 //! test host already needs Python to package dynamic libraries). It logs every request it
-//! receives, so the test can check what reached Bcode.
+//! receives, so the test can check what reached Bcode. Windows cannot execute a script, so
+//! there the fake is `bcode.py` started by a `bcode.cmd` beside it.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -35,7 +36,9 @@ use bmux_test_support::wait::HANG_GUARD as WAIT;
 const FAKE_BCODE: &str = r#"#!/usr/bin/env python3
 import json, sys
 
-LOG, ITEM = sys.argv[0] + ".log", sys.argv[0] + ".item.json"
+# `bcode` itself, or `bcode.py` started by `bcode.cmd` on Windows: either way `bcode.log`.
+BASE = sys.argv[0][:-3] if sys.argv[0].endswith(".py") else sys.argv[0]
+LOG, ITEM = BASE + ".log", BASE + ".item.json"
 
 def write(frame):
     sys.stdout.write(json.dumps(frame) + "\n")
@@ -127,7 +130,17 @@ fn fake_bcode(mode: Mode, opened_epoch_ms: u64) -> PathBuf {
         std::process::id()
     ));
     std::fs::create_dir_all(&directory).expect("create the fake Bcode's directory");
+    #[cfg(windows)]
+    let executable = {
+        std::fs::write(directory.join("bcode.py"), FAKE_BCODE).expect("write the fake Bcode");
+        let launcher = directory.join("bcode.cmd");
+        std::fs::write(&launcher, "@python \"%~dp0bcode.py\" %*\r\n")
+            .expect("write the fake Bcode's launcher");
+        launcher
+    };
+    #[cfg(not(windows))]
     let executable = directory.join("bcode");
+    #[cfg(not(windows))]
     std::fs::write(&executable, FAKE_BCODE).expect("write the fake Bcode");
     #[cfg(unix)]
     {

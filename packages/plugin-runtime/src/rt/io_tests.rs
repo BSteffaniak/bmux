@@ -5,7 +5,9 @@ use super::guest::Client;
 use super::host::PlugRtHost;
 use super::io::{HostIo, HostIoSet};
 use super::net::{TcpListener, TcpStream, UdpSocket};
-use super::process::{Command, HostIoRoute, Stdio};
+use super::process::Command;
+#[cfg(unix)]
+use super::process::{HostIoRoute, Stdio};
 use crate::background::BackgroundTasks;
 use bmux_test_support::wait::HANG_GUARD;
 use std::{
@@ -78,6 +80,9 @@ async fn bundled_tcp_round_trips_and_undeclared_io_is_refused() {
     assert_eq!(server.read(&mut buffer).await.unwrap(), 0, "end of stream");
 }
 
+// The process contract is written against POSIX tools (`sh`, `sleep`, `pwd`,
+// `true`) and a `/` working directory, as its dynamic twin below is.
+#[cfg(unix)]
 #[switchy_async::test]
 async fn bundled_processes_pipe_wait_and_kill() {
     let tasks = BackgroundTasks::new().with_host_io(all());
@@ -319,6 +324,7 @@ async fn udp_sockets_exchange_datagrams_bundled_and_through_the_boundary() {
 
 /// Spawn, pipe, wait, try_wait, kill and capture output, either through the
 /// facade (bundled, `None`) or an explicit host route.
+#[cfg(unix)]
 async fn process_contract(route: Option<HostIoRoute>) {
     let spawn = |command: &mut Command| match route {
         Some(route) => route.spawn(command),
