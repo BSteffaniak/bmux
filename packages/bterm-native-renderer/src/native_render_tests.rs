@@ -447,3 +447,171 @@ fn minified_pictures_are_filtered_through_their_mips() {
     }
     assert!(checked > 50, "{checked}");
 }
+
+/// A raster3d view drawn at the window's pixel density and staged as an image over its
+/// half-block cells (`FrameBuffer::image`, as the city racer does on pixel presenters) is
+/// drawn from a texture of its own at its own resolution: every frame pixel inside it lies
+/// within the texels around the point it samples (linear filtering), single cells show more
+/// than the two colours a half block can, and the next frame's view (another payload of the
+/// same size) rewrites the same texture.
+#[test]
+fn large_images_show_a_view_at_pixel_resolution() {
+    use bmux_color::Rgb;
+    use bmux_tui_components::raster3d::{
+        Environment, FrameBuffer, Instance, Mesh, PaintOptions, Rasterizer, Transform, View,
+    };
+    use bmux_tui_components::world::{Camera, Vec3};
+
+    const WIDTH: u32 = 1280;
+    let Ok(mut renderer) = switchy_async::owned::block_on(NativeRenderer::offscreen(
+        RendererOptions {
+            size: PhysicalSize {
+                width: WIDTH,
+                height: 800,
+            },
+            ..RendererOptions::default()
+        },
+    )) else {
+        eprintln!("no GPU adapter: large image test skipped");
+        return;
+    };
+    let pixel = |pixels: &[u8], x: u32, y: u32| {
+        let at = ((y * WIDTH + x) * 4) as usize;
+        [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+    };
+    let [cw, ch] = renderer.cell_size();
+    let area = Rect::new(0, 0, (1280.0 / cw) as u16, (800.0 / ch) as u16);
+    let view_cells = Rect::new(2, 1, area.width - 4, area.height - 2);
+    let density = [cw.round() as u16, ch.round() as u16];
+    let scene = [
+        (
+            Mesh::cuboid(
+                Vec3::new(-1.0, 0.0, -1.0),
+                Vec3::new(1.0, 2.0, 1.0),
+                Rgb::new(200, 80, 60),
+            ),
+            Vec3::new(0.0, 0.0, 0.0),
+        ),
+        (
+            Mesh::cylinder(Vec3::ZERO, 0.6, 3.0, 24, Rgb::new(70, 150, 220)),
+            Vec3::new(2.5, 0.0, -1.0),
+        ),
+        (
+            Mesh::cuboid(
+                Vec3::new(-8.0, -0.1, -8.0),
+                Vec3::new(8.0, 0.0, 8.0),
+                Rgb::new(90, 120, 70),
+            ),
+            Vec3::ZERO,
+        ),
+    ];
+    let render = |eye: Vec3, cells: bool| {
+        let camera = Camera::new(eye, Vec3::new(0.5, 1.0, 0.0));
+        let view = if cells {
+            View::new(&camera, view_cells.size(), 2.0)
+        } else {
+            View::with_density(&camera, view_cells.size(), 2.0, density)
+        }
+        .unwrap();
+        let environment = Environment::DEFAULT;
+        let mut frame = FrameBuffer::new();
+        let mut raster = Rasterizer::new();
+        raster.begin(&mut frame, &view, &environment);
+        for (mesh, at) in &scene {
+            raster.draw(
+                &mut frame,
+                &view,
+                &environment,
+                mesh,
+                &Instance::new(Transform::at(*at).affine()),
+            );
+        }
+        raster.finish(&mut frame, &environment);
+        frame
+    };
+    let mut check = |eye: Vec3| {
+        let cells = render(eye, true);
+        let pixels = render(eye, false);
+        let payload = pixels.image_payload();
+        let prepared = prepare(area, PictureCapabilities::CELLS_ONLY, |cx| {
+            cells.paint(
+                cx,
+                i32::from(view_cells.x),
+                i64::from(view_cells.y),
+                &PaintOptions::default(),
+            );
+            cx.push_image(FrameBuffer::image(
+                ImageKey::new("view"),
+                payload.clone(),
+                view_cells,
+            ));
+        });
+        renderer.present_shared(prepared).unwrap();
+        let drawn = renderer.readback().unwrap();
+        let size = pixels.pixels();
+        let (left, top) = (f32::from(view_cells.x) * cw, f32::from(view_cells.y) * ch);
+        let (width, height) = (
+            f32::from(view_cells.width) * cw,
+            f32::from(view_cells.height) * ch,
+        );
+        let (sx, sy) = (
+            f32::from(size.width) / width,
+            f32::from(size.height) / height,
+        );
+        let mut checked = 0;
+        for y in (top + 1.0) as u32..(top + height - 1.0) as u32 {
+            for x in (left + 1.0) as u32..(left + width - 1.0) as u32 {
+                // The texel position the pixel centre samples, and the texels around it.
+                let u = (x as f32 + 0.5 - left) * sx - 0.5;
+                let v = (y as f32 + 0.5 - top) * sy - 0.5;
+                let texel = |tx: f32, ty: f32| {
+                    let tx = (tx.max(0.0) as u16).min(size.width - 1);
+                    let ty = (ty.max(0.0) as u16).min(size.height - 1);
+                    pixels.pixel(tx, ty).unwrap()
+                };
+                let around = [
+                    texel(u.floor(), v.floor()),
+                    texel(u.ceil(), v.floor()),
+                    texel(u.floor(), v.ceil()),
+                    texel(u.ceil(), v.ceil()),
+                ];
+                let [r, g, b, _] = pixel(&drawn, x, y);
+                for (value, channel) in [(r, 0), (g, 1), (b, 2)] {
+                    let of = |color: Rgb| [color.r, color.g, color.b][channel];
+                    let low = around.iter().map(|&c| of(c)).min().unwrap();
+                    let high = around.iter().map(|&c| of(c)).max().unwrap();
+                    assert!(
+                        value + 2 >= low && value <= high.saturating_add(2),
+                        "pixel {x},{y}: {value} outside {low}..={high} (channel {channel})"
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 1000, "{checked}");
+        // Detail finer than a cell: some cell shows more than two colours.
+        let busiest = (0..view_cells.height)
+            .flat_map(|row| (0..view_cells.width).map(move |column| (column, row)))
+            .map(|(column, row)| {
+                let mut colours = std::collections::BTreeSet::new();
+                let x0 = left + f32::from(column) * cw;
+                let y0 = top + f32::from(row) * ch;
+                for y in (y0 + 1.0) as u32..(y0 + ch - 1.0) as u32 {
+                    for x in (x0 + 1.0) as u32..(x0 + cw - 1.0) as u32 {
+                        colours.insert(pixel(&drawn, x, y));
+                    }
+                }
+                colours.len()
+            })
+            .max()
+            .unwrap();
+        assert!(busiest > 4, "{busiest}");
+        assert!(crate::gpu::streams_image(
+            u32::from(size.width),
+            u32::from(size.height)
+        ));
+        assert_eq!(renderer.gpu.image_texture_count(), 1);
+    };
+    check(Vec3::new(5.0, 4.0, 7.0));
+    check(Vec3::new(4.0, 3.5, 7.5));
+}

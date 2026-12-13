@@ -83,6 +83,18 @@ pub(crate) fn decode(payload: &ImagePayload) -> Result<(u32, u32, Vec<u8>), Rend
     Ok((width, height, rgba))
 }
 
+/// Premultiply RGBA pixels by their alpha (the picture pipeline blends premultiplied colour).
+pub(crate) fn premultiply(rgba: &mut [u8]) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let alpha = u16::from(pixel[3]);
+        if alpha < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = u8::try_from((u16::from(*channel) * alpha + 127) / 255).unwrap_or(255);
+            }
+        }
+    }
+}
+
 /// Validated borrowed content key. Hash payload bytes once, then reuse the fingerprint
 /// for frame deduplication and decoded-cache lookup. Equality always checks the payload.
 #[derive(Clone, Copy)]

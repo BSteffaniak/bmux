@@ -721,6 +721,9 @@ impl NativeRenderer {
         let Some((rect, clip)) = image_geometry(placement, [0.0; 2], cell, screen) else {
             return Ok(());
         };
+        if self.draw_large_image(placement, rect, clip, measurement)? {
+            return Ok(());
+        }
         let key = images::cache_key(&placement.payload)?;
         let uv = match uploaded.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
@@ -740,6 +743,46 @@ impl NativeRenderer {
             }
         };
         self.gpu.quad(rect, Some(uv), [1.0; 4], clip)
+    }
+
+    /// Draw a large image from a texture of its own (see `gpu::streams_image`): at its own
+    /// resolution, filtered, without passing through the atlas or the decoded-image cache, so
+    /// a large image that changes every frame (a 3D view) costs one upload a frame. `false`
+    /// when the image is small, or no texture is free this frame, and goes through the atlas.
+    fn draw_large_image(
+        &mut self,
+        placement: &bmux_tui::image::ImagePlacement,
+        rect: [f32; 4],
+        clip: [f32; 4],
+        measurement: &mut Measurement,
+    ) -> Result<bool, RenderError> {
+        let (bmux_tui::image::ImagePayload::Png { width, height, .. }
+        | bmux_tui::image::ImagePayload::Pixels { width, height, .. }) = placement.payload;
+        if !crate::gpu::streams_image(width, height) {
+            return Ok(false);
+        }
+        let mut decoded = false;
+        let bind = self
+            .gpu
+            .image_bind(&placement.payload, [width, height], rect, || {
+                decoded = true;
+                let (_, _, mut rgba) = images::decode(&placement.payload)?;
+                images::premultiply(&mut rgba);
+                Ok(rgba)
+            })?;
+        let Some(bind) = bind else {
+            return Ok(false);
+        };
+        if decoded {
+            measurement.sample.image_cache_misses += 1;
+            measurement.sample.image_decode_count += 1;
+        } else {
+            measurement.sample.image_cache_hits += 1;
+        }
+        self.gpu.use_picture(bind)?;
+        self.gpu.quad(rect, None, [1.0; 4], clip)?;
+        self.gpu.use_scene()?;
+        Ok(true)
     }
 
     fn draw_region(

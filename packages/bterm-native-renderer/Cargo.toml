@@ -23,14 +23,25 @@ switchy_error_derive  = { workspace = true }
 wgpu                  = { workspace = true }
 
 [dev-dependencies]
+# The large-image test draws a raster3d scene; the city racer window shares the example's
+# colours.
+bmux_color = { workspace = true }
 # The native picture showcase presents the resample showcase's scene and keys.
 bmux_keyboard = { workspace = true }
+# The showcase's scene, and the city racer window's game and front end.
 bmux_tui_components = { workspace = true, features = [
     "chart",
+    "dialog",
+    "menu",
+    "plane",
+    "progress-bar",
+    "raster3d",
     "source-viewer",
     "table",
     "text-view",
 ] }
+# The city racer window's game (deterministic transcendentals).
+libm = { workspace = true }
 # The workload example opens a real window to draw into.
 bterm_native_platform = { workspace = true, features = ["renderer-adapter"] }
 

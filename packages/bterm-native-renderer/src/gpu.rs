@@ -197,6 +197,8 @@ pub(crate) struct Gpu {
     segments: Vec<Segment>,
     /// The picture texture quads are being rendered into, with the damage clip it suspends.
     offscreen: Option<Offscreen>,
+    /// Large images, each in a texture of its own.
+    images: ImageTextures,
 }
 
 /// Where one run of the frame's vertices is drawn.
@@ -242,6 +244,35 @@ struct PictureResources {
     textures: crate::native::TextureLru<PictureTexture>,
     /// This frame's draw bind groups (texture, sampler, homography).
     binds: Vec<wgpu::BindGroup>,
+}
+
+/// A large image drawn from a texture of its own rather than the atlas (see
+/// [`Gpu::image_bind`]): the payload it holds, kept to compare with the next frame's.
+struct ImageTexture {
+    payload: bmux_tui::image::ImagePayload,
+    size: [u32; 2],
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// The frame that last drew it.
+    used: u64,
+}
+
+/// The textures of large images: a few, reused while their payload is unchanged and
+/// rewritten in place when a same-sized image replaces it (a view redrawn every frame).
+#[derive(Default)]
+struct ImageTextures {
+    entries: Vec<ImageTexture>,
+    frame: u64,
+}
+
+/// Large images held at once; a frame drawing more shows the rest through the atlas.
+const MAX_IMAGE_TEXTURES: usize = 4;
+
+/// Whether an image of `width` x `height` pixels is drawn from a texture of its own: one too
+/// big to share the 4096-pixel atlas with glyphs and smaller images (a frame of a view
+/// redrawn every frame would fill it in a few frames).
+pub(crate) const fn streams_image(width: u32, height: u32) -> bool {
+    width as u64 * height as u64 > 512 * 512
 }
 
 struct PicturePipeline {
@@ -499,6 +530,7 @@ impl Gpu {
             failure,
             telemetry: None,
             pictures: PictureResources::default(),
+            images: ImageTextures::default(),
             segments: Vec::new(),
             offscreen: None,
         })
@@ -558,6 +590,7 @@ impl Gpu {
         self.offscreen = None;
         self.pictures.binds.clear();
         self.pictures.textures.begin_frame();
+        self.images.frame += 1;
         // Completion uncertainty forbids *all* resource reuse, including atlas reset.
         if self.check_failure().is_err() {
             return;
@@ -861,6 +894,157 @@ impl Gpu {
             telemetry.native_picture_draws += 1;
         }
         Ok(self.pictures.binds.len() - 1)
+    }
+
+    /// A bind group drawing the large image `payload` (decoded to premultiplied RGBA by
+    /// `decode` when its texture does not hold it already) over `rect` (frame pixels) through
+    /// the picture pipeline: sampled per pixel with linear filtering from a texture of its
+    /// own, at the image's own resolution. `None` when the frame already draws as many large
+    /// images as are kept (the caller draws this one through the atlas).
+    pub(crate) fn image_bind(
+        &mut self,
+        payload: &bmux_tui::image::ImagePayload,
+        size: [u32; 2],
+        rect: [f32; 4],
+        decode: impl FnOnce() -> Result<Vec<u8>, RenderError>,
+    ) -> Result<Option<usize>, RenderError> {
+        self.check_failure()?;
+        if size[0] > self.device.limits().max_texture_dimension_2d
+            || size[1] > self.device.limits().max_texture_dimension_2d
+            || rect[2] <= 0.0
+            || rect[3] <= 0.0
+        {
+            return Ok(None);
+        }
+        self.ensure_picture_pipeline();
+        let frame = self.images.frame;
+        let entries = &mut self.images.entries;
+        let index = if let Some(index) = entries.iter().position(|entry| entry.payload == *payload) {
+            index
+        } else {
+            // A same-sized texture this frame has not drawn is rewritten in place; else a new one,
+            // or the least recently drawn replaced.
+            let reuse = entries
+                .iter()
+                .position(|entry| entry.size == size && entry.used != frame);
+            let index = if let Some(index) = reuse {
+                index
+            } else {
+                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("large image"),
+                    size: wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let entry = ImageTexture {
+                    payload: payload.clone(),
+                    size,
+                    view: texture.create_view(&Default::default()),
+                    texture,
+                    used: frame,
+                };
+                if entries.len() < MAX_IMAGE_TEXTURES {
+                    entries.push(entry);
+                    entries.len() - 1
+                } else {
+                    let Some(oldest) = entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, entry)| entry.used != frame)
+                        .min_by_key(|(_, entry)| entry.used)
+                        .map(|(index, _)| index)
+                    else {
+                        return Ok(None);
+                    };
+                    entries[oldest] = entry;
+                    oldest
+                }
+            };
+            let rgba = decode()?;
+            if rgba.len() != size[0] as usize * size[1] as usize * 4 {
+                return Err(RenderError::Image("decoded image size mismatch".into()));
+            }
+            let entry = &mut entries[index];
+            entry.payload = payload.clone();
+            if let Some(telemetry) = &mut self.telemetry {
+                telemetry.atlas_upload_count += 1;
+                telemetry.atlas_upload_bytes += rgba.len() as u64;
+            }
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &entry.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size[0] * 4),
+                    rows_per_image: Some(size[1]),
+                },
+                wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+            );
+            index
+        };
+        let entry = &mut self.images.entries[index];
+        entry.used = frame;
+        // Frame pixel to texture coordinate: the image's rectangle onto the unit square.
+        let [x, y, width, height] = rect;
+        let uv_map = [
+            [1.0 / width, 0.0, 0.0, 1.0],
+            [0.0, 1.0 / height, 0.0, 1.0],
+            [-x / width, -y / height, 1.0, 0.0],
+        ];
+        let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("large image placement"),
+            size: std::mem::size_of::<[[f32; 4]; 3]>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue
+            .write_buffer(&uniform, 0, bytemuck::cast_slice(&uv_map));
+        let Some(pipeline) = self.pictures.pipeline.as_ref() else {
+            return Err(RenderError::Device("picture pipeline missing".into()));
+        };
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("large image draw"),
+            layout: &pipeline.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&entry.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: uniform.as_entire_binding(),
+                },
+            ],
+        });
+        self.pictures.binds.push(bind);
+        Ok(Some(self.pictures.binds.len() - 1))
+    }
+
+    /// How many large images hold a texture of their own.
+    #[cfg(test)]
+    pub(crate) fn image_texture_count(&self) -> usize {
+        self.images.entries.len()
     }
 
     /// Draw the following quads as the picture of bind group `bind`.
