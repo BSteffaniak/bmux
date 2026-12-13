@@ -495,6 +495,21 @@ impl Panes {
             .flatten()
     }
 
+    /// The size (rows, cols) of `pane`'s screen: the grid its program's output is drawn on.
+    #[must_use]
+    pub fn screen_size(&self, pane: Pane) -> Option<(u16, u16)> {
+        self.server
+            .with_pane(pane, |handle| {
+                handle.terminal_grid.lock().ok().and_then(|grid| {
+                    Some((
+                        u16::try_from(grid.grid().height()).ok()?,
+                        u16::try_from(grid.grid().width()).ok()?,
+                    ))
+                })
+            })
+            .flatten()
+    }
+
     /// The id of `pane`'s program, while known.
     #[must_use]
     pub fn pid(&self, pane: Pane) -> Option<u32> {

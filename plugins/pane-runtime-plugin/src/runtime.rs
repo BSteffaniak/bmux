@@ -4988,20 +4988,20 @@ impl PaneRuntimeHandle {
             if !matches!(resized, Some(Ok(()))) {
                 return false;
             }
-            if let Err(error) = capture.resize(cols, rows) {
-                let _ = capture.end(Some(error.to_string()));
-                return false;
-            }
-        }
-        if let Err(error) = grid.resize(cols, rows) {
-            if let Some(capture) = capture.as_mut() {
+            // The terminal took the size: the grid takes it too, whatever the capture
+            // can still record, or the program would draw for rows the grid lacks.
+            if let Err(error) = grid.resize(cols, rows) {
                 let _ = capture.end(Some(format!(
                     "retained geometry could not commit: {error:?}"
                 )));
+                return false;
             }
-            return false;
+            if let Err(error) = capture.resize(cols, rows) {
+                let _ = capture.end(Some(error.to_string()));
+            }
+            return true;
         }
-        true
+        grid.resize(cols, rows).is_ok()
     }
 
     /// Tell clients the pane's grid changed, as new output does: once until they read it.
@@ -5055,11 +5055,23 @@ impl PaneRuntimeHandle {
         cols: u16,
         permit: Option<switchy_async::sync::OwnedSemaphorePermit>,
     ) {
-        // Managed ordered captures use execution::resize, which prepares the
-        // fence outside the runtime manager. Never wait for disk here.
-        if self.execution.writer().ok().flatten().is_some() {
-            self.execution
-                .record_error("ordered capture resize requires execution control path".into());
+        // An ordered capture's resize waits for its fence, which must not happen
+        // under the runtime manager: ask for the size and commit it after (see
+        // `execution::apply_layout_resize`). Never wait for disk here.
+        // A reserved capture becomes an ordered one when its terminal opens: until
+        // then its size waits too.
+        let reserved_unopened = self
+            .execution
+            .durable_capture
+            .lock()
+            .is_ok_and(|capture| capture.is_some())
+            && self
+                .execution
+                .master
+                .lock()
+                .is_ok_and(|master| master.is_none());
+        if reserved_unopened || self.execution.writer().ok().flatten().is_some() {
+            self.request_ordered_resize(rows, cols);
             return;
         }
         let Ok(_order) = self.lock_resize_capture_order() else {
@@ -5067,6 +5079,36 @@ impl PaneRuntimeHandle {
         };
         let mut ticket = None;
         let _ = self.resize_pty_under_order(rows, cols, permit, None, &mut ticket, None);
+    }
+
+    /// Ask an ordered capture's terminal to take `rows` x `cols` (the latest such request
+    /// wins), and commit it on a blocking worker.
+    fn request_ordered_resize(&self, rows: u16, cols: u16) {
+        match self.execution.layout_size.lock() {
+            Ok(mut size) => *size = Some((rows, cols)),
+            Err(_) => return,
+        }
+        self.schedule_layout_resize();
+    }
+
+    /// Commit a pending layout size through the ordered capture, off the runtime manager.
+    fn schedule_layout_resize(&self) {
+        let Ok(token) = self
+            .resurrection_state
+            .lock()
+            .map(|state| state.observation_execution)
+        else {
+            return;
+        };
+        schedule_layout_resize(
+            &self.host,
+            &self.execution,
+            bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionRef {
+                session_id: self.session_id.0,
+                pane_id: self.meta.id,
+                execution_token: token,
+            },
+        );
     }
 
     fn publish_ordered_resize(
@@ -5136,6 +5178,8 @@ impl PaneRuntimeHandle {
         };
         #[cfg(feature = "image-registry")]
         let mut images_changed = false;
+        // Whether the terminal, not open yet, takes this size from the input task's queue.
+        let mut queue_terminal_resize = false;
         if let Ok(mut grid) = self.terminal_grid.lock() {
             if let Some(revision) = expected_grid_revision {
                 execution::validate_alternate_source(grid.grid(), revision)?;
@@ -5244,6 +5288,29 @@ impl PaneRuntimeHandle {
                         "source geometry could not commit after PTY resize",
                     ));
                 }
+            } else if capture.is_none() {
+                // An ordinary pane: its terminal and grid take the size together. Once the
+                // terminal is open it is sized here, under the reader's size/grid locks, and
+                // a refused size changes neither. Before then the size is queued, and sizes
+                // the terminal when the pane's input task starts on it.
+                let opened = self
+                    .execution
+                    .master
+                    .lock()
+                    .map_err(execution::failed)?
+                    .is_some();
+                if opened {
+                    self.resize_uncaptured_master(rows, cols)?;
+                }
+                if let Err(error) = grid.resize(cols, rows) {
+                    self.execution.record_error(format!(
+                        "source geometry failed after PTY resize: {error:?}"
+                    ));
+                    return Err(execution::failed(
+                        "source geometry could not commit after PTY resize",
+                    ));
+                }
+                queue_terminal_resize = !opened;
             } else if !self.commit_captured_resize(&mut capture, &mut grid, rows, cols) {
                 return Err(execution::failed("terminal geometry could not commit"));
             }
@@ -5258,7 +5325,7 @@ impl PaneRuntimeHandle {
         // The grid changed without output: clients replicating it take its new geometry now,
         // not when the program next writes.
         self.notify_grid_changed();
-        if expected_grid_revision.is_none() {
+        if queue_terminal_resize {
             self.dispatch_uncaptured_resize(rows, cols, permit);
         }
         #[cfg(feature = "image-registry")]
@@ -7502,6 +7569,28 @@ impl SessionRuntimeManager {
     }
 }
 
+/// Commit `execution`'s pending layout size through its ordered capture on a blocking worker
+/// (see [`execution::apply_layout_resize`]), recording why when it cannot.
+fn schedule_layout_resize(
+    host: &PaneRuntimeHost,
+    execution: &Arc<execution::ExecutionCapture>,
+    reference: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionRef,
+) {
+    let host = host.clone();
+    let pending = Arc::clone(execution);
+    drop(bmux_plugin_sdk::rt::spawn_blocking(move || {
+        // A pane that closed or restarted meanwhile has no size to take.
+        if let Err(error) = execution::apply_layout_resize(&host, &reference) {
+            warn!(
+                pane_id = %reference.pane_id,
+                pending = ?pending.layout_size.lock().ok().and_then(|size| *size),
+                ?error,
+                "layout resize of an ordered capture's terminal failed"
+            );
+        }
+    }));
+}
+
 fn resize_session_ptys(padding_config: &PanePaddingConfig, runtime: &SessionRuntimeHandle) {
     let root = scene_root_from_viewport(runtime.attach_viewport);
 
@@ -8893,6 +8982,31 @@ impl SessionRuntimeManager {
                 .master
                 .lock()
                 .expect("new execution master lock") = Some(master);
+            // A layout size asked for before an ordered capture's terminal opened waits
+            // for it; so does one the grid took before the capture was ordered.
+            let ordered = execution_for_task.writer().ok().flatten().is_some();
+            let unopened_size = last_requested_size_for_input
+                .lock()
+                .ok()
+                .map(|size| *size)
+                .filter(|size| *size != (initial_rows, initial_cols));
+            let pending = execution_for_task.layout_size.lock().is_ok_and(|mut size| {
+                if ordered && size.is_none() {
+                    *size = unopened_size;
+                }
+                size.is_some()
+            });
+            if ordered && pending {
+                schedule_layout_resize(
+                    &host,
+                    &execution_for_task,
+                    bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionRef {
+                        session_id: session_id.0,
+                        pane_id,
+                        execution_token: token,
+                    },
+                );
+            }
             // Drain the terminal once its reader has stopped before EOF, before stopping
             // what runs on it: Darwin holds the exit of every session member that wrote to
             // it until its unread output is read or its last master closes, so a sweep would
@@ -22536,6 +22650,136 @@ exit 7"#
         let end = writer.reserve_end().unwrap().end(None).unwrap();
         writer.wait_committed(end).unwrap();
         owner.take().join().unwrap();
+    }
+
+    /// The size `pane`'s terminal and grid have, as (rows, cols) each.
+    fn terminal_and_grid_size(pane: &PaneRuntimeHandle) -> ((u16, u16), (usize, usize)) {
+        let terminal = pane
+            .execution
+            .master
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .size()
+            .unwrap();
+        let grid = pane.terminal_grid.lock().unwrap();
+        (
+            (terminal.rows, terminal.cols),
+            (grid.grid().height(), grid.grid().width()),
+        )
+    }
+
+    // fb-12: a layout resize sized the grid at once but only queued the terminal's resize, so
+    // the program and the grid could disagree on the pane's size. They now move together.
+    #[switchy_async::test]
+    async fn layout_resize_sizes_an_open_terminal_with_its_grid() {
+        let pane = dummy_pane(crate::ids::new_uuid());
+        let pty = bmux_pty::PtyPair::open(PtySize { rows: 1, cols: 1 }).unwrap();
+        *pane.execution.master.lock().unwrap() = Some(pty.master);
+        for (rows, cols) in [(106, 120), (53, 120), (108, 200), (40, 120)] {
+            pane.resize_pty(rows, cols);
+            assert_eq!(
+                terminal_and_grid_size(&pane),
+                ((rows, cols), (usize::from(rows), usize::from(cols)))
+            );
+        }
+    }
+
+    // fb-12: when a capture could not record a resize the terminal had already taken, the
+    // grid kept its old size while the program drew for the new one.
+    #[switchy_async::test]
+    async fn captured_resize_keeps_the_grid_with_the_terminal_when_capture_fails() {
+        let pane = dummy_pane(crate::ids::new_uuid());
+        let pty = bmux_pty::PtyPair::open(PtySize { rows: 1, cols: 1 }).unwrap();
+        *pane.execution.master.lock().unwrap() = Some(pty.master);
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let mut capture = durable_capture::DurableCapture::create(root.path()).unwrap();
+        capture.end(None).unwrap();
+        *pane.execution.durable_capture.lock().unwrap() = Some(capture);
+        pane.resize_pty(106, 120);
+        assert_eq!(terminal_and_grid_size(&pane), ((106, 120), (106, 120)));
+        assert_eq!(*pane.last_requested_size.lock().unwrap(), (106, 120));
+    }
+
+    // fb-12: a pane with an ordered capture (a program session's) dropped every layout resize
+    // ("ordered capture resize requires execution control path"), so it kept its old size
+    // whatever size the client gave it. Layout resizes now reach it through the capture.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn layout_resize_reaches_an_ordered_capture_terminal() {
+        let host = PaneRuntimeHost::new(None);
+        activate_pane_runtime(
+            &host,
+            PaneRuntimePluginConfig {
+                shell: "/bin/sh".into(),
+                pane_term: "xterm-256color".into(),
+                bracketed_paste: true,
+                shell_integration_root: None,
+            },
+            PanePaddingConfig::default(),
+            viewport_owner::ViewportSettings::default(),
+        )
+        .expect("activate pane runtime");
+        let manager = host.spawn_runtime_handle().expect("activated runtime").0;
+        let session_id = SessionId(crate::ids::new_uuid());
+        let pane_id = crate::ids::new_uuid();
+        let client = ClientId(crate::ids::new_uuid());
+        let mut runtime = runtime_with_panes(&[pane_id]);
+        runtime.attached_clients.insert(client);
+        let pane = runtime.panes.get_mut(&pane_id).unwrap();
+        pane.session_id = session_id;
+        pane.host = host.clone();
+        let pty = bmux_pty::PtyPair::open(PtySize { rows: 1, cols: 1 }).unwrap();
+        *pane.execution.master.lock().unwrap() = Some(pty.master);
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let capture = durable_capture::DurableCapture::create(root.path()).unwrap();
+        let (writer, mut owner) = capture_writer::CaptureWriter::start(capture).unwrap();
+        *pane.execution.capture_writer.lock().unwrap() = Some(writer.clone());
+        let execution = Arc::clone(&pane.execution);
+        let mut changes = execution.subscribe();
+        manager.lock().unwrap().runtimes.insert(session_id, runtime);
+
+        for (cols, rows) in [(200, 108), (120, 40)] {
+            let expected = {
+                let manager = manager.lock().unwrap();
+                let pane = &manager.runtimes[&session_id].panes[&pane_id];
+                pane_pty_size(
+                    &PanePaddingConfig::default(),
+                    pane,
+                    scene_root_from_viewport(Some(AttachViewport::normalized(
+                        cols, rows, 0, 0, 0, 0,
+                    ))),
+                )
+            };
+            manager
+                .lock()
+                .unwrap()
+                .set_attach_viewport(session_id, client, cols, rows, 0, 0, 0, 0, 0, 0)
+                .expect("size the session");
+            let sized = |manager: &SessionRuntimeManager| {
+                terminal_and_grid_size(&manager.runtimes[&session_id].panes[&pane_id])
+                    == (expected, (usize::from(expected.0), usize::from(expected.1)))
+            };
+            bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+                while !sized(&manager.lock().unwrap()) {
+                    changes.changed().await.unwrap();
+                }
+            })
+            .await
+            .expect("the layout's size reaches the terminal and its grid");
+        }
+        assert!(execution.outcome.lock().unwrap().2.is_none());
+
+        let end = writer.reserve_end().unwrap().end(None).unwrap();
+        writer.wait_committed(end).unwrap();
+        owner.take().join().unwrap();
+        let mut removed = manager
+            .lock()
+            .unwrap()
+            .runtimes
+            .remove(&session_id)
+            .unwrap();
+        removed.panes.remove(&pane_id).unwrap().task.abort();
     }
 
     #[switchy_async::test]

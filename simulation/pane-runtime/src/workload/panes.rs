@@ -359,17 +359,26 @@ impl Shared {
                 let Some(terminal) = running_process(serial).and_then(|p| p.terminal) else {
                     return true;
                 };
-                simulator::snapshot()
-                    .terminals
-                    .iter()
-                    .any(|t| t.name == terminal && (t.size.rows, t.size.cols) == (rows, cols))
+                // The pane's screen takes the size with its terminal (fb-12: a program drawing
+                // for more rows than its screen has piles them onto its last row).
+                panes.screen_size(pane) == Some((rows, cols))
+                    && simulator::snapshot()
+                        .terminals
+                        .iter()
+                        .any(|t| t.name == terminal && (t.size.rows, t.size.cols) == (rows, cols))
             })
             .await;
         if !sized && current().is_some_and(|serial| running_process(serial).is_some()) {
             let pid = panes.pid(pane).unwrap_or(0);
+            let screen = panes
+                .screen_size(pane)
+                .map_or_else(|| "unknown".to_owned(), |(r, c)| format!("{r}x{c}"));
             self.violated(
                 Invariant::RequestedSize,
-                format!("pane process {pid}'s terminal never became {rows}x{cols}"),
+                format!(
+                    "pane process {pid}'s terminal and screen never both became {rows}x{cols} \
+                     (screen {screen})"
+                ),
             );
         }
     }

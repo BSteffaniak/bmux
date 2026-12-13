@@ -52,7 +52,7 @@ impl sim_support::invariants::Invariant for Invariant {
         match self {
             Self::SessionLeader => "an opened pane leads its own session",
             Self::TypedInOrder => "typed lines reach the program in order",
-            Self::RequestedSize => "the terminal ends up the requested size",
+            Self::RequestedSize => "the terminal and its screen end up the requested size",
             Self::CloseCleansUp => "closing drains, cleans up, leaves nothing running",
             Self::Finishes => "the workload finishes and its threads end",
             Self::CrashSessionsEnd => "a crash's sessions end, and only they",

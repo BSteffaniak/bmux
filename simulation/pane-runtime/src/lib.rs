@@ -18,7 +18,7 @@
 //!
 //! 1. An opened pane's program runs and leads a session of its own.
 //! 2. Every line typed into a pane reaches its program, in order.
-//! 3. A pane's terminal ends up the size last requested.
+//! 3. A pane's terminal, and the screen its output is drawn on, end up the size last requested.
 //! 4. Closing a pane drains it, cleans up, and leaves nothing running in its session.
 //! 5. The workload finishes within a budget of simulated time (no livelock), with no deadlock
 //!    or leaked simulated thread (checked by the scheduler and simvar).

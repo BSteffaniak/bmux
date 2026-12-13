@@ -47,6 +47,9 @@ pub(super) struct ExecutionCapture {
     pub(super) durable_capture: Mutex<Option<super::durable_capture::DurableCapture>>,
     pub(super) capture_writer: Mutex<Option<super::capture_writer::CaptureWriter>>,
     pub(super) master: Mutex<Option<bmux_pty::PtyMaster>>,
+    /// The size the pane's layout last asked an ordered capture's terminal to take, until
+    /// [`apply_layout_resize`] commits it through the capture (see `resize_pty_admitted`).
+    pub(super) layout_size: Mutex<Option<(u16, u16)>>,
     pub(super) output_drained: AtomicBool,
     pub(super) geometry_revision: AtomicU64,
     pub(super) output_watermark: AtomicU64,
@@ -76,6 +79,7 @@ impl Default for ExecutionCapture {
             durable_capture: Mutex::new(None),
             capture_writer: Mutex::new(None),
             master: Mutex::new(None),
+            layout_size: Mutex::new(None),
             output_drained: AtomicBool::new(false),
             geometry_revision: AtomicU64::new(0),
             output_watermark: AtomicU64::new(0),
@@ -1267,6 +1271,8 @@ pub(crate) fn commit_alternate_resize(
             &mut ticket,
             Some(expected_grid_revision),
         )?;
+        // This request is the latest: a layout size asked for before it must not replace it.
+        pane.execution.layout_size.lock().map_err(failed)?.take();
         if ticket.is_none()
             && let Some(writer) = &writer
         {
@@ -1356,6 +1362,8 @@ pub(crate) fn resize(
         let permit = Arc::clone(&pane.execution.admission)
             .try_acquire_owned()
             .map_err(failed)?;
+        // This request is the latest: a layout size asked for before it must not replace it.
+        pane.execution.layout_size.lock().map_err(failed)?.take();
         if *pane.last_requested_size.lock().map_err(failed)? == (rows, cols) {
             if let Some(writer) = &writer {
                 ticket = Some(writer.progress().map_err(failed)?.projected);
@@ -1375,6 +1383,68 @@ pub(crate) fn resize(
     drop(order);
     result?;
     if let (Some(writer), Some(ticket)) = (writer, ticket) {
+        writer.wait_committed(ticket).map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// Commit the size the pane's layout last asked for (`ExecutionCapture::layout_size`) to an
+/// ordered capture's terminal, as [`resize`] commits an execution client's: the PTY, the grid
+/// and the capture's resize event in one ordered transaction.
+///
+/// The layout asks while holding the runtime manager, where the capture's ordering fence
+/// cannot be waited for; this runs after, on a blocking worker. Requests coalesce: each run
+/// takes the latest size under the capture order, so a run that finds none left has nothing to
+/// do. Until the terminal's master is installed the size stays pending, and the pane's startup
+/// runs this again once it is.
+pub(super) fn apply_layout_resize(
+    host: &crate::runtime::PaneRuntimeHost,
+    reference: &ExecutionRef,
+) -> Result<(), ExecutionError> {
+    let execution = with_pane(host, reference, |pane| Ok(Arc::clone(&pane.execution)))?;
+    let Some(writer) = execution.writer().map_err(failed)? else {
+        return Ok(());
+    };
+    let reservation = writer.reserve_resize().map_err(failed)?;
+    let order = execution.capture_order.lock().map_err(failed)?;
+    if execution.master.lock().map_err(failed)?.is_none() {
+        return Ok(());
+    }
+    let Some((rows, cols)) = execution.layout_size.lock().map_err(failed)?.take() else {
+        return Ok(());
+    };
+    writer.check_open().map_err(failed)?;
+    let boundary = writer.progress().map_err(failed)?.admitted.raw_end;
+    writer
+        .wait_projected_raw(boundary, Duration::from_secs(2))
+        .map_err(failed)?;
+    let mut ticket = None;
+    let result = with_pane(host, reference, |pane| {
+        if !Arc::ptr_eq(&execution, &pane.execution) {
+            return Err(ExecutionError::StaleExecution);
+        }
+        if pane.exited.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        // The grid may already have this size while the terminal does not (the grid took it
+        // before the capture was ordered): only both having it makes this a no-op.
+        let opened = execution
+            .master
+            .lock()
+            .map_err(failed)?
+            .as_ref()
+            .and_then(|master| master.size().ok())
+            .map(|size| (size.rows, size.cols));
+        if opened == Some((rows, cols))
+            && *pane.last_requested_size.lock().map_err(failed)? == (rows, cols)
+        {
+            return Ok(());
+        }
+        pane.resize_pty_under_order(rows, cols, None, Some(reservation), &mut ticket, None)
+    });
+    drop(order);
+    result?;
+    if let Some(ticket) = ticket {
         writer.wait_committed(ticket).map_err(failed)?;
     }
     Ok(())
