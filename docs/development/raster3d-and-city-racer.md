@@ -24,7 +24,9 @@ of the example that motivates it, an original driving game set in a generated ci
 - **R5** (performance and presenters): done; see
   [Full resolution on pixel presenters (R5)](#full-resolution-on-pixel-presenters-r5),
   [R5 results](#r5-results) and [R5 measurements](#r5-measurements).
-- **R6**: planned; see [City racer plan](#city-racer-plan).
+- **R6** (polish: time of day, night lights, particles, billboards, the ghost,
+  accessibility): done; see [R6 results](#r6-results) and
+  [R6 measurements](#r6-measurements).
 
 ## Purpose and scope
 
@@ -139,8 +141,23 @@ camera and vectors):
   write `0`).
 - **World surfaces.** `SurfaceRaster` (caller-owned) draws a `world::World`'s surfaces into the
   buffer as textured quads (`draw`), paints the buffer with optional text cells (`paint`,
-  `SurfaceStyle`, `TextMode`), and routes pointer input through the depth buffer
+  `SurfaceStyle`, `TextMode`; `paint_text` paints only the text cells, over a buffer the
+  caller painted its own way), and routes pointer input through the depth buffer
   (`surface_at`, `route`, over `world::WorldInput::route_with`).
+- **Effects** (R6). `Sprite` is a square (or, `round`, a disc) facing the camera at a point:
+  a world size, a colour, a `coverage` and a tag; `Rasterizer::draw_sprite` draws it unlit
+  at its centre's depth with a depth test, at least one pixel however far, so particles and
+  distant glows stay visible. `Rasterizer::draw_dithered` draws a mesh keeping only
+  `coverage` of its pixels by a 4 × 4 ordered (Bayer) threshold fixed to the screen (a
+  screen door: translucency without blending, independent of draw order; `draw` is
+  `draw_dithered` at `1`); sprites take the same `coverage`. `PointLight` (position,
+  colour, radius, intensity, an optional `Spot` cone, optional `bands`) is added to a drawn
+  frame by `Rasterizer::light`, before `finish`: each covered pixel's position comes from
+  its depth, every light within reach adds `k · light / 255` (a smooth `(1 − d² / r²)²`
+  falloff, times the cone's smooth edge, rounded to `bands` levels when set), and the sum
+  brightens the pixel as `c · (1 + sum / ambient)`, treating its colour as lit by the
+  ambient term alone (true of a dark scene). A light visits only the pixels its sphere of
+  reach can cover on screen; the sums live in the rasterizer's scratch.
 - **Bucketing.** `UniformGrid::build(cell, items)` buckets bounding spheres (`(id, centre,
   radius)`) in the `xz` plane, once, for a static city; the few moving objects (cars) are
   drawn directly and left to the per-instance cull. `UniformGrid::query(&view, max_distance, &mut
@@ -353,7 +370,10 @@ The same scene, camera and environment produce a bit-identical buffer on every s
 - coverage is integer arithmetic on snapped coordinates;
 - iteration orders are fixed (submission order, ascending ids from the grid); there is no hash
   map anywhere in the path, and no clock or random number is read;
-- `FrameBuffer::digest` (FNV-1a over every pixel's colour and depth bits) pins it in tests.
+- `FrameBuffer::digest` (FNV-1a over every pixel's colour and depth bits) pins it in tests;
+- sprites, screen doors and point lights are the same arithmetic: integer pixel ranges, a
+  fixed threshold matrix, lights summed in the order given and `libm` for the cone's
+  cosines.
 
 The game built on it (R3) adds a fixed simulation timestep and a seeded generator, as the
 simulation rules require.
@@ -472,7 +492,8 @@ digest).
   point straight ahead) to a zenith blue, so the fog meets the sky without a seam. The frame
   buffer, the rasterizer's scratch and the grid's output are reused every frame.
 - **Hook for R2**: `Scene3d::submit_billboards` is called after the opaque scene and before
-  the fog, where billboards will be drawn into the same depth buffer; it draws nothing yet.
+  the fog, where billboards are drawn into the same depth buffer (since R6: see
+  [R6 results](#r6-results)).
 - **Time** (`app.rs`): the runtime's frame timer hands in instants; each frame adds the time
   since the last (at most a quarter of a second) to an accumulator in sixtieths of a
   nanosecond, so 60 Hz steps are exact, runs the steps due, and draws the cars that fraction of
@@ -656,6 +677,96 @@ allocations are the HUD's components (their lines, layouts and pictures), the sa
 scenario but the pixel one, which adds the image and its placement. Each scenario keeps 8 KB
 more live after its frames than after warm-up (the best lap's ghost growing).
 
+## R6 results
+
+R6 polishes the example and adds three generic pieces to `raster3d`
+(`packages/tui-components/src/raster3d/effects.rs`, `draw_dithered` in `raster.rs`,
+`SurfaceRaster::paint_text`; see [API](#api)). The example's front end gained
+`racer/look.rs`, `racer/effects.rs`, `racer/boards.rs` and `racer/font.rs`:
+
+- **Time of day** (`look.rs`): day (R4's look, unchanged), dusk, night and rain presets of the
+  sky's two colours, the light's direction and colour, the ambient level, the fog, and how
+  brightly windows, lamps and headlights glow and how hard it rains; and a cycle blending
+  them through a day every four minutes of simulation, a pure function of the tick. `T`
+  cycles the setting, the start screen and `--time` choose it.
+- **Night**: each block bakes a second, unlit mesh of its buildings' lit windows (runs of
+  2.6 m windows on each floor's glass band, lit or dark by a fixed hash of building, wall,
+  floor and window, warm or cool per building) and lit shopfront panes, drawn tinted by
+  the look's window glow; lamp heads glow; the nearest 28 lamps within 120 m and the
+  headlights of the player and the two nearest cars within 70 m (spot cones) light the
+  scene through point lights in five bands, which read as rings of light and keep a
+  terminal's output small (smooth falloff more than doubled the bytes per frame); away from
+  the camera tail lights glow as dots, larger when braking. The sky gets stars, fixed to
+  the camera's heading. Rain is streaks of sprites falling through a box fixed to the world
+  around the camera, in exponential fog.
+- **Particles** (`effects.rs`): impacts (the game's `Impact` events within 110 m of the
+  player) throw sparks along the contact's normal, scaled by the speed change, and hard ones
+  a flash and debris in the car's paint that settles on the ground; sliding cars (drift
+  angle, or the handbrake) leave tyre smoke (round, growing, thinning puffs) and skid marks,
+  road decals that fade to the asphalt over twenty seconds. Everything steps at the fixed
+  60 Hz with gravity, drag and bounces, draws its randomness from a seeded `Rng`, and is
+  drawn as sprites interpolated between steps; at most 900 particles and 700 skid marks.
+- **Billboards** (`boards.rs`): four gantries over the race route (past straight gates,
+  away from the start line; in free roam over the roads nearest the start) carry world
+  surfaces of live components, drawn through the scene's `submit_billboards` hook into the
+  depth buffer: the race order (a double-size position and a table of racers with their
+  cars' colours), laps (the lap, the best lap and a `bar_chart` of lap times), speed (the
+  speed, a progress bar and a `sparkline` of recent speeds), or free roam's clock. Their
+  headlines use a 3 × 5 block font at double size, so they read as pixels from the chase
+  camera (at 35 m in a 120 × 40 terminal); the boards are `TextMode::Legible`, so seen cell
+  for cell they are drawn as text. A board's content hash is its revision, so its texture
+  is rebuilt only when what it shows changes.
+- **The ghost** of the best lap is the sports car drawn with `draw_dithered` at 0.45 in a
+  pale blue: a see-through car.
+- **Accessibility**: a high-contrast palette (the scene's contrast raised around mid grey,
+  the HUD and boards white and yellow on black, every rival one vivid blue, all traffic one
+  grey) and reduced motion (no camera shake, no widening field of view, no speed lines,
+  about a third of the particles and rain), each on the start screen and a flag. In both
+  palettes the player's car has white roof stripes and rivals a glowing roof beacon, and
+  traffic is painted in dull, low-saturation colours, so player, rivals and traffic differ
+  in shape and brightness, not only in hue.
+- **Juice**: a small camera shake on the player's hard impacts (sine waves through `libm`,
+  decaying at the fixed step), speed lines streaking the view's edges above 30 m/s, the
+  field of view widening with speed (R4), skid marks.
+
+The default (day) look changed on purpose, so R4's six snapshots were updated: cars wear the
+colour-blind-safe paints, stripes and beacons, the billboard gantries stand over the route
+(the driving, small, pause and results frames show one), and the crash throws sparks and
+debris. Evidence:
+
+| Area | Tests |
+| --- | --- |
+| Sprites | `raster3d::effect_tests::sprites_are_depth_tested_and_never_vanish` (a filled square at the sprite's depth and tag in front of a wall, nothing behind it or behind the camera, one pixel far away) |
+| Screen door | `dithered_draws_keep_their_share_of_pixels` (coverage 1 is `draw`'s digest, 0 draws nothing, ¼, ½ and 13/16 keep exactly that share with the full draw's depths; a sprite's coverage the same) |
+| Point lights | `point_lights_brighten_what_they_reach` (on a ground plane every pixel within the radius brightens and every one beyond is unchanged, found from its depth; the sky never; a spot lights only beyond the lamp's foot; deterministic) |
+| Frames | `tests/city_racer_frames.rs`: `night_lights_the_city`, `dusk_and_rain`, `a_crash_throws_sparks`, `a_drift_leaves_smoke_and_skid_marks`, `a_billboard_close_up_is_text` (more than 100 cells as text), `high_contrast_tells_cars_apart` |
+| Determinism | `particles_are_deterministic` (a crash and a drift twice: the same particle, skid mark and shake digests every frame) |
+| Options | `reduced_motion_calms_the_view` (no shake, under half the particles), `the_time_key_cycles_the_look` (the key and the start screen's entries) |
+| Looking | `racer_images` (ignored) writes PNGs of day and night at 80 × 24, 120 × 40 and 200 × 60 and of dusk, rain, high contrast, crashes, drifts, billboards and the ghost, which is how the look above was tuned |
+
+## R6 measurements
+
+`racer_frame_metrics` as in [R4 measurements](#r4-measurements) (now with features
+`raster3d,plane,progress-bar,dialog,menu,bar-chart,sparkline`), with two scenarios added:
+night, pulling the handbrake for a quarter of a second every two seconds (smoke and skid
+marks), and rain. Same machine (load average 18 to 28), two runs, medians in ms:
+
+| Scenario | Render | Paint | HUD | Whole draw | Bytes per frame (median, p90, max) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Day, true colour | 1.14–1.35 | 0.23–0.29 | 0.06–0.08 | 1.65–1.96 | 47,530, 52,800, 58,222 |
+| Day, xterm 256 | 1.09–1.33 | 0.30–0.41 | 0.05–0.08 | 1.60–2.03 | 32,550, 37,960, 41,463 |
+| Day, xterm 256, dithered | 1.15–1.33 | 0.38–0.50 | 0.06–0.08 | 2.01–2.39 | 159,860, 196,399, 240,176 |
+| Night with particles, true colour | 1.77–2.33 | 0.23–0.30 | 0.05–0.09 | 2.34–3.07 | 72,916, 81,300, 84,001 |
+| Rain, true colour | 2.04–2.38 | 0.24–0.28 | 0.06–0.08 | 2.71–3.18 | 97,450, 109,700, 115,052 |
+
+Render now includes recording the billboards' pictures and drawing their surfaces. At night
+a frame draws 164 static items, rasterizes 11,356 of 31,544 submitted triangles (the lit
+windows add about a third), applies 22 point lights and draws about 40 sprites (up to 96
+particles alive); in the rain about 635 sprites. Night with particles takes 2.3 to 3.1 ms,
+well within the 8 ms budget. Banding the lights matters for output: with a smooth falloff a
+night frame wrote 174 KB (every lit cell differs from its neighbours), with five bands 73
+KB; rain's exponential fog grades every pixel by its depth and writes about 97 KB.
+
 ## City racer plan
 
 An original arcade driving game in a generated city: the player's car, traffic, and collisions
@@ -685,6 +796,6 @@ track, character, artwork or music comes from an existing game. The phases:
   pixel presenters show the scene at full resolution (see
   [Full resolution on pixel presenters (R5)](#full-resolution-on-pixel-presenters-r5),
   [R5 results](#r5-results) and [R5 measurements](#r5-measurements)).
-- **R6: polish.** Day and night palettes (emissive windows, headlights), weather by fog,
-  particles for impacts as small billboards, sound cues left to the host, a ghost of the best
-  run, accessibility (a high-contrast palette, reduced motion).
+- **R6: polish** (done). Day and night palettes (emissive windows, headlights), weather by
+  fog, particles for impacts as small billboards, sound cues left to the host, a ghost of
+  the best run, accessibility (a high-contrast palette, reduced motion).
