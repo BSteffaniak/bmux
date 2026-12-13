@@ -6,3 +6,4 @@ recording_protocol_decoder packages/recording-protocol/tests/wire_fixtures
 attach_protocol_decoder packages/attach-layout-protocol/tests/wire_fixtures/scene
 attach_protocol_decoder packages/attach-layout-protocol/tests/wire_fixtures/layout
 attach_protocol_decoder packages/attach-image-protocol/tests/wire_fixtures
+gif_decoder packages/gif/fixtures
