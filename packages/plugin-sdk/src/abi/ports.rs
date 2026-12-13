@@ -39,8 +39,19 @@ pub const SCOPED_CAPABILITIES_V3_RETAINED_V1: u64 =
 pub const CAP_RETAINED_HOST_LOOKUP_V2: u64 = 512;
 pub const SCOPED_CAPABILITIES_V3_RECOVERY_V2: u64 =
     SCOPED_CAPABILITIES_V3_RETAINED_V1 | CAP_RETAINED_HOST_LOOKUP_V2;
-pub const SCOPED_CAPABILITIES: u64 =
+pub const SCOPED_CAPABILITIES_V3_CALLBACK_AUTHORITY_V1: u64 =
     SCOPED_CAPABILITIES_V3_RECOVERY_V2 | super::CAP_CALLBACK_AUTHORITY_V1;
+/// `emit_event` carries each frame's payload bytes as they are.
+///
+/// Without it, the bytes are a JSON `ServiceEvent`, whose payload is a JSON
+/// array of numbers: encoding and parsing that cost several times the frame
+/// itself. With it the frame needs no encoding: the port is the invocation's
+/// own, so the host stamps its identity, and an empty frame is a valid empty
+/// payload. A host selects it on a version 3 table only for a guest whose
+/// descriptor declares it, so either side may predate it.
+pub const CAP_STREAM_FRAME_BYTES_V1: u64 = 8192;
+pub const SCOPED_CAPABILITIES: u64 =
+    SCOPED_CAPABILITIES_V3_CALLBACK_AUTHORITY_V1 | CAP_STREAM_FRAME_BYTES_V1;
 pub const MAX_CALLBACKS: usize = 32;
 /// Guest-wide descriptor contract for consumer refusals.
 ///
@@ -931,10 +942,20 @@ impl ServiceEventSink for NativeEventSink {
             self.ports.failed(BUSY);
             protocol(BUSY)
         })?;
-        let bytes = encode_bounded(&event).map_err(|status| {
-            self.ports.failed(status);
-            protocol(status)
-        })?;
+        let encoded;
+        let bytes = if self.ports.table.capabilities & CAP_STREAM_FRAME_BYTES_V1 == 0 {
+            encoded = encode_bounded(&event).map_err(|status| {
+                self.ports.failed(status);
+                protocol(status)
+            })?;
+            encoded.as_slice()
+        } else if event.payload.len() > MAX_BUFFER_BYTES {
+            // The same bound the encoded event had: no frame exceeds a buffer.
+            self.ports.failed(LIMIT_EXCEEDED);
+            return Err(protocol(LIMIT_EXCEEDED));
+        } else {
+            event.payload.as_slice()
+        };
         let status = unsafe {
             (self.ports.table.emit_event)(self.ports.table.handle, bytes.as_ptr(), bytes.len())
         };

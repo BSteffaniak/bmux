@@ -2349,6 +2349,7 @@ impl LoadedExecution {
         let table = if matches!(self.backend, ExecutionBackend::Dynamic { .. }) {
             Some(
                 ports::HostPorts::new(invocation.clone(), Some(context.events.clone()), host)
+                    .with_frame_bytes(descriptor_capabilities(&self.backend), &call.invocation_id)
                     .with_callback(callback)
                     .with_retained_execution(self.retained_execution()?)
                     .install_for(artifact_version(&self.backend), kernel)?,
@@ -3820,6 +3821,15 @@ fn reject_executable_context(present: bool) -> Result<()> {
         Ok(())
     }
 }
+/// The guest contracts a dynamic library's descriptor declares; none for a
+/// bundled plugin.
+fn descriptor_capabilities(backend: &ExecutionBackend) -> u64 {
+    match backend {
+        ExecutionBackend::Dynamic { artifact, .. } => artifact.descriptor.capabilities,
+        ExecutionBackend::Static(_) => 0,
+    }
+}
+
 fn artifact_version(backend: &ExecutionBackend) -> u32 {
     match backend {
         ExecutionBackend::Dynamic { artifact, .. } => artifact.descriptor.version,

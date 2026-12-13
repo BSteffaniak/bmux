@@ -63,6 +63,10 @@ pub(super) struct HostPorts {
     activation: Option<bmux_plugin_runtime::ActivationScope>,
     activation_host: Option<bmux_plugin_sdk::PluginHostServices>,
     native_v3: std::sync::atomic::AtomicBool,
+    /// The guest declared [`abi::CAP_STREAM_FRAME_BYTES_V1`]: its version 3
+    /// tables select it, and their `emit_event` bytes are a frame of this
+    /// invocation.
+    frame_bytes: Option<bmux_plugin_sdk::PluginInvocationId>,
     invocation: InvocationScope,
     events: Option<ServiceEventSinkHandle>,
     host: Option<BoundHostServicePort>,
@@ -96,6 +100,7 @@ impl HostPorts {
             activation: None,
             activation_host: None,
             native_v3: std::sync::atomic::AtomicBool::new(false),
+            frame_bytes: None,
             invocation,
             events,
             host,
@@ -152,6 +157,7 @@ impl HostPorts {
         owned.activation.clone_from(&self.activation);
         owned.activation_host.clone_from(&self.activation_host);
         owned.async_activation = self.async_activation;
+        owned.frame_bytes.clone_from(&self.frame_bytes);
         owned.owned_entry = Some(entry);
         owned
             .state
@@ -185,6 +191,21 @@ impl HostPorts {
         Arc::get_mut(&mut self)
             .expect("unpublished port has one owner")
             .retained_execution = execution;
+        self
+    }
+
+    /// Select raw event frames ([`abi::CAP_STREAM_FRAME_BYTES_V1`]) of
+    /// invocation `identity` on this port's version 3 tables when the
+    /// guest's descriptor declares them.
+    pub(super) fn with_frame_bytes(
+        mut self: Arc<Self>,
+        descriptor_capabilities: u64,
+        identity: &bmux_plugin_sdk::PluginInvocationId,
+    ) -> Arc<Self> {
+        Arc::get_mut(&mut self)
+            .expect("unpublished port has one owner")
+            .frame_bytes = (descriptor_capabilities & abi::CAP_STREAM_FRAME_BYTES_V1 != 0)
+            .then(|| identity.clone());
         self
     }
 
@@ -291,6 +312,9 @@ impl HostPorts {
         }
         base.size = v3_size;
         base.version = abi::PORTS_VERSION_V3;
+        if self.raw_frames().is_some() {
+            base.capabilities |= abi::CAP_STREAM_FRAME_BYTES_V1;
+        }
         if self.async_activation {
             base.capabilities |= abi::CAP_ASYNC_ACTIVATION;
         }
@@ -356,6 +380,14 @@ impl HostPorts {
             base,
             kernel_begin,
         }))
+    }
+
+    /// The invocation whose frames `emit_event` carries as raw payload bytes:
+    /// selected on this port's version 3 tables (never on version 2).
+    fn raw_frames(&self) -> Option<&bmux_plugin_sdk::PluginInvocationId> {
+        self.frame_bytes
+            .as_ref()
+            .filter(|_| self.events.is_some() && self.native_v3.load(Ordering::Acquire))
     }
 
     const fn capabilities(&self) -> u64 {
@@ -506,8 +538,16 @@ unsafe extern "C" fn emit_event(handle: u64, bytes: *const u8, length: usize) ->
             return Err(failure("native callback is closed"));
         }
         drop(state);
-        let event = serde_json::from_slice(unsafe { borrowed(bytes, length) }?)
-            .map_err(|e| failure(e.to_string()))?;
+        let bytes = unsafe { borrowed(bytes, length) }?;
+        // A raw frame belongs to this port's own invocation.
+        let event = if let Some(identity) = port.raw_frames() {
+            bmux_plugin_sdk::ServiceEvent {
+                invocation_id: identity.clone(),
+                payload: bytes.to_vec(),
+            }
+        } else {
+            serde_json::from_slice(bytes).map_err(|e| failure(e.to_string()))?
+        };
         let events = port
             .events
             .as_ref()

@@ -355,7 +355,9 @@ handle:u64`
 and these `unsafe extern "C"` function pointers:
 
 - `retain/release(handle:u64) -> i32`;
-- `emit_event(handle:u64, data:*const u8, len:usize) -> i32`;
+- `emit_event(handle:u64, data:*const u8, len:usize) -> i32` (a JSON
+  `ServiceEvent`, or the frame's payload bytes alone on a version 3 table
+  selecting `CAP_STREAM_FRAME_BYTES_V1 = 8192`);
 - `host_begin(handle:u64, request:*const NativeHostRequest, child:*mut u64) -> i32`;
 - `host_read(handle:u64, child:u64, out:*mut u8, cap:usize, len:*mut usize) -> i32`;
 - `host_ack(handle:u64, child:u64) -> i32`;

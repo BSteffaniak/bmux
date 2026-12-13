@@ -837,6 +837,11 @@ the host returns it only when the frame reached the consumer's sink and the
 sink returned an error. Every other delivery error (a closed or malformed
 port, a panicking sink) stays `FAILED`/`PANICKED`, which retires the
 instance; neither status ever implies the frame was delivered.
+A dylib provider's frames cross that port as they are: a guest declaring
+`CAP_STREAM_FRAME_BYTES_V1` gets it selected on its version 3 tables, and
+`emit_event` then carries the payload bytes alone (the port names the
+invocation) instead of a JSON `ServiceEvent`, whose payload is an array of
+numbers. When either side predates it, frames stay JSON.
 Unsupported hosts reject the call; nothing falls back to a unary dispatch.
 
 ## Packaging without wrapper crates

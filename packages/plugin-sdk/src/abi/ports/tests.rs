@@ -1046,3 +1046,65 @@ fn emit_status_maps_consumer_refusal_to_a_call_error_and_failure_to_the_port() {
         assert_eq!(counts.releases.load(Ordering::SeqCst), 1);
     }
 }
+
+#[test]
+fn a_selected_frame_bytes_table_carries_the_payload_and_others_the_encoded_event() {
+    static SEEN: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+    unsafe extern "C" fn record(_: u64, bytes: *const u8, length: usize) -> AbiStatus {
+        let bytes = if length == 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec()
+        };
+        SEEN.lock().unwrap().push(bytes);
+        OK
+    }
+    unsafe extern "C" fn unsupported(_: u64, _: *const u8, _: usize, _: *mut u64) -> AbiStatus {
+        UNSUPPORTED
+    }
+    // A table contract the guest declares, selected per invocation.
+    assert_ne!(CAP_STREAM_FRAME_BYTES_V1 & SCOPED_CAPABILITIES, 0);
+    assert_eq!(CAP_STREAM_FRAME_BYTES_V1 & SCOPED_CAPABILITIES_V2, 0);
+    for (selected, payload) in [(true, vec![7; 3]), (true, Vec::new()), (false, vec![7; 3])] {
+        let counts = FixtureCounts::default();
+        let mut base = table(&counts);
+        base.emit_event = record;
+        let v3 = NativeInvocationPortsV3 {
+            base: NativeInvocationPorts {
+                version: PORTS_VERSION_V3,
+                size: u32::try_from(std::mem::size_of::<NativeInvocationPortsV3>()).unwrap(),
+                capabilities: CAP_STREAM_EVENTS
+                    | if selected {
+                        CAP_STREAM_FRAME_BYTES_V1
+                    } else {
+                        0
+                    },
+                ..base
+            },
+            kernel_begin: unsupported,
+        };
+        let ports = unsafe { InvocationPorts::acquire(&raw const v3.base) }.unwrap();
+        let invocation_id = crate::PluginInvocationId::new();
+        let sink = NativeEventSink {
+            ports: Arc::clone(&ports),
+            invocation_id: invocation_id.clone(),
+        };
+        let event = crate::ServiceEvent {
+            invocation_id,
+            payload: payload.clone(),
+        };
+        let encoded = serde_json::to_vec(&event).unwrap();
+        sink.emit_event(event).unwrap();
+        let seen = SEEN.lock().unwrap().pop().unwrap();
+        assert_eq!(seen, if selected { payload } else { encoded });
+        assert_eq!(ports.close_and_drain(), Ok(()));
+    }
+    // The bit is a version 3 contract: a version 2 table carrying it is refused.
+    let counts = FixtureCounts::default();
+    let mut v2 = table(&counts);
+    v2.capabilities |= CAP_STREAM_FRAME_BYTES_V1;
+    assert_eq!(
+        unsafe { InvocationPorts::acquire(&raw const v2) }.err(),
+        Some(UNSUPPORTED)
+    );
+}

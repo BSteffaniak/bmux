@@ -221,7 +221,7 @@ mod native {
     /// Advertises a bit beyond every guest contract this host understands.
     pub(super) static UNKNOWN: abi::NativePluginDescriptorV3HostWakeV1 = descriptor(
         abi::NATIVE_DESCRIPTOR_SIZE_HOST_WAKE_V1,
-        abi::DESCRIPTOR_CAPABILITIES | (abi::CAP_STREAM_REFUSAL_V1 << 1),
+        abi::DESCRIPTOR_CAPABILITIES | (abi::CAP_STREAM_FRAME_BYTES_V1 << 1),
     );
 }
 

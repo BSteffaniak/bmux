@@ -1297,3 +1297,86 @@ async fn activation_port_call_in_the_settlement_window_never_holds_setup_open() 
     HostPorts::retire(&table).unwrap();
     activation.close().unwrap();
 }
+
+#[test]
+fn raw_frames_are_selected_on_v3_tables_of_declaring_guests_only() {
+    struct Sink(Arc<Mutex<Vec<bmux_plugin_sdk::ServiceEvent>>>);
+    impl bmux_plugin_sdk::ServiceEventSink for Sink {
+        fn emit_event(&self, event: bmux_plugin_sdk::ServiceEvent) -> Result<()> {
+            self.0.lock().unwrap().push(event);
+            Ok(())
+        }
+    }
+    let identity = bmux_plugin_sdk::PluginInvocationId::new();
+    for (version, declared) in [
+        (abi::ABI_VERSION, true),
+        (abi::ABI_VERSION, false),
+        (abi::ABI_VERSION_V2, true),
+    ] {
+        let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+            switchy_uuid::Uuid::from_u128(35),
+        ));
+        let activation = instance
+            .begin_activation(PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        activation.mark_active().unwrap();
+        let invocation = activation.begin_invocation().unwrap();
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let declared_capabilities = if declared {
+            abi::DESCRIPTOR_CAPABILITIES
+        } else {
+            abi::DESCRIPTOR_CAPABILITIES & !abi::CAP_STREAM_FRAME_BYTES_V1
+        };
+        let table = HostPorts::new(
+            invocation,
+            Some(ServiceEventSinkHandle::new(Sink(delivered.clone()))),
+            None,
+        )
+        .with_frame_bytes(declared_capabilities, &identity)
+        .install_for(version, None)
+        .unwrap();
+        let raw = version == abi::ABI_VERSION && declared;
+        assert_eq!(
+            table.capabilities & abi::CAP_STREAM_FRAME_BYTES_V1 != 0,
+            raw,
+            "version {version}, declared {declared}"
+        );
+        assert_eq!(unsafe { (table.retain)(table.handle) }, abi::OK);
+        let payload = vec![b'{'; 3];
+        let bytes = if raw {
+            payload.clone()
+        } else {
+            serde_json::to_vec(&bmux_plugin_sdk::ServiceEvent {
+                invocation_id: identity.clone(),
+                payload: payload.clone(),
+            })
+            .unwrap()
+        };
+        let emit =
+            |bytes: &[u8]| unsafe { (table.emit_event)(table.handle, bytes.as_ptr(), bytes.len()) };
+        assert_eq!(emit(&bytes), abi::OK);
+        if raw {
+            // An empty frame is an empty payload, not a malformed event.
+            assert_eq!(emit(&[]), abi::OK);
+        }
+        let delivered = std::mem::take(&mut *delivered.lock().unwrap());
+        let mut expected = vec![payload];
+        if raw {
+            expected.push(Vec::new());
+        }
+        assert_eq!(
+            delivered
+                .iter()
+                .map(|event| event.payload.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(
+            delivered
+                .iter()
+                .all(|event| event.invocation_id == identity)
+        );
+        assert_eq!(unsafe { (table.release)(table.handle) }, abi::OK);
+        HostPorts::retire(&table).unwrap();
+    }
+}
