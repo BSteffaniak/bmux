@@ -377,7 +377,7 @@ mod tests {
         .expect("every manifest command has a generated handler");
     }
 
-    fn test_context(command: &str, arguments: Vec<String>) -> NativeCommandContext {
+    pub fn test_context(command: &str, arguments: Vec<String>) -> NativeCommandContext {
         NativeCommandContext {
             plugin_id: "bmux.plugin_cli".to_string(),
             command: command.to_string(),

@@ -375,6 +375,11 @@ fn check_plugin_manifest_readiness(
     findings: &mut Vec<DoctorFinding>,
 ) {
     let Some(record) = manifest_index.get(&plugin.id) else {
+        // A bundled plugin's manifest is generated from its BPDL package and
+        // compiled into the host with it; no plugin root holds a copy.
+        if plugin.bundled_static {
+            return;
+        }
         findings.push(DoctorFinding::error(
             "manifest_missing",
             format!(
@@ -601,9 +606,25 @@ fn command_is_executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        doctor_failure_notes, doctor_next_steps, filter_doctor_findings, parse_option_value,
+        check_plugin_manifest_readiness, doctor_failure_notes, doctor_next_steps,
+        filter_doctor_findings, parse_option_value,
     };
     use crate::{DoctorFinding, DoctorSeverity, PluginDoctorReport};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn only_a_plugin_outside_the_host_needs_a_manifest_on_disk() {
+        let context = crate::tests::test_context("doctor", Vec::new());
+        // `bmux.example` is bundled: its manifest is compiled into the host.
+        let mut plugin = context.registered_plugins[0].clone();
+        let mut findings = Vec::new();
+        check_plugin_manifest_readiness(&plugin, &BTreeMap::new(), &context, &mut findings);
+        assert!(findings.is_empty(), "{findings:?}");
+        plugin.bundled_static = false;
+        check_plugin_manifest_readiness(&plugin, &BTreeMap::new(), &context, &mut findings);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].code, "manifest_missing");
+    }
 
     fn test_doctor_report(
         strict_mode: bool,
