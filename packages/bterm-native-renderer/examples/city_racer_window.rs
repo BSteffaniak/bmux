@@ -9,7 +9,8 @@
 //! `m` the map, `p` or Esc pauses, `q` quits); the window reports key releases, so holds are
 //! exact. Flags: `--cells` (half-block cells only, as a terminal shows), `--density WxH`
 //! (pixels per cell of the view; by default the window's cell size, scaled down to at most
-//! `--budget` pixels, two million by default), `--fps N`, `--seed N`, `--free`, `--stats`.
+//! `--budget` pixels, a million by default, since the view is drawn on the CPU), `--fps N`,
+//! `--seed N`, `--free`, `--stats`.
 
 // The game and its front end are the terminal example's; this window uses part of them, and
 // their lints are checked where they are compiled as that example.
@@ -299,7 +300,7 @@ fn parse<T: std::str::FromStr>(flag: &str, value: Option<String>) -> Result<T, S
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = Options::default();
     let mut density = None;
-    let mut budget = 2_000_000;
+    let mut budget = 1_000_000;
     let mut cells_only = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {

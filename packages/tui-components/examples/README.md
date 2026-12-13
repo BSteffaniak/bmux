@@ -405,10 +405,27 @@ terminals report only presses and auto-repeats, so a key counts as held for a
 moment after each one: it works, a little less precisely. Flags: `--fps N`
 (frame rate, default 30; the simulation always steps at 60 Hz), `--seed N`,
 `--free` or `--race`, `--rivals N`, `--laps N`, `--xterm256` or `--dither`
-(the 256-colour palette, plain or dithered), `--stats` (frame timings in the
-HUD), and `--headless [steps]`, which runs the game core with a scripted
-driver and prints a summary and step times instead of opening the terminal
-(in the world the other flags choose; it builds with the same features).
+(the 256-colour palette, plain or dithered while the view stands still;
+`--dither-always` dithers a moving view too, at three to four times the
+output), `--quantize N` (colour channels rounded to multiples of N, 4 by
+default; 0 for exact colours), `--hold N` (a cell keeps its colours while they
+move less than N per channel), `--cells` (half-block cells even where the
+presenter draws pixels), `--stats` (frame timings in the HUD), and
+`--headless [steps]`, which runs the game core with a scripted driver and
+prints a summary and step times instead of opening the terminal (in the world
+the other flags choose; it builds with the same features).
+
+In a bterm window the same game is drawn at full resolution: the renderer
+draws pictures, so the racer draws its view again at the window's pixel
+density and shows it as an image over the half-block cells (which stay the
+fallback and what the pointer hits):
+
+```sh
+cargo run --release -p bterm_native_renderer --example city_racer_window
+```
+
+(`--cells` shows the cells only, `--density WxH` sets the pixels per cell,
+`--budget N` the most pixels the view is drawn with, a million by default.)
 
 It demonstrates:
 
@@ -418,7 +435,8 @@ It demonstrates:
   colour), static items are bucketed in a `UniformGrid` and submitted nearest
   first, cars are instances of one mesh per body tinted by their paint (a
   damaged car darkens and sags), with steered wheels and brake lights; linear
-  fog into a sky gradient; one reused frame buffer;
+  fog into a sky gradient; one reused frame buffer; past 142 m buildings are
+  drawn as plain boxes and roads without markings, past 130 m cars as boxes;
 - a fixed 60 Hz simulation accumulated from the presentation clock (a keyed
   runtime timer), drawn at a capped frame rate and interpolated between steps;
 - a spring-damped chase camera whose field of view widens with speed, a hood
@@ -435,7 +453,9 @@ It demonstrates:
 `tests/city_racer_frames.rs` drives the real front end
 (`examples/city_racer/racer/`) with scripted keys and a fixed clock: it
 snapshots the start screen, driving behind the chase camera, the moment of a
-crash, the pause menu, the race results and an 80 x 24 terminal; races a
+crash, the pause menu, the race results and an 80 x 24 terminal; checks the
+full-resolution image a pixel presenter gets and that a still view repaints
+nothing; races a
 scripted driver (pressing and releasing keys) to the finish twice and checks
 both runs end in the same state; and checks how presses, repeats and releases
 become held controls. `city_racer/README.md` describes the game core.

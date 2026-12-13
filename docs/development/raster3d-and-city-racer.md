@@ -21,7 +21,10 @@ of the example that motivates it, an original driving game set in a generated ci
   `README.md`.
 - **R4** (the playable example): done; see [R4 results](#r4-results) and
   [R4 measurements](#r4-measurements).
-- **R5 and R6**: planned; see [City racer plan](#city-racer-plan).
+- **R5** (performance and presenters): done; see
+  [Full resolution on pixel presenters (R5)](#full-resolution-on-pixel-presenters-r5),
+  [R5 results](#r5-results) and [R5 measurements](#r5-measurements).
+- **R6**: planned; see [City racer plan](#city-racer-plan).
 
 ## Purpose and scope
 
@@ -59,8 +62,19 @@ middle), so a world surface's cell lands on exactly the two pixels under it.
 **Palettes.** `PaintOptions::palette` chooses true colour (default) or the xterm 256-colour cube
 and grey ramp (indices 16 to 255, which terminals do not redefine), mapped arithmetically per
 channel, never by searching. With `dither`, an ordered 4 × 4 Bayer threshold is added per pixel
-before quantizing, so gradients (fog, Gouraud shading) band less. Quantizing happens only at
-paint time; the buffer always holds true colour.
+before quantizing, so gradients (fog, Gouraud shading) band less. The threshold is anchored to
+the screen and depends on nothing else, so a buffer that does not change paints the same cells
+every frame. `PaintOptions::quantize` rounds each channel to a multiple of a step first (`0`, the
+default, leaves colours exact). Quantizing happens only at paint time; the buffer always holds
+true colour.
+
+**Holding colours.** `ColorHold` (caller-owned, opt-in) remembers the two colours each cell
+showed last; `FrameBuffer::paint_held` (or `ColorHold::hold` in a caller's own paint loop) keeps
+them while both new pixels stay within a threshold per channel of them, so a cell whose shading
+drifts by a step or two is not rewritten. A held cell is never farther than the threshold from
+the scene. It helps a slowly changing view; a moving one changes most cells by more than any
+threshold that keeps the look, and holding breaks runs of equal colours that would have shared
+their escape sequences (see [R5 measurements](#r5-measurements)).
 
 ## API
 
@@ -87,8 +101,10 @@ camera and vectors):
   (multiplied into every colour), so one car mesh draws every car.
 - **The view.** `View::new(&camera, cells, cell_aspect)` is the pixel lens plus the frustum's
   planes in camera space; `None` when the camera has no basis or the viewport is empty (nothing
-  is drawn, as in F8). `View::sphere_visible` and `View::box_visible` test bounds against the
-  frustum.
+  is drawn, as in F8). `View::with_density(.., [dx, dy])` is the same view at `dx × dy` pixels
+  per cell (`View::new` is `[1, 2]`), for a presenter that shows pixels (see
+  [Full resolution on pixel presenters (R5)](#full-resolution-on-pixel-presenters-r5)).
+  `View::sphere_visible` and `View::box_visible` test bounds against the frustum.
 - **The environment.** `Environment`: the sky colour, a `DirectionalLight` (direction toward
   the scene, colour), an ambient level, and `Fog` (`None`, `Linear { start, end }` or
   `Exponential { density }`, in view depth).
@@ -102,7 +118,11 @@ camera and vectors):
   `RasterStats` counts instances culled and drawn, triangles submitted, clipped, culled and
   rasterized, and pixels written.
 - **Output.** `FrameBuffer::paint(cx, x, y, &options)` paints the buffer with its top-left
-  cell at local `(x, y)`; `FrameBuffer::cell` gives one cell's glyph and style.
+  cell at local `(x, y)` (`paint_held` through a `ColorHold`); `FrameBuffer::cell` gives one
+  cell's glyph and style. `FrameBuffer::image_payload` (or `image_payload_with`, colouring
+  uncovered pixels by row) is the buffer as RGB pixels and `FrameBuffer::image` the image
+  contribution showing it over an area of cells; `FrameBuffer::resize_pixels` sizes a buffer
+  for a view of any density.
   `FrameBuffer::pixel`, `depth` and `digest` read it back (for tests and for picking: the depth
   under a cell is what a pointer hits). `xterm_256` is the palette's arithmetic quantizer.
 - **Textures.** `Texture` is a grid of texels, each a colour or transparent:
@@ -269,12 +289,48 @@ wheel and keys going to the focused surface are the world's rules, unchanged.
 
 ## Full resolution on pixel presenters (R5)
 
-A presenter that declared the F7 pixel path (bterm's window, the web presenter) can show the
-buffer itself rather than its half-block cells: the application paints the cells as usual (they
-stay the fallback and the interaction authority) and stages the buffer as an image contribution
-over the same area, rendered at the presenter's pixel size. R5 adds a `FrameBuffer::render_at`
-path that draws the same scene at a chosen pixel size (for example 8 × 16 pixels per cell) and
-measures it; nothing about the scene or the game changes.
+A presenter that draws pictures (F7: bterm's window, the web presenter) shows pixels, so a 3D
+view need not be limited to two pixels per cell there. The route follows F7's split between
+what every presenter gets and what a pixel presenter adds:
+
+1. The application paints the half-block cells of the two-pixel-per-cell render as always.
+   They are what a cell presenter (a terminal, a remote peer that declared nothing) shows, and
+   the one authority for hit regions, focus and selection, as F7 requires of fallback cells.
+2. When `PaintCx::picture_capabilities().draws_pictures()` (the frame's presenter declared
+   pictures; never sniffed), it draws the same scene again through
+   `View::with_density(camera, cells, aspect, [dx, dy])`, the same lens at `dx × dy` pixels per
+   cell, and pushes `FrameBuffer::image(key, buffer.image_payload(), area)`: an image
+   contribution (`ImageLifecycle::Frame`, `ImageFit::Stretch`) over the view's cells, RGB
+   pixels at the chosen density. The presenter scales it to its own cell size.
+3. Whatever is painted over the view afterwards (a HUD, a menu) occludes the image over its
+   area (`PaintCx::occlude_images`), since images are shown above the cells; the image scene
+   then keeps only the image's visible parts.
+
+An image rather than a native picture: an F7 native draw carries a picture of cells drawn through
+a projection, so a scene at pixel resolution would have to be a picture of one cell per pixel,
+far beyond the texture bounds, where an image is exactly a grid of pixels over cells. The view
+at the presenter's resolution is a second render; the half-block render stays exactly what a
+terminal shows (every snapshot, digest and hit test unchanged), and a frame for a cell presenter
+draws nothing more (the capability test is one byte).
+
+The density is the application's choice: the presenter's cell size where it knows it, capped by
+what it can afford to draw on the CPU (the city racer window scales its density down to a pixel
+budget). A cell of 8 × 16 pixels at 200 × 60 cells is 1.5 million pixels, sixty-four times the
+half-block buffer.
+
+**bterm.** Images used to go through the renderer's 4096-pixel atlas, shared with the glyphs:
+a 1600 × 960 view each frame filled it within a few frames, and every few frames one failed and
+was dropped while the atlas reset. An image of more than 512 × 512 pixels now has a texture of
+its own (`gpu::streams_image`): reused while its payload is unchanged, rewritten in place when a
+same-sized image replaces it (a view redrawn every frame), and drawn through the picture
+pipeline with linear filtering at its own resolution; up to four are kept, and more in one
+frame fall back to the atlas. `large_images_show_a_view_at_pixel_resolution` draws a raster3d
+view at the offscreen window's cell size, stages it over its cells and checks every frame pixel
+against the image's texels around the point it samples, that single cells show more than the
+two colours a half block can, and that the next frame's view rewrites the same texture.
+
+**The web presenter.** Not changed: it draws image contributions with its existing image path,
+but whether a browser viewer gets the view at full resolution through it was not checked in R5.
 
 ## Determinism
 
@@ -460,6 +516,123 @@ writes about 4 bytes per cell (runs of equal colours share their escape sequence
 256-colour palette writes a third less, and dithering, which makes neighbouring cells differ,
 writes three to four times as much. At 30 fps a true-colour view is about 1.4 MB/s.
 
+## R5 results
+
+- **Pixel path** (`raster3d`, the racer, bterm): `View::with_density`,
+  `FrameBuffer::resize_pixels`, `image_payload`, `image_payload_with` and `image`, as described
+  in [Full resolution on pixel presenters (R5)](#full-resolution-on-pixel-presenters-r5). The
+  racer's `Options::pixel_density` (8 × 16 by default; `--cells` clears it) is used whenever the
+  frame's presenter draws pictures: `Scene3d::render_pixels` draws the frame again at that
+  density into a second buffer, its sky the same gradient, and the HUD, minimap, banners, stats
+  line, key help and menus record the rectangles they cover so the image is occluded there.
+  `bterm_native_renderer`'s `city_racer_window` example plays the game in a bterm window: its
+  renderer declares pictures, so the view is drawn at the window's cell size (scaled down to a
+  pixel budget, a million pixels by default) and shown from its own texture; key releases are
+  exact, focus loss releases every key.
+- **Output** (`raster3d`, the racer): `PaintOptions::quantize` and `ColorHold` (above), and in
+  the racer `Options::quantize` (4 by default), `Options::hold` (off) and, for the dithered
+  256-colour palette, dithering only while the camera stands still (`--dither-always` dithers in
+  motion too). The default changed from exact true colour to true colour quantized to 4: at
+  most two levels from the scene, about 5% less output while driving. Holding colours made a
+  driving frame larger, so it stays off (see [R5 measurements](#r5-measurements)).
+- **Level of detail** (the racer): each block and road also has a far mesh, drawn when its
+  centre lies past 40% of the fog (142 m): each building one box (its shopfront band, then the
+  blend of its wall and window colours, its roof and plant room), each road its asphalt without
+  markings. Cars past 130 m are one box of their size and paint, and cars past the fog's end
+  are not drawn (they showed as fog colour against the sky's gradient). The draw distance was
+  already the fog's end (the grid's query).
+- **Benchmark**: perf-render's `racer` bench (`tests/city_racer_bench.rs`; see
+  [render performance](render-performance.md)), with the macOS baseline committed.
+
+| Area | Tests |
+| --- | --- |
+| Density | `raster3d::tests::denser_views_show_the_same_scene` (`View::new` is a density of `[1, 2]`; a view at 4 × 8 projects every point to the half-block view's position times the density; a street covers the same share of the viewport at both; overflowing and zero densities give no view) |
+| Image | `raster3d::tests::a_buffer_becomes_an_image_of_its_pixels` (three bytes a pixel in row order, the sky replaced only where nothing was drawn; the contribution stretches over its area for one frame) |
+| Output | `raster3d::tests::quantizing_rounds_each_channel_to_its_step`, `a_hold_keeps_cells_that_barely_change` (held within the threshold, never farther than it from a drifting scene), `held_paints_skip_small_changes` |
+| Racer | `tests/city_racer_frames.rs`: `pixel_presenters_get_the_view_at_full_resolution` (a presenter that draws pictures gets the cells a terminal gets and the view at 8 × 16 as one image, hidden under the HUD's panels, the minimap, the key help and the pause menu; `--cells` stages nothing), `a_still_view_repaints_nothing` (true colour and the dithered palette: no cell rewritten while paused; dithering resumes once the camera stops) |
+| bterm | `native_render_tests::large_images_show_a_view_at_pixel_resolution` (above) |
+| Snapshots | The racer's six frame snapshots changed twice, on purpose: the far meshes (colours of far cells where window bands became their blend, a few half blocks where a far edge moved a pixel; the start screen most, its orbiting camera seeing much of the city from afar), then the default quantization (the style tables' colours, and half blocks whose two pixels now round to one colour became spaces). No other snapshot changed. |
+
+## R5 measurements
+
+All from `racer_frame_metrics` (see [R4 measurements](#r4-measurements); `RACER_METRICS=text`
+runs the variants whose name contains `text`): a race with 5 rivals and 40 traffic cars, driving
+at speed behind the chase camera, 144 frames after 16 warm-up frames, through a `Terminal` into
+memory. Apple M5 Pro shared with other builds (load average 10 to 20); medians in ms.
+
+**Output** (bytes per frame, median, with the 90th percentile and the largest):
+
+| Option | 200 × 60 | 120 × 40 |
+| --- | ---: | ---: |
+| True colour, exact | 45,993 (51,575, 57,106) | 23,172 (26,349, 31,018) |
+| True colour, quantized to 4 (the default) | 43,684 (49,504, 54,102) | 21,895 (25,588, 30,563) |
+| True colour, quantized to 8 | 42,131 (48,340, 53,696) | 21,056 (24,911, 30,403) |
+| True colour, hold 4 | 53,577 (59,548, 64,022) | 25,999 (30,710, 35,859) |
+| True colour, hold 8 | 53,521 (60,119, 64,406) | 25,520 (30,956, 36,131) |
+| True colour, quantized to 4, hold 6 | 48,985 (55,263, 59,733) | 23,412 (28,798, 34,014) |
+| xterm 256 | 31,506 (36,189, 40,893) | 15,180 (18,482, 22,701) |
+| xterm 256, dithered in motion | 158,581 (195,740, 239,783) | 55,675 (68,772, 87,311) |
+| xterm 256, dithered in motion, hold 8 | 158,547 (194,495, 240,255) | 55,382 (68,831, 87,546) |
+| xterm 256, dithered in motion, quantized to 8 | 158,057 (194,490, 240,372) | 55,313 (68,702, 87,428) |
+| xterm 256, dithered while still (the racer's `--dither`) | 31,509 (36,191, 40,893) | 15,181 (18,469, 22,707) |
+
+A driving view changes nearly every cell every frame, so what decides the output is how many
+neighbouring cells share their colours (a run of equal styles shares one escape sequence), not
+how many cells change. Quantizing makes more neighbours equal: 5% less at a step of 4, 8% at 8
+(where a smooth sky starts to band). Holding colours keeps each cell's own old colours, which
+breaks those runs, so a driving frame grows by 12 to 16% even though fewer cells change; it is
+for slowly changing views. Dithering costs three to five times the output because it makes
+neighbouring cells differ, not because it flickers: it is anchored to the screen, and a still
+view repaints nothing, dithered or not (`a_still_view_repaints_nothing`). Neither holding nor
+quantizing reduces it, so the racer dithers only a still view: in motion its output is the plain
+256-colour palette's, and once the camera stops the view is dithered once and then repaints
+nothing. True colour quantized to 4 is the default: it looks the same as exact colour and writes
+5% less; the 256-colour palette writes a third less again, at a visible cost.
+
+**Level of detail** (two runs each; render is the 3D scene, whole draw adds the cells, the HUD
+and the terminal's diff and output):
+
+| Size | Detail | Triangles rasterized (submitted) | Render | Whole draw |
+| --- | --- | ---: | ---: | ---: |
+| 200 × 60 | full | 9,104 (23,822) | 1.28–1.29 | 1.81–1.84 |
+| 200 × 60 | far meshes | 4,978 (16,482) | 0.81–0.88 | 1.26–1.37 |
+| 300 × 90 | full | 9,024 (23,822) | 1.45–1.80 | 2.31–2.88 |
+| 300 × 90 | far meshes | 4,910 (16,482) | 1.29–1.35 | 2.20–2.36 |
+
+42 of the 192 static items a frame draws use their far mesh; the pixels written (26,537 at
+200 × 60, 59,817 at 300 × 90) are the same, since a far box covers what the detailed building
+covered. Rasterizing 45% fewer triangles saves about a third of the render at 200 × 60; at
+300 × 90 filling the larger buffer weighs more (and the fog and paint grow with the pixels), so
+the saving is smaller.
+
+**Full resolution** (200 × 60, frames prepared for a presenter that draws pictures; render is
+both the half-block view and the view at the density, paint adds the image payload):
+
+| Density | Pixels | Render, full detail | Render, far meshes | Paint |
+| --- | ---: | ---: | ---: | ---: |
+| 8 × 16 | 1,536,000 | 18.4–21.6 | 16.9 | 1.2–1.3 |
+| 4 × 8 | 384,000 | 5.9–6.4 | 5.2–5.4 | 0.45 |
+
+Drawing on the CPU at a presenter's pixel size is dominated by filling, clearing and fogging
+pixels: 8 × 16 at 200 × 60 fits a 30 fps frame but not a 60 fps one, so the window scales its
+density to a pixel budget (a million pixels by default, about 11 ms by these numbers). The
+image is copied twice a frame (the buffer's bytes, then the shared payload): 9.5 MB allocated a
+frame at 8 × 16.
+
+**perf-render's `racer` bench** (macOS baseline, `docs/perf-baselines/render/racer-macos.json`;
+fixed 30 fps clock, 120 measured frames), per frame:
+
+| Scenario | `step` instructions | `draw` instructions | `draw` allocations (bytes) | Output bytes |
+| --- | ---: | ---: | ---: | ---: |
+| `racer/drive` | 0.66 M | 25.1 M | 375.6 (46,438) | 40,101 |
+| `racer/drive-dithered` | 0.66 M | 34.3 M | 375.6 (46,438) | 146,214 |
+| `racer/drive-pixels` | 0.66 M | 388 M | 463.6 (9,464,786) | 0 |
+
+The step allocates 2.2 times a frame (491 bytes: events and the ghost's samples); the draw's
+allocations are the HUD's components (their lines, layouts and pictures), the same in every
+scenario but the pixel one, which adds the image and its placement. Each scenario keeps 8 KB
+more live after its frames than after warm-up (the best lap's ghost growing).
+
 ## City racer plan
 
 An original arcade driving game in a generated city: the player's car, traffic, and collisions
@@ -484,10 +657,11 @@ track, character, artwork or music comes from an existing game. The phases:
   view, a HUD (speed, lap or checkpoint timer, minimap) painted as components over the view,
   keys through a keymap, pause, a checkpoint race through the city; frame snapshots of key
   states and a headless playthrough test.
-- **R5: performance and presenters.** Profiling at 200 × 60 and larger; near-to-far
-  submission, level of detail for far buildings, the grid tuned; the F7 pixel path so pixel
-  presenters show the scene at full resolution (see
-  [Full resolution on pixel presenters (R5)](#full-resolution-on-pixel-presenters-r5)).
+- **R5: performance and presenters** (done). Profiling at 200 × 60 and larger; level of
+  detail for far buildings and traffic; terminal output per option; the F7 pixel path so
+  pixel presenters show the scene at full resolution (see
+  [Full resolution on pixel presenters (R5)](#full-resolution-on-pixel-presenters-r5),
+  [R5 results](#r5-results) and [R5 measurements](#r5-measurements)).
 - **R6: polish.** Day and night palettes (emissive windows, headlights), weather by fog,
   particles for impacts as small billboards, sound cues left to the host, a ghost of the best
   run, accessibility (a high-contrast palette, reduced motion).
