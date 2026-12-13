@@ -4667,7 +4667,7 @@ dependencies = [
 
 [[package]]
 name = "bmux"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli",
  "bmux_client",
@@ -4685,7 +4685,7 @@ dependencies = [
 
 [[package]]
 name = "bmux-live-relay"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_test_support",
  "bmux_tui",
@@ -4703,7 +4703,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_agents_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_agents_plugin_api",
  "bmux_attach_input_protocol",
@@ -4725,7 +4725,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_agents_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -4737,7 +4737,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_appearance"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin_sdk",
  "serde",
@@ -4745,7 +4745,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_application_resurrection_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_application_resurrection_plugin_api",
  "bmux_plugin_schema_macros",
@@ -4762,7 +4762,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_application_resurrection_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -4772,14 +4772,14 @@ dependencies = [
 
 [[package]]
 name = "bmux_arrange"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "bmux_attach_image_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_test_support",
@@ -4790,7 +4790,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_attach_input_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -4807,7 +4807,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_attach_layout_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_plugin_schema_macros",
@@ -4821,7 +4821,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_attach_pipeline"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_appearance",
  "bmux_attach_image_protocol",
@@ -4853,7 +4853,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_attach_pipeline_models"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
  "switchy_uuid",
@@ -4861,7 +4861,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_attach_token_state"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin",
  "bmux_plugin_runtime",
@@ -4873,7 +4873,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_attach_view_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin_sdk",
  "serde",
@@ -4881,7 +4881,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_bench"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_example_bench_plugin",
  "bmux_plugin_sdk",
@@ -4900,7 +4900,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_bench_cli"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_bench",
  "bmux_cli_args",
@@ -4915,7 +4915,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_broadcast_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_input_protocol",
  "bmux_broadcast_plugin_api",
@@ -4956,7 +4956,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_broadcast_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -4968,14 +4968,14 @@ dependencies = [
 
 [[package]]
 name = "bmux_cell_geometry"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_unicode_segmentation",
 ]
 
 [[package]]
 name = "bmux_cli"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_agents_plugin",
  "bmux_appearance",
@@ -5110,25 +5110,25 @@ dependencies = [
 
 [[package]]
 name = "bmux_cli_args"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_terminal",
 ]
 
 [[package]]
 name = "bmux_cli_output"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_cli_schema"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
 ]
 
 [[package]]
 name = "bmux_client"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_attach_layout_protocol",
@@ -5149,7 +5149,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_client_state"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_session_models",
  "serde",
@@ -5158,7 +5158,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_clients_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_client_state",
  "bmux_clients_plugin_api",
@@ -5181,7 +5181,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_clients_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -5193,7 +5193,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_clipboard"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_raster",
  "bmux_socket_path",
@@ -5210,7 +5210,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_clipboard_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_clipboard",
  "bmux_codec",
@@ -5223,7 +5223,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_cluster_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_layout_protocol",
  "bmux_clients_plugin_api",
@@ -5259,7 +5259,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_cluster_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -5272,7 +5272,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_cluster_plugin_client"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_layout_protocol",
  "bmux_attach_pipeline",
@@ -5291,7 +5291,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_codec"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "lz4_flex 0.14.2",
  "proptest",
@@ -5303,7 +5303,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_codec_derive"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "serde",
@@ -5312,7 +5312,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_color"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "libm",
  "serde",
@@ -5321,7 +5321,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_command_palette_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_keybind",
  "bmux_plugin",
@@ -5334,7 +5334,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_config"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_config_composition",
  "bmux_config_doc",
@@ -5353,7 +5353,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_config_composition"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_toml",
  "libc",
@@ -5363,21 +5363,21 @@ dependencies = [
 
 [[package]]
 name = "bmux_config_doc"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "hyperchad_docs_config 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
 ]
 
 [[package]]
 name = "bmux_config_doc_derive"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "switchy_macro_toolkit",
 ]
 
 [[package]]
 name = "bmux_connections_admin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_config",
  "bmux_error",
@@ -5389,7 +5389,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_connections_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
  "bmux_client",
@@ -5425,7 +5425,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_connections_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -5438,7 +5438,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_context_state"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_session_models",
  "serde",
@@ -5447,7 +5447,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_contexts_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_clients_plugin_api",
  "bmux_context_state",
@@ -5469,7 +5469,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_contexts_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -5481,7 +5481,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_control_catalog_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_clients_plugin_api",
  "bmux_contexts_plugin_api",
@@ -5495,7 +5495,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_control_catalog_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -5506,7 +5506,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_decoration_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "arc-swap",
  "bmux_attach_layout_protocol",
@@ -5531,7 +5531,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_decoration_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_layout_protocol",
  "bmux_codec",
@@ -5546,7 +5546,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_decoration_plugin_renderer"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_decoration_plugin",
  "bmux_plugin",
@@ -5562,14 +5562,14 @@ dependencies = [
 
 [[package]]
 name = "bmux_deflate"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "switchy_digest",
 ]
 
 [[package]]
 name = "bmux_diagnostic_log"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "moosicbox_log_runtime",
  "serde",
@@ -5580,7 +5580,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_docs_site"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_docs_site_ui",
  "hyperchad",
@@ -5595,7 +5595,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_docs_site_ui"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli",
  "bmux_cli_args",
@@ -5616,7 +5616,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_env"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
  "bmux_error",
@@ -5627,18 +5627,18 @@ dependencies = [
 
 [[package]]
 name = "bmux_error"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_event_models"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "bmux_example_bench_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -5651,7 +5651,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_example_counter_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_example_counter_plugin_api",
  "bmux_plugin_schema_macros",
@@ -5663,7 +5663,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_example_counter_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -5674,7 +5674,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_example_io_probe_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
@@ -5685,7 +5685,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_example_native_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_output",
  "bmux_permissions_plugin_api",
@@ -5700,7 +5700,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_example_presentation_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_input_protocol",
  "bmux_codec",
@@ -5717,7 +5717,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_example_terminal_panel_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -5731,7 +5731,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_example_traced_library"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "log 0.4.35",
  "tracing",
@@ -5739,7 +5739,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_example_watcher_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_example_counter_plugin",
  "bmux_example_counter_plugin_api",
@@ -5754,7 +5754,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_feedback_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bcode_bundled_plugins",
  "bcode_session_bridge",
@@ -5784,7 +5784,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_finder_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_contexts_plugin_api",
  "bmux_plugin",
@@ -5801,7 +5801,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_fonts"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "ab_glyph",
  "fontdb",
@@ -5809,7 +5809,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_frontend_runtime"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_layout_protocol",
  "bmux_attach_pipeline",
@@ -5822,14 +5822,14 @@ dependencies = [
 
 [[package]]
 name = "bmux_gif"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "switchy_digest",
 ]
 
 [[package]]
 name = "bmux_hello_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
@@ -5839,7 +5839,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_html"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "blitz-dom",
  "blitz-html",
@@ -5860,14 +5860,14 @@ dependencies = [
 
 [[package]]
 name = "bmux_html_models"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "bmux_html_view"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_html",
@@ -5879,7 +5879,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_image"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_deflate",
@@ -5897,7 +5897,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_ipc"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_codec",
@@ -5920,11 +5920,11 @@ dependencies = [
 
 [[package]]
 name = "bmux_keybind"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_keyboard"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_test_support",
  "serde",
@@ -5932,7 +5932,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_local_terminal"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_error",
  "bmux_pty",
@@ -5941,7 +5941,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_markdown"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_mermaid_render",
@@ -5960,7 +5960,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_mermaid_render"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_fonts",
  "bmux_test_support",
@@ -5975,7 +5975,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_mobile_core"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_agents_plugin_api",
  "bmux_cli",
@@ -5998,7 +5998,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_mobile_ffi"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_frontend_runtime",
  "bmux_mobile_core",
@@ -6011,14 +6011,14 @@ dependencies = [
 
 [[package]]
 name = "bmux_named_pipe"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "bmux_pane_runtime_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_application_resurrection_plugin_api",
  "bmux_attach_image_protocol",
@@ -6074,7 +6074,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_pane_runtime_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -6087,7 +6087,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_pane_runtime_state"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_attach_layout_protocol",
@@ -6102,7 +6102,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_perf_telemetry"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -6110,7 +6110,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_perf_tools"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_client",
  "bmux_codec",
@@ -6130,7 +6130,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_performance_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
  "bmux_pane_runtime_plugin_api",
@@ -6153,7 +6153,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_performance_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -6168,7 +6168,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_performance_state"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_config",
  "serde",
@@ -6177,7 +6177,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_permissions_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_clients_plugin_api",
  "bmux_contexts_plugin_api",
@@ -6199,7 +6199,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_permissions_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -6210,7 +6210,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_playbook"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "ab_glyph",
  "bmux_appearance",
@@ -6257,7 +6257,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_playbook_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
  "bmux_error",
@@ -6274,7 +6274,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_playbook_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -6285,7 +6285,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_codec",
@@ -6313,7 +6313,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_plugin_cli_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
  "bmux_config",
@@ -6329,7 +6329,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_plugin_runtime"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "async-trait",
  "bmux_named_pipe",
@@ -6349,7 +6349,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_plugin_schema"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_toml",
@@ -6361,7 +6361,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_plugin_schema_macros"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema",
@@ -6374,7 +6374,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_plugin_sdk"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -6394,7 +6394,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_plugin_test"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin",
  "bmux_plugin_runtime",
@@ -6409,7 +6409,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_plugin_ui"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin",
  "bmux_plugin_sdk",
@@ -6422,7 +6422,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_ports_cli"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
  "bmux_ports_discovery",
@@ -6435,7 +6435,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_ports_discovery"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "libc",
  "listeners",
@@ -6444,7 +6444,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_ports_gateway"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ports_model",
  "bmux_ports_tls",
@@ -6457,7 +6457,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_ports_model"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -6467,7 +6467,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_ports_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_connections_plugin_api",
@@ -6492,7 +6492,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_ports_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_connections_plugin_api",
@@ -6506,7 +6506,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_ports_tls"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "rcgen",
  "rustls 0.23.46",
@@ -6517,7 +6517,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_presentation_scene"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "serde",
@@ -6527,7 +6527,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_presentation_state"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "serde",
@@ -6536,7 +6536,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_presenter"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_markdown",
  "bmux_raster",
@@ -6553,7 +6553,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_presenter_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_broadcast_plugin_api",
  "bmux_cli_args",
@@ -6603,7 +6603,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_presenter_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -6615,7 +6615,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_presenter_runtime"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_mermaid_render",
@@ -6639,7 +6639,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_prompt_plugin_showcase"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli",
  "bmux_client",
@@ -6656,7 +6656,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_prompt_showcase"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli",
  "bmux_client",
@@ -6672,7 +6672,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_prompted_actions_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin",
  "bmux_plugin_runtime",
@@ -6687,7 +6687,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_pty"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "libc",
  "switchy_pty",
@@ -6697,7 +6697,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_pty_conformance"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
  "bmux_pty",
@@ -6710,7 +6710,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_raster"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_deflate",
  "bmux_gif",
@@ -6721,7 +6721,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_recording_bootstrap"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_config",
  "bmux_recording_plugin_api",
@@ -6730,7 +6730,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_recording_bridge"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -6747,7 +6747,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_recording_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "ab_glyph",
  "bmux_attach_pipeline",
@@ -6791,7 +6791,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_recording_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -6808,7 +6808,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_recording_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_codec",
@@ -6819,7 +6819,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_recording_runtime"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_recording_protocol",
@@ -6829,7 +6829,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_remote_transport"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "async-trait",
  "bmux_error",
@@ -6855,11 +6855,11 @@ dependencies = [
 
 [[package]]
 name = "bmux_replay_marker"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_sandbox_harness"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_client",
  "bmux_config",
@@ -6872,7 +6872,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_scene_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
@@ -6883,14 +6883,14 @@ dependencies = [
 
 [[package]]
 name = "bmux_scene_protocol_render"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_scene_protocol",
 ]
 
 [[package]]
 name = "bmux_server"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_attach_token_state",
@@ -6917,7 +6917,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_session_models"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
  "switchy_uuid",
@@ -6925,7 +6925,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_session_state"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_error",
  "bmux_session_models",
@@ -6934,7 +6934,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_session_terminal"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_client",
  "bmux_error",
@@ -6950,7 +6950,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_sessions_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_contexts_plugin_api",
  "bmux_error",
@@ -6974,7 +6974,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_sessions_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -6986,7 +6986,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_share_relay"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "async-trait",
  "bmux_cli_args",
@@ -7005,7 +7005,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_sidebar_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_appearance",
  "bmux_attach_input_protocol",
@@ -7032,7 +7032,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_simvar_tui"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_color",
  "bmux_keyboard",
@@ -7045,7 +7045,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_slots"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_toml",
  "serde",
@@ -7056,7 +7056,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_snapshot_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
  "bmux_contexts_plugin_api",
@@ -7079,7 +7079,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_snapshot_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_client_state",
  "bmux_codec",
@@ -7101,14 +7101,14 @@ dependencies = [
 
 [[package]]
 name = "bmux_snapshot_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "bmux_snapshot_runtime"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin_sdk",
  "bmux_snapshot_protocol",
@@ -7118,7 +7118,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_socket_path"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_test_tmp",
  "libc",
@@ -7127,7 +7127,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_syntax_render"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_tui",
  "syntect",
@@ -7136,7 +7136,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_tab_bar_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_input_protocol",
  "bmux_attach_view_protocol",
@@ -7168,7 +7168,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_tab_bar_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -7181,7 +7181,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_tabs_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_agents_plugin_api",
  "bmux_attach_input_protocol",
@@ -7218,7 +7218,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_tabs_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -7230,7 +7230,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_terminal"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_keyboard",
  "libc",
@@ -7240,7 +7240,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_terminal_grid"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_codec",
@@ -7258,7 +7258,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_terminal_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -7267,7 +7267,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_test_support"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_test_tmp",
  "bmux_toml",
@@ -7277,11 +7277,11 @@ dependencies = [
 
 [[package]]
 name = "bmux_test_tmp"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_text_edit"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_keyboard",
@@ -7294,7 +7294,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_theme_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_appearance",
  "bmux_clients_plugin_api",
@@ -7324,7 +7324,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_theme_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -7336,7 +7336,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_toml"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -7344,7 +7344,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_tui"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_color",
@@ -7367,7 +7367,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_tui_components"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_arrange",
  "bmux_bench",
@@ -7389,7 +7389,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_tui_components_gallery"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_error",
  "bmux_keyboard",
@@ -7402,7 +7402,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_tui_components_inputs"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_error",
  "bmux_keyboard",
@@ -7414,7 +7414,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_tui_components_layout_playground"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_error",
  "bmux_keyboard",
@@ -7424,7 +7424,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_tui_components_navigation"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_error",
  "bmux_keyboard",
@@ -7434,7 +7434,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_tui_runtime"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_image",
  "bmux_keyboard",
@@ -7450,11 +7450,11 @@ dependencies = [
 
 [[package]]
 name = "bmux_unicode_segmentation"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_visual_adapters_plugin_renderer"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin",
  "switchy_log",
@@ -7463,7 +7463,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_web_host"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_deflate",
  "bmux_error",
@@ -7488,7 +7488,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_web_renderer"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_codec",
@@ -7505,11 +7505,11 @@ dependencies = [
 
 [[package]]
 name = "bmux_wipe"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_workspaces_plugin"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_clients_plugin_api",
  "bmux_contexts_plugin_api",
@@ -7529,7 +7529,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_workspaces_plugin_api"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -7645,7 +7645,7 @@ dependencies = [
 
 [[package]]
 name = "bterm"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_pipeline",
  "bmux_cli",
@@ -7676,7 +7676,7 @@ dependencies = [
 
 [[package]]
 name = "bterm_native_platform"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -7690,7 +7690,7 @@ dependencies = [
 
 [[package]]
 name = "bterm_native_renderer"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_color",
  "bmux_fonts",
@@ -11383,7 +11383,7 @@ dependencies = [
 [[package]]
 name = "hyperchad_actions"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "hyperchad_color",
  "hyperchad_transformer_models",
@@ -11419,7 +11419,7 @@ dependencies = [
 [[package]]
 name = "hyperchad_color"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "color-hex",
  "log 0.4.35",
@@ -11437,7 +11437,7 @@ checksum = "80ee8dcabbadc4107bff1e8006241f9640d5cca4b0b2cadfe3daf434bc54b563"
 [[package]]
 name = "hyperchad_docs_config"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 
 [[package]]
 name = "hyperchad_docs_config_derive"
@@ -11482,7 +11482,7 @@ dependencies = [
 [[package]]
 name = "hyperchad_markdown"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "hyperchad_color",
  "hyperchad_transformer",
@@ -11719,7 +11719,7 @@ dependencies = [
 [[package]]
 name = "hyperchad_transformer"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "html-escape 0.3.1",
  "hyperchad_actions",
@@ -11740,7 +11740,7 @@ dependencies = [
 [[package]]
 name = "hyperchad_transformer_models"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "libm",
  "serde",
@@ -13665,7 +13665,7 @@ dependencies = [
 [[package]]
 name = "moosicbox_arb"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "proptest",
  "serde_json",
@@ -13684,7 +13684,7 @@ dependencies = [
 [[package]]
 name = "moosicbox_assert"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "colored",
  "moosicbox_env_utils 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -13699,7 +13699,7 @@ checksum = "383e770f24b3e65b8507db421f6ad849f1df01f215e74d6260086c5533dcfcde"
 [[package]]
 name = "moosicbox_env_utils"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 
 [[package]]
 name = "moosicbox_json_utils"
@@ -13717,7 +13717,7 @@ dependencies = [
 [[package]]
 name = "moosicbox_log_runtime"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "switchy_error_derive",
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -13780,7 +13780,7 @@ dependencies = [
 [[package]]
 name = "moosicbox_profiles"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
 ]
@@ -14136,7 +14136,7 @@ dependencies = [
  "pin-project-lite",
  "rustc-hash 2.1.3",
  "rustls 0.23.46",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
@@ -14180,7 +14180,7 @@ checksum = "716df6621d528211d75608903c0dd54bee78745444cdcbb791bcfbc55717a29f"
 dependencies = [
  "cfg_aliases",
  "libc",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -16090,7 +16090,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.12.1",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -16225,7 +16225,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash 2.1.3",
  "rustls 0.23.46",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -16264,7 +16264,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -19796,7 +19796,7 @@ dependencies = [
 [[package]]
 name = "switchy"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_async_macros 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -19849,7 +19849,7 @@ dependencies = [
 [[package]]
 name = "switchy_async"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "flume",
  "futures 0.3.34",
@@ -19894,7 +19894,7 @@ dependencies = [
 [[package]]
 name = "switchy_async_macros"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "switchy_macro_toolkit",
 ]
@@ -19940,7 +19940,7 @@ dependencies = [
 [[package]]
 name = "switchy_database"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -19973,7 +19973,7 @@ dependencies = [
 [[package]]
 name = "switchy_database_connection"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "log 0.4.35",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -19985,7 +19985,7 @@ dependencies = [
 [[package]]
 name = "switchy_digest"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 
 [[package]]
 name = "switchy_env"
@@ -20000,7 +20000,7 @@ dependencies = [
 [[package]]
 name = "switchy_env"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "log 0.4.35",
  "switchy_simulation",
@@ -20010,7 +20010,7 @@ dependencies = [
 [[package]]
 name = "switchy_error_derive"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "switchy_macro_toolkit",
 ]
@@ -20031,7 +20031,7 @@ dependencies = [
 [[package]]
 name = "switchy_fs"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -20046,7 +20046,7 @@ dependencies = [
 [[package]]
 name = "switchy_http"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "async-trait",
  "bytes 1.12.2",
@@ -20069,7 +20069,7 @@ dependencies = [
 [[package]]
 name = "switchy_http_models"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "actix-web",
  "serde",
@@ -20080,12 +20080,12 @@ dependencies = [
 [[package]]
 name = "switchy_http_wire"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 
 [[package]]
 name = "switchy_log"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "log 0.4.35",
  "switchy_regex",
@@ -20095,12 +20095,12 @@ dependencies = [
 [[package]]
 name = "switchy_macro_toolkit"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 
 [[package]]
 name = "switchy_mdns"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "async-trait",
  "hostname",
@@ -20112,7 +20112,7 @@ dependencies = [
 [[package]]
 name = "switchy_network"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "log 0.4.35",
  "switchy_simulation",
@@ -20123,7 +20123,7 @@ dependencies = [
 [[package]]
 name = "switchy_p2p"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "async-trait",
  "bytes 1.12.2",
@@ -20143,7 +20143,7 @@ dependencies = [
 [[package]]
 name = "switchy_pty"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "libc",
  "switchy_simulation",
@@ -20154,7 +20154,7 @@ dependencies = [
 [[package]]
 name = "switchy_random"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "libm",
  "switchy_log",
@@ -20164,12 +20164,12 @@ dependencies = [
 [[package]]
 name = "switchy_regex"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 
 [[package]]
 name = "switchy_rustls"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "rustls 0.23.46",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -20209,12 +20209,12 @@ dependencies = [
 [[package]]
 name = "switchy_simulation"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 
 [[package]]
 name = "switchy_tcp"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "async-trait",
  "bytes 1.12.2",
@@ -20231,7 +20231,7 @@ dependencies = [
 [[package]]
 name = "switchy_telemetry"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "moosicbox_log_runtime",
  "opentelemetry",
@@ -20246,7 +20246,7 @@ dependencies = [
 [[package]]
 name = "switchy_thread"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "switchy_simulation",
  "switchy_time 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -20265,7 +20265,7 @@ dependencies = [
 [[package]]
 name = "switchy_time"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "chrono",
  "switchy_random",
@@ -20275,7 +20275,7 @@ dependencies = [
 [[package]]
 name = "switchy_upnp"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "async-recursion",
  "async-trait",
@@ -20296,7 +20296,7 @@ dependencies = [
 [[package]]
 name = "switchy_uuid"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "serde",
  "switchy_random",
@@ -20307,7 +20307,7 @@ dependencies = [
 [[package]]
 name = "switchy_web_server"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "actix-cors",
  "actix-http",
@@ -20332,12 +20332,12 @@ dependencies = [
 [[package]]
 name = "switchy_web_server_core"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 
 [[package]]
 name = "switchy_web_server_cors"
 version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#61460e67aa57e70b611c51cca7017315590d5e7d"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#88a762424aecd1d277d3332867b0e52f5e88f2a3"
 dependencies = [
  "switchy_http_models",
 ]
@@ -23734,7 +23734,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "libc",
  "serde",
