@@ -216,34 +216,59 @@ fn transparent_texels_show_what_lies_behind() {
         Rgb::new(40, 60, 200),
     )
     .with_material(Material::DEFAULT.shading(Shading::Unlit));
-    let mut frame = FrameBuffer::new();
-    let mut raster = Rasterizer::new();
-    raster.begin(&mut frame, &view, &environment);
-    raster.draw_textured(
-        &mut frame,
-        &view,
-        &environment,
-        &sign(),
-        &checker,
-        &TextureMaterial::DEFAULT,
-        3,
-    );
-    raster.draw(&mut frame, &view, &environment, &wall, &Instance::IDENTITY);
-    let (mut shown, mut through) = (0, 0);
-    let pixels = frame.pixels();
-    for y in 0..pixels.height {
-        for x in 0..pixels.width {
-            if frame.tag(x, y) == Some(3) {
-                assert_eq!(frame.pixel(x, y), Some(Rgb::new(250, 250, 40)));
-                shown += 1;
-            } else {
-                assert_ne!(frame.pixel(x, y), Some(Rgb::new(250, 250, 40)));
-                through += usize::from(frame.pixel(x, y) == Some(Rgb::new(40, 60, 200)));
+    let opaque = Texture::from_fn(4, 2, |_, _| Some(Rgb::new(250, 250, 40)));
+    let (yellow, blue) = (Rgb::new(250, 250, 40), Rgb::new(40, 60, 200));
+    let render = |texture: Option<&Texture>, with_wall: bool, sign_first: bool| {
+        let mut frame = FrameBuffer::new();
+        let mut raster = Rasterizer::new();
+        raster.begin(&mut frame, &view, &environment);
+        let draw_sign = |raster: &mut Rasterizer, frame: &mut FrameBuffer| {
+            if let Some(texture) = texture {
+                let material = TextureMaterial::DEFAULT;
+                raster.draw_textured(frame, &view, &environment, &sign(), texture, &material, 3);
+            }
+        };
+        if sign_first {
+            draw_sign(&mut raster, &mut frame);
+        }
+        if with_wall {
+            raster.draw(&mut frame, &view, &environment, &wall, &Instance::IDENTITY);
+        }
+        if !sign_first {
+            draw_sign(&mut raster, &mut frame);
+        }
+        frame
+    };
+    // The sign's footprint, drawn opaque and alone; the wall alone covers all of it.
+    let footprint = render(Some(&opaque), false, true);
+    let wall_alone = render(None, true, true);
+    for sign_first in [true, false] {
+        let frame = render(Some(&checker), true, sign_first);
+        let (mut shown, mut through) = (0, 0);
+        let pixels = frame.pixels();
+        for y in 0..pixels.height {
+            for x in 0..pixels.width {
+                let at = format!("pixel ({x}, {y}), sign first: {sign_first}");
+                if frame.tag(x, y) == Some(3) {
+                    assert_eq!(footprint.tag(x, y), Some(3), "{at}");
+                    assert_eq!(frame.pixel(x, y), Some(yellow), "{at}");
+                    shown += 1;
+                } else if footprint.tag(x, y) == Some(3) {
+                    // A transparent texel: neither its colour nor its depth hides the wall.
+                    assert_eq!(frame.pixel(x, y), Some(blue), "{at}");
+                    assert_eq!(frame.depth(x, y), wall_alone.depth(x, y), "{at}");
+                    through += 1;
+                } else {
+                    assert_eq!(frame.pixel(x, y), wall_alone.pixel(x, y), "{at}");
+                }
             }
         }
+        // About half the sign's pixels are see-through.
+        assert!(
+            shown > 50 && through > 50 && shown + through > 200,
+            "{shown} {through}"
+        );
     }
-    // Half the sign is see-through: the wall shows there (and around it).
-    assert!(shown > 50 && through > shown, "{shown} {through}");
 }
 
 #[test]
@@ -484,6 +509,7 @@ fn input_reaches_only_the_surface_the_depth_buffer_shows() {
     let _ = scene.draw(&world, &camera, &[(&post, at(0.2, 0.0, 1.2))]);
     let layout = world.layout(&camera, VIEWPORT);
     let placed = layout.surface(SurfaceId(4)).expect("drawn");
+    let tag = scene.surfaces.tag(SurfaceId(4)).expect("drawn");
     assert_eq!(
         placed.view.projection().class(),
         bmux_tui::projection::ProjectionClass::Projective
@@ -494,19 +520,25 @@ fn input_reaches_only_the_surface_the_depth_buffer_shows() {
             let point = Point::new(x, y);
             state.selected.set(None);
             let mut input = WorldInput::default();
-            let shown = SurfaceRaster::surface_at(&layout, &scene.frame, point);
-            let routed =
-                SurfaceRaster::route(&mut input, &press(point), &world, &layout, &scene.frame);
-            let _ =
-                SurfaceRaster::route(&mut input, &release(point), &world, &layout, &scene.frame);
+            let surfaces = &scene.surfaces;
+            let shown = surfaces.surface_at(&layout, &scene.frame, point);
+            let routed = surfaces.route(&mut input, &press(point), &world, &layout, &scene.frame);
+            let _ = surfaces.route(&mut input, &release(point), &world, &layout, &scene.frame);
+            let tags = [scene.frame.tag(x, y * 2), scene.frame.tag(x, y * 2 + 1)];
             if let Some((_, local)) = shown {
-                // Localized exactly as the world's own routing localizes it.
+                // A pixel of the cell shows the surface, and the cell is localized exactly as
+                // the world's own routing localizes it.
+                assert!(tags.contains(&Some(tag)), "{point:?}");
                 assert_eq!(placed.to_local(point), Some(local), "{point:?}");
                 assert_eq!(routed.surface, Some(SurfaceId(4)), "{point:?}");
                 assert_eq!(routed.local, Some(local), "{point:?}");
                 assert_eq!(state.selected.get(), Some(local.y), "{point:?}");
                 routed_cells += 1;
             } else {
+                assert!(
+                    !tags.contains(&Some(tag)) || placed.to_local(point).is_none(),
+                    "{point:?}"
+                );
                 assert_eq!(routed.surface, None, "{point:?}");
                 assert_eq!(state.selected.get(), None, "{point:?}");
                 // The world alone would have routed it: the post hides it.
@@ -536,18 +568,95 @@ fn the_wheel_and_a_capture_follow_the_world_rules() {
     );
     let wheel = Event::Mouse(MouseEvent::new(MouseEventKind::ScrollDown, centre));
     let mut input = WorldInput::default();
-    let frame = &scene.frame;
-    assert!(!SurfaceRaster::route(&mut input, &wheel, &world, &layout, frame).consumed());
-    let pressed = SurfaceRaster::route(&mut input, &press(centre), &world, &layout, frame);
+    let (frame, surfaces) = (&scene.frame, &scene.surfaces);
+    assert!(
+        !surfaces
+            .route(&mut input, &wheel, &world, &layout, frame)
+            .consumed()
+    );
+    let pressed = surfaces.route(&mut input, &press(centre), &world, &layout, frame);
     assert!(pressed.focus_changed && pressed.consumed());
     assert_eq!(input.captured(), Some(SurfaceId(4)));
     // A captured release off the surface still reaches it.
     let away = release(Point::new(0, 0));
-    let released = SurfaceRaster::route(&mut input, &away, &world, &layout, frame);
+    let released = surfaces.route(&mut input, &away, &world, &layout, frame);
     assert_eq!(released.surface, Some(SurfaceId(4)));
     assert_eq!(input.captured(), None);
-    assert!(SurfaceRaster::route(&mut input, &wheel, &world, &layout, frame).consumed());
+    assert!(
+        surfaces
+            .route(&mut input, &wheel, &world, &layout, frame)
+            .consumed()
+    );
     assert_eq!(state.wheel.get(), 1);
+}
+
+#[test]
+fn picking_goes_by_surface_identity_not_painter_order() {
+    let state = State::default();
+    let placement = Placement::facing_viewer(Vec3::ZERO, 0.2);
+    let world = state.world(placement);
+    let camera = Camera::new(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO);
+    let mut scene = Scene::new(SurfaceRaster::new());
+    let _ = scene.draw(&world, &camera, &[]);
+    let layout = world.layout(&camera, VIEWPORT);
+    let tag = scene.surfaces.tag(SurfaceId(4)).expect("drawn");
+    assert!(tag >= SurfaceRaster::FIRST_TAG);
+    // Another world placing a different surface first, where surface 4 was: the frame's
+    // pixels are surface 4's, which that layout does not place, so nothing is picked.
+    let other = World::new("raster").with(Surface::component(
+        SurfaceId(9),
+        placement,
+        Size::new(16, 6),
+        Rows {
+            selected: &state.selected,
+            wheel: &state.wheel,
+        },
+    ));
+    let other_layout = other.layout(&camera, VIEWPORT);
+    let (mut picked, mut cells) = (0, 0);
+    for y in 0..VIEWPORT.height {
+        for x in 0..VIEWPORT.width {
+            let point = Point::new(x, y);
+            let here = scene.surfaces.surface_at(&layout, &scene.frame, point);
+            if let Some((placed, _)) = here {
+                assert_eq!(placed.id, SurfaceId(4));
+                picked += 1;
+            }
+            cells += usize::from(other_layout.surface_at(point).is_some());
+            let elsewhere = scene
+                .surfaces
+                .surface_at(&other_layout, &scene.frame, point);
+            assert!(elsewhere.is_none(), "{point:?}");
+        }
+    }
+    assert!(picked > 40 && cells > 40, "{picked} {cells}");
+    // A caller's quad drawn into the same frame with a small tag is never taken for a surface.
+    let view = view(&camera);
+    let environment = Environment::DEFAULT;
+    let mut frame = FrameBuffer::new();
+    let mut raster = Rasterizer::new();
+    raster.begin(&mut frame, &view, &environment);
+    raster.draw_textured(
+        &mut frame,
+        &view,
+        &environment,
+        &sign(),
+        &coded(8, 4),
+        &TextureMaterial::DEFAULT,
+        1,
+    );
+    let mut covered = 0;
+    for y in 0..VIEWPORT.height {
+        for x in 0..VIEWPORT.width {
+            let point = Point::new(x, y);
+            covered += usize::from(frame.tag(x, y * 2) == Some(1));
+            assert!(
+                scene.surfaces.surface_at(&layout, &frame, point).is_none(),
+                "{point:?}"
+            );
+        }
+    }
+    assert!(covered > 10, "{covered}");
 }
 
 #[test]
@@ -717,12 +826,13 @@ fn an_odd_viewport_puts_cells_on_their_pixels() {
     let _ = scene.draw(&world, &camera, &[]);
     let layout = world.layout(&camera, VIEWPORT);
     let placed = layout.surface(SurfaceId(4)).expect("drawn");
+    let tag = scene.surfaces.tag(SurfaceId(4)).expect("drawn");
     for y in 0..VIEWPORT.height {
         for x in 0..VIEWPORT.width {
             let shows = placed.to_local(Point::new(x, y)).is_some();
             for half in 0..2 {
                 assert_eq!(
-                    scene.frame.tag(x, y * 2 + half) == Some(1),
+                    scene.frame.tag(x, y * 2 + half) == Some(tag),
                     shows,
                     "cell ({x}, {y}) half {half}"
                 );

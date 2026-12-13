@@ -113,9 +113,8 @@ struct Entry {
     picture: Picture,
     options: TextureOptions,
     texture: Texture,
-    /// The surface's tag in the last draw (its position in the layout's painter's order, plus
-    /// one), or `0` when it was not drawn.
-    tag: u32,
+    /// The surface's tag in the last draw, or `None` when it was not drawn.
+    tag: Option<u32>,
 }
 
 /// Caller-owned state that draws a [`World`]'s surfaces into a [`FrameBuffer`].
@@ -132,8 +131,8 @@ struct Entry {
 /// 3. [`Self::draw`]: each drawn surface's picture is recorded through the frame's picture
 ///    cache exactly as [`World::paint`] records it (under the same identity, so once per
 ///    content revision when the surface declares one), rasterized into a texture only when the
-///    recording is not the one its texture was made from, and drawn as a textured quad tagged
-///    with its position in the layout;
+///    recording is not the one its texture was made from, and drawn as a textured quad with a
+///    tag of its own (see Tags below);
 /// 4. [`Rasterizer::finish`] (fog), then [`Self::paint`]: the buffer as cells at the viewport,
 ///    then, for surfaces in [`TextMode::Legible`], their cells as text where they show
 ///    unhidden.
@@ -143,26 +142,47 @@ struct Entry {
 /// mapping exactly as [`WorldInput::route`] localizes it; a cell where a mesh hides the surface
 /// routes nothing.
 ///
+/// Tags: the last draw gave its surfaces the tags `first_tag ..= first_tag + n - 1` (`n`
+/// surfaces drawn, `first_tag` [`Self::FIRST_TAG`] unless set with
+/// [`Self::with_first_tag`]) and remembers which [`SurfaceId`] each tag stands for, so picking
+/// maps a pixel's tag to a surface by its identity, never by its position in a layout (whose
+/// painter's order changes as the camera moves). Quads the caller draws into the same frame
+/// with [`Rasterizer::draw_textured`] should use tags outside that range: a pixel carrying a
+/// tag this raster did not give is never a surface's.
+///
 /// A picture cache that verifies (the default in debug builds) records every surface every
 /// frame, so every texture is rebuilt every frame there; without a cache lent to the frame,
 /// too.
 ///
 /// Painter's layers ([`crate::world::Surface::layer`]) do not apply: the depth buffer orders
 /// everything.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SurfaceRaster {
     entries: BTreeMap<SurfaceId, Entry>,
+    first_tag: u32,
     style: SurfaceStyle,
     styles: BTreeMap<SurfaceId, SurfaceStyle>,
     stats: SurfaceRasterStats,
 }
 
+impl Default for SurfaceRaster {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SurfaceRaster {
-    /// No textures yet; every surface in [`SurfaceStyle::DEFAULT`].
+    /// The first tag surfaces are drawn with unless set otherwise: the upper half of the tag
+    /// space is this raster's, the lower half (`1 .. FIRST_TAG`) the caller's.
+    pub const FIRST_TAG: u32 = 1 << 31;
+
+    /// No textures yet; every surface in [`SurfaceStyle::DEFAULT`], tagged from
+    /// [`Self::FIRST_TAG`].
     #[must_use]
     pub const fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
+            first_tag: Self::FIRST_TAG,
             style: SurfaceStyle::DEFAULT,
             styles: BTreeMap::new(),
             stats: SurfaceRasterStats {
@@ -172,6 +192,27 @@ impl SurfaceRaster {
                 text_cells: 0,
             },
         }
+    }
+
+    /// Return this raster tagging the surfaces it draws from `first` up (at least `1`: `0` is
+    /// what meshes and the sky write). Surfaces past the end of the tag space are not drawn.
+    #[must_use]
+    pub const fn with_first_tag(mut self, first: u32) -> Self {
+        self.first_tag = if first == 0 { 1 } else { first };
+        self
+    }
+
+    /// The tag surface `id` was drawn with in the last [`Self::draw`], if it was drawn.
+    #[must_use]
+    pub fn tag(&self, id: SurfaceId) -> Option<u32> {
+        self.entries.get(&id).and_then(|entry| entry.tag)
+    }
+
+    /// The surface the last [`Self::draw`] drew with `tag`.
+    fn tagged(&self, tag: u32) -> Option<SurfaceId> {
+        self.entries
+            .iter()
+            .find_map(|(id, entry)| (entry.tag == Some(tag)).then_some(*id))
     }
 
     /// Return this raster drawing every surface without a style of its own in `style`.
@@ -206,9 +247,9 @@ impl SurfaceRaster {
     }
 
     /// Draw every surface `layout` places (this world's [`World::layout`], made with the
-    /// camera `view` was) into `frame`, as textured quads tagged with their position in the
-    /// layout plus one; see the [type docs](Self). Textures of surfaces no longer drawn are
-    /// dropped.
+    /// camera `view` was) into `frame`, as textured quads tagged from the first tag up in the
+    /// layout's painter's order; see the [type docs](Self). Textures of surfaces no longer
+    /// drawn are dropped.
     #[allow(clippy::too_many_arguments)] // A frame's paint, scene and world.
     pub fn draw(
         &mut self,
@@ -222,10 +263,13 @@ impl SurfaceRaster {
     ) {
         self.stats = SurfaceRasterStats::default();
         for entry in self.entries.values_mut() {
-            entry.tag = 0;
+            entry.tag = None;
         }
         for (index, placed) in layout.placed().iter().enumerate() {
-            let Ok(tag) = u32::try_from(index + 1) else {
+            let Some(tag) = u32::try_from(index)
+                .ok()
+                .and_then(|index| self.first_tag.checked_add(index))
+            else {
                 break;
             };
             let Ok(Some(picture)) = world.record_surface(cx, placed) else {
@@ -253,11 +297,11 @@ impl SurfaceRaster {
                         texture: Texture::from_picture(&picture, &style.texture),
                         picture,
                         options: style.texture,
-                        tag: 0,
+                        tag: None,
                     })
                 }
             };
-            entry.tag = tag;
+            entry.tag = Some(tag);
             let quad = TexturedQuad::placed(surface.placement(), surface.size(), world.aspect());
             let material = style.material.two_sided(surface.two_sided);
             raster.draw_textured(
@@ -271,7 +315,7 @@ impl SurfaceRaster {
             );
             self.stats.surfaces += 1;
         }
-        self.entries.retain(|_, entry| entry.tag != 0);
+        self.entries.retain(|_, entry| entry.tag.is_some());
     }
 
     /// Paint `frame` (drawn by [`Self::draw`] with `layout`) as cells at the layout's
@@ -295,7 +339,10 @@ impl SurfaceRaster {
             let TextMode::Legible { tolerance } = self.style(placed.id).text else {
                 continue;
             };
-            if entry.tag == 0 || !legible(placed, tolerance) {
+            let Some(tag) = entry.tag else {
+                continue;
+            };
+            if !legible(placed, tolerance) {
                 continue;
             }
             let viewport_area =
@@ -315,7 +362,7 @@ impl SurfaceRaster {
                         let row = y - viewport.y;
                         let mut x = visible.x;
                         while x < visible.right() {
-                            let shows = |x: u16| owns(frame, entry.tag, x - viewport.x, row);
+                            let shows = |x: u16| owns(frame, tag, x - viewport.x, row);
                             if !shows(x) {
                                 x += 1;
                                 continue;
@@ -339,12 +386,21 @@ impl SurfaceRaster {
         self.stats.text_cells = text_cells;
     }
 
-    /// The drawn surface terminal cell `point` shows in `frame` (drawn by [`Self::draw`] with
-    /// `layout`, painted at its viewport), with the local cell it shows there: the surface
-    /// whose quad wrote the cell's upper pixel, else its lower one, when that surface's mapping
-    /// takes the cell ([`PlacedSurface::to_local`]). `None` where a mesh or the sky shows.
+    /// The drawn surface terminal cell `point` shows in `frame` (drawn by the last
+    /// [`Self::draw`], painted at `layout`'s viewport), with the local cell it shows there: the
+    /// surface whose tag the cell's upper pixel carries, else its lower one, looked up in
+    /// `layout` by its [`SurfaceId`] and taken when its mapping takes the cell
+    /// ([`PlacedSurface::to_local`]). `None` where a mesh, the sky, a quad tagged by the
+    /// caller, or a surface `layout` does not place shows.
+    ///
+    /// The local cell is the one the world's own routing gives (the mapping at the cell,
+    /// exactly as [`EventCx::with_mapping`](bmux_tui::component::EventCx::with_mapping)
+    /// localizes it). The texels a cell's two pixels sample lie a quarter of a cell above and
+    /// below its centre, so where the surface is drawn as pixels the texel a pixel shows can
+    /// be one local row (at a slant, one column) away from the cell routed to.
     #[must_use]
     pub fn surface_at<'l>(
+        &self,
         layout: &'l WorldLayout,
         frame: &FrameBuffer,
         point: Point,
@@ -360,8 +416,7 @@ impl SurfaceRaster {
             tags[1] = 0;
         }
         tags.into_iter().filter(|tag| *tag != 0).find_map(|tag| {
-            let index = usize::try_from(tag - 1).ok()?;
-            let placed = layout.placed().get(index)?;
+            let placed = layout.surface(self.tagged(tag)?)?;
             placed.to_local(point).map(|local| (placed, local))
         })
     }
@@ -371,6 +426,7 @@ impl SurfaceRaster {
     /// presses, moves and the wheel reach the surface shown in the depth buffer; drags and
     /// releases follow a capture; keys go to the focused surface (see [`WorldInput`]).
     pub fn route(
+        &self,
         input: &mut WorldInput,
         event: &Event,
         world: &World<'_>,
@@ -378,7 +434,7 @@ impl SurfaceRaster {
         frame: &FrameBuffer,
     ) -> WorldRouting {
         input.route_with(event, world, layout, |point| {
-            Self::surface_at(layout, frame, point)
+            self.surface_at(layout, frame, point)
         })
     }
 }

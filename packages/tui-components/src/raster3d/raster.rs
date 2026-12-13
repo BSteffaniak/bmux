@@ -375,7 +375,10 @@ impl Rasterizer {
 
     /// Draw `texture` on `quad` into `frame` with a depth test, writing `tag` into every pixel
     /// it shows ([`FrameBuffer::tag`]; use a tag other than `0`, which meshes and the sky
-    /// write, to tell the quad's pixels apart).
+    /// write, to tell the quad's pixels apart, and, in a frame a
+    /// [`SurfaceRaster`](super::SurfaceRaster) also draws into, one outside the range it tags
+    /// surfaces with, below [`SurfaceRaster::FIRST_TAG`](super::SurfaceRaster::FIRST_TAG) by
+    /// default).
     ///
     /// The quad is culled whole when its bounding sphere lies outside the frustum, and each of
     /// its two triangles is culled, clipped and filled as a mesh triangle is, with texture
