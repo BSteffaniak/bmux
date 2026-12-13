@@ -5,7 +5,6 @@ import ctypes
 import importlib.util
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import tomllib
@@ -23,8 +22,6 @@ def load(name, file):
 
 
 pack = load("packaging_under_test", "package-plugin.py")
-acceptance = load("acceptance_under_test", "package-plugin-acceptance.py")
-artifact_acceptance = load("artifact_acceptance_under_test", "shared-plugin-artifact-acceptance.py")
 
 
 class DescriptorTests(unittest.TestCase):
@@ -80,15 +77,6 @@ class DescriptorTests(unittest.TestCase):
             table.declarations = None
             with self.assertRaisesRegex(RuntimeError, "declarations"):
                 pack.artifact_metadata(Path(__file__))
-
-    def test_identity_harness_negotiates_v2_v3_and_rejects_wrong_id(self):
-        for version, capabilities in ((2, 15), (3, 31)):
-            library, table, callback = self.descriptor(version=version, capabilities=capabilities)
-            with patch.object(artifact_acceptance.ctypes, "CDLL", return_value=library):
-                observed = artifact_acceptance.inspect_artifact("acceptance.scoped-loader", Path(__file__), 2)
-                self.assertEqual(observed["abi_version"], version)
-                with self.assertRaisesRegex(ValueError, "identity mismatch"):
-                    artifact_acceptance.inspect_artifact("bcode.filesystem", Path(__file__), 2)
 
     def test_supported_v3_profiles_preserve_observed_capabilities(self):
         for capabilities in (31, 127, 255, 511, 1023, 2047, 4095, 8191):
@@ -240,66 +228,6 @@ class GenerationTests(unittest.TestCase):
             self.assertNotIn(legacy, vars(pack))
         source = (ROOT / "scripts/package-plugin.py").read_text()
         self.assertNotIn("--sdk-manifest", source)
-
-    def test_fixture_is_one_self_packaging_crate_without_a_wrapper(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            output = Path(temporary) / "fixture"
-            manifest = acceptance.fixture_package(ROOT, output, vars(pack))
-            value = tomllib.loads(manifest.read_text())
-            self.assertEqual(value["lib"]["crate-type"], ["rlib"])
-            self.assertEqual(value["lib"]["path"], "src/scoped_loader_native.rs")
-            self.assertEqual(set(value["dependencies"]), {"bmux_plugin", "bmux_plugin_sdk", "serde_json", "tokio"})
-            self.assertTrue(pack.packages_itself(value, "backend"))
-            self.assertNotIn("members", value["workspace"])
-            self.assertFalse((output / "implementation").exists(), "no wrapper/implementation split")
-            fixtures = ROOT / "packages/plugin/tests/fixtures"
-            for name in ("scoped_loader_native.rs", "scoped_loader_definition.rs"):
-                self.assertEqual((output / "src" / name).read_bytes(), (fixtures / name).read_bytes())
-            self.assertEqual((output / "Cargo.lock").read_bytes(), (ROOT / "Cargo.lock").read_bytes())
-            identity = json.loads((output / "packaging.json").read_text())
-            self.assertEqual(identity["abi_version"], pack.ABI_VERSION)
-            self.assertEqual(identity["required_capabilities"], pack.REQUIRED_CAPABILITIES)
-            self.assertEqual(identity["expected_id"], "acceptance.scoped-loader")
-            # Regenerating an earlier output is allowed; foreign directories are not.
-            acceptance.fixture_package(ROOT, output, vars(pack))
-            foreign = Path(temporary) / "foreign"
-            foreign.mkdir()
-            (foreign / "keep").write_text("x")
-            with self.assertRaises(ValueError):
-                acceptance.fixture_package(ROOT, foreign, vars(pack))
-
-
-    def test_driver_generates_only_the_fixture_without_cargo(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            with patch.dict("os.environ", {"PATH": ""}):
-                subprocess.run([sys.executable, str(ROOT / "scripts/package-plugin-acceptance.py"),
-                                "--bcode-root", str(Path(temporary) / "bcode"),
-                                "--output", temporary], check=True)
-            self.assertTrue((Path(temporary) / "scoped-loader/Cargo.toml").exists())
-            # Every other artifact is a crate that packages itself: nothing is generated.
-            for domain in ("hello", "file-references", "filesystem", "shell"):
-                self.assertFalse((Path(temporary) / domain / "Cargo.toml").exists())
-            self.assertFalse((Path(temporary) / "acceptance-artifacts.json").exists())
-
-    def test_built_artifact_report_records_exact_filesystem_and_shell_paths(self):
-        bcode = ROOT.parents[1] / "wt-bcode/shared-plugin-architecture"
-        with tempfile.TemporaryDirectory() as temporary:
-            output = Path(temporary)
-            def built_direct(manifest, role, features, release, target, target_dir, artifact_id):
-                # Build-result plumbing only: no native code is loaded here.
-                name = manifest.parent.name.removesuffix("-plugin")
-                return output / name / "cargo-selected-native-artifact", {}
-            with patch.object(acceptance.runpy, "run_path",
-                              return_value={**vars(pack), "build_direct": built_direct}):
-                with patch.object(sys, "argv", ["acceptance", "--bcode-root", str(bcode),
-                                               "--output", str(output), "--build"]):
-                    acceptance.main()
-            report = json.loads((output / "acceptance-artifacts.json").read_text())
-            self.assertEqual(len(report["artifacts"]), 5)
-            for domain in ("filesystem", "shell"):
-                artifact = str(output / domain / "cargo-selected-native-artifact")
-                self.assertEqual(report["environment"][f"BCODE_{domain.upper()}_BACKEND_ARTIFACT"], artifact)
-                self.assertIn({"expected_id": f"bcode.{domain}", "path": artifact}, report["artifacts"])
 
 
 class DirectPackagingTests(unittest.TestCase):

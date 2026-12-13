@@ -43,6 +43,7 @@ def main(root):
         (["--test", "shared_plugin_scoped_loader"], [
             "native_loader_rejections", "scoped_dynamic_loader_buffer_growth_executes_mutation_once",
             "scoped_dynamic_pending_call_retains_library_after_observers_drop",
+            "dynamic_loader_evidence_mismatches_do_not_execute_mutation",
             "scoped_dynamic_runtime_spawn_timer_cancel_panic_and_wake",
             "scoped_dynamic_event_bus_publish_subscribe_and_release",
             "scoped_dynamic_host_services_async_route_and_subscriptions"]),

@@ -4011,10 +4011,6 @@ fn legacy_plugin_author_and_wrapper_packaging_paths_are_absent() {
         ("scripts/package-plugin.py", "def generate("),
         ("scripts/package-plugin.py", "def wrapper_target_dir("),
         (
-            "scripts/package-plugin-acceptance.py",
-            "shared[\"generate\"]",
-        ),
-        (
             "plugins/plugin-cli-plugin/src/rebuild.rs",
             sdk_manifest_flag.as_str(),
         ),

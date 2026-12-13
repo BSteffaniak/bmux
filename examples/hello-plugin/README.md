@@ -39,40 +39,6 @@ rewritten file. Installation does not overwrite older artifacts or active
 runtime selection. A loader must explicitly support this shared v2 descriptor
 and layout.
 
-## Later integration: real acceptance libraries
-
-Do not run during initial source authoring. After explicit validation
-authorization,
-the driver generates concrete packaging under the chosen output directory:
-
-```sh
-python3 scripts/package-plugin-acceptance.py \
-  --bcode-root /path/to/approved/bcode/worktree \
-  --output target/plugin-acceptance
-```
-
-Add `--build` in the integration phase to build X2's exact
-`scoped_loader_native.rs` plus sibling `scoped_loader_definition.rs` as one
-generated package (no wrapper), with the shared SDK and workspace-selected
-serde_json, directly through `cargo rustc --crate-type cdylib`. No fixture
-workspace member is checked in. Every artifact packages itself; there is no
-generated wrapper, so a bcode plugin builds once it declares the role features.
-The other artifact is the actual Bcode file-references implementation packaged
-through its public definition, never a fixture substituting its identity.
-`acceptance-artifacts.json` records Cargo-reported paths and the exact
-`BMUX_ACCEPTANCE_NATIVE_ARTIFACT` value. With that environment set, run the
-ignored
-`shared_plugin_scoped_loader` cases explicitly during integration.
-
-`--build --run-acceptance` additionally checks embedded identities independently
-against `acceptance.scoped-loader` and `bcode.file-references`, then invokes
-X2's
-artifact harness with both explicit expected IDs. It never installs or starts a
-daemon. X2's harness must first match the current scoped descriptor layout and
-capability bits (v2: `15`; v3: `31`, adding invocation-bound kernel requests);
-no legacy
-zero-capability reinterpretation is permitted.
-
 The byte hash is the installed artifact identity. Publication loads the
 explicitly
 selected trusted native library for inert descriptor metadata discovery (never

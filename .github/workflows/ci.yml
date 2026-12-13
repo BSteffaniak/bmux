@@ -533,6 +533,108 @@ jobs:
         run: |
           ./scripts/sandbox-bundle-regression.sh
 
+  # Every plugin with a both-modes test, bundled and as a real dynamic library (.so, .dylib,
+  # .dll), with plug-rt and the test host's own tests, on each operating system; then the
+  # packager's unit tests and the native loader's fixture lane (real libraries, including
+  # ones the loader must reject).
+  plugin-both-modes:
+    name: Plugin Both Modes (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    needs: [rust-version, determine-affected-packages]
+    if: ${{ needs.determine-affected-packages.outputs.has-changes == 'true' }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    # Every plugin is built twice (its tests, and its dylib with the packager's cfg in
+    # <target>/plugin-dylib): keep the targets small enough for a hosted runner's disk.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.rust-version.outputs.version }}
+          targets: wasm32-unknown-unknown
+
+      # The test host packages plugins with scripts/package-plugin.py (Python 3.11+):
+      # `python3`, or `python` on Windows.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Packager unit tests
+        shell: bash
+        run: python -B scripts/test-package-plugin.py
+
+      - name: Both modes, plug-rt and the test host
+        shell: bash
+        env:
+          BMUX_TEST_TMP_ROOT: ${{ runner.temp }}
+        run: |
+          # Every package with a `both_modes` test binary, so a new one is never missed.
+          mapfile -t packages < <(cargo metadata --no-deps --format-version 1 | python -c '
+          import json, sys
+          for package in json.load(sys.stdin)["packages"]:
+              if any(t["name"] == "both_modes" and "test" in t["kind"] for t in package["targets"]):
+                  print("--package=" + package["name"])
+          ' | tr -d '\r')
+          echo "${packages[@]}"
+          cargo nextest run --no-fail-fast "${packages[@]}" -p bmux_plugin_runtime -p bmux_plugin_test \
+            -E 'binary(both_modes) | package(bmux_plugin_runtime) | package(bmux_plugin_test)'
+
+      - name: Native loader fixtures
+        shell: bash
+        run: python -B packages/plugin/tests/native_loader_parity.py
+
+  # The plugin benchmarks (bmux-bench run --plugin: one plugin bundled and as a dylib) in
+  # their quick profile, so they keep running; the report goes to the job summary and the
+  # bundle, which `bmux-bench compare` reads, to the artifacts.
+  plugin-bench:
+    name: Plugin Benchmarks
+    runs-on: ubuntu-latest
+    needs: [rust-version, determine-affected-packages]
+    if: ${{ needs.determine-affected-packages.outputs.has-changes == 'true' }}
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.rust-version.outputs.version }}
+
+      - name: Build the benchmark CLI
+        shell: bash
+        run: cargo build --release -p bmux_bench_cli
+
+      - name: Plugin benchmarks, bundled and as a dylib
+        shell: bash
+        env:
+          BMUX_TEST_TMP_ROOT: ${{ runner.temp }}
+        run: |
+          target/release/bmux-bench run --plugin --profile quick --plain --label ci \
+            --output "$RUNNER_TEMP/plugin-bench"
+          target/release/bmux-bench report "$RUNNER_TEMP/plugin-bench" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload plugin benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-bench
+          path: ${{ runner.temp }}/plugin-bench
+          if-no-files-found: warn
+
   # Remote-access acceptance gates (docs/development/remote-access-architecture.md): real
   # host and daemonless client processes on pseudo-terminals, an in-test UDP proxy and a
   # loopback relay. Gates that wait on an unfinished lane are #[ignore]d with that lane;
@@ -707,7 +809,7 @@ jobs:
   generate-failures-summary:
     name: Generate Workflow Failures Summary
     runs-on: ubuntu-latest
-    needs: [rust-version, determine-affected-packages, build-cargo-machete, build, cargo-deny, feature-inventory, validate-feature-propagation, plugin-runtime-perf-gates, render-metrics, sandbox-bundle-regression, remote-access]
+    needs: [rust-version, determine-affected-packages, build-cargo-machete, build, cargo-deny, feature-inventory, validate-feature-propagation, plugin-runtime-perf-gates, render-metrics, sandbox-bundle-regression, remote-access, plugin-both-modes, plugin-bench]
     if: always()
 
     steps:

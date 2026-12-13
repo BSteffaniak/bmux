@@ -1,5 +1,6 @@
 //! Actual scoped-loader acceptance; no source inventories or substitute runtime.
-//! Dynamic cases are explicitly ignored until X1 supplies the native artifact.
+//! Dynamic cases need the native fixtures `tests/native_loader_parity.py` builds
+//! (CI's plugin job runs it); they are ignored in plain test runs.
 #[path = "fixtures/scoped_loader_definition.rs"]
 mod fixture;
 use bmux_plugin::{DefinitionArtifact, LoadedExecution, OperationSignal};
@@ -143,7 +144,7 @@ async fn scoped_static_loader_creation_and_retained_outcome_parity() {
 }
 fn dynamic_artifact() -> DefinitionArtifact {
     let path = std::env::var_os("BMUX_ACCEPTANCE_NATIVE_ARTIFACT")
-        .expect("set BMUX_ACCEPTANCE_NATIVE_ARTIFACT to X1's trusted scoped_loader_native cdylib");
+        .expect("set BMUX_ACCEPTANCE_NATIVE_ARTIFACT to the scoped_loader_native cdylib (tests/native_loader_parity.py does)");
     let path = std::path::PathBuf::from(path);
     assert!(path.is_absolute(), "artifact selection must be absolute");
     // SAFETY: the operator explicitly selects the trusted fixture built from the
@@ -153,7 +154,7 @@ fn dynamic_artifact() -> DefinitionArtifact {
     artifact
 }
 #[switchy_async::test]
-#[ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"]
+#[ignore = "needs the native fixture: run tests/native_loader_parity.py"]
 async fn scoped_dynamic_loader_buffer_growth_executes_mutation_once() {
     parity(dynamic_artifact()).await;
 }
@@ -198,7 +199,7 @@ async fn scoped_static_pending_cancellation_retains_owner_until_retirement() {
     .await;
 }
 #[switchy_async::test]
-#[ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"]
+#[ignore = "needs the native fixture: run tests/native_loader_parity.py"]
 async fn scoped_dynamic_pending_call_retains_library_after_observers_drop() {
     pending_retirement(dynamic_artifact()).await;
 }
@@ -270,7 +271,7 @@ async fn static_loader_evidence_mismatches_do_not_execute_mutation() {
     .await;
 }
 #[switchy_async::test]
-#[ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"]
+#[ignore = "needs the native fixture: run tests/native_loader_parity.py"]
 async fn dynamic_loader_evidence_mismatches_do_not_execute_mutation() {
     evidence_rejection(dynamic_artifact()).await;
 }
@@ -375,7 +376,7 @@ async fn scoped_static_runtime_spawn_timer_cancel_panic_and_wake() {
     .await;
 }
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"]
+#[ignore = "needs the native fixture: run tests/native_loader_parity.py"]
 async fn scoped_dynamic_runtime_spawn_timer_cancel_panic_and_wake() {
     runtime_parity(dynamic_artifact()).await;
 }
@@ -443,7 +444,7 @@ async fn scoped_static_event_bus_publish_subscribe_and_release() {
     .await;
 }
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"]
+#[ignore = "needs the native fixture: run tests/native_loader_parity.py"]
 async fn scoped_dynamic_event_bus_publish_subscribe_and_release() {
     event_parity(dynamic_artifact()).await;
 }
@@ -565,13 +566,13 @@ async fn scoped_static_host_services_async_route_and_subscriptions() {
     .await;
 }
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"]
+#[ignore = "needs the native fixture: run tests/native_loader_parity.py"]
 async fn scoped_dynamic_host_services_async_route_and_subscriptions() {
     host_service_parity(dynamic_artifact()).await;
 }
 
 #[test]
-#[ignore = "run tests/native_loader_parity.py to build trusted rejection fixtures"]
+#[ignore = "needs the rejection fixtures: run tests/native_loader_parity.py"]
 fn native_loader_rejections() {
     let root = std::path::PathBuf::from(std::env::var_os("BMUX_REJECTION_FIXTURES").unwrap());
     let details = |path: &std::path::Path| {
