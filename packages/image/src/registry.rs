@@ -962,8 +962,13 @@ impl ImageRegistry {
                 return Ok(data);
             }
         };
-        let expected = u64::from(width) * u64::from(height) * channels;
-        if expected == 0 || u64::try_from(data.len()).ok() != Some(expected) {
+        // Sizes come from the pane's output: never let their product overflow.
+        let expected = u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|pixels| pixels.checked_mul(channels));
+        if expected.is_none_or(|expected| {
+            expected == 0 || u64::try_from(data.len()).ok() != Some(expected)
+        }) {
             return Err("EINVAL: image data does not match its size");
         }
         Ok(data)
@@ -1396,7 +1401,10 @@ fn kitty_source_pixels(
         KittyFormat::Rgb => (3_usize, None),
         KittyFormat::Rgba => (4, None),
         KittyFormat::Png => {
-            let limit = u64::from(width) * u64::from(height) * 4;
+            let limit = u64::from(width)
+                .checked_mul(u64::from(height))
+                .and_then(|pixels| pixels.checked_mul(4))
+                .ok_or("EINVAL: image data does not match its size")?;
             let decoded = bmux_raster::decode(&transmitted.data, width, height, limit)
                 .map_err(|_| "EINVAL: image cannot be decoded")?;
             if (decoded.width, decoded.height) != (width, height) {
@@ -1405,16 +1413,18 @@ fn kitty_source_pixels(
             (4, Some(decoded.rgba))
         }
     };
+    const MISMATCH: &str = "EINVAL: image data does not match its size";
     let source = rgba.as_deref().unwrap_or(&transmitted.data);
-    let stride = width as usize * channels;
-    if source.len() != stride * height as usize {
-        return Err("EINVAL: image data does not match its size");
+    let stride = (width as usize).checked_mul(channels).ok_or(MISMATCH)?;
+    if stride.checked_mul(height as usize) != Some(source.len()) {
+        return Err(MISMATCH);
     }
+    // Within the image now: the crop is inside it, so its rows are too.
     let row_bytes = crop_width as usize * channels;
     let mut data = Vec::with_capacity(row_bytes * crop_height as usize);
     for row in crop.y..crop.y + crop_height {
         let start = row as usize * stride + crop.x as usize * channels;
-        data.extend_from_slice(&source[start..start + row_bytes]);
+        data.extend_from_slice(source.get(start..start + row_bytes).ok_or(MISMATCH)?);
     }
     Ok(std::borrow::Cow::Owned(
         crate::model::KittyTransmittedImage {
