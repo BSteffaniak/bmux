@@ -142,6 +142,22 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
         game.racer.scene().pixel_frame().pixels(),
         bmux_tui::geometry::Size::new(AREA.width * dx, AREA.height * dy)
     );
+    // The image shows the scene the cells show: each half-block pixel matches the pixels of
+    // the dense frame around the same point, in what was drawn there (its depth) and its colour.
+    let (depth, colour) = mismatches(
+        game.racer.scene().frame(),
+        game.racer.scene().pixel_frame(),
+        [dx, dy],
+    );
+    // About 0.1% differ (edges a pixel apart); without the cars in the dense view, 9%.
+    assert!(
+        depth < 0.01,
+        "{depth} of the half-block pixels differ in depth"
+    );
+    assert!(
+        colour < 0.01,
+        "{colour} of the half-block pixels differ in colour"
+    );
     let placements: Vec<_> = drawn.image_scene().placements().collect();
     assert_ne!(placements.len(), 0);
     for placement in &placements {
@@ -193,6 +209,49 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
     cells_only.run(60);
     let frame = prepare(&mut cells_only.racer, pixels);
     assert_eq!(frame.image_scene().placements().len(), 0);
+}
+
+/// The shares of `half`'s pixels (two per cell) whose depth, and whose colour, no pixel of
+/// `dense` (drawn at `density` per cell) next to the same point of the view has: depths within
+/// 4% of each other (or both nothing drawn), colours within 24 in every channel. A pixel of the
+/// half-block view samples the middle of its half cell, which in the dense view lies between
+/// four pixels.
+fn mismatches(
+    half: &bmux_tui_components::raster3d::FrameBuffer,
+    dense: &bmux_tui_components::raster3d::FrameBuffer,
+    [dx, dy]: [u16; 2],
+) -> (f64, f64) {
+    let size = half.pixels();
+    let (hx, hy) = (dx / 2, dy / 4);
+    let mut depth = 0_u32;
+    let mut colour = 0_u32;
+    for y in 0..size.height {
+        for x in 0..size.width {
+            let near = [(hx - 1, hy - 1), (hx, hy - 1), (hx - 1, hy), (hx, hy)]
+                .map(|(ox, oy)| (x * dx + ox, y * (dy / 2) + oy));
+            let (want_depth, want) = (half.depth(x, y), half.pixel(x, y).expect("a pixel"));
+            if !near
+                .iter()
+                .any(|&(px, py)| match (want_depth, dense.depth(px, py)) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => (a - b).abs() <= a.max(b) * 0.04,
+                    _ => false,
+                })
+            {
+                depth += 1;
+            }
+            if !near.iter().any(|&(px, py)| {
+                let got = dense.pixel(px, py).expect("a pixel");
+                want.r.abs_diff(got.r) <= 24
+                    && want.g.abs_diff(got.g) <= 24
+                    && want.b.abs_diff(got.b) <= 24
+            }) {
+                colour += 1;
+            }
+        }
+    }
+    let total = f64::from(size.width) * f64::from(size.height);
+    (f64::from(depth) / total, f64::from(colour) / total)
 }
 
 /// Dithering is anchored to the screen and decided by the pixels alone, so a view that does not
