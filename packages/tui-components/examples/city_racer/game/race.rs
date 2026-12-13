@@ -94,6 +94,9 @@ pub struct Ghost {
 
 /// Ticks between ghost samples.
 pub const GHOST_INTERVAL: u64 = 3;
+/// The longest lap a ghost records (ticks; ten minutes); a lap past it keeps a ghost of its
+/// first ten minutes.
+pub const MAX_GHOST_TICKS: u64 = 10 * 60 * 60;
 
 impl Ghost {
     /// The ghost's position and heading `tick` ticks into its lap (interpolated).
@@ -692,7 +695,13 @@ impl Race {
             return;
         }
         let into = tick - player.lap_start;
-        if !into.is_multiple_of(GHOST_INTERVAL) {
+        // A lap slower than the best cannot replace the ghost, so stop recording it; the cap
+        // bounds a first lap that never ends (a car parked mid-lap).
+        let limit = player
+            .best_lap
+            .unwrap_or(MAX_GHOST_TICKS)
+            .min(MAX_GHOST_TICKS);
+        if into > limit || !into.is_multiple_of(GHOST_INTERVAL) {
             return;
         }
         if let Some(index) = find_car(cars, player.car) {

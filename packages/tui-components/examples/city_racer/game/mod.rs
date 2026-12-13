@@ -27,9 +27,9 @@ use car::{Car, CarId, CarSpec, Controls, FIRST_TRAFFIC_ID, Role};
 use city::{City, CityConfig, LaneKind};
 use collision::{Impact, ImpactTarget, Scratch};
 use math::{Vec2, index_usize};
-use race::{Mode, Race, RaceConfig, RaceEvent};
+use race::{Mode, Phase, Race, RaceConfig, RaceEvent};
 use rng::mix;
-use traffic::{Traffic, TrafficConfig, find_car};
+use traffic::{AgentState, Traffic, TrafficConfig, find_car};
 
 /// Steps per second.
 pub const STEP_HZ: u32 = 60;
@@ -313,7 +313,9 @@ impl World {
         }
     }
 
-    /// A hash of the whole dynamic state, for replay checks.
+    /// A hash of the whole dynamic state, for replay checks: every car's kinematics and
+    /// damage, every traffic agent's lane, plan and behaviour, and the race's phase, progress,
+    /// lap times, rivals and best-lap ghost.
     pub fn digest(&self) -> u64 {
         let mut hash = Fnv::default();
         hash.u64(self.tick);
@@ -333,13 +335,59 @@ impl World {
             }
         }
         for agent in &self.traffic.agents {
+            hash.u64(u64::from(agent.car.0));
             hash.u64(u64::from(agent.lane));
             hash.u64(agent.s.to_bits());
+            for lane in agent.plan {
+                hash.u64(u64::from(lane));
+            }
+            let (state, ticks, steer) = match agent.state {
+                AgentState::Driving => (0, 0, 0.0),
+                AgentState::Recovering { ticks } => (1, ticks, 0.0),
+                AgentState::Reversing { ticks, steer } => (2, ticks, steer),
+            };
+            hash.u64(state);
+            hash.u64(u64::from(ticks));
+            hash.u64(steer.to_bits());
+            hash.u64(u64::from(agent.stuck_ticks));
+            hash.u64(u64::from(agent.idle_ticks));
+            hash.u64(u64::from(agent.committed));
         }
         if let Some(race) = self.race() {
+            hash.u64(match race.phase {
+                Phase::Countdown => 0,
+                Phase::Running => 1,
+                Phase::Finished => 2,
+            });
             for progress in &race.racers {
+                hash.u64(u64::from(progress.car.0));
                 hash.u64(u64::from(progress.next));
+                hash.u64(u64::from(progress.started));
                 hash.u64(u64::from(progress.laps));
+                hash.u64(progress.lap_start);
+                hash.u64(progress.best_lap.unwrap_or(u64::MAX));
+                hash.u64(progress.finish_tick.unwrap_or(u64::MAX));
+                hash.u64(progress.lap_times.len() as u64);
+                for &ticks in &progress.lap_times {
+                    hash.u64(ticks);
+                }
+            }
+            for rival in &race.rivals {
+                hash.u64(rival.index as u64);
+                hash.u64(rival.offset.to_bits());
+                hash.u64(rival.target_offset.to_bits());
+                hash.u64(u64::from(rival.stuck));
+                hash.u64(u64::from(rival.reversing));
+            }
+            if let Some(ghost) = &race.ghost {
+                hash.u64(ghost.lap_ticks);
+                hash.u64(ghost.samples.len() as u64);
+                for sample in &ghost.samples {
+                    hash.u64(sample.tick);
+                    hash.u64(sample.pos.x.to_bits());
+                    hash.u64(sample.pos.z.to_bits());
+                    hash.u64(sample.heading.to_bits());
+                }
             }
         }
         hash.0
