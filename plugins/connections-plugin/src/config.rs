@@ -13,6 +13,9 @@ struct Settings {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RemoteSettings {
+    /// `[remote.relay]`: `switchy_connect`'s relay policy, where
+    /// `mode = "bmux"` chooses bmux's own relays.
+    #[serde(deserialize_with = "bmux_remote_transport::relay::deserialize")]
     pub relay: RelayPolicy,
     pub startup_wait_ms: u64,
     /// None permits an explicit owner CLI opt-in; Some(false) is a hard prohibition.
@@ -296,13 +299,13 @@ mod tests {
             ("disabled", "disabled"),
         ] {
             let settings = load(&format!("[remote.relay]\nmode = '{mode}'")).unwrap();
-            assert_eq!(settings.relay.name(), name, "{mode}");
+            assert_eq!(crate::relay::name(&settings.relay), name, "{mode}");
         }
         let custom = load(
             "[remote.relay]\nmode = 'custom'\nurls = ['https://a.example']\nstandby = ['https://b.example']",
         )
         .unwrap();
-        assert_eq!(custom.relay.name(), "custom");
+        assert_eq!(crate::relay::name(&custom.relay), "custom");
         assert_eq!(
             custom.relay,
             RelayPolicy::Custom {
@@ -310,7 +313,10 @@ mod tests {
                 standby: vec!["https://b.example".to_owned()],
             }
         );
-        assert_eq!(RemoteSettings::load(None).unwrap().relay.name(), "auto");
+        assert_eq!(
+            crate::relay::name(&RemoteSettings::load(None).unwrap().relay),
+            "auto"
+        );
     }
 
     #[test]

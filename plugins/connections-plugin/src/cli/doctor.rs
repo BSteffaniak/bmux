@@ -320,7 +320,9 @@ async fn link_step(resolved: &Resolved, timeout: Duration, report: &mut Report) 
     };
     match manager.link(&route, timeout).await {
         Ok(Some(link)) => {
-            let homes = resolved.transport.relay.homes().len();
+            let homes = crate::relay::relays(&resolved.transport.relay)
+                .relay_homes()
+                .len();
             let deadline = Instant::now() + LINK_SETTLE;
             while link.report().routes.len() < homes && Instant::now() < deadline {
                 bmux_plugin_sdk::rt::time::sleep(PATH_POLL).await;

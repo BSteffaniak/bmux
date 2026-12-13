@@ -111,7 +111,7 @@ async fn host_view(paths: &bmux_config::ConfigPaths) -> Result<HostView> {
                 .map(|key| key.to_string())
                 .unwrap_or_default(),
             bound_addrs: Vec::new(),
-            relay_mode: settings.relay.name().to_owned(),
+            relay_mode: crate::relay::name(&settings.relay).to_owned(),
             relay: None,
             relay_connected: false,
             relay_latency_ms: None,

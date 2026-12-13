@@ -15,7 +15,7 @@
 //! the HTTP(S) port (TCP).
 
 use bmux_cli_args::Parser;
-use bmux_remote_transport::relay::RelayPolicy;
+use bmux_remote_transport::relay::{self, RelayPolicy};
 use bmux_remote_transport::transport::share::PublicBase;
 use bmux_share_relay::{Config, start};
 use std::net::SocketAddr;
@@ -84,9 +84,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let relays = match cli.iroh_relays.as_slice() {
-        [only] if RelayPolicy::named(only).is_some() => {
-            RelayPolicy::named(only).unwrap_or_default()
-        }
+        [only] if relay::named(only).is_some() => relay::named(only).unwrap_or_default(),
         urls => RelayPolicy::Custom {
             urls: urls.to_vec(),
             standby: Vec::new(),

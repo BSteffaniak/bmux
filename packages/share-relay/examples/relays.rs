@@ -11,7 +11,6 @@
 use bmux_plugin_runtime::background::BackgroundTasks;
 use bmux_plugin_runtime::rt::io::{HostIo, HostIoSet};
 use bmux_plugin_runtime::rt::quic;
-use bmux_remote_transport::relay::RelayPolicy;
 use std::time::{Duration, Instant};
 use switchy_async::io::AsyncWriteExt as _;
 
@@ -20,7 +19,7 @@ const ALPN: &[u8] = b"bmux/relay-check/1";
 #[tokio::main]
 async fn main() {
     let name = std::env::args().nth(1).unwrap_or_else(|| "auto".to_owned());
-    let Some(policy) = RelayPolicy::named(&name) else {
+    let Some(policy) = bmux_remote_transport::relay::named(&name) else {
         eprintln!("relay policy is auto, n0, bmux or disabled, not {name:?}");
         std::process::exit(2);
     };

@@ -1,7 +1,7 @@
 //! Links: one connection to a host over every route that reaches it.
 //!
 //! A host binds one endpoint per home of its relay policy
-//! ([`RelayPolicy::homes`](crate::relay::RelayPolicy::homes)), all with the
+//! ([`Relays::relay_homes`](crate::relay::Relays::relay_homes)), all with the
 //! host key; a connecting process binds one per home with its own key. A
 //! [`switchy_connect`] link between them has a route through each home (n0's
 //! relays and bmux's, under `auto`), scores the routes, and moves to a
@@ -989,11 +989,11 @@ impl AcceptedLink {
 /// Fails when the endpoint cannot be bound.
 pub async fn bind_home(
     secret: &quic::SecretKey,
-    home: &crate::relay::Home,
+    home: &crate::relay::RelayHome,
     bind_ip: Option<std::net::IpAddr>,
 ) -> Result<quic::Endpoint> {
     let config = quic::EndpointConfig {
-        relay: home.relay.clone(),
+        relay: crate::relay::mode(home),
         bind_addr: bind_ip.map(|ip| std::net::SocketAddr::new(ip, 0)),
         ..quic::EndpointConfig::new(secret.clone())
     };

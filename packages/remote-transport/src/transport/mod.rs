@@ -57,7 +57,7 @@ pub fn config(
     external_addrs: &[SocketAddr],
 ) -> quic::EndpointConfig {
     quic::EndpointConfig {
-        relay: relay.mode(),
+        relay: crate::relay::endpoint_mode(relay),
         bind_addr,
         external_addrs: external_addrs.to_vec(),
         ..quic::EndpointConfig::new(secret.clone())

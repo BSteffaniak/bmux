@@ -41,7 +41,7 @@ mod tunnels;
 
 // Identity, trust, pairing and the connecting side of the transport are
 // shared with every other user of remote access.
-use bmux_remote_transport::{audit, identity, known_hosts, link, pairing, storage, trust};
+use bmux_remote_transport::{audit, identity, known_hosts, link, pairing, relay, storage, trust};
 
 pub use cli::kiosk::KioskAttachPort;
 

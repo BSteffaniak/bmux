@@ -312,7 +312,9 @@ pub async fn start(config: &Config) -> Result<Running> {
     let address = RelayAddr {
         key: key.public(),
         address: advertise,
-        relay: config.relays.fixed_relays().into_iter().next(),
+        relay: bmux_remote_transport::relay::fixed_relays(&config.relays)
+            .into_iter()
+            .next(),
     };
     Ok(Running {
         address: address.to_string(),

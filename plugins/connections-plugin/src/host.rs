@@ -199,7 +199,7 @@ impl Host {
             source: self.source(preference(&self.state_dir).ok().flatten()),
             endpoint_id: self.key.public().to_string(),
             bound_addrs,
-            relay_mode: self.settings.relay.name(),
+            relay_mode: crate::relay::name(&self.settings.relay),
             relay: relay.url,
             relay_connected: relay.connected,
             relay_latency: relay.latency,
@@ -231,19 +231,19 @@ impl Host {
         if !links {
             return vec![("primary", primary)];
         }
-        let homes = self.settings.relay.homes();
+        let homes = crate::relay::relays(&self.settings.relay).relay_homes();
         homes
             .into_iter()
             .enumerate()
             .map(|(index, home)| {
                 let config = if index == 0 {
                     bmux_plugin_sdk::rt::quic::EndpointConfig {
-                        relay: home.relay,
+                        relay: crate::relay::mode(&home),
                         ..primary.clone()
                     }
                 } else {
                     bmux_plugin_sdk::rt::quic::EndpointConfig {
-                        relay: home.relay,
+                        relay: crate::relay::mode(&home),
                         bind_addr: self
                             .settings
                             .bind_addr
@@ -252,7 +252,7 @@ impl Host {
                         ..bmux_plugin_sdk::rt::quic::EndpointConfig::new(self.key.secret().clone())
                     }
                 };
-                (home.name, config)
+                (crate::relay::home_name(&home), config)
             })
             .collect()
     }
@@ -565,13 +565,14 @@ impl Host {
     /// under `auto`, whose standby endpoint is homed there).
     fn configured_relay(&self) -> Option<String> {
         if self.links() {
-            self.settings
-                .relay
-                .homes()
+            crate::relay::relays(&self.settings.relay)
+                .relay_homes()
                 .into_iter()
-                .find_map(|home| home.hint_relays.into_iter().next())
+                .find_map(|home| home.urls().first().cloned())
         } else {
-            self.settings.relay.fixed_relays().into_iter().next()
+            crate::relay::fixed_relays(&self.settings.relay)
+                .into_iter()
+                .next()
         }
     }
 

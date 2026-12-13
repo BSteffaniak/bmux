@@ -216,7 +216,7 @@ impl ConnectionManager {
     /// route fails.
     #[must_use]
     pub fn homes(&self) -> switchy_connect::homes::Homes {
-        self.transport.relay.connect_homes()
+        crate::relay::relays(&self.transport.relay).homes()
     }
 
     /// Whether session streams go over links when the host has them.
@@ -231,11 +231,14 @@ impl ConnectionManager {
     /// mode.
     fn primary_relay(&self) -> quic::RelayMode {
         if self.links_enabled()
-            && let Some(home) = self.transport.relay.homes().into_iter().next()
+            && let Some(home) = crate::relay::relays(&self.transport.relay)
+                .relay_homes()
+                .into_iter()
+                .next()
         {
-            return home.relay;
+            return crate::relay::mode(&home);
         }
-        self.transport.relay.mode()
+        crate::relay::endpoint_mode(&self.transport.relay)
     }
 
     /// This process's endpoint (its own key), bound on first use.
@@ -266,7 +269,7 @@ impl ConnectionManager {
             &self.device_endpoint,
             &self.device,
             &self.transport,
-            self.transport.relay.mode(),
+            crate::relay::endpoint_mode(&self.transport.relay),
         )
         .await
     }
@@ -597,8 +600,9 @@ impl ConnectionManager {
     pub async fn dialer(&self) -> Result<&super::links::Dialer> {
         self.dialer
             .get_or_try_init(|| async {
-                let homes = self.transport.relay.homes();
-                let connect_homes = self.transport.relay.connect_homes();
+                let relays = crate::relay::relays(&self.transport.relay);
+                let homes = relays.relay_homes();
+                let connect_homes = relays.homes();
                 let bind_ip = self.transport.bind_addr.map(|addr| addr.ip());
                 let homes = &homes;
                 let backends = connect_homes
