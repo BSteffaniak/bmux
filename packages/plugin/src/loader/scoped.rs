@@ -291,11 +291,135 @@ enum ArtifactBackend {
     Static(PluginDefinition),
     Dynamic(Arc<DynamicArtifact>),
 }
+/// The private, read-only image a dynamic artifact is loaded from, in a
+/// directory of this load's own that is removed with the artifact.
+struct PrivateArtifact {
+    _directory: switchy_fs::standard::temp_dir::TempDir,
+    image: std::path::PathBuf,
+}
+
+/// Owner of the retained images dynamic artifacts are loaded from.
+#[cfg(unix)]
+const RETAINED_ARTIFACT_OWNER: &str = "bmux.dynamic-plugin-artifact";
+
+impl PrivateArtifact {
+    /// A private image of the artifact at `source` and the SHA-256 of its bytes.
+    ///
+    /// Where it can, the image is a hard link to an image of the same bytes an
+    /// earlier load retained (a read-only file only this user can reach, found
+    /// through the executable digest cache), so every host loads one file.
+    /// macOS registers a library's code signature when a file is first mapped,
+    /// and those registrations are serialized across the whole machine (about
+    /// 0.6 s each for a debug plugin): a fresh copy per load made every host on
+    /// a busy machine wait behind every other host's load, for tens of seconds.
+    /// An image already mapped once is registered already. Within one process
+    /// each load still maps a file of its own (see [`first_mapping_here`]).
+    fn retain(source: &Path) -> Result<(Self, String)> {
+        let directory = switchy_fs::standard::temp_dir::tempdir()?;
+        #[cfg(unix)]
+        {
+            let retained = source
+                .canonicalize()
+                .map_err(|error| error.to_string())
+                .and_then(|source| {
+                    super::executable_identity::retain_executable_snapshot(
+                        &source,
+                        directory.path(),
+                        RETAINED_ARTIFACT_OWNER,
+                    )
+                });
+            match retained.and_then(|(image, digest)| {
+                first_mapping_here(&image).map(|first| (image, digest, first))
+            }) {
+                Ok((image, digest, true)) => {
+                    return Ok((
+                        Self {
+                            _directory: directory,
+                            image,
+                        },
+                        digest,
+                    ));
+                }
+                // An image this process already loaded would be that same
+                // library again: this load gets a file of its own.
+                Ok((_, _, false)) => {}
+                // Not retainable as an image (not executable, say): copy it.
+                Err(error) => switchy_log::debug!(
+                    source = %source.display(),
+                    %error,
+                    "plugin.artifact.retain_unavailable"
+                ),
+            }
+        }
+        let image = directory.path().join(
+            source
+                .file_name()
+                .ok_or_else(|| failure("artifact filename missing"))?,
+        );
+        let digest = copy_private(source, &image)?;
+        Ok((
+            Self {
+                _directory: directory,
+                image,
+            },
+            digest,
+        ))
+    }
+}
+
+/// Whether this process has not been handed `image`'s file to load before,
+/// recording that it now has. The dynamic loader returns the library already
+/// mapped from a file (matched by device and inode, whatever the path)
+/// instead of loading it again, so each artifact a process loads needs a file
+/// of its own to get its own statics, plug-rt table and lifetime.
+#[cfg(unix)]
+fn first_mapping_here(image: &Path) -> std::result::Result<bool, String> {
+    use std::os::unix::fs::MetadataExt as _;
+    static MAPPED: Mutex<std::collections::BTreeSet<(u64, u64)>> =
+        Mutex::new(std::collections::BTreeSet::new());
+    let metadata = std::fs::metadata(image).map_err(|error| error.to_string())?;
+    Ok(MAPPED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert((metadata.dev(), metadata.ino())))
+}
+
+/// Copy `source` to the new read-only file `destination`, returning the
+/// SHA-256 of the bytes copied.
+fn copy_private(source: &Path, destination: &Path) -> Result<String> {
+    use std::io::{Read, Write};
+    use switchy_digest::Sha256;
+    let mut input = std::fs::File::open(source)?;
+    if !input.metadata()?.is_file() {
+        return Err(failure("selected artifact is not a regular file"));
+    }
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 65536];
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        output.write_all(&buffer[..count])?;
+        hash.update(&buffer[..count]);
+    }
+    output.sync_all()?;
+    drop(output);
+    let mut permissions = std::fs::metadata(destination)?.permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(destination, permissions)?;
+    Ok(hex_digest(&hash.finalize()))
+}
+
 struct DynamicArtifact {
     // Never unloaded: once plug-rt is installed the host holds plugin wakers,
     // futures and drop functions, so the library must outlive every reference.
     _library: std::mem::ManuallyDrop<Library>,
-    artifact_copy: Option<switchy_fs::standard::temp_dir::TempDir>,
+    artifact_copy: Option<PrivateArtifact>,
     descriptor: &'static NativePluginDescriptor,
     // Guests must negotiate `CAP_HOST_WAKE_V1`: operations are driven by real
     // wakers only, never by host repolling.
@@ -483,8 +607,6 @@ impl DefinitionArtifact {
         owner: &BundledExecutableCache,
         definition: Option<PluginDefinition>,
     ) -> Result<Self> {
-        use std::io::{Read, Write};
-        use switchy_digest::Sha256;
         let plugin = &selected.candidate().plugin;
         if definition.is_some() && !plugin.bundled_static {
             return Err(failure(
@@ -516,42 +638,14 @@ impl DefinitionArtifact {
                 .manifest
                 .resolve_entry_path(base)
                 .ok_or_else(|| failure("selected native artifact has no entry path"))?;
-            let mut input = std::fs::File::open(&source)?;
-            if !input.metadata()?.is_file() {
-                return Err(failure("selected artifact is not a regular file"));
-            }
-            let directory = switchy_fs::standard::temp_dir::tempdir()?;
-            let path = directory.path().join(
-                source
-                    .file_name()
-                    .ok_or_else(|| failure("artifact filename missing"))?,
-            );
-            let mut output = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)?;
-            let mut hash = Sha256::new();
-            let mut buffer = vec![0; 65536];
-            loop {
-                let count = input.read(&mut buffer)?;
-                if count == 0 {
-                    break;
-                }
-                output.write_all(&buffer[..count])?;
-                hash.update(&buffer[..count]);
-            }
-            output.sync_all()?;
-            drop(output);
-            observed_identity.push_str(&hex_digest(&hash.finalize()));
+            let (private, digest) = PrivateArtifact::retain(&source)?;
+            observed_identity.push_str(&digest);
             selected.validate_artifact_identity(&observed_identity)?;
-            let mut permissions = std::fs::metadata(&path)?.permissions();
-            permissions.set_readonly(true);
-            std::fs::set_permissions(&path, permissions)?;
-            let mut artifact = unsafe { Self::load(&path) }?;
+            let mut artifact = unsafe { Self::load(&private.image) }?;
             if let ArtifactBackend::Dynamic(owner) = &mut artifact.backend {
                 Arc::get_mut(owner)
                     .ok_or_else(|| failure("artifact unexpectedly shared during loading"))?
-                    .artifact_copy = Some(directory);
+                    .artifact_copy = Some(private);
             }
             artifact
         };
@@ -4072,6 +4166,72 @@ mod tests {
         assert!(refuse_bundled_only("example.any", None).is_ok());
     }
 
+    /// A process loads an artifact from a retained image the digest cache
+    /// shares with every other process (macOS registers a library's code
+    /// signature on a file's first mapping, one at a time across the machine,
+    /// so a fresh copy per load queued hosts behind each other), while each
+    /// load within one process still maps a file of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_loads_the_shared_image_once_and_private_copies_after() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let source = root.path().join("libexample.dylib");
+        // Bytes no other test retains, so this process has not loaded them.
+        let bytes = format!("stand-in for a plugin library at {}", root.path().display());
+        let bytes = bytes.as_bytes();
+        std::fs::write(&source, bytes).unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let digest = hex_digest(&switchy_digest::sha256(bytes));
+
+        let (first, first_digest) = PrivateArtifact::retain(&source).unwrap();
+        let shared = std::fs::metadata(&first.image).unwrap();
+        assert_eq!(first_digest, digest);
+        assert!(
+            shared.nlink() >= 2,
+            "the image is linked where other processes find it"
+        );
+        assert_eq!(shared.mode() & 0o222, 0, "the shared image is read-only");
+        assert_eq!(std::fs::read(&first.image).unwrap(), bytes);
+
+        let (second, second_digest) = PrivateArtifact::retain(&source).unwrap();
+        let private = std::fs::metadata(&second.image).unwrap();
+        assert_eq!(second_digest, digest);
+        assert_ne!(
+            (private.dev(), private.ino()),
+            (shared.dev(), shared.ino()),
+            "a second load here must not be handed the library this process mapped"
+        );
+        assert_eq!(std::fs::read(&second.image).unwrap(), bytes);
+        assert!(private.permissions().readonly());
+
+        // Replacing the source never changes an image already retained.
+        std::fs::remove_file(&source).unwrap();
+        std::fs::write(&source, b"replacement").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(std::fs::read(&first.image).unwrap(), bytes);
+        let (third, third_digest) = PrivateArtifact::retain(&source).unwrap();
+        assert_eq!(
+            third_digest,
+            hex_digest(&switchy_digest::sha256(b"replacement"))
+        );
+        assert_eq!(std::fs::read(&third.image).unwrap(), b"replacement");
+
+        // An artifact that is not executable is still loaded, from a private copy.
+        let plain = root.path().join("libplain.dylib");
+        std::fs::write(&plain, bytes).unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let (copy, copy_digest) = PrivateArtifact::retain(&plain).unwrap();
+        assert_eq!(copy_digest, digest);
+        assert_eq!(std::fs::read(&copy.image).unwrap(), bytes);
+        assert!(
+            std::fs::metadata(&copy.image)
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+    }
+
     #[switchy_async::test]
     async fn unverified_static_definition_has_no_artifact_receipt() {
         let execution = fixture_unactivated();
@@ -4172,12 +4332,8 @@ mod tests {
             other.verified_artifact().unwrap().runtime_scope()
         );
         let source = selected.candidate().plugin.manifest.entry.as_ref().unwrap();
-        let retained_path = owner
-            .artifact_copy
-            .as_ref()
-            .unwrap()
-            .path()
-            .join(source.file_name().unwrap());
+        let retained_path = owner.artifact_copy.as_ref().unwrap().image.clone();
+        assert_eq!(retained_path.file_name(), source.file_name());
         {
             assert_eq!(
                 hex_digest(&switchy_digest::sha256(
