@@ -163,6 +163,7 @@ pub struct SurfaceRaster {
     style: SurfaceStyle,
     styles: BTreeMap<SurfaceId, SurfaceStyle>,
     stats: SurfaceRasterStats,
+    text_runs: Vec<Rect>,
 }
 
 impl Default for SurfaceRaster {
@@ -191,6 +192,7 @@ impl SurfaceRaster {
                 textures_reused: 0,
                 text_cells: 0,
             },
+            text_runs: Vec::new(),
         }
     }
 
@@ -244,6 +246,18 @@ impl SurfaceRaster {
     #[must_use]
     pub const fn stats(&self) -> SurfaceRasterStats {
         self.stats
+    }
+
+    /// The runs of cells the last [`Self::paint_text`] (or [`Self::paint`]) drew as text, one
+    /// row each, in the coordinates of the paint it was given.
+    ///
+    /// A caller that also shows the view as an image at a presenter's resolution (see
+    /// [`FrameBuffer::image`]) occludes the image over these
+    /// ([`PaintCx::occlude_images`], after pushing it), so the legible text shows through
+    /// instead of the board's texels: an image is shown above the cells.
+    #[must_use]
+    pub fn text_runs(&self) -> &[Rect] {
+        &self.text_runs
     }
 
     /// Draw every surface `layout` places (this world's [`World::layout`], made with the
@@ -346,6 +360,8 @@ impl SurfaceRaster {
     ) {
         let viewport = layout.viewport();
         let mut text_cells = 0;
+        let mut text_runs = std::mem::take(&mut self.text_runs);
+        text_runs.clear();
         for placed in layout.placed() {
             let Some(entry) = self.entries.get(&placed.id) else {
                 continue;
@@ -386,6 +402,7 @@ impl SurfaceRaster {
                                 x += 1;
                             }
                             text_cells += u64::from(x - start);
+                            text_runs.push(Rect::new(start, y, x - start, 1));
                             let run = Rect::new(start - viewport.x, row, x - start, 1);
                             cx.with_child(0, 0, LocalRect::terminal(run), |cx| {
                                 // In range by construction: the projection lands in the viewport.
@@ -398,6 +415,7 @@ impl SurfaceRaster {
             );
         }
         self.stats.text_cells = text_cells;
+        self.text_runs = text_runs;
     }
 
     /// The drawn surface terminal cell `point` shows in `frame` (drawn by the last

@@ -249,6 +249,35 @@ impl FrameBuffer {
         }
     }
 
+    /// [`Self::image_payload`] with every pixel passed through `shade(x, y, scene)`, where
+    /// `scene` is its colour, or `None` where nothing covered it (the sky): for an image
+    /// shaded per pixel (stars, a palette) without reading the buffer pixel by pixel.
+    #[must_use]
+    pub fn image_payload_shaded(
+        &self,
+        mut shade: impl FnMut(u16, u16, Option<Rgb>) -> Rgb,
+    ) -> ImagePayload {
+        let mut bytes = Vec::with_capacity(self.color.len() * 3);
+        let width = usize::from(self.width);
+        for row in 0..self.height {
+            let start = usize::from(row) * width;
+            for (x, (color, depth)) in (0..self.width).zip(
+                self.color[start..start + width]
+                    .iter()
+                    .zip(&self.depth[start..start + width]),
+            ) {
+                let color = shade(x, row, (*depth > 0.0).then_some(*color));
+                bytes.extend_from_slice(&[color.r, color.g, color.b]);
+            }
+        }
+        ImagePayload::Pixels {
+            bytes: bytes.into(),
+            width: u32::from(self.width),
+            height: u32::from(self.height),
+            format: ImagePixelFormat::Rgb8,
+        }
+    }
+
     /// An image contribution showing `payload` (from [`Self::image_payload`]) stretched over
     /// `area` (cells, local to the paint context it is pushed through with
     /// [`PaintCx::push_image`]), for this frame only.
