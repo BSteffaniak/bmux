@@ -52,7 +52,7 @@ pub struct PresentationFactsState {
 /// What an attached terminal's alerts follow.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PresentationAlertState {
-    /// Which panes' bells reach the terminal.
+    /// Which bells reach the terminal.
     pub bell_policy: AttachBellPolicy,
     /// Whether the terminal has focus.
     pub terminal_focused: bool,
