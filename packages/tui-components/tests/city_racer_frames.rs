@@ -194,6 +194,46 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
     assert_eq!(frame.image_scene().placements().len(), 0);
 }
 
+/// Dithering is anchored to the screen and decided by the pixels alone, so a view that does not
+/// change repaints nothing, dithered or not; a moving view is painted without dithering unless
+/// asked (it would change every cell anyway, and dithered cells cost three to four times the
+/// output), and dithered again once it stops.
+#[test]
+fn a_still_view_repaints_nothing() {
+    for options in [
+        Options::default(),
+        Options {
+            palette: Palette::Xterm256 { dither: true },
+            ..Options::default()
+        },
+    ] {
+        let mut game = Game::kitty(options);
+        game.run(60);
+        game.press(KeyCode::Up);
+        game.run(20);
+        game.press(KeyCode::Escape);
+        let mut terminal = Terminal::new(Vec::new(), AREA);
+        // Cells the terminal rewrote.
+        let mut draw = |game: &mut Game| {
+            let racer = &mut game.racer;
+            terminal
+                .draw(|cx| racer.render(cx, AREA))
+                .expect("draw")
+                .changed_cells
+        };
+        // The first frame paints everything; the camera has stopped, so the second dithers.
+        assert!(draw(&mut game) > 0);
+        let dithered = draw(&mut game);
+        assert_eq!(
+            dithered > 0,
+            options.palette == Palette::Xterm256 { dither: true },
+            "{dithered}"
+        );
+        assert_eq!(draw(&mut game), 0, "{:?}", options.palette);
+        assert_eq!(draw(&mut game), 0, "{:?}", options.palette);
+    }
+}
+
 #[test]
 fn start_screen() {
     let mut game = Game::new(Racer::new(Options::default()));
@@ -606,29 +646,77 @@ fn reset_puts_the_car_back_on_the_road() {
 #[test]
 #[ignore = "a measurement, run in release"]
 fn racer_frame_metrics() {
-    for (name, palette) in [
-        ("true colour", Palette::TrueColor),
-        ("xterm 256", Palette::Xterm256 { dither: false }),
-        ("xterm 256, dithered", Palette::Xterm256 { dither: true }),
-    ] {
-        measure(name, palette);
+    let only = std::env::var("RACER_METRICS").unwrap_or_default();
+    let true_colour = Options {
+        quantize: 0,
+        hold: 0,
+        ..Options::default()
+    };
+    let dithered = Palette::Xterm256 { dither: true };
+    let variants: [(&str, Options); 11] = [
+        ("true colour", true_colour),
+        ("true colour, quantize 4 (the default)", Options::default()),
+        ("true colour, quantize 8", Options { quantize: 8, ..true_colour }),
+        ("true colour, hold 4", Options { hold: 4, ..true_colour }),
+        ("true colour, hold 8", Options { hold: 8, ..true_colour }),
+        ("true colour, quantize 4, hold 6", Options { quantize: 4, hold: 6, ..true_colour }),
+        ("xterm 256", Options { palette: Palette::Xterm256 { dither: false }, ..true_colour }),
+        (
+            "xterm 256, dithered",
+            Options { palette: dithered, dither_in_motion: true, ..true_colour },
+        ),
+        (
+            "xterm 256, dithered, hold 8",
+            Options { palette: dithered, dither_in_motion: true, hold: 8, ..true_colour },
+        ),
+        (
+            "xterm 256, dithered, quantize 8",
+            Options { palette: dithered, dither_in_motion: true, quantize: 8, ..true_colour },
+        ),
+        ("xterm 256, dithered while still", Options { palette: dithered, ..true_colour }),
+    ];
+    for area in [Rect::new(0, 0, 200, 60), Rect::new(0, 0, 120, 40)] {
+        for (name, options) in variants {
+            if only.is_empty() || name.contains(only.as_str()) {
+                measure(name, options, area, None);
+            }
+        }
+    }
+    if only.is_empty() || only.contains("size") {
+        for area in [Rect::new(0, 0, 200, 60), Rect::new(0, 0, 300, 90)] {
+            measure("true colour, quantize 4 (the default)", Options::default(), area, None);
+        }
+        // The full-resolution view a pixel presenter shows: the view drawn again at 8 x 16 and
+        // its image, over the same cells.
+        measure("pixels 8x16", Options::default(), Rect::new(0, 0, 200, 60), Some([8, 16]));
+        measure("pixels 4x8", Options::default(), Rect::new(0, 0, 200, 60), Some([4, 8]));
     }
 }
 
 /// Drive down the city at speed (steering with the scripted driver) and time 144 frames at
-/// 200 x 60 after 16 warm-up frames.
-fn measure(name: &str, palette: Palette) {
-    let area = Rect::new(0, 0, 200, 60);
+/// `area` after 16 warm-up frames; with `pixels`, prepare frames for a pixel presenter drawn
+/// at that density instead of drawing them through a terminal.
+fn measure(name: &str, options: Options, area: Rect, pixels: Option<[u16; 2]>) {
+    use bmux_tui::damage::Damage;
+    use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
+    use bmux_tui::presentation::PresentationState;
+
     let mut game = Game::kitty(Options {
         stats: true,
-        palette,
-        ..Options::default()
+        pixel_density: pixels.or(options.pixel_density),
+        ..options
     });
     // Through the countdown and up to speed.
     game.run(60);
     game.press(KeyCode::Up);
     game.run(40);
     let mut terminal = Terminal::new(Vec::new(), area);
+    let mut presentation = PresentationState::new(area);
+    if pixels.is_some() {
+        presentation.set_picture_capabilities(PictureCapabilities::native(
+            NativeProjections::Projective,
+        ));
+    }
     let mut render = Vec::new();
     let mut paint = Vec::new();
     let mut hud = Vec::new();
@@ -655,7 +743,14 @@ fn measure(name: &str, palette: Palette) {
         let before = terminal.writer().len();
         let started = Instant::now();
         let racer = &mut game.racer;
-        terminal.draw(|cx| racer.render(cx, area)).expect("draw");
+        if pixels.is_some() {
+            let prepared = presentation
+                .prepare(Damage::Full, |cx| racer.render(cx, area))
+                .expect("a frame");
+            assert_eq!(prepared.image_scene().placements().len() > 0, true);
+        } else {
+            terminal.draw(|cx| racer.render(cx, area)).expect("draw");
+        }
         let took = started.elapsed();
         if frame >= 16 {
             let timing = game.racer.timing();
@@ -673,7 +768,9 @@ fn measure(name: &str, palette: Palette) {
     bytes.sort_unstable();
     let counts = game.racer.scene().counts();
     println!(
-        "racer 200x60, {name}: render {:.2} ms, paint {:.2} ms, hud {:.2} ms, whole draw (paint, diff and output) {:.2} ms; bytes per frame median {} (p90 {}, max {}); statics {} of {}, cars {}, triangles {} rasterized of {} submitted, pixels {}; static triangles {}",
+        "racer {}x{}, {name}: render {:.2} ms, paint {:.2} ms, hud {:.2} ms, whole draw {:.2} ms; bytes per frame median {} (p90 {}, max {}); statics {} of {} ({} far), cars {}, triangles {} rasterized of {} submitted, pixels {}; static triangles {}",
+        area.width,
+        area.height,
         median(&mut render),
         median(&mut paint),
         median(&mut hud),
@@ -683,6 +780,7 @@ fn measure(name: &str, palette: Palette) {
         bytes[bytes.len() - 1],
         counts.statics,
         game.racer.scene().static_count(),
+        counts.far,
         counts.cars,
         counts.raster.triangles_rasterized,
         counts.raster.triangles_submitted,

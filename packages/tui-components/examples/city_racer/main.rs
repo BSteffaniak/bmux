@@ -12,7 +12,11 @@
 //!
 //! Flags: `--fps N` (frame rate, default 30), `--seed N`, `--free` (free roam) or `--race`,
 //! `--rivals N`, `--laps N`, `--xterm256` (the 256-colour palette), `--dither` (the same,
-//! dithered: smoother, but about three times the output), `--stats` (frame timings in the HUD),
+//! dithered while the view is still: smoother gradients; `--dither-always` dithers a moving
+//! view too, at three to four times the output), `--quantize N` (round colour channels to
+//! multiples of N, 4 by default; 0 or 1 exact), `--hold N` (keep a cell's colours while they
+//! move less than N per channel), `--cells` (cells only, even where the presenter draws
+//! pixels), `--stats` (frame timings in the HUD),
 //! and `--headless [steps]` (no terminal: run the core with a scripted driver in the world
 //! `--seed`, `--free`/`--race`, `--rivals` and `--laps` choose, and print a summary). The
 //! headless mode is part of the same example, so it builds with the same features.
@@ -60,6 +64,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--dither" => options.palette = Palette::Xterm256 { dither: true },
             "--quantize" => options.quantize = parse("--quantize", args.next().as_deref())?,
             "--hold" => options.hold = parse("--hold", args.next().as_deref())?,
+            "--dither-always" => {
+                options.palette = Palette::Xterm256 { dither: true };
+                options.dither_in_motion = true;
+            }
             "--cells" => options.pixel_density = None,
             "--stats" => options.stats = true,
             other => return Err(format!("unknown argument {other}").into()),

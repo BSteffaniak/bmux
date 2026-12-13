@@ -43,6 +43,8 @@ const STEP: u128 = 1_000_000_000;
 const MAX_CATCH_UP: Duration = Duration::from_millis(250);
 /// Steps after the player finishes before the results show.
 const RESULTS_DELAY: u64 = 150;
+/// How little (m) the camera may move between frames for the view to count as still.
+const STILL: f64 = 0.005;
 /// A speed change (m/s) in one impact that counts as a crash.
 const CRASH: f64 = 3.0;
 
@@ -65,6 +67,10 @@ pub struct Options {
     pub quantize: u8,
     /// Keep a cell's colours while its pixels move less than this per channel (`0`: off).
     pub hold: u8,
+    /// Dither the 256-colour palette while the view moves too (by default only a still view
+    /// is dithered: a moving one changes every cell anyway, and dithering makes neighbouring
+    /// cells differ, which costs three to four times the output).
+    pub dither_in_motion: bool,
     /// Pixels per cell (columns, rows) of the full-resolution view a pixel presenter shows
     /// over the cells, when the frame's presenter draws pictures; `None` always paints cells
     /// only.
@@ -76,6 +82,10 @@ pub struct Options {
 /// The default pixels per cell of the full-resolution view (a cell of a typical monospace
 /// font at scale 1).
 pub const PIXEL_DENSITY: [u16; 2] = [8, 16];
+
+/// The default quantization step of the cells' colour channels: at most two levels from the
+/// scene, hard to see, and about 5% less output while driving (R5 measurements).
+pub const QUANTIZE: u8 = 4;
 
 /// The image key of the full-resolution view.
 pub const VIEW_IMAGE: &str = "city_racer.view";
@@ -89,8 +99,9 @@ impl Default for Options {
             rivals: 5,
             laps: 2,
             palette: Palette::TrueColor,
-            quantize: 0,
+            quantize: QUANTIZE,
             hold: 0,
+            dither_in_motion: false,
             pixel_density: Some(PIXEL_DENSITY),
             stats: false,
         }
@@ -184,6 +195,8 @@ pub struct Racer {
     cars: Vec<CarDraw>,
     help: Vec<(String, &'static str)>,
     timing: FrameTiming,
+    /// Where the last frame's camera stood and looked, to dither only a still view.
+    last_view: Option<(Vec3, Vec3)>,
 }
 
 impl Racer {
@@ -220,6 +233,7 @@ impl Racer {
             cars: Vec::new(),
             help,
             timing: FrameTiming::default(),
+            last_view: None,
         }
     }
 
@@ -749,8 +763,18 @@ impl Racer {
             );
         }
         let rendered = timed.then(Instant::now);
+        let still = self.last_view.is_some_and(|(eye, target)| {
+            (eye - camera.eye).length() < STILL && (target - camera.target).length() < STILL
+        });
+        self.last_view = Some((camera.eye, camera.target));
+        let palette = match self.options.palette {
+            Palette::Xterm256 { dither: true } if !still && !self.options.dither_in_motion => {
+                Palette::Xterm256 { dither: false }
+            }
+            palette => palette,
+        };
         let options = PaintOptions {
-            palette: self.options.palette,
+            palette,
             quantize: self.options.quantize,
         };
         self.scene.paint(

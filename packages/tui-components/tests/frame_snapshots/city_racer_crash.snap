@@ -8,8 +8,8 @@ area 0,0 100x30
   5|▀▀▀▀▀▀▀▀                                                                 ⢸         ⢸⣀⣀       ⢸      |
   6|▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  ⢸         ⢸⣗⣿ you   ⢸      |
   7|▀▀▀▀▀▀▀▀                                       CRASH!                    ⢸   ⠄     ⢸         ⢸     ▀|
-  8|▀▀▀▀▀▀▀▀                                                                 ⠈⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉ |
-  9|▀▀▀▀▀▀▀▀                                                                                            |
+  8|                                                                         ⠈⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉ |
+  9|                                                                                                    |
  10|▀▀▀▀▀▀▀▀▀                                                                                          ▀|
  11|▀▀▀▀▀▀▀▀▀                                                                                           |
  12|▀▀▀▀▀▀▀▀▀                                                                                           |
@@ -31,10 +31,10 @@ area 0,0 100x30
  28|                                                                                                    |
  29| ↑/W throttle  ↓/S brake/reverse  ←/A →/D steer  P/Esc pause  Q quit  space handbrake  R reset      |
 [styles]
- s0 fg=#87a5ce bg=#89a6cf
- s1 fg=#57554f bg=#161c26
- s2 bg=#161c26
- s3 fg=#8ba8d0 bg=#8daad0
+ s0 fg=#88a4d0 bg=#88a8d0
+ s1 fg=#585450 bg=#181c28
+ s2 bg=#181c28
+ s3 fg=#8ca8d0 bg=#8cacd0
  s4 fg=#8c92a4 bg=#0e1018
  s5 fg=#e2e4ec bg=#0e1018 mod=bold
  s6 bg=#0e1018
@@ -42,54 +42,54 @@ area 0,0 100x30
  s8 fg=#9698a0 bg=#181a20
  s9 bg=#000e0e
  s10 fg=#26d5d5 bg=#002d2d mod=bold
- s11 bg=#57554f
- s12 fg=#8fabd1 bg=#92add1
+ s11 bg=#585450
+ s12 fg=#90acd0 bg=#94acd0
  s13 fg=#96969c bg=#000e0e
- s14 fg=#94aed2 bg=#96b0d3
+ s14 fg=#94b0d4 bg=#98b0d4
  s15 fg=#9698a0 bg=#000e0e
- s16 fg=#98b2d3 bg=#9ab3d4
- s17 fg=#161c26 bg=#9ab3d4
- s18 fg=#161c26 bg=#57554f
+ s16 fg=#98b4d4 bg=#9cb4d4
+ s17 fg=#181c28 bg=#9cb4d4
+ s18 fg=#181c28 bg=#585450
  s19 fg=#96969c bg=#181a20
- s20 fg=#9db5d5 bg=#9fb6d5
+ s20 fg=#9cb4d4 bg=#a0b8d4
  s21 fg=cyan bg=#181a20
  s22 fg=cyan bg=#000e0e
- s23 fg=#a1b8d6 bg=#a3bad6
+ s23 fg=#a0b8d8 bg=#a4bcd8
  s24 fg=black bg=cyan mod=bold
- s25 fg=#a5bbd7 bg=#a8bdd8
+ s25 fg=#a4bcd8 bg=#a8bcd8
  s26 fg=#ff5a50 bg=#0e1018 mod=bold
- s27 fg=#aabed8 bg=#acc0d9
- s28 fg=#aec2da bg=#b0c3da
- s29 fg=#b3c5db bg=#b5c6db
- s30 fg=#b7c8dc bg=#b9cadd
- s31 fg=#bccbdd bg=#becdde
- s32 bg=#242a2f
- s33 fg=#5b7754 bg=#446334
- s34 fg=#5b7754 bg=#aa2723
- s35 fg=#5b7754 bg=#7a1c19
- s36 fg=#5b7754 bg=#92918d
- s37 fg=#7a1c19 bg=#38393d
- s38 fg=#92918d bg=#38393d
- s39 bg=#38393d
- s40 fg=#38393d bg=#8c8981
- s41 fg=#242a2f bg=#8c8981
- s42 fg=#242a2f bg=#b0481d
- s43 fg=#242a2f bg=#767268
- s44 fg=#3d3b37 bg=#767268
- s45 bg=#3d3b37
- s46 fg=#242a2f bg=#3d3b37
- s47 bg=#8c8981
- s48 fg=#8c8981 bg=#767268
- s49 bg=#767268
- s50 fg=#3d3b37 bg=#b0481d
- s51 bg=#160b06
- s52 fg=#160b06 bg=#b0481d
- s53 fg=#b0481d bg=#8d1817
- s54 fg=#b0481d bg=#52220e
- s55 fg=#767268 bg=#8c8981
- s56 fg=#52220e bg=#8c8981
- s57 fg=#8c8981 bg=#32322f
- s58 fg=#38393d bg=#c7c5ba
+ s27 bg=#acc0d8
+ s28 bg=#b0c4dc
+ s29 fg=#b4c4dc bg=#b4c8dc
+ s30 fg=#b8c8dc bg=#b8ccdc
+ s31 fg=#bcccdc bg=#c0cce0
+ s32 bg=#242c30
+ s33 fg=#5c7854 bg=#446434
+ s34 fg=#5c7854 bg=#ac2824
+ s35 fg=#5c7854 bg=#7c1c18
+ s36 fg=#5c7854 bg=#94908c
+ s37 fg=#7c1c18 bg=#38383c
+ s38 fg=#94908c bg=#38383c
+ s39 bg=#38383c
+ s40 fg=#38383c bg=#8c8880
+ s41 fg=#242c30 bg=#8c8880
+ s42 fg=#242c30 bg=#b0481c
+ s43 fg=#242c30 bg=#787468
+ s44 fg=#3c3c38 bg=#787468
+ s45 bg=#3c3c38
+ s46 fg=#242c30 bg=#3c3c38
+ s47 bg=#8c8880
+ s48 fg=#8c8880 bg=#787468
+ s49 bg=#787468
+ s50 fg=#3c3c38 bg=#b0481c
+ s51 bg=#180c08
+ s52 fg=#180c08 bg=#b0481c
+ s53 fg=#b0481c bg=#8c1818
+ s54 fg=#b0481c bg=#542410
+ s55 fg=#787468 bg=#8c8880
+ s56 fg=#542410 bg=#8c8880
+ s57 fg=#8c8880 bg=#343430
+ s58 fg=#38383c bg=#c8c4bc
  s59 fg=#5ac8fa bg=#0e1018
  s60 fg=#343846 bg=#0e1018
  s61 fg=#f0b432 bg=#0e1018
