@@ -238,3 +238,109 @@ fn point_lights_brighten_what_they_reach() {
         "only beyond the lamp's foot: {rows:?} vs {lamp_row}"
     );
 }
+
+#[test]
+fn round_sprites_keep_the_pixels_inside_their_disc() {
+    let view = View::new(&camera(), CELLS, 2.0).expect("a view");
+    let environment = Environment::DEFAULT;
+    let mut raster = Rasterizer::new();
+    let draw = |raster: &mut Rasterizer, sprite: &Sprite| {
+        let mut frame = FrameBuffer::new();
+        raster.begin(&mut frame, &view, &environment);
+        raster.draw_sprite(&mut frame, &view, &environment, sprite);
+        covered(&frame, SPARK)
+    };
+    let center = Vec3::new(0.0, 0.0, 5.0);
+    let square = draw(&mut raster, &Sprite::new(center, 2.0, SPARK));
+    let disc = draw(&mut raster, &Sprite::new(center, 2.0, SPARK).round(true));
+    assert!(disc.iter().all(|pixel| square.contains(pixel)));
+    // About pi / 4 of the square: its corners are gone.
+    let (squared, round) = (square.len(), disc.len());
+    assert!(squared > 60, "{squared} pixels");
+    assert!(
+        round * 100 > squared * 70 && round * 100 < squared * 86,
+        "{round} of {squared}"
+    );
+    for corner in [square[0], square[squared - 1]] {
+        assert!(!disc.contains(&corner), "{corner:?}");
+    }
+    // Every kept pixel's centre lies within the disc's radius, in pixels.
+    let [cx, cy] = view.project(center).expect("in view");
+    let lens = view.lens();
+    let [_, _, depth] = view.to_camera(center);
+    let (rx, ry) = (lens.fx / depth, lens.fy / depth);
+    for &(x, y) in &disc {
+        let (dx, dy) = (
+            (f64::from(x) + 0.5 - cx) / rx,
+            (f64::from(y) + 0.5 - cy) / ry,
+        );
+        assert!(dx.mul_add(dx, dy * dy) <= 1.0 + 1e-9, "({x}, {y})");
+    }
+    // A disc smaller than a pixel stays a dot.
+    let dot = draw(
+        &mut raster,
+        &Sprite::new(Vec3::new(3.0, 1.0, -150.0), 0.01, SPARK).round(true),
+    );
+    assert_eq!(dot.len(), 1);
+}
+
+#[test]
+fn banded_lights_give_flat_rings() {
+    let camera = Camera::new(Vec3::new(0.0, 6.0, 20.0), Vec3::ZERO).clip(0.5, 200.0);
+    let view = View::new(&camera, CELLS, 2.0).expect("a view");
+    let environment = Environment {
+        ambient: 0.2,
+        ..Environment::DEFAULT
+    };
+    let ground = Mesh::quad(
+        [
+            Vec3::new(-60.0, 0.0, -60.0),
+            Vec3::new(-60.0, 0.0, 60.0),
+            Vec3::new(60.0, 0.0, 60.0),
+            Vec3::new(60.0, 0.0, -60.0),
+        ],
+        Rgb::new(40, 40, 40),
+    )
+    .with_material(Material::DEFAULT.shading(Shading::Unlit));
+    // The distinct colours the light gives the ground, and how many pixels it brightens.
+    let levels = |light: PointLight| {
+        let mut frame = FrameBuffer::new();
+        let mut raster = Rasterizer::new();
+        raster.begin(&mut frame, &view, &environment);
+        raster.draw(
+            &mut frame,
+            &view,
+            &environment,
+            &ground,
+            &Instance::IDENTITY,
+        );
+        raster.light(&mut frame, &view, &environment, &[light]);
+        let size = frame.pixels();
+        let mut colors = std::collections::BTreeSet::new();
+        let mut lit = 0;
+        for y in 0..size.height {
+            for x in 0..size.width {
+                if let Some(color) = frame.pixel(x, y)
+                    && frame.depth(x, y).is_some()
+                    && color != Rgb::new(40, 40, 40)
+                {
+                    colors.insert((color.r, color.g, color.b));
+                    lit += 1;
+                }
+            }
+        }
+        (colors.len(), lit)
+    };
+    let lamp = PointLight::new(Vec3::new(0.0, 3.0, 0.0), Rgb::new(255, 200, 120), 8.0);
+    let (smooth, smooth_lit) = levels(lamp);
+    assert!(smooth > 6, "a smooth falloff: {smooth} colours");
+    for bands in [1, 3] {
+        let (banded, lit) = levels(lamp.bands(bands));
+        assert!(
+            banded >= 1 && banded <= usize::try_from(bands).expect("small"),
+            "{bands} bands: {banded} colours"
+        );
+        // Rounding drops the faintest edge of the pool and lights nothing beyond it.
+        assert!(lit > 0 && lit <= smooth_lit, "{lit} vs {smooth_lit}");
+    }
+}
