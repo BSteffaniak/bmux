@@ -257,7 +257,7 @@ fn mismatches(
 /// Dithering is anchored to the screen and decided by the pixels alone, so a view that does not
 /// change repaints nothing, dithered or not; a moving view is painted without dithering unless
 /// asked (it would change every cell anyway, and dithered cells cost three to four times the
-/// output), and dithered again once it stops.
+/// output), and dithered again once it has stood still for a few frames.
 #[test]
 fn a_still_view_repaints_nothing() {
     for options in [
@@ -281,8 +281,12 @@ fn a_still_view_repaints_nothing() {
                 .expect("draw")
                 .changed_cells
         };
-        // The first frame paints everything; the camera has stopped, so the second dithers.
+        // The first frame paints everything; the camera has stopped, so once it has stood
+        // still for `STILL_FRAMES` frames the view is dithered.
         assert!(draw(&mut game) > 0);
+        for _ in 1..racer::app::STILL_FRAMES {
+            assert_eq!(draw(&mut game), 0, "{:?}", options.palette);
+        }
         let dithered = draw(&mut game);
         assert_eq!(
             dithered > 0,

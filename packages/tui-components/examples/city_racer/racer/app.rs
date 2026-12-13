@@ -45,6 +45,9 @@ const MAX_CATCH_UP: Duration = Duration::from_millis(250);
 const RESULTS_DELAY: u64 = 150;
 /// How little (m) the camera may move between frames for the view to count as still.
 const STILL: f64 = 0.005;
+/// How many frames in a row the view must be still before it is dithered, so a camera that
+/// settles near [`STILL`] does not switch dithering (a repaint of the whole view) on and off.
+pub const STILL_FRAMES: u32 = 4;
 /// A speed change (m/s) in one impact that counts as a crash.
 const CRASH: f64 = 3.0;
 
@@ -197,6 +200,8 @@ pub struct Racer {
     timing: FrameTiming,
     /// Where the last frame's camera stood and looked, to dither only a still view.
     last_view: Option<(Vec3, Vec3)>,
+    /// Frames in a row the camera has stood still.
+    still_frames: u32,
 }
 
 impl Racer {
@@ -234,6 +239,7 @@ impl Racer {
             help,
             timing: FrameTiming::default(),
             last_view: None,
+            still_frames: 0,
         }
     }
 
@@ -804,13 +810,20 @@ impl Racer {
         }
     }
 
-    /// How this frame's cells are painted: the options' palette, dithered only while the
-    /// camera stands still (unless dithering in motion was asked for).
+    /// How this frame's cells are painted: the options' palette, dithered only once the
+    /// camera has stood still for [`STILL_FRAMES`] frames (unless dithering in motion was asked
+    /// for).
     fn paint_options(&mut self, camera: &Camera) -> PaintOptions {
-        let still = self.last_view.is_some_and(|(eye, target)| {
+        let unmoved = self.last_view.is_some_and(|(eye, target)| {
             (eye - camera.eye).length() < STILL && (target - camera.target).length() < STILL
         });
         self.last_view = Some((camera.eye, camera.target));
+        self.still_frames = if unmoved {
+            self.still_frames.saturating_add(1)
+        } else {
+            0
+        };
+        let still = self.still_frames >= STILL_FRAMES;
         let palette = match self.options.palette {
             Palette::Xterm256 { dither: true } if !still && !self.options.dither_in_motion => {
                 Palette::Xterm256 { dither: false }
