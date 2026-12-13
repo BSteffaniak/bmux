@@ -891,14 +891,27 @@ pub(super) fn cover(
         let top_left = (dy == 0 && dx > 0) || dy < 0;
         bias[edge] = i64::from(!top_left);
     }
+    let columns = x1 - x0;
     for py in y0..=y1 {
-        let mut values = row;
-        for px in x0..=x1 {
-            if values
-                .iter()
-                .zip(bias)
-                .all(|(&value, bias)| value - bias >= 0)
-            {
+        // The columns of this row inside all three edges, solved from each edge's value at
+        // the row's first pixel and its step (exact integer arithmetic, so the same pixels
+        // the per-pixel test takes), instead of testing every pixel of the bounding box.
+        let (mut from, mut to) = (0, columns);
+        for edge in 0..3 {
+            let (value, step) = (row[edge] - bias[edge], step_x[edge]);
+            match step.cmp(&0) {
+                std::cmp::Ordering::Greater => {
+                    from = from
+                        .max((-value).div_euclid(step) + i64::from((-value).rem_euclid(step) != 0));
+                }
+                std::cmp::Ordering::Less => to = to.min(value.div_euclid(-step)),
+                std::cmp::Ordering::Equal if value < 0 => to = -1,
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        if from <= to {
+            let mut values: [i64; 3] = std::array::from_fn(|edge| row[edge] + from * step_x[edge]);
+            for px in x0 + from..=x0 + to {
                 let weights = if swapped {
                     [values[0], values[2], values[1]]
                 } else {
@@ -907,9 +920,9 @@ pub(super) fn cover(
                 // Inside the buffer: px < width and py < height.
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 visit(px as u16, py as u16, weights, area);
-            }
-            for (value, step) in values.iter_mut().zip(step_x) {
-                *value += step;
+                for (value, step) in values.iter_mut().zip(step_x) {
+                    *value += step;
+                }
             }
         }
         for (value, step) in row.iter_mut().zip(step_y) {
