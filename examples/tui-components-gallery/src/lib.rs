@@ -246,7 +246,7 @@ fn render_progress(cx: &mut PaintCx<'_, '_>) {
 }
 
 fn render_empty_state(cx: &mut PaintCx<'_, '_>) {
-    let body = [Line::from("No matching components yet")];
+    let body = [Line::from("No matches yet")];
     let actions = [Line::from("Press / to filter")];
     render_component(
         &EmptyStateComponent::new("gallery.empty-state", "Empty State")
@@ -610,7 +610,7 @@ mod tests {
         assert!(rendered.contains("70% indexed"));
         assert!(rendered.contains("▁▂▂▃▅█"));
         assert!(rendered.contains("Empty State"));
-        assert!(rendered.contains("No matching components yet"));
+        assert!(rendered.contains("No matches yet"));
         assert!(rendered.contains("✓ Plan ── ● Build"));
         assert!(rendered.contains("CPU"));
         assert!(rendered.contains("◆"));
