@@ -191,16 +191,7 @@ fn encode_modified_fkey(n: u8, modifier: u8) -> Option<Vec<u8>> {
     ))
 }
 
-/// Kind of keyboard event reported by the Kitty keyboard protocol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyEventKind {
-    /// Initial key depression (also the default for legacy input).
-    Press,
-    /// Auto-repeat while a key is held.
-    Repeat,
-    /// Key release, not another typing action.
-    Release,
-}
+pub use crate::types::KeyEventKind;
 
 /// Decode result from [`decode`].
 ///
@@ -386,10 +377,342 @@ fn parse_params(bytes: &[u8]) -> Vec<u32> {
         .collect()
 }
 
+pub use crate::encode::flags;
+
+/// Encode a key event as a kitty-protocol terminal does for a program that pushed
+/// `keyboard_flags`.
+///
+/// `application_cursor` is DECCKM, for keys sent in their legacy form. Returns `None` for an
+/// event the program did not ask for (a release or repeat without
+/// [`flags::REPORT_EVENT_TYPES`] is a press, or nothing), and for keys the protocol cannot
+/// encode.
+///
+/// - Without [`flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES`], text-producing keys (no modifier but
+///   Shift) and unmodified Enter, Tab and Backspace send their legacy bytes on press and repeat;
+///   a text key's release is an escape code, Enter's, Tab's and Backspace's are not sent.
+/// - With [`flags::DISAMBIGUATE_ESCAPE_CODES`], an unmodified functional key (arrows, Home,
+///   F1, ...) presses in its legacy form, and every other key is an escape code: Esc is
+///   `CSI 27 u`, modified keys `CSI code ; modifiers u` (the arrow, Home, End and F1-F4 forms
+///   `CSI 1 ; modifiers X`, the tilde keys `CSI n ; modifiers ~`). Without it, they send their
+///   legacy bytes and only their releases are escape codes.
+/// - Repeats and releases are `:2` and `:3` on the modifiers (`CSI 119 ; 1 : 3 u`).
+/// - Alternate keys add the shifted key of a shifted letter (`CSI 97 : 65 ; 2 u`); the base
+///   layout key is not known here and is left out.
+/// - Associated text (with all keys as escape codes) adds a press's or repeat's text
+///   (`CSI 97 ; 2 ; 65 u`).
+///
+/// A key's code is its unshifted form for ASCII letters; other characters arrive as the text
+/// they type (`!`, not Shift+`1`), so they are reported by that character, the same on press
+/// and release.
+#[must_use]
+pub fn encode_progressive(
+    stroke: &KeyStroke,
+    kind: KeyEventKind,
+    keyboard_flags: u8,
+    application_cursor: bool,
+) -> Option<Vec<u8>> {
+    let report_events = keyboard_flags & flags::REPORT_EVENT_TYPES != 0;
+    let all_keys = keyboard_flags & flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES != 0;
+    let disambiguate = all_keys || keyboard_flags & flags::DISAMBIGUATE_ESCAPE_CODES != 0;
+    let kind = match kind {
+        KeyEventKind::Release if !report_events => return None,
+        KeyEventKind::Repeat if !report_events => KeyEventKind::Press,
+        kind => kind,
+    };
+    let stroke = stroke.binding();
+    let mods = stroke.modifiers;
+    let only_shift = !(mods.ctrl || mods.alt || mods.super_key || mods.hyper || mods.meta);
+    let text_key = matches!(stroke.key, KeyCode::Char(_) | KeyCode::Space) && only_shift;
+    let legacy_exempt = matches!(
+        stroke.key,
+        KeyCode::Enter | KeyCode::Tab | KeyCode::Backspace
+    ) && mods.is_empty();
+    if !all_keys {
+        let legacy_on_press = text_key
+            || legacy_exempt
+            || !disambiguate
+            || (mods.is_empty()
+                && kind == KeyEventKind::Press
+                && !matches!(stroke.key, KeyCode::Escape));
+        if kind != KeyEventKind::Release && legacy_on_press {
+            return crate::legacy::encode_with_modes(&stroke, application_cursor, false);
+        }
+        if kind == KeyEventKind::Release && legacy_exempt {
+            return None;
+        }
+    }
+    let text = (all_keys
+        && keyboard_flags & flags::REPORT_ASSOCIATED_TEXT != 0
+        && kind != KeyEventKind::Release
+        && text_key)
+        .then(|| typed_char(stroke))
+        .flatten();
+    let shifted = (keyboard_flags & flags::REPORT_ALTERNATE_KEYS != 0 && mods.shift)
+        .then(|| match stroke.key {
+            KeyCode::Char(ch) => Some(ch.to_uppercase().next().filter(|upper| *upper != ch)?),
+            _ => None,
+        })
+        .flatten();
+    escape_code(stroke.key, modifier_param(mods), kind, shifted, text)
+}
+
+/// The text a text-producing key types: a shifted letter is its uppercase.
+fn typed_char(stroke: KeyStroke) -> Option<char> {
+    match stroke.key {
+        KeyCode::Char(ch) if stroke.modifiers.shift => ch.to_uppercase().next(),
+        KeyCode::Char(ch) => Some(ch),
+        KeyCode::Space => Some(' '),
+        _ => None,
+    }
+}
+
+/// The number and final byte of `key`'s escape code, from the protocol's functional key table.
+fn key_number_and_final(key: KeyCode) -> Option<(u32, char)> {
+    Some(match key {
+        KeyCode::Char(ch) => (u32::from(ch), 'u'),
+        KeyCode::Space => (32, 'u'),
+        KeyCode::Enter => (13, 'u'),
+        KeyCode::Tab => (9, 'u'),
+        KeyCode::Backspace => (127, 'u'),
+        KeyCode::Escape => (27, 'u'),
+        KeyCode::Insert => (2, '~'),
+        KeyCode::Delete => (3, '~'),
+        KeyCode::PageUp => (5, '~'),
+        KeyCode::PageDown => (6, '~'),
+        KeyCode::Up => (1, 'A'),
+        KeyCode::Down => (1, 'B'),
+        KeyCode::Right => (1, 'C'),
+        KeyCode::Left => (1, 'D'),
+        KeyCode::Home => (1, 'H'),
+        KeyCode::End => (1, 'F'),
+        KeyCode::F(1) => (1, 'P'),
+        KeyCode::F(2) => (1, 'Q'),
+        // `CSI R` is a cursor position report: F3 is `CSI 13 ~`.
+        KeyCode::F(3) => (13, '~'),
+        KeyCode::F(4) => (1, 'S'),
+        KeyCode::F(5) => (15, '~'),
+        KeyCode::F(6) => (17, '~'),
+        KeyCode::F(7) => (18, '~'),
+        KeyCode::F(8) => (19, '~'),
+        KeyCode::F(9) => (20, '~'),
+        KeyCode::F(10) => (21, '~'),
+        KeyCode::F(11) => (23, '~'),
+        KeyCode::F(12) => (24, '~'),
+        // F13 to F35 have private-use codes.
+        KeyCode::F(n @ 13..=35) => (57376 + u32::from(n - 13), 'u'),
+        KeyCode::F(_) => return None,
+    })
+}
+
+/// `CSI number[:shifted] ; modifiers[:event] ; text final`, each part left out when it is the
+/// default and nothing after it is present (`CSI A`, `CSI 97 u`).
+fn escape_code(
+    key: KeyCode,
+    modifier: u8,
+    kind: KeyEventKind,
+    shifted: Option<char>,
+    text: Option<char>,
+) -> Option<Vec<u8>> {
+    use std::fmt::Write as _;
+    let (number, final_char) = key_number_and_final(key)?;
+    let event = match kind {
+        KeyEventKind::Press => None,
+        KeyEventKind::Repeat => Some(2),
+        KeyEventKind::Release => Some(3),
+    };
+    let modifiers_needed = modifier != 1 || event.is_some();
+    let mut out = String::from("\x1b[");
+    if number != 1 || final_char == 'u' || modifiers_needed || text.is_some() {
+        let _ = write!(out, "{number}");
+    }
+    if let Some(shifted) = shifted {
+        let _ = write!(out, ":{}", u32::from(shifted));
+    }
+    if modifiers_needed {
+        let _ = write!(out, ";{modifier}");
+        if let Some(event) = event {
+            let _ = write!(out, ":{event}");
+        }
+    }
+    if let Some(text) = text {
+        if !modifiers_needed {
+            out.push(';');
+        }
+        let _ = write!(out, ";{}", u32::from(text));
+    }
+    out.push(final_char);
+    Some(out.into_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::{KeyCode, KeyStroke, Modifiers};
+
+    const SHIFT: Modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::NONE
+    };
+    const CTRL: Modifiers = Modifiers {
+        ctrl: true,
+        ..Modifiers::NONE
+    };
+    const ALT: Modifiers = Modifiers {
+        alt: true,
+        ..Modifiers::NONE
+    };
+    const CTRL_SHIFT: Modifiers = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::NONE
+    };
+
+    /// Flags, key, modifiers, kind, cursor key mode, and the bytes expected.
+    type Case = (
+        u8,
+        KeyCode,
+        Modifiers,
+        KeyEventKind,
+        bool,
+        Option<&'static str>,
+    );
+
+    /// `key` with `mods` as a `kind` event, encoded for `flags`, as text for readable failures.
+    fn progressive(
+        flags: u8,
+        key: KeyCode,
+        mods: Modifiers,
+        kind: KeyEventKind,
+        cursor: bool,
+    ) -> Option<String> {
+        encode_progressive(&KeyStroke::with_modifiers(key, mods), kind, flags, cursor)
+            .map(|bytes| String::from_utf8(bytes).unwrap())
+    }
+
+    /// Flags x key x kind -> exact bytes, as kitty sends them (the protocol's own examples
+    /// among them: `ctrl+shift+i` is `CSI 105;6u`, `shift+a` with text is `CSI 97;2;65u`).
+    #[test]
+    fn progressive_encoding_matches_the_protocol() {
+        use KeyEventKind::{Press, Release, Repeat};
+        let none = Modifiers::NONE;
+        let char = KeyCode::Char;
+        let cases: &[Case] = &[
+            // Disambiguate: text and Enter/Tab/Backspace stay legacy, the rest escape codes.
+            (1, char('a'), none, Press, false, Some("a")),
+            (1, char('a'), SHIFT, Press, false, Some("A")),
+            (1, char('A'), SHIFT, Press, false, Some("A")),
+            (1, char('a'), none, Release, false, None),
+            (1, char('a'), none, Repeat, false, Some("a")),
+            (1, KeyCode::Escape, none, Press, false, Some("\x1b[27u")),
+            (1, char('a'), CTRL, Press, false, Some("\x1b[97;5u")),
+            (1, char('a'), ALT, Press, false, Some("\x1b[97;3u")),
+            (1, char('i'), CTRL_SHIFT, Press, false, Some("\x1b[105;6u")),
+            (1, KeyCode::Enter, none, Press, false, Some("\r")),
+            (1, KeyCode::Tab, none, Press, false, Some("\t")),
+            (1, KeyCode::Backspace, none, Press, false, Some("\x7f")),
+            (1, KeyCode::Enter, CTRL, Press, false, Some("\x1b[13;5u")),
+            (1, KeyCode::Tab, SHIFT, Press, false, Some("\x1b[9;2u")),
+            (1, KeyCode::Up, none, Press, false, Some("\x1b[A")),
+            (1, KeyCode::Up, none, Press, true, Some("\x1bOA")),
+            (1, KeyCode::Up, CTRL, Press, false, Some("\x1b[1;5A")),
+            (1, KeyCode::F(3), SHIFT, Press, false, Some("\x1b[13;2~")),
+            (1, KeyCode::Delete, CTRL, Press, false, Some("\x1b[3;5~")),
+            // Event types: text keys press as text, release as escape codes.
+            (3, char('w'), none, Press, false, Some("w")),
+            (3, char('w'), none, Repeat, false, Some("w")),
+            (3, char('w'), none, Release, false, Some("\x1b[119;1:3u")),
+            (3, char('w'), SHIFT, Release, false, Some("\x1b[119;2:3u")),
+            (3, char('a'), CTRL, Repeat, false, Some("\x1b[97;5:2u")),
+            (
+                3,
+                KeyCode::Escape,
+                none,
+                Release,
+                false,
+                Some("\x1b[27;1:3u"),
+            ),
+            (3, KeyCode::Up, none, Release, false, Some("\x1b[1;1:3A")),
+            (3, KeyCode::PageUp, none, Repeat, false, Some("\x1b[5;1:2~")),
+            // Enter, Tab and Backspace have no releases without all keys as escape codes.
+            (3, KeyCode::Enter, none, Release, false, None),
+            (3, KeyCode::Backspace, none, Release, false, None),
+            // Event types alone: presses stay legacy, releases are escape codes.
+            (2, char('a'), CTRL, Press, false, Some("\x01")),
+            (2, char('a'), CTRL, Release, false, Some("\x1b[97;5:3u")),
+            // All keys as escape codes.
+            (11, char('w'), none, Press, false, Some("\x1b[119u")),
+            (11, char('w'), none, Repeat, false, Some("\x1b[119;1:2u")),
+            (11, char('w'), none, Release, false, Some("\x1b[119;1:3u")),
+            (11, KeyCode::Enter, none, Press, false, Some("\x1b[13u")),
+            (
+                11,
+                KeyCode::Enter,
+                none,
+                Release,
+                false,
+                Some("\x1b[13;1:3u"),
+            ),
+            (11, KeyCode::Up, none, Press, true, Some("\x1b[A")),
+            (11, KeyCode::F(1), none, Press, false, Some("\x1b[P")),
+            (11, KeyCode::Insert, none, Press, false, Some("\x1b[2~")),
+            (8, KeyCode::Space, none, Press, false, Some("\x1b[32u")),
+            // Without event types, a repeat is a press and a release is not sent.
+            (8, char('w'), none, Repeat, false, Some("\x1b[119u")),
+            (8, char('w'), none, Release, false, None),
+            // Associated text, on presses and repeats of text keys only.
+            (24, char('a'), SHIFT, Press, false, Some("\x1b[97;2;65u")),
+            (24, char('a'), none, Press, false, Some("\x1b[97;;97u")),
+            (26, char('a'), SHIFT, Release, false, Some("\x1b[97;2:3u")),
+            (24, char('a'), CTRL, Press, false, Some("\x1b[97;5u")),
+            // Alternate keys: the shifted key of a shifted letter.
+            (
+                5,
+                char('a'),
+                CTRL_SHIFT,
+                Press,
+                false,
+                Some("\x1b[97:65;6u"),
+            ),
+            (5, char('a'), CTRL, Press, false, Some("\x1b[97;5u")),
+            (28, char('a'), SHIFT, Press, false, Some("\x1b[97:65;2;65u")),
+            (13, KeyCode::F(13), none, Press, false, Some("\x1b[57376u")),
+        ];
+        for &(flags, key, mods, kind, cursor, expected) in cases {
+            assert_eq!(
+                progressive(flags, key, mods, kind, cursor).as_deref(),
+                expected,
+                "flags {flags} {key:?} {mods:?} {kind:?}"
+            );
+        }
+    }
+
+    /// What the progressive encoder writes, the decoder reads back as the same event.
+    #[test]
+    fn progressive_escape_codes_decode_to_the_same_event() {
+        for kind in [
+            KeyEventKind::Press,
+            KeyEventKind::Repeat,
+            KeyEventKind::Release,
+        ] {
+            for (key, mods) in [
+                (KeyCode::Char('w'), Modifiers::NONE),
+                (KeyCode::Char('a'), CTRL_SHIFT),
+                (KeyCode::Escape, ALT),
+                (KeyCode::Left, CTRL),
+                (KeyCode::PageDown, SHIFT),
+            ] {
+                let bytes =
+                    encode_progressive(&KeyStroke::with_modifiers(key, mods), kind, 11, false)
+                        .unwrap();
+                let decoded = decode(&bytes).unwrap();
+                assert_eq!(
+                    (decoded.stroke, decoded.kind, decoded.consumed),
+                    (KeyStroke::with_modifiers(key, mods), kind, bytes.len()),
+                    "{bytes:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn event_kinds_are_preserved_for_all_enhanced_key_forms() {

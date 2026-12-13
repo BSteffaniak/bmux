@@ -15,6 +15,9 @@ serde = { workspace = true, features = ["derive", "std"] }
 # The clock a simulation controls (std's natively).
 switchy_time = { workspace = true, features = ["std"] }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [features]
 default          = ["kitty-keyboard"]
 fail-on-warnings = []

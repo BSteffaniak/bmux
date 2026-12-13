@@ -2623,12 +2623,14 @@ const fn attach_mouse_protocol(modes: ProtocolState) -> AttachMouseProtocolState
     AttachMouseProtocolState { mode, encoding }
 }
 
-/// A pane's cursor key, keypad and paste modes, from its grid's modes.
-const fn attach_input_modes(modes: ProtocolState) -> AttachInputModeState {
+/// A pane's cursor key, keypad and paste modes and kitty keyboard flags, from its grid's modes
+/// (`alternate`: whether the grid shows its alternate screen, whose flags apply).
+const fn attach_input_modes(modes: ProtocolState, alternate: bool) -> AttachInputModeState {
     AttachInputModeState {
         application_cursor: modes.application_cursor,
         application_keypad: modes.application_keypad,
         bracketed_paste: modes.bracketed_paste,
+        keyboard_flags: modes.keyboard_modes.current(alternate),
     }
 }
 
@@ -3300,6 +3302,7 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
             cursor,
             grid.protocol_state().bracketed_paste,
             grid.synchronized_update(),
+            grid.keyboard_flags(),
             self.replies,
         );
     }
@@ -9366,7 +9369,13 @@ impl SessionRuntimeManager {
                                     *protocol = attach_mouse_protocol(modes);
                                 }
                                 if let Ok(mut mode_state) = input_mode_state_for_reader.lock() {
-                                    *mode_state = attach_input_modes(modes);
+                                    *mode_state = attach_input_modes(
+                                        modes,
+                                        matches!(
+                                            grid.grid().mode(),
+                                            bmux_terminal_grid::GridMode::Alternate
+                                        ),
+                                    );
                                 }
                                 let Ok(mut output) = reader_output.lock() else { break; };
                                 output.push_parsed(chunk, ChunkBoundary::of(&grid));
@@ -23793,7 +23802,11 @@ exit 7"#
         let mut grid = TerminalGridStream::new(80, 24, GridLimits::default()).unwrap();
         grid.process(bytes);
         let modes = grid.grid().protocol_state();
-        (attach_mouse_protocol(modes), attach_input_modes(modes))
+        let alternate = matches!(grid.grid().mode(), bmux_terminal_grid::GridMode::Alternate);
+        (
+            attach_mouse_protocol(modes),
+            attach_input_modes(modes, alternate),
+        )
     }
 
     #[test]
@@ -23842,6 +23855,7 @@ exit 7"#
             application_cursor: true,
             application_keypad: true,
             bracketed_paste: true,
+            keyboard_flags: 0,
         };
         assert_eq!(modes(b"\x1b[?1;2004h\x1b="), enabled);
         assert_eq!(
@@ -23943,6 +23957,34 @@ exit 7"#
             ),
             b"\x1b[12;34R"
         );
+    }
+
+    /// A pane's program pushes, pops and sets kitty keyboard flags on its grid, per screen,
+    /// and its query is answered with the active screen's flags.
+    #[test]
+    fn protocol_reply_answers_kitty_keyboard_queries_from_the_grid() {
+        let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+        let mut tracker = PaneCursorTracker::new(24, 80);
+        let mut reply = |chunk: &[u8]| {
+            protocol_reply_for_chunk(
+                &mut engine,
+                &mut tracker.reader,
+                &mut tracker.terminal_grid,
+                chunk,
+            )
+        };
+        assert_eq!(reply(b"\x1b[?u"), b"\x1b[?0u");
+        assert_eq!(reply(b"\x1b[>3u\x1b[?u"), b"\x1b[?3u");
+        assert_eq!(reply(b"\x1b[=8;2u\x1b[?u"), b"\x1b[?11u");
+        assert_eq!(reply(b"\x1b[?1049h\x1b[?u\x1b[>1u\x1b[?u"), b"\x1b[?0u\x1b[?1u");
+        assert_eq!(reply(b"\x1b[?1049l\x1b[?u"), b"\x1b[?11u");
+        assert_eq!(reply(b"\x1b[<u\x1b[?u"), b"\x1b[?0u");
+        let modes = tracker.terminal_grid.grid().protocol_state();
+        let alternate = matches!(
+            tracker.terminal_grid.grid().mode(),
+            bmux_terminal_grid::GridMode::Alternate
+        );
+        assert_eq!(attach_input_modes(modes, alternate).keyboard_flags, 0);
     }
 
     #[test]

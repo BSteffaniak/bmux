@@ -452,7 +452,10 @@ impl TerminalProtocolTracker {
     /// for the tracker, a synchronized update it left open included.
     pub fn restore_snapshot(&mut self, snapshot: &crate::GridSnapshot) {
         self.restore(
-            snapshot.protocol,
+            ProtocolState {
+                keyboard_modes: snapshot.keyboard_modes,
+                ..snapshot.protocol
+            },
             snapshot.mode == "alternate",
             &snapshot.pending_bytes,
         );
@@ -820,8 +823,15 @@ impl Perform for ProtocolPerformer<'_> {
         if !ignore && is_soft_reset(params, intermediates, action) {
             *self.protocol = ProtocolState {
                 pointer_shapes: self.protocol.pointer_shapes,
+                keyboard_modes: self.protocol.keyboard_modes,
                 ..ProtocolState::default()
             };
+            return;
+        }
+        if !ignore && let Some(request) = keyboard_mode_request(params, intermediates, action) {
+            self.protocol
+                .keyboard_modes
+                .apply(*self.alternate_screen, request);
             return;
         }
         if ignore || intermediates != *b"?" || !matches!(action, 'h' | 'l') {
@@ -832,7 +842,14 @@ impl Perform for ProtocolPerformer<'_> {
             match value {
                 1 => self.protocol.application_cursor = enabled,
                 9 => self.set_mouse_tracking_mode(MouseProtocolMode::Press, enabled),
-                47 | 1047 | 1049 => self.set_alternate_screen(enabled),
+                47 => self.set_alternate_screen(enabled),
+                1047 | 1049 => {
+                    // A cleared alternate screen starts without keyboard flags, as the grid's.
+                    if enabled && !*self.alternate_screen {
+                        self.protocol.keyboard_modes.enter_alternate();
+                    }
+                    self.set_alternate_screen(enabled);
+                }
                 1000 => self.set_mouse_tracking_mode(MouseProtocolMode::PressRelease, enabled),
                 1002 => self.set_mouse_tracking_mode(MouseProtocolMode::ButtonMotion, enabled),
                 1003 => self.set_mouse_tracking_mode(MouseProtocolMode::AnyMotion, enabled),
@@ -1154,6 +1171,10 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
             self.grid.soft_reset();
             return;
         }
+        if !ignore && let Some(request) = keyboard_mode_request(params, intermediates, action) {
+            self.grid.apply_keyboard_mode(request);
+            return;
+        }
         if ignore
             || !(intermediates.is_empty() || matches!(action, 'h' | 'l') && intermediates == b"?")
             || (action != 'm' && params.iter().any(|group| group.len() != 1))
@@ -1345,6 +1366,32 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
 
 /// Whether a CSI sequence is a soft terminal reset (DECSTR, `CSI ! p`), which takes no parameters
 /// (the parser reports their absence as one default zero).
+/// The kitty keyboard protocol request a CSI sequence makes (`CSI > u`, `CSI < u`, `CSI = u`,
+/// `CSI ? u`), if it is one.
+fn keyboard_mode_request(
+    params: &Params,
+    intermediates: &[u8],
+    action: char,
+) -> Option<bmux_terminal_protocol::keyboard_mode::KeyboardModeRequest> {
+    if action != 'u'
+        || !matches!(intermediates, b">" | b"<" | b"=" | b"?")
+        || params.iter().any(|group| group.len() > 1)
+        || params.iter().count() > 2
+    {
+        return None;
+    }
+    let mut values = [0_u16; 2];
+    let mut len = 0;
+    for group in params {
+        values[len] = group.first().copied().unwrap_or(0);
+        len += 1;
+    }
+    bmux_terminal_protocol::keyboard_mode::KeyboardModeRequest::from_csi(
+        intermediates,
+        &values[..len],
+    )
+}
+
 fn is_soft_reset(params: &Params, intermediates: &[u8], action: char) -> bool {
     action == 'p'
         && intermediates == b"!"
@@ -2459,6 +2506,77 @@ mod tests {
             grid.palette().get(red).fg,
             Some(crate::style::Color::Indexed(1))
         );
+    }
+
+    /// The grid and the protocol tracker apply kitty keyboard requests to the active screen's
+    /// own stack, ignore `CSI u` (restore cursor) and queries, and lose the flags on a reset.
+    #[test]
+    fn kitty_keyboard_flags_follow_push_pop_set_per_screen() {
+        let mut stream = TerminalGridStream::new(20, 4, GridLimits::default()).unwrap();
+        let mut tracker = crate::TerminalProtocolTracker::new();
+        let mut feed = |bytes: &[u8]| {
+            stream.process(bytes);
+            let _ = tracker.process(bytes);
+            let grid = stream.grid().protocol_state().keyboard_modes;
+            assert_eq!(grid, tracker.protocol_state().keyboard_modes, "{bytes:?}");
+            (stream.grid().keyboard_flags(), grid)
+        };
+        assert_eq!(feed(b"\x1b[>1u").0, 1);
+        assert_eq!(feed(b"\x1b[>3u").0, 3);
+        assert_eq!(
+            feed(b"\x1b[?u\x1b[u").0,
+            3,
+            "queries and restore cursor change nothing"
+        );
+        assert_eq!(feed(b"\x1b[=8;2u").0, 11);
+        assert_eq!(feed(b"\x1b[=2;3u").0, 9);
+        assert_eq!(feed(b"\x1b[=4u").0, 4);
+        assert_eq!(feed(b"\x1b[<u").0, 1);
+        // The alternate screen starts without flags and keeps its own stack.
+        assert_eq!(feed(b"\x1b[?1049h").0, 0);
+        let (flags, modes) = feed(b"\x1b[>31u");
+        assert_eq!((flags, modes.current(false)), (31, 1));
+        let (flags, modes) = feed(b"\x1b[?1049l");
+        assert_eq!((flags, modes.current(true)), (1, 31));
+        // Entering it again clears what a program left there.
+        assert_eq!(feed(b"\x1b[?1049h").0, 0);
+        assert_eq!(
+            feed(b"\x1b[?1049l\x1b[<5u").0,
+            0,
+            "popping past the bottom resets"
+        );
+        // DECSTR keeps the flags; RIS drops them.
+        assert_eq!(feed(b"\x1b[>5u\x1b[!p").0, 5);
+        let (flags, modes) = feed(b"\x1bc");
+        assert_eq!(flags, 0);
+        assert!(modes.is_empty());
+    }
+
+    #[test]
+    fn kitty_keyboard_flags_survive_snapshots() {
+        let mut stream = TerminalGridStream::new(20, 4, GridLimits::default()).unwrap();
+        stream.process(b"\x1b[>9u\x1b[?1049h\x1b[>2u");
+        let snapshot = stream.snapshot(0, 4);
+        let json = serde_json::to_value(&snapshot).unwrap();
+        assert!(json.get("keyboard_modes").is_some());
+        assert!(json["protocol"].get("keyboard_modes").is_none());
+        let decoded: crate::GridSnapshot = serde_json::from_value(json).unwrap();
+        let hydrated = TerminalGridStream::from_snapshot(&decoded, GridLimits::default()).unwrap();
+        assert_eq!(hydrated.grid().keyboard_flags(), 2);
+        assert_eq!(
+            hydrated.grid().protocol_state().keyboard_modes,
+            stream.grid().protocol_state().keyboard_modes
+        );
+        let mut tracker = crate::TerminalProtocolTracker::new();
+        tracker.restore_snapshot(&decoded);
+        assert_eq!(
+            tracker.protocol_state().keyboard_modes,
+            stream.grid().protocol_state().keyboard_modes
+        );
+        // Snapshots of grids no program asked leave the field out, as before the protocol.
+        let plain = TerminalGridStream::new(20, 4, GridLimits::default()).unwrap();
+        let json = serde_json::to_value(plain.snapshot(0, 4)).unwrap();
+        assert!(json.get("keyboard_modes").is_none());
     }
 
     #[test]

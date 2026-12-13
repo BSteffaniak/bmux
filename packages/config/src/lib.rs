@@ -2194,7 +2194,8 @@ pub struct BehaviorConfig {
     /// Enable the Kitty keyboard protocol for enhanced key reporting.
     /// When true, bmux negotiates enhanced keyboard mode with the outer
     /// terminal, allowing modified special keys like Ctrl+Enter to be
-    /// correctly forwarded to pane programs.
+    /// correctly forwarded to pane programs, and key repeats and releases to
+    /// reach pane programs that ask for them with the protocol.
     pub kitty_keyboard: bool,
     /// Enable semantic paste capture from an outer terminal. When enabled,
     /// bmux asks that terminal to report paste events separately.

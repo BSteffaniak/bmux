@@ -76,6 +76,19 @@ impl Modifiers {
     }
 }
 
+/// Kind of keyboard event reported by the Kitty keyboard protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum KeyEventKind {
+    /// Initial key depression (also the default for legacy input).
+    #[default]
+    Press,
+    /// Auto-repeat while a key is held.
+    Repeat,
+    /// Key release, not another typing action.
+    Release,
+}
+
 /// A key stroke: a key code combined with modifier flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

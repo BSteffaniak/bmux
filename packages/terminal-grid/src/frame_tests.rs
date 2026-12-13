@@ -33,6 +33,9 @@ impl Rng {
     }
 }
 
+/// Kitty keyboard flag requests a burst may hold: push, pop, set, pop past the bottom.
+const KEYBOARD_MODES: [&[u8]; 4] = [b"\x1b[>11u", b"\x1b[<u", b"\x1b[=2;2u", b"\x1b[<9u"];
+
 /// One random burst of terminal output, mixing what programs write.
 fn burst(rng: &mut Rng, out: &mut Vec<u8>) {
     let words: [&str; 8] = [
@@ -132,6 +135,7 @@ fn burst(rng: &mut Rng, out: &mut Vec<u8>) {
         ),
         23 => out.extend_from_slice(b"\xff\xfe\xe7\x95"),
         24 => out.extend_from_slice(format!("\x1b[{}G\x1b[1;3m", rng.below(120)).as_bytes()),
+        _ if rng.chance(30) => out.extend_from_slice(KEYBOARD_MODES[rng.pick(4)]),
         _ => out.extend_from_slice(b"\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?25h"),
     }
 }
@@ -577,4 +581,34 @@ fn committed_sync_frames_deliver_finished_frames_across_back_to_back_updates() {
         .filter(|line| !line.is_empty())
         .collect();
     assert_eq!(lines, vec!["partial-3", "after"]);
+}
+
+/// Kitty keyboard flags reach replicas in a frame section of their own, present only while a
+/// program holds flags: other frames stay the encoding replicas before the protocol apply.
+#[test]
+fn keyboard_flags_replicate_and_frames_without_them_keep_the_previous_encoding() {
+    let mut source = TerminalGridStream::new(20, 4, GridLimits::default()).unwrap();
+    let mut replica = Replica::new();
+    source.process(b"plain");
+    let (frame, _) = replica.frame(&mut source, usize::MAX);
+    assert_eq!(
+        frame[0], 2,
+        "a frame without keyboard flags keeps version 2"
+    );
+    replica.sync(&mut source, "plain");
+
+    source.process(b"\x1b[>11u\x1b[?1049h\x1b[>3u");
+    let (frame, _) = replica.frame(&mut source, usize::MAX);
+    assert_eq!(frame[0], 3, "keyboard flags need the section");
+    replica.sync(&mut source, "pushed");
+    assert_eq!(replica.grid.keyboard_flags(), 3);
+    let modes = replica.grid.protocol_state().keyboard_modes;
+    assert_eq!(modes.current(false), 11);
+
+    source.process(b"\x1b[<u\x1b[?1049l\x1b[<u");
+    let (frame, _) = replica.frame(&mut source, usize::MAX);
+    assert_eq!(frame[0], 2, "popped empty, the section is gone");
+    replica.sync(&mut source, "popped");
+    assert_eq!(replica.grid.keyboard_flags(), 0);
+    assert!(replica.grid.protocol_state().keyboard_modes.is_empty());
 }

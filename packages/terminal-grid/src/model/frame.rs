@@ -36,6 +36,10 @@ const MAX_LOGGED_MOVES: usize = 4096;
 
 /// The frame encoding written and accepted: 2 since styles carry underline styles and colors.
 const FRAME_VERSION: u8 = 2;
+/// Version 2 followed by the kitty keyboard flag stacks: written only while a program holds
+/// keyboard flags, so every other frame stays version 2, which replicas that predate the
+/// keyboard protocol still apply. Both are accepted.
+const FRAME_VERSION_KEYBOARD_MODES: u8 = 3;
 
 const FLAG_RESET: u8 = 1;
 const FLAG_HISTORY_CLEARED: u8 = 2;
@@ -394,7 +398,12 @@ impl TerminalGrid {
         let links = frame_links(&self.palette, styles);
         out.clear();
         out.reserve(512 + (changed + history + usize::from(pending)) * (self.width + 16));
-        out.push(FRAME_VERSION);
+        let keyboard_modes = self.protocol.keyboard_modes;
+        out.push(if keyboard_modes.is_empty() {
+            FRAME_VERSION
+        } else {
+            FRAME_VERSION_KEYBOARD_MODES
+        });
         out.push(
             (u8::from(reset) * FLAG_RESET)
                 | (u8::from(history_cleared) * FLAG_HISTORY_CLEARED)
@@ -444,6 +453,9 @@ impl TerminalGrid {
             write_line(out, &self.pending_history_cells);
         }
         put_blob(out, &self.frame_state());
+        if !keyboard_modes.is_empty() {
+            put_blob(out, &keyboard_modes);
+        }
         FrameSummary {
             next,
             reset,
@@ -570,7 +582,8 @@ impl TerminalGrid {
         cursor: &mut ReplicaCursor,
     ) -> Result<FrameApplied, FrameApplyError> {
         let mut input = Reader::new(frame);
-        if input.byte()? != FRAME_VERSION {
+        let version = input.byte()?;
+        if !matches!(version, FRAME_VERSION | FRAME_VERSION_KEYBOARD_MODES) {
             return Err(FrameApplyError::Malformed("unknown frame version"));
         }
         let flags = input.byte()?;
@@ -644,6 +657,11 @@ impl TerminalGrid {
         self.apply_history(&mut input, flags, base, next, palette, reset)?;
         let state: FrameState = input.blob()?;
         self.apply_state(&state)?;
+        self.protocol.keyboard_modes = if version == FRAME_VERSION_KEYBOARD_MODES {
+            input.blob()?
+        } else {
+            bmux_terminal_protocol::keyboard_mode::KeyboardModeState::default()
+        };
         if !input.is_empty() {
             return Err(FrameApplyError::Malformed("trailing bytes"));
         }

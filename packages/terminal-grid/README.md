@@ -33,6 +33,26 @@ storage; a missing legacy field defaults empty, while corrupt or unsupported
 explicit state fails decoding. Transport owners must negotiate pointer-aware
 snapshot support rather than assume an older consumer preserves unknown fields.
 
+## Kitty keyboard flags
+
+`ProtocolState.keyboard_modes` keeps the kitty keyboard protocol's progressive
+enhancement flags as independent main and alternate 8-entry stacks
+(`bmux_terminal_protocol::keyboard_mode`). The grid and the
+`TerminalProtocolTracker` apply `CSI > flags u` (push; a full stack evicts its
+oldest entry), `CSI < n u` (pop; popping past the bottom resets the flags) and
+`CSI = flags ; mode u` (set, modes 1 to 3) to the active screen's stack.
+`CSI u` stays restore-cursor and `CSI ? u` changes nothing (the protocol engine
+answers it from `TerminalGrid::keyboard_flags`). Entering a cleared alternate
+screen (1047, 1049) starts its stack empty; leaving it keeps the main stack.
+DECSTR keeps the flags, RIS clears both stacks. Unknown flag bits are dropped.
+
+The field is not part of `ProtocolState`'s serde form (frames encode that
+positionally). Snapshots carry it as `GridSnapshot.keyboard_modes`, absent while
+empty. Frames carry it in a trailing section with frame version 3, written only
+while a stack is non-empty: every other frame stays version 2, which replicas
+from before the keyboard protocol still apply, and a version 2 frame clears a
+replica's stacks. Attach clients encode keys from the replica's flags.
+
 ## Embedding a transcript
 
 Keep the `TerminalGridStream` at the execution dimensions. Feed recorded output

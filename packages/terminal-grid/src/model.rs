@@ -341,6 +341,12 @@ pub struct ProtocolState {
     /// Independent main/alternate OSC 22 stacks, including unset top entries.
     #[serde(default)]
     pub pointer_shapes: bmux_terminal_protocol::pointer_shape::PointerShapeState,
+    /// Independent main/alternate kitty keyboard flag stacks (`CSI > u`, `CSI < u`, `CSI = u`).
+    /// Not serialized with the rest: frames encode the protocol state positionally, so they
+    /// carry it in a section of their own, and snapshots in a field of their own
+    /// ([`crate::GridSnapshot::keyboard_modes`]), both absent while it is empty.
+    #[serde(skip)]
+    pub keyboard_modes: bmux_terminal_protocol::keyboard_mode::KeyboardModeState,
     #[serde(default)]
     pub mouse_x10: bool,
     #[serde(default)]
@@ -1545,7 +1551,10 @@ impl TerminalGrid {
             scroll_region: snapshot
                 .scroll_region
                 .map(|region| (usize::from(region.top), usize::from(region.bottom))),
-            protocol: snapshot.protocol,
+            protocol: ProtocolState {
+                keyboard_modes: snapshot.keyboard_modes,
+                ..snapshot.protocol
+            },
             damage: frame::Damage::default(),
         };
         grid.restore_snapshot_saved_state(snapshot);
@@ -1776,6 +1785,8 @@ impl TerminalGrid {
             self.mode = GridMode::Alternate;
             if mode != 47 {
                 self.alt_rows = vec![PhysicalRow::new(); self.height];
+                // A cleared alternate screen starts without keyboard flags too.
+                self.protocol.keyboard_modes.enter_alternate();
             }
         } else {
             if self.mode == GridMode::Main {
@@ -1844,6 +1855,28 @@ impl TerminalGrid {
         }
     }
 
+    /// Apply a kitty keyboard protocol request to the active screen's flag stack.
+    pub(crate) fn apply_keyboard_mode(
+        &mut self,
+        request: bmux_terminal_protocol::keyboard_mode::KeyboardModeRequest,
+    ) {
+        if self
+            .protocol
+            .keyboard_modes
+            .apply(self.mode == GridMode::Alternate, request)
+        {
+            self.bump_revision();
+        }
+    }
+
+    /// The kitty keyboard flags key input to the active screen is encoded with.
+    #[must_use]
+    pub const fn keyboard_flags(&self) -> u8 {
+        self.protocol
+            .keyboard_modes
+            .current(matches!(self.mode, GridMode::Alternate))
+    }
+
     pub(crate) fn set_mouse_tracking_mode(&mut self, mode: MouseProtocolMode, enabled: bool) {
         let before = self.protocol;
         match mode {
@@ -1893,13 +1926,15 @@ impl TerminalGrid {
     }
 
     /// Soft terminal reset (DECSTR, `CSI ! p`): mouse tracking and encodings, cursor and keypad
-    /// modes and bracketed paste return to their defaults. Pointer shapes are kept.
+    /// modes and bracketed paste return to their defaults. Pointer shapes and kitty keyboard
+    /// flags (which only a full reset or the program's own pops clear) are kept.
     /// DECSTR (`CSI ! p`), as xterm does it: input modes, DEC modes, margins, rendition,
     /// character sets and the saved cursor return to their power-on defaults; the screen, the
     /// cursor's position, tab stops and the pointer shape stay.
     pub(crate) fn soft_reset(&mut self) {
         self.protocol = ProtocolState {
             pointer_shapes: self.protocol.pointer_shapes,
+            keyboard_modes: self.protocol.keyboard_modes,
             ..ProtocolState::default()
         };
         self.terminal_state = TerminalStateSnapshot {

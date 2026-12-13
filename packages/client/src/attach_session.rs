@@ -155,9 +155,12 @@ pub struct AttachProviderInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttachInputPayload {
     Bytes(Vec<u8>),
+    /// A key event, encoded where the program's modes are known. `kind` is a press, a repeat
+    /// or a release (releases are sent only to programs that asked for them).
     Key {
         stroke: bmux_keyboard::KeyStroke,
         enhanced: bool,
+        kind: bmux_keyboard::KeyEventKind,
     },
     Paste(Vec<u8>),
     Mouse(AttachMouseInput),

@@ -16,7 +16,7 @@ which features bmux can use in that terminal.
 - Multiple protocol profiles with different query sets
 - Automatic profile selection based on the `TERM` environment variable
 - Protocol trace recording for diagnostics (`bmux terminal-doctor`)
-- Kitty keyboard protocol negotiation (`kitty-keyboard` feature)
+- Kitty keyboard protocol flag state and query replies (`kitty-keyboard` feature)
 
 ## Core Types
 
@@ -41,6 +41,19 @@ which features bmux can use in that terminal.
 are not
 sent in-band resize reports. Kitty keyboard support is negotiated separately
 (`CSI ? u`).
+
+## Kitty keyboard protocol
+
+`keyboard_mode` owns the progressive enhancement flags a program pushes for its
+key input (<https://sw.kovidgoyal.net/kitty/keyboard-protocol/>):
+`KeyboardModeRequest::from_csi` recognises push (`CSI > flags u`), pop
+(`CSI < n u`), set (`CSI = flags ; mode u`, modes 1 replace, 2 set bits, 3
+reset bits) and query (`CSI ? u`), and `KeyboardModeState` applies them to
+independent main and alternate stacks of 8 entries (a push onto a full stack
+evicts the oldest; a pop that empties the stack resets the flags). Only the
+five defined flags (1, 2, 4, 8, 16) are kept. The pane's grid holds the state;
+the engine answers `CSI ? u` with `CSI ? flags u` from the flags it is given
+(only on the `Bmux` profile) and traces pushes, pops and sets.
 
 ## OSC 22 pointer shapes
 

@@ -825,20 +825,23 @@ impl ClusterAttachSession {
         stream_id: &AttachStreamId,
     ) -> Result<Vec<u8>, AttachSessionError> {
         // Input is encoded for the modes the program set, as the stream's screen has them.
-        let protocol = self
+        let grid = &self
             .replicas
             .get(stream_id)
             .filter(|replica| replica.hydrated())
             .ok_or_else(|| {
                 provider_reason("stream terminal protocol state is unavailable".to_string())
             })?
-            .grid
-            .protocol_state();
+            .grid;
+        let protocol = grid.protocol_state();
+        let keyboard_flags = grid.keyboard_flags();
         Ok(match payload {
             bmux_client::AttachInputPayload::Bytes(data) => data,
-            bmux_client::AttachInputPayload::Key { stroke, enhanced } => {
-                encode_cluster_key(&stroke, enhanced, protocol)?
-            }
+            bmux_client::AttachInputPayload::Key {
+                stroke,
+                enhanced,
+                kind,
+            } => encode_cluster_key(&stroke, kind, enhanced, protocol, keyboard_flags)?,
             bmux_client::AttachInputPayload::Paste(data) => encode_cluster_paste(data, protocol),
             bmux_client::AttachInputPayload::Mouse(mouse) => encode_cluster_mouse(mouse, protocol)?,
         })
@@ -2294,16 +2297,20 @@ fn initial_snapshot_for_resume(
 
 fn encode_cluster_key(
     stroke: &bmux_keyboard::KeyStroke,
+    kind: bmux_keyboard::KeyEventKind,
     enhanced: bool,
     protocol: bmux_terminal_grid::ProtocolState,
+    keyboard_flags: u8,
 ) -> Result<Vec<u8>, AttachSessionError> {
-    bmux_keyboard::encode::encode_key_with_modes(
+    bmux_keyboard::encode::encode_key_event(
         stroke,
+        kind,
         enhanced,
         bmux_keyboard::encode::KeyEncodingModes {
             application_cursor: protocol.application_cursor,
             application_keypad: protocol.application_keypad,
         },
+        keyboard_flags,
     )
     .ok_or_else(|| provider_reason("key cannot be encoded for worker terminal".to_string()))
 }
@@ -3653,22 +3660,52 @@ mod tests {
             modifiers: bmux_keyboard::Modifiers::NONE,
         };
         assert_eq!(
-            encode_cluster_key(&stroke, false, bmux_terminal_grid::ProtocolState::default())
-                .unwrap(),
+            encode_cluster_key(
+                &stroke,
+                bmux_keyboard::KeyEventKind::Press,
+                false,
+                bmux_terminal_grid::ProtocolState::default(),
+                0
+            )
+            .unwrap(),
             b"\x1b[A"
         );
         assert_eq!(
             encode_cluster_key(
                 &stroke,
+                bmux_keyboard::KeyEventKind::Press,
                 false,
                 bmux_terminal_grid::ProtocolState {
                     application_cursor: true,
                     ..bmux_terminal_grid::ProtocolState::default()
-                }
+                },
+                0
             )
             .unwrap(),
             b"\x1bOA"
         );
+    }
+
+    /// A worker's program that pushed kitty keyboard flags gets releases; one that did not
+    /// never does (a release cannot be encoded for it).
+    #[test]
+    fn cluster_key_encoding_follows_kitty_keyboard_flags() {
+        let stroke = bmux_keyboard::KeyStroke::simple(bmux_keyboard::KeyCode::Char('w'));
+        let encode = |kind, flags| {
+            encode_cluster_key(
+                &stroke,
+                kind,
+                false,
+                bmux_terminal_grid::ProtocolState::default(),
+                flags,
+            )
+        };
+        assert_eq!(encode(bmux_keyboard::KeyEventKind::Press, 3).unwrap(), b"w");
+        assert_eq!(
+            encode(bmux_keyboard::KeyEventKind::Release, 3).unwrap(),
+            b"\x1b[119;1:3u"
+        );
+        assert!(encode(bmux_keyboard::KeyEventKind::Release, 0).is_err());
     }
 
     #[test]

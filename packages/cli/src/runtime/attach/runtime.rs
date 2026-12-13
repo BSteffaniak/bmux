@@ -3037,6 +3037,10 @@ fn apply_pane_frames(
             &mut view_state.pane_input_mode_hints,
             pane_id,
             buffer.terminal_grid.grid().protocol_state(),
+            matches!(
+                buffer.terminal_grid.grid().mode(),
+                bmux_terminal_grid::GridMode::Alternate
+            ),
         );
         view_state.replay_log.applied(&frame.replay_markers);
         if !frame.clipboard_writes.is_empty() {
@@ -3283,6 +3287,7 @@ fn apply_attach_output_chunk_protocol_only(
                 pane_input_mode_hints,
                 pane_id,
                 buffer.protocol_tracker.protocol_state(),
+                is_alternate,
             );
             if pane_mouse_protocol_hints
                 .get(&pane_id)
@@ -6132,10 +6137,16 @@ async fn handle_native_provider_terminal_event(
                 burst,
             )?;
         }
-        Event::Key(key) if key.kind != KeyEventKind::Release => {
+        Event::Key(key) => {
             let protocol = focused_provider_protocol(pane_buffers, focused_stream);
-            input_processor
-                .set_pane_input_mode(protocol.application_cursor, protocol.application_keypad);
+            let keyboard_flags = focused_stream
+                .and_then(|stream| pane_buffers.get(&stream.surface_id))
+                .map_or(0, |buffer| buffer.terminal_grid.grid().keyboard_flags());
+            input_processor.set_pane_input_mode(
+                protocol.application_cursor,
+                protocol.application_keypad,
+                keyboard_flags,
+            );
             let actions = attach_key_event_actions(&key, input_processor, AttachUiMode::Normal)?;
             for action in actions {
                 match action {
@@ -6145,6 +6156,11 @@ async fn handle_native_provider_terminal_event(
                             |stroke| AttachInputPayload::Key {
                                 stroke,
                                 enhanced: keyboard_enhanced,
+                                kind: match key.kind {
+                                    KeyEventKind::Press => bmux_keyboard::KeyEventKind::Press,
+                                    KeyEventKind::Repeat => bmux_keyboard::KeyEventKind::Repeat,
+                                    KeyEventKind::Release => bmux_keyboard::KeyEventKind::Release,
+                                },
                             },
                         );
                         queue_native_provider_input(
@@ -6233,7 +6249,7 @@ async fn handle_native_provider_terminal_event(
                 burst,
             )?;
         }
-        Event::FocusGained | Event::FocusLost | Event::Key(_) => {}
+        Event::FocusGained | Event::FocusLost => {}
     }
     Ok(false)
 }
@@ -7891,10 +7907,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     let mut trailing_actions: Option<Vec<AttachEventAction>> = None;
                     let mut trailing_owned_action: Option<String> = None;
                     let start_mode_id = attach_input_processor.active_mode_id().map(str::to_owned);
+                    retarget_attach_key_input(&mut client, &view_state, &mut attach_input_processor)
+                        .await;
                     let focused_input_mode = focused_attach_pane_input_mode(&view_state);
                     attach_input_processor.set_pane_input_mode(
                         focused_input_mode.application_cursor,
                         focused_input_mode.application_keypad,
+                        focused_input_mode.keyboard_flags,
                     );
                     for _ in 0..64 {
                         if coalesced_bytes.len() >= 4096 {
@@ -18277,10 +18296,12 @@ pub async fn handle_attach_terminal_event(
     }
 
     if matches!(&raw_event, Event::Key(_)) {
+        retarget_attach_key_input(client, view_state, attach_input_processor).await;
         let focused_input_mode = focused_attach_pane_input_mode(view_state);
         attach_input_processor.set_pane_input_mode(
             focused_input_mode.application_cursor,
             focused_input_mode.application_keypad,
+            focused_input_mode.keyboard_flags,
         );
     }
 
@@ -18305,6 +18326,25 @@ pub async fn handle_attach_terminal_event(
         geometry,
     )
     .await
+}
+
+/// Keys go to the focused pane: when focus moved since keys were pressed (and are still held)
+/// in another pane, that pane is sent their releases first, as it asked for them, so it does
+/// not keep them held; the newly focused pane never sees releases for presses it did not get.
+async fn retarget_attach_key_input(
+    client: &mut StreamingBmuxClient,
+    view_state: &AttachViewState,
+    attach_input_processor: &mut InputProcessor,
+) {
+    if let Some((pane_id, releases)) =
+        attach_input_processor.retarget(focused_attach_pane_id(view_state))
+        && let Err(error) = client
+            .send_one_way_pane_direct_input(view_state.attached_id, pane_id, releases)
+            .await
+    {
+        // The pane may be gone; its program has no keys to release then.
+        switchy_log::debug!(%pane_id, %error, "releasing held keys in the previously focused pane");
+    }
 }
 
 fn can_coalesce_plain_focused_keystrokes(view_state: &mut AttachViewState) -> bool {
@@ -21028,6 +21068,8 @@ pub struct AttachPaneInputMode {
     pub application_cursor: bool,
     pub application_keypad: bool,
     pub bracketed_paste: bool,
+    /// The kitty keyboard flags the pane's program pushed (0: legacy key encoding).
+    pub keyboard_flags: u8,
 }
 
 pub fn attach_pane_mouse_protocol(
@@ -21055,6 +21097,9 @@ pub fn attach_pane_input_mode(
             application_cursor: protocol.application_cursor,
             application_keypad: protocol.application_keypad,
             bracketed_paste: protocol.bracketed_paste,
+            keyboard_flags: protocol
+                .keyboard_modes
+                .current(buffer.protocol_tracker.alternate_screen()),
         }
     });
 
@@ -21066,6 +21111,7 @@ pub fn attach_pane_input_mode(
                 application_cursor: hint.application_cursor,
                 application_keypad: hint.application_keypad,
                 bracketed_paste: hint.bracketed_paste,
+                keyboard_flags: hint.keyboard_flags,
             });
 
     match (structured_mode, hint_mode) {
@@ -21076,6 +21122,7 @@ pub fn attach_pane_input_mode(
             // attach pipeline replaces them after every parsed output chunk,
             // including mode resets.
             bracketed_paste: hint.bracketed_paste,
+            keyboard_flags: hint.keyboard_flags,
         }),
         (Some(structured), None) => Some(structured),
         (None, Some(hint)) => Some(hint),
@@ -22380,14 +22427,14 @@ pub fn attach_key_event_actions(
     );
     let _enter = span.enter();
 
-    // Release events are filtered out here and also inside
-    // InputProcessor's terminal adapter as a safety net.
-    if key.kind == KeyEventKind::Release {
+    // Releases reach the processor, which forwards one only when the focused
+    // pane asked for releases (kitty keyboard flags) and got the key's press;
+    // bindings never fire on a release.
+    let actions = attach_input_processor.process_terminal_event(Event::Key(*key));
+    if key.kind == KeyEventKind::Release && actions.is_empty() {
         span.record("emitted", 0usize);
         return Ok(vec![AttachEventAction::Ignore]);
     }
-
-    let actions = attach_input_processor.process_terminal_event(Event::Key(*key));
     let pre_filter_count = actions.len();
     // Auto-repeat handling. Under kitty keyboard protocol (and on
     // platforms where the OS emits repeat events liberally), a single
@@ -25797,12 +25844,14 @@ mod tests {
         let payload = AttachInputPayload::Key {
             stroke,
             enhanced: false,
+            kind: bmux_keyboard::KeyEventKind::Press,
         };
         assert!(matches!(
             payload,
             AttachInputPayload::Key {
                 stroke: received,
-                enhanced: false
+                enhanced: false,
+                ..
             } if received == stroke
         ));
         assert_eq!(
@@ -29805,6 +29854,7 @@ mod tests {
             &mut view_state.pane_input_mode_hints,
             pane_id,
             buffer.protocol_tracker.protocol_state(),
+            buffer.protocol_tracker.alternate_screen(),
         );
         let mode = attach_pane_input_mode(&view_state, pane_id).expect("pane mode after reset");
         assert!(!mode.bracketed_paste);
@@ -29821,6 +29871,7 @@ mod tests {
                 application_cursor: true,
                 application_keypad: true,
                 bracketed_paste: true,
+                keyboard_flags: 0,
             },
         );
 

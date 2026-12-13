@@ -712,6 +712,7 @@ fn sync_protocol_hints_from_buffer(
         pane_input_mode_hints,
         pane_id,
         buffer.protocol_tracker.protocol_state(),
+        buffer.protocol_tracker.alternate_screen(),
     );
 }
 

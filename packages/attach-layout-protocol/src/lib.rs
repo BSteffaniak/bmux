@@ -168,6 +168,10 @@ pub struct AttachInputModeState {
     pub application_keypad: bool,
     #[serde(default)]
     pub bracketed_paste: bool,
+    /// The kitty keyboard flags the pane's program pushed for its active screen (0 when it
+    /// never did, and from peers that predate the keyboard protocol).
+    #[serde(default)]
+    pub keyboard_flags: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

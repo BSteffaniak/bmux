@@ -39,6 +39,73 @@ while [ "$n" -lt 128 ] && IFS= read -r token; do
 done
 "#;
 
+/// A program that asks for kitty keyboard key releases (`CSI > 3 u`, when `PUSH` is kept) and
+/// records the next `LENGTH` bytes it reads, raw, as the pane received them.
+const KEYS_WORKLOAD: &str = r#"#!/bin/sh
+exec 2> "$0.stderr"
+stty raw -echo min 1 time 0 || exit 1
+PUSH
+printf '\033[2J\033[HKEYS_READY\r\n'
+head -c LENGTH > "$0.keys" || exit 3
+printf '\033[2;1HKEYS_DONE\r\n'
+exec cat > /dev/null
+"#;
+
+/// The bytes a pane reads for W press, D press, D release, W release, Enter: as kitty sends
+/// them when the program pushed flags 3 (disambiguate, event types), legacy bytes otherwise.
+const KITTY_HELD_KEYS: &[u8] = b"wd\x1b[100;1:3u\x1b[119;1:3u\r";
+const LEGACY_HELD_KEYS: &[u8] = b"wd\r";
+
+/// What a run exercises.
+#[derive(Clone, Copy)]
+enum Scenario {
+    /// Key (or paste) echoes, timed.
+    Echo {
+        samples: usize,
+        warmup: usize,
+        paste: bool,
+    },
+    /// Held keys, with or without the program asking for releases.
+    HeldKeys { push_flags: bool },
+}
+
+impl Scenario {
+    fn workload(self) -> String {
+        match self {
+            Self::Echo { .. } => WORKLOAD.to_owned(),
+            Self::HeldKeys { push_flags } => KEYS_WORKLOAD
+                .replace(
+                    "PUSH",
+                    if push_flags {
+                        "printf '\\033[>3u'"
+                    } else {
+                        ":"
+                    },
+                )
+                .replace("LENGTH", &held_keys_expected(push_flags).len().to_string()),
+        }
+    }
+
+    const fn paste(self) -> bool {
+        matches!(self, Self::Echo { paste: true, .. })
+    }
+
+    const fn ready_marker(self) -> &'static str {
+        match self {
+            Self::Echo { .. } => "ECHO_READY",
+            Self::HeldKeys { .. } => "KEYS_READY",
+        }
+    }
+}
+
+const fn held_keys_expected(push_flags: bool) -> &'static [u8] {
+    if push_flags {
+        KITTY_HELD_KEYS
+    } else {
+        LEGACY_HELD_KEYS
+    }
+}
+
 struct Daemon {
     env: support::ServerEnv,
     child: Child,
@@ -136,7 +203,7 @@ impl Daemon {
         reports.join("\n")
     }
 
-    fn start() -> Result<Self> {
+    fn start(scenario: Scenario) -> Result<Self> {
         let env = support::ServerEnv::new("native-echo");
         std::fs::set_permissions(env.root(), std::fs::Permissions::from_mode(0o700))?;
         for name in ["home", "tmp", "cache"] {
@@ -145,7 +212,7 @@ impl Daemon {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
         }
         let workload = env.root().join("echo-workload");
-        std::fs::write(&workload, WORKLOAD)?;
+        std::fs::write(&workload, scenario.workload())?;
         std::fs::set_permissions(&workload, std::fs::Permissions::from_mode(0o700))?;
         env.write_config(&format!(
             "[general]\ndefault_shell = {}\n[behavior]\nrestore_last_layout = false\npane_shell_integration = false\n",
@@ -231,13 +298,66 @@ impl Drop for Daemon {
 }
 
 fn key(logical: LogicalKey, text: Option<String>) -> NativeAttachEvent {
+    key_in_phase(logical, KeyPhase::Press, text)
+}
+
+fn key_in_phase(logical: LogicalKey, phase: KeyPhase, text: Option<String>) -> NativeAttachEvent {
     NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
         physical: PhysicalKey::Unidentified,
         logical,
-        phase: KeyPhase::Press,
+        phase,
         modifiers: Modifiers::default(),
         text,
     }))
+}
+
+/// Hold W, then D; release D, then W; press Enter: real native key events, presses and
+/// releases. The pane's program records what it reads; it must be exactly `expected`.
+async fn held_keys_controller(
+    handle: &bmux_cli::attach::NativeAttachHandle,
+    expected: &Mutex<Option<Expected>>,
+    accepted: &mut switchy_async::sync::mpsc::BoundedReceiver<Acceptance>,
+    committed: switchy_async::sync::oneshot::Receiver<()>,
+    keys_file: &std::path::Path,
+    push_flags: bool,
+) -> Result<Vec<u64>> {
+    switchy_async::time::timeout(DEADLINE, committed)
+        .await
+        .context("stage=attach-committed timeout")?
+        .context("stage=attach-committed sender dropped")?;
+    switchy_async::time::timeout(DEADLINE, accepted.recv())
+        .await
+        .context("stage=ready-retained-output timeout waiting KEYS_READY")?
+        .context("stage=ready-retained-output channel closed")?;
+    *expected
+        .lock()
+        .map_err(|_| bmux_error::err!("expectation poisoned"))? = Some(Expected {
+        text: "KEYS_DONE".into(),
+        admitted: Instant::now(),
+    });
+    let character = |text: &str| LogicalKey::Character(text.to_owned());
+    for event in [
+        key(character("w"), Some("w".into())),
+        key(character("d"), Some("d".into())),
+        key_in_phase(character("d"), KeyPhase::Release, None),
+        key_in_phase(character("w"), KeyPhase::Release, None),
+        key(LogicalKey::Named(NamedKey::Enter), None),
+    ] {
+        handle.try_send(event).context("stage=key-admission")?;
+    }
+    switchy_async::time::timeout(DEADLINE, accepted.recv())
+        .await
+        .context("stage=keys-recorded timeout waiting KEYS_DONE")?
+        .context("stage=keys-recorded channel closed")?;
+    let received = std::fs::read(keys_file).context("stage=keys-file")?;
+    let wanted = held_keys_expected(push_flags);
+    ensure!(
+        received == wanted,
+        "the pane read {:?}, not {:?}",
+        String::from_utf8_lossy(&received),
+        String::from_utf8_lossy(wanted)
+    );
+    Ok(Vec::new())
 }
 
 struct Expected {
@@ -405,16 +525,19 @@ async fn echo_controller(
 
 async fn exercise(
     runtime: bmux_cli::runtime_owner::RuntimeOwner,
-    samples: usize,
-    warmup: usize,
+    scenario: Scenario,
     resize_at_startup: bool,
-    paste: bool,
 ) -> Result<Vec<u64>> {
-    ensure!(
-        samples > 0 && samples + warmup < 128,
-        "workload sample budget exceeded",
-    );
-    let mut daemon = Daemon::start().context("stage=daemon-spawn")?;
+    if let Scenario::Echo {
+        samples, warmup, ..
+    } = scenario
+    {
+        ensure!(
+            samples > 0 && samples + warmup < 128,
+            "workload sample budget exceeded",
+        );
+    }
+    let mut daemon = Daemon::start(scenario).context("stage=daemon-spawn")?;
     let evidence = Arc::new(Mutex::new(SinkEvidence {
         attempts: 0,
         last_identity: None,
@@ -425,10 +548,8 @@ async fn exercise(
         &runtime,
         &mut daemon,
         Arc::clone(&evidence),
-        samples,
-        warmup,
+        scenario,
         resize_at_startup,
-        paste,
     )
     .await;
     // Always observe real stop/exit even when the ready/ACK controller failed.
@@ -484,11 +605,11 @@ async fn exercise_attached(
     runtime: &bmux_cli::runtime_owner::RuntimeOwner,
     daemon: &mut Daemon,
     evidence: Arc<Mutex<SinkEvidence>>,
-    samples: usize,
-    warmup: usize,
+    scenario: Scenario,
     resize_at_startup: bool,
-    paste: bool,
 ) -> Result<Vec<u64>> {
+    let paste = scenario.paste();
+    let keys_file = daemon.env.root().join("echo-workload.keys");
     let paths = daemon.paths();
     let mut config = BmuxConfig::load_isolated_with_paths_and_overrides(
         &paths,
@@ -545,7 +666,7 @@ async fn exercise_attached(
         .map_err(|error| bmux_error::err!("stage=session-create: {error:?}"))?
         .session_id;
     let expected = Arc::new(Mutex::new(Some(Expected {
-        text: "ECHO_READY".into(),
+        text: scenario.ready_marker().into(),
         admitted: Instant::now(),
     })));
     let (accepted_tx, mut accepted_rx) = switchy_async::sync::mpsc::channel(1);
@@ -592,16 +713,35 @@ async fn exercise_attached(
     initialize_native_runtime_state(&config, &paths, runtime)
         .context("stage=native-plugin-initialization")?;
     let controller = async {
-        let result = echo_controller(
-            &handle,
-            &expected,
-            &mut accepted_rx,
-            committed_rx,
-            samples,
-            warmup,
-            paste,
-        )
-        .await;
+        let result = match scenario {
+            Scenario::Echo {
+                samples,
+                warmup,
+                paste,
+            } => {
+                echo_controller(
+                    &handle,
+                    &expected,
+                    &mut accepted_rx,
+                    committed_rx,
+                    samples,
+                    warmup,
+                    paste,
+                )
+                .await
+            }
+            Scenario::HeldKeys { push_flags } => {
+                held_keys_controller(
+                    &handle,
+                    &expected,
+                    &mut accepted_rx,
+                    committed_rx,
+                    &keys_file,
+                    push_flags,
+                )
+                .await
+            }
+        };
         // Even a missing ACK must request detach before surfacing the failure.
         let close = handle.try_send(NativeAttachEvent::Close);
         result.and_then(|timings| {
@@ -639,7 +779,15 @@ fn run(samples: usize, warmup: usize) -> Result<Vec<u64>> {
     // Native plugin initialization uses process-global registries. These real
     // runtime exercises must not initialize them concurrently in cargo test.
     support::on_owned_runtime(2, |runtime| {
-        exercise(runtime, samples, warmup, false, false)
+        exercise(
+            runtime,
+            Scenario::Echo {
+                samples,
+                warmup,
+                paste: false,
+            },
+            false,
+        )
     })
 }
 
@@ -660,7 +808,17 @@ fn retained_markers_match_borders_but_not_other_sequences() {
 #[test]
 fn startup_resize_catches_up_before_native_key_echo() -> Result<()> {
     let _guard = NATIVE_RUNTIME.lock().unwrap();
-    let samples = support::on_owned_runtime(2, |runtime| exercise(runtime, 2, 0, true, false))?;
+    let samples = support::on_owned_runtime(2, |runtime| {
+        exercise(
+            runtime,
+            Scenario::Echo {
+                samples: 2,
+                warmup: 0,
+                paste: false,
+            },
+            true,
+        )
+    })?;
     ensure!(samples.len() == 2, "missing resized echo samples");
     Ok(())
 }
@@ -668,8 +826,39 @@ fn startup_resize_catches_up_before_native_key_echo() -> Result<()> {
 #[test]
 fn native_clipboard_paste_reaches_pty_without_outer_capture() -> Result<()> {
     let _guard = NATIVE_RUNTIME.lock().unwrap();
-    let samples = support::on_owned_runtime(2, |runtime| exercise(runtime, 1, 0, false, true))?;
+    let samples = support::on_owned_runtime(2, |runtime| {
+        exercise(
+            runtime,
+            Scenario::Echo {
+                samples: 1,
+                warmup: 0,
+                paste: true,
+            },
+            false,
+        )
+    })?;
     ensure!(samples.len() == 1, "missing clipboard paste ACK");
+    Ok(())
+}
+
+/// A program that pushed kitty keyboard flags 3 reads held keys as kitty sends them: W and D
+/// pressed (text), then D and W released (`CSI u` releases), in order.
+#[test]
+fn held_keys_reach_a_kitty_keyboard_program_as_presses_and_releases() -> Result<()> {
+    let _guard = NATIVE_RUNTIME.lock().unwrap();
+    support::on_owned_runtime(2, |runtime| {
+        exercise(runtime, Scenario::HeldKeys { push_flags: true }, false)
+    })?;
+    Ok(())
+}
+
+/// A program that never pushed flags reads the same legacy bytes as before: presses only.
+#[test]
+fn held_keys_reach_a_legacy_program_without_releases() -> Result<()> {
+    let _guard = NATIVE_RUNTIME.lock().unwrap();
+    support::on_owned_runtime(2, |runtime| {
+        exercise(runtime, Scenario::HeldKeys { push_flags: false }, false)
+    })?;
     Ok(())
 }
 

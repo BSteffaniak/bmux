@@ -124,7 +124,14 @@ impl Pane {
             &mut self.replies,
         );
         let modes = self.grid.grid().protocol_state();
-        self.modes = (attach_mouse_protocol(modes), attach_input_modes(modes));
+        let alternate = matches!(
+            self.grid.grid().mode(),
+            bmux_terminal_grid::GridMode::Alternate
+        );
+        self.modes = (
+            attach_mouse_protocol(modes),
+            attach_input_modes(modes, alternate),
+        );
         if self.raw_reader {
             self.output.note_read(READ);
         }

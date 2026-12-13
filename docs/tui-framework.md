@@ -529,6 +529,33 @@ it, so a binding matches either spelling: the attach keymap, `TextBindings`
 and `command_for_key`. The keyboard encoders send both spellings as the same
 bytes, so forwarding a typed stroke to a pane is unchanged.
 
+### Inside bmux
+
+A program running in a bmux pane can use the kitty keyboard protocol as it
+would in a kitty-protocol terminal such as Ghostty or kitty. The pane answers
+`CSI ? u` with its flags and keeps independent main and alternate screen
+stacks for `CSI > flags u`, `CSI < u` and `CSI = flags ; mode u`. The attach
+client encodes keys for the focused pane's flags, so a program that pushed
+event types (`TerminalGuard` pushes disambiguate, alternate keys and event
+types) receives repeats and releases. Several held keys stay held: W pressed,
+D pressed, D released and W released arrive in that order, the releases as
+`CSI 100;1:3u` and `CSI 119;1:3u`. A pane that never pushed flags receives
+the same legacy bytes as before, without releases.
+
+Releases need an outer terminal that reports them: bmux asks the host for
+them when `behavior.kitty_keyboard` is on (the default). In a host terminal
+without the protocol no releases arrive, so none can reach the pane, though it
+still answers the query and tracks the flags. Applications should keep a
+fallback for missing releases (`city_racer`'s `HeldKeys` times holds out).
+
+bmux bindings take precedence: a key a binding consumes (the prefix and the
+chord after it) never reaches the pane, and neither does its release. When
+focus moves to another pane while keys are held, the pane that got their
+presses is sent their releases, and the newly focused pane gets no release for
+a press it never saw. bmux reports no modifier-key events (pressing Shift
+alone), and a shifted symbol is reported by the character it types (`!`), as
+bmux does not know the keyboard layout.
+
 ## Interaction and committed scenes
 
 Components register hit regions, focus geometry, semantics, cursors, selection

@@ -8,8 +8,8 @@ pub use bmux_keybind::RuntimeAction;
 #[cfg(any(test, feature = "bundled-plugin-playbook"))]
 use bmux_keybind::action_to_name;
 use bmux_keybind::{action_to_config_name, parse_action};
-use bmux_keyboard::encode::KeyEncodingModes;
-use bmux_keyboard::{KeyCode, KeyStroke};
+use bmux_keyboard::encode::{KeyEncodingModes, encode_key_event};
+use bmux_keyboard::{KeyCode, KeyEventKind as StrokeEventKind, KeyStroke};
 use bmux_terminal::event::Event;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -96,14 +96,34 @@ pub struct InputProcessor {
     active_mode: Option<String>,
     enhanced: bool,
     key_encoding_modes: KeyEncodingModes,
+    /// The kitty keyboard flags the focused pane's program pushed (0: legacy encoding).
+    keyboard_flags: u8,
+    /// Keys whose presses were forwarded to the pane while it asked for key releases (kitty
+    /// keyboard flag 2), with how they were encoded: only their releases are forwarded, so a
+    /// release of a key a binding consumed never reaches the pane.
+    held: BTreeMap<KeyCode, HeldKey>,
+    /// The pane `held` keys were pressed in ([`Self::retarget`]).
+    target: Option<switchy_uuid::Uuid>,
     /// Where chord timeouts read the time; tests substitute a manual clock.
     now: fn() -> Instant,
+}
+
+/// A key held down in the pane: its press, and the pane's modes as it was forwarded.
+#[derive(Debug, Clone, Copy)]
+struct HeldKey {
+    stroke: KeyStroke,
+    modes: KeyEncodingModes,
+    keyboard_flags: u8,
 }
 
 #[derive(Debug)]
 struct PendingChord {
     started_at: Instant,
     decoded: Vec<DecodedStroke>,
+    /// Releases of keys whose presses are in `decoded`, waiting for the chord to resolve, each
+    /// with how many of `decoded` came before it: they follow the presses to the pane in that
+    /// order, or go nowhere when a binding takes them.
+    released: Vec<(usize, DecodedStroke)>,
 }
 
 #[cfg(any(test, feature = "bundled-plugin-playbook"))]
@@ -673,6 +693,9 @@ impl InputProcessor {
             active_mode,
             enhanced,
             key_encoding_modes: KeyEncodingModes::default(),
+            keyboard_flags: 0,
+            held: BTreeMap::new(),
+            target: None,
             now: Instant::now,
         }
     }
@@ -708,13 +731,100 @@ impl InputProcessor {
             self.resolve_pending(&mut actions, true);
         }
 
-        let Some(input_event) =
-            terminal_event_to_input_event(&event, self.enhanced, self.key_encoding_modes)
-        else {
+        let Some(input_event) = terminal_event_to_input_event(
+            &event,
+            self.enhanced,
+            self.key_encoding_modes,
+            self.keyboard_flags,
+        ) else {
             return actions;
         };
+        if let InputEvent::Key(decoded) = &input_event
+            && decoded.kind == bmux_terminal::event::KeyEventKind::Release
+        {
+            self.process_release(decoded.clone(), &mut actions);
+            return actions;
+        }
         actions.extend(self.process_input_events(std::iter::once(input_event)));
         actions
+    }
+
+    /// A key release (only ever encoded for a pane that asked for releases): forwarded when the
+    /// key's press was, held back while its press waits in a chord, dropped otherwise (a binding
+    /// took the press, or it was pressed before bmux saw it).
+    fn process_release(&mut self, decoded: DecodedStroke, actions: &mut Vec<RuntimeAction>) {
+        let key = decoded.stroke.binding().key;
+        if let Some(pending) = &mut self.pending
+            && pending
+                .decoded
+                .iter()
+                .any(|pressed| pressed.stroke.binding().key == key)
+        {
+            pending.released.push((pending.decoded.len(), decoded));
+            return;
+        }
+        if self.held.remove(&key).is_some() && !decoded.raw.is_empty() {
+            actions.push(RuntimeAction::ForwardToPane(decoded.raw));
+        }
+    }
+
+    /// Forward a resolved chord's keys to the pane, with the releases that arrived while it was
+    /// pending, and remember which keys stay held there.
+    fn forward_pending(&mut self, pending: PendingChord, actions: &mut Vec<RuntimeAction>) {
+        let reports_releases =
+            self.keyboard_flags & bmux_keyboard::encode::flags::REPORT_EVENT_TYPES != 0;
+        let mut bytes = Vec::new();
+        let mut released = pending.released.into_iter().peekable();
+        for (index, decoded) in pending.decoded.into_iter().enumerate() {
+            bytes.extend_from_slice(&decoded.raw);
+            if reports_releases {
+                self.held.insert(
+                    decoded.stroke.binding().key,
+                    HeldKey {
+                        stroke: decoded.stroke,
+                        modes: self.key_encoding_modes,
+                        keyboard_flags: self.keyboard_flags,
+                    },
+                );
+            }
+            while let Some((_, release)) = released.next_if(|(after, _)| *after <= index + 1) {
+                if self.held.remove(&release.stroke.binding().key).is_some() {
+                    bytes.extend_from_slice(&release.raw);
+                }
+            }
+        }
+        if !bytes.is_empty() {
+            actions.push(RuntimeAction::ForwardToPane(bytes));
+        }
+    }
+
+    /// Input goes to `target` (the focused pane) from now on. When that is another pane than
+    /// the one keys are held down in, those keys are released there: returns that pane and the
+    /// releases to write to it, encoded as it asked for them. The new pane never sees a release
+    /// for a press it did not get.
+    pub(crate) fn retarget(
+        &mut self,
+        target: Option<switchy_uuid::Uuid>,
+    ) -> Option<(switchy_uuid::Uuid, Vec<u8>)> {
+        if target == self.target {
+            return None;
+        }
+        let previous = std::mem::replace(&mut self.target, target);
+        let held = std::mem::take(&mut self.held);
+        let previous = previous?;
+        let mut bytes = Vec::new();
+        for key in held.into_values() {
+            if let Some(release) = encode_key_event(
+                &key.stroke,
+                StrokeEventKind::Release,
+                self.enhanced,
+                key.modes,
+                key.keyboard_flags,
+            ) {
+                bytes.extend_from_slice(&release);
+            }
+        }
+        (!bytes.is_empty()).then_some((previous, bytes))
     }
 
     fn process_input_events<I>(&mut self, events: I) -> Vec<RuntimeAction>
@@ -730,6 +840,7 @@ impl InputProcessor {
                         self.pending = Some(PendingChord {
                             started_at: (self.now)(),
                             decoded: vec![decoded],
+                            released: Vec::new(),
                         });
                     } else if let Some(pending) = &mut self.pending {
                         pending.decoded.push(decoded);
@@ -816,17 +927,34 @@ impl InputProcessor {
                     self.pending = None;
                     continue;
                 }
+                // Releases of the keys the binding took are dropped; the rest stay with the
+                // keys still pending, counted from them.
+                let released = self
+                    .pending
+                    .take()
+                    .map(|pending| {
+                        pending
+                            .released
+                            .into_iter()
+                            .filter(|(after, _)| *after > matched_len)
+                            .map(|(after, release)| (after - matched_len, release))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 self.pending = Some(PendingChord {
                     started_at: (self.now)(),
                     decoded: remainder,
+                    released,
                 });
                 continue;
             }
 
-            if let Some(raw) = self.pending.take().map(pending_bytes)
-                && active_mode.is_none_or(|mode_id| self.keymap.mode_passthrough(mode_id))
+            let passthrough =
+                active_mode.is_none_or(|mode_id| self.keymap.mode_passthrough(mode_id));
+            if let Some(pending) = self.pending.take()
+                && passthrough
             {
-                actions.push(RuntimeAction::ForwardToPane(raw));
+                self.forward_pending(pending, actions);
             }
             break;
         }
@@ -902,15 +1030,23 @@ impl InputProcessor {
         self.scroll_mode = enabled;
     }
 
-    pub(crate) const fn set_pane_input_mode(
+    /// The focused pane's input modes: cursor and keypad modes, and the kitty keyboard flags
+    /// its program pushed (0 keeps the legacy encoding). Keys held in it are forgotten once it
+    /// stops asking for releases.
+    pub(crate) fn set_pane_input_mode(
         &mut self,
         application_cursor: bool,
         application_keypad: bool,
+        keyboard_flags: u8,
     ) {
         self.key_encoding_modes = KeyEncodingModes {
             application_cursor,
             application_keypad,
         };
+        self.keyboard_flags = keyboard_flags;
+        if keyboard_flags & bmux_keyboard::encode::flags::REPORT_EVENT_TYPES == 0 {
+            self.held.clear();
+        }
     }
 }
 
@@ -954,14 +1090,6 @@ fn validate_no_duplicate_chords(bindings: &[KeyBinding], scope: &str) -> Result<
 
 fn canonical_mode_id(mode_id: &str) -> String {
     mode_id.trim().to_ascii_lowercase()
-}
-
-fn pending_bytes(pending: PendingChord) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for decoded in pending.decoded {
-        bytes.extend_from_slice(&decoded.raw);
-    }
-    bytes
 }
 
 /// `strokes` in binding notation, the form parsed chords take, so a binding
@@ -1880,7 +2008,7 @@ mod tests {
     #[test]
     fn terminal_event_adapter_respects_application_cursor_mode() {
         let mut processor = new_processor(Keymap::default_runtime());
-        processor.set_pane_input_mode(true, false);
+        processor.set_pane_input_mode(true, false, 0);
         let event = key_event(KeyCode::Up, KeyModifiers::NONE);
 
         assert_eq!(
@@ -2256,5 +2384,178 @@ mod tests {
             vec![RuntimeAction::ForwardToPane(vec![0x01, b'x'])]
         );
         assert_eq!(processor.active_mode_id(), Some("insert"));
+    }
+
+    fn key_with_kind(code: KeyCode, kind: KeyEventKind) -> Event {
+        Event::Key(KeyEvent {
+            code,
+            modifiers: KeyModifiers::NONE,
+            kind,
+            state: KeyEventState::NONE,
+        })
+    }
+
+    fn forwarded(actions: Vec<RuntimeAction>) -> Vec<u8> {
+        actions
+            .into_iter()
+            .flat_map(|action| match action {
+                RuntimeAction::ForwardToPane(bytes) => bytes,
+                other => panic!("unexpected action {other:?}"),
+            })
+            .collect()
+    }
+
+    fn kitty_processor(flags: u8) -> InputProcessor {
+        let keymap = Keymap::from_parts("ctrl+a", Some(50), &BTreeMap::new(), &BTreeMap::new())
+            .expect("valid keymap");
+        let mut processor = new_processor(keymap);
+        processor.set_pane_input_mode(false, false, flags);
+        processor
+    }
+
+    /// Held keys reach a pane that pushed `CSI > 3 u` as kitty sends them: W press, D press,
+    /// D release, W release, each in order, repeats as text.
+    #[test]
+    fn a_pane_that_asked_for_event_types_gets_presses_repeats_and_releases_in_order() {
+        let mut processor = kitty_processor(0b11);
+        let mut sent = Vec::new();
+        for (code, kind) in [
+            (KeyCode::Char('w'), KeyEventKind::Press),
+            (KeyCode::Char('d'), KeyEventKind::Press),
+            (KeyCode::Char('d'), KeyEventKind::Repeat),
+            (KeyCode::Char('d'), KeyEventKind::Release),
+            (KeyCode::Char('w'), KeyEventKind::Release),
+        ] {
+            sent.push(forwarded(
+                processor.process_terminal_event(key_with_kind(code, kind)),
+            ));
+        }
+        assert_eq!(
+            sent,
+            [
+                b"w".to_vec(),
+                b"d".to_vec(),
+                b"d".to_vec(),
+                b"\x1b[100;1:3u".to_vec(),
+                b"\x1b[119;1:3u".to_vec(),
+            ]
+        );
+    }
+
+    /// A pane that never pushed flags gets exactly the legacy bytes, and no releases.
+    #[test]
+    fn a_pane_without_flags_gets_legacy_bytes_and_no_releases() {
+        let mut processor = kitty_processor(0);
+        let mut sent = Vec::new();
+        for (code, kind) in [
+            (KeyCode::Char('w'), KeyEventKind::Press),
+            (KeyCode::Char('w'), KeyEventKind::Repeat),
+            (KeyCode::Char('w'), KeyEventKind::Release),
+            (KeyCode::Esc, KeyEventKind::Press),
+            (KeyCode::Esc, KeyEventKind::Release),
+            (KeyCode::Up, KeyEventKind::Press),
+        ] {
+            sent.extend(forwarded(
+                processor.process_terminal_event(key_with_kind(code, kind)),
+            ));
+        }
+        assert_eq!(sent, b"ww\x1b\x1b[A");
+    }
+
+    /// The prefix key's press goes to bmux's bindings, so its release never reaches the pane
+    /// (no orphan release), while the chord's keys forwarded to the pane are released there.
+    #[test]
+    fn releases_of_keys_bindings_consumed_do_not_reach_the_pane() {
+        let runtime = runtime_bindings(&[("o", focus_action("next"))]);
+        let keymap =
+            Keymap::from_parts("ctrl+a", Some(50), &runtime, &BTreeMap::new()).expect("keymap");
+        let mut processor = new_processor(keymap);
+        processor.set_pane_input_mode(false, false, 0b11);
+        let ctrl_a = |kind| {
+            Event::Key(KeyEvent {
+                code: KeyCode::Char('a'),
+                modifiers: KeyModifiers::CONTROL,
+                kind,
+                state: KeyEventState::NONE,
+            })
+        };
+        assert_eq!(
+            processor.process_terminal_event(ctrl_a(KeyEventKind::Press)),
+            Vec::<RuntimeAction>::new()
+        );
+        // The prefix waits for its chord: its release is held back with it.
+        assert_eq!(
+            processor.process_terminal_event(ctrl_a(KeyEventKind::Release)),
+            Vec::<RuntimeAction>::new()
+        );
+        assert_eq!(
+            processor
+                .process_terminal_event(key_with_kind(KeyCode::Char('o'), KeyEventKind::Press)),
+            vec![focus_action("next")]
+        );
+        // The binding took both presses: neither release reaches the pane.
+        assert_eq!(
+            processor
+                .process_terminal_event(key_with_kind(KeyCode::Char('o'), KeyEventKind::Release)),
+            Vec::<RuntimeAction>::new()
+        );
+        // A key released that was pressed before bmux saw it is dropped too.
+        assert_eq!(
+            processor
+                .process_terminal_event(key_with_kind(KeyCode::Char('x'), KeyEventKind::Release)),
+            Vec::<RuntimeAction>::new()
+        );
+    }
+
+    /// A prefix that turns out to be typed (no binding follows) reaches the pane with its
+    /// release, after its press.
+    #[test]
+    fn a_release_held_back_with_a_pending_chord_follows_its_press() {
+        let runtime = runtime_bindings(&[("o", focus_action("next"))]);
+        let keymap =
+            Keymap::from_parts("ctrl+a", Some(50), &runtime, &BTreeMap::new()).expect("keymap");
+        let mut processor = new_processor(keymap);
+        processor.set_pane_input_mode(false, false, 0b11);
+        let ctrl_a = |kind| {
+            Event::Key(KeyEvent {
+                code: KeyCode::Char('a'),
+                modifiers: KeyModifiers::CONTROL,
+                kind,
+                state: KeyEventState::NONE,
+            })
+        };
+        let _ = processor.process_terminal_event(ctrl_a(KeyEventKind::Press));
+        let _ = processor.process_terminal_event(ctrl_a(KeyEventKind::Release));
+        assert_eq!(
+            forwarded(
+                processor
+                    .process_terminal_event(key_with_kind(KeyCode::Char('z'), KeyEventKind::Press))
+            ),
+            b"\x1b[97;5u\x1b[97;5:3uz"
+        );
+    }
+
+    /// Focus moving to another pane releases the keys still held in the first, encoded as it
+    /// asked; the second pane gets no releases for presses it never saw.
+    #[test]
+    fn retargeting_releases_held_keys_in_the_previous_pane() {
+        let first = switchy_uuid::Uuid::from_u128(1);
+        let second = switchy_uuid::Uuid::from_u128(2);
+        let mut processor = kitty_processor(0b11);
+        assert_eq!(processor.retarget(Some(first)), None);
+        let _ = processor
+            .process_terminal_event(key_with_kind(KeyCode::Char('w'), KeyEventKind::Press));
+        let _ = processor.process_terminal_event(key_with_kind(KeyCode::Up, KeyEventKind::Press));
+        assert_eq!(processor.retarget(Some(first)), None);
+        let (pane, releases) = processor
+            .retarget(Some(second))
+            .expect("held keys released");
+        assert_eq!(pane, first);
+        assert_eq!(releases, b"\x1b[119;1:3u\x1b[1;1:3A");
+        assert_eq!(
+            processor
+                .process_terminal_event(key_with_kind(KeyCode::Char('w'), KeyEventKind::Release)),
+            Vec::<RuntimeAction>::new()
+        );
     }
 }

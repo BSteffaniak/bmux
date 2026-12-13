@@ -8,7 +8,22 @@ use crate::csi_u;
 use crate::legacy;
 #[cfg(feature = "csi-u")]
 use crate::types::KeyCode;
-use crate::types::KeyStroke;
+use crate::types::{KeyEventKind, KeyStroke};
+
+/// Progressive enhancement flags a program pushes (`CSI > flags u`), as the kitty keyboard
+/// protocol numbers them.
+pub mod flags {
+    /// Esc, and keys with Ctrl, Alt or other modifiers, as escape codes.
+    pub const DISAMBIGUATE_ESCAPE_CODES: u8 = 0b1;
+    /// Repeats and releases are reported (`:2`, `:3`).
+    pub const REPORT_EVENT_TYPES: u8 = 0b10;
+    /// The shifted key is reported beside the key (`97:65`).
+    pub const REPORT_ALTERNATE_KEYS: u8 = 0b100;
+    /// Every key is an escape code, text-producing keys included.
+    pub const REPORT_ALL_KEYS_AS_ESCAPE_CODES: u8 = 0b1000;
+    /// Text-producing keys carry their text as code points.
+    pub const REPORT_ASSOCIATED_TEXT: u8 = 0b1_0000;
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KeyEncodingModes {
@@ -46,6 +61,33 @@ pub fn encode_key_with_modes(
 
     let _ = enhanced; // suppress unused warning when csi-u is disabled
     legacy::encode_with_modes(stroke, modes.application_cursor, modes.application_keypad)
+}
+
+/// Encode a key event (press, repeat or release) to the bytes the program reads.
+///
+/// A program that pushed kitty keyboard flags (`keyboard_flags`, the progressive enhancement
+/// flags of `CSI > flags u`; see [`flags`]) gets the encoding it asked for
+/// ([`csi_u::encode_progressive`]). Any other (`keyboard_flags` 0) gets exactly what
+/// [`encode_key_with_modes`] gives a press for presses and repeats, and nothing for releases:
+/// legacy terminals report no releases.
+#[must_use]
+pub fn encode_key_event(
+    stroke: &KeyStroke,
+    kind: KeyEventKind,
+    enhanced: bool,
+    modes: KeyEncodingModes,
+    keyboard_flags: u8,
+) -> Option<Vec<u8>> {
+    #[cfg(feature = "csi-u")]
+    if keyboard_flags != 0 {
+        return csi_u::encode_progressive(stroke, kind, keyboard_flags, modes.application_cursor);
+    }
+    #[cfg(not(feature = "csi-u"))]
+    let _ = keyboard_flags;
+    if kind == KeyEventKind::Release {
+        return None;
+    }
+    encode_key_with_modes(stroke, enhanced, modes)
 }
 
 /// Determine whether a key stroke requires enhanced (CSI u) encoding.

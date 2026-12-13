@@ -151,6 +151,7 @@ impl SequenceObserver for Pane {
             ),
             grid.protocol_state().bracketed_paste,
             grid.synchronized_update(),
+            grid.keyboard_flags(),
             &mut self.replies,
         );
     }

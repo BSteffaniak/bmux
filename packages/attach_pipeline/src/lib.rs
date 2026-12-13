@@ -87,6 +87,7 @@ pub fn apply_attach_output_chunk(
             pane_input_mode_hints,
             pane_id,
             buffer.protocol_tracker.protocol_state(),
+            buffer.protocol_tracker.alternate_screen(),
         );
         true
     })
@@ -114,11 +115,14 @@ pub const fn mouse_protocol_encoding_to_ipc(
     }
 }
 
+/// Record the mouse and input modes of `pane_id` from its protocol state; `alternate_screen`
+/// selects whose kitty keyboard flags apply.
 pub fn update_protocol_hints_from_state(
     pane_mouse_protocol_hints: &mut BTreeMap<Uuid, AttachMouseProtocolState>,
     pane_input_mode_hints: &mut BTreeMap<Uuid, AttachInputModeState>,
     pane_id: Uuid,
     protocol: ProtocolState,
+    alternate_screen: bool,
 ) {
     pane_mouse_protocol_hints.insert(
         pane_id,
@@ -133,6 +137,7 @@ pub fn update_protocol_hints_from_state(
             application_cursor: protocol.application_cursor,
             application_keypad: protocol.application_keypad,
             bracketed_paste: protocol.bracketed_paste,
+            keyboard_flags: protocol.keyboard_modes.current(alternate_screen),
         },
     );
 }

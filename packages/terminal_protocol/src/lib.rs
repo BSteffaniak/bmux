@@ -1,5 +1,6 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 
+pub mod keyboard_mode;
 pub mod notification_output;
 pub mod pointer_output;
 pub mod pointer_shape;
@@ -83,17 +84,13 @@ pub type SharedProtocolTraceBuffer = Arc<Mutex<ProtocolTraceBuffer>>;
 
 /// Answers the queries a program in a pane sends its terminal. A terminal parser delimits the
 /// sequences (the pane's grid does, in the same pass that applies them) and hands each here with
-/// the state it is answered from; the engine keeps only what no grid tracks (the kitty keyboard
-/// flag stack).
+/// the state it is answered from (the grid keeps the kitty keyboard flags too).
 #[derive(Debug)]
 pub struct TerminalProtocolEngine {
     profile: ProtocolProfile,
     pane_id: Option<u16>,
     trace: Option<SharedProtocolTraceBuffer>,
     bracketed_paste_supported: bool,
-    /// Stack of kitty keyboard enhancement flags pushed by the inner program.
-    #[cfg(feature = "kitty-keyboard")]
-    keyboard_flag_stack: Vec<u32>,
 }
 
 impl TerminalProtocolEngine {
@@ -104,8 +101,6 @@ impl TerminalProtocolEngine {
             pane_id: None,
             trace: None,
             bracketed_paste_supported: true,
-            #[cfg(feature = "kitty-keyboard")]
-            keyboard_flag_stack: Vec::new(),
         }
     }
 
@@ -137,8 +132,9 @@ impl TerminalProtocolEngine {
     /// Answer a CSI sequence, appending any reply to `replies`. `values` are its parameter values
     /// (an omitted one is 0), `intermediates` its private marker and intermediate bytes in order;
     /// `cursor` is the cursor (zero-based row and column) as of the sequence, `bracketed_paste`
-    /// whether the program has bracketed paste on, and `synchronized_update` whether the program
-    /// currently has DEC mode 2026 active.
+    /// whether the program has bracketed paste on, `synchronized_update` whether the program
+    /// currently has DEC mode 2026 active, and `keyboard_flags` the kitty keyboard flags of the
+    /// active screen (the grid applies pushes, pops and sets; this answers queries).
     #[allow(clippy::too_many_arguments)]
     pub fn answer_csi(
         &mut self,
@@ -148,16 +144,20 @@ impl TerminalProtocolEngine {
         cursor: (u16, u16),
         bracketed_paste: bool,
         synchronized_update: bool,
+        keyboard_flags: u8,
         replies: &mut Vec<u8>,
     ) {
         #[cfg(feature = "kitty-keyboard")]
         if action == 'u'
-            && let Some((name, reply)) = self.handle_kitty_keyboard_csi(values, intermediates)
+            && let Some((name, reply)) =
+                self.handle_kitty_keyboard_csi(values, intermediates, keyboard_flags)
         {
             self.trace_csi(name, values, intermediates, action, &reply);
             replies.extend_from_slice(&reply);
             return;
         }
+        #[cfg(not(feature = "kitty-keyboard"))]
+        let _ = keyboard_flags;
         let bracketed_paste = self.bracketed_paste_supported && bracketed_paste;
         if let Some((name, reply)) = csi_query_reply(
             values,
@@ -265,51 +265,34 @@ impl TerminalProtocolEngine {
     }
 
     /// Handle kitty keyboard protocol CSI sequences (final byte `u`): `CSI ? u` queries the
-    /// flags, `CSI > flags u` pushes them and `CSI < u` pops one level.
+    /// flags (answered with `flags`, the active screen's), and pushes, pops and sets are
+    /// recognised (traced) without a reply: the grid applies them.
     ///
     /// Returns `Some((name, reply_bytes))` if the sequence was recognized.
-    /// Push/pop sequences return an empty reply (they are state changes only).
     #[cfg(feature = "kitty-keyboard")]
     fn handle_kitty_keyboard_csi(
-        &mut self,
+        &self,
         values: &[u16],
         intermediates: &[u8],
+        flags: u8,
     ) -> Option<(&'static str, Vec<u8>)> {
+        use crate::keyboard_mode::{KeyboardModeRequest, encode_keyboard_mode_reply};
         // Only Bmux profile responds to kitty keyboard queries.
         if !matches!(self.profile, ProtocolProfile::Bmux) {
             return None;
         }
-        match intermediates {
-            b"?" if is_default(values) => {
-                let flags = self.keyboard_flag_stack.last().copied().unwrap_or(0);
-                Some((
-                    "csi_kitty_keyboard_query",
-                    format!("\x1b[?{flags}u").into_bytes(),
-                ))
-            }
-            b"<" if is_default(values) => {
-                self.keyboard_flag_stack.pop();
-                Some(("csi_kitty_keyboard_pop", Vec::new()))
-            }
-            b">" => {
-                let flags = match values {
-                    [flags] => u32::from(*flags),
-                    _ => 0,
-                };
-                self.keyboard_flag_stack.push(flags);
-                Some(("csi_kitty_keyboard_push", Vec::new()))
-            }
-            _ => None,
-        }
-    }
-
-    /// Get the current kitty keyboard enhancement flags for this pane.
-    ///
-    /// Returns 0 if no flags have been pushed.
-    #[cfg(feature = "kitty-keyboard")]
-    #[must_use]
-    pub fn keyboard_enhancement_flags(&self) -> u32 {
-        self.keyboard_flag_stack.last().copied().unwrap_or(0)
+        Some(
+            match KeyboardModeRequest::from_csi(intermediates, values)? {
+                KeyboardModeRequest::Query => {
+                    let mut reply = Vec::new();
+                    encode_keyboard_mode_reply(flags, &mut reply);
+                    ("csi_kitty_keyboard_query", reply)
+                }
+                KeyboardModeRequest::Pop(_) => ("csi_kitty_keyboard_pop", Vec::new()),
+                KeyboardModeRequest::Push(_) => ("csi_kitty_keyboard_push", Vec::new()),
+                KeyboardModeRequest::Set { .. } => ("csi_kitty_keyboard_set", Vec::new()),
+            },
+        )
     }
 }
 
@@ -335,6 +318,8 @@ pub fn supported_query_names() -> &'static [&'static str] {
         "csi_kitty_keyboard_push",
         #[cfg(feature = "kitty-keyboard")]
         "csi_kitty_keyboard_pop",
+        #[cfg(feature = "kitty-keyboard")]
+        "csi_kitty_keyboard_set",
         "osc_color_query",
         "dcs_xtgettcap_query",
         "dcs_decrqss_query",
@@ -620,6 +605,7 @@ mod tests {
             (0, 0),
             bracketed_paste,
             false,
+            0,
             &mut replies,
         );
         replies
@@ -642,20 +628,18 @@ mod tests {
 
     #[cfg(feature = "kitty-keyboard")]
     #[test]
-    fn kitty_keyboard_push_pop_and_query() {
+    fn kitty_keyboard_queries_report_the_given_flags() {
         let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
         assert_eq!(csi(&mut engine, b"?", &[0], 'u', false), b"\x1b[?0u");
-        // Pushes and pops are state changes, with no reply.
+        let mut replies = Vec::new();
+        engine.answer_csi(&[0], b"?", 'u', (0, 0), false, false, 11, &mut replies);
+        assert_eq!(replies, b"\x1b[?11u");
+        // Pushes, pops and sets are state changes the grid applies, with no reply.
         assert!(csi(&mut engine, b">", &[1], 'u', false).is_empty());
-        assert_eq!(csi(&mut engine, b"?", &[0], 'u', false), b"\x1b[?1u");
-        assert!(csi(&mut engine, b">", &[3], 'u', false).is_empty());
-        assert_eq!(engine.keyboard_enhancement_flags(), 3);
         assert!(csi(&mut engine, b"<", &[0], 'u', false).is_empty());
-        assert_eq!(csi(&mut engine, b"?", &[0], 'u', false), b"\x1b[?1u");
-        assert!(csi(&mut engine, b"<", &[0], 'u', false).is_empty());
-        // Popping an empty stack does nothing.
-        assert!(csi(&mut engine, b"<", &[0], 'u', false).is_empty());
-        assert_eq!(engine.keyboard_enhancement_flags(), 0);
+        assert!(csi(&mut engine, b"=", &[1, 2], 'u', false).is_empty());
+        // `CSI u` restores the cursor: no query.
+        assert!(csi(&mut engine, b"", &[0], 'u', false).is_empty());
     }
 
     #[cfg(feature = "kitty-keyboard")]
@@ -716,15 +700,15 @@ mod tests {
         ] {
             let mut engine = TerminalProtocolEngine::new(profile);
             let mut replies = Vec::new();
-            engine.answer_csi(&[2026], b"?$", 'p', (0, 0), false, false, &mut replies);
+            engine.answer_csi(&[2026], b"?$", 'p', (0, 0), false, false, 0, &mut replies);
             assert_eq!(replies, b"\x1b[?2026;2$y");
             replies.clear();
-            engine.answer_csi(&[2026], b"?$", 'p', (0, 0), false, true, &mut replies);
+            engine.answer_csi(&[2026], b"?$", 'p', (0, 0), false, true, 0, &mut replies);
             assert_eq!(replies, b"\x1b[?2026;1$y");
         }
         let mut conservative = TerminalProtocolEngine::new(ProtocolProfile::Conservative);
         let mut replies = Vec::new();
-        conservative.answer_csi(&[2026], b"?$", 'p', (0, 0), false, true, &mut replies);
+        conservative.answer_csi(&[2026], b"?$", 'p', (0, 0), false, true, 0, &mut replies);
         assert_eq!(replies, b"\x1b[?2026;0$y");
     }
 
@@ -736,8 +720,8 @@ mod tests {
         assert_eq!(csi(&mut engine, b"", &[5], 'n', false), b"\x1b[0n");
         assert_eq!(csi(&mut engine, b"?", &[5], 'n', false), b"\x1b[?0n");
         let mut replies = Vec::new();
-        engine.answer_csi(&[6], b"", 'n', (4, 9), false, false, &mut replies);
-        engine.answer_csi(&[6], b"?", 'n', (4, 9), false, false, &mut replies);
+        engine.answer_csi(&[6], b"", 'n', (4, 9), false, false, 0, &mut replies);
+        engine.answer_csi(&[6], b"?", 'n', (4, 9), false, false, 0, &mut replies);
         assert_eq!(replies, b"\x1b[5;10R\x1b[?5;10R");
         // Other sequences are no queries.
         assert!(csi(&mut engine, b"", &[1], 'c', false).is_empty());
@@ -751,6 +735,7 @@ mod tests {
         assert!(names.contains(&"csi_kitty_keyboard_query"));
         assert!(names.contains(&"csi_kitty_keyboard_push"));
         assert!(names.contains(&"csi_kitty_keyboard_pop"));
+        assert!(names.contains(&"csi_kitty_keyboard_set"));
     }
 
     #[test]

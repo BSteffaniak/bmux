@@ -18,4 +18,4 @@ pub mod parse;
 pub mod types;
 
 pub use parse::{ParseKeyError, parse_key_chord, parse_key_stroke};
-pub use types::{KeyCode, KeyStroke, Modifiers};
+pub use types::{KeyCode, KeyEventKind, KeyStroke, Modifiers};

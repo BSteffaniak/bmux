@@ -134,6 +134,13 @@ pub struct GridSnapshot {
     pub scroll_region: Option<ScrollRegionSnapshot>,
     #[serde(default)]
     pub protocol: ProtocolState,
+    /// The kitty keyboard flag stacks (`protocol` leaves them out). Absent while empty and in
+    /// snapshots taken before the keyboard protocol, which restore without flags.
+    #[serde(
+        default,
+        skip_serializing_if = "bmux_terminal_protocol::keyboard_mode::KeyboardModeState::is_empty"
+    )]
+    pub keyboard_modes: bmux_terminal_protocol::keyboard_mode::KeyboardModeState,
     /// A synchronized update (DEC mode 2026) the program opened and has not finished. Legacy
     /// snapshots never carried it and restore with none open.
     #[serde(default)]
@@ -321,6 +328,7 @@ impl GridSnapshot {
                     bottom: u16::try_from(bottom).unwrap_or(u16::MAX),
                 }),
             protocol: grid.protocol_state(),
+            keyboard_modes: grid.protocol_state().keyboard_modes,
             synchronized_update: grid.synchronized_update(),
             pending_bytes: Vec::new(),
             styles,
