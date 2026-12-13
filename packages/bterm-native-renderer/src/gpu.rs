@@ -267,6 +267,18 @@ struct ImageTextures {
 
 /// Large images held at once; a frame drawing more shows the rest through the atlas.
 const MAX_IMAGE_TEXTURES: usize = 4;
+/// Frames a large image's texture is kept after it was last drawn.
+pub(crate) const IMAGE_TEXTURE_IDLE_FRAMES: u64 = 60;
+
+/// Where a large image that no texture holds yet goes.
+enum ImageSlot {
+    /// Rewrite this same-sized texture in place.
+    Reuse(usize),
+    /// A new texture, added.
+    Push,
+    /// A new texture, replacing this least recently drawn one.
+    Replace(usize),
+}
 
 /// Whether an image of `width` x `height` pixels is drawn from a texture of its own: one too
 /// big to share the 4096-pixel atlas with glyphs and smaller images (a frame of a view
@@ -595,6 +607,11 @@ impl Gpu {
         if self.check_failure().is_err() {
             return;
         }
+        // Large images not drawn for a while give their textures back.
+        let frame = self.images.frame;
+        self.images
+            .entries
+            .retain(|entry| frame.saturating_sub(entry.used) <= IMAGE_TEXTURE_IDLE_FRAMES);
         self.atlas.begin();
         if !self.white_initialized {
             self.write([0, 0], [1, 1], &[255; 4]);
@@ -925,54 +942,63 @@ impl Gpu {
         } else {
             // A same-sized texture this frame has not drawn is rewritten in place; else a new one,
             // or the least recently drawn replaced.
-            let reuse = entries
+            let slot = if let Some(index) = entries
                 .iter()
-                .position(|entry| entry.size == size && entry.used != frame);
-            let index = if let Some(index) = reuse {
-                index
+                .position(|entry| entry.size == size && entry.used != frame)
+            {
+                ImageSlot::Reuse(index)
+            } else if entries.len() < MAX_IMAGE_TEXTURES {
+                ImageSlot::Push
+            } else if let Some(oldest) = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.used != frame)
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(index, _)| index)
+            {
+                ImageSlot::Replace(oldest)
             } else {
-                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("large image"),
-                    size: wgpu::Extent3d {
-                        width: size[0],
-                        height: size[1],
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
-                let entry = ImageTexture {
-                    payload: payload.clone(),
-                    size,
-                    view: texture.create_view(&Default::default()),
-                    texture,
-                    used: frame,
-                };
-                if entries.len() < MAX_IMAGE_TEXTURES {
-                    entries.push(entry);
-                    entries.len() - 1
-                } else {
-                    let Some(oldest) = entries
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, entry)| entry.used != frame)
-                        .min_by_key(|(_, entry)| entry.used)
-                        .map(|(index, _)| index)
-                    else {
-                        return Ok(None);
-                    };
-                    entries[oldest] = entry;
-                    oldest
-                }
+                return Ok(None);
             };
+            // Decoded before any texture claims the payload: a failed decode leaves no entry
+            // that would match it next frame with nothing uploaded.
             let rgba = decode()?;
             if rgba.len() != size[0] as usize * size[1] as usize * 4 {
                 return Err(RenderError::Image("decoded image size mismatch".into()));
             }
+            let index = match slot {
+                ImageSlot::Reuse(index) => index,
+                ImageSlot::Push | ImageSlot::Replace(_) => {
+                    let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("large image"),
+                        size: wgpu::Extent3d {
+                            width: size[0],
+                            height: size[1],
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
+                    });
+                    let entry = ImageTexture {
+                        payload: payload.clone(),
+                        size,
+                        view: texture.create_view(&Default::default()),
+                        texture,
+                        used: frame,
+                    };
+                    if let ImageSlot::Replace(oldest) = slot {
+                        entries[oldest] = entry;
+                        oldest
+                    } else {
+                        entries.push(entry);
+                        entries.len() - 1
+                    }
+                }
+            };
             let entry = &mut entries[index];
             entry.payload = payload.clone();
             if let Some(telemetry) = &mut self.telemetry {

@@ -453,7 +453,8 @@ fn minified_pictures_are_filtered_through_their_mips() {
 /// drawn from a texture of its own at its own resolution: every frame pixel inside it lies
 /// within the texels around the point it samples (linear filtering), single cells show more
 /// than the two colours a half block can, and the next frame's view (another payload of the
-/// same size) rewrites the same texture.
+/// same size) rewrites the same texture, which is released once no frame has drawn it for a
+/// while.
 #[test]
 fn large_images_show_a_view_at_pixel_resolution() {
     use bmux_color::Rgb;
@@ -614,4 +615,10 @@ fn large_images_show_a_view_at_pixel_resolution() {
     };
     check(Vec3::new(5.0, 4.0, 7.0));
     check(Vec3::new(4.0, 3.5, 7.5));
+    // Once the view stops showing, its texture is given back.
+    for _ in 0..=crate::gpu::IMAGE_TEXTURE_IDLE_FRAMES {
+        let prepared = prepare(area, PictureCapabilities::CELLS_ONLY, |_| {});
+        renderer.present_shared(prepared).unwrap();
+    }
+    assert_eq!(renderer.gpu.image_texture_count(), 0);
 }
