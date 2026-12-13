@@ -935,6 +935,22 @@ fn fill(
     flat: Option<Rgb>,
     coverage: f64,
 ) -> u64 {
+    // An opaque draw (nearly every one) is filled without the per-pixel test, which cost about
+    // a tenth of the city racer's draw at 8 x 16 pixels per cell.
+    if coverage >= 1.0 {
+        fill_kept(frame, vertices, flat, |_, _| true)
+    } else {
+        fill_kept(frame, vertices, flat, |x, y| screen_door(x, y, coverage))
+    }
+}
+
+/// [`fill`], keeping the pixels `keep` keeps.
+fn fill_kept(
+    frame: &mut FrameBuffer,
+    vertices: [ScreenVertex; 3],
+    flat: Option<Rgb>,
+    keep: impl Fn(u16, u16) -> bool,
+) -> u64 {
     let Some(triangle) = FixedTriangle::snap(vertices.map(|vertex| [vertex.x, vertex.y])) else {
         return 0;
     };
@@ -957,7 +973,7 @@ fn fill(
             weights[2] as f64,
             1.0 / area as f64,
         );
-        if !screen_door(x, y, coverage) {
+        if !keep(x, y) {
             return;
         }
         let inverse = w0.mul_add(depth[0], w1.mul_add(depth[1], w2 * depth[2])) * scale;
