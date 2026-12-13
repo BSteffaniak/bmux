@@ -464,6 +464,10 @@ impl Scene3d {
             self.time,
             self.access.high_contrast,
         );
+        if !shade.touches_scene() && shade.sky.stars <= 0.0 {
+            // Nothing but the sky's gradient to add.
+            return frame.image_payload_with(|row| Some(shade.sky(row)));
+        }
         let mut bytes = Vec::with_capacity(usize::from(size.width) * usize::from(size.height) * 3);
         for y in 0..size.height {
             let sky_color = shade.sky(y);
@@ -1101,6 +1105,12 @@ impl Shade {
         }
     }
 
+    /// Whether anything but the sky changes what a pixel shows (speed lines, the
+    /// high-contrast palette).
+    fn touches_scene(&self) -> bool {
+        self.streaks > 0.0 || self.contrast
+    }
+
     /// The sky at pixel row `y`.
     fn sky(&self, y: u16) -> Rgb {
         sky(&self.sky, self.horizon, f64::from(y), self.size[1])
@@ -1199,7 +1209,12 @@ fn star(sky: Rgb, x: i64, y: u16, amount: f64) -> Rgb {
 /// Speed lines: faint streaks radiating from the middle of the view, near its edges.
 fn streak(color: Rgb, x: f64, y: f64, width: f64, height: f64, strength: f64, phase: f64) -> Rgb {
     let (dx, dy) = ((x + 0.5) / width - 0.5, (y + 0.5) / height - 0.5);
-    let radius = libm::sqrt(dx.mul_add(dx, dy * dy)) * 2.0;
+    let squared = dx.mul_add(dx, dy * dy);
+    // Inside the ring (a radius of 0.72 is 0.36 from the middle), without a square root.
+    if squared < 0.36 * 0.36 {
+        return color;
+    }
+    let radius = libm::sqrt(squared) * 2.0;
     if radius < 0.72 {
         return color;
     }
