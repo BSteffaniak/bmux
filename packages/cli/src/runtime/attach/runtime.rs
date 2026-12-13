@@ -7225,6 +7225,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         command_state.or_else(|| super::super::plugin_runtime::selected_command_state().ok());
     view_state.mouse.config = attach_config.attach_mouse_config();
     view_state.clipboard_remote_sync = attach_config.clipboard.remote_sync.clone();
+    view_state.local_transport = local_transport;
     view_state
         .prompt
         .set_form_layout(attach_config.appearance.prompt_form_layout);
@@ -9430,6 +9431,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     self_client_id = reattached.self_client_id;
     crate::runtime::set_logging_client_id(self_client_id.to_string());
     view_state.self_client_id = Some(self_client_id);
+    let local_transport = client.is_local_transport();
+    if view_state.local_transport != local_transport {
+        // A different kind of link: nothing the old one was sent carries over.
+        view_state.clipboard_sync_state = super::state::ClipboardSyncState::default();
+    }
+    view_state.local_transport = local_transport;
     resume_view_after_reconnect(&mut view_state, reattached.info);
     terminal.set_attached_session_id(view_state.attached_id);
     // What this attachment registered with the old connection: registered
@@ -17970,6 +17977,12 @@ async fn complete_remote_clipboard_sync_in_span(
         source,
         attempts,
     } = read_result?;
+    // Checked again here: the link or the attachment's role may have changed
+    // while the clipboard was being read.
+    if !view_state.clipboard_remote_sync_focus_lazy_enabled() || !client.is_local_transport() {
+        switchy_log::debug!("remote clipboard sync skipped: not a writable local connection");
+        return Ok(());
+    }
     let bytes_len = bytes.len();
     switchy_log::debug!(
         mime,

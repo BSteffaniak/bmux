@@ -1163,6 +1163,10 @@ pub struct AttachViewState {
     /// One decoration generation per attach; layout revisions never use process state.
     pub(super) committed_source: Option<super::committed_source::CommittedSource>,
     pub observation_only: bool,
+    /// The connection reached its server without a transport connector, so
+    /// the server shares this machine. Set from the live client at attach and
+    /// on every reconnect; never from config, which a reload could change.
+    pub(super) local_transport: bool,
     pub decoration_lifetime: Uuid,
     pub decoration_layout_revision: u64,
     pub presentation_extensions: std::sync::Arc<bmux_plugin::RenderExtensionRegistry>,
@@ -1836,6 +1840,7 @@ impl AttachViewState {
             async_services: None,
             committed_source: None,
             observation_only: false,
+            local_transport: false,
             decoration_lifetime: Uuid::new_v4(),
             decoration_layout_revision: 0,
             presentation_events: std::sync::Arc::new(bmux_plugin::EventBus::new()),
@@ -2355,9 +2360,16 @@ impl AttachViewState {
 
     /// Whether focus-lazy remote clipboard synchronization is enabled according
     /// to the cached attach configuration (zero disk I/O).
+    ///
+    /// Only a server on this machine that this client may write to receives
+    /// the local clipboard: a remote host would otherwise be handed every new
+    /// clipboard value (passwords, codes, screenshots), whatever its role.
     #[must_use]
     pub const fn clipboard_remote_sync_focus_lazy_enabled(&self) -> bool {
-        self.clipboard_remote_sync.enabled
+        self.local_transport
+            && self.can_write
+            && !self.observation_only
+            && self.clipboard_remote_sync.enabled
             && matches!(
                 self.clipboard_remote_sync.mode,
                 ClipboardRemoteSyncMode::FocusLazy
@@ -2866,6 +2878,7 @@ mod tests {
             context_id: None,
             can_write: true,
         });
+        state.local_transport = true;
         let t0 = Instant::now();
         state.clipboard_sync_state.activity_at = Some(t0);
 
@@ -2890,6 +2903,20 @@ mod tests {
         assert!(state.clipboard_remote_sync_focus_lazy_enabled());
         assert!(!state.should_trigger_activity_clipboard_sync(t0 + Duration::from_millis(4_999)));
         assert!(state.should_trigger_activity_clipboard_sync(t0 + Duration::from_millis(5_000)));
+
+        // A remote host, a view-only attachment or an observer never gets the
+        // local clipboard, whatever the config says.
+        state.local_transport = false;
+        assert!(!state.clipboard_remote_sync_focus_lazy_enabled());
+        assert!(!state.should_trigger_activity_clipboard_sync(t0 + Duration::from_secs(3600)));
+        state.local_transport = true;
+        state.can_write = false;
+        assert!(!state.clipboard_remote_sync_focus_lazy_enabled());
+        state.can_write = true;
+        state.observation_only = true;
+        assert!(!state.clipboard_remote_sync_focus_lazy_enabled());
+        state.observation_only = false;
+        assert!(state.clipboard_remote_sync_focus_lazy_enabled());
     }
 }
 
