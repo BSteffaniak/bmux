@@ -21,7 +21,6 @@ of the example that motivates it, an original driving game set in a generated ci
   `README.md`.
 - **R4** (the playable example): done; see [R4 results](#r4-results) and
   [R4 measurements](#r4-measurements).
-- **R2, R5 and R6**: planned; see [City racer plan](#city-racer-plan).
 - **R5 and R6**: planned; see [City racer plan](#city-racer-plan).
 
 ## Purpose and scope
