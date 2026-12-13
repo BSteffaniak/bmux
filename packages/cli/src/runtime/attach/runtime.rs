@@ -9666,8 +9666,13 @@ async fn handle_attach_stream_server_event(
                 payload_len = payload.len(),
                 "device_seal_broker.request_received"
             );
+            // Checked per event, from the connection that delivered it: a
+            // reconnect may land on a different transport.
+            let origin = super::device_seal::DeviceSealBrokerOrigin::for_transport(
+                client.is_local_transport(),
+            );
             let (ok, response_payload, error) =
-                super::device_seal::handle_device_seal_broker_request(&payload);
+                super::device_seal::handle_device_seal_broker_request(origin, &payload);
             switchy_log::info!(
                 %request_id,
                 ok,
