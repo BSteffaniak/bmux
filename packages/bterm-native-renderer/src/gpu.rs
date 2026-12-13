@@ -919,7 +919,8 @@ impl Gpu {
         self.ensure_picture_pipeline();
         let frame = self.images.frame;
         let entries = &mut self.images.entries;
-        let index = if let Some(index) = entries.iter().position(|entry| entry.payload == *payload) {
+        let index = if let Some(index) = entries.iter().position(|entry| entry.payload == *payload)
+        {
             index
         } else {
             // A same-sized texture this frame has not drawn is rewritten in place; else a new one,

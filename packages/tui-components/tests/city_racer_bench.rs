@@ -118,7 +118,11 @@ fn run_once(name: &str, presenter: Presenter) -> Run {
     let mut now = Instant::now();
     let _ = racer.start(now);
     // A terminal that reports releases (kitty's protocol): the Enter that started the race.
-    let _ = racer.key(KeyStroke::simple(KeyCode::Enter), KeyEventKind::Release, now);
+    let _ = racer.key(
+        KeyStroke::simple(KeyCode::Enter),
+        KeyEventKind::Release,
+        now,
+    );
     // Through the countdown.
     for _ in 0..90 {
         now += FRAME;
@@ -126,9 +130,8 @@ fn run_once(name: &str, presenter: Presenter) -> Run {
     }
     let mut terminal = Terminal::new(Vec::new(), AREA);
     let mut presentation = PresentationState::new(AREA);
-    presentation.set_picture_capabilities(PictureCapabilities::native(
-        NativeProjections::Projective,
-    ));
+    presentation
+        .set_picture_capabilities(PictureCapabilities::native(NativeProjections::Projective));
     let codes = [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right];
     let mut held = [false; 4];
     let (mut step, mut draw) = (PhaseRecorder::default(), PhaseRecorder::default());
@@ -156,16 +159,14 @@ fn run_once(name: &str, presenter: Presenter) -> Run {
         terminal.writer_mut().clear();
         let (written, drawn) = probe.measure(|| match presenter {
             Presenter::Terminal => {
-                terminal
-                    .draw(|cx| racer.render(cx, AREA))
-                    .expect("draw");
+                terminal.draw(|cx| racer.render(cx, AREA)).expect("draw");
                 terminal.writer().len()
             }
             Presenter::Pixels => {
                 let prepared = presentation
                     .prepare(Damage::Full, |cx| racer.render(cx, AREA))
                     .expect("a frame");
-                assert!(prepared.image_scene().placements().len() > 0);
+                assert_ne!(prepared.image_scene().placements().len(), 0);
                 0
             }
         });

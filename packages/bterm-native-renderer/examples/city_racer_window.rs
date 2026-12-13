@@ -171,7 +171,9 @@ impl Window {
                 } else {
                     MouseEventKind::Up(MouseButton::Left)
                 };
-                let handled = self.racer.handle(&Event::Mouse(MouseEvent::new(kind, cell)), now);
+                let handled = self
+                    .racer
+                    .handle(&Event::Mouse(MouseEvent::new(kind, cell)), now);
                 self.apply(context, handled);
             }
             InputEvent::Scroll { delta, .. } => {
@@ -187,7 +189,9 @@ impl Window {
                 } else {
                     MouseEventKind::ScrollDown
                 };
-                let handled = self.racer.handle(&Event::Mouse(MouseEvent::new(kind, cell)), now);
+                let handled = self
+                    .racer
+                    .handle(&Event::Mouse(MouseEvent::new(kind, cell)), now);
                 self.apply(context, handled);
             }
             _ => {}
@@ -218,8 +222,10 @@ impl Window {
             (size.width as f32 / cell[0]).clamp(1.0, 400.0) as u16,
             (size.height as f32 / cell[1]).clamp(1.0, 200.0) as u16,
         );
-        let pixels = (!self.cells_only)
-            .then(|| self.density.unwrap_or_else(|| density(cell, area, self.budget)));
+        let pixels = (!self.cells_only).then(|| {
+            self.density
+                .unwrap_or_else(|| density(cell, area, self.budget))
+        });
         self.racer.set_pixel_density(pixels);
         let started = Instant::now();
         let next = self.racer.frame(started);

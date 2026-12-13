@@ -15,12 +15,12 @@ use bmux_keyboard::KeyStroke;
 use bmux_keyboard::csi_u::KeyEventKind;
 use bmux_tui::event::{Event, FocusEvent};
 use bmux_tui::geometry::Rect;
+use bmux_tui::image::ImageKey;
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::style::{Modifier, Style};
 use bmux_tui::text::{Line, Span};
 use bmux_tui_components::action_row::ActionButton;
 use bmux_tui_components::menu::MenuItem;
-use bmux_tui::image::ImageKey;
 use bmux_tui_components::raster3d::{FrameBuffer, PaintOptions, Palette};
 use bmux_tui_components::world::{Camera, Vec3};
 
@@ -763,25 +763,12 @@ impl Racer {
             );
         }
         let rendered = timed.then(Instant::now);
-        let still = self.last_view.is_some_and(|(eye, target)| {
-            (eye - camera.eye).length() < STILL && (target - camera.target).length() < STILL
-        });
-        self.last_view = Some((camera.eye, camera.target));
-        let palette = match self.options.palette {
-            Palette::Xterm256 { dither: true } if !still && !self.options.dither_in_motion => {
-                Palette::Xterm256 { dither: false }
-            }
-            palette => palette,
-        };
-        let options = PaintOptions {
-            palette,
-            quantize: self.options.quantize,
-        };
+        let options = self.paint_options(&camera);
         self.scene.paint(
             cx,
             i32::from(area.x),
             i64::from(area.y),
-            &options,
+            options,
             self.options.hold,
         );
         if density.is_some() {
@@ -814,6 +801,25 @@ impl Racer {
                 paint: painted - rendered,
                 hud: painted.elapsed(),
             };
+        }
+    }
+
+    /// How this frame's cells are painted: the options' palette, dithered only while the
+    /// camera stands still (unless dithering in motion was asked for).
+    fn paint_options(&mut self, camera: &Camera) -> PaintOptions {
+        let still = self.last_view.is_some_and(|(eye, target)| {
+            (eye - camera.eye).length() < STILL && (target - camera.target).length() < STILL
+        });
+        self.last_view = Some((camera.eye, camera.target));
+        let palette = match self.options.palette {
+            Palette::Xterm256 { dither: true } if !still && !self.options.dither_in_motion => {
+                Palette::Xterm256 { dither: false }
+            }
+            palette => palette,
+        };
+        PaintOptions {
+            palette,
+            quantize: self.options.quantize,
         }
     }
 

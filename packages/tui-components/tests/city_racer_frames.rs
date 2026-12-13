@@ -134,16 +134,16 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
     game.run(30);
     let cells = prepare(&mut game.racer, PictureCapabilities::CELLS_ONLY);
     assert_eq!(cells.image_scene().placements().len(), 0);
-    let shown = prepare(&mut game.racer, pixels);
-    assert_eq!(shown.buffer(), cells.buffer(), "the cells do not change");
+    let drawn = prepare(&mut game.racer, pixels);
+    assert_eq!(drawn.buffer(), cells.buffer(), "the cells do not change");
     let [dx, dy] = racer::app::PIXEL_DENSITY;
     let expected = game.racer.scene().image();
     assert_eq!(
         game.racer.scene().pixel_frame().pixels(),
         bmux_tui::geometry::Size::new(AREA.width * dx, AREA.height * dy)
     );
-    let placements: Vec<_> = shown.image_scene().placements().collect();
-    assert!(!placements.is_empty());
+    let placements: Vec<_> = drawn.image_scene().placements().collect();
+    assert_ne!(placements.len(), 0);
     for placement in &placements {
         assert_eq!(placement.payload, expected);
         assert!(matches!(
@@ -176,14 +176,15 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
     // The pause menu hides it too.
     game.press(KeyCode::Escape);
     let paused = prepare(&mut game.racer, pixels);
-    assert!(
-        !paused
-            .image_scene()
-            .placements()
-            .any(|placement| placement.clip.intersection(placement.destination).contains(
-                bmux_tui::geometry::Point::new(AREA.width / 2, AREA.height / 2)
+    assert!(!paused.image_scene().placements().any(|placement| {
+        placement
+            .clip
+            .intersection(placement.destination)
+            .contains(bmux_tui::geometry::Point::new(
+                AREA.width / 2,
+                AREA.height / 2,
             ))
-    );
+    }));
     // Forced cells: nothing staged, the same cells.
     let mut cells_only = Game::kitty(Options {
         pixel_density: None,
@@ -645,6 +646,7 @@ fn reset_puts_the_car_back_on_the_road() {
 /// `cargo test --release -p bmux_tui_components --features raster3d,plane,progress-bar,dialog,menu --test city_racer_frames -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, run in release"]
+#[allow(clippy::too_many_lines)] // The table of measured variants.
 fn racer_frame_metrics() {
     let only = std::env::var("RACER_METRICS").unwrap_or_default();
     let true_colour = Options {
@@ -656,24 +658,75 @@ fn racer_frame_metrics() {
     let variants: [(&str, Options); 11] = [
         ("true colour", true_colour),
         ("true colour, quantize 4 (the default)", Options::default()),
-        ("true colour, quantize 8", Options { quantize: 8, ..true_colour }),
-        ("true colour, hold 4", Options { hold: 4, ..true_colour }),
-        ("true colour, hold 8", Options { hold: 8, ..true_colour }),
-        ("true colour, quantize 4, hold 6", Options { quantize: 4, hold: 6, ..true_colour }),
-        ("xterm 256", Options { palette: Palette::Xterm256 { dither: false }, ..true_colour }),
+        (
+            "true colour, quantize 8",
+            Options {
+                quantize: 8,
+                ..true_colour
+            },
+        ),
+        (
+            "true colour, hold 4",
+            Options {
+                hold: 4,
+                ..true_colour
+            },
+        ),
+        (
+            "true colour, hold 8",
+            Options {
+                hold: 8,
+                ..true_colour
+            },
+        ),
+        (
+            "true colour, quantize 4, hold 6",
+            Options {
+                quantize: 4,
+                hold: 6,
+                ..true_colour
+            },
+        ),
+        (
+            "xterm 256",
+            Options {
+                palette: Palette::Xterm256 { dither: false },
+                ..true_colour
+            },
+        ),
         (
             "xterm 256, dithered",
-            Options { palette: dithered, dither_in_motion: true, ..true_colour },
+            Options {
+                palette: dithered,
+                dither_in_motion: true,
+                ..true_colour
+            },
         ),
         (
             "xterm 256, dithered, hold 8",
-            Options { palette: dithered, dither_in_motion: true, hold: 8, ..true_colour },
+            Options {
+                palette: dithered,
+                dither_in_motion: true,
+                hold: 8,
+                ..true_colour
+            },
         ),
         (
             "xterm 256, dithered, quantize 8",
-            Options { palette: dithered, dither_in_motion: true, quantize: 8, ..true_colour },
+            Options {
+                palette: dithered,
+                dither_in_motion: true,
+                quantize: 8,
+                ..true_colour
+            },
         ),
-        ("xterm 256, dithered while still", Options { palette: dithered, ..true_colour }),
+        (
+            "xterm 256, dithered while still",
+            Options {
+                palette: dithered,
+                ..true_colour
+            },
+        ),
     ];
     for area in [Rect::new(0, 0, 200, 60), Rect::new(0, 0, 120, 40)] {
         for (name, options) in variants {
@@ -684,12 +737,27 @@ fn racer_frame_metrics() {
     }
     if only.is_empty() || only.contains("size") {
         for area in [Rect::new(0, 0, 200, 60), Rect::new(0, 0, 300, 90)] {
-            measure("true colour, quantize 4 (the default)", Options::default(), area, None);
+            measure(
+                "true colour, quantize 4 (the default)",
+                Options::default(),
+                area,
+                None,
+            );
         }
         // The full-resolution view a pixel presenter shows: the view drawn again at 8 x 16 and
         // its image, over the same cells.
-        measure("pixels 8x16", Options::default(), Rect::new(0, 0, 200, 60), Some([8, 16]));
-        measure("pixels 4x8", Options::default(), Rect::new(0, 0, 200, 60), Some([4, 8]));
+        measure(
+            "pixels 8x16",
+            Options::default(),
+            Rect::new(0, 0, 200, 60),
+            Some([8, 16]),
+        );
+        measure(
+            "pixels 4x8",
+            Options::default(),
+            Rect::new(0, 0, 200, 60),
+            Some([4, 8]),
+        );
     }
 }
 
@@ -713,9 +781,8 @@ fn measure(name: &str, options: Options, area: Rect, pixels: Option<[u16; 2]>) {
     let mut terminal = Terminal::new(Vec::new(), area);
     let mut presentation = PresentationState::new(area);
     if pixels.is_some() {
-        presentation.set_picture_capabilities(PictureCapabilities::native(
-            NativeProjections::Projective,
-        ));
+        presentation
+            .set_picture_capabilities(PictureCapabilities::native(NativeProjections::Projective));
     }
     let mut render = Vec::new();
     let mut paint = Vec::new();
@@ -747,7 +814,7 @@ fn measure(name: &str, options: Options, area: Rect, pixels: Option<[u16; 2]>) {
             let prepared = presentation
                 .prepare(Damage::Full, |cx| racer.render(cx, area))
                 .expect("a frame");
-            assert_eq!(prepared.image_scene().placements().len() > 0, true);
+            assert_ne!(prepared.image_scene().placements().len(), 0);
         } else {
             terminal.draw(|cx| racer.render(cx, area)).expect("draw");
         }

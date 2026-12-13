@@ -221,7 +221,10 @@ impl FrameBuffer {
     /// [`Self::image_payload`] with the pixels nothing covered (the sky) coloured by
     /// `uncovered(row)` where it gives a colour (a gradient behind the scene).
     #[must_use]
-    pub fn image_payload_with(&self, mut uncovered: impl FnMut(u16) -> Option<Rgb>) -> ImagePayload {
+    pub fn image_payload_with(
+        &self,
+        mut uncovered: impl FnMut(u16) -> Option<Rgb>,
+    ) -> ImagePayload {
         let mut bytes = Vec::with_capacity(self.color.len() * 3);
         let width = usize::from(self.width);
         for row in 0..self.height {
@@ -280,10 +283,13 @@ fn half_block(upper: Color, lower: Color) -> (&'static str, Style) {
     }
 }
 
-/// What a cell showed last, per cell, so small colour changes need not repaint it: an opt-in
-/// way to cut terminal output for a moving scene whose shading drifts by a step or two a frame
-/// (fog, Gouraud gradients, sub-pixel motion), where a terminal must rewrite every cell whose
-/// colour changed at all.
+/// What each cell showed last, so small colour changes need not repaint it.
+///
+/// An opt-in way to cut terminal output for a scene whose shading drifts by a step or two a
+/// frame (fog, Gouraud gradients, sub-pixel motion), where a terminal must rewrite every cell
+/// whose colour changed at all. It suits a slowly changing view: in a moving one most cells
+/// change by more than any threshold that keeps the look, and held cells break runs of equal
+/// colours that would have shared their escape sequences.
 ///
 /// [`Self::hold`] returns the colours a cell showed last when both of its new pixels are within
 /// `threshold` (per channel) of them, and the new colours otherwise. A held cell is never more

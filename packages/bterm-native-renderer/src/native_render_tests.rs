@@ -463,15 +463,15 @@ fn large_images_show_a_view_at_pixel_resolution() {
     use bmux_tui_components::world::{Camera, Vec3};
 
     const WIDTH: u32 = 1280;
-    let Ok(mut renderer) = switchy_async::owned::block_on(NativeRenderer::offscreen(
-        RendererOptions {
+    let Ok(mut renderer) =
+        switchy_async::owned::block_on(NativeRenderer::offscreen(RendererOptions {
             size: PhysicalSize {
                 width: WIDTH,
                 height: 800,
             },
             ..RendererOptions::default()
-        },
-    )) else {
+        }))
+    else {
         eprintln!("no GPU adapter: large image test skipped");
         return;
     };

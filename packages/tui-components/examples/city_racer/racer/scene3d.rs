@@ -10,9 +10,9 @@
 
 use bmux_color::Rgb;
 use bmux_tui::geometry::Size;
+use bmux_tui::image::ImagePayload;
 use bmux_tui::paint::PaintCx;
 use bmux_tui::style::Style;
-use bmux_tui::image::ImagePayload;
 use bmux_tui_components::raster3d::{
     ColorHold, DirectionalLight, Environment, Fog, FrameBuffer, Instance, Material, Mesh,
     PaintOptions, RasterStats, Rasterizer, Shading, Transform, UniformGrid, View,
@@ -575,7 +575,7 @@ impl Scene3d {
         cx: &mut PaintCx<'_, '_>,
         x: i32,
         y: i64,
-        options: &PaintOptions,
+        options: PaintOptions,
         hold: u8,
     ) {
         let cells = self.frame.cells();
@@ -663,7 +663,14 @@ fn build_statics(city: &City) -> (Vec<Mesh>, Vec<Static>) {
     }
     for road in &city.roads {
         let mut far = Mesh::new();
-        strip(&mut far, road.start, road.end, road.half_width, 0.0, ASPHALT);
+        strip(
+            &mut far,
+            road.start,
+            road.end,
+            road.half_width,
+            0.0,
+            ASPHALT,
+        );
         add(&mut meshes, road_mesh(city, road), Some(far), None);
     }
     for (index, crossing) in city.intersections.iter().enumerate() {
@@ -697,7 +704,12 @@ fn build_statics(city: &City) -> (Vec<Mesh>, Vec<Static>) {
     }
     add(&mut meshes, barriers, None, None);
 
-    // Shared meshes, instanced.
+    push_instanced(city, &mut meshes, &mut statics);
+    (meshes, statics)
+}
+
+/// Trees and lamps: instances of shared meshes.
+fn push_instanced(city: &City, meshes: &mut Vec<Mesh>, statics: &mut Vec<Static>) {
     let tree = meshes.len();
     meshes.push(tree_mesh());
     let lamp = meshes.len();
@@ -732,8 +744,6 @@ fn build_statics(city: &City) -> (Vec<Mesh>, Vec<Static>) {
             signals: None,
         });
     }
-
-    (meshes, statics)
 }
 
 /// How far ahead the horizon is sampled (m).
@@ -1057,7 +1067,14 @@ fn push_building_far(mesh: &mut Mesh, building: &Building) {
     } else {
         (storey - 1.1) / storey
     };
-    push_walls(mesh, min, max, 0.0, 3.4_f64.min(height), Rgb::new(86, 100, 112));
+    push_walls(
+        mesh,
+        min,
+        max,
+        0.0,
+        3.4_f64.min(height),
+        Rgb::new(86, 100, 112),
+    );
     if height > 3.4 {
         push_walls(mesh, min, max, 3.4, height, mix(wall, window, glass));
     }

@@ -187,7 +187,12 @@ pub fn paint(cx: &mut PaintCx<'_, '_>, area: Rect, info: &HudInfo<'_>, over: &mu
         .intersection(area);
         write(cx, rect, vec![label(stats)]);
         let width = u16::try_from(stats.chars().count()).unwrap_or(u16::MAX);
-        over.push(Rect::new(rect.x, rect.y, width.min(rect.width), rect.height));
+        over.push(Rect::new(
+            rect.x,
+            rect.y,
+            width.min(rect.width),
+            rect.height,
+        ));
     }
     if !layout.help.is_empty() {
         let entries: Vec<(&str, &str)> = info

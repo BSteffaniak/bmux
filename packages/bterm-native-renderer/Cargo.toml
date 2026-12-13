@@ -51,6 +51,6 @@ fail-on-warnings = ["bmux_tui/fail-on-warnings"]
 
 [package.metadata.cargo-machete]
 ignored = [
-    # Used by the showcase scene the native picture example includes by path.
-    "bmux_tui_components",
+    # Used by the city racer's game, which the racer window example includes by path.
+    "libm",
 ]

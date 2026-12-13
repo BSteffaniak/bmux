@@ -1031,10 +1031,7 @@ fn denser_views_show_the_same_scene() {
             "View::new is a density of [1, 2]"
         );
         let dense = View::with_density(&camera, cells, 2.0, [4, 8]).expect("a view");
-        assert_eq!(
-            dense.pixels(),
-            Size::new(cells.width * 4, cells.height * 8)
-        );
+        assert_eq!(dense.pixels(), Size::new(cells.width * 4, cells.height * 8));
         let mut seeded = Seeded(7);
         for _ in 0..200 {
             let point = Vec3::new(
@@ -1045,7 +1042,7 @@ fn denser_views_show_the_same_scene() {
             let (Some([x, y]), Some([dx, dy])) = (base.project(point), dense.project(point)) else {
                 continue;
             };
-            assert!((x * 4.0 - dx).abs() < 1e-9 && (y * 4.0 - dy).abs() < 1e-9);
+            assert!(x.mul_add(4.0, -dx).abs() < 1e-9 && y.mul_add(4.0, -dy).abs() < 1e-9);
         }
     }
     assert_eq!(View::with_density(&camera, CELLS, 2.0, [0, 2]), None);
@@ -1147,7 +1144,10 @@ fn quantizing_rounds_each_channel_to_its_step() {
     assert_eq!(quantize(Rgb::new(1, 2, 3), 0), Rgb::new(1, 2, 3));
     assert_eq!(quantize(Rgb::new(1, 2, 3), 1), Rgb::new(1, 2, 3));
     assert_eq!(quantize(Rgb::new(1, 2, 3), 4), Rgb::new(0, 4, 4));
-    assert_eq!(quantize(Rgb::new(254, 253, 130), 8), Rgb::new(255, 255, 128));
+    assert_eq!(
+        quantize(Rgb::new(254, 253, 130), 8),
+        Rgb::new(255, 255, 128)
+    );
     for value in 0..=255_u8 {
         for step in [2_u8, 3, 4, 6, 8, 16] {
             let q = quantize(Rgb::new(value, value, value), step).r;
