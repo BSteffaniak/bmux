@@ -11,8 +11,8 @@ use std::borrow::Cow;
 
 use bmux_color::Rgb;
 use bmux_tui::geometry::Rect;
-use bmux_tui::paint::PaintCx;
-use bmux_tui::style::Color;
+use bmux_tui::paint::{LocalRect, PaintCx};
+use bmux_tui::style::{Color, Style};
 use bmux_tui::text::Line;
 use bmux_tui_components::plane::{
     CardInterior, Connector, ConnectorInk, ItemBounds, ItemEmphasis, ItemId, ItemRole, LabelPolicy,
@@ -139,6 +139,12 @@ impl Minimap {
         if rect.is_empty() {
             return;
         }
+        // The plane paints its zones, lines and items, not its ground: the map is opaque.
+        cx.fill(
+            LocalRect::terminal(rect),
+            " ",
+            Style::new().bg(Color::Rgb(24, 26, 32)),
+        );
         self.collect_items(cars, next_gate);
         let index = PlaneIndex::from_items(self.items.iter().map(|item| (item.id, item.rect)));
         let zoom = f64::from(rect.width) / across.max(1.0);

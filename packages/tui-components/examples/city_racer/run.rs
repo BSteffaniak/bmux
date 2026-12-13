@@ -195,6 +195,10 @@ pub fn run(racer: Racer) -> io::Result<()> {
         guard.writer_mut().expect("guard owns stdout"),
         size,
     ));
-    let restored = guard.leave().map(|_| ());
+    // The terminal hides the cursor while it draws and the guard does not show it again.
+    let shown = guard.writer_mut().map_or(Ok(()), |writer| {
+        writer.write_all(b"\x1b[?25h").and_then(|()| writer.flush())
+    });
+    let restored = guard.leave().map(|_| ()).and(shown);
     result.and(restored)
 }
