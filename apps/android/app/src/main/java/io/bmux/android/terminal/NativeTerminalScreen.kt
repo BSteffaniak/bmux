@@ -122,6 +122,9 @@ fun NativeTerminalScreen(
             withContext(Dispatchers.IO) { runCatching { terminal.runAction(action) } }
                 .onFailure { Log.w("BmuxNativeTerminal", "action failed: $action", it) }
             drawer.close()
+            // The drawer took focus from the terminal; hand it back (and the keyboard
+            // with it), so typing goes on into the tab just switched to.
+            view?.showKeyboard()
         }
     }
 
