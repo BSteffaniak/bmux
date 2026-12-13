@@ -114,6 +114,10 @@ required-features = [
 ]
 
 [[test]]
+name              = "raster3d_frames"
+required-features = ["raster3d"]
+
+[[test]]
 name = "world_showcase_frames"
 required-features = [
     "chart",
@@ -244,6 +248,8 @@ uniform-list = ["keyboard-input", "scroll-view"]
 virtual-list = ["scroll-view", "resident-window"]
 # Components on planes placed in 3D, drawn in perspective.
 world = ["dep:libm", "keyboard-input"]
+# Solid 3D scenes: a z-buffered triangle rasterizer painted as half blocks.
+raster3d = ["world"]
 
 # Private dependency capability shared by keyboard-interactive controls.
 keyboard-input = ["dep:bmux_keyboard"]
@@ -280,6 +286,7 @@ all = [
     "plane-arrange",
     "progress-bar",
     "radio-group",
+    "raster3d",
     "resident-window",
     "scroll-view",
     "scrollbar",

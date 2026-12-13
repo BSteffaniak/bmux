@@ -1,0 +1,57 @@
+area 0,0 48x16
+[text]
+  0|                                                |
+  1|                                                |
+  2|                                                |
+  3|                                                |
+  4|                   ▀▀▀                          |
+  5|                 ▀▀▀▀▀▀       ▀                 |
+  6|                 ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                |
+  7|                               ▀                |
+  8|                                                |
+  9|                                                |
+ 10|                                                |
+ 11|                 ▀       ▀▀▀▀▀▀                 |
+ 12|                                                |
+ 13|                                                |
+ 14|                                                |
+ 15|                                                |
+[styles]
+ s0 bg=#96b9dc
+ s1 fg=#96b9dc bg=#54bb83
+ s2 fg=#96b9dc bg=#57c187
+ s3 fg=#96b9dc bg=#53b981
+ s4 fg=#96b9dc bg=#306a4a
+ s5 fg=#479e6f bg=#cd5438
+ s6 fg=#50b17c bg=#cd5438
+ s7 fg=#55bc84 bg=#cd5438
+ s8 fg=#57c187 bg=#cd5438
+ s9 fg=#52b67f bg=#cd5438
+ s10 bg=#cd5438
+ s11 fg=#96b9dc bg=#cd5438
+ s12 fg=#cd5438 bg=#8a3826
+ s13 fg=#96b9dc bg=#8a3826
+ s14 bg=#8a3826
+ s15 fg=#8a3826 bg=#96b9dc
+[style-runs]
+  0 s0*48
+  1 s0*48
+  2 s0*48
+  3 s0*48
+  4 s0*19 s1*1 s2*1 s3*1 s0*26
+  5 s0*17 s4*1 s5*1 s6*1 s7*1 s8*1 s9*1 s10*7 s11*1 s0*17
+  6 s0*17 s12*14 s13*1 s0*16
+  7 s0*17 s14*14 s15*1 s0*16
+  8 s0*17 s14*14 s0*17
+  9 s0*17 s14*14 s0*17
+ 10 s0*17 s14*14 s0*17
+ 11 s0*17 s15*1 s14*7 s15*6 s0*17
+ 12 s0*48
+ 13 s0*48
+ 14 s0*48
+ 15 s0*48
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none

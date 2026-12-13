@@ -86,6 +86,10 @@ mod plane_bench;
 pub mod progress_bar;
 #[cfg(feature = "radio-group")]
 pub mod radio_group;
+#[cfg(feature = "raster3d")]
+pub mod raster3d;
+#[cfg(all(test, feature = "all"))]
+mod raster3d_bench;
 #[cfg(feature = "resident-window")]
 pub mod resident_window;
 #[cfg(feature = "scroll-view")]

@@ -1,0 +1,883 @@
+use bmux_color::Rgb;
+use bmux_tui::geometry::Size;
+
+use super::raster::{FixedTriangle, cover};
+use super::*;
+use crate::world::{Camera, Vec3, direction};
+
+const CELLS: Size = Size::new(48, 16);
+
+/// A small seeded generator (`SplitMix64`), so property loops are the same every run.
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A value in `[low, high)`.
+    fn range(&mut self, low: f64, high: f64) -> f64 {
+        #[allow(clippy::cast_precision_loss)] // 53 bits, exact.
+        let unit = (self.next() >> 11) as f64 / (1_u64 << 53) as f64;
+        (high - low).mul_add(unit, low)
+    }
+}
+
+fn render(camera: &Camera, environment: &Environment, scene: &[(&Mesh, Instance)]) -> FrameBuffer {
+    let view = View::new(camera, CELLS, 2.0).expect("a view");
+    let mut frame = FrameBuffer::new();
+    let mut raster = Rasterizer::new();
+    raster.begin(&mut frame, &view, environment);
+    for (mesh, instance) in scene {
+        raster.draw(&mut frame, &view, environment, mesh, instance);
+    }
+    raster.finish(&mut frame, environment);
+    frame
+}
+
+fn stats(camera: &Camera, scene: &[(&Mesh, Instance)]) -> RasterStats {
+    let view = View::new(camera, CELLS, 2.0).expect("a view");
+    let mut frame = FrameBuffer::new();
+    let mut raster = Rasterizer::new();
+    let environment = Environment::DEFAULT;
+    raster.begin(&mut frame, &view, &environment);
+    for (mesh, instance) in scene {
+        raster.draw(&mut frame, &view, &environment, mesh, instance);
+    }
+    raster.stats()
+}
+
+fn at(x: f64, y: f64, z: f64) -> Instance {
+    Instance::new(Transform::at(Vec3::new(x, y, z)).affine())
+}
+
+fn unit_box(color: Rgb) -> Mesh {
+    Mesh::cuboid(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0), color)
+}
+
+/// Every pixel's depth is unset or a finite distance between the camera's planes.
+fn assert_depths_within(frame: &FrameBuffer, near: f64, far: f64) {
+    let size = frame.pixels();
+    for y in 0..size.height {
+        for x in 0..size.width {
+            if let Some(depth) = frame.depth(x, y) {
+                assert!(depth.is_finite(), "({x}, {y}) {depth}");
+                assert!(
+                    depth >= near * (1.0 - 1e-9) && depth <= far * (1.0 + 1e-9),
+                    "({x}, {y}) {depth}"
+                );
+            }
+        }
+    }
+}
+
+const RED: Rgb = Rgb::new(220, 40, 40);
+const BLUE: Rgb = Rgb::new(40, 60, 220);
+
+#[test]
+fn shared_edges_are_painted_exactly_once() {
+    // A jittered grid of triangles covering the whole buffer, in both windings, and a grid with
+    // every interior vertex on a pixel centre (edges through many centres): every pixel is
+    // covered exactly once.
+    let (width, height) = (37_u16, 23_u16);
+    for (seed, centred) in [(1, false), (2, false), (3, true), (4, true)] {
+        let mut random = Seeded(seed);
+        let (columns, rows) = (7_u32, 5_u32);
+        let mut points = Vec::new();
+        for row in 0..=rows {
+            for column in 0..=columns {
+                let base = [
+                    f64::from(width) * f64::from(column) / f64::from(columns),
+                    f64::from(height) * f64::from(row) / f64::from(rows),
+                ];
+                let interior_x = column != 0 && column != columns;
+                let interior_y = row != 0 && row != rows;
+                let mut jitter = |value: f64, interior: bool| {
+                    if !interior {
+                        value
+                    } else if centred {
+                        value.floor() + 0.5
+                    } else {
+                        value + random.range(-1.5, 1.5)
+                    }
+                };
+                let x = jitter(base[0], interior_x);
+                let y = jitter(base[1], interior_y);
+                points.push([x, y]);
+            }
+        }
+        let stride = usize::try_from(columns + 1).expect("small");
+        let mut counts = vec![0_u32; usize::from(width) * usize::from(height)];
+        for row in 0..usize::try_from(rows).expect("small") {
+            for column in 0..stride - 1 {
+                let corner = |dx: usize, dy: usize| points[(row + dy) * stride + column + dx];
+                let (a, b, c, d) = (corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1));
+                let triangles = if random.next().is_multiple_of(2) {
+                    [[a, b, c], [a, c, d]]
+                } else {
+                    [[a, b, d], [b, c, d]]
+                };
+                for mut triangle in triangles {
+                    if random.next().is_multiple_of(2) {
+                        triangle.swap(1, 2);
+                    }
+                    let fixed = FixedTriangle::snap(triangle).expect("snapped");
+                    cover(fixed, width, height, |x, y, _, _| {
+                        counts[usize::from(y) * usize::from(width) + usize::from(x)] += 1;
+                    });
+                }
+            }
+        }
+        for (index, count) in counts.iter().enumerate() {
+            assert_eq!(*count, 1, "seed {seed} pixel {index}");
+        }
+    }
+}
+
+#[test]
+fn a_fan_around_a_pixel_centre_covers_each_pixel_once() {
+    let (width, height) = (20_u16, 20_u16);
+    let center = [10.5, 10.5];
+    let ring: Vec<[f64; 2]> = (0..16)
+        .map(|index| {
+            let angle = std::f64::consts::TAU * f64::from(index) / 16.0;
+            [
+                (libm::cos(angle) * 8.0).round() + 10.5,
+                (libm::sin(angle) * 8.0).round() + 10.5,
+            ]
+        })
+        .collect();
+    let mut counts = vec![0_u32; 400];
+    for index in 0..ring.len() {
+        let triangle = [center, ring[index], ring[(index + 1) % ring.len()]];
+        cover(
+            FixedTriangle::snap(triangle).expect("snapped"),
+            width,
+            height,
+            |x, y, _, _| counts[usize::from(y) * 20 + usize::from(x)] += 1,
+        );
+    }
+    assert!(counts.iter().all(|count| *count <= 1), "{counts:?}");
+    assert_eq!(counts[10 * 20 + 10], 1, "the shared centre is painted once");
+}
+
+#[test]
+fn degenerate_triangles_cover_nothing() {
+    for triangle in [
+        [[1.0, 1.0], [5.0, 5.0], [9.0, 9.0]],
+        [[3.0, 3.0], [3.0, 3.0], [3.0, 3.0]],
+        [[0.0, 2.5], [10.0, 2.5], [5.0, 2.5]],
+    ] {
+        let mut covered = 0;
+        cover(
+            FixedTriangle::snap(triangle).expect("snapped"),
+            12,
+            12,
+            |_, _, _, _| covered += 1,
+        );
+        assert_eq!(covered, 0, "{triangle:?}");
+    }
+    assert!(FixedTriangle::snap([[f64::NAN, 0.0], [1.0, 1.0], [2.0, 0.0]]).is_none());
+    assert!(FixedTriangle::snap([[1e300, 0.0], [1.0, 1.0], [2.0, 0.0]]).is_none());
+}
+
+#[test]
+fn nearer_draws_win_whatever_the_order() {
+    let camera = Camera::new(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO);
+    let unlit = Material::DEFAULT.shading(Shading::Unlit);
+    let near = Mesh::quad(
+        [
+            Vec3::new(-2.0, -2.0, 1.0),
+            Vec3::new(2.0, -2.0, 1.0),
+            Vec3::new(2.0, 2.0, 1.0),
+            Vec3::new(-2.0, 2.0, 1.0),
+        ],
+        RED,
+    )
+    .with_material(unlit);
+    let far = Mesh::quad(
+        [
+            Vec3::new(-5.0, -1.0, -1.0),
+            Vec3::new(5.0, -1.0, -1.0),
+            Vec3::new(5.0, 1.0, -1.0),
+            Vec3::new(-5.0, 1.0, -1.0),
+        ],
+        BLUE,
+    )
+    .with_material(unlit);
+    let environment = Environment::DEFAULT;
+    let id = Instance::IDENTITY;
+    let one = render(&camera, &environment, &[(&near, id), (&far, id)]);
+    let other = render(&camera, &environment, &[(&far, id), (&near, id)]);
+    assert_eq!(one, other);
+    // The centre shows the near quad; beside it, the far one.
+    assert_eq!(one.pixel(24, 16), Some(RED));
+    assert_eq!(one.pixel(12, 16), Some(BLUE));
+    assert_eq!(one.pixel(0, 0), Some(environment.sky));
+}
+
+#[test]
+fn interpenetrating_boxes_resolve_per_pixel() {
+    let camera = Camera::new(Vec3::new(3.0, 2.5, 6.0), Vec3::ZERO);
+    let environment = Environment::DEFAULT;
+    let a = unit_box(RED);
+    let b = Mesh::cuboid(Vec3::new(-0.4, -1.6, -0.4), Vec3::new(0.4, 1.6, 0.4), BLUE);
+    let id = Instance::IDENTITY;
+    let skew = Instance::new(Transform::IDENTITY.rotated(0.5, 0.2, 0.1).affine());
+    let alone_a = render(&camera, &environment, &[(&a, id)]);
+    let alone_b = render(&camera, &environment, &[(&b, skew)]);
+    let both = render(&camera, &environment, &[(&a, id), (&b, skew)]);
+    let reversed = render(&camera, &environment, &[(&b, skew), (&a, id)]);
+    let size = both.pixels();
+    let (mut shows_a, mut shows_b) = (0, 0);
+    for y in 0..size.height {
+        for x in 0..size.width {
+            let (da, db) = (alone_a.depth(x, y), alone_b.depth(x, y));
+            let expected = match (da, db) {
+                (Some(da), Some(db)) => {
+                    assert_ne!(da.to_bits(), db.to_bits(), "a tie at ({x}, {y})");
+                    if da < db {
+                        shows_a += 1;
+                        alone_a.pixel(x, y)
+                    } else {
+                        shows_b += 1;
+                        alone_b.pixel(x, y)
+                    }
+                }
+                (Some(_), None) => alone_a.pixel(x, y),
+                (None, Some(_)) => alone_b.pixel(x, y),
+                (None, None) => Some(environment.sky),
+            };
+            assert_eq!(both.pixel(x, y), expected, "({x}, {y})");
+            assert_eq!(reversed.pixel(x, y), expected, "({x}, {y})");
+        }
+    }
+    // The boxes really interpenetrate: where both cover a pixel, each wins somewhere.
+    assert!(shows_a > 0 && shows_b > 0, "{shows_a} {shows_b}");
+}
+
+#[test]
+fn near_plane_crossing_draws_only_in_front() {
+    // A long ground strip under the camera, running from behind it to far ahead.
+    let ground = Mesh::quad(
+        [
+            Vec3::new(-4.0, 0.0, 50.0),
+            Vec3::new(4.0, 0.0, 50.0),
+            Vec3::new(4.0, 0.0, -200.0),
+            Vec3::new(-4.0, 0.0, -200.0),
+        ],
+        Rgb::new(90, 90, 100),
+    );
+    let camera = Camera::new(Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.0, 1.0, -10.0)).clip(0.5, 120.0);
+    let scene = [(&ground, Instance::IDENTITY)];
+    let frame = render(&camera, &Environment::DEFAULT, &scene);
+    let stats = stats(&camera, &scene);
+    assert!(stats.triangles_clipped > 0, "{stats:?}");
+    assert!(stats.pixels_written > 0, "{stats:?}");
+    assert_depths_within(&frame, 0.5, 120.0);
+    // The bottom row (the ground just in front of the camera) is covered, the top (sky) not.
+    assert!(frame.depth(24, 31).is_some());
+    assert!(frame.depth(24, 0).is_none());
+}
+
+#[test]
+fn points_behind_the_camera_never_draw() {
+    let camera = Camera::new(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO);
+    let cube = unit_box(RED);
+    let behind = [(&cube, at(0.0, 0.0, 14.0))];
+    let frame = render(&camera, &Environment::DEFAULT, &behind);
+    let stats = stats(&camera, &behind);
+    assert_eq!(stats.instances_culled, 1);
+    assert_eq!(stats.pixels_written, 0);
+    assert!(
+        frame
+            .color
+            .iter()
+            .all(|pixel| *pixel == Environment::DEFAULT.sky)
+    );
+    // A triangle with two corners behind the eye and one in front, below the eye: clipped at
+    // the near plane, never wrapped around through infinity into the upper half.
+    let mut sliver = Mesh::new().with_material(Material::DEFAULT.cull_back_faces(false));
+    let a = sliver.push_vertex(Vec3::new(-1.0, -1.0, 12.0), RED);
+    let b = sliver.push_vertex(Vec3::new(1.0, -1.0, 12.0), RED);
+    let c = sliver.push_vertex(Vec3::new(0.0, -1.0, 0.0), RED);
+    assert!(sliver.push_triangle([a, b, c], None));
+    let frame = render(
+        &camera,
+        &Environment::DEFAULT,
+        &[(&sliver, Instance::IDENTITY)],
+    );
+    assert_depths_within(&frame, 0.1, 10_000.0);
+    assert!(frame.depth.iter().any(|depth| *depth > 0.0));
+    for y in 0..16 {
+        for x in 0..48 {
+            assert!(frame.depth(x, y).is_none(), "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn huge_and_degenerate_input_stays_finite() {
+    let camera = Camera::new(Vec3::new(0.0, 2.0, 10.0), Vec3::ZERO);
+    let mut mesh = Mesh::new().with_material(
+        Material::DEFAULT
+            .cull_back_faces(false)
+            .shading(Shading::Gouraud),
+    );
+    let mut push = |points: [Vec3; 3]| {
+        let indices = points.map(|point| mesh.push_vertex(point, RED));
+        mesh.push_triangle(indices, None);
+    };
+    // Huge.
+    push([
+        Vec3::new(-1e12, 0.0, -1e12),
+        Vec3::new(1e12, 0.0, -1e12),
+        Vec3::new(0.0, 0.0, 1e12),
+    ]);
+    push([
+        Vec3::new(-1e30, -5.0, 0.0),
+        Vec3::new(1e30, -5.0, 0.0),
+        Vec3::new(0.0, 1e30, 0.0),
+    ]);
+    // Collinear, a point, edge-on to the camera.
+    push([
+        Vec3::ZERO,
+        Vec3::new(1.0, 1.0, 0.0),
+        Vec3::new(2.0, 2.0, 0.0),
+    ]);
+    push([Vec3::X, Vec3::X, Vec3::X]);
+    push([
+        Vec3::new(0.0, -1.0, -1.0),
+        Vec3::new(0.0, 1.0, -1.0),
+        Vec3::new(0.0, 2.0, 10.0),
+    ]);
+    // Non-finite.
+    push([Vec3::new(f64::NAN, 0.0, 0.0), Vec3::Y, Vec3::X]);
+    push([Vec3::new(f64::INFINITY, 0.0, 0.0), Vec3::Y, Vec3::X]);
+    // Through the eye.
+    push([
+        Vec3::new(-1.0, 2.0, 10.0),
+        Vec3::new(1.0, 2.0, 10.0),
+        Vec3::new(0.0, 2.0, 0.0),
+    ]);
+    let frame = render(
+        &camera,
+        &Environment::DEFAULT,
+        &[(&mesh, Instance::IDENTITY)],
+    );
+    assert_depths_within(&frame, 0.1, 10_000.0);
+    let huge = Instance::new(
+        Transform::at(Vec3::new(1e9, 0.0, 0.0))
+            .scaled(Vec3::new(1e12, 1e-12, 1e12))
+            .affine(),
+    );
+    let frame = render(&camera, &Environment::DEFAULT, &[(&mesh, huge)]);
+    assert_depths_within(&frame, 0.1, 10_000.0);
+}
+
+#[test]
+fn clipping_covers_exactly_the_viewport_for_a_huge_plane() {
+    // A wall far larger than the view, crossing the four side planes: every pixel is covered
+    // once (no crack along a clip line), at the wall's depth.
+    let wall = Mesh::quad(
+        [
+            Vec3::new(-1e6, -1e6, 0.0),
+            Vec3::new(1e6, -1e6, 0.0),
+            Vec3::new(1e6, 1e6, 0.0),
+            Vec3::new(-1e6, 1e6, 0.0),
+        ],
+        RED,
+    );
+    let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+    let scene = [(&wall, Instance::IDENTITY)];
+    let frame = render(&camera, &Environment::DEFAULT, &scene);
+    let stats = stats(&camera, &scene);
+    assert!(stats.triangles_clipped > 0);
+    assert_eq!(stats.pixels_written, 48 * 32);
+    for y in 0..32 {
+        for x in 0..48 {
+            let depth = frame.depth(x, y).expect("covered");
+            assert!((depth - 5.0).abs() < 1e-9, "({x}, {y}) {depth}");
+        }
+    }
+}
+
+#[test]
+fn flat_lighting_follows_the_normal() {
+    let environment = Environment {
+        light: DirectionalLight {
+            direction: Vec3::new(0.0, 0.0, -1.0),
+            color: Rgb::WHITE,
+        },
+        ambient: 0.25,
+        ..Environment::DEFAULT
+    };
+    let camera = Camera::new(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO);
+    let base = Rgb::new(200, 100, 40);
+    // Facing the light (and the camera): fully lit.
+    let facing = Mesh::quad(
+        [
+            Vec3::new(-1.0, -1.0, 0.0),
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(-1.0, 1.0, 0.0),
+        ],
+        base,
+    );
+    let frame = render(&camera, &environment, &[(&facing, Instance::IDENTITY)]);
+    assert_eq!(frame.pixel(24, 16), Some(base));
+    // Turned 60° away: ambient + (1 − ambient) · cos 60°.
+    let turned = Instance::new(
+        Transform::IDENTITY
+            .yawed(std::f64::consts::FRAC_PI_3)
+            .affine(),
+    );
+    let frame = render(&camera, &environment, &[(&facing, turned)]);
+    let factor = 0.75f64.mul_add(libm::cos(std::f64::consts::FRAC_PI_3), 0.25);
+    let pixel = frame.pixel(24, 16).expect("a pixel");
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // In 0..=255.
+    let expected = (200.0 * factor).round() as u8;
+    assert_eq!(pixel.r, expected);
+    // Seen from behind with back faces drawn: lit from its other side (only ambient here).
+    let two_sided = facing
+        .clone()
+        .with_material(Material::DEFAULT.cull_back_faces(false));
+    let behind = Camera::new(Vec3::new(0.0, 0.0, -10.0), Vec3::ZERO);
+    let frame = render(&behind, &environment, &[(&two_sided, Instance::IDENTITY)]);
+    assert_eq!(frame.pixel(24, 16), Some(Rgb::new(50, 25, 10)));
+    let frame = render(&behind, &environment, &[(&facing, Instance::IDENTITY)]);
+    assert_eq!(
+        frame.pixel(24, 16),
+        Some(environment.sky),
+        "culled from behind"
+    );
+}
+
+#[test]
+fn gouraud_interpolates_vertex_light() {
+    let environment = Environment {
+        light: DirectionalLight {
+            direction: Vec3::new(-1.0, 0.0, 0.0),
+            color: Rgb::WHITE,
+        },
+        ambient: 0.0,
+        ..Environment::DEFAULT
+    };
+    let camera = Camera::new(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO);
+    let cylinder = Mesh::cylinder(
+        Vec3::new(0.0, -1.0, 0.0),
+        1.0,
+        2.0,
+        24,
+        Rgb::new(200, 200, 200),
+    );
+    let smooth = cylinder
+        .clone()
+        .with_material(Material::DEFAULT.shading(Shading::Gouraud));
+    let distinct = |frame: &FrameBuffer| {
+        let mut colors: Vec<Rgb> = (0..48).filter_map(|x| frame.pixel(x, 16)).collect();
+        colors.sort_unstable();
+        colors.dedup();
+        colors.len()
+    };
+    let flat = render(&camera, &environment, &[(&cylinder, Instance::IDENTITY)]);
+    let gouraud = render(&camera, &environment, &[(&smooth, Instance::IDENTITY)]);
+    assert!(
+        distinct(&gouraud) > distinct(&flat),
+        "{} {}",
+        distinct(&gouraud),
+        distinct(&flat)
+    );
+    // Lit from +x: brighter on the right of the silhouette than on its left.
+    let lit: Vec<Rgb> = (0..48)
+        .filter_map(|x| gouraud.pixel(x, 16))
+        .filter(|pixel| *pixel != environment.sky)
+        .collect();
+    assert!(lit.last().expect("lit").r > lit.first().expect("lit").r);
+}
+
+#[test]
+fn emissive_ignores_the_light() {
+    let environment = Environment {
+        ambient: 0.0,
+        light: DirectionalLight {
+            direction: Vec3::new(0.0, 0.0, 1.0),
+            color: Rgb::WHITE,
+        },
+        ..Environment::DEFAULT
+    };
+    let camera = Camera::new(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO);
+    let base = Rgb::new(250, 220, 120);
+    let glowing = unit_box(base).with_material(Material::DEFAULT.emissive(1.0));
+    let frame = render(&camera, &environment, &[(&glowing, Instance::IDENTITY)]);
+    assert_eq!(frame.pixel(24, 16), Some(base));
+    let dark = render(
+        &camera,
+        &environment,
+        &[(&unit_box(base), Instance::IDENTITY)],
+    );
+    assert_eq!(dark.pixel(24, 16), Some(Rgb::BLACK));
+}
+
+#[test]
+fn fog_fades_toward_the_sky_with_distance() {
+    let sky = Rgb::new(100, 150, 200);
+    let camera = Camera::new(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0));
+    let wall = |z: f64| {
+        Mesh::quad(
+            [
+                Vec3::new(-100.0, -100.0, z),
+                Vec3::new(100.0, -100.0, z),
+                Vec3::new(100.0, 100.0, z),
+                Vec3::new(-100.0, 100.0, z),
+            ],
+            Rgb::BLACK,
+        )
+        .with_material(Material::DEFAULT.shading(Shading::Unlit))
+    };
+    let at_depth = |fog: Fog, depth: f64| {
+        let environment = Environment {
+            sky,
+            fog,
+            ..Environment::DEFAULT
+        };
+        render(
+            &camera,
+            &environment,
+            &[(&wall(-depth), Instance::IDENTITY)],
+        )
+        .pixel(24, 16)
+        .expect("a pixel")
+    };
+    let linear = Fog::Linear {
+        start: 10.0,
+        end: 30.0,
+    };
+    assert_eq!(at_depth(linear, 5.0), Rgb::BLACK);
+    assert_eq!(at_depth(linear, 20.0), Rgb::new(50, 75, 100));
+    assert_eq!(at_depth(linear, 40.0), sky);
+    let exponential = Fog::Exponential { density: 0.05 };
+    let reds: Vec<u8> = [2.0, 10.0, 30.0, 90.0]
+        .into_iter()
+        .map(|depth| at_depth(exponential, depth).r)
+        .collect();
+    assert!(reds.windows(2).all(|pair| pair[0] < pair[1]), "{reds:?}");
+    assert!(reds[3] <= sky.r);
+    // Degenerate settings stay within [0, 1], never NaN.
+    for fog in [
+        Fog::Linear {
+            start: 5.0,
+            end: 5.0,
+        },
+        Fog::Linear {
+            start: f64::NAN,
+            end: 1.0,
+        },
+        Fog::Exponential { density: -1.0 },
+        Fog::Exponential {
+            density: f64::INFINITY,
+        },
+    ] {
+        let amount = fog.amount(10.0);
+        assert!((0.0..=1.0).contains(&amount), "{fog:?} {amount}");
+    }
+}
+
+#[test]
+fn instances_outside_the_frustum_are_culled() {
+    let camera = Camera::new(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO).clip(0.1, 50.0);
+    let cube = unit_box(RED);
+    let scene = [
+        (&cube, at(0.0, 0.0, 0.0)),
+        (&cube, at(40.0, 0.0, 0.0)),
+        (&cube, at(0.0, 30.0, 0.0)),
+        (&cube, at(0.0, 0.0, 20.0)),
+        (&cube, at(0.0, 0.0, -100.0)),
+    ];
+    let stats = stats(&camera, &scene);
+    assert_eq!(stats.instances_drawn, 1, "{stats:?}");
+    assert_eq!(stats.instances_culled, 4, "{stats:?}");
+    let view = View::new(&camera, CELLS, 2.0).expect("a view");
+    assert!(view.sphere_visible(Vec3::new(0.0, 0.0, 9.95), 0.2));
+    assert!(view.box_visible(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)));
+    assert!(!view.box_visible(Vec3::new(30.0, -1.0, -1.0), Vec3::new(31.0, 1.0, 1.0)));
+    assert!(!view.sphere_visible(Vec3::new(f64::NAN, 0.0, 0.0), 1.0));
+}
+
+#[test]
+fn the_grid_returns_each_visible_item_once() {
+    let mut items = Vec::new();
+    let mut random = Seeded(7);
+    for id in 0..600_u32 {
+        let center = Vec3::new(
+            random.range(-200.0, 200.0),
+            0.0,
+            random.range(-200.0, 200.0),
+        );
+        items.push((id, center, random.range(0.5, 12.0)));
+    }
+    let mut grid = UniformGrid::build(16.0, items.iter().copied());
+    assert_eq!(grid.len(), 600);
+    let mut out = Vec::new();
+    for (index, yaw) in [0.0, 0.7, 2.0, 3.5, 5.0].into_iter().enumerate() {
+        let eye = Vec3::new(10.0, 3.0, -20.0);
+        let camera = Camera::new(eye, eye + direction(yaw, -0.1)).clip(0.1, 500.0);
+        let view = View::new(&camera, Size::new(80, 24), 2.0).expect("a view");
+        let max = 120.0;
+        grid.query(&view, max, &mut out);
+        assert!(out.windows(2).all(|pair| pair[0] < pair[1]), "sorted, once");
+        let forward = view.lens().basis.forward;
+        for &(id, center, radius) in &items {
+            let depth = forward.dot(center - eye);
+            let visible = view.sphere_visible(center, radius) && depth - radius <= max;
+            let found = out.binary_search(&id).is_ok();
+            assert!(!found || visible, "view {index} id {id}");
+            // An item whose centre projects inside the viewport within the distance is found.
+            let inside = view
+                .project(center)
+                .is_some_and(|[x, y]| (0.0..80.0).contains(&x) && (0.0..48.0).contains(&y));
+            if depth > 0.2 && depth <= max && inside {
+                assert!(found, "view {index} id {id} missing");
+            }
+        }
+        assert!(!out.is_empty(), "view {index}");
+    }
+    // A second query of the same view gives the same answer.
+    let camera = Camera::new(Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.0, 3.0, -1.0));
+    let view = View::new(&camera, Size::new(80, 24), 2.0).expect("a view");
+    grid.query(&view, 100.0, &mut out);
+    let first = out.clone();
+    grid.query(&view, 100.0, &mut out);
+    assert_eq!(first, out);
+    // Empty and degenerate grids.
+    let mut empty = UniformGrid::build(10.0, std::iter::empty());
+    assert!(empty.is_empty());
+    empty.query(&view, 100.0, &mut out);
+    assert_eq!(out, Vec::<u32>::new());
+    let mut odd = UniformGrid::build(
+        f64::NAN,
+        [
+            (1, Vec3::new(f64::NAN, 0.0, 0.0), 1.0),
+            (2, Vec3::new(0.0, 0.0, -5.0), 1.0),
+        ],
+    );
+    odd.query(&view, 100.0, &mut out);
+    assert_eq!(out, vec![2]);
+}
+
+/// A few buildings along a road.
+fn street() -> Vec<(Mesh, Instance)> {
+    let mut scene = vec![(
+        Mesh::quad(
+            [
+                Vec3::new(-3.0, 0.0, 20.0),
+                Vec3::new(3.0, 0.0, 20.0),
+                Vec3::new(3.0, 0.0, -80.0),
+                Vec3::new(-3.0, 0.0, -80.0),
+            ],
+            Rgb::new(70, 70, 80),
+        ),
+        Instance::IDENTITY,
+    )];
+    for index in 0..8_i32 {
+        let z = f64::from(index).mul_add(-10.0, 10.0);
+        for side in [-1.0, 1.0] {
+            let height = f64::from((index * 7 + 3) % 5).mul_add(2.0, 4.0);
+            scene.push((
+                Mesh::cuboid(
+                    Vec3::new(-2.0, 0.0, -3.0),
+                    Vec3::new(2.0, height, 3.0),
+                    Rgb::new(150, 130, 110),
+                ),
+                at(side * 6.0, 0.0, z),
+            ));
+        }
+    }
+    scene
+}
+
+#[test]
+fn the_same_scene_gives_the_same_digest() {
+    let scene = street();
+    let camera = Camera::new(Vec3::new(2.0, 3.0, 18.0), Vec3::new(0.0, 1.0, -10.0));
+    let environment = Environment {
+        fog: Fog::Linear {
+            start: 10.0,
+            end: 60.0,
+        },
+        ..Environment::DEFAULT
+    };
+    let draws: Vec<(&Mesh, Instance)> = scene
+        .iter()
+        .map(|(mesh, instance)| (mesh, *instance))
+        .collect();
+    let first = render(&camera, &environment, &draws);
+    let second = render(&camera, &environment, &draws);
+    assert_eq!(first, second);
+    // Pinned: the same bits on every system and every run.
+    assert_eq!(
+        first.digest(),
+        0xf00f_b1fb_f79d_c123,
+        "digest {:016x}",
+        first.digest()
+    );
+}
+
+#[test]
+fn transforms_turn_scale_and_mirror() {
+    let affine = Transform::IDENTITY.rotated(0.7, 0.3, 1.1).affine();
+    let turned = affine.apply_vector(Vec3::Z);
+    let expected = direction(0.7, 0.3);
+    assert!(
+        (turned - expected).length() < 1e-12,
+        "{turned:?} {expected:?}"
+    );
+    // A non-uniform scale keeps normals perpendicular to the surface: the plane x + y = 0
+    // (normal (1, 1, 0)) holds the tangent (1, −1, 0).
+    let squash = Transform::IDENTITY
+        .rotated(0.4, 0.0, 0.0)
+        .scaled(Vec3::new(3.0, 1.0, 0.5))
+        .affine();
+    let tangent = squash.apply_vector(Vec3::new(1.0, -1.0, 0.0));
+    let matrix = squash.normal_matrix();
+    let normal = Vec3::new(
+        matrix[0][0] + matrix[0][1],
+        matrix[1][0] + matrix[1][1],
+        matrix[2][0] + matrix[2][1],
+    );
+    assert!(tangent.dot(normal).abs() < 1e-12);
+    assert!((squash.stretch() - 3.0).abs() < 1e-12);
+    // A mirrored copy of a box still faces outward: it covers what the box covers.
+    let mut mirrored = Mesh::new();
+    mirrored.append(
+        &unit_box(RED),
+        &Transform::IDENTITY
+            .scaled(Vec3::new(-1.0, 1.0, 1.0))
+            .affine(),
+    );
+    let camera = Camera::new(Vec3::new(3.0, 2.0, 5.0), Vec3::ZERO);
+    let cube = unit_box(RED);
+    let plain = render(
+        &camera,
+        &Environment::DEFAULT,
+        &[(&cube, Instance::IDENTITY)],
+    );
+    let copy = render(
+        &camera,
+        &Environment::DEFAULT,
+        &[(&mirrored, Instance::IDENTITY)],
+    );
+    let covered = |frame: &FrameBuffer| frame.depth.iter().filter(|depth| **depth > 0.0).count();
+    assert_eq!(covered(&plain), covered(&copy));
+    let flip = Instance::new(
+        Transform::IDENTITY
+            .scaled(Vec3::new(1.0, -1.0, 1.0))
+            .affine(),
+    );
+    let flipped = render(&camera, &Environment::DEFAULT, &[(&cube, flip)]);
+    assert_eq!(covered(&plain), covered(&flipped));
+}
+
+#[test]
+fn builders_face_outward() {
+    // An L-shaped (concave) footprint, in the other orientation.
+    let footprint = [
+        [0.0, 0.0],
+        [0.0, 4.0],
+        [4.0, 4.0],
+        [4.0, 3.0],
+        [1.0, 3.0],
+        [1.0, 0.0],
+    ];
+    let prism = Mesh::extruded(&footprint, 0.0, 2.0, RED, BLUE);
+    // Six walls of two triangles and a roof of four.
+    assert_eq!(prism.triangles().len(), 12 + 4);
+    let cylinder = Mesh::cylinder(Vec3::ZERO, 1.0, 2.0, 12, RED);
+    let cube = Mesh::cuboid(Vec3::ZERO, Vec3::new(1.0, 2.0, 1.0), RED);
+    let positions = |mesh: &Mesh, triangle: &Triangle| {
+        triangle
+            .indices
+            .map(|index| mesh.vertices()[usize::try_from(index).expect("index")].position)
+    };
+    for mesh in [&prism, &cylinder, &cube] {
+        let (center, _) = mesh.bounding_sphere().expect("bounds");
+        for yaw in [0.0, 1.5, 3.0, 4.5] {
+            let eye = center + direction(yaw, 0.6).scale(12.0);
+            let stats = stats(&Camera::new(eye, center), &[(mesh, Instance::IDENTITY)]);
+            assert!(stats.pixels_written > 0, "{yaw}");
+        }
+    }
+    // Convex solids: each triangle's normal points away from the centre.
+    for mesh in [&cylinder, &cube] {
+        let (center, _) = mesh.bounding_sphere().expect("bounds");
+        for triangle in mesh.triangles() {
+            let [a, b, c] = positions(mesh, triangle);
+            let normal = (b - a).cross(c - a);
+            let centroid = (a + b + c).scale(1.0 / 3.0);
+            assert!(normal.dot(centroid - center) > 0.0, "{triangle:?}");
+        }
+    }
+    // The prism's roof faces up, its walls outward from the footprint.
+    for triangle in prism.triangles() {
+        let [a, b, c] = positions(&prism, triangle);
+        let normal = (b - a).cross(c - a).normalized().expect("a normal");
+        if [a.y, b.y, c.y].iter().all(|y| (y - 2.0).abs() < 1e-12) {
+            assert!(normal.y > 0.999, "{normal:?}");
+        } else {
+            assert!(normal.y.abs() < 1e-12, "{normal:?}");
+            // Just outside the wall's middle is outside the footprint.
+            let probe = (a + b + c).scale(1.0 / 3.0).add_scaled(normal, 0.01);
+            let inside = |x: f64, z: f64| {
+                (0.0..=1.0).contains(&x) && (0.0..=4.0).contains(&z)
+                    || (0.0..=4.0).contains(&x) && (3.0..=4.0).contains(&z)
+            };
+            assert!(!inside(probe.x, probe.z), "{triangle:?} {normal:?}");
+        }
+    }
+    let mut mesh = Mesh::new();
+    let index = mesh.push_vertex(Vec3::ZERO, RED);
+    assert!(!mesh.push_triangle([index, index, 5], None));
+    assert_eq!(mesh.triangles().len(), 0);
+}
+
+#[test]
+fn xterm_palette_maps_cube_and_grey_exactly() {
+    assert_eq!(xterm_256(Rgb::new(0, 0, 0)), 16);
+    assert_eq!(xterm_256(Rgb::new(255, 255, 255)), 231);
+    assert_eq!(xterm_256(Rgb::new(255, 0, 0)), 196);
+    assert_eq!(xterm_256(Rgb::new(95, 135, 175)), 16 + 36 + 12 + 3);
+    assert_eq!(xterm_256(Rgb::new(128, 128, 128)), 244);
+    assert_eq!(xterm_256(Rgb::new(8, 8, 8)), 232);
+    for value in 0..=255_u8 {
+        assert!(xterm_256(Rgb::new(value, value / 2, 255 - value)) >= 16);
+        let grey = xterm_256(Rgb::new(value, value, value));
+        let shown = bmux_color::ansi::xterm_256(grey);
+        assert!(shown.r.abs_diff(value) <= 24, "{value} -> {grey}");
+    }
+    // Dithering moves some pixels of a flat colour to neighbouring indices; without it, none.
+    let color = Rgb::new(115, 115, 160);
+    let tile = |dither: bool| -> Vec<_> {
+        (0..16_u16)
+            .map(|i| Palette::Xterm256 { dither }.color(color, i % 4, i / 4))
+            .collect()
+    };
+    assert!(tile(false).windows(2).all(|pair| pair[0] == pair[1]));
+    assert!(tile(true).windows(2).any(|pair| pair[0] != pair[1]));
+}
+
+#[test]
+fn a_resized_buffer_keeps_its_allocation() {
+    let mut frame = FrameBuffer::for_cells(Size::new(40, 10));
+    assert_eq!(frame.pixels(), Size::new(40, 20));
+    let capacity = frame.color.capacity();
+    frame.resize(Size::new(20, 10));
+    frame.resize(Size::new(40, 10));
+    assert_eq!(frame.color.capacity(), capacity);
+    assert_eq!(frame.cells(), Size::new(40, 10));
+    assert_eq!(frame.pixel(40, 0), None);
+    assert_eq!(frame.depth(0, 20), None);
+}
