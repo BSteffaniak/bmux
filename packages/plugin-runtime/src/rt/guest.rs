@@ -402,16 +402,33 @@ impl Client {
         }
     }
 
-    /// The host clock.
+    /// The host's runtime clock.
     #[must_use]
     pub fn now(&'static self) -> time::Instant {
         time::Instant(unsafe { (self.table.now_ns)(self.table.host) })
     }
 
-    /// A host timer firing at `deadline`.
+    /// The clock of instance scope `scope` (0: the host's runtime clock):
+    /// the virtual clock the host bound to it, if any (see `rt::clock`).
+    #[must_use]
+    pub fn now_in(&'static self, scope: u64) -> time::Instant {
+        if scope == 0 {
+            return self.now();
+        }
+        time::Instant(unsafe { (self.table.clock_now_ns)(self.table.host, scope) })
+    }
+
+    /// A host timer firing at `deadline` on the host's runtime clock.
     #[must_use]
     pub fn sleep_until(&'static self, deadline: time::Instant) -> time::Sleep {
-        time::Sleep::new(self, deadline)
+        time::Sleep::new(self, 0, deadline)
+    }
+
+    /// A host timer firing at `deadline` on the clock of instance scope
+    /// `scope` (as [`Self::now_in`] picks it).
+    #[must_use]
+    pub fn sleep_until_in(&'static self, scope: u64, deadline: time::Instant) -> time::Sleep {
+        time::Sleep::new(self, scope, deadline)
     }
 }
 
@@ -573,9 +590,10 @@ pub mod time {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct Instant(pub(super) u64);
     impl Instant {
+        /// The time the clock of the entered instance scope shows.
         #[must_use]
         pub fn now() -> Self {
-            super::client().now()
+            super::client().now_in(super::scope::current_remote())
         }
         #[must_use]
         pub fn elapsed(&self) -> Duration {
@@ -644,6 +662,9 @@ pub mod time {
     pub struct Sleep {
         client: &'static Client,
         id: u64,
+        /// The instance scope whose clock the timer runs on (0: the host's
+        /// runtime clock).
+        scope: u64,
         deadline: Instant,
     }
     impl fmt::Debug for Sleep {
@@ -655,10 +676,19 @@ pub mod time {
         }
     }
     impl Sleep {
-        pub(super) fn new(client: &'static Client, deadline: Instant) -> Self {
+        pub(super) fn new(client: &'static Client, scope: u64, deadline: Instant) -> Self {
             let mut id = 0;
             let status = unsafe {
-                (client.table.timer_new)(client.table.host, deadline.nanos(), &raw mut id)
+                if scope == 0 {
+                    (client.table.timer_new)(client.table.host, deadline.nanos(), &raw mut id)
+                } else {
+                    (client.table.clock_timer_new)(
+                        client.table.host,
+                        scope,
+                        deadline.nanos(),
+                        &raw mut id,
+                    )
+                }
             };
             // Timer creation only allocates host state; a refusal means the
             // host table is broken, which no plugin can recover from.
@@ -669,6 +699,7 @@ pub mod time {
             Self {
                 client,
                 id,
+                scope,
                 deadline,
             }
         }
@@ -678,7 +709,7 @@ pub mod time {
         }
         #[must_use]
         pub fn is_elapsed(&self) -> bool {
-            self.client.now() >= self.deadline
+            self.client.now_in(self.scope) >= self.deadline
         }
         pub fn reset(self: Pin<&mut Self>, deadline: Instant) {
             let this = self.get_mut();
@@ -711,7 +742,7 @@ pub mod time {
 
     #[must_use]
     pub fn sleep_until(deadline: Instant) -> Sleep {
-        super::client().sleep_until(deadline)
+        super::client().sleep_until_in(super::scope::current_remote(), deadline)
     }
     #[must_use]
     pub fn sleep(duration: Duration) -> Sleep {
@@ -787,7 +818,7 @@ pub mod time {
             std::future::poll_fn(|cx| self.poll_tick(cx)).await
         }
         pub fn reset(&mut self) {
-            let next = self.sleep.client.now() + self.period;
+            let next = self.sleep.client.now_in(self.sleep.scope) + self.period;
             Pin::new(&mut self.sleep).reset(next);
         }
         #[must_use]

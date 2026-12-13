@@ -12,6 +12,7 @@ use super::abi::{
     RT_SCHEMA_MISMATCH, RT_TOO_SMALL, RT_UNSUPPORTED, RtCx, RtJob, RtStatus, RtStr, RtTask,
     size_u32,
 };
+use super::clock::{self, VirtualClock, VirtualSleep};
 use super::events::{EventPortError, EventStream, ScopeEvents, SubscribeMode};
 use super::services::{PortServices, ScopeServices, StreamEvents, StreamSlot};
 use super::waker;
@@ -33,15 +34,30 @@ use std::{
 /// Polls slower than this are reported: they stall a shared runtime worker.
 const SLOW_POLL: Duration = Duration::from_millis(50);
 
-fn epoch() -> switchy_async::time::Instant {
-    static EPOCH: OnceLock<switchy_async::time::Instant> = OnceLock::new();
-    *EPOCH.get_or_init(switchy_async::time::Instant::now)
-}
-fn deadline(nanos: u64) -> switchy_async::time::Instant {
-    epoch() + Duration::from_nanos(nanos)
+/// One host timer: on the runtime's clock, or on the virtual clock of the
+/// scope that created it (`rt::clock`).
+enum HostTimer {
+    Real(Pin<Box<switchy_async::time::Sleep>>),
+    Virtual(VirtualSleep),
 }
 
-type Timer = Arc<Mutex<Pin<Box<switchy_async::time::Sleep>>>>;
+impl HostTimer {
+    fn reset(&mut self, deadline: switchy_async::time::Instant) {
+        match self {
+            Self::Real(sleep) => sleep.as_mut().reset(deadline),
+            Self::Virtual(sleep) => sleep.reset(deadline),
+        }
+    }
+
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        match self {
+            Self::Real(sleep) => sleep.as_mut().poll(cx),
+            Self::Virtual(sleep) => sleep.poll(cx),
+        }
+    }
+}
+
+type Timer = Arc<Mutex<HostTimer>>;
 
 /// One asynchronous service call: its outcome once ready, or the waker of
 /// the plugin waiting for it.
@@ -102,7 +118,7 @@ impl PlugRtHost {
     /// Create the table for one library, served by `runtime`.
     #[must_use]
     pub fn new(runtime: switchy_async::runtime::Handle, label: impl Into<String>) -> &'static Self {
-        let _ = epoch();
+        let _ = clock::epoch();
         let host: &'static mut Self = Box::leak(Box::new(Self {
             table: PlugRtV1 {
                 size: size_u32::<PlugRtV1>(),
@@ -150,6 +166,8 @@ impl PlugRtHost {
                 log_span_enter: host_log_span_enter,
                 log_span_exit: host_log_span_exit,
                 log_span_close: host_log_span_close,
+                clock_now_ns: host_clock_now_ns,
+                clock_timer_new: host_clock_timer_new,
             },
             label: label.into(),
             runtime,
@@ -573,26 +591,62 @@ unsafe extern "C" fn host_spawn_blocking(
 }
 
 unsafe extern "C" fn host_now_ns(_: *const c_void) -> u64 {
-    let elapsed = switchy_async::time::Instant::now().saturating_duration_since(epoch());
-    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+    clock::nanos_since_epoch(switchy_async::time::Instant::now())
 }
 
-unsafe extern "C" fn host_timer_new(host: *const c_void, nanos: u64, out: *mut u64) -> RtStatus {
-    catch_unwind(|| {
+impl PlugRtHost {
+    /// The virtual clock bound to instance scope `scope`'s activation, if
+    /// any (none while no virtual clock exists in the process).
+    fn scope_clock(&self, scope: u64) -> Option<VirtualClock> {
+        if scope == 0 || !clock::any_live() {
+            return None;
+        }
+        lock(&self.scopes)
+            .get(&scope)
+            .and_then(|tasks| tasks.clock().cloned())
+    }
+
+    fn timer_new(&self, scope: u64, nanos: u64, out: *mut u64) -> RtStatus {
         if out.is_null() {
             return RT_INVALID;
         }
-        let host = unsafe { host_ref(host) };
-        let _runtime = host.runtime.enter();
-        let timer = Arc::new(Mutex::new(Box::pin(switchy_async::time::sleep_until(
-            deadline(nanos),
-        ))));
-        let id = host.id();
-        lock(&host.timers).insert(id, timer);
+        let deadline = clock::from_epoch(nanos);
+        let timer = match self.scope_clock(scope) {
+            Some(clock) => HostTimer::Virtual(VirtualSleep::new(&clock, deadline)),
+            None => {
+                let _runtime = self.runtime.enter();
+                HostTimer::Real(Box::pin(switchy_async::time::sleep_until(deadline)))
+            }
+        };
+        let id = self.id();
+        lock(&self.timers).insert(id, Arc::new(Mutex::new(timer)));
         unsafe { out.write(id) };
         RT_READY
+    }
+}
+
+unsafe extern "C" fn host_clock_now_ns(host: *const c_void, scope: u64) -> u64 {
+    catch_unwind(|| {
+        let host = unsafe { host_ref(host) };
+        let now = host
+            .scope_clock(scope)
+            .map_or_else(switchy_async::time::Instant::now, |clock| clock.now());
+        clock::nanos_since_epoch(now)
     })
-    .unwrap_or(RT_PANICKED)
+    .unwrap_or_else(|_| unsafe { host_now_ns(host) })
+}
+
+unsafe extern "C" fn host_timer_new(host: *const c_void, nanos: u64, out: *mut u64) -> RtStatus {
+    catch_unwind(|| unsafe { host_ref(host) }.timer_new(0, nanos, out)).unwrap_or(RT_PANICKED)
+}
+
+unsafe extern "C" fn host_clock_timer_new(
+    host: *const c_void,
+    scope: u64,
+    nanos: u64,
+    out: *mut u64,
+) -> RtStatus {
+    catch_unwind(|| unsafe { host_ref(host) }.timer_new(scope, nanos, out)).unwrap_or(RT_PANICKED)
 }
 
 unsafe extern "C" fn host_timer_reset(host: *const c_void, id: u64, nanos: u64) -> RtStatus {
@@ -601,7 +655,7 @@ unsafe extern "C" fn host_timer_reset(host: *const c_void, id: u64, nanos: u64) 
         let Some(timer) = lock(&host.timers).get(&id).cloned() else {
             return RT_INVALID;
         };
-        lock(&timer).as_mut().reset(deadline(nanos));
+        lock(&timer).reset(clock::from_epoch(nanos));
         RT_READY
     })
     .unwrap_or(RT_PANICKED)
@@ -617,11 +671,8 @@ unsafe extern "C" fn host_timer_poll(host: *const c_void, id: u64, cx: *const Rt
             return RT_INVALID;
         };
         let mut timer = lock(&timer);
-        let polled = unsafe {
-            waker::with_waker(cx, |waker| {
-                timer.as_mut().poll(&mut Context::from_waker(waker))
-            })
-        };
+        let polled =
+            unsafe { waker::with_waker(cx, |waker| timer.poll(&mut Context::from_waker(waker))) };
         if polled.is_ready() {
             RT_READY
         } else {

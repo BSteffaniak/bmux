@@ -70,6 +70,9 @@ pub struct BackgroundTasks {
     settled: watch::Sender<u64>,
     /// Host IO this activation's plugin declared (`rt::io`).
     host_io: rt::io::HostIoSet,
+    /// The clock `rt::time` reads inside this scope: the real one unless a
+    /// host bound a virtual clock (`rt::clock`).
+    clock: Option<rt::clock::VirtualClock>,
 }
 impl Default for BackgroundTasks {
     fn default() -> Self {
@@ -128,6 +131,7 @@ impl BackgroundTasks {
             cancel: watch::channel(false).0,
             settled: watch::channel(0).0,
             host_io: rt::io::HostIoSet::NONE,
+            clock: None,
         }
     }
 
@@ -144,6 +148,21 @@ impl BackgroundTasks {
     #[must_use]
     pub const fn host_io(&self) -> rt::io::HostIoSet {
         self.host_io
+    }
+
+    /// Run `rt::time` inside this scope on `clock` instead of the real clock
+    /// (a test host's virtual clock; see [`rt::clock`]). Hosts set it when
+    /// they create the scope.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Option<rt::clock::VirtualClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The virtual clock bound to this scope, if any.
+    #[must_use]
+    pub const fn clock(&self) -> Option<&rt::clock::VirtualClock> {
+        self.clock.as_ref()
     }
 
     /// Enter this scope on the current thread: plug-rt spawns join it.

@@ -3,9 +3,10 @@
 //! Plugin code spawns and sleeps through this module and never builds a
 //! runtime. Author source is identical in both packaging modes:
 //!
-//! - **Bundled** (the default build): thin Tokio re-exports. Tasks spawned
-//!   while the host polls plugin code join the activation's
-//!   [`BackgroundTasks`](crate::background::BackgroundTasks) scope.
+//! - **Bundled** (the default build): thin wrappers over the host runtime.
+//!   Tasks spawned while the host polls plugin code join the activation's
+//!   [`BackgroundTasks`](crate::background::BackgroundTasks) scope, and
+//!   timers run on that scope's clock ([`clock`]).
 //! - **Dynamic** (`--cfg bmux_plugin_dylib`, set by the plugin packager in its
 //!   own target directory and never a Cargo feature, so a workspace build can
 //!   never unify it into the host): every call goes through the host function
@@ -21,6 +22,7 @@
 //! `block_on` are forbidden in plugin code.
 
 pub mod abi;
+pub mod clock;
 pub mod events;
 pub mod guest;
 // Always compiled: host crates can appear in a dynamic plugin's dependency

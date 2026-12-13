@@ -334,10 +334,12 @@ fn log_table_entries_extend_the_frozen_prefix() {
         offset_of!(PlugRtV1, log_span_close),
         after_log_event + 5 * word
     );
-    assert_eq!(size_of::<PlugRtV1>(), after_log_event + 6 * word);
+    assert_eq!(
+        offset_of!(PlugRtV1, clock_now_ns),
+        after_log_event + 6 * word
+    );
     if usize::BITS == 64 {
         assert_eq!(offset_of!(PlugRtV1, log_enabled), 312);
         assert_eq!(offset_of!(PlugRtV1, log_event), 320);
-        assert_eq!(size_of::<PlugRtV1>(), 376);
     }
 }

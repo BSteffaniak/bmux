@@ -30,7 +30,8 @@ switchy_async = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-bmux_plugin_test = { workspace = true }
+bmux_plugin_test  = { workspace = true }
+bmux_test_support = { workspace = true }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

@@ -2535,7 +2535,7 @@ mod tests {
         let stream = pool
             .acquire(
                 "synthetic",
-                switchy_async::time::Instant::now() + Duration::from_secs(1),
+                bmux_plugin_sdk::rt::time::Instant::now() + Duration::from_secs(1),
                 || async move {
                     let (bridge_stream, _peer_stream) = switchy_async::io::duplex(8 * 1024);
                     Ok::<_, std::convert::Infallible>(BmuxClient {
@@ -2560,7 +2560,7 @@ mod tests {
         let error = pool
             .acquire(
                 "synthetic",
-                switchy_async::time::Instant::now() + Duration::from_millis(10),
+                bmux_plugin_sdk::rt::time::Instant::now() + Duration::from_millis(10),
                 || async { unreachable!("saturated pool must not connect") },
             )
             .await

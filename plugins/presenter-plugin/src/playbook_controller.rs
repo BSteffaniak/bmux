@@ -981,7 +981,7 @@ mod tests {
     #[test]
     fn failed_reads_back_off_to_a_cap_and_recovery_resets_delay() {
         let mut retry = ReadRetry::default();
-        let mut now = switchy_async::time::Instant::now();
+        let mut now = bmux_plugin_sdk::rt::time::Instant::now();
         for millis in [500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000] {
             assert!(retry.ready(now));
             retry.failed(now);
@@ -997,7 +997,7 @@ mod tests {
 
     #[test]
     fn prolonged_missing_provider_does_not_probe_on_every_paint_tick() {
-        let start = switchy_async::time::Instant::now();
+        let start = bmux_plugin_sdk::rt::time::Instant::now();
         let mut retry = ReadRetry::default();
         let mut probes = 0;
         // Model the historical error volume as timer opportunities, without a
@@ -1088,7 +1088,7 @@ mod tests {
             requests: Vec::new(),
         };
         let mut retry = ReadRetry::default();
-        let mut now = switchy_async::time::Instant::now();
+        let mut now = bmux_plugin_sdk::rt::time::Instant::now();
         let mut resolved = None;
         for _ in 0..3 {
             assert!(retry.ready(now));

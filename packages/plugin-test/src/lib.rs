@@ -29,7 +29,9 @@
 //!   through its activation's port (`bmux_plugin::owned_extensions`), as in
 //!   a server, in any load order;
 //! - [`TestHost::start`] runs the plugins' host lifecycle startup steps and
-//!   [`TestHost::shutdown`] their shutdown steps, as a server does.
+//!   [`TestHost::shutdown`] their shutdown steps, as a server does;
+//! - [`TestHost::virtual_clock`] puts the plugins' `rt::time` on a clock
+//!   the test moves ([`TestHost::advance`]), in both modes.
 //!
 //! ```ignore
 //! #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
@@ -59,6 +61,7 @@ use std::sync::Arc;
 use bmux_plugin::{
     DefinitionArtifact, EventBus, ExtensionInvoker, ExtensionPoints, ExtensionSet, LoadedExecution,
 };
+pub use bmux_plugin_runtime::rt::clock::VirtualClock;
 use bmux_plugin_runtime::{PluginConcurrencyConfig, PluginRuntimeScopeId};
 use bmux_plugin_sdk::abi::{NativeOperation, NativeOutcome};
 pub use bmux_plugin_sdk::author::PluginCrate;
@@ -139,6 +142,9 @@ pub struct TestHost {
     owned_data_dir: Option<bmux_test_tmp::FixtureDir>,
     /// The plugins' shutdown steps, registered by [`TestHost::start`].
     shutdown_steps: Option<bmux_plugin_runtime::shutdown::ShutdownRegistry>,
+    /// The clock plugins loaded afterwards read through `rt::time`, when the
+    /// test drives it ([`TestHost::virtual_clock`]).
+    clock: Option<VirtualClock>,
 }
 
 impl Drop for TestHost {
@@ -237,6 +243,7 @@ impl TestHost {
             data_dir,
             owned_data_dir: None,
             shutdown_steps: None,
+            clock: None,
         }
     }
 
@@ -246,6 +253,75 @@ impl TestHost {
     #[must_use]
     pub fn bus(&self) -> Arc<EventBus> {
         Arc::clone(&self.bus)
+    }
+
+    /// Run the `rt::time` of plugins loaded afterwards on a virtual clock
+    /// instead of the real one, in either mode: their `Instant::now()`
+    /// stands still, and their sleeps, intervals and timeouts fire only when
+    /// the test moves the clock with [`Self::advance`]. Everything the host
+    /// and the test do keeps real time (call deadlines, teardown, the test's
+    /// own waits).
+    ///
+    /// The clock is the activation scope's: plugin code reads it while the
+    /// host polls it (activation, commands, services, extension calls) and
+    /// in tasks it spawns through `rt::spawn`. A service the test calls
+    /// through [`Self::client`]'s bundled direct path runs in the test's own
+    /// task, outside any plugin scope; call it through [`Self::remote`] to
+    /// put its handler on the clock. `switchy_async::time` used directly
+    /// keeps the real clock in both modes.
+    #[must_use]
+    pub fn virtual_clock(mut self) -> Self {
+        self.clock = Some(VirtualClock::new());
+        self
+    }
+
+    /// The virtual clock, when [`Self::virtual_clock`] enabled it.
+    #[must_use]
+    pub const fn clock(&self) -> Option<&VirtualClock> {
+        self.clock.as_ref()
+    }
+
+    fn virtual_clock_or_fail(&self) -> Result<&VirtualClock> {
+        self.clock
+            .as_ref()
+            .ok_or_else(|| fail("the test host has no virtual clock (TestHost::virtual_clock)"))
+    }
+
+    /// Move the virtual clock forward by `duration` in one jump: every
+    /// plugin timer whose deadline it reaches fires (in deadline order) and
+    /// its task is woken; timers due at the same new time complete together.
+    /// The woken tasks run afterwards, on the host's runtime: wait for what
+    /// they do (an event, the next timer: [`Self::wait_for_timers`]), never
+    /// for time.
+    ///
+    /// # Errors
+    /// The host has no virtual clock.
+    pub fn advance(&self, duration: std::time::Duration) -> Result<()> {
+        self.virtual_clock_or_fail()?.advance(duration);
+        Ok(())
+    }
+
+    /// Move the virtual clock to the earliest deadline a plugin timer waits
+    /// for, firing it (and every timer due with it) as [`Self::advance`];
+    /// returns how far the clock moved.
+    ///
+    /// # Errors
+    /// The host has no virtual clock, or no plugin timer waits.
+    pub fn advance_to_next_timer(&self) -> Result<std::time::Duration> {
+        self.virtual_clock_or_fail()?
+            .advance_to_next()
+            .ok_or_else(|| fail("no plugin timer waits on the virtual clock"))
+    }
+
+    /// Wait until plugins wait on at least `count` timers of the virtual
+    /// clock (sleeps, interval ticks or timeouts polled and not yet fired):
+    /// a plugin reached the timer the test is about to fire.
+    ///
+    /// # Errors
+    /// The host has no virtual clock.
+    pub async fn wait_for_timers(&self, count: usize) -> Result<()> {
+        self.virtual_clock_or_fail()?.wait_for_timers(count).await;
+        Ok(())
     }
 
     /// This host's installation data directory (plugins' `data_dir`).
@@ -423,10 +499,10 @@ impl TestHost {
         };
         let metadata = artifact.metadata().clone();
         let declarations = plugin.definition().declarations()?;
-        let execution = artifact.create(
-            self.runtime,
-            ComponentRole::Backend,
-            &metadata.required_capabilities,
+        let required = &metadata.required_capabilities;
+        let execution = self.clock.clone().map_or_else(
+            || artifact.create(self.runtime, ComponentRole::Backend, required),
+            |clock| artifact.create_on_clock(self.runtime, ComponentRole::Backend, required, clock),
         )?;
         execution.bind_event_bus(&self.bus)?;
         // What it requires (optional requirements included, as a server

@@ -1,6 +1,7 @@
-//! Probe of plug-rt host IO: the same author code opens sockets and child
-//! processes bundled and as a dynamic library, and only the kinds it
-//! declared (`Declarations::host_io`).
+//! Probe of plug-rt host IO and timers: the same author code opens sockets
+//! and child processes bundled and as a dynamic library, and only the kinds
+//! it declared (`Declarations::host_io`), and runs its timers on the clock
+//! of its activation (a test host's virtual clock, say).
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 
 /// Plugin declaration and manifest generated from the BPDL package.
@@ -18,7 +19,9 @@ use bmux_plugin_sdk::rt::{
     net::{TcpListener, TcpStream},
     process::{Command, Stdio},
 };
-use declaration::commands::{PROCESS, ProcessArgs, REFUSED, RefusedArgs, TCP, TcpArgs};
+use declaration::commands::{
+    PROCESS, ProcessArgs, REFUSED, RefusedArgs, TCP, TIMERS, TcpArgs, TimersArgs,
+};
 use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Default)]
@@ -124,6 +127,54 @@ async fn refused(_cx: &Call, args: RefusedArgs) -> author::Result<()> {
     }
 }
 
+/// Check `what` completed `delay` to `delay + slack` after `since`; returns
+/// the time it completed.
+fn completed(
+    what: &str,
+    since: rt::time::Instant,
+    delay: std::time::Duration,
+    slack: std::time::Duration,
+) -> author::Result<rt::time::Instant> {
+    let now = rt::time::Instant::now();
+    let took = now.saturating_duration_since(since);
+    if took < delay || took > delay + slack {
+        return Err(author::Error::failed(format!(
+            "{what} took {took:?}, not {delay:?} (+{slack:?})"
+        )));
+    }
+    Ok(now)
+}
+
+/// A sleep, a timeout, an interval's second tick and a spawned task's sleep,
+/// one after the other, each checked against the plugin's clock.
+async fn timers(_cx: &Call, args: TimersArgs) -> author::Result<()> {
+    let delay = std::time::Duration::from_millis(args.delay);
+    let slack = std::time::Duration::from_millis(args.slack);
+    let start = rt::time::Instant::now();
+    rt::time::sleep(delay).await;
+    let slept = completed("sleep", start, delay, slack)?;
+    let timed_out = rt::time::timeout(delay, std::future::pending::<()>()).await;
+    if timed_out.is_ok() {
+        return Err(author::Error::failed("a pending future completed"));
+    }
+    let timed_out = completed("timeout", slept, delay, slack)?;
+    let mut interval = rt::time::interval(delay);
+    interval.tick().await;
+    interval.tick().await;
+    let ticked = completed("interval", timed_out, delay, slack)?;
+    let spawned = rt::spawn(async move {
+        rt::time::sleep(delay).await;
+        rt::time::Instant::now()
+    })
+    .await
+    .map_err(|error| failed("spawned sleep", error))?;
+    completed("spawned sleep", ticked, delay, slack)?;
+    if spawned.saturating_duration_since(ticked) < delay {
+        return Err(author::Error::failed("the spawned task woke early"));
+    }
+    Ok(())
+}
+
 impl Plugin for IoProbe {
     fn declare(d: &mut Declarations<Self>) {
         d.host_io(HostIo::TcpListen)
@@ -131,7 +182,8 @@ impl Plugin for IoProbe {
             .host_io(HostIo::Process)
             .command(TCP, tcp)
             .command(PROCESS, process)
-            .command(REFUSED, refused);
+            .command(REFUSED, refused)
+            .command(TIMERS, timers);
     }
 }
 

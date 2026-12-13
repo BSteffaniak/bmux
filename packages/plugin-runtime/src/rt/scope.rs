@@ -63,6 +63,19 @@ pub(crate) fn current() -> Option<Current> {
         .flatten()
 }
 
+/// The virtual clock of the bundled scope entered on this thread, if it has
+/// one (read in place: nothing but the clock is cloned).
+#[cfg(not(bmux_plugin_dylib))]
+pub(crate) fn local_clock() -> Option<super::clock::VirtualClock> {
+    CURRENT
+        .try_with(|current| match &*current.borrow() {
+            Some(Current::Local(tasks)) => tasks.clock().cloned(),
+            _ => None,
+        })
+        .ok()
+        .flatten()
+}
+
 /// Enter the dylib-side scope of one plugin instance handle (dynamic adapter).
 pub fn enter_instance(handle: u64) -> ScopeGuard {
     enter(Current::Remote(handle))

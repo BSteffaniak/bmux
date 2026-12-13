@@ -605,12 +605,39 @@ impl DefinitionArtifact {
         self.create_for_command(runtime, role, available_capabilities, None)
     }
 
+    /// [`Self::create`], with the instance's `rt::time` on `clock` instead
+    /// of the real clock in either packaging (a test host's virtual clock;
+    /// see `bmux_plugin_runtime::rt::clock`).
+    ///
+    /// # Errors
+    /// As [`Self::create`].
+    pub fn create_on_clock(
+        &self,
+        runtime: PluginRuntimeScopeId,
+        role: ComponentRole,
+        available_capabilities: &[String],
+        clock: bmux_plugin_runtime::rt::clock::VirtualClock,
+    ) -> Result<Arc<LoadedExecution>> {
+        self.create_with(runtime, role, available_capabilities, None, Some(clock))
+    }
+
     pub(super) fn create_for_command(
         &self,
         runtime: PluginRuntimeScopeId,
         role: ComponentRole,
         available_capabilities: &[String],
         cli_command: Option<&str>,
+    ) -> Result<Arc<LoadedExecution>> {
+        self.create_with(runtime, role, available_capabilities, cli_command, None)
+    }
+
+    fn create_with(
+        &self,
+        runtime: PluginRuntimeScopeId,
+        role: ComponentRole,
+        available_capabilities: &[String],
+        cli_command: Option<&str>,
+        clock: Option<bmux_plugin_runtime::rt::clock::VirtualClock>,
     ) -> Result<Arc<LoadedExecution>> {
         if self
             .verified_selection
@@ -636,8 +663,9 @@ impl DefinitionArtifact {
                 .collect(),
             ArtifactBackend::Dynamic(artifact) => artifact.host_io,
         };
-        let background =
-            bmux_plugin_runtime::background::BackgroundTasks::new().with_host_io(host_io);
+        let background = bmux_plugin_runtime::background::BackgroundTasks::new()
+            .with_host_io(host_io)
+            .with_clock(clock);
         // Attribute every holder of this instance to its plugin in diagnostics.
         scope
             .set_label(self.metadata.plugin_id.as_str())

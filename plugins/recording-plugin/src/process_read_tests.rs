@@ -31,7 +31,7 @@ mod tests {
         crate::recording_runtime::writer_ack::wait_for_watermark(
             acknowledgment.clone(),
             7,
-            switchy_async::time::Instant::now() + bmux_test_support::wait::HANG_GUARD,
+            bmux_plugin_sdk::rt::time::Instant::now() + bmux_test_support::wait::HANG_GUARD,
         )
         .await
         .unwrap();
@@ -48,7 +48,7 @@ mod tests {
         crate::recording_runtime::writer_ack::wait_for_watermark(
             runtime.writer_ack(summary.id).unwrap(),
             7,
-            switchy_async::time::Instant::now(),
+            bmux_plugin_sdk::rt::time::Instant::now(),
         )
         .await
         .unwrap();

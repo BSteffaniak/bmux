@@ -66,6 +66,47 @@ fn dynamic(shim: bool) -> (&'static PlugRtHost, &'static Client) {
 // ---- Bundled ----------------------------------------------------------------
 
 #[switchy_async::test]
+async fn bundled_sleeps_past_the_clock_range_wait_for_a_far_future() {
+    let sleep = super::time::sleep(Duration::MAX);
+    assert!(!sleep.is_elapsed());
+    assert!(sleep.deadline() > super::time::Instant::now() + Duration::from_secs(86_400));
+    assert_eq!(
+        super::time::timeout(Duration::MAX, async { 1 }).await,
+        Ok(1)
+    );
+}
+
+#[switchy_async::test]
+async fn bundled_timers_in_a_scope_run_on_its_virtual_clock() {
+    const HOUR: Duration = Duration::from_secs(3_600);
+    let clock = super::clock::VirtualClock::new();
+    let tasks = BackgroundTasks::new().with_clock(Some(clock.clone()));
+    let slept = switchy_async::task::spawn(tasks.scoped(async {
+        let start = super::time::Instant::now();
+        super::time::sleep(HOUR).await;
+        let mut interval = super::time::interval(HOUR);
+        interval.tick().await;
+        interval.tick().await;
+        start.elapsed()
+    }));
+    for _ in 0..2 {
+        switchy_async::time::timeout(HANG_GUARD, clock.wait_for_timers(1))
+            .await
+            .unwrap();
+        assert_eq!(clock.advance_to_next(), Some(HOUR));
+    }
+    assert_eq!(
+        switchy_async::time::timeout(HANG_GUARD, slept)
+            .await
+            .unwrap()
+            .unwrap(),
+        2 * HOUR
+    );
+    // Outside the scope the real clock runs.
+    assert!(super::time::Instant::now().elapsed() < HOUR);
+}
+
+#[switchy_async::test]
 async fn bundled_spawn_timer_and_wake_without_repolling() {
     let tasks = BackgroundTasks::new();
     let (sender, receiver) = switchy_async::sync::oneshot::channel::<u32>();
@@ -116,7 +157,7 @@ async fn bundled_panics_are_contained_and_blocking_jobs_are_owned() {
     assert_eq!(tasks.blocking_names(), vec!["io".to_string()]);
     release.send(()).unwrap();
     assert!(job.await.unwrap());
-    let deadline = super::time::Instant::now() + HANG_GUARD;
+    let deadline = switchy_async::time::Instant::now() + HANG_GUARD;
     tasks.shutdown_until(deadline, None).await.unwrap();
     assert!(tasks.blocking_names().is_empty());
 }

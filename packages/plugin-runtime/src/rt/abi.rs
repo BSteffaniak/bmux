@@ -353,6 +353,15 @@ pub struct PlugRtV1 {
     pub log_span_exit: unsafe extern "C" fn(*const c_void, u64),
     /// The library dropped its last handle to span `id`.
     pub log_span_close: unsafe extern "C" fn(*const c_void, u64),
+    /// Nanoseconds on the clock of instance scope `scope` (`rt::time`; see
+    /// `rt::clock`), on `now_ns`'s origin: the virtual clock the host bound
+    /// to the scope's activation, else (and for scope 0) the host's
+    /// monotonic runtime clock, as `now_ns`.
+    pub clock_now_ns: unsafe extern "C" fn(*const c_void, u64) -> u64,
+    /// A timer firing at `nanos` on the clock of instance scope `scope` (as
+    /// `clock_now_ns` picks it); otherwise as `timer_new`. The timer keeps
+    /// that clock: `timer_reset`, `timer_poll` and `timer_drop` serve it.
+    pub clock_timer_new: unsafe extern "C" fn(*const c_void, u64, u64, *mut u64) -> RtStatus,
 }
 // SAFETY: the table is immutable after installation and its functions are
 // thread-safe; `host` is only interpreted by the host.

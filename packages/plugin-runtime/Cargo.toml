@@ -60,9 +60,11 @@ dylib-tokio = []
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
 # The pane runtime simulation runs the shutdown progress tracker and plug-rt's bundled
-# tasks, blocking work and timers (the simulated runtime behind them).
+# tasks, blocking work and timers (the simulated runtime behind them; the timers' check for
+# a test host's virtual clock, which a run never creates).
 only = [
     "shutdown_progress.rs",
+    "rt/clock.rs",
     "rt/mod.rs",
     "rt/scope.rs",
     "rt/task.rs",

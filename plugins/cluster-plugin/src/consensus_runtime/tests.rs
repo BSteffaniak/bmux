@@ -224,7 +224,7 @@ async fn a_follower_waits_for_the_next_leader_and_gives_up_without_a_quorum() {
     let seen = nodes[1].status();
     assert_eq!(seen.leader, Some(ids[0]));
     network.isolate(ids[0]);
-    let deadline = tokio::time::Instant::now() + HANG_GUARD;
+    let deadline = bmux_plugin_sdk::rt::time::Instant::now() + HANG_GUARD;
     assert!(nodes[1].await_new_leader(&seen, deadline).await);
     let elected = nodes[1].status();
     assert!(
@@ -236,7 +236,7 @@ async fn a_follower_waits_for_the_next_leader_and_gives_up_without_a_quorum() {
     let seen = nodes[1].status();
     network.isolate(ids[1]);
     network.isolate(ids[2]);
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    let deadline = bmux_plugin_sdk::rt::time::Instant::now() + Duration::from_millis(500);
     assert!(!nodes[1].await_new_leader(&seen, deadline).await);
     for node in &nodes {
         node.shutdown().await.unwrap();

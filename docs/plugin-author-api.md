@@ -417,6 +417,43 @@ async fn watcher_contract() {
   its contributions. `shutdown()` deactivates in reverse order and fails if
   an activation left tasks behind.
 
+### Virtual time
+
+`TestHost::new(mode).virtual_clock()` puts the `rt::time` of the plugins it
+loads afterwards on a clock the test moves, in both modes: their
+`Instant::now()` stands still, and their sleeps, intervals and timeouts fire
+only when the test advances it. A test never waits out a plugin's timer:
+
+```rust
+let host = TestHost::new(mode).virtual_clock().load(plugin).await?;
+host.wait_for_timers(1).await?; // the plugin reached its timer
+host.advance(Duration::from_secs(60))?; // or advance_to_next_timer()
+// then wait for what the woken task does (an event, its next timer)
+```
+
+- `advance(d)` moves the clock in one jump, as Tokio's paused clock does:
+  every timer it reaches fires in deadline order and its task is woken;
+  timers due at the same new time complete together. The woken tasks run
+  afterwards on the host's runtime, so wait for their effect, never for time.
+  `advance_to_next_timer()` jumps to the earliest waiting deadline and returns
+  how far it moved. `wait_for_timers(n)` waits until plugins wait on at least
+  `n` timers; `clock()` reads the clock (`elapsed()`, `pending_timers()`).
+- The clock belongs to the plugins' activation scopes (`rt::clock`): plugin
+  code reads it while the host polls it (activation, commands, services,
+  extension calls) and in tasks it spawns through plug-rt. Bundled, `rt::time`
+  finds it through the entered scope; in a dylib, the host resolves the
+  instance handle the table call names (`clock_now_ns`, `clock_timer_new`).
+  Everything else keeps real time: the host (call deadlines, teardown), the
+  test's own waits, `switchy_async::time` used directly (in both modes), and
+  a provider the test calls through `client()`'s bundled direct path, which
+  runs in the test's own task (call it through `remote()` to put its handler
+  on the clock).
+- Activation, deactivation and shutdown steps that sleep wait for the test
+  too: advance the clock alongside them, or keep such plugins on the real
+  clock.
+- Production never creates a virtual clock. `rt::time` then reads the real
+  clock after one load of a process-wide count of virtual clocks.
+
 ## Host-declared extension points
 
 The framework lets a host program declare extension points and plugins
@@ -558,7 +595,10 @@ switchy_async` under the cfg). A plugin whose image runs on Tokio by design
   with no host IO check), so host behaviour does not change. Inside a dynamic
   plugin they are plug-rt: tasks join the calling instance's scope, and
   sockets are host IO, checked against what the plugin declared.
-- `rt::time` is the runtime's own timers in hosts and bundled builds.
+- `rt::time` is the runtime's own timers in hosts and bundled builds,
+  behind plug-rt's own types (a test host's virtual clock replaces them in
+  its plugins' scopes): hand its instants and timers to nothing but
+  `rt::time` (and plain `Future` combinators).
 - Plugin code itself uses `rt::spawn` and `rt::net`; a guardrail keeps
   `rt::linked` out of plugin crates, since bundled it would skip the host IO
   check.
@@ -861,14 +901,6 @@ component roles from the same package.
   no presentations either: the embedder's bindings carry no activation binder
   for kept instances. Attachments that own their frontends (every one the CLI
   and the native hosts start) keep them.
-- `TestHost` has no virtual clock. Plugins use the real plug-rt timers, and
-  tests wait with bounded polls. A test-driven clock is not tractable without
-  changing production timing: bundled plug-rt time *is* Tokio's (the
-  `rt::time` types are re-exports, so plugins can hand them to Tokio APIs),
-  and Tokio's paused clock only works on a current-thread runtime, while a
-  dylib's table is bound once per process to TestHost's shared multi-thread
-  host runtime. Virtualizing it means wrapper time types in bundled builds
-  and a clock indirection behind the host table's `now_ns`/timer entries.
 - `block_in_place` and private executors have no plug-rt equivalent by
   design: synchronous work goes to `rt::spawn_blocking` (or
   `HostAsyncHandle::run_blocking`), and bodies awaiting it become async.
