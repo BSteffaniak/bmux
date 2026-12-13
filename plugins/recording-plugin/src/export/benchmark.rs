@@ -209,7 +209,8 @@ pub(super) fn write_recording(directory: &std::path::Path, events: &[DisplayTrac
     std::fs::write(display_track_path(directory, Uuid::nil()), bytes).unwrap();
 }
 
-/// Peak resident set size of this process in bytes.
+/// Peak resident set size of this process in bytes (0 where unmeasured).
+#[cfg(unix)]
 #[allow(clippy::cast_sign_loss)] // ru_maxrss is never negative.
 fn peak_rss_bytes() -> u64 {
     // SAFETY: getrusage only writes the zeroed struct it is given.
@@ -225,6 +226,12 @@ fn peak_rss_bytes() -> u64 {
     } else {
         max * 1024
     }
+}
+
+/// Peak resident set size of this process in bytes (0 where unmeasured).
+#[cfg(not(unix))]
+const fn peak_rss_bytes() -> u64 {
+    0
 }
 
 /// `BMUX_EXPORT_BENCH_SCALE` (percent of logical pixels; default 100).

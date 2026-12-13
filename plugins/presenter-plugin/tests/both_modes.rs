@@ -8,7 +8,7 @@
 //! pool. Stopping it settles the owner and lets the instance retire.
 
 use bmux_test_support::wait::HANG_GUARD;
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use bmux_plugin_sdk::author;
 use bmux_plugin_test::{Mode, TestHost, both_modes};
@@ -325,8 +325,12 @@ async fn retirement_waits_for_managed_hosts_to_stop() {
 // into: the host's own in a bundled build, plug-rt inside the dynamic library.
 // They run until interrupted, as Ctrl-C stops them from a terminal.
 
+#[cfg(unix)]
 use bmux_test_support::wait::HANG_GUARD as DEADLINE;
+#[cfg(unix)]
+use std::sync::Arc;
 
+#[cfg(unix)] // Only the standalone commands use it; they stop on SIGINT.
 /// A loopback port nothing listens on right now.
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -335,6 +339,7 @@ fn free_port() -> u16 {
         .port()
 }
 
+#[cfg(unix)] // Only the standalone commands use it; they stop on SIGINT.
 /// A private (0600) file, as credentials and TLS keys must be.
 fn private_file(path: &std::path::Path, contents: &[u8]) {
     std::fs::write(path, contents).expect("write a private file");
@@ -346,6 +351,7 @@ fn private_file(path: &std::path::Path, contents: &[u8]) {
     }
 }
 
+#[cfg(unix)] // Only the standalone commands use it; they stop on SIGINT.
 /// Run one standalone command, checking it with `check` while it runs, then
 /// interrupt it until it returns. The test keeps its own interrupt listener,
 /// so an interrupt raised before the command listens is ignored.
@@ -387,6 +393,7 @@ where
     Ok(())
 }
 
+#[cfg(unix)] // Only the standalone commands use it; they stop on SIGINT.
 /// Browser assets the web host serves (it checks only their presence, size
 /// and WebAssembly headers).
 fn browser_assets(dir: &std::path::Path) -> std::path::PathBuf {
@@ -411,6 +418,7 @@ fn browser_assets(dir: &std::path::Path) -> std::path::PathBuf {
     assets
 }
 
+#[cfg(unix)] // Only the standalone commands use it; they stop on SIGINT.
 /// One HTTP/1.1 GET against the loopback browser host.
 async fn http_get(port: u16, path: &str) -> std::io::Result<String> {
     use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
@@ -431,6 +439,7 @@ async fn http_get(port: u16, path: &str) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&response).into_owned())
 }
 
+#[cfg(unix)] // Only the standalone commands use it; they stop on SIGINT.
 /// The audience deck a browser document carries (its `content` bytes).
 fn published_deck(response: &str) -> Option<String> {
     let (_, body) = response.split_once("\r\n\r\n")?;
@@ -443,6 +452,7 @@ fn published_deck(response: &str) -> Option<String> {
     String::from_utf8(content).ok()
 }
 
+#[cfg(unix)] // Only the standalone commands use it; they stop on SIGINT.
 /// `present play --web-only`: headless playback publishes the deck to a
 /// browser host served by the web host library.
 async fn headless_play(mode: Mode) -> author::Result<()> {
@@ -492,6 +502,7 @@ async fn headless_play(mode: Mode) -> author::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)] // Only the standalone commands use it; they stop on SIGINT.
 /// A participant of a standalone TLS host, authenticated as the presenter
 /// (with a credential) or as public audience.
 async fn participant(
@@ -530,6 +541,7 @@ async fn participant(
     }
 }
 
+#[cfg(unix)] // Only the standalone commands use it; they stop on SIGINT.
 async fn snapshot(
     client: &mut bmux_presenter_runtime::transport::Client,
 ) -> author::Result<bmux_presenter_runtime::protocol::Snapshot> {
@@ -544,6 +556,7 @@ async fn snapshot(
     }
 }
 
+#[cfg(unix)] // Only the standalone commands use it; they stop on SIGINT.
 /// `present host`: a standalone TLS host the presenter navigates and an
 /// audience participant follows, over the TLS transport.
 async fn tls_host(mode: Mode) -> author::Result<()> {
@@ -629,7 +642,9 @@ async fn tls_host(mode: Mode) -> author::Result<()> {
 }
 
 /// Both commands in one test: interrupts are process-wide, so they must not
-/// overlap another command that stops on one.
+/// overlap another command that stops on one. Unix only: the test interrupts
+/// them with SIGINT.
+#[cfg(unix)]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standalone_play_and_tls_host_in_both_modes() {
     both_modes(|mode| async move {

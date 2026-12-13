@@ -1715,6 +1715,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn identity(pane: u128, pid: Option<u32>) -> bmux_pane_runtime_state::PaneProcessIdentity {
         bmux_pane_runtime_state::PaneProcessIdentity {
             session_id: bmux_session_models::SessionId(switchy_uuid::Uuid::from_u128(1)),

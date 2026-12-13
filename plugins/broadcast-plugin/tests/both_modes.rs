@@ -6,6 +6,9 @@
 //! terminal through a real child process and private Unix rendezvous, and
 //! finally retires the instance with a publication still live, which tells
 //! the relay it stopped.
+//!
+//! Unix only: the terminal rendezvous is a private Unix socket.
+#![cfg(unix)]
 use bmux_broadcast_plugin_api::{
     broadcast_control_v1, broadcast_diagnostics_v1, broadcast_output_v1, broadcast_turnkey_v1,
 };
@@ -262,7 +265,6 @@ where
     }
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn publication_lifecycle_runs_on_plug_rt_in_both_modes() {
     both_modes(|mode| async move {
