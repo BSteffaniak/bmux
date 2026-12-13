@@ -12,6 +12,7 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_cli_args = { workspace = true }
+bmux_cli_output = { workspace = true }
 bmux_client = { workspace = true }
 bmux_config = { workspace = true }
 bmux_connections_admin = { workspace = true }
@@ -46,6 +47,7 @@ url = { workspace = true, features = ["std"] }
 dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
+    "bmux_cli_output/fail-on-warnings",
     "bmux_client/fail-on-warnings",
     "bmux_config/fail-on-warnings",
     "bmux_connections_plugin_api/fail-on-warnings",

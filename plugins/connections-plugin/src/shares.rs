@@ -137,7 +137,7 @@ impl Shares {
                         .last_error
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(format!("{error:#}"));
+                        Some(bmux_cli_output::printable_line(&format!("{error:#}")).into_owned());
                 }
             }
             if relay.published().is_empty() {
@@ -231,10 +231,13 @@ impl Shares {
                 if relay.published().is_empty() {
                     session.close();
                 }
-                Err(ShareError::Refused { reason })
+                // The relay's own words: printed by whoever asked.
+                Err(ShareError::Refused {
+                    reason: bmux_cli_output::printable_line(&reason).into_owned(),
+                })
             }
             Err(error) => Err(ShareError::Unreachable {
-                reason: format!("{error:#}"),
+                reason: bmux_cli_output::printable_line(&format!("{error:#}")).into_owned(),
             }),
         }
     }

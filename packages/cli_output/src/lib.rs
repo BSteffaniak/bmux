@@ -200,9 +200,67 @@ fn aligned_cell(cell: &str, width: usize, align: TableAlign) -> String {
     }
 }
 
+/// `text` made safe to write to a real terminal.
+///
+/// Control characters a terminal would act on (C0 such as ESC, DEL, C1) and
+/// bidirectional overrides that reorder what is shown become U+FFFD. Line
+/// feeds and tabs are kept, so multi-line messages still read as written.
+///
+/// Use it for any text another machine chose (a host's error or status, a
+/// relay's refusal) before printing it: unfiltered, such text can set the
+/// clipboard (OSC 52), forge links or screen contents, or send queries.
+#[must_use]
+pub fn printable(text: &str) -> std::borrow::Cow<'_, str> {
+    sanitize(text, |ch| match ch {
+        '\n' | '\t' => Some(ch),
+        _ => None,
+    })
+}
+
+/// [`printable`] for one row of a display: line breaks and tabs become spaces.
+#[must_use]
+pub fn printable_line(text: &str) -> std::borrow::Cow<'_, str> {
+    sanitize(text, |ch| match ch {
+        '\n' | '\t' | '\r' => Some(' '),
+        _ => None,
+    })
+}
+
+const fn unsafe_for_terminal(ch: char) -> bool {
+    matches!(
+        ch,
+        '\0'..='\x1f'
+            | '\x7f'..='\u{9f}'
+            | '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn sanitize(text: &str, keep: impl Fn(char) -> Option<char>) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(unsafe_for_terminal) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(
+        text.chars()
+            .map(|ch| {
+                if unsafe_for_terminal(ch) {
+                    keep(ch).unwrap_or('\u{fffd}')
+                } else {
+                    ch
+                }
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Table, TableAlign, TableColumn, write_table, write_table_fmt};
+    use super::{
+        Table, TableAlign, TableColumn, printable, printable_line, write_table, write_table_fmt,
+    };
 
     #[test]
     fn writes_left_aligned_table_to_io_writer() {
@@ -236,5 +294,27 @@ mod tests {
         write_table(&mut out, &table).expect("table should write");
         let text = String::from_utf8(out).expect("output should be utf8");
         assert_eq!(text, "ONE TWO\n");
+    }
+
+    #[test]
+    fn printable_neutralizes_terminal_controls() {
+        assert!(matches!(
+            printable("plain text — ✓"),
+            std::borrow::Cow::Borrowed("plain text — ✓")
+        ));
+        assert_eq!(
+            printable("denied\x1b]52;c;ZXZpbA==\x07 now"),
+            "denied\u{fffd}]52;c;ZXZpbA==\u{fffd} now"
+        );
+        assert_eq!(printable("a\u{9b}31mb\x7f"), "a\u{fffd}31mb\u{fffd}");
+        assert_eq!(printable("x\u{202e}gnp.exe"), "x\u{fffd}gnp.exe");
+        assert_eq!(
+            printable("line one\n\tline two\r"),
+            "line one\n\tline two\u{fffd}"
+        );
+        assert_eq!(
+            printable_line("one\ntwo\tthree\x1b[2J"),
+            "one two three\u{fffd}[2J"
+        );
     }
 }

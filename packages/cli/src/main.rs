@@ -44,7 +44,11 @@ fn main() -> ExitCode {
     let exit_code = match result {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("bmux error: {error:#}");
+            // Errors can carry text a remote host or relay chose.
+            eprintln!(
+                "bmux error: {}",
+                bmux_cli_output::printable(&format!("{error:#}"))
+            );
             ExitCode::from(1)
         }
     };

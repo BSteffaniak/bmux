@@ -204,10 +204,14 @@ impl ConnectionBanner {
 pub const GONE_MESSAGE: &str = "session no longer exists — attach ended";
 
 /// `text` cut or padded to exactly `cols` cells (one per character: the
-/// banner's own text is narrow).
+/// banner's own text is narrow). Controls are neutralized first: rows are
+/// written straight to the terminal and may carry a host's words.
 fn fit(text: &str, cols: u16) -> String {
     let cols = usize::from(cols);
-    let mut row: String = text.chars().take(cols).collect();
+    let mut row: String = bmux_cli_output::printable_line(text)
+        .chars()
+        .take(cols)
+        .collect();
     let used = row.chars().count();
     row.extend(std::iter::repeat_n(' ', cols.saturating_sub(used)));
     row

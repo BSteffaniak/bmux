@@ -62,7 +62,11 @@ pub async fn open(
         Ok(forwarded) => forwarded,
         Err(Refusal::NotFound) => return Err(TunnelError::NotFound),
         Err(Refusal::Forbidden) => return Err(TunnelError::Forbidden),
-        Err(Refusal::Unavailable(reason)) => return Err(TunnelError::Unavailable { reason }),
+        Err(Refusal::Unavailable(reason)) => {
+            return Err(TunnelError::Unavailable {
+                reason: remote_text(&reason),
+            });
+        }
         Err(Refusal::Busy) => {
             return Err(TunnelError::Unavailable {
                 reason: "the host is serving as many forwarded streams as it allows".to_owned(),
@@ -71,7 +75,7 @@ pub async fn open(
         // An application's own refusal, which bmux hosts never send.
         Err(refusal) => {
             return Err(TunnelError::Unavailable {
-                reason: refusal.to_string(),
+                reason: remote_text(&refusal.to_string()),
             });
         }
     };
@@ -91,4 +95,9 @@ pub async fn open(
         }),
         datagrams,
     })
+}
+
+/// Text the host chose, safe for the terminal it is eventually printed to.
+fn remote_text(text: &str) -> String {
+    bmux_cli_output::printable_line(text).into_owned()
 }

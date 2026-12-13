@@ -278,7 +278,11 @@ impl AttachLinkHealth {
     pub fn note_resync_rejected(&mut self, reason: String) {
         self.consecutive_rejected_resyncs = self.consecutive_rejected_resyncs.saturating_add(1);
         if self.consecutive_rejected_resyncs >= Self::STALL_AFTER_REJECTED_RESYNCS {
-            self.stalled = Some(reason);
+            // A host's words, painted straight onto the terminal by the banner.
+            self.stalled = Some(match bmux_cli_output::printable_line(&reason) {
+                std::borrow::Cow::Borrowed(_) => reason,
+                std::borrow::Cow::Owned(clean) => clean,
+            });
         }
     }
 
@@ -1993,7 +1997,13 @@ impl AttachViewState {
         _now: Instant,
         ttl: Duration,
     ) {
-        self.transient_status = Some(message.into());
+        // Status text may be a host's (an error it returned): never let it
+        // reach the terminal as control sequences.
+        let message = message.into();
+        self.transient_status = Some(match bmux_cli_output::printable_line(&message) {
+            std::borrow::Cow::Borrowed(_) => message,
+            std::borrow::Cow::Owned(clean) => clean,
+        });
         self.transient_status_until = None;
         self.transient_status_ttl = Some(ttl);
     }
