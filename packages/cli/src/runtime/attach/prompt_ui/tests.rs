@@ -293,7 +293,7 @@ fn small_terminal_scrolls_form_body_and_keeps_footer() {
     let mut state = open(cut_recording_form());
     let rows = overlay_rows(&mut state, 60, 16, false);
     assert!(
-        rows.iter().any(|row| row.ends_with("█ │")),
+        rows.iter().any(|row| row.ends_with("┃ │")),
         "scrollbar thumb"
     );
     assert!(rows.iter().any(|row| row.contains("[ Export ] [ Cancel ]")));
@@ -869,7 +869,7 @@ fn command_palette_renders_scrollbar_for_long_results() {
         .expect("palette should render");
 
     assert!(render.ops.iter().any(|op| {
-        matches!(op, bmux_plugin::RenderOp::TextRun { text, .. } if text.contains('█'))
+        matches!(op, bmux_plugin::RenderOp::TextRun { text, .. } if text.contains('┃'))
     }));
 }
 
@@ -982,7 +982,7 @@ fn command_palette_scrollbar_uses_wrapped_row_extent() {
     assert!(*viewport_height > 1);
     assert!(list.total_height() > *viewport_height);
     assert!(render.ops.iter().any(|op| {
-        matches!(op, bmux_plugin::RenderOp::TextRun { text, .. } if text.contains('█'))
+        matches!(op, bmux_plugin::RenderOp::TextRun { text, .. } if text.contains('┃'))
     }));
 }
 

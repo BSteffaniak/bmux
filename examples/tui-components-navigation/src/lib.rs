@@ -1340,7 +1340,7 @@ mod tests {
         assert!(rendered.contains("Delegated line zero"));
         assert!(rendered.contains("Name"));
         assert!(rendered.contains("75%"));
-        assert!(rendered.contains("█"));
+        assert!(rendered.contains("┃"));
         assert!(rendered.contains("TextView wraps"));
         assert!(rendered.contains("enter select"));
         assert!(rendered.contains("ready"));

@@ -3009,7 +3009,9 @@ const fn scrollbar_policy(
 ) -> bmux_tui_components::scrollbar::ScrollbarPolicy {
     use bmux_tui_components::scrollbar::ScrollbarPolicy;
     if wide {
-        return ScrollbarPolicy::vertical();
+        // The full-width thumb is the grab target while the sidebar is in use, so it is
+        // named here rather than taken from the framework's (slimmer) default.
+        return ScrollbarPolicy::vertical().symbols("│", "│", "█", "│");
     }
     // The column faces the panes on the sidebar's far side.
     let (track, thumb) = match placement {
