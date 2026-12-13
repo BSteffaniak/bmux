@@ -1502,11 +1502,17 @@ fn export_recording_gif(
         .with_context(|| format!("failed opening export output {}", output_path.display()))?;
     // Only each frame's changed rectangle is written, with exact palettes
     // wherever its colours fit; identical frames extend the one before.
+    // Frames are palettized and compressed on a few threads; the bytes are the
+    // same for any count.
+    let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(4));
     let mut encoder = AnimationEncoder::new(
         io::BufWriter::new(file),
         width,
         height,
-        AnimationOptions::default(),
+        AnimationOptions {
+            threads,
+            ..AnimationOptions::default()
+        },
     )
     .context("failed creating gif encoder")?;
 

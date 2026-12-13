@@ -16,6 +16,7 @@ mod lzw;
 mod neuquant;
 #[cfg(test)]
 mod properties;
+pub mod quantize;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +24,7 @@ pub use anim::{AnimationEncoder, AnimationOptions, PaletteMode, Rect};
 pub use compose::{ComposedFrame, Compositor};
 pub use decode::Decoder;
 pub use encode::{EncodeError, Encoder, IndexedFrame, Repeat};
+pub use quantize::{Dither, Quantizer};
 
 /// The customary bound on each decoded frame buffer (and on metadata).
 pub const DEFAULT_MEMORY_LIMIT: u64 = 50_000_000;

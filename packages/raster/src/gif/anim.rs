@@ -15,7 +15,7 @@
 use std::io::Write;
 
 use super::encode::{EncodeError, Encoder, Repeat, min_code_size};
-use super::neuquant::NeuQuant;
+use super::quantize::{ColorMap, Dither, Quantizer};
 use super::{Disposal, FrameInfo, lzw};
 
 /// A rectangle of the logical screen, in pixels.
@@ -145,12 +145,16 @@ impl Bounds {
 pub enum PaletteMode {
     /// A palette per frame, holding only the colours that frame draws: exact
     /// whenever they number at most 256 (255 when the frame also keeps pixels
-    /// of the previous one), otherwise trained with NeuQuant on every
-    /// `sample_factor`-th drawn pixel (1 to 30; 1 is best, 10 a good compromise).
-    PerFrame { sample_factor: i32 },
+    /// of the previous one); otherwise built by `quantizer` and applied with
+    /// `dither`.
+    PerFrame {
+        quantizer: Quantizer,
+        dither: Dither,
+    },
     /// One global palette for every frame: RGB triples, at most 255 colours (the
-    /// next index is transparency). Each pixel takes its nearest entry.
-    Global(Vec<u8>),
+    /// next index is transparency). Each pixel takes its nearest entry, with
+    /// `dither`.
+    Global { palette: Vec<u8>, dither: Dither },
 }
 
 /// How an [`AnimationEncoder`] writes frames.
@@ -171,16 +175,24 @@ pub struct AnimationOptions {
     /// which compresses better when changes are scattered, as in scrolling
     /// text. 1 leaves every unchanged pixel transparent.
     pub min_keep_run: u16,
+    /// Threads palettizing and compressing frames (0 or 1: the caller's). The
+    /// output is the same for every count; more threads hold a few more
+    /// frames before writing them.
+    pub threads: usize,
 }
 
 impl Default for AnimationOptions {
     fn default() -> Self {
         Self {
             repeat: Repeat::Infinite,
-            palette: PaletteMode::PerFrame { sample_factor: 10 },
+            palette: PaletteMode::PerFrame {
+                quantizer: Quantizer::Wu,
+                dither: Dither::None,
+            },
             deltas: true,
             merge_duplicates: true,
             min_keep_run: 8,
+            threads: 1,
         }
     }
 }
@@ -222,13 +234,16 @@ pub struct AnimationEncoder<W: Write> {
     width: u16,
     height: u16,
     options: AnimationOptions,
-    global: Option<GlobalPalette>,
+    /// The global palette's colour map.
+    global: Option<ColorMap>,
     /// The previous frame (one-bit alpha), all transparent before the first.
     previous: Vec<u32>,
     /// The frame being added; equal to `previous` outside its changes.
     current: Vec<u32>,
     started: bool,
     pending: Option<Pending>,
+    /// Frames final but not yet compressed (several when threads share the work).
+    ready: Vec<Pending>,
     scratch: Scratch,
 }
 
@@ -245,19 +260,33 @@ impl<W: Write> AnimationEncoder<W> {
         height: u16,
         options: AnimationOptions,
     ) -> Result<Self, EncodeError> {
+        let mut header_palette = Vec::new();
         let global = match &options.palette {
-            PaletteMode::PerFrame { sample_factor } => {
-                if !(1..=30).contains(sample_factor) {
+            PaletteMode::PerFrame { quantizer, .. } => {
+                if let Quantizer::NeuQuant { sample_factor } = quantizer
+                    && !(1..=30).contains(sample_factor)
+                {
                     return Err(EncodeError::InvalidInput(
                         "the sample factor must be between 1 and 30",
                     ));
                 }
                 None
             }
-            PaletteMode::Global(palette) => Some(GlobalPalette::new(palette)?),
+            PaletteMode::Global { palette, .. } => {
+                let colors = palette.as_chunks::<3>().0;
+                if colors.len() > 255 {
+                    return Err(EncodeError::TooManyColors);
+                }
+                if colors.is_empty() {
+                    return Err(EncodeError::MissingPalette);
+                }
+                header_palette = colors.concat();
+                // The index after the colours is transparency.
+                header_palette.extend_from_slice(&[0, 0, 0]);
+                Some(ColorMap::new(colors))
+            }
         };
-        let header_palette = global.as_ref().map_or(&[][..], |global| &global.table);
-        let mut encoder = Encoder::new(writer, width, height, header_palette)?;
+        let mut encoder = Encoder::new(writer, width, height, &header_palette)?;
         encoder.set_repeat(options.repeat)?;
         let pixels = usize::from(width) * usize::from(height);
         let canvas = || -> Result<Vec<u32>, EncodeError> {
@@ -278,6 +307,7 @@ impl<W: Write> AnimationEncoder<W> {
             options,
             started: false,
             pending: None,
+            ready: Vec::new(),
             scratch: Scratch::default(),
         })
     }
@@ -329,8 +359,9 @@ impl<W: Write> AnimationEncoder<W> {
     /// Returns an error if writing fails.
     pub fn finish(mut self) -> Result<W, EncodeError> {
         if let Some(pending) = self.pending.take() {
-            self.write(pending)?;
+            self.ready.push(pending);
         }
+        self.flush_ready()?;
         self.encoder.finish()
     }
 
@@ -537,15 +568,67 @@ impl<W: Write> AnimationEncoder<W> {
         }
     }
 
-    /// Palettize, compress and write a frame.
+    /// Queue a final frame; compress and write the queue once it is full.
     fn write(&mut self, pending: Pending) -> Result<(), EncodeError> {
-        let encoded = encode_pixels(
-            &pending.pixels,
-            &self.options.palette,
-            self.global.as_mut(),
-            &mut self.scratch,
-        );
-        self.emit(&pending, &encoded)
+        self.ready.push(pending);
+        // One frame per thread at a time keeps memory near the single-threaded case.
+        let batch = self.options.threads.max(1);
+        if self.ready.len() >= batch {
+            self.flush_ready()?;
+        }
+        Ok(())
+    }
+
+    /// Palettize and compress the queued frames (in parallel when asked), then
+    /// write them in order.
+    fn flush_ready(&mut self) -> Result<(), EncodeError> {
+        let ready = core::mem::take(&mut self.ready);
+        let threads = self.options.threads.min(ready.len());
+        let encoded: Vec<Encoded> = if threads <= 1 {
+            ready
+                .iter()
+                .map(|pending| {
+                    encode_frame(
+                        pending,
+                        &self.options.palette,
+                        self.global.as_mut(),
+                        &mut self.scratch,
+                    )
+                })
+                .collect()
+        } else {
+            let mode = &self.options.palette;
+            let global = self.global.as_ref();
+            let per_thread = ready.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = ready
+                    .chunks(per_thread)
+                    .map(|chunk| {
+                        let mut global = global.cloned();
+                        scope.spawn(move || {
+                            let mut scratch = Scratch::default();
+                            chunk
+                                .iter()
+                                .map(|pending| {
+                                    encode_frame(pending, mode, global.as_mut(), &mut scratch)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                workers
+                    .into_iter()
+                    .flat_map(|worker| worker.join().unwrap_or_default())
+                    .collect()
+            })
+        };
+        if encoded.len() != ready.len() {
+            return Err(EncodeError::InvalidInput("a worker thread panicked"));
+        }
+        for (pending, encoded) in ready.into_iter().zip(encoded) {
+            self.emit(&pending, &encoded)?;
+        }
+        Ok(())
     }
 
     /// Write a compressed frame, splitting delays beyond u16.
@@ -646,6 +729,7 @@ fn copy_rect(canvas: &[u32], width: u16, rect: Rect, out: &mut Vec<u32>) {
 }
 
 /// A frame's palette, transparent index and compressed indices.
+#[derive(Default)]
 struct Encoded {
     palette: Option<Vec<u8>>,
     transparent: Option<u8>,
@@ -661,36 +745,23 @@ struct Scratch {
     lzw: lzw::FullEncoder,
 }
 
-fn encode_pixels(
-    pixels: &[u32],
+fn encode_frame(
+    pending: &Pending,
     mode: &PaletteMode,
-    global: Option<&mut GlobalPalette>,
+    global: Option<&mut ColorMap>,
     scratch: &mut Scratch,
 ) -> Encoded {
+    let pixels = &pending.pixels;
+    let width = usize::from(pending.rect.width);
     let keeps = pixels.contains(&TRANSPARENT);
     let indices = &mut scratch.indices;
-    indices.clear();
-    indices.reserve(pixels.len());
     let (palette, transparent) = match (mode, global) {
-        (_, Some(global)) => {
-            let transparent = global.transparent;
-            let mut last = None;
-            indices.extend(pixels.iter().map(|&pixel| {
-                if pixel == TRANSPARENT {
-                    return transparent;
-                }
-                match last {
-                    Some((color, index)) if color == pixel => index,
-                    _ => {
-                        let index = global.index_of(pixel);
-                        last = Some((pixel, index));
-                        index
-                    }
-                }
-            }));
+        (PaletteMode::Global { dither, .. }, Some(map)) => {
+            let transparent = u8::try_from(map.palette().len()).unwrap_or(u8::MAX);
+            map.map(pixels, width, *dither, transparent, indices);
             (None, keeps.then_some(transparent))
         }
-        (PaletteMode::PerFrame { sample_factor }, None) => {
+        (PaletteMode::PerFrame { quantizer, dither }, _) => {
             let limit = if keeps { 255 } else { 256 };
             let colors = &mut scratch.colors;
             if colors.collect(pixels, limit) {
@@ -705,6 +776,8 @@ fn encode_pixels(
                 if keeps {
                     palette.extend_from_slice(&[0, 0, 0]);
                 }
+                indices.clear();
+                indices.reserve(pixels.len());
                 let mut last = (TRANSPARENT, transparent);
                 indices.extend(pixels.iter().map(|&pixel| {
                     if pixel != last.0 {
@@ -714,26 +787,17 @@ fn encode_pixels(
                 }));
                 (Some(palette), keeps.then_some(transparent))
             } else {
-                let opaque: Vec<u8> = pixels
-                    .iter()
-                    .filter(|&&pixel| pixel != TRANSPARENT)
-                    .flat_map(|pixel| pixel.to_le_bytes())
-                    .collect();
-                let quant = NeuQuant::new(*sample_factor, limit, &opaque);
-                let transparent = 255;
-                let mut memo = Memo::new();
-                indices.extend(pixels.iter().map(|&pixel| {
-                    if pixel == TRANSPARENT {
-                        return transparent;
-                    }
-                    memo.get_or_insert(pixel, || {
-                        u8::try_from(quant.index_of(pixel.to_le_bytes())).unwrap_or(0)
-                    })
-                }));
-                (Some(quant.color_map_rgb()), keeps.then_some(transparent))
+                let colors = quantizer.palette(pixels, limit);
+                let transparent = u8::try_from(colors.len()).unwrap_or(u8::MAX);
+                ColorMap::new(&colors).map(pixels, width, *dither, transparent, indices);
+                let mut palette = colors.concat();
+                if keeps {
+                    palette.extend_from_slice(&[0, 0, 0]);
+                }
+                (Some(palette), keeps.then_some(transparent))
             }
         }
-        (PaletteMode::Global(_), None) => unreachable!("a global palette mode has its table"),
+        (PaletteMode::Global { .. }, None) => unreachable!("a global palette mode has its map"),
     };
     let min_code_size = min_code_size(indices);
     let mut data = Vec::with_capacity(indices.len() / 4 + 16);
@@ -749,7 +813,7 @@ fn encode_pixels(
 /// The distinct colours of a frame, up to a limit, with their palette indices.
 /// Open addressing over 512 slots keyed by the colour; zero marks a free slot,
 /// which is free to do because opaque colours are never zero.
-struct ColorSet {
+pub(super) struct ColorSet {
     slots: Box<[u32; Self::SLOTS]>,
     indices: Box<[u8; Self::SLOTS]>,
     colors: Vec<u32>,
@@ -773,7 +837,7 @@ impl ColorSet {
     }
 
     /// Collect the opaque colours of `pixels`; `false` once there are more than `limit`.
-    fn collect(&mut self, pixels: &[u32], limit: usize) -> bool {
+    pub(super) fn collect(&mut self, pixels: &[u32], limit: usize) -> bool {
         self.slots.fill(0);
         self.colors.clear();
         let mut last = TRANSPARENT;
@@ -806,7 +870,7 @@ impl ColorSet {
     }
 
     /// The colours in ascending (r, g, b) order, numbering them as palette indices.
-    fn sorted(&mut self) -> impl Iterator<Item = u32> + '_ {
+    pub(super) fn sorted(&mut self) -> impl Iterator<Item = u32> + '_ {
         let key = |color: &u32| {
             let [r, g, b, _] = color.to_le_bytes();
             u32::from_be_bytes([0, r, g, b])
@@ -832,81 +896,5 @@ impl ColorSet {
                 _ => slot = (slot + 1) % Self::SLOTS,
             }
         }
-    }
-}
-
-/// A direct-mapped cache of colour lookups.
-struct Memo {
-    keys: Vec<u32>,
-    values: Vec<u8>,
-}
-
-impl Memo {
-    const SLOTS: usize = 1 << 14;
-
-    fn new() -> Self {
-        Self {
-            keys: vec![TRANSPARENT; Self::SLOTS],
-            values: vec![0; Self::SLOTS],
-        }
-    }
-
-    fn get_or_insert(&mut self, color: u32, compute: impl FnOnce() -> u8) -> u8 {
-        let slot = (color.wrapping_mul(0x9e37_79b1) >> 18) as usize;
-        if self.keys[slot] == color {
-            return self.values[slot];
-        }
-        let value = compute();
-        self.keys[slot] = color;
-        self.values[slot] = value;
-        value
-    }
-}
-
-/// A fixed palette with the transparent index after its colours.
-struct GlobalPalette {
-    /// The table written in the header (with the transparent slot).
-    table: Vec<u8>,
-    colors: Vec<[u8; 3]>,
-    transparent: u8,
-    memo: Memo,
-}
-
-impl GlobalPalette {
-    fn new(palette: &[u8]) -> Result<Self, EncodeError> {
-        let colors: Vec<[u8; 3]> = palette.as_chunks::<3>().0.to_vec();
-        if colors.len() > 255 {
-            return Err(EncodeError::TooManyColors);
-        }
-        if colors.is_empty() {
-            return Err(EncodeError::MissingPalette);
-        }
-        let mut table = colors.concat();
-        table.extend_from_slice(&[0, 0, 0]);
-        Ok(Self {
-            table,
-            transparent: u8::try_from(colors.len()).unwrap_or(u8::MAX),
-            colors,
-            memo: Memo::new(),
-        })
-    }
-
-    /// The nearest entry by squared RGB distance; the first of equals.
-    fn index_of(&mut self, pixel: u32) -> u8 {
-        let colors = &self.colors;
-        self.memo.get_or_insert(pixel, || {
-            let [r, g, b, _] = pixel.to_le_bytes();
-            let mut best = (u32::MAX, 0);
-            for (index, color) in colors.iter().enumerate() {
-                let distance = [(r, color[0]), (g, color[1]), (b, color[2])]
-                    .iter()
-                    .map(|&(a, b)| u32::from(a.abs_diff(b)).pow(2))
-                    .sum::<u32>();
-                if distance < best.0 {
-                    best = (distance, index);
-                }
-            }
-            u8::try_from(best.1).unwrap_or(0)
-        })
     }
 }

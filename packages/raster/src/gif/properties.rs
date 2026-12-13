@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 
 use super::{
-    AnimationEncoder, AnimationOptions, Compositor, DEFAULT_MEMORY_LIMIT, PaletteMode, Rect,
-    Repeat, lzw,
+    AnimationEncoder, AnimationOptions, Compositor, DEFAULT_MEMORY_LIMIT, Dither, PaletteMode,
+    Quantizer, Rect, Repeat, lzw,
 };
 
 /// A deterministic xorshift stream.
@@ -200,11 +200,23 @@ fn options(rng: &mut Rng) -> AnimationOptions {
             Repeat::Finite(rng.below_u16(5))
         },
         palette: PaletteMode::PerFrame {
-            sample_factor: 1 + i32::try_from(rng.below(30)).unwrap(),
+            quantizer: if rng.below(2) == 0 {
+                Quantizer::Wu
+            } else {
+                Quantizer::NeuQuant {
+                    sample_factor: 1 + i32::try_from(rng.below(30)).unwrap(),
+                }
+            },
+            dither: [
+                Dither::None,
+                Dither::FloydSteinberg,
+                Dither::Ordered { strength: 32 },
+            ][rng.below_usize(3)],
         },
         deltas: rng.below(4) != 0,
         merge_duplicates: rng.below(4) != 0,
         min_keep_run: 1 + rng.below_u16(16),
+        threads: 1 + rng.below_usize(4),
     }
 }
 
@@ -223,11 +235,17 @@ fn random_animations_with_exact_palettes_play_back_exactly() {
             expected(&animation, mode),
             "case {case}: {colors} colours, {options:?}, {mode:?}"
         );
-        assert_eq!(
-            encode(&animation, &options, mode),
-            gif,
-            "case {case}: determinism"
-        );
+        for threads in [1, 3] {
+            let options = AnimationOptions {
+                threads,
+                ..options.clone()
+            };
+            assert_eq!(
+                encode(&animation, &options, mode),
+                gif,
+                "case {case}: the same bytes on {threads} threads"
+            );
+        }
     }
 }
 
@@ -243,7 +261,10 @@ fn random_animations_with_a_global_palette_play_back_exactly() {
             .collect();
         let animation = animation(&mut rng, &pool);
         let options = AnimationOptions {
-            palette: PaletteMode::Global(palette),
+            palette: PaletteMode::Global {
+                palette,
+                dither: [Dither::None, Dither::FloydSteinberg][rng.below_usize(2)],
+            },
             ..options(&mut rng)
         };
         let mode = [Mode::Delays, Mode::Damage, Mode::Timeline][rng.below_usize(3)];

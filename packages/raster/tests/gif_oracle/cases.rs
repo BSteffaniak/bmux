@@ -345,7 +345,10 @@ pub fn cases() -> Vec<Case> {
         width: 96,
         height: 54,
         options: AnimationOptions {
-            palette: PaletteMode::Global(palette),
+            palette: PaletteMode::Global {
+                palette,
+                dither: bmux_raster::gif::Dither::None,
+            },
             ..AnimationOptions::default()
         },
         frames: delays(
