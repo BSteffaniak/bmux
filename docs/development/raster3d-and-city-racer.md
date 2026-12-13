@@ -14,7 +14,10 @@ of the example that motivates it, an original driving game set in a generated ci
 - **R0** (this document): done.
 - **R1** (the rasterizer, feature `raster3d` of `bmux_tui_components`): done; see
   [R1 results](#r1-results) and [R1 measurements](#r1-measurements).
-- **R2 to R6**: planned; see [City racer plan](#city-racer-plan).
+- **R2** (billboards: textured quads, world surfaces in the depth buffer, input through it):
+  done; see [Surfaces in the depth buffer (R2)](#surfaces-in-the-depth-buffer-r2),
+  [R2 results](#r2-results) and [R2 measurements](#r2-measurements).
+- **R3 to R6**: planned; see [City racer plan](#city-racer-plan).
 
 ## Purpose and scope
 
@@ -45,7 +48,9 @@ HUD (any component) is painted over the 3D view afterwards like any other overla
 A pixel is half a cell tall, so with the default cell aspect of 2 (a cell twice as tall as it is
 wide) pixels are square. The lens is the F8 `world::Lens` over the pixel grid (`width × 2 ·
 rows`, aspect `cell_aspect / 2`): the same field-of-view and principal-point conventions as the
-world, at twice the vertical resolution.
+world, at twice the vertical resolution. Its principal point sits on pixel row `2 · floor(rows /
+2)`, the world's cell row doubled (for an odd number of rows, one pixel above the buffer's
+middle), so a world surface's cell lands on exactly the two pixels under it.
 
 **Palettes.** `PaintOptions::palette` chooses true colour (default) or the xterm 256-colour cube
 and grey ramp (indices 16 to 255, which terminals do not redefine), mapped arithmetically per
@@ -96,6 +101,22 @@ camera and vectors):
   cell at local `(x, y)`; `FrameBuffer::cell` gives one cell's glyph and style.
   `FrameBuffer::pixel`, `depth` and `digest` read it back (for tests and for picking: the depth
   under a cell is what a pointer hits). `xterm_256` is the palette's arithmetic quantizer.
+- **Textures.** `Texture` is a grid of texels, each a colour or transparent:
+  `Texture::from_fn` (a procedural pattern), `Texture::from_picture` /
+  `rasterize_picture` (a picture's cells, two texels per cell; see
+  [Surfaces in the depth buffer (R2)](#surfaces-in-the-depth-buffer-r2)). `TexturedQuad`
+  holds four corners (top-left, top-right, bottom-right, bottom-left as seen from the front)
+  and their texture coordinates: `TexturedQuad::new`, `placed` (a world `Placement` and size),
+  `ground` (a decal lying flat) and `tiled`. `TextureMaterial` chooses `Unlit` or `Flat`
+  shading with `emissive`, `two_sided`, `Wrap::Clamp` or `Wrap::Repeat`, and a `depth_bias`
+  (`TextureMaterial::DECAL` sets it for road markings).
+  `Rasterizer::draw_textured(&mut frame, &view, &environment, &quad, &texture, &material, tag)`
+  draws one, writing `tag` into each pixel it shows (`FrameBuffer::tag`; meshes and the sky
+  write `0`).
+- **World surfaces.** `SurfaceRaster` (caller-owned) draws a `world::World`'s surfaces into the
+  buffer as textured quads (`draw`), paints the buffer with optional text cells (`paint`,
+  `SurfaceStyle`, `TextMode`), and routes pointer input through the depth buffer
+  (`surface_at`, `route`, over `world::WorldInput::route_with`).
 - **Bucketing.** `UniformGrid::build(cell, items)` buckets bounding spheres (`(id, centre,
   radius)`) in the `xz` plane, once, for a static city; the few moving objects (cars) are
   drawn directly and left to the per-instance cull. `UniformGrid::query(&view, max_distance, &mut
@@ -174,14 +195,65 @@ queried ids by distance (the grid returns them by id, for determinism).
 ## Surfaces in the depth buffer (R2)
 
 R2 composites F8 surfaces (components) into the solid scene: a billboard on a building, a
-screen in a car, a menu standing in the street. The surface's picture (recorded through the
-picture cache exactly as the world records it) is rasterized once per content revision into a
-texture of pixels, two per cell as in the buffer, with its glyph ink approximated as the F7
-`ReferenceRasterizer` does (or each cell's background and foreground mixed by coverage). The
-surface's quad is then drawn as two triangles in the same depth buffer, with perspective-correct
-texture coordinates in place of colours, so buildings and cars hide it and it hides them.
-Interaction keeps F8's rules: the depth buffer tells which surface shows at a pointer's cell,
-and the surface's `PictureMapping` (from the same `world::Lens`) localizes the event.
+screen in a car, a menu standing in the street, and flat textured quads (road markings) on the
+ground. All of it is generic.
+
+**Textured quads.** `Rasterizer::draw_textured` draws a `Texture` on a `TexturedQuad` as two
+triangles through the mesh path (sphere cull, plane tests, Sutherland–Hodgman clipping in
+camera space, fixed-point coverage with the top-left rule), with the texture coordinates in
+place of colours: interpolated as `u / z` and `v / z` and divided by the interpolated `1 / z`,
+so they are perspective-correct, and the nearest texel sampled per pixel (no filtering: one
+texel per pixel, deterministic). A transparent texel writes neither colour nor depth, so what
+lies behind it shows. The quad is lit by its normal (`Flat`, with `emissive`) or shown as it is
+(`Unlit`, the default for screens and signs), one- or two-sided. Every pixel it writes takes
+its tag; meshes and the sky write `0`, so the buffer records which quad each pixel shows.
+
+**Decals.** A decal lies in the plane of the ground it marks, so its `1 / z` and the ground's
+agree only up to rounding and vertex snapping: two coplanar triangles whose vertices snap to
+the 1/256-pixel grid differently disagree by up to `1 / z`'s change over a fraction of a pixel,
+which near the horizon is far more than rounding. A quad with a `depth_bias` (`DECAL`: `1e-6`
+of its `1 / z`) is also moved nearer by its `1 / z` gradient over 1/64 pixel (a slope-scaled
+bias), so it wins against the ground in either draw order and still loses to anything standing
+on it. `Texture::from_fn` makes the small procedural textures (dashes, a zebra crossing), and
+`TexturedQuad::ground(..).tiled(1, n)` with `Wrap::Repeat` repeats one along a road.
+
+**Pictures as textures.** `Texture::rasterize_picture` turns a picture's cells into texels, two
+per cell stacked vertically, as half-block output shows a cell's two pixels. Each half takes the
+cell's background mixed toward its foreground by how much of that half the glyph inks: exactly
+for the block elements (`▀ ▄ █`, eighths, quadrants, shades), by dot count for Braille, and as
+a constant `TEXT_INK` (0.3) for any other visible glyph, whose shape one texel cannot hold (the
+F7 reference rasterizer makes the same choice with a centred block of ink). Reversed cells swap
+their colours; `Color::Default` takes `TextureOptions`' defaults. Cells the picture never wrote
+(or only restyled) are transparent, cells it drew over without a background of their own show
+only their ink, and with `transparent_background` a cell on the default background is
+see-through except where its glyph inks (letters on a gantry over the road).
+
+**Text mode.** Two texels per cell cannot draw a glyph. Where a surface is seen nearly cell for
+cell (`TextMode::Legible { tolerance }`: it faces the camera, crosses no clip plane, and at its
+corners a local column and row each land within `tolerance` cells of one terminal column and
+row), `SurfaceRaster::paint` draws its picture through its projection (the cell resampler, as
+the world draws it) over the painted buffer, in row runs of the cells whose two pixels both
+carry its tag. A cell anything hides, even half of, stays pixels, so occlusion stays exact per
+pixel and the text never shows through a building. Text cells are not fogged; the mode is off
+by default.
+
+**World surfaces.** `SurfaceRaster` draws a `World` into the buffer instead of over the
+terminal. With `World::layout` and a `View` from the same camera and aspect: meshes first,
+then `SurfaceRaster::draw` records each placed surface's picture through the frame's picture
+cache under the identity `World::paint` uses (the two share one cache entry, and a surface with
+a declared revision is recorded once per content revision), rasterizes it into its texture only
+when the recording is not the one the texture was made from (`Picture::same`, so the cache and
+its verification decide validity; a verifying cache, or none, rebuilds every frame), and draws
+it as a quad tagged with its position in the layout plus one; then `Rasterizer::finish` (fog)
+and `SurfaceRaster::paint`. Painter's layers do not apply: the depth buffer orders everything.
+
+**Input.** `SurfaceRaster::surface_at(layout, frame, point)` picks the surface whose tag the
+cell's upper pixel (else its lower pixel) carries, and localizes the cell through that
+surface's mapping exactly as `WorldLayout::surface_at` does (`PlacedSurface::to_local`, the
+mapping `EventCx::with_mapping` routes through). A cell whose pixels show a mesh or the sky
+routes nothing, however much of a surface lies behind it. `SurfaceRaster::route` is a
+`WorldInput` routing with that pick (`WorldInput::route_with`): focus, pointer capture, the
+wheel and keys going to the focused surface are the world's rules, unchanged.
 
 ## Full resolution on pixel presenters (R5)
 
@@ -256,6 +328,45 @@ saves little at this size (a sphere test per instance is cheap); it is what keep
 from costing a test per instance. Quantizing to the xterm palette with dithering roughly
 doubles the paint. The last frame's digest is the same in all three scenarios.
 
+## R2 results
+
+R2 landed in `packages/tui-components/src/raster3d/` (`texture.rs`, `surfaces.rs`, the textured
+path in `raster.rs`, tags in `frame.rs`) with `world::WorldInput::route_with`. Evidence:
+
+| Area | Tests (`raster3d::surface_tests` unless named) |
+| --- | --- |
+| Occlusion | `a_building_hides_a_billboard_per_pixel` (a box crossing a sign's plane, drawn before and after it: every pixel shows the nearer of the two rendered alone, with its colour and tag, and each wins somewhere) |
+| Perspective | `texture_coordinates_are_interpolated_with_perspective` (a floor of 120 texel rows receding 60 units: every pixel shows exactly the texel its ray meets, away from texel edges) |
+| Transparency | `transparent_texels_show_what_lies_behind` (a checkered sign over a wall: the wall shows through every transparent texel, untagged) |
+| Decals | `decals_lie_on_the_ground_whatever_the_order` (a dashed line on the road: the same buffer and tags drawn before or after the road; a block standing on it hides it) |
+| Pictures | `texels_follow_the_cells_of_the_picture` (selected and plain rows, text tinted by `TEXT_INK`), `block_glyphs_ink_their_halves` (`▀ ▄ █`, a space, an unwritten cell) |
+| Input | `input_reaches_only_the_surface_the_depth_buffer_shows` (a projective surface partly behind a post: every cell's press selects the row the depth buffer and the mapping show, and cells the post hides route nothing although the world's own pick would take them), `the_wheel_and_a_capture_follow_the_world_rules` |
+| Cache | `textures_are_built_once_per_recording` (12 frames of a moving camera: at most three rasterizations, the rest reused; a content change rebuilds once; no cache rebuilds every frame), `raster3d_bench::billboard_frames_rebuild_only_what_changed` (six boards, one changing: one texture rebuilt per frame, the same digest every run) |
+| Text mode | `legible_surfaces_are_drawn_as_text_where_unhidden` (all 96 cells as text head-on; a post in front keeps its cells as pixels; off by default and at a slant) |
+| Lens | `an_odd_viewport_puts_cells_on_their_pixels` (17 rows: each cell the world maps a surface to is exactly a cell whose two pixels carry its tag) |
+| Frames | `tests/raster3d_frames.rs`: `raster3d_billboards` (the street with a hanging sign behind a lamp post, a see-through gantry sign and a zebra crossing) and `raster3d_billboard_text` (a board as text with a crate hiding a corner); the earlier five snapshots unchanged |
+
+## R2 measurements
+
+`raster3d_bench` gained two scenarios that paint through a `Terminal` with a picture cache (not
+verifying, as in a release build), diffing and encoding each frame as a driver does: `terminal`,
+the R1 city alone, and `billboards`, the city plus six live components (24 × 8 cells each, the
+farthest changing every frame) standing beside the street, drawn through a `SurfaceRaster`.
+Their recording, textures and quads, the fog and the terminal's draw count in the paint time.
+Same machine (load average 22–27), two runs, median (fastest) in ms:
+
+| Scenario | Render | Paint | Frame | Allocations (render, paint) |
+| --- | ---: | ---: | ---: | ---: |
+| Through a terminal, city alone | 0.43–0.46 (0.40) | 0.23–0.25 (0.21) | 0.66–0.71 | 0, 23 (7.4 KB) |
+| Through a terminal, six live billboards | 0.41–0.44 (0.37) | 0.28–0.29 (0.24) | 0.69–0.73 | 0, 147 (20 KB) |
+
+The six billboards add about 0.03 ms a frame (the render column moves the fog into the paint):
+five textures reused and one rebuilt from its new recording, six quads (586 more pixels
+written). The extra allocations are the picture cache's per-surface bookkeeping (identities and
+layouts); rasterizing and drawing textures allocate nothing once their textures are sized. The
+R1 scenarios measured in the same runs were unchanged (true colour 0.59–0.60 ms a frame, same
+digest).
+
 ## City racer plan
 
 An original arcade driving game in a generated city: the player's car, traffic, and collisions
@@ -265,9 +376,9 @@ track, character, artwork or music comes from an existing game. The phases:
 - **R0: this plan.** The design above and the phases below.
 - **R1: the rasterizer.** Feature `raster3d`: meshes, instances, the view, clipping, depth,
   shading, fog, culling, the grid, half-block output, tests and the bench.
-- **R2: billboards.** F8 surfaces as textured quads in the depth buffer (signs, a dashboard
-  screen, the pause menu in the street), with input through the depth buffer and each
-  surface's mapping; plus flat textured quads for road markings.
+- **R2: billboards** (done). F8 surfaces as textured quads in the depth buffer (signs, a
+  dashboard screen, the pause menu in the street), with input through the depth buffer and
+  each surface's mapping; plus flat textured quads for road markings.
 - **R3: the game core** (in the example, not in the library): a fixed-timestep simulation
   (60 Hz, accumulated from the presentation clock), a seeded city generator (a road grid,
   blocks, buildings of varied heights and colours, parks), the car model (throttle, brake,
