@@ -10,6 +10,10 @@ readme      = "README.md"
 repository  = { workspace = true }
 version     = { workspace = true }
 
+# The game core of the city racing example, run headless (no features needed yet).
+[[example]]
+name = "city_racer"
+
 [[example]]
 name              = "virtual_list_benchmark"
 required-features = ["virtual-list"]
@@ -60,6 +64,9 @@ required-features = [
     "text-view",
     "world",
 ]
+
+[[test]]
+name = "city_racer_game"
 
 [[test]]
 name              = "virtual_list_motion"
@@ -150,6 +157,8 @@ serde_json = { workspace = true }
 bmux_arrange  = { workspace = true }
 bmux_bench    = { workspace = true }
 bmux_keyboard = { workspace = true }
+# Deterministic transcendentals in the `city_racer` example's game core.
+libm = { workspace = true }
 # Frame snapshots of component scenes (`tests/frame_snapshots/`).
 bmux_tui = { workspace = true, features = ["testing"] }
 switchy_async = { workspace = true, features = [
