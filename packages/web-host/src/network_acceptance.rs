@@ -65,7 +65,11 @@ async fn request_hosts_accept_aliases_and_optional_allowlist_is_independent_of_d
             );
             status(
                 &exchange(address, &req).await,
-                if restricted && authority == "other.lan:8080" {
+                // Unrestricted and unauthenticated, only IP literals pass:
+                // a DNS name may be a rebound attacker domain.
+                if (restricted && authority == "other.lan:8080")
+                    || (!restricted && authority != "[::1]:8080")
+                {
                     403
                 } else {
                     200
@@ -85,7 +89,10 @@ async fn request_hosts_accept_aliases_and_optional_allowlist_is_independent_of_d
         }
         let claim =
             "POST /view HTTP/1.1\r\nHost: bmux.lan:8080\r\nOrigin: http://bmux.lan:8080\r\n\r\n";
-        status(&exchange(address, claim).await, 200);
+        status(
+            &exchange(address, claim).await,
+            if restricted { 200 } else { 403 },
+        );
         status(
             &exchange(
                 address,
@@ -234,7 +241,7 @@ async fn wildcard_token_free_serves_without_bearer_and_preserves_trust_checks() 
             &get.replace(&format!("Host: {address}"), "Host: evil.example"),
         )
         .await,
-        200,
+        403,
     );
     status(
         &exchange(

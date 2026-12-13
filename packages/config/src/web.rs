@@ -90,6 +90,10 @@ fn select_ip(
 }
 
 /// Resolves every setting using CLI > environment > configured defaults.
+///
+/// A listener bound beyond loopback requires token authentication unless the
+/// command line or `BMUX_WEB_AUTH` names the mode: an explicit `none` is kept,
+/// with a warning on stderr.
 /// # Errors
 /// Rejects invalid environment settings unless the corresponding CLI override is present.
 pub fn resolve(config: WebConfig, options: WebOptions<'_>) -> Result<WebConfig> {
@@ -117,7 +121,28 @@ pub fn resolve(config: WebConfig, options: WebOptions<'_>) -> Result<WebConfig> 
         std::env::var("BMUX_WEB_ALLOWED_HOSTS"),
         config.allowed_hosts,
     )?;
+    let auth_named = options.auth.is_some() || std::env::var_os("BMUX_WEB_AUTH").is_some();
+    if let Some(warning) = require_token_beyond_loopback(&mut settings, auth_named) {
+        eprintln!("bmux warning: {warning}");
+    }
     Ok(settings)
+}
+
+/// Token authentication for a listener reachable beyond loopback, unless the
+/// mode was named (`auth_named`). Returns the warning for an unauthenticated
+/// one that was named.
+fn require_token_beyond_loopback(settings: &mut WebConfig, auth_named: bool) -> Option<String> {
+    if settings.host.is_loopback() || settings.auth == WebAuth::Token {
+        return None;
+    }
+    if auth_named {
+        return Some(format!(
+            "the browser view listens on {} without authentication; anyone who can reach it can watch",
+            settings.host
+        ));
+    }
+    settings.auth = WebAuth::Token;
+    None
 }
 
 fn select_allowed_hosts(
@@ -259,6 +284,27 @@ mod tests {
             WebSettingsError::MissingHost.to_string(),
             "missing browser bind host"
         );
+    }
+
+    #[test]
+    fn listeners_beyond_loopback_need_a_token_unless_none_is_named() {
+        let mut loopback = WebConfig::default();
+        assert_eq!(require_token_beyond_loopback(&mut loopback, false), None);
+        assert_eq!(loopback.auth, WebAuth::None);
+        for host in ["0.0.0.0", "::", "192.168.1.188"] {
+            let mut lan = WebConfig {
+                host: host.parse().unwrap(),
+                ..WebConfig::default()
+            };
+            assert_eq!(require_token_beyond_loopback(&mut lan, false), None);
+            assert_eq!(lan.auth, WebAuth::Token, "{host}");
+            let mut named = WebConfig {
+                host: host.parse().unwrap(),
+                ..WebConfig::default()
+            };
+            assert!(require_token_beyond_loopback(&mut named, true).is_some());
+            assert_eq!(named.auth, WebAuth::None, "{host}");
+        }
     }
 
     #[test]

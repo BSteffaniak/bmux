@@ -132,9 +132,11 @@ computer, use the serving computer's LAN IP or DNS name, e.g.
 Refresh works normally. `--web-public-host 192.168.1.188` optionally changes the
 printed URL only; it neither restricts hosts nor changes the listening
 interface.
-Authentication is independent of the bind address: add `--web-auth token` to opt
-in. With token mode, open the full printed capability URL including
-`#token=...`.
+A bind address beyond loopback (a wildcard or LAN address) turns on token
+authentication unless `--web-auth` or `BMUX_WEB_AUTH` names the mode: open the
+full printed capability URL including `#token=...`. An explicit
+`--web-auth none` keeps an unauthenticated listener and prints a warning.
+On loopback, add `--web-auth token` to opt in.
 Deployment owners can instead provide access controls at their network boundary.
 
 Equivalent configuration:
@@ -143,7 +145,8 @@ Equivalent configuration:
 [web]
 host = "0.0.0.0"
 port = 8080
-auth = "none" # default on any bind address; "token" opts in
+auth = "none" # loopback default; beyond loopback becomes "token" unless
+              # --web-auth or BMUX_WEB_AUTH names the mode
 ```
 
 `BMUX_WEB_HOST` and `BMUX_WEB_PUBLIC_HOST` are the environment equivalents.
@@ -154,7 +157,12 @@ use DNS aliases or any reachable interface. For IPv6 use `--web-host ::`;
 displayed
 URLs bracket IPv6. Scoped link-local bind addresses are unsupported.
 
-By default any syntactically valid HTTP Host is accepted. A supplied Origin must
+With token authentication any syntactically valid HTTP Host is accepted. Without
+it (and without `allowed_hosts`), only hosts that need no DNS are accepted: IP
+literals (including the bind and public addresses), `localhost` and
+`*.localhost`. This stops DNS-rebinding pages from reading the view; to browse
+by a DNS name, use token authentication or list the name in `allowed_hosts`.
+A supplied Origin must
 match `http://<request Host>`; viewport mutations require that same Origin.
 Cross-site Fetch Metadata is still rejected. No forwarded host/proto headers are
 trusted. For optional exact host restrictions use:
@@ -168,10 +176,10 @@ Or configure `allowed_hosts = ["bmux.lan:8080", "192.168.1.188:8080"]` under
 ports;
 repeat the CLI flag to add entries. An empty list means unrestricted hosts (an
 empty environment value explicitly clears configured restrictions). This is
-independent of `public_host` and token authentication. DNS-rebinding host
-restrictions are opt-in, not implicit in the bind address.
+independent of `public_host` and token authentication.
 
-**Deployment policy:** token authentication is opt-in for every bind address.
+**Deployment policy:** token authentication is opt-in on loopback and the
+default beyond it.
 With `auth = "none"`, any client that can reach the listener and satisfy the
 Host/Origin policy can read this presentation and acquire its leased viewport
 controls. External access controls are deployment-owned. HTTP is unencrypted;

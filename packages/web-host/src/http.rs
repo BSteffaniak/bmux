@@ -45,6 +45,23 @@ pub(crate) fn valid_authority(value: &str) -> bool {
         })
 }
 
+/// Whether `authority` (already a [`valid_authority`]) names this machine
+/// without DNS: an IP literal (which covers the bind and public addresses),
+/// `localhost` or a `*.localhost` name. A DNS-rebinding page always sends its
+/// own domain name, so an unauthenticated listener accepts only these.
+fn literal_or_localhost(authority: &str) -> bool {
+    if authority.starts_with('[') {
+        return true;
+    }
+    let host = authority
+        .split_once(':')
+        .map_or(authority, |(host, _)| host)
+        .to_ascii_lowercase();
+    host.parse::<std::net::Ipv4Addr>().is_ok()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+}
+
 fn valid_port(value: &str) -> bool {
     !value.is_empty()
         && value.bytes().all(|b| b.is_ascii_digit())
@@ -274,6 +291,14 @@ fn parse<'a>(bytes: &'a [u8], state: &State) -> Result<Route<'a>, u16> {
         return Err(400);
     }
     if !state.allowed_hosts.is_empty() && !state.allowed_hosts.iter().any(|host| host == authority)
+    {
+        return Err(403);
+    }
+    // Without authentication or an explicit host list, a DNS name could be
+    // an attacker's rebound domain: accept only names that need no DNS.
+    if state.allowed_hosts.is_empty()
+        && state.auth_mode == crate::AuthMode::None
+        && !literal_or_localhost(authority)
     {
         return Err(403);
     }
@@ -866,6 +891,47 @@ mod tests {
             &state.token
         ));
         assert!(!token_matches("Bearer a", &state.token));
+    }
+
+    #[test]
+    fn unauthenticated_listeners_without_host_lists_accept_only_literal_or_local_hosts() {
+        let mut state = state();
+        state.auth_mode = crate::AuthMode::None;
+        state.allowed_hosts.clear();
+        for host in [
+            "127.0.0.1:1234",
+            "192.168.1.188:8080",
+            "[::1]:1234",
+            "localhost:1234",
+            "LOCALHOST",
+            "bmux.localhost:1234",
+        ] {
+            let bytes = format!("GET /snapshot HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            assert_eq!(
+                parse(bytes.as_bytes(), &state),
+                Ok(Route::Snapshot(None)),
+                "{host}"
+            );
+        }
+        for host in [
+            "evil.example:1234",
+            "localhost.evil.example",
+            "bmux.lan:8080",
+        ] {
+            let bytes = format!("GET /snapshot HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            assert_eq!(parse(bytes.as_bytes(), &state), Err(403), "{host}");
+        }
+        // An explicit host list, or token authentication, admits DNS names.
+        state.allowed_hosts = vec!["bmux.lan:8080".into()];
+        let bytes = b"GET /snapshot HTTP/1.1\r\nHost: bmux.lan:8080\r\n\r\n";
+        assert_eq!(parse(bytes, &state), Ok(Route::Snapshot(None)));
+        state.allowed_hosts.clear();
+        state.auth_mode = crate::AuthMode::Token;
+        let bytes = format!(
+            "GET /snapshot HTTP/1.1\r\nHost: bmux.lan:8080\r\nAuthorization: Bearer {}\r\n\r\n",
+            state.token
+        );
+        assert_eq!(parse(bytes.as_bytes(), &state), Ok(Route::Snapshot(None)));
     }
 
     #[test]
