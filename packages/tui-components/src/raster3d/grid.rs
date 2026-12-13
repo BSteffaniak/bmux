@@ -24,6 +24,13 @@ struct Item {
 ///
 /// Storage is flat (bucket offsets into one entry list); a query allocates nothing once `out`
 /// has grown to the largest answer.
+///
+/// Choosing the cell size: an item is entered in every bucket its sphere's square footprint
+/// meets, so build time and memory grow with the sum over items of `(2 · radius / cell + 1)²`,
+/// and a query visits every bucket the view's footprint meets (up to the cap of about a
+/// million). A cell about the size of a typical item (a building's footprint, a road tile)
+/// keeps both small. Avoid mixing a few huge spheres (a whole-city ground plane) with a fine
+/// cell: split large items into tiles, or draw them directly, rather than bucket them.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct UniformGrid {
     cell: f64,

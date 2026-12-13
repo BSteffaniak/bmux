@@ -19,7 +19,8 @@
 //! A frame is the render (begin, query, draw, finish) and the paint of the buffer into a reused
 //! cell buffer, true colour (`default`) or the dithered xterm palette (`quantized`). The report
 //! gives the median and fastest time of each part, the allocations per frame of each, the
-//! triangles and pixels drawn, and a digest of the last buffer.
+//! triangles and pixels drawn, and a digest of the last buffer. The `frame` time it prints is
+//! the median render plus the median paint, not the median of whole frames.
 
 use std::time::{Duration, Instant};
 
@@ -393,17 +394,29 @@ fn steady_state_frames_allocate_nothing() {
     let mut bench = Bench::new(Palette::TrueColor);
     for _ in 0..3 {
         bench.render();
+        bench.paint();
     }
     if !bmux_bench::allocations::installed() {
         return;
     }
     for _ in 0..5 {
         let (stats, cost) = bmux_bench::allocations::measure(|| bench.render());
-        assert_eq!(cost.count, 0, "{cost:?}");
+        assert_eq!(cost.count, 0, "render {cost:?}");
         assert!(
             stats.pixels_written > 0 && stats.instances_drawn > 0,
             "{stats:?}"
         );
+        let ((), cost) = bmux_bench::allocations::measure(|| bench.paint());
+        assert_eq!(cost.count, 0, "paint {cost:?}");
+    }
+    // The quantized, dithered paint allocates nothing either.
+    let mut quantized = Bench::new(Palette::Xterm256 { dither: true });
+    quantized.render();
+    quantized.paint();
+    for _ in 0..3 {
+        quantized.render();
+        let ((), cost) = bmux_bench::allocations::measure(|| quantized.paint());
+        assert_eq!(cost.count, 0, "quantized paint {cost:?}");
     }
     // The same frames every run.
     let mut again = Bench::new(Palette::TrueColor);

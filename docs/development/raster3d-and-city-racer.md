@@ -86,7 +86,9 @@ camera and vectors):
 - **Drawing.** `Rasterizer` is caller-owned scratch (transformed vertices), reused every frame.
   `Rasterizer::begin(&mut frame, &view, &environment)` resizes the buffer when the viewport
   changed and clears it to the sky; `Rasterizer::draw(&mut frame, &view, &environment, &mesh,
-  &instance)` culls the instance by its bounding sphere and draws its triangles;
+  &instance)` culls the instance by its bounding sphere and draws its triangles (given a view
+  of another pixel size than `begin`'s, it resizes and clears the buffer first, losing what was
+  drawn);
   `Rasterizer::finish(&mut frame, &environment)` applies fog once per covered pixel.
   `RasterStats` counts instances culled and drawn, triangles submitted, clipped, culled and
   rasterized, and pixels written.
@@ -100,7 +102,11 @@ camera and vectors):
   out)` writes the ids whose buckets meet the frustum's footprint (out to `max_distance`) and
   whose spheres pass the frustum test, sorted ascending, into a caller-owned `Vec`; callers
   submit only those. Each item is reported once however many buckets it spans (a generation
-  stamp per item, no set, no allocation after the first query).
+  stamp per item, no set, no allocation after the first query). An item is entered in every
+  bucket its footprint meets and a query visits every bucket the view's footprint meets (at
+  most about a million), so pick a cell about the size of a typical item and split or draw
+  directly the few huge ones (a whole-city ground plane) rather than bucket them with a fine
+  cell.
 
 ## Clipping
 
@@ -216,14 +222,15 @@ in `all`). Evidence:
 | Area | Tests (`raster3d::tests` unless named) |
 | --- | --- |
 | Fill rule | `shared_edges_are_painted_exactly_once` (jittered grids of triangles and grids with every interior vertex on a pixel centre, random diagonals and windings, seeded: every pixel covered exactly once), `a_fan_around_a_pixel_centre_covers_each_pixel_once`, `degenerate_triangles_cover_nothing` |
-| Clipping | `near_plane_crossing_draws_only_in_front` (every depth within the planes), `points_behind_the_camera_never_draw` (a triangle reaching behind the eye is cut at the near plane, never wrapped through infinity), `clipping_covers_exactly_the_viewport_for_a_huge_plane` (a wall of 2·10^6 units crossing four planes: every pixel exactly once, at its depth), `huge_and_degenerate_input_stays_finite` (10^12 and 10^30 coordinates, collinear, point, edge-on, NaN, infinite, through the eye, scales of 10^12 and 10^-12) |
+| Interpolation | `colour_is_interpolated_with_perspective` (an unlit strip from black to white receding along the view: every pixel's grey is `255 · depth / 100` to within one step, which screen-linear interpolation misses several-fold near the camera) |
+| Clipping | `near_plane_crossing_draws_only_in_front` (every depth within the planes), `points_behind_the_camera_never_draw` (a triangle reaching behind the eye is cut at the near plane, never wrapped through infinity), `clipping_covers_exactly_the_viewport_for_a_huge_plane` (a wall of 2·10^6 units crossing four planes: every pixel exactly once, at its depth), `clipped_shared_edges_stay_watertight` (300 seeded oblique walls of jittered, randomly split triangles running behind the camera beside the view, so triangles cross the near and a side plane at once: no hole, every depth within the planes), `huge_and_degenerate_input_stays_finite` (10^12 and 10^30 coordinates, collinear, point, edge-on, NaN, infinite, through the eye, scales of 10^12 and 10^-12) |
 | Depth | `interpenetrating_boxes_resolve_per_pixel` (each pixel shows the nearer of the two boxes rendered alone, in both orders, both boxes winning somewhere), `nearer_draws_win_whatever_the_order` |
 | Shading | `flat_lighting_follows_the_normal` (the exact Lambert value, back faces lit from behind or culled), `gouraud_interpolates_vertex_light`, `emissive_ignores_the_light` |
 | Fog | `fog_fades_toward_the_sky_with_distance` (linear values exactly, exponential monotonic, degenerate settings within `[0, 1]`) |
 | Culling | `instances_outside_the_frustum_are_culled`, `the_grid_returns_each_visible_item_once` (600 seeded items, five headings: sorted, each once, nothing the frustum test rejects, everything whose centre shows) |
-| Meshes | `builders_face_outward` (cuboid, cylinder, concave extrusion), `transforms_turn_scale_and_mirror` (yaw and pitch carry `+z` to `world::direction`, normals under non-uniform scale, mirrored instances and mirrored `append`) |
+| Meshes | `builders_face_outward` (cuboid, cylinder, concave extrusion), `transforms_turn_scale_and_mirror` (yaw and pitch carry `+z` to `world::direction`, normals under non-uniform scale; a mirrored instance and a mirrored `append` of a box give the box's own picture, pixel by pixel in colour and depth, so their front faces are the ones drawn) |
 | Output | `xterm_palette_maps_cube_and_grey_exactly`, `a_resized_buffer_keeps_its_allocation` |
-| Determinism | `the_same_scene_gives_the_same_digest` (pinned digest `f00fb1fbf79dc123`); `raster3d_bench::steady_state_frames_allocate_nothing` (the same digest from a fresh city) |
+| Determinism | `the_same_scene_gives_the_same_digest` (pinned digest `f00fb1fbf79dc123`); `raster3d_bench::steady_state_frames_allocate_nothing` (no allocation in a steady-state render, true-colour paint or dithered paint; the same digest from a fresh city) |
 | Frames | `tests/raster3d_frames.rs`: a box street in fog with two cars, interpenetrating meshes (Gouraud cylinder through a box), a checkerboard ground crossing the near plane in exponential fog, the street in the dithered xterm palette, and a HUD painted over the street; each also replayed from its picture and through the picture cache |
 
 ## R1 measurements
@@ -233,8 +240,9 @@ raster3d_bench::raster3d_metrics -- --ignored --nocapture`): the city of
 [Performance budget](#performance-budget), 4,824 triangles (150 instanced buildings, 600
 instanced ground tiles, 12 cars of 152 triangles), driven down a street at 200 x 60 cells
 (200 x 120 pixels) in linear fog, 120 timed frames after eight warm-up frames. Apple M5 Pro
-shared with other builds (load average 14–17); two runs, median (fastest) in ms; allocations
-are per frame on the drawing thread:
+shared with other builds (load average 14–17); two runs, median (fastest) in ms; Frame is the
+median render plus the median paint (not the median of whole frames); allocations are per
+frame on the drawing thread:
 
 | Scenario | Render | Paint | Frame | Allocations |
 | --- | ---: | ---: | ---: | ---: |

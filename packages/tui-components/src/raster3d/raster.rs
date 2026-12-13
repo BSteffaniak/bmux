@@ -189,6 +189,10 @@ impl Rasterizer {
     /// Draw `mesh` through `instance` into `frame`. The instance is culled whole when its
     /// bounding sphere lies outside the frustum; each triangle is culled, clipped and filled
     /// with a depth test.
+    ///
+    /// `view` should be the one given to [`Self::begin`]. When its pixel size differs from the
+    /// frame's, the frame is resized and cleared to the sky first, so everything drawn into it
+    /// earlier in the frame is lost.
     pub fn draw(
         &mut self,
         frame: &mut FrameBuffer,
