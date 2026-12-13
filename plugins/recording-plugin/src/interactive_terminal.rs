@@ -127,16 +127,7 @@ fn encode_input(event: Event, modes: InputModes) -> Result<Option<Vec<u8>>> {
                 text.len() <= MAX_INPUT - 12,
                 "interactive paste exceeds input budget"
             );
-            if modes.bracketed_paste {
-                [
-                    b"\x1b[200~".as_slice(),
-                    text.as_bytes(),
-                    b"\x1b[201~".as_slice(),
-                ]
-                .concat()
-            } else {
-                text.into_bytes()
-            }
+            bmux_keyboard::paste::encode_paste(text.as_bytes(), modes.bracketed_paste)
         }
         Event::Mouse(mouse) => return encode_mouse(mouse, modes),
         Event::FocusGained | Event::FocusLost | Event::Resize(_, _) => return Ok(None),

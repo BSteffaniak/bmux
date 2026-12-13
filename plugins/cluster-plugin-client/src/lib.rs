@@ -2319,11 +2319,7 @@ fn encode_cluster_paste(data: Vec<u8>, protocol: bmux_terminal_grid::ProtocolSta
     if !protocol.bracketed_paste {
         return data;
     }
-    let mut encoded = Vec::with_capacity(data.len().saturating_add(12));
-    encoded.extend_from_slice(b"\x1b[200~");
-    encoded.extend_from_slice(&data);
-    encoded.extend_from_slice(b"\x1b[201~");
-    encoded
+    bmux_keyboard::paste::encode_paste(&data, true)
 }
 
 fn encode_cluster_mouse(

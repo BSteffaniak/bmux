@@ -984,8 +984,16 @@ mod tests {
         for (sent, payload) in sim.forwarded_mouse_bytes().iter().zip(&payloads) {
             assert!(sent.starts_with(b"\x1b[200~"));
             assert!(sent.ends_with(b"\x1b[201~"));
-            assert_eq!(&sent[6..sent.len() - 6], payload.as_bytes());
+            // Controls that could end the paste early are dropped.
+            assert_eq!(
+                &sent[6..sent.len() - 6],
+                bmux_keyboard::paste::sanitize_bracketed_paste(payload.as_bytes())
+            );
         }
+        assert_eq!(
+            bmux_keyboard::paste::sanitize_bracketed_paste(payloads[2].as_bytes()),
+            b"[200~nested[201~"
+        );
     }
 
     #[test]
