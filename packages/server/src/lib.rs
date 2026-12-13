@@ -3732,8 +3732,11 @@ async fn handle_connection(
                         }
                     };
                     match received {
-                        // The host's device-seal broker exchange stays on local streams.
-                        Ok(Event::DeviceSealBrokerRequest { .. }) if push_admitted => {}
+                        // The host's device-seal broker exchange stays on local
+                        // streams, and only its target client sees it.
+                        Ok(Event::DeviceSealBrokerRequest {
+                            target_client_id, ..
+                        }) if push_admitted || target_client_id != push_client_id.0 => {}
                         Ok(event) => {
                             let urgent = matches!(
                                 event,
@@ -4274,6 +4277,14 @@ async fn select_device_seal_broker_client(state: &Arc<ServerState>) -> Option<Cl
 }
 
 fn emit_event(state: &Arc<ServerState>, event: Event) -> Result<()> {
+    // A device-seal broker request is addressed to one local client and may
+    // carry key material, so it goes only to that client's push stream (the
+    // push task drops it for every other client) and never into the polled
+    // event hub, where any subscriber could read it.
+    if matches!(event, Event::DeviceSealBrokerRequest { .. }) {
+        let _ = state.event_broadcast.send(event);
+        return Ok(());
+    }
     // Broadcast to streaming clients (ignore errors — no receivers is fine).
     let _ = state.event_broadcast.send(event.clone());
     state
@@ -5386,6 +5397,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[switchy_async::test]
+    async fn device_seal_broker_requests_never_reach_the_polled_event_hub() {
+        let server = BmuxServer::new(IpcEndpoint::unix_socket("seal-event-test"));
+        let observer = ClientId(Uuid::new_v4());
+        server.state.event_hub.lock().unwrap().subscribe(observer);
+        let mut pushed = server.state.event_broadcast.subscribe();
+        let target = Uuid::new_v4();
+        emit_event(
+            &server.state,
+            Event::DeviceSealBrokerRequest {
+                request_id: Uuid::new_v4(),
+                target_client_id: target,
+                payload: b"secret".to_vec(),
+            },
+        )
+        .unwrap();
+        let polled = server
+            .state
+            .event_hub
+            .lock()
+            .unwrap()
+            .poll(observer, 16)
+            .expect("subscribed");
+        assert!(
+            !polled
+                .iter()
+                .any(|event| matches!(event, Event::DeviceSealBrokerRequest { .. })),
+            "a polling client must never see another client's seal request"
+        );
+        // The push path still carries it; the push task delivers it only to `target`.
+        assert!(matches!(
+            pushed.try_recv(),
+            Ok(Event::DeviceSealBrokerRequest { target_client_id, .. }) if target_client_id == target
+        ));
     }
 
     #[switchy_async::test]
