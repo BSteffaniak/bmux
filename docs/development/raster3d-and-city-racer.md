@@ -311,7 +311,16 @@ a projection, so a scene at pixel resolution would have to be a picture of one c
 far beyond the texture bounds, where an image is exactly a grid of pixels over cells. The view
 at the presenter's resolution is a second render; the half-block render stays exactly what a
 terminal shows (every snapshot, digest and hit test unchanged), and a frame for a cell presenter
-draws nothing more (the capability test is one byte).
+draws nothing more: the only added cost there is reading the frame's picture capabilities.
+
+`draws_pictures()` says the presenter draws projected pictures, not that it shows images at
+pixel resolution, nor what an image costs to deliver. A presenter in the same process (bterm's
+window) takes the payload as shared memory; a remote presenter that declares pictures (a web
+or remote peer) would be sent the whole image every frame, since a view redrawn every frame
+changes every pixel: 4.6 MB of RGB at 8 × 16 for 200 × 60 cells, about 140 MB/s at 30 fps,
+against 44 KB of half-block cells. An application whose presenter may be remote should keep
+its density low or paint cells only (the racer's `--cells`) until the presenter says what it
+can afford.
 
 The density is the application's choice: the presenter's cell size where it knows it, capped by
 what it can afford to draw on the CPU (the city racer window scales its density down to a pixel
@@ -323,11 +332,14 @@ a 1600 × 960 view each frame filled it within a few frames, and every few frame
 was dropped while the atlas reset. An image of more than 512 × 512 pixels now has a texture of
 its own (`gpu::streams_image`): reused while its payload is unchanged, rewritten in place when a
 same-sized image replaces it (a view redrawn every frame), and drawn through the picture
-pipeline with linear filtering at its own resolution; up to four are kept, and more in one
-frame fall back to the atlas. `large_images_show_a_view_at_pixel_resolution` draws a raster3d
-view at the offscreen window's cell size, stages it over its cells and checks every frame pixel
-against the image's texels around the point it samples, that single cells show more than the
-two colours a half block can, and that the next frame's view rewrites the same texture.
+pipeline with linear filtering at its own resolution; up to four are kept, each released once
+no frame has drawn it for 60 frames, and more in one frame fall back to the atlas. A texture
+takes an image only after it decoded, so a failed decode leaves nothing to match next frame.
+`large_images_show_a_view_at_pixel_resolution` draws a raster3d view at the offscreen window's
+cell size, stages it over its cells and checks every frame pixel against the image's texels
+around the point it samples, that single cells show more than the two colours a half block
+can, that the next frame's view rewrites the same texture, and that the texture is released
+once the view stops showing.
 
 **The web presenter.** Not changed: it draws image contributions with its existing image path,
 but whether a browser viewer gets the view at full resolution through it was not checked in R5.
@@ -531,14 +543,21 @@ writes three to four times as much. At 30 fps a true-colour view is about 1.4 MB
   exact, focus loss releases every key.
 - **Output** (`raster3d`, the racer): `PaintOptions::quantize` and `ColorHold` (above), and in
   the racer `Options::quantize` (4 by default), `Options::hold` (off) and, for the dithered
-  256-colour palette, dithering only while the camera stands still (`--dither-always` dithers in
-  motion too). The default changed from exact true colour to true colour quantized to 4: at
+  256-colour palette, dithering only once the camera has stood still for 4 frames (so a
+  camera settling near the stillness threshold does not switch dithering, and with it every
+  cell, on and off; `--dither-always` dithers in motion too). The default changed from exact true colour to true colour quantized to 4: at
   most two levels from the scene, about 5% less output while driving. Holding colours made a
   driving frame larger, so it stays off (see [R5 measurements](#r5-measurements)).
-- **Level of detail** (the racer): each block and road also has a far mesh, drawn when its
-  centre lies past 40% of the fog (142 m): each building one box (its shopfront band, then the
+- **Level of detail** (the racer): each building and road also has a far mesh, drawn when its
+  own centre lies past 40% of the fog (142 m) and past where a storey (3.1 m at least) is
+  3 pixels tall (`far_distance`, from the view's lens), so a denser view keeps the detail it can
+  show: at 200 × 60 half blocks the threshold is 142 m, at 8 × 16 pixels per cell 400 m or
+  more, past the fog's end, so the full-resolution view draws no far building. Buildings are
+  separate items of the grid, so a building near the camera keeps its bands whatever its block.
+  Each far building is one box (its shopfront band, then the
   blend of its wall and window colours, its roof and plant room), each road its asphalt without
-  markings. Cars past 130 m are one box of their size and paint, and cars past the fog's end
+  markings. Cars past 130 m are one box of their size and paint (past 80 m without wheels and
+  lights; both distances scaled as the buildings' threshold is), and cars past the fog's end
   are not drawn (they showed as fog colour against the sky's gradient). The draw distance was
   already the fog's end (the grid's query).
 - **Benchmark**: perf-render's `racer` bench (`tests/city_racer_bench.rs`; see
@@ -549,38 +568,39 @@ writes three to four times as much. At 30 fps a true-colour view is about 1.4 MB
 | Density | `raster3d::tests::denser_views_show_the_same_scene` (`View::new` is a density of `[1, 2]`; a view at 4 × 8 projects every point to the half-block view's position times the density; a street covers the same share of the viewport at both; overflowing and zero densities give no view) |
 | Image | `raster3d::tests::a_buffer_becomes_an_image_of_its_pixels` (three bytes a pixel in row order, the sky replaced only where nothing was drawn; the contribution stretches over its area for one frame) |
 | Output | `raster3d::tests::quantizing_rounds_each_channel_to_its_step`, `a_hold_keeps_cells_that_barely_change` (held within the threshold, never farther than it from a drifting scene), `held_paints_skip_small_changes` |
-| Racer | `tests/city_racer_frames.rs`: `pixel_presenters_get_the_view_at_full_resolution` (a presenter that draws pictures gets the cells a terminal gets and the view at 8 × 16 as one image, hidden under the HUD's panels, the minimap, the key help and the pause menu; `--cells` stages nothing), `a_still_view_repaints_nothing` (true colour and the dithered palette: no cell rewritten while paused; dithering resumes once the camera stops) |
-| bterm | `native_render_tests::large_images_show_a_view_at_pixel_resolution` (above) |
-| Snapshots | The racer's six frame snapshots changed twice, on purpose: the far meshes (colours of far cells where window bands became their blend, a few half blocks where a far edge moved a pixel; the start screen most, its orbiting camera seeing much of the city from afar), then the default quantization (the style tables' colours, and half blocks whose two pixels now round to one colour became spaces). No other snapshot changed. |
+| Racer | `tests/city_racer_frames.rs`: `pixel_presenters_get_the_view_at_full_resolution` (a presenter that draws pictures gets the cells a terminal gets and the view at 8 × 16 as one image, hidden under the HUD's panels, the minimap, the key help and the pause menu; `--cells` stages nothing; every half-block pixel's depth and colour are found among the full-resolution pixels around the same point, all but about 0.1% of them, where a view without the cars differs in 9%), `a_still_view_repaints_nothing` (true colour and the dithered palette: no cell rewritten while paused; dithering resumes once the camera has stood still for 4 frames) |
+| bterm | `native_render_tests::large_images_show_a_view_at_pixel_resolution` (above; the texture is released once the image has not been drawn for 60 frames) |
+| Snapshots | The racer's six frame snapshots changed twice, on purpose: the far meshes (colours of far cells where window bands became their blend, a few half blocks where a far edge moved a pixel; the start screen most, its orbiting camera seeing much of the city from afar), then the default quantization (the style tables' colours, and half blocks whose two pixels now round to one colour became spaces), then far meshes per building (the start screen, the pause menu and the small terminal: buildings near the camera in a far block got their bands back, and far buildings in a near block lost them). No other snapshot changed. |
 
 ## R5 measurements
 
 All from `racer_frame_metrics` (see [R4 measurements](#r4-measurements); `RACER_METRICS=text`
 runs the variants whose name contains `text`): a race with 5 rivals and 40 traffic cars, driving
 at speed behind the chase camera, 144 frames after 16 warm-up frames, through a `Terminal` into
-memory. Apple M5 Pro shared with other builds (load average 10 to 20); medians in ms.
+memory. Apple M5 Pro shared with other builds (load average 19 to 22); medians in ms. Measured
+again after far meshes became per building and density-aware.
 
 **Output** (bytes per frame, median, with the 90th percentile and the largest):
 
 | Option | 200 × 60 | 120 × 40 |
 | --- | ---: | ---: |
-| True colour, exact | 45,993 (51,575, 57,106) | 23,172 (26,349, 31,018) |
-| True colour, quantized to 4 (the default) | 43,684 (49,504, 54,102) | 21,895 (25,588, 30,563) |
-| True colour, quantized to 8 | 42,131 (48,340, 53,696) | 21,056 (24,911, 30,403) |
-| True colour, hold 4 | 53,577 (59,548, 64,022) | 25,999 (30,710, 35,859) |
-| True colour, hold 8 | 53,521 (60,119, 64,406) | 25,520 (30,956, 36,131) |
-| True colour, quantized to 4, hold 6 | 48,985 (55,263, 59,733) | 23,412 (28,798, 34,014) |
-| xterm 256 | 31,506 (36,189, 40,893) | 15,180 (18,482, 22,701) |
-| xterm 256, dithered in motion | 158,581 (195,740, 239,783) | 55,675 (68,772, 87,311) |
-| xterm 256, dithered in motion, hold 8 | 158,547 (194,495, 240,255) | 55,382 (68,831, 87,546) |
-| xterm 256, dithered in motion, quantized to 8 | 158,057 (194,490, 240,372) | 55,313 (68,702, 87,428) |
-| xterm 256, dithered while still (the racer's `--dither`) | 31,509 (36,191, 40,893) | 15,181 (18,469, 22,707) |
+| True colour, exact | 46,091 (51,587, 57,080) | 23,145 (26,343, 30,957) |
+| True colour, quantized to 4 (the default) | 43,687 (49,564, 53,936) | 21,881 (25,575, 30,491) |
+| True colour, quantized to 8 | 42,155 (48,350, 53,496) | 21,076 (25,029, 30,346) |
+| True colour, hold 4 | 53,637 (59,505, 64,355) | 25,979 (30,781, 35,880) |
+| True colour, hold 8 | 53,523 (60,122, 64,838) | 25,509 (31,047, 36,072) |
+| True colour, quantized to 4, hold 6 | 48,746 (55,525, 60,220) | 23,412 (28,825, 34,034) |
+| xterm 256 | 31,506 (36,172, 40,768) | 15,126 (18,452, 22,649) |
+| xterm 256, dithered in motion | 158,727 (195,729, 239,772) | 55,655 (68,753, 87,333) |
+| xterm 256, dithered in motion, hold 8 | 158,561 (194,514, 240,282) | 55,383 (68,859, 87,549) |
+| xterm 256, dithered in motion, quantized to 8 | 158,105 (194,479, 240,413) | 55,285 (68,694, 87,447) |
+| xterm 256, dithered while still (the racer's `--dither`) | 31,518 (36,189, 40,790) | 15,125 (18,457, 22,677) |
 
 A driving view changes nearly every cell every frame, so what decides the output is how many
 neighbouring cells share their colours (a run of equal styles shares one escape sequence), not
 how many cells change. Quantizing makes more neighbours equal: 5% less at a step of 4, 8% at 8
 (where a smooth sky starts to band). Holding colours keeps each cell's own old colours, which
-breaks those runs, so a driving frame grows by 12 to 16% even though fewer cells change; it is
+breaks those runs, so a driving frame grows by 10 to 16% even though fewer cells change; it is
 for slowly changing views. Dithering costs three to five times the output because it makes
 neighbouring cells differ, not because it flickers: it is anchored to the screen, and a still
 view repaints nothing, dithered or not (`a_still_view_repaints_nothing`). Neither holding nor
@@ -590,43 +610,46 @@ nothing. True colour quantized to 4 is the default: it looks the same as exact c
 5% less; the 256-colour palette writes a third less again, at a visible cost.
 
 **Level of detail** (two runs each; render is the 3D scene, whole draw adds the cells, the HUD
-and the terminal's diff and output):
+and the terminal's diff and output; full detail is far meshes and car boxes turned off):
 
 | Size | Detail | Triangles rasterized (submitted) | Render | Whole draw |
 | --- | --- | ---: | ---: | ---: |
-| 200 × 60 | full | 9,104 (23,822) | 1.28–1.29 | 1.81–1.84 |
-| 200 × 60 | far meshes | 4,978 (16,482) | 0.81–0.88 | 1.26–1.37 |
-| 300 × 90 | full | 9,024 (23,822) | 1.45–1.80 | 2.31–2.88 |
-| 300 × 90 | far meshes | 4,910 (16,482) | 1.29–1.35 | 2.20–2.36 |
+| 200 × 60 | full | 8,720 (22,710) | 1.29–1.31 | 1.87–1.93 |
+| 200 × 60 | far meshes | 4,833 (16,114) | 0.91–0.98 | 1.46–1.64 |
+| 300 × 90 | full | 8,640 (22,710) | 1.72–1.79 | 2.85–2.93 |
+| 300 × 90 | far meshes | 4,765 (16,114) | 1.19–1.49 | 2.06–2.68 |
 
-42 of the 192 static items a frame draws use their far mesh; the pixels written (26,537 at
-200 × 60, 59,817 at 300 × 90) are the same, since a far box covers what the detailed building
-covered. Rasterizing 45% fewer triangles saves about a third of the render at 200 × 60; at
-300 × 90 filling the larger buffer weighs more (and the fog and paint grow with the pixels), so
-the saving is smaller.
+56 of the 222 static items a frame draws (blocks, buildings, roads, crossings, trees and lamps)
+use their far mesh, at both sizes: at speed the chase camera's field of view widens, so a storey
+is under 3 pixels from 142 m at 300 × 90 too. The pixels written (25,202 at 200 × 60, 56,759 at
+300 × 90) are the same, since a far box covers what the detailed building covered. Rasterizing
+45% fewer triangles saves about a quarter of the render at both sizes.
 
 **Full resolution** (200 × 60, frames prepared for a presenter that draws pictures; render is
-both the half-block view and the view at the density, paint adds the image payload):
+both the half-block view and the view at the density, paint adds the image payload; full detail
+as above, the default draws far meshes only where a storey is under 3 pixels):
 
-| Density | Pixels | Render, full detail | Render, far meshes | Paint |
-| --- | ---: | ---: | ---: | ---: |
-| 8 × 16 | 1,536,000 | 18.4–21.6 | 16.9 | 1.2–1.3 |
-| 4 × 8 | 384,000 | 5.9–6.4 | 5.2–5.4 | 0.45 |
+| Density | Pixels | Far items (dense view) | Render, full detail | Render, default | Paint |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 × 16 | 1,536,000 | 0 | 21.6–24.0 | 18.5–23.9 | 1.2–1.5 |
+| 4 × 8 | 384,000 | 2 | 7.4–8.0 | 6.1–7.0 | 0.49–0.60 |
 
-Drawing on the CPU at a presenter's pixel size is dominated by filling, clearing and fogging
-pixels: 8 × 16 at 200 × 60 fits a 30 fps frame but not a 60 fps one, so the window scales its
-density to a pixel budget (a million pixels by default, about 11 ms by these numbers). The
-image is copied twice a frame (the buffer's bytes, then the shared payload): 9.5 MB allocated a
-frame at 8 × 16.
+The view at the density rasterizes 8,690 triangles of 22,352 submitted at 8 × 16 (1.6 million
+pixels written) and 8,615 of 22,276 at 4 × 8: the detail a storey of 10 to 20 pixels shows, kept;
+what the default saves is the half-block view's far meshes. Drawing on the CPU at a presenter's
+pixel size is dominated by filling, clearing and fogging pixels: 8 × 16 at 200 × 60 fits a
+30 fps frame but not a 60 fps one, so the window scales its density to a pixel budget (a million
+pixels by default, about 13 ms by these numbers). The image is copied twice a frame (the
+buffer's bytes, then the shared payload): 9.5 MB allocated a frame at 8 × 16.
 
 **perf-render's `racer` bench** (macOS baseline, `docs/perf-baselines/render/racer-macos.json`;
 fixed 30 fps clock, 120 measured frames), per frame:
 
 | Scenario | `step` instructions | `draw` instructions | `draw` allocations (bytes) | Output bytes |
 | --- | ---: | ---: | ---: | ---: |
-| `racer/drive` | 0.66 M | 25.1 M | 375.6 (46,438) | 40,101 |
-| `racer/drive-dithered` | 0.66 M | 34.3 M | 375.6 (46,438) | 146,214 |
-| `racer/drive-pixels` | 0.66 M | 388 M | 463.6 (9,464,786) | 0 |
+| `racer/drive` | 0.66 M | 24.8 M | 375.6 (46,438) | 39,988 |
+| `racer/drive-dithered` | 0.66 M | 34.0 M | 375.6 (46,438) | 146,203 |
+| `racer/drive-pixels` | 0.66 M | 397 M | 463.6 (9,464,786) | 0 |
 
 The step allocates 2.2 times a frame (491 bytes: events and the ghost's samples); the draw's
 allocations are the HUD's components (their lines, layouts and pictures), the same in every

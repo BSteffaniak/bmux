@@ -8,16 +8,16 @@
           "allocations_per_frame": 375.64,
           "max_allocations": 397,
           "allocated_bytes_per_frame": 46438,
-          "instructions_per_frame": 25143362
+          "instructions_per_frame": 24848673
         },
         "step": {
           "allocations_per_frame": 2.2,
           "max_allocations": 5,
           "allocated_bytes_per_frame": 491,
-          "instructions_per_frame": 662142
+          "instructions_per_frame": 662126
         }
       },
-      "output_bytes_per_frame": 40101,
+      "output_bytes_per_frame": 39988,
       "live_growth_bytes": 8176
     },
     {
@@ -28,16 +28,16 @@
           "allocations_per_frame": 375.64,
           "max_allocations": 397,
           "allocated_bytes_per_frame": 46438,
-          "instructions_per_frame": 34291637
+          "instructions_per_frame": 33999194
         },
         "step": {
           "allocations_per_frame": 2.2,
           "max_allocations": 5,
           "allocated_bytes_per_frame": 491,
-          "instructions_per_frame": 661692
+          "instructions_per_frame": 662109
         }
       },
-      "output_bytes_per_frame": 146214,
+      "output_bytes_per_frame": 146203,
       "live_growth_bytes": 8176
     },
     {
@@ -48,13 +48,13 @@
           "allocations_per_frame": 463.64,
           "max_allocations": 485,
           "allocated_bytes_per_frame": 9464786,
-          "instructions_per_frame": 387976815
+          "instructions_per_frame": 396757750
         },
         "step": {
           "allocations_per_frame": 2.2,
           "max_allocations": 5,
           "allocated_bytes_per_frame": 491,
-          "instructions_per_frame": 661750
+          "instructions_per_frame": 662097
         }
       },
       "output_bytes_per_frame": 0,
