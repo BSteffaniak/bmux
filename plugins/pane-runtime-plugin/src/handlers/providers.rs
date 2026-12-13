@@ -6,15 +6,18 @@
 //! synchronous body on the host's blocking pool under the invocation's input
 //! authority ([`settled`]).
 
+use bmux_pane_runtime_plugin_api::attach_capture_slices_v1::{
+    self as capture_slices_api, CaptureRegion, CaptureSlices,
+};
+use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::{
+    self as paced_frames_api, PacedFrameSubscription,
+};
 use bmux_pane_runtime_plugin_api::attach_runtime_state::{
     self as attach_state_api, AttachLayout, AttachPaneFrames, AttachPaneFramesReset,
     AttachPaneGridSnapshot, AttachPaneGridWindow, AttachPaneImages, AttachPaneOutputBatch,
     AttachPaneOutputPush, AttachPaneSnapshot, AttachSnapshot, AttachStateError, HistoryCaptureV1,
     HistoryFetchError, HistoryImagesV1, HistorySliceV1, ObservedPane, PaneGridSnapshot,
     PaneGridWindowRequest, PaneOutputCursorRead, PaneScrollbackPin, PaneScrollbackUnpinAck,
-};
-use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::{
-    self as paced_frames_api, PacedFrameSubscription,
 };
 use bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::{self as environment_api};
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
@@ -112,6 +115,47 @@ impl environment_api::v1::PaneRuntimeEnvironmentV1 for crate::PaneRuntimePlugin 
 
 type AttachState<T> = author::Result<Result<T, AttachStateError>>;
 
+impl capture_slices_api::v1::AttachCaptureSlicesV1 for crate::PaneRuntimePlugin {
+    async fn read_capture_slices(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        pin_id: u64,
+        capture_id: Uuid,
+        region: CaptureRegion,
+        line_index: u32,
+        cell_offset: u32,
+        descending: bool,
+        max_lines: u32,
+        max_columns: u32,
+        max_text_bytes: u32,
+        max_reply_bytes: u32,
+    ) -> author::Result<Result<CaptureSlices, HistoryFetchError>> {
+        settled(self, cx, move |host, ctx| {
+            attach_state::capture_slices(
+                host,
+                &attach_state::CaptureSlicesArgs {
+                    session_id,
+                    pane_id,
+                    pin_id,
+                    capture_id,
+                    main_rows: region == CaptureRegion::MainRows,
+                    line_index,
+                    cell_offset,
+                    descending,
+                    max_lines,
+                    max_columns,
+                    max_text_bytes,
+                    max_reply_bytes,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+}
+
 impl paced_frames_api::v1::AttachPacedFramesV1 for crate::PaneRuntimePlugin {
     async fn subscribe(
         &self,
@@ -143,7 +187,9 @@ impl paced_frames_api::v1::AttachPacedFramesV1 for crate::PaneRuntimePlugin {
     async fn applied(&self, cx: &Call, stream: u64, sequence: u64) -> AttachState<()> {
         let (host, ctx) = self.attach_invocation(cx)?;
         if ctx.cancellation.is_cancelled() {
-            return Err(author::Error::failed("paced frame acknowledgement cancelled"));
+            return Err(author::Error::failed(
+                "paced frame acknowledgement cancelled",
+            ));
         }
         if let Some(client) = ctx.caller_client_id
             && !super::attach_commands::observer_operation_allowed(

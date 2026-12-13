@@ -118,6 +118,39 @@ pub enum HistoryEnd {
     Open,
 }
 
+/// A bulk read of one immutable pin: slices from `position` on, as the
+/// single-slice reads would return them with the same `limits`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureSlicesRequest {
+    /// Main-screen physical rows rather than logical history lines.
+    pub main_rows: bool,
+    /// Line (or row) and cell offset of the first slice.
+    pub position: (usize, usize),
+    /// Read whole lines before `position`'s line rather than after it.
+    pub descending: bool,
+    pub max_lines: usize,
+    /// Per-slice columns and text bytes, as the single-slice reads take them.
+    pub limits: (usize, usize),
+    pub max_reply_bytes: usize,
+}
+
+/// One slice of a bulk read; its cells index the read's style table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureSlice {
+    pub line_index: usize,
+    pub cell_offset: usize,
+    pub encoded: Vec<u8>,
+    pub next_cell_offset: usize,
+    pub end: HistoryEnd,
+}
+
+/// Slices of a bulk read and the JSON style table their cells index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureSlices {
+    pub styles: Vec<u8>,
+    pub slices: Vec<CaptureSlice>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryFetchError {
     StaleCapture,
@@ -717,6 +750,19 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
         _position: (usize, usize),
         _limits: (usize, usize),
     ) -> Result<(Vec<u8>, usize, HistoryEnd), HistoryFetchError> {
+        Err(HistoryFetchError::Unavailable)
+    }
+
+    /// Read consecutive slices of one immutable pin in one reply; never falls
+    /// back to live state.
+    fn attach_capture_slices(
+        &self,
+        _session_id: SessionId,
+        _client_id: ClientId,
+        _pane_id: Uuid,
+        _pin_id: (u64, Uuid),
+        _request: &CaptureSlicesRequest,
+    ) -> Result<CaptureSlices, HistoryFetchError> {
         Err(HistoryFetchError::Unavailable)
     }
 

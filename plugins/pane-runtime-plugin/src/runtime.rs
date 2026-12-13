@@ -2031,6 +2031,24 @@ impl PinReservation {
         Ok(())
     }
 
+    /// Reserve all retained-pin headroom but `keep` (room for a working set),
+    /// for a capture whose size is known only once it is copied; the capture
+    /// shrinks it to what it holds.
+    fn acquire_headroom(used: &Arc<AtomicUsize>, keep: usize) -> Result<Self, SessionRuntimeError> {
+        let mut bytes = 0;
+        used.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            bytes = RETAINED_PIN_BUDGET
+                .checked_sub(current)?
+                .checked_sub(keep)?;
+            (bytes > 0).then_some(current + bytes)
+        })
+        .map_err(|_| SessionRuntimeError::ResponseBudgetExceeded)?;
+        Ok(Self {
+            used: Arc::clone(used),
+            bytes,
+        })
+    }
+
     fn acquire(used: &Arc<AtomicUsize>, bytes: usize) -> Result<Self, SessionRuntimeError> {
         used.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
             current
@@ -2086,7 +2104,7 @@ struct ScrollbackPin {
     grid: Arc<CapturedPinGrid>,
     total_scrolled_rows: u64,
     stream_end: u64,
-    encoded_bytes: usize,
+    retained_bytes: usize,
 }
 
 struct EncodedByteCount(usize, usize);
@@ -12078,6 +12096,36 @@ impl ServerSessionRuntimeAdapter {
         PinReservation::acquire(&self.retained_pin_bytes, 2 * RESPONSE_OUTPUT_BUDGET)
     }
 
+    /// The caller's pin of `pane_id`, if it is still the capture it names.
+    fn captured_pin(
+        &self,
+        operation: &'static str,
+        session_id: SessionId,
+        client_id: ClientId,
+        pane_id: Uuid,
+        pin_id: (u64, Uuid),
+    ) -> Result<ScrollbackPin, bmux_pane_runtime_state::HistoryFetchError> {
+        use bmux_pane_runtime_state::HistoryFetchError;
+        self.with_lock_read_named(operation, |manager| {
+            let runtime = manager
+                .runtimes
+                .get(&session_id)
+                .ok_or(SessionRuntimeError::NotFound)?;
+            if !runtime.attached_clients.contains(&client_id) {
+                return Err(HistoryFetchError::Runtime(SessionRuntimeError::NotAttached));
+            }
+            let pin = runtime
+                .scrollback_pins
+                .get(&(client_id, pane_id))
+                .ok_or(HistoryFetchError::Unavailable)?;
+            if pin.id != pin_id.0 || pin.capture_id != pin_id.1 {
+                return Err(HistoryFetchError::StaleCapture);
+            }
+            Ok(pin.clone())
+        })
+        .unwrap_or(Err(HistoryFetchError::Runtime(SessionRuntimeError::Closed)))
+    }
+
     fn current_holder_snapshot(
         &self,
     ) -> Option<(&'static str, &'static std::panic::Location<'static>, u128)> {
@@ -12307,6 +12355,66 @@ fn frames_for_panes(
     // Output that arrived while these frames were built is sent next.
     let still_pending = still_pending || panes.iter().any(|pane| pane.output_dirty.pending(reader));
     Ok((frames, still_pending))
+}
+
+/// One slice of a captured grid: a logical history line's, or a main-screen
+/// row's (`main_row`), with the per-slice limits the server allows.
+fn capture_slice(
+    grid: &bmux_terminal_grid::TerminalGrid,
+    main_row: bool,
+    position: (usize, usize),
+    limits: (usize, usize),
+) -> Result<bmux_terminal_grid::HistorySlice<'_>, bmux_pane_runtime_state::HistoryFetchError> {
+    use bmux_pane_runtime_state::HistoryFetchError;
+    let (columns, text) = (limits.0.min(4096), limits.1.min(64 * 1024));
+    if main_row {
+        grid.main_row_slice(grid.revision(), position.0, position.1, columns, text)
+    } else {
+        grid.history_slice(grid.revision(), position.0, position.1, columns, text)
+    }
+    .map_err(|error| match error {
+        bmux_terminal_grid::HistorySliceError::BudgetExhausted => {
+            HistoryFetchError::BudgetExhausted
+        }
+        bmux_terminal_grid::HistorySliceError::InvalidOffset => HistoryFetchError::InvalidOffset,
+        bmux_terminal_grid::HistorySliceError::Unavailable => HistoryFetchError::Unavailable,
+        bmux_terminal_grid::HistorySliceError::StaleRevision => HistoryFetchError::StaleCapture,
+    })
+}
+
+/// The cells a slice sends and the columns each occupies. A main row drops
+/// its wide continuations, and a width-two glyph clipped at the row's edge
+/// occupies one column, matching the slice's physical continuation offset.
+fn sent_cells(
+    cells: &[bmux_terminal_grid::Cell],
+    main_row: bool,
+) -> impl Iterator<Item = (&bmux_terminal_grid::Cell, u8)> {
+    cells
+        .iter()
+        .enumerate()
+        .filter(move |(_, cell)| !main_row || !cell.is_wide_continuation())
+        .map(move |(index, cell)| {
+            let clipped = main_row
+                && cell.width() == 2
+                && !cells
+                    .get(index + 1)
+                    .is_some_and(bmux_terminal_grid::Cell::is_wide_continuation);
+            (cell, if clipped { 1 } else { cell.width() })
+        })
+}
+
+const fn history_end(
+    end: bmux_terminal_grid::HistorySliceEnd,
+) -> bmux_pane_runtime_state::HistoryEnd {
+    match end {
+        bmux_terminal_grid::HistorySliceEnd::Continue => {
+            bmux_pane_runtime_state::HistoryEnd::Continue
+        }
+        bmux_terminal_grid::HistorySliceEnd::HardBreak => {
+            bmux_pane_runtime_state::HistoryEnd::HardBreak
+        }
+        bmux_terminal_grid::HistorySliceEnd::Open => bmux_pane_runtime_state::HistoryEnd::Open,
+    }
 }
 
 impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeAdapter {
@@ -13471,65 +13579,25 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         (Vec<u8>, usize, bmux_pane_runtime_state::HistoryEnd),
         bmux_pane_runtime_state::HistoryFetchError,
     > {
-        use bmux_pane_runtime_state::{HistoryEnd, HistoryFetchError};
+        use bmux_pane_runtime_state::HistoryFetchError;
         let _working = self.reserve_grid_working_set()?;
-        let pin = self
-            .with_lock_read_named("attach_history_slice", |manager| {
-                let runtime = manager
-                    .runtimes
-                    .get(&session_id)
-                    .ok_or(SessionRuntimeError::NotFound)?;
-                if !runtime.attached_clients.contains(&client_id) {
-                    return Err(HistoryFetchError::Runtime(SessionRuntimeError::NotAttached));
-                }
-                let pin = runtime
-                    .scrollback_pins
-                    .get(&(client_id, pane_id))
-                    .ok_or(HistoryFetchError::Unavailable)?;
-                if pin.id != pin_id.0 || pin.capture_id != pin_id.1 {
-                    return Err(HistoryFetchError::StaleCapture);
-                }
-                Ok(pin.clone())
-            })
-            .unwrap_or(Err(HistoryFetchError::Runtime(SessionRuntimeError::Closed)))?;
+        let pin = self.captured_pin(
+            "attach_history_slice",
+            session_id,
+            client_id,
+            pane_id,
+            pin_id,
+        )?;
         let grid = &pin.grid.grid;
-        let slice = grid
-            .history_slice(
-                grid.revision(),
-                position.0,
-                position.1,
-                limits.0.min(4096),
-                limits.1.min(64 * 1024),
-            )
-            .map_err(|error| match error {
-                bmux_terminal_grid::HistorySliceError::BudgetExhausted => {
-                    HistoryFetchError::BudgetExhausted
-                }
-                bmux_terminal_grid::HistorySliceError::InvalidOffset => {
-                    HistoryFetchError::InvalidOffset
-                }
-                bmux_terminal_grid::HistorySliceError::Unavailable => {
-                    HistoryFetchError::Unavailable
-                }
-                bmux_terminal_grid::HistorySliceError::StaleRevision => {
-                    HistoryFetchError::StaleCapture
-                }
-            })?;
-        let cells = slice
-            .cells
-            .iter()
-            .map(|cell| (cell.text(), cell.width(), grid.palette().get(cell.style())))
+        let slice = capture_slice(grid, false, position, limits)?;
+        let cells = sent_cells(&slice.cells, false)
+            .map(|(cell, width)| (cell.text(), width, grid.palette().get(cell.style())))
             .collect::<Vec<_>>();
         let encoded = serde_json::to_vec(&cells).map_err(|_| SessionRuntimeError::Closed)?;
         if encoded.len() > 128 * 1024 {
             return Err(HistoryFetchError::BudgetExhausted);
         }
-        let end = match slice.end {
-            bmux_terminal_grid::HistorySliceEnd::Continue => HistoryEnd::Continue,
-            bmux_terminal_grid::HistorySliceEnd::HardBreak => HistoryEnd::HardBreak,
-            bmux_terminal_grid::HistorySliceEnd::Open => HistoryEnd::Open,
-        };
-        Ok((encoded, slice.next_cell_offset, end))
+        Ok((encoded, slice.next_cell_offset, history_end(slice.end)))
     }
 
     fn attach_main_row_slice(
@@ -13544,81 +13612,120 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         (Vec<u8>, usize, bmux_pane_runtime_state::HistoryEnd),
         bmux_pane_runtime_state::HistoryFetchError,
     > {
-        use bmux_pane_runtime_state::{HistoryEnd, HistoryFetchError};
+        use bmux_pane_runtime_state::HistoryFetchError;
         let _working = self.reserve_grid_working_set()?;
-        let pin = self
-            .with_lock_read_named("attach_main_row_slice", |manager| {
-                let runtime = manager
-                    .runtimes
-                    .get(&session_id)
-                    .ok_or(SessionRuntimeError::NotFound)?;
-                if !runtime.attached_clients.contains(&client_id) {
-                    return Err(HistoryFetchError::Runtime(SessionRuntimeError::NotAttached));
-                }
-                let pin = runtime
-                    .scrollback_pins
-                    .get(&(client_id, pane_id))
-                    .ok_or(HistoryFetchError::Unavailable)?;
-                if pin.id != pin_id.0 || pin.capture_id != pin_id.1 {
-                    return Err(HistoryFetchError::StaleCapture);
-                }
-                Ok(pin.clone())
-            })
-            .unwrap_or(Err(HistoryFetchError::Runtime(SessionRuntimeError::Closed)))?;
+        let pin = self.captured_pin(
+            "attach_main_row_slice",
+            session_id,
+            client_id,
+            pane_id,
+            pin_id,
+        )?;
         let grid = &pin.grid.grid;
-        let slice = grid
-            .main_row_slice(
-                grid.revision(),
-                position.0,
-                position.1,
-                limits.0.min(4096),
-                limits.1.min(64 * 1024),
-            )
-            .map_err(|error| match error {
-                bmux_terminal_grid::HistorySliceError::BudgetExhausted => {
-                    HistoryFetchError::BudgetExhausted
-                }
-                bmux_terminal_grid::HistorySliceError::InvalidOffset => {
-                    HistoryFetchError::InvalidOffset
-                }
-                bmux_terminal_grid::HistorySliceError::Unavailable => {
-                    HistoryFetchError::Unavailable
-                }
-                bmux_terminal_grid::HistorySliceError::StaleRevision => {
-                    HistoryFetchError::StaleCapture
-                }
-            })?;
-        let cells = slice
-            .cells
-            .iter()
-            .enumerate()
-            .filter(|(_, cell)| !cell.is_wide_continuation())
-            .map(|(index, cell)| {
-                // A width-two glyph clipped at the physical row edge occupies
-                // one column. Match the slice's physical continuation offset.
-                let width = if cell.width() == 2
-                    && !slice
-                        .cells
-                        .get(index + 1)
-                        .is_some_and(bmux_terminal_grid::Cell::is_wide_continuation)
-                {
-                    1
-                } else {
-                    cell.width()
-                };
-                (cell.text(), width, grid.palette().get(cell.style()))
-            })
+        let slice = capture_slice(grid, true, position, limits)?;
+        let cells = sent_cells(&slice.cells, true)
+            .map(|(cell, width)| (cell.text(), width, grid.palette().get(cell.style())))
             .collect::<Vec<_>>();
         let encoded = serde_json::to_vec(&cells).map_err(|_| SessionRuntimeError::Closed)?;
         if encoded.len() > 128 * 1024 {
             return Err(HistoryFetchError::BudgetExhausted);
         }
-        let end = match slice.end {
-            bmux_terminal_grid::HistorySliceEnd::Continue => HistoryEnd::Continue,
-            bmux_terminal_grid::HistorySliceEnd::HardBreak => HistoryEnd::HardBreak,
-            bmux_terminal_grid::HistorySliceEnd::Open => HistoryEnd::Open,
-        };
-        Ok((encoded, slice.next_cell_offset, end))
+        Ok((encoded, slice.next_cell_offset, history_end(slice.end)))
+    }
+
+    fn attach_capture_slices(
+        &self,
+        session_id: SessionId,
+        client_id: ClientId,
+        pane_id: Uuid,
+        pin_id: (u64, Uuid),
+        request: &bmux_pane_runtime_state::CaptureSlicesRequest,
+    ) -> Result<bmux_pane_runtime_state::CaptureSlices, bmux_pane_runtime_state::HistoryFetchError>
+    {
+        use bmux_pane_runtime_state::{CaptureSlice, CaptureSlices, HistoryFetchError};
+        let _working = self.reserve_grid_working_set()?;
+        let pin = self.captured_pin(
+            "attach_capture_slices",
+            session_id,
+            client_id,
+            pane_id,
+            pin_id,
+        )?;
+        let grid = &pin.grid.grid;
+        let reply_budget = request.max_reply_bytes.min(REPLY_WIRE_BUDGET);
+        // Each distinct style is sent once; cells carry its index.
+        let mut style_index = std::collections::BTreeMap::new();
+        let mut styles = Vec::new();
+        let mut slices = Vec::new();
+        let mut used = 0_usize;
+        let (mut line, mut offset) = request.position;
+        let mut lines = 0_usize;
+        loop {
+            let slice = match capture_slice(grid, request.main_rows, (line, offset), request.limits)
+            {
+                Ok(slice) => slice,
+                // Running off the region ends the read; only the first slice's
+                // error is the caller's.
+                Err(_) if !slices.is_empty() => break,
+                Err(error) => return Err(error),
+            };
+            let mut added = Vec::new();
+            let cells = sent_cells(&slice.cells, request.main_rows)
+                .map(|(cell, width)| {
+                    let next = style_index.len() + added.len();
+                    let index = *style_index.entry(cell.style()).or_insert_with(|| {
+                        added.push(grid.palette().get(cell.style()));
+                        next
+                    });
+                    (cell.text(), width, index)
+                })
+                .collect::<Vec<_>>();
+            let encoded = serde_json::to_vec(&cells).map_err(|_| SessionRuntimeError::Closed)?;
+            if encoded.len() > 128 * 1024 {
+                return Err(HistoryFetchError::BudgetExhausted);
+            }
+            let style_bytes = serde_json::to_vec(&added)
+                .map_err(|_| SessionRuntimeError::Closed)?
+                .len();
+            // Slice framing: positions, offsets and the end kind.
+            let cost = encoded.len() + style_bytes + 32;
+            if !slices.is_empty() && used + cost > reply_budget {
+                // Forget the styles only this slice introduced.
+                style_index.retain(|_, index| *index < styles.len());
+                break;
+            }
+            used += cost;
+            styles.extend(added);
+            let end = slice.end;
+            slices.push(CaptureSlice {
+                line_index: line,
+                cell_offset: offset,
+                encoded,
+                next_cell_offset: slice.next_cell_offset,
+                end: history_end(end),
+            });
+            if end == bmux_terminal_grid::HistorySliceEnd::Continue {
+                offset = slice.next_cell_offset;
+                continue;
+            }
+            lines += 1;
+            if lines >= request.max_lines {
+                break;
+            }
+            offset = 0;
+            line = if request.descending {
+                let Some(previous) = line.checked_sub(1) else {
+                    break;
+                };
+                previous
+            } else {
+                line + 1
+            };
+        }
+        Ok(CaptureSlices {
+            styles: serde_json::to_vec(&styles).map_err(|_| SessionRuntimeError::Closed)?,
+            slices,
+        })
     }
 
     #[allow(
@@ -13638,9 +13745,12 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                     .and_then(|mut panes| panes.pop().ok_or(SessionRuntimeError::NotFound))
             })
             .unwrap_or(Err(SessionRuntimeError::Closed))?;
+        // A capture copies the pane's whole retained history, so it is bounded
+        // by the retained-pin budget (less one read's working set), not by
+        // one response's size: a wide pane's full scrollback must pin.
         let reservation =
-            PinReservation::acquire(&self.retained_pin_bytes, RESPONSE_OUTPUT_BUDGET)?;
-        let mut capture_budget = RESPONSE_OUTPUT_BUDGET;
+            PinReservation::acquire_headroom(&self.retained_pin_bytes, 2 * RESPONSE_OUTPUT_BUDGET)?;
+        let mut capture_budget = reservation.bytes;
         // Same order as the PTY writer: image state, grid, then output.
         #[cfg(feature = "image-registry")]
         let image_guard = pane
@@ -13681,18 +13791,6 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         let history_line_count = captured_grid.history_line_count();
         let total_scrolled_rows = captured_grid.total_scrolled_rows();
         let max_scrollback_offset = captured_grid.max_scrollback_offset();
-        let full_snapshot = bmux_terminal_grid::GridSnapshot::try_from_grid(
-            &captured_grid,
-            0,
-            captured_grid.main_row_count(),
-            capture_budget,
-        )
-        .ok_or(SessionRuntimeError::ResponseBudgetExceeded)?;
-        let mut encoded_count = EncodedByteCount(0, RESPONSE_OUTPUT_BUDGET);
-        serde_json::to_writer(&mut encoded_count, &full_snapshot)
-            .map_err(|_| SessionRuntimeError::ResponseBudgetExceeded)?;
-        let encoded_bytes = encoded_count.0;
-        drop(full_snapshot);
         // Couple storage and charge before entering the publication closure: its
         // early returns and lock failures must free storage before admission.
         #[cfg(not(feature = "image-registry"))]
@@ -13711,6 +13809,9 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 reservation,
             })
         };
+        // What the pin holds, for the logs. Clients read it a slice at a time,
+        // so the whole capture is never projected or encoded here.
+        let retained_bytes = captured.reservation.bytes;
         self.with_lock_named("attach_scrollback_pin.store", |manager| {
             admit_retained_pin(manager, session_id, client_id, pane_id, &captured.grid)?;
             let runtime = manager
@@ -13742,20 +13843,20 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                     grid: captured,
                     total_scrolled_rows,
                     stream_end,
-                    encoded_bytes,
+                    retained_bytes,
                 },
             );
             let client_pinned_bytes = runtime
                 .scrollback_pins
                 .iter()
                 .filter(|((pin_client_id, _), _)| *pin_client_id == client_id)
-                .map(|(_, pin)| pin.encoded_bytes)
+                .map(|(_, pin)| pin.retained_bytes)
                 .sum::<usize>();
             trace!(
                 %pane_id,
                 client_id = %client_id.0,
                 pin_id,
-                encoded_bytes,
+                retained_bytes,
                 client_pinned_bytes,
                 "captured frozen scrollback pin"
             );
@@ -13794,7 +13895,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 .scrollback_pins
                 .get(&(client_id, pane_id))
                 .filter(|pin| pin.id == pin_id)
-                .map(|pin| pin.encoded_bytes);
+                .map(|pin| pin.retained_bytes);
             let released = removed_pin.is_some()
                 && runtime
                     .scrollback_pins
@@ -13804,7 +13905,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 %pane_id,
                 client_id = %client_id.0,
                 pin_id,
-                encoded_bytes = removed_pin,
+                retained_bytes = removed_pin,
                 released,
                 "released frozen scrollback pin"
             );
@@ -20148,12 +20249,20 @@ exit 7"#
             &adapter, session_id, client_id, pane_id,
         )
         .unwrap();
+        // Larger than one response: a capture is retained, never sent whole.
         let mut bytes = b"a".to_vec();
         for _ in 0..=RESPONSE_OUTPUT_BUDGET / 2 {
             bytes.extend_from_slice("\u{0301}".as_bytes());
         }
         grid.lock().unwrap().process(&bytes);
         let revision = grid.lock().unwrap().grid().revision();
+        // Leave the retained-pin budget too little headroom for this capture.
+        let used = adapter.retained_pin_bytes.load(Ordering::Acquire);
+        let occupied = PinReservation::acquire(
+            &adapter.retained_pin_bytes,
+            RETAINED_PIN_BUDGET - 2 * RESPONSE_OUTPUT_BUDGET - (1 << 20) - used,
+        )
+        .unwrap();
         assert!(matches!(
             bmux_pane_runtime_state::SessionRuntimeManagerApi::attach_scrollback_pin(
                 &adapter, session_id, client_id, pane_id,
@@ -20161,41 +20270,6 @@ exit 7"#
             Err(SessionRuntimeError::ResponseBudgetExceeded)
         ));
         assert_eq!(grid.lock().unwrap().grid().revision(), revision);
-        let windows = bmux_pane_runtime_state::SessionRuntimeManagerApi::attach_grid_window_state(
-            &adapter,
-            session_id,
-            client_id,
-            &[bmux_pane_runtime_state::AttachPaneGridWindowRequest {
-                pane_id,
-                scrollback_offset: 0,
-                rows: 2,
-                anchor_total_scrolled_rows: None,
-                pin_id: Some(pin.pin_id),
-            }],
-        )
-        .unwrap();
-        assert_eq!(windows.windows.len(), 1);
-        // A retained clone can fit while projection plus wire text cannot.
-        // Exercise the post-clone admission stage, not just clone rejection.
-        grid.lock().unwrap().process(b"\r\x1b[2K");
-        let mut text = b"a".to_vec();
-        for _ in 0..RESPONSE_OUTPUT_BUDGET / 3 {
-            text.extend_from_slice("\u{0301}".as_bytes());
-        }
-        grid.lock().unwrap().process(&text);
-        assert!(
-            grid.lock()
-                .unwrap()
-                .grid()
-                .try_clone_with_budget(RESPONSE_OUTPUT_BUDGET)
-                .is_some()
-        );
-        assert!(matches!(
-            bmux_pane_runtime_state::SessionRuntimeManagerApi::attach_scrollback_pin(
-                &adapter, session_id, client_id, pane_id,
-            ),
-            Err(SessionRuntimeError::ResponseBudgetExceeded)
-        ));
         let request = bmux_pane_runtime_state::AttachPaneGridWindowRequest {
             pane_id,
             scrollback_offset: 0,
@@ -20203,15 +20277,22 @@ exit 7"#
             anchor_total_scrolled_rows: None,
             pin_id: Some(pin.pin_id),
         };
-        assert!(
-            bmux_pane_runtime_state::SessionRuntimeManagerApi::attach_grid_window_state(
-                &adapter,
-                session_id,
-                client_id,
-                &[request],
-            )
-            .is_ok()
-        );
+        let windows = bmux_pane_runtime_state::SessionRuntimeManagerApi::attach_grid_window_state(
+            &adapter,
+            session_id,
+            client_id,
+            &[request],
+        )
+        .unwrap();
+        assert_eq!(windows.windows.len(), 1);
+        // With the headroom back, the same capture pins.
+        drop(occupied);
+        let larger = bmux_pane_runtime_state::SessionRuntimeManagerApi::attach_scrollback_pin(
+            &adapter, session_id, client_id, pane_id,
+        )
+        .unwrap();
+        assert_ne!(larger.pin_id, pin.pin_id);
+        assert!(adapter.retained_pin_bytes.load(Ordering::Acquire) > RESPONSE_OUTPUT_BUDGET / 2);
     }
 
     #[switchy_async::test]
@@ -20310,7 +20391,7 @@ exit 7"#
                     grid: Arc::clone(&grid),
                     total_scrolled_rows: 0,
                     stream_end: 0,
-                    encoded_bytes: 0,
+                    retained_bytes: 0,
                 },
             );
         }
@@ -21628,11 +21709,19 @@ exit 7"#
                 operation,
                 payload,
             );
+            let bulk = interface_id == "attach-capture-slices-v1";
             async move {
-                let response = serve_provider::<
-                    dyn bmux_pane_runtime_plugin_api::attach_runtime_state::v3::AttachRuntimeState,
-                >(&host, context)
-                .await;
+                let response = if bulk {
+                    serve_provider::<
+                        dyn bmux_pane_runtime_plugin_api::attach_capture_slices_v1::v1::AttachCaptureSlicesV1,
+                    >(&host, context)
+                    .await
+                } else {
+                    serve_provider::<
+                        dyn bmux_pane_runtime_plugin_api::attach_runtime_state::v3::AttachRuntimeState,
+                    >(&host, context)
+                    .await
+                };
                 assert_eq!(response.error, None);
                 Ok(response.payload)
             }
@@ -22023,6 +22112,198 @@ exit 7"#
                 .unwrap(),
                 Err(expected)
             );
+        }
+    }
+
+    /// A slice's cells as (text, width, resolved style).
+    type ResolvedCells = Vec<(String, u8, bmux_terminal_grid::Style)>;
+
+    /// The slices single reads return from `position` on, through `lines`
+    /// lines (rows) in the given direction.
+    async fn single_slices(
+        dispatch: &mut HistoryDispatch,
+        session: SessionId,
+        capture: &bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryCaptureV1,
+        main_rows: bool,
+        position: (u32, u32),
+        descending: bool,
+        lines: usize,
+    ) -> Vec<(
+        u32,
+        u32,
+        ResolvedCells,
+        u64,
+        bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryEnd,
+    )> {
+        use bmux_pane_runtime_plugin_api::attach_runtime_state::{HistoryEnd, client};
+        let (mut line, mut offset) = position;
+        let mut slices = Vec::new();
+        let mut done = 0;
+        loop {
+            let read = if main_rows {
+                client::attach_main_row_slice_v1(
+                    dispatch,
+                    session.0,
+                    capture.pin.pane_id,
+                    capture.pin.pin_id,
+                    capture.capture_id,
+                    line,
+                    offset,
+                    256,
+                    4096,
+                )
+                .await
+            } else {
+                client::attach_history_slice_v1(
+                    dispatch,
+                    session.0,
+                    capture.pin.pane_id,
+                    capture.pin.pin_id,
+                    capture.capture_id,
+                    line,
+                    offset,
+                    256,
+                    4096,
+                )
+                .await
+            }
+            .unwrap();
+            let Ok(slice) = read else {
+                break;
+            };
+            let cells: ResolvedCells = serde_json::from_slice(&slice.encoded).unwrap();
+            slices.push((line, offset, cells, slice.next_cell_offset, slice.end_kind));
+            if slice.end_kind == HistoryEnd::Continue {
+                offset = u32::try_from(slice.next_cell_offset).unwrap();
+                continue;
+            }
+            done += 1;
+            if done == lines {
+                break;
+            }
+            offset = 0;
+            line = if descending {
+                let Some(previous) = line.checked_sub(1) else {
+                    break;
+                };
+                previous
+            } else {
+                line + 1
+            };
+        }
+        slices
+    }
+
+    #[switchy_async::test]
+    async fn bulk_capture_reads_return_the_single_reads_slices() {
+        use bmux_pane_runtime_plugin_api::attach_capture_slices_v1::{CaptureRegion, client};
+        use bmux_pane_runtime_plugin_api::attach_runtime_state::client as state;
+
+        let session = SessionId(crate::ids::new_uuid());
+        let caller = ClientId(crate::ids::new_uuid());
+        let pane = crate::ids::new_uuid();
+        let mut runtime = runtime_with_panes(&[pane]);
+        runtime.attached_clients.insert(caller);
+        {
+            let mut grid = runtime.panes[&pane].terminal_grid.lock().unwrap();
+            for line in 0..60_usize {
+                // Long coloured lines with wide glyphs: several slices each.
+                let text = format!("\x1b[3{}m{line:04}", line % 5)
+                    + &"ab界".repeat(40 + line * 7 % 90)
+                    + "\x1b[0m\r\n";
+                grid.process(text.as_bytes());
+            }
+            grid.process("界".repeat(150).as_bytes());
+        }
+        let adapter = adapter_for_manager(manager_with_runtime(session, runtime));
+        let host = PaneRuntimeHost::detached();
+        host.install_runtime(|handles| {
+            handles.session = Some(bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
+                adapter,
+            ));
+        });
+        let mut dispatch = HistoryDispatch(caller.0, host);
+        let capture = state::attach_history_capture_v1(&mut dispatch, session.0, pane)
+            .await
+            .unwrap()
+            .unwrap();
+        let last = u32::try_from(capture.history_line_count).unwrap() - 1;
+        for (main_rows, position, descending, lines, reply_bytes) in [
+            (false, (last, 0), true, 30, 1024 * 1024),
+            (false, (3, 0), false, 20, 1024 * 1024),
+            (false, (10, 256), false, 5, 1024 * 1024),
+            (
+                true,
+                (0, 0),
+                false,
+                usize::from(capture.height),
+                1024 * 1024,
+            ),
+            // A small reply ends early, after its first slice at least.
+            (false, (last, 0), true, 30, 2000),
+            (false, (last, 0), true, 30, 0),
+        ] {
+            let expected = single_slices(
+                &mut dispatch,
+                session,
+                &capture,
+                main_rows,
+                position,
+                descending,
+                lines,
+            )
+            .await;
+            let bulk = client::read_capture_slices(
+                &mut dispatch,
+                session.0,
+                pane,
+                capture.pin.pin_id,
+                capture.capture_id,
+                if main_rows {
+                    CaptureRegion::MainRows
+                } else {
+                    CaptureRegion::History
+                },
+                position.0,
+                position.1,
+                descending,
+                u32::try_from(lines).unwrap(),
+                256,
+                4096,
+                reply_bytes,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let styles: Vec<bmux_terminal_grid::Style> =
+                serde_json::from_slice(&bulk.styles).unwrap();
+            let read = bulk
+                .slices
+                .iter()
+                .map(|slice| {
+                    let cells: Vec<(String, u8, usize)> =
+                        serde_json::from_slice(&slice.encoded).unwrap();
+                    let cells = cells
+                        .into_iter()
+                        .map(|(text, width, style)| (text, width, styles[style]))
+                        .collect::<ResolvedCells>();
+                    (
+                        slice.line_index,
+                        slice.cell_offset,
+                        cells,
+                        slice.next_cell_offset,
+                        slice.end_kind,
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_ne!(read.len(), 0);
+            if reply_bytes >= 1024 * 1024 {
+                assert_eq!(read, expected, "{main_rows} {position:?} {descending}");
+                assert!(main_rows || read.len() > lines, "lines span several slices");
+            } else {
+                assert!(read.len() < expected.len());
+                assert_eq!(read, expected[..read.len()]);
+            }
         }
     }
 

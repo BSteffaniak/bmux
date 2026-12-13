@@ -1722,6 +1722,54 @@ interface attach-paced-frames-v1 {
     command applied(stream: u64, sequence: u64) -> result<unit, attach-runtime-state.attach-state-error>;
 }
 
+// Frozen scrollback read in bulk: the slices `attach-history-slice-v1` and
+// `attach-main-row-slice-v1` return one per request, many per reply, each
+// distinct style sent once. A large pane's screen or a viewport of history
+// is then a request or two instead of one request per 256 cells.
+@capability(ATTACH_RUNTIME_READ)
+@access(observe)
+interface attach-capture-slices-v1 {
+    // Logical history lines, or the main screen's physical rows.
+    enum capture-region { history, main-rows }
+
+    // One slice, exactly as the single-slice query returns it at this
+    // position with the same limits. v1 JSON cells are [UTF-8 text, terminal
+    // width, index into the reply's styles] tuples.
+    record capture-slice {
+        line_index: u32,
+        cell_offset: u32,
+        encoded: list<u8>,
+        next_cell_offset: u64,
+        end_kind: attach-runtime-state.history-end,
+    }
+
+    // `styles` is the JSON list of resolved styles the slices index.
+    record capture-slices {
+        styles: list<u8>,
+        slices: list<capture-slice>,
+    }
+
+    // Slices of the capture from `line_index` at `cell_offset`: the rest of
+    // that line, then whole lines after it (before it when `descending`), at
+    // most `max_lines` lines, stopping at the region's end and before a slice
+    // would take the reply past `max_reply_bytes` (the server bounds it too).
+    // The first slice is always returned or its error is.
+    query read-capture-slices(
+        session_id: uuid,
+        pane_id: uuid,
+        pin_id: u64,
+        capture_id: uuid,
+        region: capture-region,
+        line_index: u32,
+        cell_offset: u32,
+        descending: bool,
+        max_lines: u32,
+        max_columns: u32,
+        max_text_bytes: u32,
+        max_reply_bytes: u32,
+    ) -> result<capture-slices, attach-runtime-state.history-fetch-error>;
+}
+
 interface pane-runtime-events {
     enum attach-view-component {
         scene,
@@ -1889,6 +1937,7 @@ world pane-runtime {
     provide attach-viewport-owner-v1;
     provide attach-runtime-state;
     provide attach-paced-frames-v1;
+    provide attach-capture-slices-v1;
     provide pane-runtime-events capability bmux.pane_runtime.read;
     provide pane-runtime-terminal-events capability bmux.pane_runtime.read;
     provide pane-runtime-environment-v1;

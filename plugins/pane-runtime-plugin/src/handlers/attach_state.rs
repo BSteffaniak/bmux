@@ -10,6 +10,7 @@ use bmux_attach_layout_protocol::{
     AttachPaneChunk, AttachPaneInputMode, AttachPaneMouseProtocol, AttachScene, PaneLayoutNode,
     PaneSummary,
 };
+use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::PacedFrameSubscription;
 use bmux_pane_runtime_plugin_api::attach_runtime_state::{
     AttachLayout as AttachLayoutRecord, AttachPaneFrames, AttachPaneFramesReset,
     AttachPaneGridSnapshot, AttachPaneGridWindow, AttachPaneImages, AttachPaneOutputBatch,
@@ -18,7 +19,6 @@ use bmux_pane_runtime_plugin_api::attach_runtime_state::{
     PaneFrame, PaneGridSnapshot, PaneGridWindow, PaneGridWindowRequest, PaneInputMode,
     PaneMouseProtocol, PaneOutputCursorRead, PaneScrollbackPin, PaneScrollbackUnpinAck,
 };
-use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::PacedFrameSubscription;
 use bmux_plugin_sdk::NativeServiceContext;
 use bmux_session_models::{ClientId, SessionId};
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,7 @@ pub fn history_slice(
     bmux_pane_runtime_plugin_api::attach_runtime_state::HistorySliceV1,
     bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryFetchError,
 > {
-    use bmux_pane_runtime_plugin_api::attach_runtime_state::{HistoryEnd, HistoryFetchError};
+    use bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryFetchError;
     let handle = host
         .registered_session_runtime()
         .ok_or_else(|| HistoryFetchError::Runtime {
@@ -60,30 +60,8 @@ pub fn history_slice(
             (req.line_index as usize, req.cell_offset as usize),
             (req.max_columns as usize, req.max_text_bytes as usize),
         )
-        .map_err(|error| match error {
-            bmux_pane_runtime_state::HistoryFetchError::StaleCapture => {
-                HistoryFetchError::StaleCapture
-            }
-            bmux_pane_runtime_state::HistoryFetchError::Unavailable => {
-                HistoryFetchError::Unavailable
-            }
-            bmux_pane_runtime_state::HistoryFetchError::InvalidOffset => {
-                HistoryFetchError::InvalidOffset
-            }
-            bmux_pane_runtime_state::HistoryFetchError::BudgetExhausted => {
-                HistoryFetchError::BudgetExhausted
-            }
-            bmux_pane_runtime_state::HistoryFetchError::Runtime(error) => {
-                HistoryFetchError::Runtime {
-                    error: attach_runtime_error(error),
-                }
-            }
-        })?;
-    let end_kind = match end_kind {
-        bmux_pane_runtime_state::HistoryEnd::Continue => HistoryEnd::Continue,
-        bmux_pane_runtime_state::HistoryEnd::HardBreak => HistoryEnd::HardBreak,
-        bmux_pane_runtime_state::HistoryEnd::Open => HistoryEnd::Open,
-    };
+        .map_err(|error| history_fetch_error(&error))?;
+    let end_kind = history_end(end_kind);
     Ok(
         bmux_pane_runtime_plugin_api::attach_runtime_state::HistorySliceV1 {
             encoded,
@@ -101,7 +79,7 @@ pub fn main_row_slice(
     bmux_pane_runtime_plugin_api::attach_runtime_state::HistorySliceV1,
     bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryFetchError,
 > {
-    use bmux_pane_runtime_plugin_api::attach_runtime_state::{HistoryEnd, HistoryFetchError};
+    use bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryFetchError;
     let handle = host
         .registered_session_runtime()
         .ok_or_else(|| HistoryFetchError::Runtime {
@@ -117,30 +95,8 @@ pub fn main_row_slice(
             (req.line_index as usize, req.cell_offset as usize),
             (req.max_columns as usize, req.max_text_bytes as usize),
         )
-        .map_err(|error| match error {
-            bmux_pane_runtime_state::HistoryFetchError::StaleCapture => {
-                HistoryFetchError::StaleCapture
-            }
-            bmux_pane_runtime_state::HistoryFetchError::Unavailable => {
-                HistoryFetchError::Unavailable
-            }
-            bmux_pane_runtime_state::HistoryFetchError::InvalidOffset => {
-                HistoryFetchError::InvalidOffset
-            }
-            bmux_pane_runtime_state::HistoryFetchError::BudgetExhausted => {
-                HistoryFetchError::BudgetExhausted
-            }
-            bmux_pane_runtime_state::HistoryFetchError::Runtime(error) => {
-                HistoryFetchError::Runtime {
-                    error: attach_runtime_error(error),
-                }
-            }
-        })?;
-    let end_kind = match end_kind {
-        bmux_pane_runtime_state::HistoryEnd::Continue => HistoryEnd::Continue,
-        bmux_pane_runtime_state::HistoryEnd::HardBreak => HistoryEnd::HardBreak,
-        bmux_pane_runtime_state::HistoryEnd::Open => HistoryEnd::Open,
-    };
+        .map_err(|error| history_fetch_error(&error))?;
+    let end_kind = history_end(end_kind);
     Ok(
         bmux_pane_runtime_plugin_api::attach_runtime_state::HistorySliceV1 {
             encoded,
@@ -148,6 +104,107 @@ pub fn main_row_slice(
             end_kind,
         },
     )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptureSlicesArgs {
+    pub session_id: Uuid,
+    pub pane_id: Uuid,
+    pub pin_id: u64,
+    pub capture_id: Uuid,
+    pub main_rows: bool,
+    pub line_index: u32,
+    pub cell_offset: u32,
+    pub descending: bool,
+    pub max_lines: u32,
+    pub max_columns: u32,
+    pub max_text_bytes: u32,
+    pub max_reply_bytes: u32,
+}
+
+/// `attach-capture-slices-v1`'s `read-capture-slices`: consecutive slices of
+/// the caller's pin in one reply.
+pub fn capture_slices(
+    host: &crate::runtime::PaneRuntimeHost,
+    req: &CaptureSlicesArgs,
+    ctx: &NativeServiceContext,
+) -> Result<
+    bmux_pane_runtime_plugin_api::attach_capture_slices_v1::CaptureSlices,
+    bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryFetchError,
+> {
+    use bmux_pane_runtime_plugin_api::attach_capture_slices_v1::{CaptureSlice, CaptureSlices};
+    use bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryFetchError;
+    let handle = host
+        .registered_session_runtime()
+        .ok_or_else(|| HistoryFetchError::Runtime {
+            error: failed("runtime unavailable"),
+        })?;
+    let read = handle
+        .0
+        .attach_capture_slices(
+            SessionId(req.session_id),
+            caller_client_id(ctx),
+            req.pane_id,
+            (req.pin_id, req.capture_id),
+            &bmux_pane_runtime_state::CaptureSlicesRequest {
+                main_rows: req.main_rows,
+                position: (req.line_index as usize, req.cell_offset as usize),
+                descending: req.descending,
+                max_lines: req.max_lines as usize,
+                limits: (req.max_columns as usize, req.max_text_bytes as usize),
+                max_reply_bytes: req.max_reply_bytes as usize,
+            },
+        )
+        .map_err(|error| history_fetch_error(&error))?;
+    let slices = read
+        .slices
+        .into_iter()
+        .map(|slice| {
+            Ok(CaptureSlice {
+                line_index: u32::try_from(slice.line_index)
+                    .map_err(|_| HistoryFetchError::InvalidOffset)?,
+                cell_offset: u32::try_from(slice.cell_offset)
+                    .map_err(|_| HistoryFetchError::InvalidOffset)?,
+                encoded: slice.encoded,
+                next_cell_offset: slice.next_cell_offset as u64,
+                end_kind: history_end(slice.end),
+            })
+        })
+        .collect::<Result<Vec<_>, HistoryFetchError>>()?;
+    Ok(CaptureSlices {
+        styles: read.styles,
+        slices,
+    })
+}
+
+fn history_fetch_error(
+    error: &bmux_pane_runtime_state::HistoryFetchError,
+) -> bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryFetchError {
+    use bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryFetchError;
+    match error {
+        bmux_pane_runtime_state::HistoryFetchError::StaleCapture => HistoryFetchError::StaleCapture,
+        bmux_pane_runtime_state::HistoryFetchError::Unavailable => HistoryFetchError::Unavailable,
+        bmux_pane_runtime_state::HistoryFetchError::InvalidOffset => {
+            HistoryFetchError::InvalidOffset
+        }
+        bmux_pane_runtime_state::HistoryFetchError::BudgetExhausted => {
+            HistoryFetchError::BudgetExhausted
+        }
+        bmux_pane_runtime_state::HistoryFetchError::Runtime(error) => HistoryFetchError::Runtime {
+            error: attach_runtime_error(*error),
+        },
+    }
+}
+
+const fn history_end(
+    end: bmux_pane_runtime_state::HistoryEnd,
+) -> bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryEnd {
+    use bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryEnd;
+    match end {
+        bmux_pane_runtime_state::HistoryEnd::Continue => HistoryEnd::Continue,
+        bmux_pane_runtime_state::HistoryEnd::HardBreak => HistoryEnd::HardBreak,
+        bmux_pane_runtime_state::HistoryEnd::Open => HistoryEnd::Open,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -12,9 +12,10 @@ use bmux_client::{
 use bmux_context_state::ContextSelector;
 use bmux_ipc::ErrorCode;
 use bmux_pane_runtime_plugin_api::{
-    attach_paced_frames_v1 as PacedFrames, attach_runtime_commands as AttachCommands,
-    attach_runtime_state as AttachState, pane_runtime_commands as PaneCommands,
-    pane_runtime_pointer_grid_v3 as PointerGrid, pane_runtime_state as PaneState,
+    attach_capture_slices_v1 as CaptureSlices, attach_paced_frames_v1 as PacedFrames,
+    attach_runtime_commands as AttachCommands, attach_runtime_state as AttachState,
+    pane_runtime_commands as PaneCommands, pane_runtime_pointer_grid_v3 as PointerGrid,
+    pane_runtime_state as PaneState,
 };
 use bmux_session_models::SessionSelector;
 use std::future::Future;
@@ -689,8 +690,8 @@ pub async fn pane_scrollback_rule_metadata_streaming(
 
 /// Assemble a requested logical line from an existing immutable capture.
 /// The caller owns the pin lifetime; failures never substitute a new capture.
-pub async fn fetch_captured_history_line(
-    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+async fn fetch_captured_history_line(
+    client: &mut CaptureReadCache<'_, impl bmux_plugin_sdk::TypedDispatchClient>,
     session_id: Uuid,
     capture: &AttachState::HistoryCaptureV1,
     line_index: u32,
@@ -712,31 +713,16 @@ pub async fn fetch_captured_history_line(
         capture.history_truncated && line_index == 0,
     );
     while line.completed().is_none() {
-        *requests_left = requests_left
-            .checked_sub(1)
-            .ok_or_else(|| history_decode_error(&"history window request limit"))?;
         let offset =
             u32::try_from(line.next_offset()).map_err(|error| history_decode_error(&error))?;
-        let reply = AttachState::client::attach_history_slice_v1(
-            client,
-            session_id,
-            capture.pin.pane_id,
-            capture.pin.pin_id,
-            capture.capture_id,
-            line_index,
-            offset,
-            256,
-            4096,
-        )
-        .await
-        .map_err(|error| history_decode_error(&error))?
-        .map_err(|error| history_decode_error(&format!("{error:?}")))?;
-        // Bound the complete JSON input before deserializing. Each cell is then
-        // admitted individually; do not deserialize an unbounded Vec first.
-        if reply.encoded.len() > 128 * 1024 {
-            return Err(history_decode_error(&"oversized history reply"));
-        }
-        let cells = decode_history_cells(&reply.encoded, styles, remaining)?;
+        let reply = client
+            .read_slice(
+                session_id,
+                capture,
+                (SliceRegion::History, line_index, offset),
+                (styles, remaining, requests_left),
+            )
+            .await?;
         let end = match reply.end_kind {
             AttachState::HistoryEnd::Continue => HistorySliceEnd::Continue,
             AttachState::HistoryEnd::HardBreak => HistorySliceEnd::HardBreak,
@@ -749,7 +735,7 @@ pub async fn fetch_captured_history_line(
             line_index as usize,
             offset as usize,
             &HistorySlice {
-                cells: std::borrow::Cow::Borrowed(&cells),
+                cells: std::borrow::Cow::Borrowed(&reply.cells),
                 next_cell_offset: next,
                 end,
             },
@@ -764,7 +750,7 @@ mod history_tests {
     use switchy_uuid::Uuid;
 
     #[test]
-    fn tail_projection_charges_shared_budget_before_mutating_window() {
+    fn projection_is_bounded_by_the_viewport_and_resident_text() {
         use bmux_terminal_grid::{
             Cell, HistoryLineAssembly, HistorySlice, HistorySliceEnd, StyleId,
         };
@@ -780,16 +766,33 @@ mod history_tests {
             },
         )
         .unwrap();
-        let mut budget = 4096;
+        // A one-row viewport projects one row; a second is a selection bug,
+        // refused before anything is charged or materialized.
+        let mut allowance = super::ProjectionAllowance::for_viewport(1, 8);
+        let rows = super::project_captured_range(&line, 8, 0..1, &mut allowance).unwrap();
+        assert_eq!(rows[0].cells()[0].text(), "X");
+        assert_eq!(allowance.cells, 0);
+        let text = allowance.text;
+        assert!(super::project_captured_range(&line, 8, 0..1, &mut allowance).is_err());
+        assert_eq!((allowance.cells, allowance.text), (0, text));
+        // Text is the one unbounded part, guarded separately.
+        let mut allowance = super::ProjectionAllowance { cells: 8, text: 0 };
+        assert!(super::project_captured_range(&line, 8, 0..1, &mut allowance).is_err());
+        assert_eq!((allowance.cells, allowance.text), (8, 0));
         let mut output = Vec::new();
-        super::append_tail_projection(&line, 8, 1, &mut budget, &mut output).unwrap();
-        let charged = 4096 - budget;
-        assert!(charged > 0);
-        budget = charged - 1;
-        assert!(super::append_tail_projection(&line, 8, 1, &mut budget, &mut output).is_err());
-        assert_eq!(budget, charged - 1);
+        super::append_tail_projection(&line, 8, 1, &mut output).unwrap();
         assert_eq!(output.len(), 1);
-        assert_eq!(output[0].cells()[0].text(), "X");
+    }
+
+    /// How a server from before bulk capture reads answers one.
+    fn without_bulk_reads(operation: &str) -> Option<bmux_plugin_sdk::TypedDispatchClientError> {
+        (operation == "read-capture-slices").then(|| {
+            bmux_plugin_sdk::TypedDispatchClientError::server(
+                "attach-capture-slices-v1",
+                operation,
+                "no provider for service interface='attach-capture-slices-v1'",
+            )
+        })
     }
 
     struct TailClient(usize);
@@ -805,6 +808,9 @@ mod history_tests {
         {
             switchy_async::future::lazy(move |_| {
                 use super::AttachState::{HistoryEnd, HistoryFetchError, HistorySliceV1};
+                if let Some(error) = without_bulk_reads(operation) {
+                    return Err(error);
+                }
                 if operation == "attach-history-slice-v1" {
                     return Ok(bmux_plugin_sdk::encode_service_message(
                         &Ok::<_, HistoryFetchError>(HistorySliceV1 {
@@ -1003,6 +1009,9 @@ mod history_tests {
                     max_columns: u32,
                     max_text_bytes: u32,
                 }
+                if let Some(error) = without_bulk_reads(operation) {
+                    return Err(error);
+                }
                 assert_eq!(operation, "attach-main-row-slice-v1");
                 let request: RowRequest =
                     bmux_plugin_sdk::decode_service_message(&payload).unwrap();
@@ -1145,7 +1154,7 @@ mod history_tests {
         let session = switchy_uuid::Uuid::new_v4();
         let first = cache
             .resolve(
-                &mut HistoryClient,
+                &mut super::CaptureReadCache::new(&mut HistoryClient, Some(false)),
                 session,
                 &capture,
                 0,
@@ -1157,7 +1166,7 @@ mod history_tests {
         let admitted = (remaining, requests, styles.len());
         let second = cache
             .resolve(
-                &mut HistoryClient,
+                &mut super::CaptureReadCache::new(&mut HistoryClient, Some(false)),
                 session,
                 &capture,
                 0,
@@ -1182,10 +1191,12 @@ mod history_tests {
                 operation: &str,
                 payload: Vec<u8>,
             ) -> bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>> {
-                self.0 += 1;
-                HistoryClient
+                let reply = HistoryClient
                     .invoke_service_raw(capability, kind, interface, operation, payload)
-                    .await
+                    .await;
+                // Count slices served; the refused bulk read is asked once.
+                self.0 += usize::from(reply.is_ok());
+                reply
             }
         }
         let mut client = CountingClient(0);
@@ -1559,7 +1570,7 @@ mod history_tests {
             assert!(
                 cache
                     .resolve(
-                        &mut HistoryClient,
+                        &mut super::CaptureReadCache::new(&mut HistoryClient, Some(false)),
                         session,
                         &capture,
                         index,
@@ -1575,7 +1586,7 @@ mod history_tests {
         assert!(
             cache
                 .resolve(
-                    &mut HistoryClient,
+                    &mut super::CaptureReadCache::new(&mut HistoryClient, Some(false)),
                     session,
                     &capture,
                     50,
@@ -1591,7 +1602,7 @@ mod history_tests {
             assert!(
                 cache
                     .resolve(
-                        &mut HistoryClient,
+                        &mut super::CaptureReadCache::new(&mut HistoryClient, Some(false)),
                         session,
                         &capture,
                         50,
@@ -1604,7 +1615,7 @@ mod history_tests {
             assert!(
                 cache
                     .resolve(
-                        &mut HistoryClient,
+                        &mut super::CaptureReadCache::new(&mut HistoryClient, Some(false)),
                         session,
                         &capture,
                         49,
@@ -1644,7 +1655,7 @@ mod history_tests {
             assert!(
                 cache
                     .resolve(
-                        &mut HistoryClient,
+                        &mut super::CaptureReadCache::new(&mut HistoryClient, Some(false)),
                         session,
                         &capture,
                         index,
@@ -1678,7 +1689,7 @@ mod history_tests {
             assert!(
                 cache
                     .resolve(
-                        &mut HistoryClient,
+                        &mut super::CaptureReadCache::new(&mut HistoryClient, Some(false)),
                         session,
                         &capture,
                         index,
@@ -1914,7 +1925,7 @@ mod history_tests {
         let session = switchy_uuid::Uuid::new_v4();
         resident
             .resolve(
-                &mut HistoryClient,
+                &mut super::CaptureReadCache::new(&mut HistoryClient, Some(false)),
                 session,
                 &capture,
                 0,
@@ -1926,7 +1937,7 @@ mod history_tests {
         assert!(std::sync::Arc::ptr_eq(&resident.lines, &worker.lines));
         worker
             .resolve(
-                &mut HistoryClient,
+                &mut super::CaptureReadCache::new(&mut HistoryClient, Some(false)),
                 session,
                 &capture,
                 0,
@@ -1937,7 +1948,7 @@ mod history_tests {
         assert!(std::sync::Arc::ptr_eq(&resident.lines, &worker.lines));
         worker
             .resolve(
-                &mut HistoryClient,
+                &mut super::CaptureReadCache::new(&mut HistoryClient, Some(false)),
                 session,
                 &capture,
                 1,
@@ -2352,6 +2363,9 @@ mod history_tests {
         ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>
         {
             switchy_async::future::lazy(move |_| {
+                if let Some(error) = without_bulk_reads(operation) {
+                    return Err(error);
+                }
                 assert!(matches!(
                     operation,
                     "attach-history-slice-v1" | "attach-main-row-slice-v1"
@@ -2389,6 +2403,9 @@ mod history_tests {
             operation: &str,
             payload: Vec<u8>,
         ) -> bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>> {
+            if let Some(error) = without_bulk_reads(operation) {
+                return Err(error);
+            }
             // Model the same ingress validation as a checked IPC connection.
             let payload = bmux_plugin_sdk::service_contract::decode_for(
                 interface,
@@ -2616,6 +2633,426 @@ mod history_tests {
         assert_eq!(entered.row_anchors, refreshed.row_anchors);
     }
 
+    /// Serves capture slices from a real terminal grid, encoded the way the
+    /// pane runtime encodes them, and counts the requests it answers.
+    struct GridHistoryClient {
+        grid: bmux_terminal_grid::TerminalGrid,
+        /// Whether it answers bulk reads, as current servers do.
+        bulk: bool,
+        requests: usize,
+    }
+
+    /// The cells a slice sends with their widths, as the pane runtime sends
+    /// them, and where the slice ends.
+    type SentSlice = (
+        Vec<(String, u8, bmux_terminal_grid::StyleId)>,
+        usize,
+        super::AttachState::HistoryEnd,
+    );
+
+    impl GridHistoryClient {
+        /// A `width` x `height` pane that printed `lines` numbered lines; every
+        /// seventh is long enough to soft-wrap over several rows.
+        fn filled(width: u16, height: u16, lines: usize) -> Self {
+            let mut grid = bmux_terminal_grid::TerminalGrid::new(
+                width,
+                height,
+                bmux_terminal_grid::GridLimits::default(),
+            )
+            .unwrap();
+            for line in 0..lines {
+                let length = if line % 7 == 0 {
+                    usize::from(width) * 5 / 2
+                } else {
+                    usize::from(width) - 1
+                };
+                let fill = char::from(b'a' + u8::try_from(line % 26).unwrap());
+                // A few colours, so styles must travel with the cells.
+                let colour = format!("\x1b[3{}m", line % 4);
+                let text = format!("{line:06}|")
+                    .chars()
+                    .chain(std::iter::repeat(fill))
+                    .take(length)
+                    .collect::<String>();
+                grid.process(colour.as_bytes());
+                grid.process(text.as_bytes());
+                grid.process(b"\x1b[0m\r\n");
+            }
+            grid.process(b"prompt> ");
+            Self {
+                grid,
+                bulk: true,
+                requests: 0,
+            }
+        }
+
+        fn pin(&self) -> bmux_attach_pipeline::ScrollbackPin {
+            bmux_attach_pipeline::ScrollbackPin {
+                capture: Some(bmux_attach_pipeline::ScrollbackCapture {
+                    identity: Uuid::new_v4(),
+                    lines: self.grid.history_line_count() as u64,
+                    truncated: self.grid.history_truncated(),
+                    width: u16::try_from(self.grid.width()).unwrap(),
+                    height: u16::try_from(self.grid.height()).unwrap(),
+                }),
+                pin_id: 1,
+                total_scrolled_rows: self.grid.total_scrolled_rows(),
+                max_scrollback_offset: self.grid.max_scrollback_offset(),
+                stream_end: 0,
+                created_epoch_secs: 0,
+            }
+        }
+
+        /// The rows a live grid shows `offset` rows up, as text.
+        fn screen(&self, offset: usize, rows: usize) -> Vec<String> {
+            self.grid
+                .display_rows(offset, rows)
+                .iter()
+                .map(|row| bmux_terminal_grid::row_text(row, self.grid.width()))
+                .collect()
+        }
+
+        fn slice(
+            &self,
+            main: bool,
+            position: (usize, usize),
+            limits: (usize, usize),
+        ) -> Result<SentSlice, bmux_terminal_grid::HistorySliceError> {
+            use super::AttachState::HistoryEnd;
+            let grid = &self.grid;
+            let (columns, text) = (limits.0.min(4096), limits.1.min(64 * 1024));
+            let slice = if main {
+                grid.main_row_slice(grid.revision(), position.0, position.1, columns, text)
+            } else {
+                grid.history_slice(grid.revision(), position.0, position.1, columns, text)
+            }?;
+            let cells = slice
+                .cells
+                .iter()
+                .enumerate()
+                .filter(|(_, cell)| !main || !cell.is_wide_continuation())
+                .map(|(index, cell)| {
+                    // A wide glyph clipped at a main row's edge occupies one column.
+                    let clipped = main
+                        && cell.width() == 2
+                        && !slice
+                            .cells
+                            .get(index + 1)
+                            .is_some_and(bmux_terminal_grid::Cell::is_wide_continuation);
+                    (
+                        cell.text().to_owned(),
+                        if clipped { 1 } else { cell.width() },
+                        cell.style(),
+                    )
+                })
+                .collect();
+            let end = match slice.end {
+                bmux_terminal_grid::HistorySliceEnd::Continue => HistoryEnd::Continue,
+                bmux_terminal_grid::HistorySliceEnd::HardBreak => HistoryEnd::HardBreak,
+                bmux_terminal_grid::HistorySliceEnd::Open => HistoryEnd::Open,
+            };
+            Ok((cells, slice.next_cell_offset, end))
+        }
+
+        fn bulk_read(&self, payload: &[u8]) -> Vec<u8> {
+            use super::AttachState::{HistoryEnd, HistoryFetchError};
+            use super::CaptureSlices::{CaptureRegion, CaptureSlice, CaptureSlices};
+            #[derive(serde::Deserialize)]
+            struct BulkRequest {
+                session_id: Uuid,
+                pane_id: Uuid,
+                pin_id: u64,
+                capture_id: Uuid,
+                region: CaptureRegion,
+                line_index: u32,
+                cell_offset: u32,
+                descending: bool,
+                max_lines: u32,
+                max_columns: u32,
+                max_text_bytes: u32,
+                max_reply_bytes: u32,
+            }
+            let request: BulkRequest = bmux_plugin_sdk::decode_service_message(payload).unwrap();
+            let _ = (
+                request.session_id,
+                request.pane_id,
+                request.pin_id,
+                request.capture_id,
+            );
+            let main = request.region == CaptureRegion::MainRows;
+            let limits = (
+                request.max_columns as usize,
+                request.max_text_bytes as usize,
+            );
+            let mut index = std::collections::BTreeMap::new();
+            let mut styles = Vec::new();
+            let mut slices = Vec::new();
+            let mut used = 0;
+            let (mut line, mut offset) = (request.line_index, request.cell_offset);
+            let mut lines = 0;
+            loop {
+                let Ok((cells, next, end)) =
+                    self.slice(main, (line as usize, offset as usize), limits)
+                else {
+                    assert!(!slices.is_empty(), "first bulk slice unavailable");
+                    break;
+                };
+                let before = styles.len();
+                let cells = cells
+                    .into_iter()
+                    .map(|(text, width, style)| {
+                        let next = index.len();
+                        let at = *index.entry(style).or_insert_with(|| {
+                            styles.push(self.grid.palette().get(style));
+                            next
+                        });
+                        (text, width, at)
+                    })
+                    .collect::<Vec<_>>();
+                let encoded = serde_json::to_vec(&cells).unwrap();
+                let cost =
+                    encoded.len() + serde_json::to_vec(&styles[before..]).unwrap().len() + 32;
+                if !slices.is_empty() && used + cost > request.max_reply_bytes as usize {
+                    styles.truncate(before);
+                    break;
+                }
+                used += cost;
+                slices.push(CaptureSlice {
+                    line_index: line,
+                    cell_offset: offset,
+                    encoded,
+                    next_cell_offset: next as u64,
+                    end_kind: end,
+                });
+                if end == HistoryEnd::Continue {
+                    offset = u32::try_from(next).unwrap();
+                    continue;
+                }
+                lines += 1;
+                if lines >= request.max_lines {
+                    break;
+                }
+                offset = 0;
+                line = if request.descending {
+                    let Some(previous) = line.checked_sub(1) else {
+                        break;
+                    };
+                    previous
+                } else {
+                    line + 1
+                };
+            }
+            bmux_plugin_sdk::encode_service_message(&Ok::<_, HistoryFetchError>(CaptureSlices {
+                styles: serde_json::to_vec(&styles).unwrap(),
+                slices,
+            }))
+            .unwrap()
+        }
+    }
+
+    impl bmux_plugin_sdk::TypedDispatchClient for GridHistoryClient {
+        fn invoke_service_raw(
+            &mut self,
+            _capability: &str,
+            _kind: bmux_ipc::InvokeServiceKind,
+            _interface: &str,
+            operation: &str,
+            payload: Vec<u8>,
+        ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>
+        {
+            std::future::ready(self.answer(operation, &payload))
+        }
+    }
+
+    impl GridHistoryClient {
+        fn answer(
+            &mut self,
+            operation: &str,
+            payload: &[u8],
+        ) -> bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>> {
+            use super::AttachState::{HistoryFetchError, HistorySliceV1};
+            #[derive(serde::Deserialize)]
+            struct SliceRequest {
+                session_id: Uuid,
+                pane_id: Uuid,
+                pin_id: u64,
+                capture_id: Uuid,
+                line_index: u32,
+                cell_offset: u32,
+                max_columns: u32,
+                max_text_bytes: u32,
+            }
+            if operation == "read-capture-slices" {
+                if !self.bulk {
+                    return Err(without_bulk_reads(operation).unwrap());
+                }
+                self.requests += 1;
+                return Ok(self.bulk_read(payload));
+            }
+            self.requests += 1;
+            let request: SliceRequest = bmux_plugin_sdk::decode_service_message(payload).unwrap();
+            let _ = (
+                request.session_id,
+                request.pane_id,
+                request.pin_id,
+                request.capture_id,
+            );
+            let main = match operation {
+                "attach-history-slice-v1" => false,
+                "attach-main-row-slice-v1" => true,
+                other => panic!("unexpected operation {other}"),
+            };
+            let (cells, next, end) = self
+                .slice(
+                    main,
+                    (request.line_index as usize, request.cell_offset as usize),
+                    (
+                        request.max_columns as usize,
+                        request.max_text_bytes as usize,
+                    ),
+                )
+                .unwrap();
+            let cells = cells
+                .into_iter()
+                .map(|(text, width, style)| (text, width, self.grid.palette().get(style)))
+                .collect::<Vec<_>>();
+            let reply = HistorySliceV1 {
+                encoded: serde_json::to_vec(&cells).unwrap(),
+                next_cell_offset: next as u64,
+                end_kind: end,
+            };
+            Ok(
+                bmux_plugin_sdk::encode_service_message(&Ok::<_, HistoryFetchError>(reply))
+                    .unwrap(),
+            )
+        }
+    }
+
+    fn window_text(window: &bmux_attach_pipeline::PaneScrollbackWindow) -> Vec<String> {
+        window
+            .rows
+            .iter()
+            .map(|row| bmux_terminal_grid::row_text(row, window.projection_width))
+            .collect()
+    }
+
+    /// Sizes a large monitor gives a pane (columns x rows), up to the widest and
+    /// tallest a captured window serves.
+    const LARGE_PANES: [(u16, u16); 4] = [(280, 150), (300, 90), (500, 200), (1000, 256)];
+
+    #[switchy_async::test]
+    async fn large_viewport_entry_and_history_windows_match_the_screen() {
+        for ((width, height), bulk) in LARGE_PANES
+            .into_iter()
+            .flat_map(|pane| [(pane, true), (pane, false)])
+        {
+            let mut client = GridHistoryClient::filled(width, height, usize::from(height) * 3);
+            client.bulk = bulk;
+            let pin = client.pin();
+            let rows = usize::from(height);
+            let identity = (Uuid::new_v4(), Uuid::new_v4(), pin);
+            let mut cache = super::CapturedHistoryCache::default();
+            for offset in [1, rows / 2, rows + 3] {
+                let outcome = super::captured_history_window_cached(
+                    &mut client,
+                    identity,
+                    offset,
+                    rows,
+                    (usize::from(width), None, 0),
+                    &mut cache,
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{width}x{height} at {offset}: {error}"));
+                let super::CapturedWindowOutcome::Window(window) = outcome else {
+                    panic!("{width}x{height} at {offset}: window unavailable");
+                };
+                assert_eq!(
+                    window_text(&window),
+                    client.screen(offset, rows),
+                    "{width}x{height} at {offset}"
+                );
+                assert_eq!(window.row_anchors.len(), rows);
+            }
+        }
+    }
+
+    #[switchy_async::test]
+    async fn large_viewport_oldest_boundary_shows_the_first_rows() {
+        for ((width, height), bulk) in LARGE_PANES
+            .into_iter()
+            .flat_map(|pane| [(pane, true), (pane, false)])
+        {
+            let mut client = GridHistoryClient::filled(width, height, usize::from(height) * 3);
+            client.bulk = bulk;
+            let pin = client.pin();
+            let capture = pin.capture.unwrap();
+            let rows = usize::from(height);
+            let outcome = super::captured_history_window_cached(
+                &mut client,
+                (Uuid::new_v4(), Uuid::new_v4(), pin),
+                0,
+                rows,
+                (
+                    usize::from(width),
+                    Some(bmux_attach_pipeline::CapturedHistoryAnchor {
+                        capture_id: capture.identity,
+                        line_index: 0,
+                        column: 0,
+                    }),
+                    0,
+                ),
+                &mut super::CapturedHistoryCache::default(),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{width}x{height}: {error}"));
+            let super::CapturedWindowOutcome::Window(window) = outcome else {
+                panic!("{width}x{height}: window unavailable");
+            };
+            assert_eq!(
+                window_text(&window),
+                client.screen(pin.max_scrollback_offset, rows),
+                "{width}x{height}"
+            );
+            assert_eq!(window.row_anchors[0].line_index, 0);
+            assert_eq!(window.row_anchors[0].column, 0);
+        }
+    }
+
+    /// Requests one window fetch makes entering scrollback one row up.
+    async fn entry_requests(width: u16, height: u16, bulk: bool) -> usize {
+        let mut client = GridHistoryClient::filled(width, height, usize::from(height) * 3);
+        client.bulk = bulk;
+        let pin = client.pin();
+        let outcome = super::captured_history_window_cached(
+            &mut client,
+            (Uuid::new_v4(), Uuid::new_v4(), pin),
+            1,
+            usize::from(height),
+            (usize::from(width), None, 0),
+            &mut super::CapturedHistoryCache::default(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, super::CapturedWindowOutcome::Window(_)));
+        client.requests
+    }
+
+    #[switchy_async::test]
+    async fn entering_a_large_pane_reads_its_screen_in_a_few_requests() {
+        // One slice per request needs a request per 256 cells of every
+        // screen row and per history line above it: hundreds for a large
+        // pane. Bulk reads need about one per 512 KiB of reply.
+        for (width, height, most) in [(300, 90, 3), (280, 150, 3), (1000, 256, 8)] {
+            let single = entry_requests(width, height, false).await;
+            let bulk = entry_requests(width, height, true).await;
+            assert!(
+                bulk <= most,
+                "{width}x{height}: {bulk} bulk requests (single slices: {single})"
+            );
+            assert!(single > usize::from(height), "{width}x{height}: {single}");
+        }
+    }
+
     #[test]
     fn decoding_charges_cells_and_rejects_exhausted_budget() {
         let style = bmux_terminal_grid::Style::default();
@@ -2656,6 +3093,318 @@ struct CaptureReadCache<'a, C> {
     client: &'a mut C,
     replies: Vec<CachedCaptureReply>,
     remaining: usize,
+    /// Whether the server reads slices in bulk: unknown until asked, then
+    /// remembered by the pane's history cache.
+    bulk: Option<bool>,
+    /// How far, and which way, a bulk read of history lines reads ahead.
+    history_ahead: ReadAhead,
+    /// Slices a bulk read returned ahead of their use, by region, line and
+    /// cell offset. They live for one window fetch.
+    ahead: std::collections::HashMap<(SliceRegion, u32, u32), PrefetchedSlice>,
+    ahead_bytes: usize,
+}
+
+/// Per-slice limits every capture read uses. A bulk read returns exactly the
+/// slices single reads with these limits would, so continuations line up.
+const SLICE_COLUMNS: u32 = 256;
+const SLICE_TEXT_BYTES: u32 = 4096;
+/// One bulk reply's size: a large pane's whole screen or a viewport of
+/// history, well inside the service route's 1 MiB reply limit.
+const BULK_REPLY_BYTES: u32 = 512 * 1024;
+/// Read-ahead slices one fetch keeps before dropping them (they are re-read
+/// on demand).
+const BULK_RETAINED_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum SliceRegion {
+    History,
+    MainRows,
+}
+
+/// The lines a bulk history read returns after the one asked for.
+#[derive(Clone, Copy)]
+struct ReadAhead {
+    descending: bool,
+    lines: u32,
+}
+
+impl ReadAhead {
+    /// Older lines, as scrolling up reads them.
+    fn up(rows: usize) -> Self {
+        Self {
+            descending: true,
+            lines: rows_u32(rows),
+        }
+    }
+
+    /// Newer lines, as scrolling down or filling a viewport forward reads them.
+    fn down(rows: usize) -> Self {
+        Self {
+            descending: false,
+            lines: rows_u32(rows),
+        }
+    }
+}
+
+fn rows_u32(rows: usize) -> u32 {
+    u32::try_from(rows.min(4096)).unwrap_or(4096)
+}
+
+struct PrefetchedSlice {
+    /// JSON cells: [text, width, index into `styles`].
+    encoded: Vec<u8>,
+    styles: std::sync::Arc<[bmux_terminal_grid::StyleId]>,
+    next_cell_offset: u64,
+    end_kind: AttachState::HistoryEnd,
+}
+
+/// One decoded slice, its styles in the caller's palette.
+struct ReadSlice {
+    cells: Vec<bmux_terminal_grid::Cell>,
+    next_cell_offset: u64,
+    end_kind: AttachState::HistoryEnd,
+}
+
+type SliceBudgets<'b> = (
+    &'b mut std::sync::Arc<Vec<bmux_terminal_grid::Style>>,
+    &'b mut usize,
+    &'b mut usize,
+);
+
+impl<'a, C: bmux_plugin_sdk::TypedDispatchClient> CaptureReadCache<'a, C> {
+    fn new(client: &'a mut C, bulk: Option<bool>) -> Self {
+        Self {
+            client,
+            replies: Vec::new(),
+            remaining: 256 * 1024,
+            bulk,
+            history_ahead: ReadAhead::up(1),
+            ahead: std::collections::HashMap::new(),
+            ahead_bytes: 0,
+        }
+    }
+
+    /// Single-slice reads only, as the tail helpers tests use read.
+    #[cfg(test)]
+    fn single_slices(client: &'a mut C) -> Self {
+        Self::new(client, Some(false))
+    }
+
+    /// The slice of `region` line `position.1` at cell `position.2`. Served
+    /// from an earlier bulk read when one returned it; otherwise read in bulk
+    /// (with what follows it), or alone from a server without bulk reads.
+    /// `requests` counts service requests, not slices.
+    async fn read_slice(
+        &mut self,
+        session: Uuid,
+        capture: &AttachState::HistoryCaptureV1,
+        position: (SliceRegion, u32, u32),
+        budgets: SliceBudgets<'_>,
+    ) -> ClientResult<ReadSlice> {
+        let (styles, budget, requests) = budgets;
+        if let Some(slice) = self.ahead.get(&position) {
+            return decode_prefetched(slice, budget);
+        }
+        let (region, line, offset) = position;
+        *requests = requests
+            .checked_sub(1)
+            .ok_or_else(|| history_decode_error(&"capture request limit"))?;
+        if self.bulk != Some(false) {
+            let (descending, lines) = match region {
+                SliceRegion::History => (self.history_ahead.descending, self.history_ahead.lines),
+                SliceRegion::MainRows => (false, u32::from(capture.height).saturating_sub(line)),
+            };
+            let reply = CaptureSlices::client::read_capture_slices(
+                &mut *self.client,
+                session,
+                capture.pin.pane_id,
+                capture.pin.pin_id,
+                capture.capture_id,
+                match region {
+                    SliceRegion::History => CaptureSlices::CaptureRegion::History,
+                    SliceRegion::MainRows => CaptureSlices::CaptureRegion::MainRows,
+                },
+                line,
+                offset,
+                descending,
+                lines.max(1),
+                SLICE_COLUMNS,
+                SLICE_TEXT_BYTES,
+                BULK_REPLY_BYTES,
+            )
+            .await;
+            match reply {
+                Ok(Ok(reply)) => {
+                    self.bulk = Some(true);
+                    self.admit_bulk(region, reply, styles, budget)?;
+                    let slice = self.ahead.get(&position).ok_or_else(|| {
+                        history_decode_error(&"bulk read skipped its first slice")
+                    })?;
+                    return decode_prefetched(slice, budget);
+                }
+                Ok(Err(error)) => return Err(history_fetch_failed(&format!("{error:?}"))),
+                Err(error) if absent_provider(&error, "attach-capture-slices-v1") => {
+                    self.bulk = Some(false);
+                }
+                Err(error) => return Err(history_fetch_failed(&error)),
+            }
+        }
+        let reply = match region {
+            SliceRegion::History => {
+                AttachState::client::attach_history_slice_v1(
+                    self,
+                    session,
+                    capture.pin.pane_id,
+                    capture.pin.pin_id,
+                    capture.capture_id,
+                    line,
+                    offset,
+                    SLICE_COLUMNS,
+                    SLICE_TEXT_BYTES,
+                )
+                .await
+            }
+            SliceRegion::MainRows => {
+                AttachState::client::attach_main_row_slice_v1(
+                    self,
+                    session,
+                    capture.pin.pane_id,
+                    capture.pin.pin_id,
+                    capture.capture_id,
+                    line,
+                    offset,
+                    SLICE_COLUMNS,
+                    SLICE_TEXT_BYTES,
+                )
+                .await
+            }
+        }
+        .map_err(|error| history_fetch_failed(&error))?
+        .map_err(|error| history_fetch_failed(&format!("{error:?}")))?;
+        // Bound the complete JSON input before deserializing. Each cell is then
+        // admitted individually; do not deserialize an unbounded Vec first.
+        if reply.encoded.len() > 128 * 1024 {
+            return Err(history_decode_error(&"oversized history reply"));
+        }
+        Ok(ReadSlice {
+            cells: decode_history_cells(&reply.encoded, styles, budget)?,
+            next_cell_offset: reply.next_cell_offset,
+            end_kind: reply.end_kind,
+        })
+    }
+
+    /// Keep a bulk reply's slices for this fetch, its styles interned into the
+    /// caller's palette (new entries are charged as single reads charge them).
+    fn admit_bulk(
+        &mut self,
+        region: SliceRegion,
+        reply: CaptureSlices::CaptureSlices,
+        styles: &mut std::sync::Arc<Vec<bmux_terminal_grid::Style>>,
+        budget: &mut usize,
+    ) -> ClientResult<()> {
+        let table: Vec<bmux_terminal_grid::Style> =
+            serde_json::from_slice(&reply.styles).map_err(|error| history_decode_error(&error))?;
+        let mut ids = Vec::new();
+        ids.try_reserve_exact(table.len())
+            .map_err(|error| history_decode_error(&error))?;
+        for style in table {
+            let index = if let Some(index) = styles.iter().position(|entry| *entry == style) {
+                index
+            } else {
+                *budget = budget
+                    .checked_sub(std::mem::size_of::<bmux_terminal_grid::Style>())
+                    .ok_or_else(|| history_decode_error(&"history budget exhausted"))?;
+                let palette = std::sync::Arc::make_mut(styles);
+                palette
+                    .try_reserve_exact(1)
+                    .map_err(|error| history_decode_error(&error))?;
+                palette.push(style);
+                palette.len() - 1
+            };
+            ids.push(bmux_terminal_grid::StyleId(
+                u32::try_from(index).map_err(|error| history_decode_error(&error))?,
+            ));
+        }
+        let ids: std::sync::Arc<[bmux_terminal_grid::StyleId]> = ids.into();
+        let bytes = reply
+            .slices
+            .iter()
+            .map(|slice| slice.encoded.len())
+            .sum::<usize>();
+        if self.ahead_bytes.saturating_add(bytes) > BULK_RETAINED_BYTES {
+            self.ahead.clear();
+            self.ahead_bytes = 0;
+        }
+        self.ahead_bytes += bytes;
+        for slice in reply.slices {
+            if slice.encoded.len() > 128 * 1024 {
+                return Err(history_decode_error(&"oversized history reply"));
+            }
+            self.ahead.insert(
+                (region, slice.line_index, slice.cell_offset),
+                PrefetchedSlice {
+                    encoded: slice.encoded,
+                    styles: std::sync::Arc::clone(&ids),
+                    next_cell_offset: slice.next_cell_offset,
+                    end_kind: slice.end_kind,
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Decode one read-ahead slice; each cell is admitted as single reads admit it.
+fn decode_prefetched(slice: &PrefetchedSlice, budget: &mut usize) -> ClientResult<ReadSlice> {
+    use serde::de::{Error, SeqAccess, Visitor};
+    struct Cells<'a> {
+        styles: &'a [bmux_terminal_grid::StyleId],
+        remaining: &'a mut usize,
+    }
+    impl<'de> Visitor<'de> for Cells<'_> {
+        type Value = Vec<bmux_terminal_grid::Cell>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("bounded indexed history cells")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            use bmux_terminal_grid::Cell;
+            let mut cells = Vec::new();
+            while let Some((text, width, style)) = seq.next_element::<(String, u8, u32)>()? {
+                if cells.len() >= 256 || !(1..=2).contains(&width) || text.len() > 4096 {
+                    return Err(A::Error::custom("invalid history cell limits"));
+                }
+                let style = *self
+                    .styles
+                    .get(style as usize)
+                    .ok_or_else(|| A::Error::custom("history cell style outside its table"))?;
+                // Temporary and retained cell copies coexist during assembly.
+                *self.remaining = self
+                    .remaining
+                    .checked_sub(2 * (std::mem::size_of::<Cell>() + text.len()))
+                    .ok_or_else(|| A::Error::custom("history budget exhausted"))?;
+                cells.try_reserve_exact(1).map_err(A::Error::custom)?;
+                cells.push(Cell::new(text, style, width));
+            }
+            Ok(cells)
+        }
+    }
+    let mut decoder = serde_json::Deserializer::from_slice(&slice.encoded);
+    let cells = serde::Deserializer::deserialize_seq(
+        &mut decoder,
+        Cells {
+            styles: &slice.styles,
+            remaining: budget,
+        },
+    )
+    .map_err(|error| history_decode_error(&error))?;
+    decoder
+        .end()
+        .map_err(|error| history_decode_error(&error))?;
+    Ok(ReadSlice {
+        cells,
+        next_cell_offset: slice.next_cell_offset,
+        end_kind: slice.end_kind,
+    })
 }
 
 impl<C: bmux_plugin_sdk::TypedDispatchClient> bmux_plugin_sdk::TypedDispatchClient
@@ -2794,6 +3543,8 @@ pub struct CapturedHistoryCache {
     styles: std::sync::Arc<Vec<bmux_terminal_grid::Style>>,
     remaining: usize,
     tail_loaded: bool,
+    /// Whether the server reads capture slices in bulk, once known.
+    bulk: Option<bool>,
     history: std::sync::Arc<
         std::collections::BTreeMap<u32, std::sync::Arc<bmux_terminal_grid::HistoryLineAssembly>>,
     >,
@@ -2803,8 +3554,8 @@ impl CapturedHistoryCache {
     /// Conservative admission charge: decoded allocations are charged by the
     /// decoder; derived index allocations are measured after construction.
     pub fn retained_charge(&self) -> usize {
-        (if self.identity.is_some() {
-            (16_usize * 1024 * 1024).saturating_sub(self.remaining)
+        (if let Some((_, _, pin)) = self.identity {
+            resident_admission(pin).saturating_sub(self.remaining)
         } else {
             0
         })
@@ -2995,7 +3746,10 @@ impl CapturedHistoryCache {
         }
         let end = requested_end;
         let content = index
-            .window(end.saturating_sub(rows)..end, 2 * 1024 * 1024)
+            .window(
+                end.saturating_sub(rows)..end,
+                viewport_projection_bytes(rows, width),
+            )
             .ok()?;
         let anchors = content
             .anchors
@@ -3254,7 +4008,12 @@ impl CapturedHistoryCache {
                     .saturating_add(line.retained_bytes().saturating_mul(2))
                     .saturating_add(HISTORY_INDEX_ENTRY_BYTES);
             }
-            self.remaining = (16_usize * 1024 * 1024).saturating_sub(bytes);
+            self.remaining = self
+                .identity
+                .map_or(RESIDENT_HISTORY_BYTES, |(_, _, pin)| {
+                    resident_admission(pin)
+                })
+                .saturating_sub(bytes);
             if self.remaining >= 4 * 1024 * 1024 || radius == 0 {
                 break;
             }
@@ -3265,12 +4024,13 @@ impl CapturedHistoryCache {
 
     fn prepare(&mut self, session: Uuid, pane: Uuid, pin: bmux_attach_pipeline::ScrollbackPin) {
         let identity = (session, pane, pin);
-        // One capture per attachment worker, with a fixed retained allocation
-        // allowance. Eviction is reconstructible and never changes the pin.
+        // One capture per attachment worker, with a retained allocation
+        // allowance sized by its screen. Eviction is reconstructible and never
+        // changes the pin.
         if self.identity != Some(identity) {
             *self = Self {
                 identity: Some(identity),
-                remaining: 16 * 1024 * 1024,
+                remaining: resident_admission(pin),
                 ..Self::default()
             };
         }
@@ -3302,12 +4062,30 @@ pub async fn captured_history_window_outcome(
     .await
 }
 
+pub async fn captured_history_window_cached(
+    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+    identity: (Uuid, Uuid, bmux_attach_pipeline::ScrollbackPin),
+    offset: usize,
+    rows: usize,
+    projection: (
+        usize,
+        Option<bmux_attach_pipeline::CapturedHistoryAnchor>,
+        isize,
+    ),
+    cache: &mut CapturedHistoryCache,
+) -> ClientResult<CapturedWindowOutcome> {
+    let mut reader = CaptureReadCache::new(client, cache.bulk);
+    let outcome = captured_window(&mut reader, identity, offset, rows, projection, cache).await;
+    cache.bulk = reader.bulk;
+    outcome
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "bounded navigation and assembly share capture state"
 )]
-pub async fn captured_history_window_cached(
-    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+async fn captured_window(
+    client: &mut CaptureReadCache<'_, impl bmux_plugin_sdk::TypedDispatchClient>,
     identity: (Uuid, Uuid, bmux_attach_pipeline::ScrollbackPin),
     offset: usize,
     rows: usize,
@@ -3331,12 +4109,6 @@ pub async fn captured_history_window_cached(
         );
         cache.evict_distant(center);
     }
-    let mut cached_client = CaptureReadCache {
-        client,
-        replies: Vec::new(),
-        remaining: 256 * 1024,
-    };
-    let client = &mut cached_client;
     let decoded = &mut cache.decoded;
     let (width, mut bottom_anchor, local_delta) = projection;
     let mut local_skip = usize::try_from(local_delta).unwrap_or(0);
@@ -3367,8 +4139,13 @@ pub async fn captured_history_window_cached(
         return Ok(CapturedWindowOutcome::Unavailable);
     }
     let remaining = &mut cache.remaining;
-    let mut requests_left = 256;
-    let mut projection_budget: usize = 2 * 1024 * 1024;
+    // Bound work per fetch by what the viewport and the captured screen can
+    // need: a request per slice of every row (single-slice servers), twice.
+    let slices_per_row = usize::from(meta.width)
+        .max(width)
+        .div_ceil(SLICE_COLUMNS as usize);
+    let mut requests_left = 256 + 2 * (rows + usize::from(meta.height)) * slices_per_row;
+    let mut allowance = ProjectionAllowance::for_viewport(rows, width);
     let styles = &mut cache.styles;
     if bottom_anchor.is_none() && offset < usize::from(meta.height) {
         // Assemble the captured screen once. Resolving subsequent viewport
@@ -3409,6 +4186,7 @@ pub async fn captured_history_window_cached(
         }
     }
     if local_delta < 0 {
+        client.history_ahead = ReadAhead::down(rows);
         let Some(mut anchor) = bottom_anchor else {
             return Ok(CapturedWindowOutcome::Unavailable);
         };
@@ -3470,16 +4248,15 @@ pub async fn captured_history_window_cached(
     anchors
         .try_reserve_exact(rows)
         .map_err(|error| history_decode_error(&error))?;
-    projection_budget = projection_budget
-        .checked_sub(rows.saturating_mul(std::mem::size_of::<
-            bmux_attach_pipeline::CapturedHistoryAnchor,
-        >()))
-        .ok_or_else(|| history_decode_error(&"anchor budget exhausted"))?;
     selected
         .try_reserve_exact(rows)
         .map_err(|error| history_decode_error(&error))?;
     // Bound scanning independently of bytes (empty lines still cost requests).
     let mut reached_oldest = false;
+    client.history_ahead = ReadAhead::up(rows);
+    // The newest line this scan projects from and the row its selection ends
+    // at: rows below it continue the window if the oldest boundary is reached.
+    let mut bottom = None;
     for index in (0..scan_end).rev().take(256) {
         reached_oldest = index == 0;
         let index = u32::try_from(index).map_err(|error| history_decode_error(&error))?;
@@ -3571,7 +4348,10 @@ pub async fn captured_history_window_cached(
         local_skip -= skipped;
         let end = end - skipped;
         let start = end.saturating_sub(rows - selected.len());
-        let projected = project_captured_range(&line, width, start..end, &mut projection_budget)?;
+        if bottom.is_none() {
+            bottom = Some((index, end, std::sync::Arc::clone(&line)));
+        }
+        let projected = project_captured_range(&line, width, start..end, &mut allowance)?;
         for row in (start..end).rev() {
             let column = line
                 .column_for_row(width, row)
@@ -3592,37 +4372,56 @@ pub async fn captured_history_window_cached(
     if selected.len() != rows && reached_oldest {
         // A boundary is a navigation result, not a missing capture. Resolve
         // the oldest viewport forward so a taller projection cannot request
-        // rows before the beginning of the capture.
+        // rows before the beginning of the capture. What the scan selected is
+        // already the top of that viewport: keep it and continue below it,
+        // projecting each row once.
         let deficit = rows - selected.len();
         resolved_offset = offset.saturating_sub(deficit.saturating_add(local_skip));
-        selected.clear();
-        anchors.clear();
-        let mut index = 0_u32;
-        while selected.len() < rows && u64::from(index) < meta.lines + u64::from(meta.height) {
-            let Some(line) = decoded
-                .resolve(
-                    client,
-                    session_id,
-                    &capture,
-                    index,
-                    (remaining, styles, &mut requests_left),
-                )
-                .await?
-            else {
+        selected.reverse();
+        anchors.reverse();
+        client.history_ahead = ReadAhead::down(rows);
+        let (mut index, mut first_row, mut held) = match bottom {
+            Some((index, end, line)) => (index, end, Some(line)),
+            None => (0, 0, None),
+        };
+        while selected.len() < rows {
+            let line = if let Some(line) = held.take() {
+                line
+            } else if u64::from(index) < meta.lines + u64::from(meta.height) {
+                let Some(line) = decoded
+                    .resolve(
+                        client,
+                        session_id,
+                        &capture,
+                        index,
+                        (remaining, styles, &mut requests_left),
+                    )
+                    .await?
+                else {
+                    break;
+                };
+                line
+            } else {
                 break;
             };
-            let count = line.projected_rows(width).min(rows - selected.len());
-            let projected = project_captured_range(&line, width, 0..count, &mut projection_budget)?;
-            for row in 0..count {
-                anchors.push(bmux_attach_pipeline::CapturedHistoryAnchor {
-                    capture_id: meta.identity,
-                    line_index: index,
-                    column: line
-                        .column_for_row(width, row)
-                        .ok_or_else(|| history_decode_error(&"invalid boundary row"))?,
-                });
+            let end = line
+                .projected_rows(width)
+                .min(first_row + (rows - selected.len()));
+            if first_row < end {
+                let projected =
+                    project_captured_range(&line, width, first_row..end, &mut allowance)?;
+                for row in first_row..end {
+                    anchors.push(bmux_attach_pipeline::CapturedHistoryAnchor {
+                        capture_id: meta.identity,
+                        line_index: index,
+                        column: line
+                            .column_for_row(width, row)
+                            .ok_or_else(|| history_decode_error(&"invalid boundary row"))?,
+                    });
+                }
+                selected.extend(projected);
             }
-            selected.extend(projected);
+            first_row = 0;
             index += 1;
         }
         // A capture shorter than the viewport is valid; only actual source
@@ -3656,6 +4455,10 @@ pub async fn captured_history_window_cached(
 /// Project captured tail lines without resizing the replica.
 /// The first logical line includes any pending prefix from the same capture.
 #[cfg(test)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "test reference assembly keeps fetch, join and projection in one ordered pass"
+)]
 pub async fn captured_tail_window(
     client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
     session: Uuid,
@@ -3678,6 +4481,21 @@ pub async fn captured_tail_window(
     {
         return Ok(None);
     }
+    let capture = AttachState::HistoryCaptureV1 {
+        width: meta.width,
+        height: meta.height,
+        capture_id: meta.identity,
+        history_line_count: meta.lines,
+        history_truncated: meta.truncated,
+        pin: AttachState::PaneScrollbackPin {
+            pane_id: pane,
+            pin_id: pin.pin_id,
+            total_scrolled_rows: pin.total_scrolled_rows,
+            max_scrollback_offset: u32::try_from(pin.max_scrollback_offset).unwrap_or(u32::MAX),
+            stream_end: pin.stream_end,
+        },
+    };
+    let client = &mut CaptureReadCache::single_slices(client);
     let mut budget = 2 * 1024 * 1024;
     let mut styles = std::sync::Arc::new(Vec::new());
     let mut output = Vec::new();
@@ -3699,30 +4517,25 @@ pub async fn captured_tail_window(
     for row in 0..end_row {
         let mut source_offset = 0_u32;
         loop {
-            requests_left = requests_left
-                .checked_sub(1)
-                .ok_or_else(|| history_decode_error(&"tail request budget exhausted"))?;
-            let reply = AttachState::client::attach_main_row_slice_v1(
-                client,
-                session,
-                pane,
-                pin.pin_id,
-                meta.identity,
-                u32::try_from(row).map_err(|error| history_decode_error(&error))?,
-                source_offset,
-                256,
-                4096,
-            )
-            .await
-            .map_err(|error| history_decode_error(&error))?
-            .map_err(|error| history_decode_error(&format!("{error:?}")))?;
+            let reply = client
+                .read_slice(
+                    session,
+                    &capture,
+                    (
+                        SliceRegion::MainRows,
+                        u32::try_from(row).map_err(|error| history_decode_error(&error))?,
+                        source_offset,
+                    ),
+                    (&mut styles, &mut budget, &mut requests_left),
+                )
+                .await?;
+            let (next_cell_offset, end_kind) = (reply.next_cell_offset, reply.end_kind);
             let cells =
-                decode_tail_slice(&reply, source_offset, meta.width, &mut styles, &mut budget)?;
+                decode_tail_slice(reply, source_offset, meta.width, &mut styles, &mut budget)?;
             let next = tail_next_column(line.next_offset(), &cells)?;
-            let end = if matches!(reply.end_kind, AttachState::HistoryEnd::HardBreak) {
+            let end = if matches!(end_kind, AttachState::HistoryEnd::HardBreak) {
                 HistorySliceEnd::HardBreak
-            } else if row + 1 == end_row && matches!(reply.end_kind, AttachState::HistoryEnd::Open)
-            {
+            } else if row + 1 == end_row && matches!(end_kind, AttachState::HistoryEnd::Open) {
                 HistorySliceEnd::Open
             } else {
                 HistorySliceEnd::Continue
@@ -3738,14 +4551,14 @@ pub async fn captured_tail_window(
                 },
             )
             .map_err(|error| history_decode_error(&format!("{error:?}")))?;
-            source_offset = u32::try_from(reply.next_cell_offset)
-                .map_err(|error| history_decode_error(&error))?;
-            if !matches!(reply.end_kind, AttachState::HistoryEnd::Continue) {
+            source_offset =
+                u32::try_from(next_cell_offset).map_err(|error| history_decode_error(&error))?;
+            if !matches!(end_kind, AttachState::HistoryEnd::Continue) {
                 break;
             }
         }
         if line.completed().is_some() {
-            append_tail_projection(&line, width, rows, &mut budget, &mut output)?;
+            append_tail_projection(&line, width, rows, &mut output)?;
             line_index = row + 1;
             line = HistoryLineAssembly::new(meta.identity.as_u128(), line_index, budget, false);
         }
@@ -3777,6 +4590,7 @@ async fn resolve_tail_entry(
     requests: &mut usize,
 ) -> ClientResult<Option<bmux_attach_pipeline::CapturedHistoryAnchor>> {
     use bmux_terminal_grid::HistorySliceEnd;
+    let client = &mut CaptureReadCache::single_slices(client);
     let mut index =
         u32::try_from(capture.history_line_count).map_err(|error| history_decode_error(&error))?;
     let mut prefix_columns = 0;
@@ -3809,29 +4623,25 @@ async fn resolve_tail_entry(
         }
         let mut cell_offset = 0;
         let end = loop {
-            *requests = requests
-                .checked_sub(1)
-                .ok_or_else(|| history_decode_error(&"entry request limit"))?;
-            let reply = AttachState::client::attach_main_row_slice_v1(
-                client,
-                session,
-                capture.pin.pane_id,
-                capture.pin.pin_id,
-                capture.capture_id,
-                u32::try_from(row).map_err(|error| history_decode_error(&error))?,
-                cell_offset,
-                256,
-                4096,
-            )
-            .await
-            .map_err(|error| history_decode_error(&error))?
-            .map_err(|error| history_decode_error(&format!("{error:?}")))?;
+            let reply = client
+                .read_slice(
+                    session,
+                    capture,
+                    (
+                        SliceRegion::MainRows,
+                        u32::try_from(row).map_err(|error| history_decode_error(&error))?,
+                        cell_offset,
+                    ),
+                    (styles, budget, requests),
+                )
+                .await?;
+            let (next_cell_offset, end_kind) = (reply.next_cell_offset, reply.end_kind);
             // Validate every slice, even though entry only needs row boundaries.
-            decode_tail_slice(&reply, cell_offset, capture.width, styles, budget)?;
-            cell_offset = u32::try_from(reply.next_cell_offset)
-                .map_err(|error| history_decode_error(&error))?;
-            if !matches!(reply.end_kind, AttachState::HistoryEnd::Continue) {
-                break reply.end_kind;
+            decode_tail_slice(reply, cell_offset, capture.width, styles, budget)?;
+            cell_offset =
+                u32::try_from(next_cell_offset).map_err(|error| history_decode_error(&error))?;
+            if !matches!(end_kind, AttachState::HistoryEnd::Continue) {
+                break end_kind;
             }
         };
         if matches!(end, AttachState::HistoryEnd::HardBreak) {
@@ -3866,7 +4676,7 @@ struct CapturedLineCache {
 impl CapturedLineCache {
     async fn resolve(
         &mut self,
-        client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+        client: &mut CaptureReadCache<'_, impl bmux_plugin_sdk::TypedDispatchClient>,
         session: Uuid,
         capture: &AttachState::HistoryCaptureV1,
         index: u32,
@@ -3921,7 +4731,7 @@ impl CapturedLineCache {
     reason = "ordered prefix and paginated main-row assembly share capture identity and mutable admission budgets"
 )]
 async fn fetch_captured_content_line(
-    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+    client: &mut CaptureReadCache<'_, impl bmux_plugin_sdk::TypedDispatchClient>,
     session: Uuid,
     capture: &AttachState::HistoryCaptureV1,
     index: u32,
@@ -3989,33 +4799,25 @@ async fn fetch_captured_content_line(
     for row in resume.map_or(0, |(row, _)| row)..capture.height {
         let mut offset = 0;
         loop {
-            *requests = requests
-                .checked_sub(1)
-                .ok_or_else(|| history_decode_error(&"content request limit"))?;
-            let reply = AttachState::client::attach_main_row_slice_v1(
-                client,
-                session,
-                capture.pin.pane_id,
-                capture.pin.pin_id,
-                capture.capture_id,
-                u32::from(row),
-                offset,
-                256,
-                4096,
-            )
-            .await
-            .map_err(|error| history_decode_error(&error))?
-            .map_err(|error| history_decode_error(&format!("{error:?}")))?;
-            let mut cells = decode_tail_slice(&reply, offset, capture.width, styles, budget)?;
+            let reply = client
+                .read_slice(
+                    session,
+                    capture,
+                    (SliceRegion::MainRows, u32::from(row), offset),
+                    (styles, budget, requests),
+                )
+                .await?;
+            let (next_cell_offset, end_kind) = (reply.next_cell_offset, reply.end_kind);
+            let mut cells = decode_tail_slice(reply, offset, capture.width, styles, budget)?;
             if offset == 0
-                && reply.next_cell_offset == 0
+                && next_cell_offset == 0
                 && cells.is_empty()
-                && matches!(reply.end_kind, AttachState::HistoryEnd::HardBreak)
+                && matches!(end_kind, AttachState::HistoryEnd::HardBreak)
             {
                 pad_wrapped_tail(&mut cells, 1, budget, styles)?;
             }
             line.retain_trailing_cells();
-            let end = match reply.end_kind {
+            let end = match end_kind {
                 AttachState::HistoryEnd::HardBreak => HistorySliceEnd::HardBreak,
                 AttachState::HistoryEnd::Open if row + 1 == capture.height => HistorySliceEnd::Open,
                 _ => HistorySliceEnd::Continue,
@@ -4031,9 +4833,9 @@ async fn fetch_captured_content_line(
                 },
             )
             .map_err(|error| history_decode_error(&format!("{error:?}")))?;
-            offset = u32::try_from(reply.next_cell_offset)
-                .map_err(|error| history_decode_error(&error))?;
-            if !matches!(reply.end_kind, AttachState::HistoryEnd::Continue) {
+            offset =
+                u32::try_from(next_cell_offset).map_err(|error| history_decode_error(&error))?;
+            if !matches!(end_kind, AttachState::HistoryEnd::Continue) {
                 break;
             }
         }
@@ -4114,7 +4916,7 @@ async fn captured_tail_prefix(
     };
     let index = u32::try_from(meta.lines - 1).map_err(|error| history_decode_error(&error))?;
     let prefix = fetch_captured_history_line(
-        client,
+        &mut CaptureReadCache::single_slices(client),
         session,
         &capture,
         index,
@@ -4151,11 +4953,15 @@ fn append_tail_projection(
     line: &bmux_terminal_grid::HistoryLineAssembly,
     width: usize,
     rows: usize,
-    budget: &mut usize,
     output: &mut Vec<bmux_terminal_grid::PhysicalRow>,
 ) -> ClientResult<()> {
     let count = line.projected_rows(width);
-    let projected = project_captured_range(line, width, count.saturating_sub(rows)..count, budget)?;
+    let projected = project_captured_range(
+        line,
+        width,
+        count.saturating_sub(rows)..count,
+        &mut ProjectionAllowance::for_viewport(rows, width),
+    )?;
     output
         .try_reserve_exact(projected.len())
         .map_err(|error| history_decode_error(&error))?;
@@ -4166,17 +4972,61 @@ fn append_tail_projection(
     Ok(())
 }
 
+/// What one window's projection may materialize. Its cells are bounded by the
+/// viewport itself (rows and width are both capped), so a correct selection
+/// never exhausts them; only grapheme text is unbounded per cell, so it has a
+/// guard of its own. Projected text is a copy of resident lines, which the
+/// history cache already admitted, so the guard is that admission.
+struct ProjectionAllowance {
+    cells: usize,
+    text: usize,
+}
+
+impl ProjectionAllowance {
+    const fn for_viewport(rows: usize, width: usize) -> Self {
+        Self {
+            cells: rows.saturating_mul(width),
+            text: RESIDENT_HISTORY_BYTES,
+        }
+    }
+}
+
+/// Decoded capture lines and their metadata one pane may keep resident,
+/// before its screen's share.
+const RESIDENT_HISTORY_BYTES: usize = 16 * 1024 * 1024;
+
+/// What one pin's decoded lines may hold: the base allowance plus four
+/// screens of decoded cells (each charged twice, as the decoder charges it),
+/// so a large pane's screen and the history around it always fit, however
+/// large the pane is.
+fn resident_admission(pin: bmux_attach_pipeline::ScrollbackPin) -> usize {
+    let cells = pin.capture.map_or(0, |capture| {
+        usize::from(capture.width).saturating_mul(usize::from(capture.height))
+    });
+    cells
+        .saturating_mul(8 * (std::mem::size_of::<bmux_terminal_grid::Cell>() + 1))
+        .saturating_add(RESIDENT_HISTORY_BYTES)
+}
+
+/// Bytes a resident index may spend projecting `rows` of `width` cells, with
+/// the same text guard as [`ProjectionAllowance`].
+const fn viewport_projection_bytes(rows: usize, width: usize) -> usize {
+    rows.saturating_mul(
+        width
+            .saturating_mul(std::mem::size_of::<bmux_terminal_grid::Cell>() + 1)
+            .saturating_add(256),
+    )
+    .saturating_add(RESIDENT_HISTORY_BYTES)
+}
+
 fn project_captured_range(
     line: &bmux_terminal_grid::HistoryLineAssembly,
     width: usize,
     range: std::ops::Range<usize>,
-    budget: &mut usize,
+    allowance: &mut ProjectionAllowance,
 ) -> ClientResult<Vec<bmux_terminal_grid::PhysicalRow>> {
     use bmux_terminal_grid::{Cell, PhysicalRow};
     let selected = range.end.saturating_sub(range.start);
-    // Charge before projection, including temporary and retained row/cell arrays.
-    // Deliberately retain charges for discarded rows: the whole fetch has a
-    // cumulative allocation allowance, not a fresh allowance for every line.
     // Charge only text intersecting the requested projection, not the entire
     // logical line (which may be much larger than this viewport).
     let start_column = line.column_for_row(width, range.start).unwrap_or(0);
@@ -4197,36 +5047,44 @@ fn project_captured_range(
             })
         })
         .ok_or_else(|| history_decode_error(&"tail text overflow"))?;
-    let charge = selected
+    let cells = selected
         .checked_mul(width)
-        .and_then(|cells| cells.checked_mul(std::mem::size_of::<Cell>() + 1))
+        .ok_or_else(|| history_decode_error(&"tail projection overflow"))?;
+    // Both are charged before projecting, so a refusal leaves nothing behind.
+    let cells_left = allowance
+        .cells
+        .checked_sub(cells)
+        .ok_or_else(|| history_decode_error(&"projection larger than the viewport"))?;
+    let text_left = allowance
+        .text
+        .checked_sub(text)
+        .ok_or_else(|| history_decode_error(&"projected text exceeds resident history"))?;
+    // The projection's own allocation bound: its rows, cells and text, with
+    // room for the temporaries that coexist with them.
+    let bound = cells
+        .checked_mul(std::mem::size_of::<Cell>() + 1)
         .and_then(|bytes| {
             bytes.checked_add(selected.checked_mul(std::mem::size_of::<PhysicalRow>())?)
         })
         .and_then(|bytes| bytes.checked_add(text))
         .and_then(|bytes| bytes.checked_mul(2))
         .ok_or_else(|| history_decode_error(&"tail projection overflow"))?;
-    let remaining = budget
-        .checked_sub(charge)
-        .ok_or_else(|| history_decode_error(&"tail projection budget exhausted"))?;
     let projected = line
-        .project(width, range, charge)
+        .project(width, range, bound)
         .map_err(|error| history_decode_error(&format!("{error:?}")))?;
-    *budget = remaining;
+    allowance.cells = cells_left;
+    allowance.text = text_left;
     Ok(projected)
 }
 
 fn decode_tail_slice(
-    reply: &AttachState::HistorySliceV1,
+    reply: ReadSlice,
     offset: u32,
     width: u16,
     styles: &mut std::sync::Arc<Vec<bmux_terminal_grid::Style>>,
     budget: &mut usize,
 ) -> ClientResult<Vec<bmux_terminal_grid::Cell>> {
-    if reply.encoded.len() > 128 * 1024 {
-        return Err(history_decode_error(&"oversized tail reply"));
-    }
-    let mut cells = decode_history_cells(&reply.encoded, styles, budget)?;
+    let mut cells = reply.cells;
     let next = cells.iter().try_fold(u64::from(offset), |offset, cell| {
         offset.checked_add(u64::from(cell.width()))
     });
@@ -4277,7 +5135,13 @@ fn pad_wrapped_tail(
     Ok(())
 }
 
+/// This client could not decode or assemble captured history the server sent.
 fn history_decode_error(error: &impl std::fmt::Display) -> ClientError {
+    ClientError::Local(format!("captured history: client decode failed: {error}"))
+}
+
+/// The server, or the route to it, failed a captured-history read.
+fn history_fetch_failed(error: &impl std::fmt::Display) -> ClientError {
     ClientError::ServerError {
         code: ErrorCode::Internal,
         message: format!("captured history: {error}"),
