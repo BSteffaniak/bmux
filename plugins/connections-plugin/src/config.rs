@@ -284,6 +284,35 @@ mod tests {
         assert!(!RemoteSettings::load(None).unwrap().ingress_enabled(None));
     }
 
+    /// Each `mode` bmux's configuration takes, and the name status and
+    /// doctor show for it.
+    #[test]
+    fn relay_modes_parse_under_their_names() {
+        for (mode, name) in [
+            ("auto", "auto"),
+            ("n0", "n0"),
+            ("default", "n0"),
+            ("bmux", "bmux"),
+            ("disabled", "disabled"),
+        ] {
+            let settings = load(&format!("[remote.relay]\nmode = '{mode}'")).unwrap();
+            assert_eq!(settings.relay.name(), name, "{mode}");
+        }
+        let custom = load(
+            "[remote.relay]\nmode = 'custom'\nurls = ['https://a.example']\nstandby = ['https://b.example']",
+        )
+        .unwrap();
+        assert_eq!(custom.relay.name(), "custom");
+        assert_eq!(
+            custom.relay,
+            RelayPolicy::Custom {
+                urls: vec!["https://a.example".to_owned()],
+                standby: vec!["https://b.example".to_owned()],
+            }
+        );
+        assert_eq!(RemoteSettings::load(None).unwrap().relay.name(), "auto");
+    }
+
     #[test]
     fn plain_http_relays_only_on_loopback_ip_literals() {
         for url in [
@@ -340,6 +369,8 @@ mod tests {
             "[remote]\nexternal_addrs = ['0.0.0.0:1']",
             "[remote]\nexternal_addrs = ['192.0.2.1:0']",
             "[remote.relay]\nmode = 'bogus'",
+            "[remote.relay]",
+            "[remote.relay]\nmode = 'bmux'\nurls = ['https://relay.example']",
             "[remote.relay]\nmode = 'custom'\nurls = []",
             "[remote.relay]\nmode = 'disabled'\nurls = ['https://relay.example']",
             "[remote.relay]\nmode = 'auto'\nstandby = ['https://relay.example']",

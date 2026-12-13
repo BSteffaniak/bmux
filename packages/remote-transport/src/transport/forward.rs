@@ -322,7 +322,6 @@ pub async fn request_on(
 #[path = "forward_wire_tests.rs"]
 mod wire_tests;
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

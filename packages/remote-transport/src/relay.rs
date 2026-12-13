@@ -205,6 +205,119 @@ mod tests {
         serde_json::from_str::<Holder>(text).unwrap().relay
     }
 
+    /// Everything a policy decides that bmux shows or logs (status and
+    /// doctor's mode name, the homes and their backend names in link
+    /// reports, endpoint relay modes and relay hints), one block per policy.
+    fn snapshot() -> String {
+        use std::fmt::Write as _;
+        let policies = [
+            RelayPolicy::Auto,
+            RelayPolicy::N0,
+            RelayPolicy::Bmux,
+            RelayPolicy::Disabled,
+            RelayPolicy::Custom {
+                urls: vec!["https://a.example".to_owned()],
+                standby: Vec::new(),
+            },
+            RelayPolicy::Custom {
+                urls: vec!["https://a.example".to_owned()],
+                standby: vec!["https://b.example".to_owned()],
+            },
+        ];
+        let mut out = String::new();
+        for policy in &policies {
+            writeln!(out, "{}", policy.name()).unwrap();
+            writeln!(out, "  mode {:?}", policy.mode()).unwrap();
+            writeln!(out, "  fixed {:?}", policy.fixed_relays()).unwrap();
+            for home in policy.homes() {
+                writeln!(
+                    out,
+                    "  home {} {:?} hints {:?}",
+                    home.name, home.relay, home.hint_relays
+                )
+                .unwrap();
+            }
+            let homes = policy.connect_homes();
+            for home in &homes {
+                writeln!(
+                    out,
+                    "  connect {} {:?} {:?}",
+                    home.name,
+                    home.relays,
+                    homes.hints(&home.name)
+                )
+                .unwrap();
+            }
+        }
+        for name in [
+            "auto",
+            "n0",
+            "default",
+            "bmux",
+            "disabled",
+            "none",
+            "custom",
+            "elsewhere",
+        ] {
+            writeln!(
+                out,
+                "named {name} {:?}",
+                RelayPolicy::named(name).map(|policy| policy.name())
+            )
+            .unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn what_each_policy_decides_is_pinned() {
+        assert_eq!(snapshot(), PINNED, "{}", snapshot());
+    }
+
+    const PINNED: &str = r#"auto
+  mode Fallback { urls: ["https://use1.relay.bmux.io"] }
+  fixed []
+  home n0 Default hints []
+  home bmux Custom { urls: ["https://use1.relay.bmux.io"] } hints ["https://use1.relay.bmux.io"]
+  connect n0 [] Except(["https://use1.relay.bmux.io"])
+  connect bmux ["https://use1.relay.bmux.io"] Only(["https://use1.relay.bmux.io"])
+n0
+  mode Default
+  fixed []
+  home n0 Default hints []
+  connect n0 [] Except([])
+bmux
+  mode Custom { urls: ["https://use1.relay.bmux.io"] }
+  fixed ["https://use1.relay.bmux.io"]
+  home bmux Custom { urls: ["https://use1.relay.bmux.io"] } hints ["https://use1.relay.bmux.io"]
+  connect bmux ["https://use1.relay.bmux.io"] Only(["https://use1.relay.bmux.io"])
+disabled
+  mode Disabled
+  fixed []
+  home direct Disabled hints []
+  connect direct [] Except([])
+custom
+  mode Custom { urls: ["https://a.example"] }
+  fixed ["https://a.example"]
+  home custom Custom { urls: ["https://a.example"] } hints ["https://a.example"]
+  connect custom ["https://a.example"] Only(["https://a.example"])
+custom
+  mode Custom { urls: ["https://a.example"] }
+  fixed ["https://a.example"]
+  home custom Custom { urls: ["https://a.example"] } hints ["https://a.example"]
+  home standby Custom { urls: ["https://b.example"] } hints ["https://b.example"]
+  connect custom ["https://a.example"] Only(["https://a.example"])
+  connect standby ["https://b.example"] Only(["https://b.example"])
+named auto Some("auto")
+named n0 Some("n0")
+named default Some("n0")
+named bmux Some("bmux")
+named disabled Some("disabled")
+named none Some("disabled")
+named custom None
+named elsewhere None
+"#;
+
     #[test]
     fn each_home_dials_its_own_relays_and_n0_every_other() {
         use switchy_p2p::RelayHints;
