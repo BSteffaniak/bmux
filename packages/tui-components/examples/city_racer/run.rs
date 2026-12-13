@@ -27,6 +27,10 @@ use bmux_tui_runtime::{
 use crate::racer::{Handled, Racer};
 
 const FRAME_TIMER: &str = "city_racer.frame";
+/// Ask the terminal to report focus changes (`CSI ? 1004 h`).
+const FOCUS_REPORTS_ON: &[u8] = b"\x1b[?1004h";
+/// Stop the focus reports again (`CSI ? 1004 l`).
+const FOCUS_REPORTS_OFF: &[u8] = b"\x1b[?1004l";
 
 /// What reaches the program besides timers and resizes.
 #[derive(Debug)]
@@ -190,14 +194,19 @@ pub fn run(racer: Racer) -> io::Result<()> {
         .build()?;
     let size = terminal_size()?;
     let mut guard = TerminalGuard::enter(io::stdout())?;
-    let result = tasks.block_on(run_in(
-        racer,
-        guard.writer_mut().expect("guard owns stdout"),
-        size,
-    ));
+    // Focus reports (the guard does not ask for them): a key held when the window loses focus
+    // releases elsewhere, so the game releases every key on `FocusEvent::Lost`.
+    let writer = guard.writer_mut().expect("guard owns stdout");
+    let result = writer
+        .write_all(FOCUS_REPORTS_ON)
+        .and_then(|()| writer.flush())
+        .and_then(|()| tasks.block_on(run_in(racer, writer, size)));
     // The terminal hides the cursor while it draws and the guard does not show it again.
     let shown = guard.writer_mut().map_or(Ok(()), |writer| {
-        writer.write_all(b"\x1b[?25h").and_then(|()| writer.flush())
+        writer
+            .write_all(FOCUS_REPORTS_OFF)
+            .and_then(|()| writer.write_all(b"\x1b[?25h"))
+            .and_then(|()| writer.flush())
     });
     let restored = guard.leave().map(|_| ()).and(shown);
     result.and(restored)
