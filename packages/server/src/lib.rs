@@ -1092,25 +1092,41 @@ async fn authorize_admitted_request(
             operation,
             Some(payload),
         )],
-        Request::InvokeServicePipeline { pipeline } => pipeline
-            .steps
-            .iter()
-            .map(|step| {
-                let payload = match &step.payload {
-                    bmux_ipc::ServicePipelinePayload::Encoded { payload } => {
-                        Some(payload.as_slice())
-                    }
-                    bmux_ipc::ServicePipelinePayload::JsonTemplate { .. } => None,
-                };
-                route(
-                    &step.capability,
-                    step.kind,
-                    &step.interface_id,
-                    &step.operation,
-                    payload,
+        Request::InvokeServicePipeline { pipeline } => {
+            // A template names its payload only once it is resolved, so its
+            // route cannot be checked up front, and resolving it can copy an
+            // input many times over. No remote client sends one: checked
+            // clients refuse them and production pipelines send encoded steps.
+            if pipeline.steps.iter().any(|step| {
+                matches!(
+                    step.payload,
+                    bmux_ipc::ServicePipelinePayload::JsonTemplate { .. }
                 )
-            })
-            .collect(),
+            }) {
+                return Err(
+                    "templated pipeline steps are not accepted from remote connections".to_owned(),
+                );
+            }
+            pipeline
+                .steps
+                .iter()
+                .map(|step| {
+                    let payload = match &step.payload {
+                        bmux_ipc::ServicePipelinePayload::Encoded { payload } => {
+                            Some(payload.as_slice())
+                        }
+                        bmux_ipc::ServicePipelinePayload::JsonTemplate { .. } => None,
+                    };
+                    route(
+                        &step.capability,
+                        step.kind,
+                        &step.interface_id,
+                        &step.operation,
+                        payload,
+                    )
+                })
+                .collect()
+        }
         other => vec![(
             kernel_request_access(other),
             request_kind_name(other).to_string(),
@@ -1268,6 +1284,11 @@ async fn execute_service_pipeline(
     let timing_enabled = PhaseChannel::Service.enabled();
     let total_timer = timing_enabled.then(PhaseTimer::start);
     let step_count = pipeline.steps.len();
+    if step_count > MAX_PIPELINE_STEPS {
+        return Err(bmux_error::err!(
+            "service pipeline has {step_count} steps; at most {MAX_PIPELINE_STEPS} are allowed"
+        ));
+    }
     let mut results = Vec::with_capacity(pipeline.steps.len());
     let mut metadata_by_step = Vec::with_capacity(pipeline.steps.len());
     for (step_index, step) in pipeline.steps.into_iter().enumerate() {
@@ -1332,6 +1353,14 @@ async fn execute_service_pipeline(
     Ok(results)
 }
 
+/// Most steps one service pipeline may carry. Production pipelines send one.
+const MAX_PIPELINE_STEPS: usize = 64;
+
+/// Most bytes (estimated as JSON) resolving one templated pipeline payload may
+/// produce. Each `$input` or `$metadata` reference copies its value, so without
+/// a budget a small template can expand without bound.
+const PIPELINE_TEMPLATE_BYTE_BUDGET: usize = bmux_ipc::frame::MAX_FRAME_PAYLOAD_SIZE;
+
 fn resolve_pipeline_payload(
     payload: &ServicePipelinePayload,
     inputs: &BTreeMap<String, serde_json::Value>,
@@ -1340,7 +1369,9 @@ fn resolve_pipeline_payload(
     match payload {
         ServicePipelinePayload::Encoded { payload } => Ok(payload.clone()),
         ServicePipelinePayload::JsonTemplate { value, field_order } => {
-            let resolved = resolve_pipeline_template_value(value, inputs, metadata_by_step)?;
+            let mut budget = PIPELINE_TEMPLATE_BYTE_BUDGET;
+            let resolved =
+                resolve_pipeline_template_value(value, inputs, metadata_by_step, &mut budget)?;
             if let Some(field_order) = field_order {
                 let serde_json::Value::Object(map) = &resolved else {
                     return Err(bmux_error::err!(
@@ -1380,51 +1411,91 @@ impl serde::Serialize for PipelineStructTemplate<'_> {
     }
 }
 
+/// Estimated size of `value` written as JSON, saturating.
+fn pipeline_json_cost(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => 8,
+        serde_json::Value::String(text) => text.len().saturating_add(2),
+        serde_json::Value::Array(values) => values.iter().fold(2_usize, |total, value| {
+            total.saturating_add(pipeline_json_cost(value))
+        }),
+        serde_json::Value::Object(map) => map.iter().fold(2_usize, |total, (key, value)| {
+            total
+                .saturating_add(key.len().saturating_add(3))
+                .saturating_add(pipeline_json_cost(value))
+        }),
+    }
+}
+
+/// Charges `cost` against the remaining template budget before anything is copied.
+fn charge_pipeline_template(budget: &mut usize, cost: usize) -> Result<()> {
+    *budget = budget.checked_sub(cost).ok_or_else(|| {
+        bmux_error::err!("pipeline template expands beyond {PIPELINE_TEMPLATE_BYTE_BUDGET} bytes")
+    })?;
+    Ok(())
+}
+
 fn resolve_pipeline_template_value(
     value: &serde_json::Value,
     inputs: &BTreeMap<String, serde_json::Value>,
     metadata_by_step: &[BTreeMap<String, serde_json::Value>],
+    budget: &mut usize,
 ) -> Result<serde_json::Value> {
     match value {
-        serde_json::Value::Array(values) => values
-            .iter()
-            .map(|value| resolve_pipeline_template_value(value, inputs, metadata_by_step))
-            .collect::<Result<Vec<_>>>()
-            .map(serde_json::Value::Array),
+        serde_json::Value::Array(values) => {
+            charge_pipeline_template(budget, 2)?;
+            values
+                .iter()
+                .map(|value| {
+                    resolve_pipeline_template_value(value, inputs, metadata_by_step, budget)
+                })
+                .collect::<Result<Vec<_>>>()
+                .map(serde_json::Value::Array)
+        }
         serde_json::Value::Object(map) => {
             if map.len() == 1 {
                 if let Some(reference) = map.get("$metadata") {
                     let reference = reference
                         .as_str()
                         .ok_or_else(|| bmux_error::err!("$metadata reference must be a string"))?;
-                    return resolve_pipeline_metadata_reference(reference, metadata_by_step);
+                    let resolved =
+                        resolve_pipeline_metadata_reference(reference, metadata_by_step)?;
+                    charge_pipeline_template(budget, pipeline_json_cost(resolved))?;
+                    return Ok(resolved.clone());
                 }
                 if let Some(reference) = map.get("$input") {
                     let reference = reference
                         .as_str()
                         .ok_or_else(|| bmux_error::err!("$input reference must be a string"))?;
-                    return inputs.get(reference).cloned().ok_or_else(|| {
+                    let resolved = inputs.get(reference).ok_or_else(|| {
                         bmux_error::err!("pipeline input '{reference}' is missing")
-                    });
+                    })?;
+                    charge_pipeline_template(budget, pipeline_json_cost(resolved))?;
+                    return Ok(resolved.clone());
                 }
             }
+            charge_pipeline_template(budget, 2)?;
             let resolved = map
                 .iter()
                 .map(|(key, value)| {
-                    resolve_pipeline_template_value(value, inputs, metadata_by_step)
+                    charge_pipeline_template(budget, key.len().saturating_add(3))?;
+                    resolve_pipeline_template_value(value, inputs, metadata_by_step, budget)
                         .map(|value| (key.clone(), value))
                 })
                 .collect::<Result<serde_json::Map<_, _>>>()?;
             Ok(serde_json::Value::Object(resolved))
         }
-        _ => Ok(value.clone()),
+        _ => {
+            charge_pipeline_template(budget, pipeline_json_cost(value))?;
+            Ok(value.clone())
+        }
     }
 }
 
-fn resolve_pipeline_metadata_reference(
+fn resolve_pipeline_metadata_reference<'a>(
     reference: &str,
-    metadata_by_step: &[BTreeMap<String, serde_json::Value>],
-) -> Result<serde_json::Value> {
+    metadata_by_step: &'a [BTreeMap<String, serde_json::Value>],
+) -> Result<&'a serde_json::Value> {
     let (step_index, key) = reference
         .split_once(':')
         .ok_or_else(|| bmux_error::err!("metadata reference '{reference}' must be STEP:KEY"))?;
@@ -1436,7 +1507,6 @@ fn resolve_pipeline_metadata_reference(
         .ok_or_else(|| bmux_error::err!("metadata step {step_index} has not run"))?;
     metadata
         .get(key)
-        .cloned()
         .ok_or_else(|| bmux_error::err!("metadata key '{key}' missing from step {step_index}"))
 }
 
@@ -3094,6 +3164,24 @@ mod admission_tests {
             },
         };
         assert!(denied(&call(&mut peer, 10, &pipeline).await));
+        assert_eq!(effects.load(std::sync::atomic::Ordering::SeqCst), before);
+
+        // A templated step is refused even on a route the device may observe:
+        // resolving it could copy an input without bound before any check.
+        let mut templated = step("read");
+        templated.payload = bmux_ipc::ServicePipelinePayload::JsonTemplate {
+            value: serde_json::json!([{ "$input": "x" }, { "$input": "x" }]),
+            // Positional encoding needs the field present to decode.
+            field_order: Some(Vec::new()),
+        };
+        let templated = Request::InvokeServicePipeline {
+            pipeline: bmux_ipc::ServicePipelineRequest {
+                inputs: BTreeMap::from([("x".to_string(), serde_json::json!("payload"))]),
+                steps: vec![templated],
+            },
+        };
+        let response = call(&mut peer, 11, &templated).await;
+        assert!(denied(&response), "{response:?}");
         assert_eq!(effects.load(std::sync::atomic::Ordering::SeqCst), before);
     }
 
@@ -7135,6 +7223,27 @@ mod tests {
                 cols: 120,
             }
         );
+    }
+
+    #[test]
+    fn pipeline_json_template_expansion_is_bounded() {
+        let input = serde_json::Value::String("x".repeat(1 << 20));
+        let inputs = BTreeMap::from([("big".to_string(), input)]);
+        let references = vec![serde_json::json!({ "$input": "big" }); 64];
+        let payload = ServicePipelinePayload::JsonTemplate {
+            value: serde_json::Value::Array(references),
+            field_order: None,
+        };
+        let error = resolve_pipeline_payload(&payload, &inputs, &[])
+            .expect_err("a template expanding past the budget must fail");
+        assert!(error.to_string().contains("expands beyond"), "{error}");
+
+        // A few references to a modest input still resolve.
+        let few = ServicePipelinePayload::JsonTemplate {
+            value: serde_json::json!([{ "$input": "big" }, { "$input": "big" }]),
+            field_order: None,
+        };
+        resolve_pipeline_payload(&few, &inputs, &[]).expect("within budget");
     }
 
     #[test]
