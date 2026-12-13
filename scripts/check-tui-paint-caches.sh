@@ -35,8 +35,8 @@ fi
 # roots painted into a frame of their own, painters that are not components, and children that
 # cannot keep a picture of their own. Method calls (`.paint(`) and path calls
 # (`Component::paint(`) both count. Test modules (from a `#[cfg(test)] mod name {` at the top
-# level to its closing `}` in column one, `tests.rs`, `*_tests.rs`, `tests/`) and benches are not
-# scanned.
+# level to its closing `}` in column one, `tests.rs`, `*_tests.rs`, `tests/`), benches and comment
+# lines (doc examples included) are not scanned.
 allow="scripts/tui-direct-paints.allow"
 found="$(
     grep -rlE --include='*.rs' '(\.|::)paint\(' packages/tui/src packages/tui-components/src \
@@ -51,6 +51,7 @@ found="$(
             skip { next }
             /^#\[cfg\(test\)\]/ { attribute = NR; next }
             attribute == NR - 1 && /^(pub(\([a-z]+\))? )?mod [A-Za-z0-9_]+ \{/ { skip = 1; next }
+            /^[ \t]*\/\// { next }
             /(\.|::)paint\(/ { line = $0; sub(/^[ \t]+/, "", line); print file ": " line }
         ' "${file}"
     done | LC_ALL=C sort

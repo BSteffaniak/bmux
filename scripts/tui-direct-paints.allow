@@ -44,6 +44,7 @@ packages/tui-components/src/date_picker.rs: self.picker.paint(area, &state, self
 packages/tui-components/src/menu.rs: .paint(area, &state.list, fallback, cx);
 packages/tui-components/src/pane.rs: scrollbar.paint(track, extent, &border.source.scroll_state(), cx);
 packages/tui-components/src/plane/connectors.rs: raster.paint(cx, i32::from(self.area.x), i64::from(self.area.y));
+packages/tui-components/src/plane/editing.rs: .paint(cx, &[Connector::new(&points, source, target, styles.band)]);
 packages/tui-components/src/plane/overview.rs: raster.paint(cx, i32::from(self.inner.x), i64::from(self.inner.y));
 packages/tui-components/src/plane/overview.rs: self.paint(cx, items, visible, styles);
 packages/tui-components/src/plane/paint.rs: control.paint(cx, viewport, state.camera().zoom, &self.styles.zoom_control);
