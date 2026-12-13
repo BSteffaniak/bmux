@@ -8,7 +8,7 @@
 //! [`Loader::builder_for`] enables only optional XDG user configuration, not project scans.
 //! Public recursive value trees are trusted owned data; see [`Document::try_new`] for
 //! checked construction and [`discard_value`] for stack-safe disposal of deep trees.
-//! See `API.md` for ordering, authority, resource bounds, and platform security contracts.
+//! See the item documentation for ordering, authority, resource bounds, and platform security contracts.
 //!
 //! Diagnostics locate failures without revealing contents: [`Error::location`] carries
 //! the line and column of a codec syntax failure, [`Document::decode_located`] reports

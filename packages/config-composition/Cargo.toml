@@ -6,7 +6,7 @@ edition     = { workspace = true }
 keywords    = ["config", "composition", "provenance", "serde"]
 license     = { workspace = true }
 name        = "bmux_config_composition"
-readme      = "API.md"
+readme      = "README.md"
 repository  = { workspace = true }
 version     = { workspace = true }
 
