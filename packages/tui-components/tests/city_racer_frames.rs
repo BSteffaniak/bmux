@@ -1,0 +1,516 @@
+//! The `city_racer` example driven through its real front end (`examples/city_racer/racer/`)
+//! with scripted keys and a fixed clock: frame snapshots of its key states (the start screen,
+//! driving behind the chase camera, the moment of a crash, the pause menu, the race results,
+//! an 80 x 24 terminal), a scripted driver finishing a race through the same code, and how key
+//! presses, repeats and releases become held controls.
+
+#![warn(clippy::all, clippy::pedantic, clippy::nursery)]
+
+mod frame_snapshot_support;
+
+// The tests use part of the core's and the front end's API.
+#[allow(dead_code)]
+#[path = "../examples/city_racer/game/mod.rs"]
+mod game;
+#[allow(dead_code)]
+#[path = "../examples/city_racer/racer/mod.rs"]
+mod racer;
+
+use std::time::{Duration, Instant};
+
+use bmux_keyboard::csi_u::KeyEventKind;
+use bmux_keyboard::{KeyCode, KeyStroke, Modifiers};
+use bmux_tui::buffer::Buffer;
+use bmux_tui::event::{Event, FocusEvent};
+use bmux_tui::frame::Frame;
+use bmux_tui::geometry::Rect;
+use bmux_tui::paint::PaintCx;
+use bmux_tui::terminal::Terminal;
+use bmux_tui_components::raster3d::Palette;
+
+use game::PLAYER;
+use game::input::Control;
+use game::math::Vec2;
+use racer::app::Screen;
+use racer::camera::CameraMode;
+use racer::keymap::{Action, Keymap};
+use racer::{Options, Racer};
+
+/// One frame of the fixed clock: three 60 Hz steps.
+const FRAME: Duration = Duration::from_millis(50);
+const AREA: Rect = Rect::new(0, 0, 100, 30);
+const SMALL: Rect = Rect::new(0, 0, 80, 24);
+
+/// A racer and its fixed clock.
+struct Game {
+    racer: Racer,
+    now: Instant,
+}
+
+impl Game {
+    fn new(racer: Racer) -> Self {
+        let mut game = Self {
+            racer,
+            now: Instant::now(),
+        };
+        let _ = game.racer.start(game.now);
+        game
+    }
+
+    fn driving(options: Options) -> Self {
+        Self::new(Racer::driving(options))
+    }
+
+    /// A game in a terminal that reports releases (kitty's keyboard protocol): the release of
+    /// the Enter that started it arrives first.
+    fn kitty(options: Options) -> Self {
+        let mut game = Self::driving(options);
+        game.release(KeyCode::Enter);
+        game
+    }
+
+    /// Advance `frames` frames.
+    fn run(&mut self, frames: u32) {
+        for _ in 0..frames {
+            self.now += FRAME;
+            let _ = self.racer.frame(self.now);
+        }
+    }
+
+    fn key(&mut self, code: KeyCode, kind: KeyEventKind) {
+        let _ = self.racer.key(KeyStroke::simple(code), kind, self.now);
+    }
+
+    fn press(&mut self, code: KeyCode) {
+        self.key(code, KeyEventKind::Press);
+    }
+
+    fn release(&mut self, code: KeyCode) {
+        self.key(code, KeyEventKind::Release);
+    }
+
+    /// Paint and check against `tests/frame_snapshots/{name}.snap`.
+    fn check(&mut self, name: &str, area: Rect) {
+        let mut buffer = Buffer::empty(area);
+        let mut frame = Frame::new(&mut buffer);
+        self.racer.render(&mut PaintCx::new(&mut frame), area);
+        frame_snapshot_support::check(name, &frame);
+    }
+
+    fn throttle(&self) -> f64 {
+        self.racer.world().player().controls.throttle
+    }
+}
+
+fn free_roam() -> Options {
+    Options {
+        race: false,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn start_screen() {
+    let mut game = Game::new(Racer::new(Options::default()));
+    game.run(10);
+    assert_eq!(game.racer.screen(), Screen::Start);
+    game.check("city_racer_start", AREA);
+    // Changing the seed builds another city behind the menu; Enter on Start drives.
+    for code in [KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Down] {
+        game.press(code);
+    }
+    game.press(KeyCode::Right);
+    assert_eq!(game.racer.options().seed, 43);
+    assert_eq!(game.racer.world().config().city.seed, 43);
+    for code in [KeyCode::Up, KeyCode::Up, KeyCode::Up, KeyCode::Up] {
+        game.press(code);
+    }
+    game.press(KeyCode::Enter);
+    assert_eq!(game.racer.screen(), Screen::Driving);
+}
+
+#[test]
+fn driving_behind_the_chase_camera() {
+    let mut game = Game::kitty(Options::default());
+    // The countdown (three seconds), then three seconds at full throttle.
+    game.run(60);
+    game.press(KeyCode::Up);
+    game.run(60);
+    let speed = game.racer.world().player().forward_speed();
+    assert!(speed > 8.0, "speed {speed}");
+    assert_eq!(game.racer.camera_mode(), CameraMode::Chase);
+    game.check("city_racer_driving", AREA);
+    let counts = game.racer.scene().counts();
+    assert!(counts.statics > 50 && counts.statics < game.racer.scene().static_count());
+    assert!(counts.raster.pixels_written > 0);
+}
+
+#[test]
+fn a_crash_darkens_the_car_and_says_so() {
+    let mut game = Game::kitty(free_roam());
+    // Put the car 14 m in front of a building's west wall, heading east at 20 m/s.
+    let building = game.racer.world().city().buildings[0].clone();
+    let center = building.footprint.center();
+    let start = Vec2::new(building.footprint.min.x - 14.0, center.z);
+    game.racer.world_mut().place_car(PLAYER, start, 0.0, 20.0);
+    game.racer.snap_camera();
+    game.press(KeyCode::Char('w'));
+    let mut frames = 0;
+    while game.racer.note() != Some("CRASH!") {
+        game.run(1);
+        frames += 1;
+        assert!(frames < 40, "no crash");
+    }
+    game.run(1);
+    let damage = game.racer.world().player().damage;
+    assert!(damage > 0.05, "damage {damage}");
+    game.check("city_racer_crash", AREA);
+}
+
+#[test]
+fn pause_menu_freezes_the_game() {
+    let mut game = Game::driving(Options::default());
+    game.run(70);
+    game.press(KeyCode::Char('p'));
+    assert_eq!(game.racer.screen(), Screen::Paused);
+    let tick = game.racer.world().tick();
+    game.now += FRAME * 20;
+    assert_eq!(
+        game.racer.frame(game.now),
+        None,
+        "nothing animates while paused"
+    );
+    assert_eq!(game.racer.world().tick(), tick);
+    game.check("city_racer_paused", AREA);
+    // Down to "Camera" and choose it, then resume with Esc.
+    game.press(KeyCode::Down);
+    game.press(KeyCode::Down);
+    game.press(KeyCode::Enter);
+    assert_eq!(game.racer.camera_mode(), CameraMode::Hood);
+    game.press(KeyCode::Escape);
+    assert_eq!(game.racer.screen(), Screen::Driving);
+    game.run(1);
+    assert_eq!(
+        game.racer.world().tick(),
+        tick + 3,
+        "a stall while paused is not replayed"
+    );
+}
+
+#[test]
+fn a_small_terminal_keeps_the_hud() {
+    let mut game = Game::driving(Options::default());
+    game.run(40);
+    game.check("city_racer_small", SMALL);
+    // The frame (cells and every metadata channel) replays from its picture and through the
+    // picture cache exactly as it paints.
+    frame_snapshot_support::check_replay("city_racer_small", SMALL.width, SMALL.height, |cx| {
+        game.racer.render(cx, SMALL);
+    });
+}
+
+#[test]
+fn cameras_cycle() {
+    let mut game = Game::driving(free_roam());
+    for mode in [CameraMode::Hood, CameraMode::Orbit, CameraMode::Chase] {
+        game.press(KeyCode::Char('c'));
+        assert_eq!(game.racer.camera_mode(), mode);
+        // Every camera draws the city.
+        let mut buffer = Buffer::empty(SMALL);
+        let mut frame = Frame::new(&mut buffer);
+        game.racer.render(&mut PaintCx::new(&mut frame), SMALL);
+        assert!(game.racer.scene().counts().raster.pixels_written > 1000);
+    }
+}
+
+/// The controls a scripted driver wants: which of throttle, brake, left and right to hold.
+fn wanted_keys(racer: &Racer) -> [bool; 4] {
+    let world = racer.world();
+    let player = world.player();
+    let Some(race) = world.race() else {
+        return [false; 4];
+    };
+    let index = race.line.nearest(player.pos, 0, race.line.points.len());
+    let target = race.line.point(index + 7);
+    let steer = game::traffic::pursue(player, target);
+    let wanted = race.line.speed(index + 3) * 0.8;
+    let speed = player.forward_speed();
+    [
+        speed < wanted,
+        speed > wanted + 3.0,
+        steer > 0.08,
+        steer < -0.08,
+    ]
+}
+
+/// Race one lap with a scripted driver pressing and releasing keys; returns the game when the
+/// results show (or after four simulated minutes).
+fn scripted_race() -> Game {
+    let mut game = Game::kitty(Options {
+        rivals: 2,
+        laps: 1,
+        ..Options::default()
+    });
+    let codes = [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right];
+    let mut held = [false; 4];
+    let mut stuck = 0;
+    for _ in 0..(4 * 60 * 20) {
+        // Stuck against something for two seconds: put the car back on the road (`r`).
+        let race_started = game
+            .racer
+            .world()
+            .race()
+            .is_some_and(game::race::Race::is_live);
+        stuck = if race_started && game.racer.world().player().speed() < 0.5 {
+            stuck + 1
+        } else {
+            0
+        };
+        if stuck > 40 {
+            game.press(KeyCode::Char('r'));
+            game.release(KeyCode::Char('r'));
+            stuck = 0;
+        }
+        let wanted = wanted_keys(&game.racer);
+        for k in 0..4 {
+            if wanted[k] != held[k] {
+                let kind = if wanted[k] {
+                    KeyEventKind::Press
+                } else {
+                    KeyEventKind::Release
+                };
+                game.key(codes[k], kind);
+                held[k] = wanted[k];
+            }
+        }
+        game.run(1);
+        if game.racer.screen() == Screen::Results {
+            break;
+        }
+    }
+    game
+}
+
+#[test]
+fn a_scripted_driver_finishes_a_race() {
+    let mut game = scripted_race();
+    assert_eq!(
+        game.racer.screen(),
+        Screen::Results,
+        "the race did not finish"
+    );
+    let race = game.racer.world().race().expect("a race");
+    let player = &race.racers[0];
+    assert_eq!(player.lap_times.len(), 1);
+    assert!(player.finish_tick.is_some());
+    assert!(game.racer.input().held.tracks_releases());
+    game.check("city_racer_results", AREA);
+    // The same script reaches the same state.
+    let again = scripted_race();
+    assert_eq!(again.racer.world().digest(), game.racer.world().digest());
+    // Race again.
+    game.press(KeyCode::Enter);
+    assert_eq!(game.racer.screen(), Screen::Driving);
+    assert_eq!(game.racer.world().tick(), 0);
+}
+
+#[test]
+fn keys_map_to_controls() {
+    let keymap = Keymap::default();
+    let action = |code, modifiers| {
+        keymap.action(KeyStroke {
+            key: code,
+            modifiers,
+        })
+    };
+    let none = Modifiers::NONE;
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::NONE
+    };
+    for (codes, control) in [
+        ([KeyCode::Up, KeyCode::Char('w')], Control::Throttle),
+        ([KeyCode::Down, KeyCode::Char('s')], Control::Brake),
+        ([KeyCode::Left, KeyCode::Char('a')], Control::Left),
+        ([KeyCode::Right, KeyCode::Char('d')], Control::Right),
+        ([KeyCode::Space, KeyCode::Char(' ')], Control::Handbrake),
+    ] {
+        for code in codes {
+            assert_eq!(action(code, none), Some(Action::Drive(control)));
+        }
+    }
+    // Shifted letters (as typed or as bound) still drive.
+    assert_eq!(
+        action(KeyCode::Char('W'), shift),
+        Some(Action::Drive(Control::Throttle))
+    );
+    assert_eq!(action(KeyCode::Char('r'), none), Some(Action::Reset));
+    assert_eq!(action(KeyCode::Char('c'), none), Some(Action::Camera));
+    assert_eq!(action(KeyCode::Char('p'), none), Some(Action::Pause));
+    assert_eq!(action(KeyCode::Escape, none), Some(Action::Pause));
+    assert_eq!(action(KeyCode::Char('q'), none), Some(Action::Quit));
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::NONE
+    };
+    assert_eq!(action(KeyCode::Char('c'), ctrl), Some(Action::Quit));
+    assert_eq!(action(KeyCode::Char('w'), ctrl), None);
+    assert_eq!(keymap.keys(Action::Drive(Control::Throttle)), "↑/W");
+}
+
+#[test]
+fn a_release_ends_a_hold_exactly() {
+    let mut game = Game::driving(free_roam());
+    assert!(!game.racer.input().held.tracks_releases());
+    // The first release (of any key) switches to exact holds.
+    game.release(KeyCode::Enter);
+    assert!(game.racer.input().held.tracks_releases());
+    game.press(KeyCode::Char('w'));
+    game.run(30);
+    assert!(game.throttle() > 0.99, "throttle {}", game.throttle());
+    // Repeats while held change nothing.
+    game.key(KeyCode::Char('w'), KeyEventKind::Repeat);
+    game.run(30);
+    assert!(game.throttle() > 0.99);
+    game.release(KeyCode::Char('w'));
+    game.run(3);
+    assert!(game.throttle() < 1e-9, "throttle {}", game.throttle());
+    // A tap shorter than a frame still lets go.
+    game.press(KeyCode::Up);
+    game.release(KeyCode::Up);
+    game.run(3);
+    assert!(game.throttle() < 1e-9);
+    game.press(KeyCode::Up);
+    game.run(60);
+    assert!(game.throttle() > 0.99);
+    // Focus moving away releases everything (its release would never arrive).
+    let _ = game.racer.handle(&Event::Focus(FocusEvent::Lost), game.now);
+    game.run(3);
+    assert!(game.throttle() < 1e-9);
+}
+
+#[test]
+fn a_legacy_press_holds_for_a_while() {
+    let mut game = Game::driving(free_roam());
+    // One press without a release holds for the first window (33 ticks), then lets go.
+    game.press(KeyCode::Char('w'));
+    game.run(8);
+    assert!(game.throttle() > 0.99);
+    game.run(8);
+    assert!(game.throttle() < 1e-9, "throttle {}", game.throttle());
+    // Presses arriving as auto-repeat does (every 50 ms here) keep it held.
+    for frame in 0..30 {
+        game.press(KeyCode::Char('w'));
+        game.run(1);
+        if frame >= 4 {
+            assert!(game.throttle() > 0.99, "throttle {}", game.throttle());
+        }
+    }
+    assert!(!game.racer.input().held.tracks_releases());
+}
+
+#[test]
+fn reset_puts_the_car_back_on_the_road() {
+    let mut game = Game::driving(free_roam());
+    let building = game.racer.world().city().buildings[0].clone();
+    let lot = building.footprint.center();
+    game.racer
+        .world_mut()
+        .place_car(PLAYER, lot + Vec2::new(0.0, 0.0), 1.0, 0.0);
+    game.press(KeyCode::Char('r'));
+    let city = game.racer.world().city();
+    let pos = game.racer.world().player().pos;
+    assert_eq!(city.surface_at(pos), game::city::Surface::Road);
+    assert_eq!(game.racer.note(), Some("Back on the road"));
+}
+
+/// Frame time at 200 x 60 (rendering, painting the cells, the HUD and minimap) and the bytes a
+/// terminal writes per frame, driving down the city at speed. Run in release:
+/// `cargo test --release -p bmux_tui_components --features raster3d,plane,progress-bar,dialog,menu --test city_racer_frames -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, run in release"]
+fn racer_frame_metrics() {
+    for (name, palette) in [
+        ("true colour", Palette::TrueColor),
+        ("xterm 256", Palette::Xterm256 { dither: false }),
+        ("xterm 256, dithered", Palette::Xterm256 { dither: true }),
+    ] {
+        measure(name, palette);
+    }
+}
+
+/// Drive down the city at speed (steering with the scripted driver) and time 144 frames at
+/// 200 x 60 after 16 warm-up frames.
+fn measure(name: &str, palette: Palette) {
+    let area = Rect::new(0, 0, 200, 60);
+    let mut game = Game::kitty(Options {
+        stats: true,
+        palette,
+        ..Options::default()
+    });
+    // Through the countdown and up to speed.
+    game.run(60);
+    game.press(KeyCode::Up);
+    game.run(40);
+    let mut terminal = Terminal::new(Vec::new(), area);
+    let mut render = Vec::new();
+    let mut paint = Vec::new();
+    let mut hud = Vec::new();
+    let mut draw = Vec::new();
+    let mut bytes = Vec::new();
+    let mut steering = [false; 2];
+    for frame in 0..160 {
+        let wanted = wanted_keys(&game.racer);
+        for (k, code) in [(0, KeyCode::Left), (1, KeyCode::Right)] {
+            if wanted[k + 2] != steering[k] {
+                steering[k] = wanted[k + 2];
+                game.key(
+                    code,
+                    if steering[k] {
+                        KeyEventKind::Press
+                    } else {
+                        KeyEventKind::Release
+                    },
+                );
+            }
+        }
+        game.now += Duration::from_millis(33);
+        let _ = game.racer.frame(game.now);
+        let before = terminal.writer().len();
+        let started = Instant::now();
+        let racer = &mut game.racer;
+        terminal.draw(|cx| racer.render(cx, area)).expect("draw");
+        let took = started.elapsed();
+        if frame >= 16 {
+            let timing = game.racer.timing();
+            render.push(timing.render);
+            paint.push(timing.paint);
+            hud.push(timing.hud);
+            draw.push(took);
+            bytes.push(terminal.writer().len() - before);
+        }
+    }
+    let median = |values: &mut Vec<Duration>| {
+        values.sort_unstable();
+        values[values.len() / 2].as_secs_f64() * 1000.0
+    };
+    bytes.sort_unstable();
+    let counts = game.racer.scene().counts();
+    println!(
+        "racer 200x60, {name}: render {:.2} ms, paint {:.2} ms, hud {:.2} ms, whole draw (paint, diff and output) {:.2} ms; bytes per frame median {} (p90 {}, max {}); statics {} of {}, cars {}, triangles {} rasterized of {} submitted, pixels {}; static triangles {}",
+        median(&mut render),
+        median(&mut paint),
+        median(&mut hud),
+        median(&mut draw),
+        bytes[bytes.len() / 2],
+        bytes[bytes.len() * 9 / 10],
+        bytes[bytes.len() - 1],
+        counts.statics,
+        game.racer.scene().static_count(),
+        counts.cars,
+        counts.raster.triangles_rasterized,
+        counts.raster.triangles_submitted,
+        counts.raster.pixels_written,
+        game.racer.scene().static_triangles(),
+    );
+}

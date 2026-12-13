@@ -70,6 +70,10 @@ required-features = [
 name = "city_racer_game"
 
 [[test]]
+name              = "city_racer_frames"
+required-features = ["dialog", "menu", "plane", "progress-bar", "raster3d"]
+
+[[test]]
 name              = "virtual_list_motion"
 required-features = ["virtual-list"]
 
