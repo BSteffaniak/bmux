@@ -331,6 +331,20 @@ impl SurfaceRaster {
     ) {
         let viewport = layout.viewport();
         frame.paint(cx, i32::from(viewport.x), i64::from(viewport.y), options);
+        self.paint_text(cx, frame, layout);
+    }
+
+    /// Paint, over a buffer the caller has already painted at `layout`'s viewport (its own
+    /// way: a sky of its own, another palette), the cells of every surface in
+    /// [`TextMode::Legible`] seen nearly cell for cell, as text, where both of a cell's pixels
+    /// show that surface: the second half of [`Self::paint`].
+    pub fn paint_text(
+        &mut self,
+        cx: &mut PaintCx<'_, '_>,
+        frame: &FrameBuffer,
+        layout: &WorldLayout,
+    ) {
+        let viewport = layout.viewport();
         let mut text_cells = 0;
         for placed in layout.placed() {
             let Some(entry) = self.entries.get(&placed.id) else {

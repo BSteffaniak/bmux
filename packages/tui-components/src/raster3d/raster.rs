@@ -106,6 +106,8 @@ struct Setup {
     mirrored: bool,
     material: Material,
     containment: Containment,
+    /// The share of pixels kept (screen-door transparency), `1` for all.
+    coverage: f64,
 }
 
 /// The light of a frame, prepared once.
@@ -153,7 +155,9 @@ impl Light {
 #[derive(Debug, Clone, Default)]
 pub struct Rasterizer {
     transformed: Vec<Transformed>,
-    stats: RasterStats,
+    /// The light each pixel gathers in [`Self::light`], per channel.
+    pub(super) gathered: Vec<[f64; 3]>,
+    pub(super) stats: RasterStats,
 }
 
 impl Rasterizer {
@@ -162,6 +166,7 @@ impl Rasterizer {
     pub const fn new() -> Self {
         Self {
             transformed: Vec::new(),
+            gathered: Vec::new(),
             stats: RasterStats {
                 instances_drawn: 0,
                 instances_culled: 0,
@@ -201,6 +206,25 @@ impl Rasterizer {
         environment: &Environment,
         mesh: &Mesh,
         instance: &Instance,
+    ) {
+        self.draw_dithered(frame, view, environment, mesh, instance, 1.0);
+    }
+
+    /// Draw `mesh` through `instance` as [`Self::draw`] does, but keep only `coverage` (in
+    /// `[0, 1]`) of the pixels it would write: those whose threshold in a 4 × 4 ordered (Bayer)
+    /// pattern fixed to the screen lies below it. A screen-door transparency: what lies behind
+    /// shows through the pixels left out, every one of which keeps its own colour and depth, so
+    /// the result does not depend on the order of drawing. `1` draws every pixel (exactly as
+    /// [`Self::draw`]), `0` none.
+    #[allow(clippy::too_many_arguments)] // One draw's target, scene, geometry and look.
+    pub fn draw_dithered(
+        &mut self,
+        frame: &mut FrameBuffer,
+        view: &View,
+        environment: &Environment,
+        mesh: &Mesh,
+        instance: &Instance,
+        coverage: f64,
     ) {
         if frame.pixels() != view.pixels() {
             frame.resize_pixels(view.pixels());
@@ -247,7 +271,15 @@ impl Rasterizer {
             mirrored: affine.determinant() < 0.0,
             material,
             containment,
+            coverage: if coverage.is_nan() {
+                0.0
+            } else {
+                coverage.clamp(0.0, 1.0)
+            },
         };
+        if setup.coverage <= 0.0 {
+            return;
+        }
         for triangle in mesh.triangles() {
             self.stats.triangles_submitted += 1;
             if !self.triangle(frame, view, &setup, mesh, triangle) {
@@ -263,12 +295,17 @@ impl Rasterizer {
         view: &View,
         polygon: &[ClipVertex],
         flat: Option<Rgb>,
+        coverage: f64,
     ) {
         let screen = project_polygon(view, polygon);
         for index in 1..polygon.len().saturating_sub(1) {
             self.stats.triangles_rasterized += 1;
-            self.stats.pixels_written +=
-                fill(frame, [screen[0], screen[index], screen[index + 1]], flat);
+            self.stats.pixels_written += fill(
+                frame,
+                [screen[0], screen[index], screen[index + 1]],
+                flat,
+                coverage,
+            );
         }
     }
 
@@ -369,7 +406,7 @@ impl Rasterizer {
         // Identical corner colours (flat shading of one colour) skip per-pixel interpolation.
         let bits = colors.map(|color| color.map(f64::to_bits));
         let flat = (bits[0] == bits[1] && bits[1] == bits[2]).then(|| to_rgb(colors[0]));
-        self.fill_polygon(frame, view, &polygon[..count], flat);
+        self.fill_polygon(frame, view, &polygon[..count], flat, setup.coverage);
         true
     }
 
@@ -881,8 +918,23 @@ pub(super) fn cover(
     }
 }
 
-/// Fill a projected triangle with a depth test; returns the pixels written.
-fn fill(frame: &mut FrameBuffer, vertices: [ScreenVertex; 3], flat: Option<Rgb>) -> u64 {
+/// Whether pixel `(x, y)` is kept at `coverage` (screen-door transparency): its threshold in
+/// the 4 × 4 Bayer pattern, `(level + 0.5) / 16`, lies below the coverage. Every pixel is kept
+/// at `1` and none at `0`.
+pub(super) fn screen_door(x: u16, y: u16, coverage: f64) -> bool {
+    const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    coverage >= 1.0
+        || (f64::from(BAYER[usize::from(y % 4)][usize::from(x % 4)]) + 0.5) / 16.0 < coverage
+}
+
+/// Fill a projected triangle with a depth test, keeping `coverage` of its pixels
+/// ([`screen_door`]); returns the pixels written.
+fn fill(
+    frame: &mut FrameBuffer,
+    vertices: [ScreenVertex; 3],
+    flat: Option<Rgb>,
+    coverage: f64,
+) -> u64 {
     let Some(triangle) = FixedTriangle::snap(vertices.map(|vertex| [vertex.x, vertex.y])) else {
         return 0;
     };
@@ -905,6 +957,9 @@ fn fill(frame: &mut FrameBuffer, vertices: [ScreenVertex; 3], flat: Option<Rgb>)
             weights[2] as f64,
             1.0 / area as f64,
         );
+        if !screen_door(x, y, coverage) {
+            return;
+        }
         let inverse = w0.mul_add(depth[0], w1.mul_add(depth[1], w2 * depth[2])) * scale;
         let index = usize::from(y) * width + usize::from(x);
         let Some(stored) = frame_depth.get_mut(index) else {

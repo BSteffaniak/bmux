@@ -32,6 +32,10 @@
 //!   buffer as textured quads (their pictures recorded through the picture cache, rasterized
 //!   once per recording), optionally as text where seen cell for cell ([`TextMode`]), with
 //!   pointer input routed to the surface the depth buffer shows ([`SurfaceRaster::route`]).
+//! - Effects: [`Sprite`]s (squares facing the camera, for particles and glows) drawn by
+//!   [`Rasterizer::draw_sprite`]; [`PointLight`]s (optionally a [`Spot`] cone) added to a drawn
+//!   frame through its depth buffer by [`Rasterizer::light`]; and screen-door transparency for
+//!   meshes ([`Rasterizer::draw_dithered`]).
 //!
 //! # Example
 //!
@@ -78,6 +82,7 @@
 //! coverage and fixed iteration orders: the same scene gives the same buffer
 //! ([`FrameBuffer::digest`]) on every system.
 
+mod effects;
 mod frame;
 mod grid;
 mod mesh;
@@ -87,6 +92,7 @@ mod texture;
 mod transform;
 mod view;
 
+pub use effects::{PointLight, Spot, Sprite};
 pub use frame::{ColorHold, FrameBuffer, PaintOptions, Palette, quantize, xterm_256};
 pub use grid::UniformGrid;
 pub use mesh::{CuboidColors, Material, Mesh, Shading, Triangle, Vertex};
@@ -96,6 +102,8 @@ pub use texture::{TEXT_INK, Texture, TextureMaterial, TextureOptions, TexturedQu
 pub use transform::{Affine, Transform};
 pub use view::{DirectionalLight, Environment, Fog, GUARD_BAND, View};
 
+#[cfg(test)]
+mod effect_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]
