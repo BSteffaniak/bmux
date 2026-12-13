@@ -8812,6 +8812,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             )
             .await;
             drop(current_pane_ids);
+            // Focus moved away from keys held down in a pane: release them there now.
+            retarget_attach_key_input(&mut client, &view_state, &mut attach_input_processor)
+                .await;
             // A view change may move who sizes the session (another
             // terminal took it, or gave it back).
             super::viewport_owner::refresh(&mut client, &mut view_state).await;
