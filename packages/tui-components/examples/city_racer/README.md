@@ -14,7 +14,9 @@ cargo run --release -p bmux_tui_components --example city_racer \
 
 `--headless` runs the core alone with a scripted driver and reports what
 happened and how long each step took; pass a step count to change the length
-(`--headless 7200` for two simulated minutes). See
+(`--headless 7200` for two simulated minutes). It honours `--seed`, `--free` or
+`--race`, `--rivals` and `--laps`, and since it is part of the same example it
+needs the same features. See
 [the examples README](../README.md#city-racer) for the controls and flags.
 
 ## The game core
@@ -202,7 +204,8 @@ sees a release (of any key: the front end calls `InputState::expect_releases`
 for the release of a menu key such as the Enter that started the race). In that
 mode a key stays held until its release arrives, and
 a terminal does not send releases while it is unfocused, so the front end calls
-`InputState::release_all` on focus loss (`Event::Focus(FocusEvent::Lost)`), on
+`InputState::release_all` on focus loss (`Event::Focus(FocusEvent::Lost)`;
+`run.rs` turns on the terminal's focus reports, `CSI ? 1004 h`), on
 pause and on suspend. `InputState::controls` ramps steering and pedals toward
 their targets (returning to centre faster than turning in) and engages reverse
 when the brake is held at a standstill.

@@ -12,8 +12,10 @@
 //!
 //! Flags: `--fps N` (frame rate, default 30), `--seed N`, `--free` (free roam) or `--race`,
 //! `--rivals N`, `--laps N`, `--xterm256` (the 256-colour palette), `--dither` (the same,
-//! dithered: smoother, but about three times the output), `--stats` (frame timings in the HUD), and `--headless [steps]` (no terminal: run the core with a scripted
-//! driver and print a summary).
+//! dithered: smoother, but about three times the output), `--stats` (frame timings in the HUD),
+//! and `--headless [steps]` (no terminal: run the core with a scripted driver in the world
+//! `--seed`, `--free`/`--race`, `--rivals` and `--laps` choose, and print a summary). The
+//! headless mode is part of the same example, so it builds with the same features.
 
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
@@ -37,16 +39,16 @@ fn parse<T: std::str::FromStr>(flag: &str, value: Option<&str>) -> Result<T, Str
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = Options::default();
+    let mut headless = None;
     let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--headless" => {
-                let steps = args
-                    .next_if(|value| value.parse::<u32>().is_ok())
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(3600);
-                headless::run(steps);
-                return Ok(());
+                headless = Some(
+                    args.next_if(|value| value.parse::<u32>().is_ok())
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(3600),
+                );
             }
             "--fps" => options.fps = parse::<u32>("--fps", args.next().as_deref())?.clamp(1, 240),
             "--seed" => options.seed = parse("--seed", args.next().as_deref())?,
@@ -59,6 +61,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--stats" => options.stats = true,
             other => return Err(format!("unknown argument {other}").into()),
         }
+    }
+    if let Some(steps) = headless {
+        headless::run(steps, options.world_config());
+        return Ok(());
     }
     run::run(Racer::new(options))?;
     Ok(())

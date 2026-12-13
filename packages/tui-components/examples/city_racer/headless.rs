@@ -1,12 +1,13 @@
 //! The headless summary (`--headless [steps]`): the game core (a procedural city, 40 traffic
-//! cars, a race against 5 rivals) runs for `steps` 60 Hz steps (a minute by default) with a
-//! scripted player, then prints a summary and the time each step took.
+//! cars, and by default a race against 5 rivals, as the other flags choose) runs for `steps`
+//! 60 Hz steps (a minute by default) with a scripted player, then prints a summary and the time
+//! each step took.
 
 use std::time::{Duration, Instant};
 
 use crate::game::car::Controls;
-use crate::game::race::{Phase, RaceConfig, RaceEvent};
-use crate::game::{GameEvent, ModeConfig, World, WorldConfig};
+use crate::game::race::{Phase, RaceEvent};
+use crate::game::{GameEvent, World, WorldConfig};
 
 /// A simple scripted driver: full throttle, steering toward the race's racing line.
 fn script(world: &World) -> Controls {
@@ -24,17 +25,9 @@ fn script(world: &World) -> Controls {
     crate::game::traffic::speed_controls(player.forward_speed(), wanted, steer)
 }
 
-/// Run `steps` steps and print the summary.
-pub fn run(steps: u32) {
-    let config = WorldConfig {
-        seed: 42,
-        mode: ModeConfig::Race(RaceConfig {
-            laps: 2,
-            rivals: 5,
-            ..RaceConfig::default()
-        }),
-        ..WorldConfig::default()
-    };
+/// Run `steps` steps of the world `config` describes (the game's `--seed`, `--free`/`--race`,
+/// `--rivals` and `--laps`) and print the summary.
+pub fn run(steps: u32, config: WorldConfig) {
     let started = Instant::now();
     let mut world = World::new(config);
     let built = started.elapsed();

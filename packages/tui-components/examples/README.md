@@ -407,7 +407,8 @@ moment after each one: it works, a little less precisely. Flags: `--fps N`
 `--free` or `--race`, `--rivals N`, `--laps N`, `--xterm256` or `--dither`
 (the 256-colour palette, plain or dithered), `--stats` (frame timings in the
 HUD), and `--headless [steps]`, which runs the game core with a scripted
-driver and prints a summary and step times instead of opening the terminal.
+driver and prints a summary and step times instead of opening the terminal
+(in the world the other flags choose; it builds with the same features).
 
 It demonstrates:
 
