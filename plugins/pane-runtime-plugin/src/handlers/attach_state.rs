@@ -1009,14 +1009,22 @@ pub fn history_images_reflowed(
     )
 }
 
+/// The images of a session's panes, for a caller attached to (or observing)
+/// that session, as its output is (see [`attach_pane_output_batch`]).
 pub fn attach_pane_images(
     host: &crate::runtime::PaneRuntimeHost,
     req: &AttachPaneImagesArgs,
-    _ctx: &NativeServiceContext,
+    ctx: &NativeServiceContext,
 ) -> Result<AttachPaneImages, AttachStateError> {
     let handle = host
         .registered_session_runtime()
         .ok_or_else(|| failed("pane-runtime manager handle not registered"))?;
+    if !handle
+        .0
+        .client_is_attached(SessionId(req.session_id), caller_client_id(ctx))
+    {
+        return Err(AttachStateError::NotAttached);
+    }
     let deltas = handle.0.attach_pane_image_deltas(
         SessionId(req.session_id),
         &req.pane_ids,

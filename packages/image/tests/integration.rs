@@ -1195,7 +1195,7 @@ mod kitty_intake {
         );
         assert_eq!(
             intake(&mut registry, "\x1b_Gi=32,a=q,t=f;L25vbmV4aXN0ZW50\x1b\\"),
-            "\x1b_Gi=32;ENOENT: no such file\x1b\\"
+            "\x1b_Gi=32;EBADF: cannot read file\x1b\\"
         );
         assert!(registry.images().is_empty());
         assert_eq!(
