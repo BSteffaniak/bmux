@@ -237,6 +237,12 @@ impl Racer {
         self.options
     }
 
+    /// Draw the view at `density` pixels per cell for presenters that draw pictures (`None`:
+    /// cells only); see [`Options::pixel_density`].
+    pub const fn set_pixel_density(&mut self, density: Option<[u16; 2]>) {
+        self.options.pixel_density = density;
+    }
+
     /// The screen showing.
     #[must_use]
     pub const fn screen(&self) -> Screen {
