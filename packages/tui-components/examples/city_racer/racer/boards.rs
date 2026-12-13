@@ -1,12 +1,12 @@
-//! Billboards on the city's buildings: live bmux components (the race standings as a table,
+//! Billboards on gantries across the city's roads: live bmux components (the race standings as a table,
 //! the player's laps as a bar chart, the speed as a gauge and a sparkline) on world surfaces,
 //! drawn into the scene's depth buffer through `raster3d::SurfaceRaster`.
 //!
 //! The headline of each board is drawn in a 3 × 5 block font (`font.rs`), so it reads as
 //! pixels from the chase camera; the smaller rows read when the board is near (and as text
 //! where the board is seen cell for cell, `TextMode::Legible`). Where the boards stand is
-//! chosen once per city: on tall buildings facing points spread along the race route (or
-//! around the start in free roam).
+//! chosen once per city: on gantries spanning the road, facing the traffic, at points spread
+//! along the race route away from the start line (or around the start in free roam).
 
 use bmux_color::Rgb;
 use bmux_tui::component::{
@@ -176,8 +176,10 @@ pub fn sites(city: &City, route: Option<&Route>, start: Vec2) -> Vec<Site> {
             let count = straight.len();
             (0..4.min(count))
                 .map(|k| {
-                    // Away from the start line, which has a gantry of its own.
-                    let gate = straight[(k * count / 4 + count / 8 + 1) % count];
+                    // Spread along the route but never at the start line (straight gate
+                    // 0), which has a gantry of its own: the others are 1 to count - 1.
+                    let others = count.saturating_sub(1).max(1);
+                    let gate = straight[(1 + (k * count / 4 + count / 8) % others).min(count - 1)];
                     let travel = gate.dir_in.vec();
                     (gate.pos + travel * 14.0, travel)
                 })

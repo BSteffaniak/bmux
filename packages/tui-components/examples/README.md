@@ -396,7 +396,7 @@ the contrast and the motion (see below). Controls:
 | R | put the car back on the road |
 | C | camera: chase, hood, orbit (the wheel zooms the orbit camera, dragging turns it) |
 | M | the large map, with the shaded overview of the whole city |
-| T | time of day: day, dusk, night, rain, a cycle through them |
+| T | time of day: day, dusk, night, rain, a cycle of day, dusk and night |
 | P / Esc | pause menu |
 | Q | quit |
 

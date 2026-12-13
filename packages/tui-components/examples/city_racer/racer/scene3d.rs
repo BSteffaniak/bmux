@@ -682,7 +682,7 @@ impl Scene3d {
         far
     }
 
-    /// The billboards (signs and screens on the buildings, the `raster3d` R2 surfaces):
+    /// The billboards (signs and screens on gantries across the road, the `raster3d` R2 surfaces):
     /// submitted into the same depth buffer after the opaque scene and before the fog, so
     /// buildings and cars hide them and they hide what is behind.
     fn submit_billboards(

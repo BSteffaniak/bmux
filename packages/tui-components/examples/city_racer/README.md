@@ -27,7 +27,7 @@ or Enter) and is a flag; the time of day also has a key while driving:
 
 | Setting | Start screen | Flag | Key |
 | --- | --- | --- | --- |
-| Time of day: day, dusk, night, rain, or a cycle through them (a day every four minutes) | Time | `--time day\|dusk\|night\|rain\|cycle` | T cycles them |
+| Time of day: day, dusk, night, rain, or a cycle blending day, dusk and night (a day every four minutes, dry) | Time | `--time day\|dusk\|night\|rain\|cycle` | T cycles them |
 | High contrast: a stronger scene, white and yellow on black panels, every rival one vivid blue and all traffic one grey | Contrast | `--high-contrast` | |
 | Reduced motion: no camera shake, no widening field of view, no speed lines, about a third of the particles | Motion | `--reduced-motion` | |
 

@@ -687,7 +687,8 @@ R6 polishes the example and adds three generic pieces to `raster3d`
 - **Time of day** (`look.rs`): day (R4's look, unchanged), dusk, night and rain presets of the
   sky's two colours, the light's direction and colour, the ambient level, the fog, and how
   brightly windows, lamps and headlights glow and how hard it rains; and a cycle blending
-  them through a day every four minutes of simulation, a pure function of the tick. `T`
+  day, dusk and night (it never rains) through a day every four minutes of simulation, a
+  pure function of the tick. `T`
   cycles the setting, the start screen and `--time` choose it.
 - **Night**: each block bakes a second, unlit mesh of its buildings' lit windows (runs of
   2.6 m windows on each floor's glass band, lit or dark by a fixed hash of building, wall,

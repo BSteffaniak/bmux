@@ -232,7 +232,7 @@ impl Effects {
 
     /// Sparks thrown back from `point`, away from what was hit (`normal` points at it).
     fn sparks(&mut self, point: Vec2, normal: Vec2, change: f64) {
-        // A whole number of sparks, 4 to 40.
+        // A whole number of sparks, 6 to 60 (a third of that in reduced motion).
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let count = self.scaled((change * 8.0).clamp(6.0, 60.0) as u32);
         let away = -normal;
