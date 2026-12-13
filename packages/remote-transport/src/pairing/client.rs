@@ -97,7 +97,11 @@ async fn dial(
                     relay: addr.relays().next().map(ToOwned::to_owned),
                     ..primary.clone()
                 };
-                async move { manager.dial(&route, PAIR_ALPN, DIAL_TIMEOUT).await }
+                // Boxed: the dial's future (the device endpoint's bind, then
+                // the QUIC connect) nests deep enough that inlining it into
+                // the retry's future, and that into this function's, takes
+                // its layout past the compiler's query depth limit.
+                async move { Box::pin(manager.dial(&route, PAIR_ALPN, DIAL_TIMEOUT)).await }
             },
         )
         .await;
