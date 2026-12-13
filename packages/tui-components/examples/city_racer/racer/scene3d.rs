@@ -34,6 +34,12 @@ pub const HORIZON: Rgb = Rgb::new(190, 205, 222);
 pub const ZENITH: Rgb = Rgb::new(84, 128, 192);
 /// Cars farther than this (m) are drawn without wheels and lights.
 const CAR_DETAIL_DISTANCE: f64 = 80.0;
+/// Cars farther than this (m) are drawn as one box of their size and paint.
+const CAR_BOX_DISTANCE: f64 = 130.0;
+/// Static items whose centre is farther than this (m) draw their far mesh: buildings as plain
+/// boxes in the blend of their wall and window colours, roads without markings. Here the fog
+/// already hides 40% of the colour, and a storey is a few pixels tall at 200 x 60.
+const FAR_DISTANCE: f64 = FOG_START + (FOG_END - FOG_START) * 0.4;
 /// Bucket size of the static grid (m).
 const GRID_CELL: f64 = 24.0;
 
@@ -95,10 +101,12 @@ pub struct Extras {
     pub ghost: Option<Pose>,
 }
 
-/// A static item of the grid: a mesh, where it stands, and whether it carries signals.
+/// A static item of the grid: a mesh (and a simpler one for afar), where it stands, and
+/// whether it carries signals.
 #[derive(Debug, Clone)]
 struct Static {
     mesh: usize,
+    far: Option<usize>,
     instance: Instance,
     center: Vec3,
     signals: Option<u32>,
@@ -109,6 +117,8 @@ struct Static {
 struct CarModel {
     size: [u64; 3],
     body: Mesh,
+    /// The body as one box, for afar.
+    far: Mesh,
     lights: Mesh,
     brake_lights: Mesh,
 }
@@ -118,6 +128,8 @@ struct CarModel {
 pub struct FrameCounts {
     /// Static items the grid returned.
     pub statics: usize,
+    /// Of those, the items drawn with their far mesh.
+    pub far: usize,
     /// Cars submitted.
     pub cars: usize,
     /// The rasterizer's counters.
@@ -343,14 +355,20 @@ impl Scene3d {
         // Near to far, so hidden pixels fail the depth test before they are shaded.
         self.order
             .sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut far = 0;
         for position in 0..self.order.len() {
-            let id = self.order[position].1;
+            let (distance, id) = self.order[position];
             let item = &self.statics[index(id)];
+            let mesh = item
+                .far
+                .filter(|_| distance > FAR_DISTANCE)
+                .unwrap_or(item.mesh);
+            far += usize::from(mesh != item.mesh);
             self.raster.draw(
                 &mut self.frame,
                 &view,
                 &environment,
-                &self.meshes[item.mesh],
+                &self.meshes[mesh],
                 &item.instance,
             );
             if let Some(crossing) = item.signals {
@@ -358,7 +376,10 @@ impl Scene3d {
             }
         }
         for car in cars {
-            self.draw_car(car, eye, &view, &environment);
+            // Past the fog's end a car would be all fog colour against the sky's gradient.
+            if (ground(car.pose.pos, 0.0) - eye).length() < FOG_END {
+                self.draw_car(car, eye, &view, &environment);
+            }
         }
         if let Some(ghost) = extras.ghost {
             self.draw_ghost(ghost, &view, &environment);
@@ -401,6 +422,7 @@ impl Scene3d {
             );
         self.counts = FrameCounts {
             statics: self.visible.len(),
+            far,
             cars: cars.len(),
             raster: self.raster.stats(),
         };
@@ -462,6 +484,7 @@ impl Scene3d {
         self.models.push(CarModel {
             size: key,
             body: car_body(size),
+            far: car_box(size),
             lights: car_lights(size, false),
             brake_lights: car_lights(size, true),
         });
@@ -485,9 +508,15 @@ impl Scene3d {
         let paint = darken(paint_of(car.role, car.paint), damage * 0.6);
         let instance = Instance::new(body).tinted(paint);
         let models = &self.models[model];
+        let distance = (ground(car.pose.pos, 0.0) - eye).length();
+        let mesh = if distance > CAR_BOX_DISTANCE {
+            &models.far
+        } else {
+            &models.body
+        };
         self.raster
-            .draw(&mut self.frame, view, environment, &models.body, &instance);
-        if (ground(car.pose.pos, 0.0) - eye).length() > CAR_DETAIL_DISTANCE {
+            .draw(&mut self.frame, view, environment, mesh, &instance);
+        if distance > CAR_DETAIL_DISTANCE {
             return;
         }
         let lights = if car.braking {
@@ -594,15 +623,20 @@ impl Scene3d {
 fn build_statics(city: &City) -> (Vec<Mesh>, Vec<Static>) {
     let mut meshes = Vec::new();
     let mut statics = Vec::new();
-    let mut add = |meshes: &mut Vec<Mesh>, mesh: Mesh, signals: Option<u32>| {
+    let mut add = |meshes: &mut Vec<Mesh>, mesh: Mesh, far: Option<Mesh>, signals: Option<u32>| {
         if mesh.triangles().is_empty() {
             return;
         }
         let center = mesh
             .bounding_sphere()
             .map_or(Vec3::ZERO, |(center, _)| center);
+        let far = far.map(|far| {
+            meshes.push(far);
+            meshes.len() - 1
+        });
         statics.push(Static {
             mesh: meshes.len(),
+            far,
             instance: Instance::IDENTITY,
             center,
             signals,
@@ -610,24 +644,27 @@ fn build_statics(city: &City) -> (Vec<Mesh>, Vec<Static>) {
         meshes.push(mesh);
     };
 
-    let mut blocks: Vec<Mesh> = city
+    let mut blocks: Vec<(Mesh, Mesh)> = city
         .blocks
         .iter()
-        .map(|block| block_mesh(city, block))
+        .map(|block| (block_mesh(city, block), block_mesh(city, block)))
         .collect();
     for building in &city.buildings {
-        if let Some(mesh) = usize::try_from(building.block)
+        if let Some((near, far)) = usize::try_from(building.block)
             .ok()
             .and_then(|index| blocks.get_mut(index))
         {
-            push_building(mesh, building);
+            push_building(near, building);
+            push_building_far(far, building);
         }
     }
-    for mesh in blocks {
-        add(&mut meshes, mesh, None);
+    for (near, far) in blocks {
+        add(&mut meshes, near, Some(far), None);
     }
     for road in &city.roads {
-        add(&mut meshes, road_mesh(city, road), None);
+        let mut far = Mesh::new();
+        strip(&mut far, road.start, road.end, road.half_width, 0.0, ASPHALT);
+        add(&mut meshes, road_mesh(city, road), Some(far), None);
     }
     for (index, crossing) in city.intersections.iter().enumerate() {
         let half = city.road_width * 0.5;
@@ -643,6 +680,7 @@ fn build_statics(city: &City) -> (Vec<Mesh>, Vec<Static>) {
         add(
             &mut meshes,
             mesh,
+            None,
             u32::try_from(index)
                 .ok()
                 .filter(|_| !crossing.approaches.is_empty()),
@@ -653,11 +691,11 @@ fn build_statics(city: &City) -> (Vec<Mesh>, Vec<Static>) {
         if obstacle.kind == ObstacleKind::Barrier {
             push_barrier(&mut barriers, obstacle);
             if barriers.triangles().len() > 400 {
-                add(&mut meshes, std::mem::take(&mut barriers), None);
+                add(&mut meshes, std::mem::take(&mut barriers), None, None);
             }
         }
     }
-    add(&mut meshes, barriers, None);
+    add(&mut meshes, barriers, None, None);
 
     // Shared meshes, instanced.
     let tree = meshes.len();
@@ -672,6 +710,7 @@ fn build_statics(city: &City) -> (Vec<Mesh>, Vec<Static>) {
         );
         statics.push(Static {
             mesh: tree,
+            far: None,
             instance,
             center: ground(item.pos, item.height * 0.6),
             signals: None,
@@ -687,6 +726,7 @@ fn build_statics(city: &City) -> (Vec<Mesh>, Vec<Static>) {
         );
         statics.push(Static {
             mesh: lamp,
+            far: None,
             instance,
             center: ground(item.pos, item.height * 0.5),
             signals: None,
@@ -1002,6 +1042,44 @@ fn push_building(mesh: &mut Mesh, building: &Building) {
     }
 }
 
+/// A building seen from afar: one box of its footprint and height (and its plant room), its
+/// walls the blend of wall and window colours its bands show from near.
+fn push_building_far(mesh: &mut Mesh, building: &Building) {
+    let style = usize::try_from(building.style).unwrap_or(0);
+    let wall = WALLS[style % WALLS.len()];
+    let window = WINDOWS[(style / WALLS.len()) % WINDOWS.len()];
+    let glass_tower = style % WALLS.len() == 7;
+    let (min, max) = (building.footprint.min, building.footprint.max);
+    let height = building.height.max(4.0);
+    let storey = [3.1, 3.4, 3.7][style % 3];
+    let glass = if glass_tower {
+        (storey - 0.5) / storey
+    } else {
+        (storey - 1.1) / storey
+    };
+    push_walls(mesh, min, max, 0.0, 3.4_f64.min(height), Rgb::new(86, 100, 112));
+    if height > 3.4 {
+        push_walls(mesh, min, max, 3.4, height, mix(wall, window, glass));
+    }
+    let middle = building.footprint.center();
+    strip(
+        mesh,
+        Vec2::new(min.x, middle.z),
+        Vec2::new(max.x, middle.z),
+        building.footprint.depth() * 0.5,
+        height,
+        darken(wall, 0.3),
+    );
+    if height > 28.0 {
+        let half = building.footprint.half() * 0.35;
+        mesh.push_cuboid(
+            Vec3::new(middle.x - half.x, height, middle.z - half.z),
+            Vec3::new(middle.x + half.x, height + 3.0, middle.z + half.z),
+            faces(Rgb::new(130, 132, 136), Rgb::new(110, 112, 116)),
+        );
+    }
+}
+
 /// A road between two intersections: asphalt, the double centre line, dashed lane lines,
 /// stop lines and zebra crossings at both ends.
 fn road_mesh(city: &City, road: &crate::game::city::Road) -> Mesh {
@@ -1220,6 +1298,16 @@ fn car_body([length, width, height]: [f64; 3]) -> Mesh {
         [DARK; 6],
     );
     mesh
+}
+
+/// A car body of `[length, width, height]` as one box (for afar), white like the body.
+fn car_box([length, width, height]: [f64; 3]) -> Mesh {
+    let (hl, hw) = (length * 0.5, width * 0.5);
+    Mesh::cuboid(
+        Vec3::new(-hw, 0.3, -hl),
+        Vec3::new(hw, height * 0.85, hl),
+        Rgb::WHITE,
+    )
 }
 
 /// Head and tail lights of a body of `[length, width, height]`; brighter tails when braking.

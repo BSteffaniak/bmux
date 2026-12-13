@@ -111,7 +111,7 @@ area 0,0 100x30
  s77 fg=#4d5553 bg=#161616
  s78 fg=#67706c bg=#b1b1b1
  s79 fg=#636e7e bg=#b1b1b1
- s80 fg=#7b8695 bg=#b1b1b1
+ s80 fg=#7f8a98 bg=#b1b1b1
  s81 fg=#becdde bg=#161616
  s82 fg=#afc2da bg=#161616
  s83 fg=#afc2da bg=#b1b1b1
@@ -131,7 +131,7 @@ area 0,0 100x30
  s97 fg=#161616 bg=#3a424d
  s98 fg=#b1b1b1 bg=#36373a
  s99 fg=#b1b1b1 bg=#636e7e
- s100 fg=#b1b1b1 bg=#8893a0
+ s100 fg=#b1b1b1 bg=#808c99
  s101 fg=#161616 bg=#becdde
  s102 fg=#161616 bg=#b6c7dc
  s103 fg=#b1b1b1 bg=#b6c7dc
