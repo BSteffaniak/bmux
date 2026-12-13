@@ -244,14 +244,22 @@ cache under the identity `World::paint` uses (the two share one cache entry, and
 a declared revision is recorded once per content revision), rasterizes it into its texture only
 when the recording is not the one the texture was made from (`Picture::same`, so the cache and
 its verification decide validity; a verifying cache, or none, rebuilds every frame), and draws
-it as a quad tagged with its position in the layout plus one; then `Rasterizer::finish` (fog)
-and `SurfaceRaster::paint`. Painter's layers do not apply: the depth buffer orders everything.
+it as a quad with a tag of its own; then `Rasterizer::finish` (fog) and `SurfaceRaster::paint`.
+Painter's layers do not apply: the depth buffer orders everything. Tags are reserved: a
+`SurfaceRaster` tags surfaces from `SurfaceRaster::FIRST_TAG` (the upper half of the tag space)
+up, or from a first tag set with `with_first_tag`, and remembers the `SurfaceId` each tag
+stands for; quads a caller draws into the same frame use tags below that range.
 
 **Input.** `SurfaceRaster::surface_at(layout, frame, point)` picks the surface whose tag the
-cell's upper pixel (else its lower pixel) carries, and localizes the cell through that
-surface's mapping exactly as `WorldLayout::surface_at` does (`PlacedSurface::to_local`, the
-mapping `EventCx::with_mapping` routes through). A cell whose pixels show a mesh or the sky
-routes nothing, however much of a surface lies behind it. `SurfaceRaster::route` is a
+cell's upper pixel (else its lower pixel) carries, finds it in `layout` by its `SurfaceId` (not
+by its position, since the painter's order changes as the camera moves), and localizes the cell
+through that surface's mapping exactly as `WorldLayout::surface_at` does
+(`PlacedSurface::to_local`, the mapping `EventCx::with_mapping` routes through). A cell whose
+pixels show a mesh, the sky or a caller's quad routes nothing, however much of a surface lies
+behind it. Because a cell's two pixels sample texels a quarter of a cell above and below its
+centre, the texel a pixel shows can be one local row (at a slant, one column) away from the
+cell the click is routed to; measured, that happens in 15–25% of a surface's cells and is never
+more than one cell. `SurfaceRaster::route` is a
 `WorldInput` routing with that pick (`WorldInput::route_with`): focus, pointer capture, the
 wheel and keys going to the focused surface are the world's rules, unchanged.
 
@@ -337,10 +345,10 @@ path in `raster.rs`, tags in `frame.rs`) with `world::WorldInput::route_with`. E
 | --- | --- |
 | Occlusion | `a_building_hides_a_billboard_per_pixel` (a box crossing a sign's plane, drawn before and after it: every pixel shows the nearer of the two rendered alone, with its colour and tag, and each wins somewhere) |
 | Perspective | `texture_coordinates_are_interpolated_with_perspective` (a floor of 120 texel rows receding 60 units: every pixel shows exactly the texel its ray meets, away from texel edges) |
-| Transparency | `transparent_texels_show_what_lies_behind` (a checkered sign over a wall: the wall shows through every transparent texel, untagged) |
+| Transparency | `transparent_texels_show_what_lies_behind` (a checkered sign over a wall, drawn before and after it: every pixel of the sign's footprint not showing an opaque texel shows the wall, with the wall's own depth, untagged) |
 | Decals | `decals_lie_on_the_ground_whatever_the_order` (a dashed line on the road: the same buffer and tags drawn before or after the road; a block standing on it hides it) |
 | Pictures | `texels_follow_the_cells_of_the_picture` (selected and plain rows, text tinted by `TEXT_INK`), `block_glyphs_ink_their_halves` (`▀ ▄ █`, a space, an unwritten cell) |
-| Input | `input_reaches_only_the_surface_the_depth_buffer_shows` (a projective surface partly behind a post: every cell's press selects the row the depth buffer and the mapping show, and cells the post hides route nothing although the world's own pick would take them), `the_wheel_and_a_capture_follow_the_world_rules` |
+| Input | `input_reaches_only_the_surface_the_depth_buffer_shows` (a projective surface partly behind a post: every cell's press selects the row the depth buffer and the mapping show, and cells the post hides route nothing although the world's own pick would take them), `the_wheel_and_a_capture_follow_the_world_rules`, `picking_goes_by_surface_identity_not_painter_order` (a layout placing another surface where the drawn one was picks nothing; a caller's quad with a small tag is never a surface) |
 | Cache | `textures_are_built_once_per_recording` (12 frames of a moving camera: at most three rasterizations, the rest reused; a content change rebuilds once; no cache rebuilds every frame), `raster3d_bench::billboard_frames_rebuild_only_what_changed` (six boards, one changing: one texture rebuilt per frame, the same digest every run) |
 | Text mode | `legible_surfaces_are_drawn_as_text_where_unhidden` (all 96 cells as text head-on; a post in front keeps its cells as pixels; off by default and at a slant) |
 | Lens | `an_odd_viewport_puts_cells_on_their_pixels` (17 rows: each cell the world maps a surface to is exactly a cell whose two pixels carry its tag) |
@@ -362,7 +370,10 @@ Same machine (load average 22–27), two runs, median (fastest) in ms:
 
 The six billboards add about 0.03 ms a frame (the render column moves the fog into the paint):
 five textures reused and one rebuilt from its new recording, six quads (586 more pixels
-written). The extra allocations are the picture cache's per-surface bookkeeping (identities and
+written). The boards stand 40 to 110 units from the camera and together cover about 0.24% of
+the 200 × 60 frame, so this measures the per-surface bookkeeping, not textured fill: a near
+board filling the screen costs a textured fill of every pixel it covers (and, when its content
+changes, a rebuild of its 24 × 16 texels), which this scenario does not measure. The extra allocations are the picture cache's per-surface bookkeeping (identities and
 layouts); rasterizing and drawing textures allocate nothing once their textures are sized. The
 R1 scenarios measured in the same runs were unchanged (true colour 0.59–0.60 ms a frame, same
 digest).
