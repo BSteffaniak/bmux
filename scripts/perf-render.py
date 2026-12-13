@@ -3,8 +3,9 @@
 
 The client pipeline (`pipeline_bench::pipeline_metrics` in bmux_attach_pipeline), the pane
 reader (`runtime::ingest_bench::ingest_metrics` in bmux_pane_runtime_plugin), root plugin surfaces
-(`surface_bench` in bmux_cli) and component frames with and without the picture cache
-(`component_bench::component_metrics` in bmux_tui_components) report, per frame and
+(`surface_bench` in bmux_cli), component frames with and without the picture cache
+(`component_bench::component_metrics` in bmux_tui_components) and the city racer's driving frames
+(`racer_metrics` in bmux_tui_components' `city_racer_bench` test) report, per frame and
 phase, allocations, allocated bytes, bytes written and instructions retired. Allocation and byte
 counts repeat exactly between runs, and instructions nearly so (each frame keeps its fewest across
 repeated runs), so they are compared against committed baselines in
@@ -61,6 +62,10 @@ BENCHES = {
         "-p", "bmux_tui_components", "--features", "all", "--lib",
         "component_bench::component_metrics",
     ],
+    "racer": [
+        "-p", "bmux_tui_components", "--features", "dialog,menu,plane,progress-bar,raster3d",
+        "--test", "city_racer_bench", "racer_metrics",
+    ],
 }
 # The test each benchmark runs and the library target its test binary is built from.
 TESTS = {
@@ -68,6 +73,7 @@ TESTS = {
     "ingest": ("runtime::ingest_bench::ingest_metrics", "bmux_pane_runtime_plugin"),
     "surface": ("runtime::attach::runtime::surface_bench::surface_metrics", "bmux_cli"),
     "components": ("component_bench::component_metrics", "bmux_tui_components"),
+    "racer": ("racer_metrics", "city_racer_bench"),
 }
 # Frames a scenario runs before its measured ones (the benchmarks' warm-up).
 WARMUP = 30
@@ -131,6 +137,9 @@ def coverage_binary(bench: str) -> str:
     _, target = TESTS[bench]
     args = BENCHES[bench]
     package_args = [arg for arg in args[:-1] if arg != "--lib"]
+    # A bench in an integration test (`--test NAME`) builds that target; the others, the library's
+    # tests.
+    target_args = [] if "--test" in package_args else ["--lib"]
     env = {
         **os.environ,
         # Counters sit in the code before optimization, so units do not depend on it: a lightly
@@ -144,7 +153,7 @@ def coverage_binary(bench: str) -> str:
     }
     build = subprocess.run(
         ["cargo", "test", "-j", os.environ.get("PERF_RENDER_JOBS", "4"), *package_args,
-         "--lib", "--no-run", "--message-format=json"],
+         *target_args, "--no-run", "--message-format=json"],
         cwd=ROOT, env=env, capture_output=True, text=True, check=False)
     for stale in Path(tempfile.gettempdir()).glob("perf-render-build-*.profraw"):
         stale.unlink(missing_ok=True)

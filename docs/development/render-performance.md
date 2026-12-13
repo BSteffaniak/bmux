@@ -29,6 +29,7 @@ instrumentation live in the benchmarks, `bmux_bench` and
 | Pane reader          | `runtime::ingest_bench::ingest_metrics` (`plugins/pane-runtime-plugin`)                              | `read`: one PTY read as the reader handles it (`follow_chunk`: shell metadata filtered, then the pane's grid parsed in one pass that also answers queries and finds images; then mode tracking and the output push)                              |
 | Root plugin surfaces | `runtime::attach::runtime::surface_bench::surface_metrics` (`packages/cli`, feature `surface-bench`) | `publish` (a producer's publication reaching the surface registry), `wire` (the same publication from an out-of-process producer: JSON encoded, decoded and lowered), `render` (the attach frame, from the registry change to the bytes written) |
 | Component frames     | `component_bench::component_metrics` (`packages/tui-components`, feature `all`)                      | `render`: one `Terminal::draw` of composition components (building them, layout, paint and encoding), with the picture cache and without it (`/no-cache`)                                                                                        |
+| City racer           | `racer_metrics` (`packages/tui-components`, test `city_racer_bench`)                                 | `step` (the simulation steps a frame runs), `draw` (the 3D view rendered and painted as cells, the HUD and minimap, and the terminal's diff and output; or the frame prepared for a pixel presenter)                                            |
 
 Scenarios: every generated corpus (`bmux_bench::corpus`) at 420×90; the busiest
 without scroll
@@ -84,6 +85,14 @@ selection moves every ten frames, with the caller's data revision declared
 (`components/selectable-list`, `components/table`) and without it
 (`components/selectable-list-undeclared`, `components/table-undeclared`); each also without
 the picture cache (`/no-cache`). The cached and uncached runs must write the same bytes.
+
+The city racer (`examples/city_racer`) runs at 200×60 with seed 42, a race of 5
+rivals and 40 traffic cars, a scripted driver following the racing line and a
+fixed 30 fps clock: 30 warm-up frames and 120 measured, with the default options
+(`racer/drive`), the 256-colour palette dithered in motion (`racer/drive-dithered`),
+and frames prepared for a presenter that draws pictures, so the view is also drawn
+at 8×16 pixels per cell and staged as an image (`racer/drive-pixels`). See
+[the raster3d plan](raster3d-and-city-racer.md#r5-results).
 
 `pipeline_soak` and `ingest_soak` replay workloads ten times over and fail when
 live bytes keep

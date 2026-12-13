@@ -73,6 +73,11 @@ name = "city_racer_game"
 name              = "city_racer_frames"
 required-features = ["dialog", "menu", "plane", "progress-bar", "raster3d"]
 
+# The racer's frame metrics for scripts/perf-render.py (its own binary: it counts allocations).
+[[test]]
+name              = "city_racer_bench"
+required-features = ["dialog", "menu", "plane", "progress-bar", "raster3d"]
+
 [[test]]
 name              = "virtual_list_motion"
 required-features = ["virtual-list"]

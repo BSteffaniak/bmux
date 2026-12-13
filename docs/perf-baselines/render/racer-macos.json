@@ -1,0 +1,64 @@
+{
+  "scenarios": [
+    {
+      "name": "racer/drive",
+      "frames": 120,
+      "phases": {
+        "draw": {
+          "allocations_per_frame": 375.64,
+          "max_allocations": 397,
+          "allocated_bytes_per_frame": 46438,
+          "instructions_per_frame": 25143362
+        },
+        "step": {
+          "allocations_per_frame": 2.2,
+          "max_allocations": 5,
+          "allocated_bytes_per_frame": 491,
+          "instructions_per_frame": 662142
+        }
+      },
+      "output_bytes_per_frame": 40101,
+      "live_growth_bytes": 8176
+    },
+    {
+      "name": "racer/drive-dithered",
+      "frames": 120,
+      "phases": {
+        "draw": {
+          "allocations_per_frame": 375.64,
+          "max_allocations": 397,
+          "allocated_bytes_per_frame": 46438,
+          "instructions_per_frame": 34291637
+        },
+        "step": {
+          "allocations_per_frame": 2.2,
+          "max_allocations": 5,
+          "allocated_bytes_per_frame": 491,
+          "instructions_per_frame": 661692
+        }
+      },
+      "output_bytes_per_frame": 146214,
+      "live_growth_bytes": 8176
+    },
+    {
+      "name": "racer/drive-pixels",
+      "frames": 120,
+      "phases": {
+        "draw": {
+          "allocations_per_frame": 463.64,
+          "max_allocations": 485,
+          "allocated_bytes_per_frame": 9464786,
+          "instructions_per_frame": 387976815
+        },
+        "step": {
+          "allocations_per_frame": 2.2,
+          "max_allocations": 5,
+          "allocated_bytes_per_frame": 491,
+          "instructions_per_frame": 661750
+        }
+      },
+      "output_bytes_per_frame": 0,
+      "live_growth_bytes": 8176
+    }
+  ]
+}
