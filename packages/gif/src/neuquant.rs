@@ -231,7 +231,7 @@ impl NeuQuant {
     fn build_colormap(&mut self) {
         // `as` saturates out-of-range values (and maps NaN to 0) before the clamp.
         #[allow(clippy::cast_possible_truncation)]
-        let channel = |v: f64| (libm::round(v) as i32).clamp(0, 255);
+        let channel = |v: f64| (v.round() as i32).clamp(0, 255);
         for (color, n) in self.colormap.iter_mut().zip(&self.network) {
             *color = Color {
                 r: channel(n.r),

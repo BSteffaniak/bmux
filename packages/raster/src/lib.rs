@@ -3,8 +3,9 @@
 
 #[cfg(feature = "formats")]
 mod formats;
+/// GIF decoding, compositing and encoding: the [`bmux_gif`] crate.
 #[cfg(feature = "gif")]
-pub mod gif;
+pub use bmux_gif as gif;
 #[cfg(feature = "jpeg")]
 pub mod jpeg;
 pub mod png;

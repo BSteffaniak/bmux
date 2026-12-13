@@ -1,12 +1,42 @@
-//! GIF decoding (every frame, with its placement and disposal) and encoding.
+//! GIF decoding, compositing and encoding, with no dependencies.
 //!
-//! [`Decoder`] reads a GIF from a byte slice frame by frame, expanding palette
-//! indices to RGBA8 (transparent pixels keep their palette colour with alpha 0),
-//! and [`Compositor`] draws those frames into the screens a viewer shows.
-//! [`AnimationEncoder`] writes RGBA animations compactly: only the changed
-//! rectangle of each frame, exact palettes where they fit, duplicates merged.
-//! [`IndexedFrame::from_rgba`] palettizes one RGBA image and [`Encoder`] writes
-//! indexed frames as GIF89a.
+//! - [`Decoder`] reads a GIF from a byte slice frame by frame, expanding
+//!   palette indices to RGBA8 (transparent pixels keep their palette colour
+//!   with alpha 0); every allocation is bounded by a memory limit.
+//! - [`Compositor`] draws those frames into the screens a viewer shows:
+//!   offsets, disposal (keep, background, previous) and transparency.
+//! - [`AnimationEncoder`] writes RGBA animations compactly: only the
+//!   rectangle that changed, unchanged pixels transparent, exact palettes
+//!   wherever a frame's colours fit (otherwise a [`Quantizer`] with optional
+//!   [`Dither`]), identical frames merged, on as many threads as asked with
+//!   identical output. Frames are given by delay, with damage rectangles, or
+//!   on a timeline.
+//! - [`quantize`] builds palettes (exact, Wu, NeuQuant) and maps pixels.
+//! - [`Encoder`] and [`IndexedFrame`] are the format layer: palettized frames
+//!   with their own or a global palette.
+//!
+//! ```
+//! use bmux_gif::{AnimationEncoder, AnimationOptions, Compositor, DEFAULT_MEMORY_LIMIT};
+//!
+//! let (width, height) = (4, 2);
+//! let red = [255, 0, 0, 255].repeat(8);
+//! let mut blue = red.clone();
+//! blue[..4].copy_from_slice(&[0, 0, 255, 255]);
+//!
+//! let mut encoder = AnimationEncoder::new(Vec::new(), width, height, AnimationOptions::default())?;
+//! encoder.add_frame(&red, 50)?; // half a second
+//! encoder.add_frame(&blue, 50)?; // writes only the changed pixel
+//! encoder.add_frame(&blue, 50)?; // merged: the blue frame lasts a second
+//! let gif = encoder.finish()?;
+//!
+//! let mut compositor = Compositor::new(&gif, DEFAULT_MEMORY_LIMIT)?;
+//! let first = compositor.next_frame()?.expect("a frame");
+//! assert_eq!(first.rgba, &red[..]);
+//! let second = compositor.next_frame()?.expect("a frame");
+//! assert_eq!((second.rgba, second.info.delay), (&blue[..], 100));
+//! assert!(compositor.next_frame()?.is_none());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 mod anim;
 mod compose;

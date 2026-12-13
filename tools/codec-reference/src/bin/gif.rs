@@ -2,8 +2,8 @@
 //! head-to-head timings against `bmux_raster::gif`.
 //!
 //! ```sh
-//! cargo run --offline --bin gif -- synth ../../packages/raster/src/gif/fixtures
-//! cargo run --offline --bin gif -- freeze ../../packages/raster/src/gif/fixtures
+//! cargo run --offline --bin gif -- synth ../../packages/gif/fixtures
+//! cargo run --offline --bin gif -- freeze ../../packages/gif/fixtures
 //! cargo run --offline --release --bin gif -- bench
 //! ```
 //!

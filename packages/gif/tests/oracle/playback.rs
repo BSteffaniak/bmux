@@ -1,7 +1,7 @@
 //! Playback equivalence: what a viewer shows, as screens and how long each lasts.
 
 use super::cases::{Case, Timing};
-use bmux_raster::gif::{AnimationEncoder, Compositor, DEFAULT_MEMORY_LIMIT};
+use bmux_gif::{AnimationEncoder, Compositor, DEFAULT_MEMORY_LIMIT};
 
 /// Screens (RGBA, alpha one bit, transparent pixels all zero) with their
 /// durations in centiseconds: zero-length screens dropped, equal neighbours

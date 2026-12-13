@@ -12,6 +12,7 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_deflate = { workspace = true }
+bmux_gif     = { workspace = true, optional = true }
 libm         = { workspace = true }
 # PNG encoding until the owned encoder matches its speed.
 png = { workspace = true }
@@ -22,17 +23,10 @@ switchy_digest = { workspace = true }
 
 [features]
 default          = []
-fail-on-warnings = []
+fail-on-warnings = ["bmux_gif?/fail-on-warnings"]
 formats          = ["gif", "jpeg"]
-# GIF decoding (every frame, with its placement and disposal) and encoding.
-gif = []
+# GIF decoding, compositing and encoding (bmux_gif).
+gif = ["dep:bmux_gif"]
 # Baseline and progressive JPEG decoding.
 jpeg = []
 
-[[example]]
-name              = "gif_oracle"
-required-features = ["gif"]
-
-[[example]]
-name              = "gif_codec_benchmark"
-required-features = ["gif"]

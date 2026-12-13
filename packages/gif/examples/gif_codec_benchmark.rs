@@ -5,13 +5,13 @@
 //! damage rectangles, then decoded through `Compositor`. Timings are printed,
 //! never asserted.
 //!
-//! `cargo run --release -p bmux_raster --features gif --example gif_codec_benchmark [FRAMES]`
+//! `cargo run --release -p bmux_gif --example gif_codec_benchmark [FRAMES]`
 
-#[path = "../tests/gif_oracle/cases.rs"]
+#[path = "../tests/oracle/cases.rs"]
 #[allow(dead_code)]
 mod cases;
 
-use bmux_raster::gif::{
+use bmux_gif::{
     AnimationEncoder, AnimationOptions, Compositor, DEFAULT_MEMORY_LIMIT, Encoder, IndexedFrame,
     Rect, Repeat,
 };

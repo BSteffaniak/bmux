@@ -1,8 +1,8 @@
 //! The animation encoder's oracle.
 //!
-//! Each case in `gif_oracle/cases.rs` is encoded and must
-//! - produce exactly the bytes recorded in `gif_oracle/oracle.tsv`, which
-//!   `gif_oracle/verify.sh` wrote only after two independent decoders,
+//! Each case in `oracle/cases.rs` is encoded and must
+//! - produce exactly the bytes recorded in `oracle/oracle.tsv`, which
+//!   `oracle/verify.sh` wrote only after two independent decoders,
 //!   ImageMagick (`-coalesce`) and giflib (`giftext`, composited by the
 //!   script), reproduced every source screen and its duration from those bytes;
 //! - decode, through `Compositor`, to exactly the source screens and durations;
@@ -10,14 +10,13 @@
 //!
 //! An intended change to the encoder's output re-runs `verify.sh` (it needs the
 //! reference tools) to re-check and re-record the bytes.
-#![cfg(feature = "gif")]
 
-#[path = "gif_oracle/cases.rs"]
+#[path = "oracle/cases.rs"]
 mod cases;
-#[path = "gif_oracle/playback.rs"]
+#[path = "oracle/playback.rs"]
 mod playback;
 
-const TABLE: &str = include_str!("gif_oracle/oracle.tsv");
+const TABLE: &str = include_str!("oracle/oracle.tsv");
 
 #[test]
 fn every_case_matches_the_reference_decoders_verdict_and_round_trips() {
@@ -33,7 +32,7 @@ fn every_case_matches_the_reference_decoders_verdict_and_round_trips() {
     assert_eq!(
         cases.len(),
         recorded.len(),
-        "oracle.tsv is out of date: run tests/gif_oracle/verify.sh"
+        "oracle.tsv is out of date: run tests/oracle/verify.sh"
     );
     let mut failures = Vec::new();
     for case in &cases {
@@ -51,7 +50,7 @@ fn every_case_matches_the_reference_decoders_verdict_and_round_trips() {
         if recorded.get(case.name) != Some(&digest.as_str()) {
             failures.push(format!(
                 "{}: bytes {digest} were not verified by the reference decoders \
-                 (run tests/gif_oracle/verify.sh)",
+                 (run tests/oracle/verify.sh)",
                 case.name
             ));
         }

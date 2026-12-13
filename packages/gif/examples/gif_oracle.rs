@@ -1,12 +1,12 @@
-//! Writes the animation encoder's oracle cases for `tests/gif_oracle/verify.sh`:
+//! Writes the animation encoder's oracle cases for `tests/oracle/verify.sh`:
 //! for each case `NAME.gif`, `NAME.screens` (the expected screens, RGBA with
 //! one-bit alpha, back to back) and `NAME.durations` (one per line).
 //!
-//! `cargo run -p bmux_raster --features gif --example gif_oracle -- DIR`
+//! `cargo run -p bmux_gif --example gif_oracle -- DIR`
 
-#[path = "../tests/gif_oracle/cases.rs"]
+#[path = "../tests/oracle/cases.rs"]
 mod cases;
-#[path = "../tests/gif_oracle/playback.rs"]
+#[path = "../tests/oracle/playback.rs"]
 mod playback;
 
 fn main() {

@@ -9,7 +9,7 @@
 
 use super::{DEFAULT_MEMORY_LIMIT, Decoder, Disposal, Encoder, IndexedFrame, Repeat};
 
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/gif/fixtures");
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures");
 /// Hex digits of SHA-256 kept per decoded result.
 const DIGEST: usize = 12;
 /// First-frame budgets: max width, max height, max allocation.
@@ -517,9 +517,19 @@ fn composited(bytes: &[u8]) -> String {
                     .as_chunks::<4>()
                     .0
                     .iter()
-                    .flat_map(|p| if p[3] == 0 { [0; 4] } else { [p[0], p[1], p[2], 255] })
+                    .flat_map(|p| {
+                        if p[3] == 0 {
+                            [0; 4]
+                        } else {
+                            [p[0], p[1], p[2], 255]
+                        }
+                    })
                     .collect();
-                screens.push(format!("{}:{}", &hex_digest(&screen)[..DIGEST], frame.info.delay));
+                screens.push(format!(
+                    "{}:{}",
+                    &hex_digest(&screen)[..DIGEST],
+                    frame.info.delay
+                ));
             }
             Ok(None) if screens.is_empty() => return "none".to_owned(),
             Ok(None) => return screens.join(" "),
@@ -531,7 +541,8 @@ fn composited(bytes: &[u8]) -> String {
 #[test]
 fn compositing_matches_imagemagick_and_giflib_where_they_agree() {
     let table = std::fs::read_to_string(format!("{FIXTURES}/composite.tsv")).unwrap();
-    let mut references: std::collections::BTreeMap<&str, Vec<&str>> = std::collections::BTreeMap::new();
+    let mut references: std::collections::BTreeMap<&str, Vec<&str>> =
+        std::collections::BTreeMap::new();
     for line in table.lines().filter(|line| !line.starts_with('#')) {
         let [name, _decoder, screens] = line.split('\t').collect::<Vec<_>>()[..] else {
             panic!("malformed line {line}");
@@ -564,13 +575,19 @@ fn compositing_matches_imagemagick_and_giflib_where_they_agree() {
             if ours != screens[0] {
                 failures.push(format!("{name}: expected {}, got {ours}", screens[0]));
             }
-        } else if screens.windows(2).all(|pair| digests(pair[0]) == digests(pair[1])) {
+        } else if screens
+            .windows(2)
+            .all(|pair| digests(pair[0]) == digests(pair[1]))
+        {
             // ImageMagick carries a delay over to frames without a control
             // block; giflib (and the GIF specification) does not. The screens
             // must still agree.
             agreed += 1;
             if digests(&ours) != digests(screens[0]) {
-                failures.push(format!("{name}: expected screens {}, got {ours}", screens[0]));
+                failures.push(format!(
+                    "{name}: expected screens {}, got {ours}",
+                    screens[0]
+                ));
             }
         }
     }

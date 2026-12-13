@@ -1,11 +1,11 @@
 //! Deterministic RGBA animations for the GIF animation encoder's oracle: the
-//! integration test (`tests/gif_oracle.rs`) and the fixture generator
+//! integration test (`tests/oracle.rs`) and the fixture generator
 //! (`examples/gif_oracle.rs`) both build them from here.
 //!
 //! Every case stays on the exact-palette path (each frame draws at most 255
 //! colours), so any correct decoder must reproduce the source frames exactly.
 
-use bmux_raster::gif::{AnimationOptions, PaletteMode, Rect, Repeat};
+use bmux_gif::{AnimationOptions, PaletteMode, Rect, Repeat};
 
 /// How a frame's timing is given.
 #[derive(Clone, Copy, Debug)]
@@ -347,7 +347,7 @@ pub fn cases() -> Vec<Case> {
         options: AnimationOptions {
             palette: PaletteMode::Global {
                 palette,
-                dither: bmux_raster::gif::Dither::None,
+                dither: bmux_gif::Dither::None,
             },
             ..AnimationOptions::default()
         },
