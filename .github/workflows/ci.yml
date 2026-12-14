@@ -513,6 +513,52 @@ jobs:
         shell: bash
         run: cargo sim pane-runtime --explore all --delays 1
 
+  # The owned consensus engine (model checked) and a cluster of real consensus drivers over
+  # redb stores under faults (bmux_cluster_plugin's `simulator` build). The PTY Simulation job
+  # lints the simulation workspace, these members included.
+  consensus-simulation:
+    name: Consensus Simulation
+    runs-on: ubuntu-latest
+    needs: [rust-version, determine-affected-packages]
+    if: ${{ needs.determine-affected-packages.outputs.has-changes == 'true' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.rust-version.outputs.version }}
+
+      # Everything each simulation links: local crates scanned by their manifests' rules,
+      # external crates on simulation/determinism.toml's audit list.
+      - name: Determinism check of what the simulations link
+        shell: bash
+        run: |
+          cargo sim consensus --check
+          cargo sim consensus-cluster --check
+
+      # The cluster plugin's snapshot staging over the simulated file system (its `simulator`
+      # build, which the per-package jobs lint but do not test).
+      - name: Cluster plugin snapshot staging, simulated
+        shell: bash
+        run: cargo test --manifest-path simulation/Cargo.toml -p consensus-cluster --test staging
+
+      # An exhaustive search over small bounds (fault-free, then with a crash and a lost
+      # message), then seeded random walks over deeper ones.
+      - name: Consensus engine, model checked
+        shell: bash
+        run: cargo sim consensus
+
+      # Each run is replayed alone in a fresh, perturbed process, and must observe exactly
+      # the same (schedule, file tree, random draws, clock).
+      - name: Consensus cluster runs, determinism verified
+        shell: bash
+        env:
+          SIMULATOR_RUNS: "100"
+          SIMULATOR_VERIFY_DETERMINISM: process
+        run: cargo sim consensus-cluster
+
   sandbox-bundle-regression:
     name: Sandbox Bundle Regression
     runs-on: ubuntu-latest
