@@ -140,6 +140,10 @@ impl Site for BmuxSite {
             Page::TooLarge => {
                 PageText::new("Request too large", "<p>The request head is too large.</p>")
             }
+            Page::Overloaded => PageText::new(
+                "Relay busy",
+                "<p>The share relay has too many visitors right now. Try again in a moment.</p>",
+            ),
             _ => {
                 let contact = self.contact.as_deref().map_or_else(String::new, |contact| {
                     format!("<p>Report abuse: <a href=\"mailto:{contact}\">{contact}</a></p>")
