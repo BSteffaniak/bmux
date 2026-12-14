@@ -201,35 +201,42 @@ impl TrustStore {
         self.read().values().cloned().collect()
     }
 
-    /// Resolve a device by exact name, principal, or a unique key prefix (>= 8 chars).
+    /// Resolve a device by its key or a unique key prefix (8 or more hex
+    /// digits), its principal (a UUID), or otherwise its exact name. Names
+    /// never look like keys or UUIDs (see [`Self::stage_pending_as`]), so a
+    /// device cannot name itself after another's key.
     ///
     /// # Errors
     ///
     /// Fails when no device matches `selector`, or when several do.
     pub fn find(&self, selector: &str) -> Result<Device> {
         let devices = self.list();
+        if key_like(selector) {
+            let selector = selector.to_ascii_lowercase();
+            let matched: Vec<_> = devices
+                .iter()
+                .filter(|device| device.key.starts_with(&selector))
+                .collect();
+            return match matched.as_slice() {
+                [device] => Ok((*device).clone()),
+                [] => bail!("no paired device has a key starting with '{selector}'"),
+                _ => bail!("several devices match '{selector}'; use more of the key"),
+            };
+        }
+        let principal = Uuid::parse_str(selector).ok();
         let named: Vec<_> = devices
             .iter()
             .filter(|device| {
-                device.name == selector
-                    || device.principal.to_string() == selector
-                    || device.key == selector
+                principal.map_or_else(
+                    || device.name == selector,
+                    |principal| device.principal == principal,
+                )
             })
             .collect();
-        if let [device] = named.as_slice() {
-            return Ok((*device).clone());
-        }
-        if named.len() > 1 {
-            bail!("several devices match '{selector}'; use the device key");
-        }
-        let prefixed: Vec<_> = devices
-            .iter()
-            .filter(|device| selector.len() >= 8 && device.key.starts_with(selector))
-            .collect();
-        match prefixed.as_slice() {
+        match named.as_slice() {
             [device] => Ok((*device).clone()),
             [] => bail!("no paired device matches '{selector}'"),
-            _ => bail!("several devices match '{selector}'; use more of the key"),
+            _ => bail!("several devices match '{selector}'; use the device key"),
         }
     }
 
@@ -260,8 +267,9 @@ impl TrustStore {
         if existing.is_some_and(|device| device.state == DeviceState::Active) {
             bail!("this device is already paired; revoke it first to pair again");
         }
-        let name = self.free_name(key, name);
-        let revision = self.get(key).map_or(1, |device| device.revision + 1);
+        let revision = existing.map_or(1, |device| device.revision + 1);
+        let name = free_name(&locked.devices, key, &unambiguous_name(name));
+        // A fresh record: pairing again clears who revoked it.
         let device = Device {
             key: key.to_owned(),
             principal,
@@ -563,6 +571,30 @@ mod tests {
                 .name,
             "laptop"
         );
+    }
+
+    #[test]
+    fn selectors_read_keys_and_principals_before_names() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let store = TrustStore::open(root.path()).unwrap();
+        let real = store.stage_pending(&key(1), "laptop", Role::Full).unwrap();
+        // A device naming itself after another's key prefix, or a principal.
+        let prefix = key(1)[..12].to_owned();
+        let squatter = store.stage_pending(&key(2), &prefix, Role::Full).unwrap();
+        assert_eq!(squatter.name, format!("device-{prefix}"));
+        let named_uuid = store
+            .stage_pending(&key(3), &real.principal.to_string(), Role::Full)
+            .unwrap();
+        assert!(named_uuid.name.starts_with("device-"));
+        assert_eq!(store.find(&prefix).unwrap().key, key(1));
+        assert_eq!(
+            store.find(&prefix.to_ascii_uppercase()).unwrap().key,
+            key(1)
+        );
+        assert_eq!(store.find(&real.principal.to_string()).unwrap().key, key(1));
+        assert_eq!(store.find(&squatter.name).unwrap().key, key(2));
+        assert_eq!(store.find("laptop").unwrap().key, key(1));
+        assert!(store.find("0000000000").is_err());
     }
 
     #[test]
