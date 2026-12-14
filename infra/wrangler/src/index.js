@@ -2,7 +2,10 @@ const CHANNELS = ["stable", "nightly"];
 const CHANNEL_SET = new Set(CHANNELS);
 // `<channel>/bmux/` holds what `clippier dist` publishes for the product:
 // `latest.json`, the install scripts and a mirror of each release's assets.
-const STATIC_PATH = /^\/(stable|nightly)\/(artifacts|apt|rpm|bmux)\/.+/;
+// Other projects share the bucket under `<project>/<channel>/...`, with the
+// same layout (`apt`, `rpm` and one directory per product).
+const STATIC_PATH =
+  /^\/(?:[a-z0-9][a-z0-9-]*\/)?(stable|nightly)\/[a-z0-9][a-z0-9._-]*\/[^?#]+$/;
 
 function pickChannel(url) {
   const channel = url.searchParams.get("channel") || "stable";

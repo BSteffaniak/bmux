@@ -199,3 +199,17 @@ test("released assets under the product path are served", async () => {
   assert.equal(response.status, 200);
   assert.equal(await response.text(), "abc  x\n");
 });
+
+test("other projects' files are served under their path", async () => {
+  const objects = {
+    "moosicbox/stable/apt/dists/stable/InRelease": "signed",
+    "moosicbox/stable/openport/install.sh": "#!/bin/sh\n",
+  };
+  for (const key of Object.keys(objects)) {
+    const response = await fetchPath(`/${key}`, objects);
+    assert.equal(response.status, 200, key);
+    assert.equal(await response.text(), objects[key]);
+  }
+  assert.equal((await fetchPath("/moosicbox/other/x", objects)).status, 404);
+  assert.equal((await fetchPath("/stable/../keys/x", objects)).status, 404);
+});
