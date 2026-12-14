@@ -290,7 +290,7 @@ skip-tree = [
 unknown-registry = "warn"
 # Lint level for what to happen when a crate from a git repository that is not
 # in the allow list is encountered
-unknown-git = "warn"
+unknown-git = "deny"
 # List of URLs for allowed crate registries. Defaults to the crates.io index
 # if not specified. If it is specified but empty, no registries are allowed.
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
@@ -298,6 +298,9 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
     # moosicbox_log_watch follows MoosicBox master until it is published.
     "https://github.com/MoosicBox/MoosicBox",
+    # bcode's crates (the agents plugin) and sshenv follow their own repositories.
+    "https://github.com/BSteffaniak/bcode",
+    "https://github.com/BSteffaniak/sshenv",
 ]
 
 [sources.allow-org]
