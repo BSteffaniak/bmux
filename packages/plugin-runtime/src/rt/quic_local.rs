@@ -108,7 +108,9 @@ impl Deref for LocalEndpoint {
 /// fallback relays join once its own fail it (`switchy_p2p` watches them).
 pub(crate) async fn bind(config: &BindConfig) -> io::Result<LocalEndpoint> {
     Ok(LocalEndpoint {
-        endpoint: IrohEndpoint::bind(&iroh_config(config)).await?,
+        // Boxed: binding is iroh's largest future (about 10 KiB), and every
+        // caller up to a connection would otherwise carry it inline.
+        endpoint: Box::pin(IrohEndpoint::bind(&iroh_config(config))).await?,
         transport: config.transport,
     })
 }
