@@ -124,17 +124,6 @@ impl PreflightAdmission {
     }
 }
 
-// Tests share one admission so they can observe its backpressure; production
-// owners (plugin instances, simulated runs) always pass their own.
-#[cfg(test)]
-static TEST_PREFLIGHT: std::sync::LazyLock<PreflightAdmission> =
-    std::sync::LazyLock::new(PreflightAdmission::default);
-
-#[cfg(test)]
-fn admit_preflight() -> io::Result<MutexGuard<'static, ()>> {
-    TEST_PREFLIGHT.admit()
-}
-
 fn preflight_payload(
     backend: &OwnedBackend,
     cluster: &str,
@@ -1164,12 +1153,14 @@ impl OwnedVoteStore {
         })
     }
 
-    /// [`Self::open_with`] under the tests' shared admission.
+    /// [`Self::open_with`] under an admission of its own, as an independent
+    /// owner opens it (tests run concurrently, so a shared one would refuse
+    /// unrelated tests' recoveries).
     /// # Errors
     /// As [`Self::open_with`].
     #[cfg(test)]
     pub(crate) fn open(path: &Path, cluster: &str) -> io::Result<Self> {
-        Self::open_with(path, cluster, &TEST_PREFLIGHT)
+        Self::open_with(path, cluster, &PreflightAdmission::default())
     }
 
     /// Recover a committed owned vote with an exact cluster binding, bounding
@@ -2684,12 +2675,13 @@ mod tests {
             .close()
             .unwrap();
         let before = std::fs::read(&path).unwrap();
-        let admission = admit_preflight().unwrap();
-        let error = OwnedVoteStore::open(&path, "cluster-a").unwrap_err();
+        let admission = PreflightAdmission::default();
+        let held = admission.admit().unwrap();
+        let error = OwnedVoteStore::open_with(&path, "cluster-a", &admission).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        drop(admission);
-        OwnedVoteStore::open(&path, "cluster-a")
+        drop(held);
+        OwnedVoteStore::open_with(&path, "cluster-a", &admission)
             .unwrap()
             .close()
             .unwrap();
