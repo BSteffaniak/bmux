@@ -8,6 +8,7 @@
 //! the scheme the client spoke.
 use crate::{Listening, Router, Stream, serve};
 use std::io;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -71,7 +72,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 }
 
 /// Serve one client connection on a port that speaks both HTTP and, when
-/// `tls` is given, HTTPS: see [`serve`].
+/// `tls` is given, HTTPS: see [`serve`] (`peer` is where the connection
+/// came from).
 ///
 /// # Errors
 ///
@@ -82,6 +84,7 @@ pub async fn serve_any<C: Stream>(
     router: &dyn Router,
     port: u16,
     tls: Option<&Arc<rustls::ServerConfig>>,
+    peer: Option<SocketAddr>,
 ) -> io::Result<()> {
     let mut first = [0; 1];
     if client.read(&mut first).await? == 0 {
@@ -91,7 +94,7 @@ pub async fn serve_any<C: Stream>(
     match tls {
         Some(config) if first[0] == HANDSHAKE => {
             let stream = switchy_rustls::accept(Arc::clone(config), client).await?;
-            serve(stream, router, Listening { port, secure: true }).await
+            serve(stream, router, Listening { port, secure: true }, peer).await
         }
         _ => {
             serve(
@@ -101,6 +104,7 @@ pub async fn serve_any<C: Stream>(
                     port,
                     secure: false,
                 },
+                peer,
             )
             .await
         }

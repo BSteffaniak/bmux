@@ -217,6 +217,12 @@ fn share_error(error: &bmux_ports_plugin_api::ports_types::ShareError) -> String
     }
 }
 
+/// What visitors look like to the shared app: on stderr, so the link stays
+/// the only line on stdout.
+const SHARE_CLIENT_NOTE: &str = "note: visitors connect to the app from loopback and are named in \
+     X-Forwarded-For; an app that trusts loopback connections themselves (Django INTERNAL_IPS, \
+     PHP REMOTE_ADDR) treats every visitor as local";
+
 /// When a share ends, for people: `until 15:04 UTC (in 2h)`.
 fn until(expires_at: Option<u64>) -> String {
     let Some(at) = expires_at else {
@@ -271,6 +277,7 @@ pub async fn share(cx: &Call, context: &NativeCommandContext) -> author::Result<
                 share.url.as_deref().unwrap_or("(no link yet)"),
                 until(share.expires_at)
             );
+            eprintln!("{SHARE_CLIENT_NOTE}");
             Ok(0)
         }
         Err(error) => {

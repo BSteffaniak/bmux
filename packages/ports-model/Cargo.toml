@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+httparse     = { workspace = true }
 serde        = { workspace = true, features = ["derive", "std"] }
 serde_json   = { workspace = true }
 switchy_uuid = { workspace = true, features = ["serde"] }

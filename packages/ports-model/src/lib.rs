@@ -17,6 +17,7 @@
 //! * [`label`]: names valid as one DNS label, and deriving one from a pane or
 //!   command name.
 //! * [`endpoint`]: an app's port, where it came from, and who may reach it.
+//! * [`forwarded`]: telling an app who a relayed request came from.
 //! * [`app_name`]: an app's full name, and which app a short name reaches.
 //! * [`names`]: unique, sticky names for a set of endpoints.
 //! * [`route`]: host names to endpoints and back.
@@ -28,6 +29,7 @@
 pub mod app_name;
 pub mod endpoint;
 pub mod exposed;
+pub mod forwarded;
 pub mod grants;
 pub mod label;
 pub mod names;

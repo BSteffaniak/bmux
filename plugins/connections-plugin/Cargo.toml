@@ -24,6 +24,7 @@ bmux_permissions_plugin_api = { workspace = true }
 bmux_plugin = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk = { workspace = true, features = ["quic"] }
+bmux_ports_model = { workspace = true }
 bmux_remote_transport = { workspace = true }
 bmux_toml = { workspace = true }
 libc = { workspace = true }
@@ -52,6 +53,7 @@ fail-on-warnings = [
     "bmux_client/fail-on-warnings",
     "bmux_config/fail-on-warnings",
     "bmux_connections_plugin_api/fail-on-warnings",
+    "bmux_ports_model/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",

@@ -353,7 +353,8 @@ async fn accept(
                 };
                 let tls = tls.clone();
                 drop(rt::spawn_named("ports-gateway-connection", async move {
-                    if let Err(error) = serve_any(stream, router.as_ref(), port, tls.as_ref()).await
+                    if let Err(error) =
+                        serve_any(stream, router.as_ref(), port, tls.as_ref(), Some(peer)).await
                     {
                         switchy_log::debug!(error = %error, "ports.gateway.connection_ended");
                     }

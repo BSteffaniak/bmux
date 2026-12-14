@@ -40,7 +40,9 @@ use bmux_remote_transport::transport::share::{self, RelayAddr, SHARE_ALPN};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use switchy_share_relay::front::{Page, PageText, Screened, Site, Upstream, Visit, escape};
+use switchy_share_relay::front::{
+    ClientAddr, Page, PageText, Screened, Site, Upstream, Visit, escape,
+};
 use switchy_share_relay::server::{BLOCKLIST_INTERVAL, Server};
 use switchy_share_relay::{PublicBase, ShareRelay};
 
@@ -68,6 +70,10 @@ pub struct Config {
     /// doesn't (blocked networks, or a host whose UDP drops large packets);
     /// direct paths are still preferred.
     pub relays: RelayPolicy,
+    /// Where visitors' addresses come from: their connections, unless the
+    /// relay runs behind a proxy that names them (and that every visitor
+    /// must come through: otherwise a visitor could name any address).
+    pub client_addr: ClientAddr,
 }
 
 /// The endpoint keys in a blocklist file's text.
@@ -104,7 +110,15 @@ impl Site for BmuxSite {
     }
 
     fn screen(&self, visit: &Visit<'_>, head: &[u8]) -> Screened {
-        screen::screen(head, visit.secure, self.contact.as_deref())
+        let visitor = screen::Visitor {
+            secure: visit.secure,
+            peer: visit.peer.map(|peer| peer.ip().to_canonical()),
+            contact: self.contact.as_deref(),
+        };
+        screen::screen(head, &visitor).unwrap_or_else(|| {
+            let page = Page::BadRequest;
+            Screened::Answer(self.render(&page, &self.page(&page)))
+        })
     }
 
     fn wrap(&self, visit: &Visit<'_>, upstream: Upstream) -> Upstream {
@@ -241,6 +255,7 @@ pub async fn start(config: &Config) -> Result<Running> {
     });
     let tasks = scope.clone();
     let mut server = Server::new(Arc::clone(&relay), site)
+        .with_client_addr(config.client_addr.clone())
         .with_spawner(move |task| drop(tokio::spawn(tasks.scoped(task))));
     if let Some((cert, key)) = &config.tls {
         server = server.with_tls(

@@ -21,6 +21,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use switchy_share_relay::PublicBase;
+use switchy_share_relay::front::ClientAddr;
 
 bmux_cli_args::args! {
 struct Cli {
@@ -47,6 +48,14 @@ struct Cli {
     contact: Option<String> [.long()],
     /// A file of blocked machines' endpoint keys, one per line.
     blocked: Option<PathBuf> [.long()],
+    /// Read each visitor's address from this request header, which a proxy
+    /// in front sets (`Fly-Client-IP` behind Fly's `http` handler). Only for
+    /// a relay every visitor reaches through that proxy, which must replace
+    /// the header: otherwise visitors name their own address.
+    client_ip_header: Option<String> [.long().conflicts_with("proxy_protocol")],
+    /// Read each visitor's address from a PROXY protocol header a proxy in
+    /// front sends first on every connection (Fly's `proxy_proto` handler).
+    proxy_protocol: bool [.long()],
     /// iroh relays machines may reach the relay through when their UDP
     /// doesn't: `auto` (iroh's public relays, then bmux's), `n0` (iroh's
     /// public relays), `bmux`, `none`, or relay URLs.
@@ -112,6 +121,11 @@ fn main() -> ExitCode {
         contact: cli.contact,
         blocked: cli.blocked,
         relays,
+        client_addr: match (cli.client_ip_header, cli.proxy_protocol) {
+            (Some(name), _) => ClientAddr::Header(name),
+            (None, true) => ClientAddr::ProxyProtocol,
+            (None, false) => ClientAddr::Socket,
+        },
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

@@ -347,8 +347,134 @@ fn until_stopped(
         }
     };
     match destination {
-        Destination::Stream(stream) => Destination::stream_until(stream, signal),
+        Destination::Stream(stream) => {
+            Destination::stream_until(RewrittenHead::new(stream), signal)
+        }
         Destination::Datagrams(socket) => Destination::datagrams_until(Datagrams(socket), signal),
+    }
+}
+
+/// A visitor's stream to an app, its request head rewritten on this machine
+/// ([`bmux_ports_model::forwarded::rewrite_relayed`]) before the app sees
+/// it: a share relay speaks HTTP, and only this machine decides what the
+/// app is told about the visitor.
+struct RewrittenHead<S> {
+    inner: S,
+    /// The head so far, until it is complete.
+    head: Vec<u8>,
+    /// The rewritten head (and what followed it), being written.
+    out: Vec<u8>,
+    at: usize,
+    /// Bytes of the caller's write taken into a rewritten head that is
+    /// still being written: the write's result, once it is.
+    owed: Option<usize>,
+    passing: bool,
+}
+
+impl<S> RewrittenHead<S> {
+    const fn new(inner: S) -> Self {
+        Self {
+            inner,
+            head: Vec::new(),
+            out: Vec::new(),
+            at: 0,
+            owed: None,
+            passing: false,
+        }
+    }
+}
+
+impl<S: switchy_async::io::AsyncWrite + Unpin> RewrittenHead<S> {
+    /// Write what is left of the rewritten head.
+    fn drain(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        use std::task::Poll;
+        while self.at < self.out.len() {
+            match std::pin::Pin::new(&mut self.inner).poll_write(cx, &self.out[self.at..]) {
+                Poll::Ready(Ok(0)) => {
+                    return Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
+                }
+                Poll::Ready(Ok(written)) => self.at += written,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        self.out = Vec::new();
+        self.at = 0;
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: switchy_async::io::AsyncRead + Unpin> switchy_async::io::AsyncRead for RewrittenHead<S> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut switchy_async::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: switchy_async::io::AsyncWrite + Unpin> switchy_async::io::AsyncWrite for RewrittenHead<S> {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        use bmux_ports_model::forwarded::{Relayed, rewrite_relayed};
+        use std::task::Poll;
+        let this = self.get_mut();
+        if let Some(owed) = this.owed {
+            // The caller's retry of the write the head was completed by.
+            std::task::ready!(this.drain(cx))?;
+            this.owed = None;
+            this.passing = true;
+            return Poll::Ready(Ok(owed));
+        }
+        if this.passing {
+            return std::pin::Pin::new(&mut this.inner).poll_write(cx, data);
+        }
+        this.head.extend_from_slice(data);
+        match rewrite_relayed(&this.head) {
+            Relayed::Partial => Poll::Ready(Ok(data.len())),
+            Relayed::Refused => Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "not an HTTP request this machine passes on",
+            ))),
+            Relayed::Rewritten(out) => {
+                this.head = Vec::new();
+                this.out = out;
+                this.at = 0;
+                match this.drain(cx) {
+                    Poll::Ready(Ok(())) => {
+                        this.passing = true;
+                        Poll::Ready(Ok(data.len()))
+                    }
+                    Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+                    Poll::Pending => {
+                        this.owed = Some(data.len());
+                        Poll::Pending
+                    }
+                }
+            }
+        }
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        std::task::ready!(this.drain(cx))?;
+        std::pin::Pin::new(&mut this.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        std::task::ready!(this.drain(cx))?;
+        std::pin::Pin::new(&mut this.inner).poll_shutdown(cx)
     }
 }
 
@@ -401,6 +527,39 @@ mod tests {
         relay.stop("api-x");
         let error = joined.read(&mut buffer).await.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_app_is_told_who_visits_by_this_machine() {
+        let (near, mut app) = switchy_async::io::duplex(4096);
+        let mut joined = RewrittenHead::new(near);
+        // In pieces, the relay claiming the visitor is local.
+        joined
+            .write_all(b"GET / HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: ")
+            .await
+            .unwrap();
+        joined
+            .write_all(b"127.0.0.1\r\nConnection: keep-alive\r\n\r\nrest")
+            .await
+            .unwrap();
+        joined.write_all(b" and more").await.unwrap();
+        joined.shutdown().await.unwrap();
+        let mut seen = String::new();
+        app.read_to_string(&mut seen).await.unwrap();
+        assert_eq!(
+            seen,
+            "GET / HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: 192.0.2.1\r\nX-Forwarded-Proto: https\r\n\
+             X-Forwarded-Host: a\r\nForwarded: for=192.0.2.1;proto=https;host=\"a\"\r\n\
+             Connection: close\r\n\r\nrest and more"
+        );
+        let (near, _app) = switchy_async::io::duplex(64);
+        let mut joined = RewrittenHead::new(near);
+        assert!(
+            joined
+                .write_all(b"\x16\x03\x01 not http\r\n\r\n")
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

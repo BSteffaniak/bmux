@@ -83,6 +83,7 @@ async fn a_shared_app_is_reached_through_its_link() {
         contact: None,
         blocked: None,
         relays: bmux_remote_transport::relay::RelayPolicy::Disabled,
+        client_addr: switchy_share_relay::front::ClientAddr::Socket,
     })
     .await
     .unwrap();

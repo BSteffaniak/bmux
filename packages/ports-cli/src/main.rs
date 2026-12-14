@@ -245,10 +245,11 @@ async fn accept(
 ) {
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => {
+            Ok((stream, peer)) => {
                 let (router, tls) = (Arc::clone(&router), tls.clone());
                 switchy_async::task::spawn(async move {
-                    let _ = serve_any(stream, router.as_ref(), port, tls.as_ref()).await;
+                    let _ =
+                        serve_any(stream, router.as_ref(), port, tls.as_ref(), Some(peer)).await;
                 });
             }
             Err(_) => switchy_async::time::sleep(std::time::Duration::from_millis(100)).await,

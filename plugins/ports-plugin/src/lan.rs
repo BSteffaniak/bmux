@@ -16,7 +16,8 @@
 //! all of them when the plugin stops.
 use crate::registry::Registry;
 use bmux_plugin_sdk::rt;
-use bmux_ports_gateway::{Connecting, Listing, Router, Unreachable, Upstream};
+use bmux_ports_gateway::{Connecting, Listing, Request, Router, Screened, Unreachable, Upstream};
+use bmux_ports_model::forwarded::{Forwarded, UNKNOWN_CLIENT, rewrite_request};
 use bmux_ports_model::{AppName, Endpoint, Label, Route, Sharing};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -97,6 +98,28 @@ impl Router for Lan {
 
     fn host_name(&self, route: &Route) -> String {
         lan_name(&route.app, &self.host)
+    }
+
+    // Another machine's request reaches the app from loopback: the app is
+    // told who sent it, and nobody else may say.
+    fn screen(&self, request: &Request<'_>) -> Screened {
+        let forwarded = Forwarded {
+            client: request
+                .peer
+                .map_or(UNKNOWN_CLIENT, |peer| peer.ip().to_canonical()),
+            proto: "http",
+            close: true,
+        };
+        rewrite_request(request.head, &forwarded).map_or_else(
+            || {
+                Screened::Answer(bmux_ports_gateway::page(
+                    400,
+                    "Bad request",
+                    "<p>That isn't an HTTP request the gateway can read.</p>",
+                ))
+            },
+            |head| Screened::Pass(Some(head)),
+        )
     }
 }
 

@@ -58,7 +58,7 @@ async fn exchange(router: &Echoes, request: &[u8]) -> (std::io::Result<()>, Stri
         client.read_to_end(&mut answer).await.unwrap();
         String::from_utf8_lossy(&answer).into_owned()
     });
-    let served = serve(gateway, router, LISTENING).await;
+    let served = serve(gateway, router, LISTENING, None).await;
     (served, client.await.unwrap())
 }
 
@@ -94,7 +94,7 @@ async fn a_head_split_across_reads_is_reassembled() {
         client.read_to_end(&mut answer).await.unwrap();
         answer
     });
-    serve(gateway, &router, LISTENING).await.unwrap();
+    serve(gateway, &router, LISTENING, None).await.unwrap();
     assert_eq!(
         client.await.unwrap(),
         b"GET / HTTP/1.1\r\nHost: api.localhost\r\n\r\nrest"
@@ -207,7 +207,7 @@ async fn serve_any_passes_plain_http_through_whole() {
         client.read_to_end(&mut answer).await.unwrap();
         answer
     });
-    serve_any(gateway, &router, 1355, None).await.unwrap();
+    serve_any(gateway, &router, 1355, None, None).await.unwrap();
     assert_eq!(client.await.unwrap(), request);
 }
 
@@ -245,7 +245,7 @@ async fn serve_any_answers_tls_with_a_certificate_for_the_name() {
         tls.read_to_end(&mut answer).await.unwrap();
         answer
     });
-    serve_any(gateway, &router, 1355, Some(&server))
+    serve_any(gateway, &router, 1355, Some(&server), None)
         .await
         .unwrap();
     assert_eq!(client.await.unwrap(), request);

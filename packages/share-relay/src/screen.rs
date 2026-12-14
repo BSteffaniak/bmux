@@ -15,15 +15,24 @@
 //! * **HTTPS sticks.** A relay serving `https` links adds
 //!   `Strict-Transport-Security` to responses that don't carry one.
 //!
+//! * **The app learns who visits, from the relay alone.** Every request
+//!   relayed, WebSocket upgrades included, loses the forwarding headers a
+//!   visitor could forge (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, ...)
+//!   and gains ones naming the visitor's address as the relay saw it
+//!   ([`bmux_ports_model::forwarded`]). A head the relay can't read is
+//!   refused, not passed on.
+//!
 //! Rewriting responses needs to find each response's head, so a request is
 //! relayed with `Connection: close` (a WebSocket upgrade keeps its
-//! `Connection: Upgrade`): one response per upstream connection, and only
-//! its head is read. Visitors' browsers keep their own connections to the
+//! `Connection: Upgrade`, and any other upgrade is dropped): one response
+//! per upstream connection, and only its head is read. Visitors' browsers keep their own connections to the
 //! front end, so this costs a connection per request between the relay and
 //! the machine's app, not between the browser and the relay.
 
+use bmux_ports_model::forwarded::{Forwarded, UNKNOWN_CLIENT};
 use std::fmt::Write as _;
 use std::io;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -149,18 +158,29 @@ fn notice(path: &str, contact: Option<&str>) -> Vec<u8> {
     .into_bytes()
 }
 
-/// What the relay does with a visitor's request (see the module docs).
+/// What the relay knows about a visit, for [`screen`].
+#[derive(Clone, Copy, Debug)]
+pub struct Visitor<'a> {
+    /// Whether links are `https`.
+    pub secure: bool,
+    /// Where the visitor's connection came from, when known.
+    pub peer: Option<IpAddr>,
+    /// Where to report abuse, shown on the notice.
+    pub contact: Option<&'a str>,
+}
+
+/// What the relay does with a visitor's request (see the module docs);
+/// `None` when the head isn't an HTTP request it can read, which the relay
+/// refuses rather than passes on.
 #[must_use]
-pub fn screen(head: &[u8], secure: bool, contact: Option<&str>) -> Screened {
-    let Some(Request {
+pub fn screen(head: &[u8], visitor: &Visitor<'_>) -> Option<Screened> {
+    let Request {
         end,
         method,
         path,
         headers,
-    }) = parse(head)
-    else {
-        return Screened::Pass(None);
-    };
+    } = parse(head)?;
+    let secure = visitor.secure;
     let browser_navigation = header(&headers, "sec-fetch-mode") == Some("navigate");
     if method == "GET"
         && path
@@ -169,7 +189,7 @@ pub fn screen(head: &[u8], secure: bool, contact: Option<&str>) -> Screened {
             .is_some_and(|query| query.split('&').any(|pair| pair == CONTINUE_PARAMETER))
     {
         let secure = if secure { "; Secure" } else { "" };
-        return Screened::Answer(
+        return Some(Screened::Answer(
             format!(
                 "HTTP/1.1 303 See Other\r\nlocation: {}\r\n\
                  set-cookie: {CONSENT_COOKIE}=1; Path=/; Max-Age={CONSENT_SECONDS}; HttpOnly; SameSite=Lax{secure}\r\n\
@@ -177,36 +197,27 @@ pub fn screen(head: &[u8], secure: bool, contact: Option<&str>) -> Screened {
                 without_continue(&path)
             )
             .into_bytes(),
-        );
+        ));
     }
     if browser_navigation && !consented(&headers) {
-        return Screened::Answer(notice(&path, contact));
+        return Some(Screened::Answer(notice(&path, visitor.contact)));
     }
-    // One response per upstream connection, unless it upgrades.
-    let upgrade = header(&headers, "connection")
-        .is_some_and(|value| value.to_ascii_lowercase().contains("upgrade"));
-    if upgrade {
-        return Screened::Pass(None);
+    // A WebSocket upgrade's client waits for the answer before sending
+    // more: bytes after its head are another request riding along.
+    if bmux_ports_model::forwarded::is_websocket_upgrade(head) && head.len() > end {
+        return None;
     }
-    let text = String::from_utf8_lossy(&head[..end]);
-    let mut lines = text.split("\r\n");
-    let mut rewritten = String::with_capacity(end + 24);
-    if let Some(request_line) = lines.next() {
-        rewritten.push_str(request_line);
-        rewritten.push_str("\r\n");
-    }
-    for line in lines.filter(|line| !line.is_empty()) {
-        let name = line.split(':').next().unwrap_or("").trim();
-        if name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("keep-alive") {
-            continue;
-        }
-        rewritten.push_str(line);
-        rewritten.push_str("\r\n");
-    }
-    rewritten.push_str("Connection: close\r\n\r\n");
-    let mut replaced = rewritten.into_bytes();
-    replaced.extend_from_slice(&head[end..]);
-    Screened::Pass(Some(replaced))
+    // The visitor named by the relay alone, and one response per upstream
+    // connection unless it becomes a WebSocket.
+    bmux_ports_model::forwarded::rewrite_request(
+        head,
+        &Forwarded {
+            client: visitor.peer.unwrap_or(UNKNOWN_CLIENT),
+            proto: if secure { "https" } else { "http" },
+            close: true,
+        },
+    )
+    .map(|replaced| Screened::Pass(Some(replaced)))
 }
 
 /// A response head with every cookie's `Domain` attribute removed and, for
@@ -348,24 +359,32 @@ impl AsyncWrite for ScopedResponse {
 mod tests {
     use super::*;
 
-    fn answer(screened: Screened) -> String {
+    fn answer(screened: Option<Screened>) -> String {
         match screened {
-            Screened::Answer(bytes) => String::from_utf8(bytes).unwrap(),
-            Screened::Pass(head) => panic!("passed: {head:?}"),
+            Some(Screened::Answer(bytes)) => String::from_utf8(bytes).unwrap(),
+            other => panic!("not answered: {other:?}"),
         }
     }
 
-    fn passed(screened: Screened) -> String {
+    fn passed(screened: Option<Screened>) -> String {
         match screened {
-            Screened::Pass(Some(head)) => String::from_utf8(head).unwrap(),
+            Some(Screened::Pass(Some(head))) => String::from_utf8(head).unwrap(),
             other => panic!("not rewritten: {other:?}"),
+        }
+    }
+
+    fn visitor(secure: bool, contact: Option<&str>) -> Visitor<'_> {
+        Visitor {
+            secure,
+            peer: Some("8.8.8.8".parse().unwrap()),
+            contact,
         }
     }
 
     #[test]
     fn a_browsers_first_visit_sees_the_notice_and_continuing_sets_consent() {
         let first = b"GET /docs?x=1 HTTP/1.1\r\nHost: a.share\r\nSec-Fetch-Mode: navigate\r\n\r\n";
-        let notice = answer(screen(first, true, Some("abuse@example.com")));
+        let notice = answer(screen(first, &visitor(true, Some("abuse@example.com"))));
         assert!(notice.starts_with("HTTP/1.1 200"), "{notice}");
         assert!(
             notice.contains("/docs?x=1&amp;__bmux_share=continue"),
@@ -373,7 +392,7 @@ mod tests {
         );
         assert!(notice.contains("abuse@example.com"));
         let go = b"GET /docs?x=1&__bmux_share=continue HTTP/1.1\r\nHost: a.share\r\n\r\n";
-        let redirect = answer(screen(go, true, None));
+        let redirect = answer(screen(go, &visitor(true, None)));
         assert!(redirect.starts_with("HTTP/1.1 303"), "{redirect}");
         assert!(redirect.contains("location: /docs?x=1\r\n"), "{redirect}");
         assert!(
@@ -381,21 +400,35 @@ mod tests {
             "{redirect}"
         );
         assert!(redirect.contains("; Secure"));
-        assert!(!answer(screen(go, false, None)).contains("Secure"));
+        assert!(!answer(screen(go, &visitor(false, None))).contains("Secure"));
         // With consent, the request passes (closed after one response).
         let again = b"GET /docs HTTP/1.1\r\nHost: a.share\r\nSec-Fetch-Mode: navigate\r\n\
                       Cookie: other=2; __bmux_share_seen=1\r\nConnection: keep-alive\r\n\r\nbody";
-        let head = passed(screen(again, true, None));
+        let head = passed(screen(again, &visitor(true, None)));
         assert!(head.ends_with("Connection: close\r\n\r\nbody"), "{head}");
         assert!(!head.contains("keep-alive"), "{head}");
     }
 
     #[test]
-    fn scripts_and_upgrades_pass_without_a_notice() {
-        let api = b"POST /api HTTP/1.1\r\nHost: a.share\r\nContent-Length: 2\r\n\r\n{}";
-        assert!(passed(screen(api, true, None)).ends_with("Connection: close\r\n\r\n{}"));
-        let socket = b"GET /ws HTTP/1.1\r\nHost: a.share\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
-        assert_eq!(screen(socket, true, None), Screened::Pass(None));
+    fn scripts_and_upgrades_pass_without_a_notice_naming_the_visitor() {
+        let api = b"POST /api HTTP/1.1\r\nHost: a.share\r\nX-Forwarded-For: 127.0.0.1\r\n\
+                    Content-Length: 2\r\n\r\n{}";
+        let head = passed(screen(api, &visitor(true, None)));
+        assert!(head.ends_with("Connection: close\r\n\r\n{}"), "{head}");
+        assert!(head.contains("X-Forwarded-For: 8.8.8.8\r\n"), "{head}");
+        assert!(!head.contains("127.0.0.1"), "{head}");
+        let socket = b"GET /ws HTTP/1.1\r\nHost: a.share\r\nConnection: Upgrade\r\n\
+                       Upgrade: websocket\r\nX-Real-IP: ::1\r\n\r\n";
+        let head = passed(screen(socket, &visitor(true, None)));
+        assert!(head.contains("Upgrade: websocket\r\n"), "{head}");
+        assert!(head.contains("X-Forwarded-For: 8.8.8.8\r\n"), "{head}");
+        assert!(head.ends_with("Connection: Upgrade\r\n\r\n"), "{head}");
+        assert!(!head.contains("::1"), "{head}");
+        // Nothing may ride along with an upgrade, and unreadable heads stop.
+        let mut riding = socket.to_vec();
+        riding.extend_from_slice(b"GET /admin HTTP/1.1\r\n\r\n");
+        assert_eq!(screen(&riding, &visitor(true, None)), None);
+        assert_eq!(screen(b"NOT HTTP\r\n\r\n", &visitor(true, None)), None);
     }
 
     #[test]

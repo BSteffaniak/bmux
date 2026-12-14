@@ -32,6 +32,7 @@ pub use tls::{Prefixed, serve_any};
 use bmux_ports_model::Route;
 use std::fmt::Write as _;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -93,12 +94,12 @@ pub trait Router: Send + Sync {
         None
     }
 
-    /// Look at a request routed to `route` before it is relayed: let it
-    /// through (its head unchanged, or replaced), or answer it here. `head`
-    /// is the request head and whatever arrived with it; a replacement must
+    /// Look at a request before it is relayed: let it through (its head
+    /// unchanged, or replaced), or answer it here. The request's head is
+    /// the request head and whatever arrived with it; a replacement must
     /// keep what follows the head.
-    fn screen(&self, route: &Route, head: &[u8]) -> Screened {
-        let _ = (route, head);
+    fn screen(&self, request: &Request<'_>) -> Screened {
+        let _ = request;
         Screened::Pass(None)
     }
 
@@ -107,6 +108,18 @@ pub trait Router: Send + Sync {
     fn wrap(&self, upstream: Upstream) -> Upstream {
         upstream
     }
+}
+
+/// A request routed to an app, as [`Router::screen`] sees it.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct Request<'a> {
+    /// The app it is routed to.
+    pub route: &'a Route,
+    /// The request head and whatever arrived with it.
+    pub head: &'a [u8],
+    /// Where the connection came from, when known.
+    pub peer: Option<SocketAddr>,
 }
 
 /// What [`Router::screen`] decides about a request.
@@ -141,6 +154,7 @@ pub async fn serve<C: Stream>(
     mut client: C,
     router: &dyn Router,
     listening: Listening,
+    peer: Option<SocketAddr>,
 ) -> std::io::Result<()> {
     let Some(head) = read_head(&mut client).await? else {
         return Ok(());
@@ -161,7 +175,12 @@ pub async fn serve<C: Stream>(
     let Some(route) = host.as_deref().and_then(|host| router.route(host)) else {
         return index(&mut client, router, listening).await;
     };
-    let head = match router.screen(&route, &head) {
+    let request = Request {
+        route: &route,
+        head: &head,
+        peer,
+    };
+    let head = match router.screen(&request) {
         Screened::Pass(None) => head,
         Screened::Pass(Some(replaced)) => replaced,
         Screened::Answer(response) => {
@@ -323,6 +342,14 @@ async fn respond<C: Stream>(
     title: &str,
     body: &str,
 ) -> std::io::Result<()> {
+    client.write_all(&page(status, title, body)).await?;
+    client.shutdown().await
+}
+
+/// A small HTML page as a whole response with `status`, closing the
+/// connection: `title` is text, `body` HTML.
+#[must_use]
+pub fn page(status: u16, title: &str, body: &str) -> Vec<u8> {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -337,13 +364,12 @@ async fn respond<C: Stream>(
          code{{font-size:90%}}</style></head><body><h1>{title}</h1>{body}</body></html>",
         title = escape(title),
     );
-    let response = format!(
+    format!(
         "HTTP/1.1 {status} {reason}\r\ncontent-type: text/html; charset=utf-8\r\n\
          content-length: {}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n{page}",
         page.len()
-    );
-    client.write_all(response.as_bytes()).await?;
-    client.shutdown().await
+    )
+    .into_bytes()
 }
 
 /// `text` safe inside HTML text and double-quoted attributes.

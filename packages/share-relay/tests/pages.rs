@@ -82,6 +82,7 @@ async fn relay(scheme: &str, root: &std::path::Path) -> Running {
         contact: Some("abuse@example.com".to_owned()),
         blocked: None,
         relays: bmux_remote_transport::relay::RelayPolicy::Disabled,
+        client_addr: switchy_share_relay::front::ClientAddr::Socket,
     })
     .await
     .unwrap()
@@ -299,9 +300,13 @@ async fn a_visit_is_screened_and_scoped_byte_for_byte() {
         "GET /docs?x=1 HTTP/1.1\r\nHost: {name}\r\nSec-Fetch-Mode: navigate\r\n\
          Cookie: __bmux_share_seen=1\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n"
     );
+    let forwarded = format!(
+        "X-Forwarded-For: 127.0.0.1\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Host: {name}\r\n\
+         Forwarded: for=127.0.0.1;proto=https;host=\"{name}\"\r\n"
+    );
     let received = format!(
         "GET /docs?x=1 HTTP/1.1\r\nHost: {name}\r\nSec-Fetch-Mode: navigate\r\n\
-         Cookie: __bmux_share_seen=1\r\nConnection: close\r\n\r\n"
+         Cookie: __bmux_share_seen=1\r\n{forwarded}Connection: close\r\n\r\n"
     );
     assert_eq!(
         raw(front, sent.as_bytes()).await,
@@ -311,10 +316,15 @@ async fn a_visit_is_screened_and_scoped_byte_for_byte() {
             received.len()
         )
     );
-    // An API call passes without a notice; an upgrade passes untouched.
-    let api = format!("POST /api HTTP/1.1\r\nHost: {name}\r\nContent-Length: 0\r\n\r\n");
+    // An API call passes without a notice, and the app is told who sent
+    // it by the relay alone; so is an upgrade.
+    let api = format!(
+        "POST /api HTTP/1.1\r\nHost: {name}\r\nX-Forwarded-For: 10.0.0.1\r\n\
+         Content-Length: 0\r\n\r\n"
+    );
     let api_received = format!(
-        "POST /api HTTP/1.1\r\nHost: {name}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "POST /api HTTP/1.1\r\nHost: {name}\r\nContent-Length: 0\r\n{forwarded}\
+         Connection: close\r\n\r\n"
     );
     assert!(
         raw(front, api.as_bytes()).await.ends_with(&api_received),
@@ -323,7 +333,12 @@ async fn a_visit_is_screened_and_scoped_byte_for_byte() {
     let upgrade = format!(
         "GET /ws HTTP/1.1\r\nHost: {name}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
     );
-    assert!(raw(front, upgrade.as_bytes()).await.ends_with(&upgrade));
+    let upgrade_received = format!(
+        "GET /ws HTTP/1.1\r\nHost: {name}\r\nUpgrade: websocket\r\n{forwarded}\
+         Connection: Upgrade\r\n\r\n"
+    );
+    let answered = raw(front, upgrade.as_bytes()).await;
+    assert!(answered.ends_with(&upgrade_received), "{answered}");
     running.stop().await;
 
     // A relay without https links sets no Secure cookie and adds no HSTS.

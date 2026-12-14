@@ -18,6 +18,15 @@ primary_region = "iad"
 [env]
   RUST_LOG = "info"
 
+# Visitors' addresses: the relay names each visitor to the shared app
+# (X-Forwarded-For). Behind Fly, a connection's own peer is Fly's proxy, so
+# the app sees a placeholder (192.0.2.1) until the relay is told where Fly
+# puts the real one. `--client-ip-header Fly-Client-IP` is only for Fly's
+# `http` handler, which sets that header; the `tls` handler below passes
+# visitors' bytes through untouched, so with it a visitor would name its own
+# address. With this service's raw TLS, use Fly's `proxy_proto` handler
+# (`handlers = ["proxy_proto", "tls"]` on port 443, after checking Fly
+# supports the pair) and add `--proxy-protocol` to the command below.
 [processes]
   relay = "--domain bmux.io --http 0.0.0.0:8080 --quic fly-global-services:4433 --advertise relay.bmux.io:4433 --public-scheme https --key-file /data/relay.key --blocked /data/blocked.txt --iroh-relays bmux"
 

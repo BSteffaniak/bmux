@@ -5407,6 +5407,7 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_plugin_test",
+ "bmux_ports_model",
  "bmux_remote_transport",
  "bmux_test_support",
  "bmux_toml",
@@ -6462,6 +6463,7 @@ dependencies = [
 name = "bmux_ports_model"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "httparse",
  "serde",
  "serde_json",
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
