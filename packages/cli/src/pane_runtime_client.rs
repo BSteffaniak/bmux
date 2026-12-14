@@ -5847,7 +5847,13 @@ impl BmuxPaneRuntimeClientExt for bmux_client::BmuxClient {
 
     #[cfg(feature = "bundled-plugin-connections")]
     async fn restrict_client(&mut self, deny_input: bool, pin_session: bool) -> ClientResult<()> {
-        match AttachCommands::client::restrict_client(self, deny_input, pin_session).await {
+        match bmux_pane_runtime_plugin_api::attach_client_restrictions_v1::client::restrict_client(
+            self,
+            deny_input,
+            pin_session,
+        )
+        .await
+        {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(err)) => typed_server_error("restrict-client", &err),
             Err(err) => typed_dispatch_error("restrict-client", &err),
@@ -6425,7 +6431,13 @@ impl BmuxPaneRuntimeClientExt for bmux_client::StreamingBmuxClient {
 
     #[cfg(feature = "bundled-plugin-connections")]
     async fn restrict_client(&mut self, deny_input: bool, pin_session: bool) -> ClientResult<()> {
-        match AttachCommands::client::restrict_client(self, deny_input, pin_session).await {
+        match bmux_pane_runtime_plugin_api::attach_client_restrictions_v1::client::restrict_client(
+            self,
+            deny_input,
+            pin_session,
+        )
+        .await
+        {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(err)) => typed_server_error("restrict-client", &err),
             Err(err) => typed_dispatch_error("restrict-client", &err),

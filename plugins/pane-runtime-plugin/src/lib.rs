@@ -281,6 +281,7 @@ impl Plugin for PaneRuntimePlugin {
             // context (an observer only observes; the route must be admitted)
             // and runs under the invocation's input authority.
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_runtime_commands::v1::AttachRuntimeCommands>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_client_restrictions_v1::v1::AttachClientRestrictionsV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::v1::AttachViewportOwnerV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_state::v1::PaneRuntimeState>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_commands::v1::PaneRuntimeCommands>()

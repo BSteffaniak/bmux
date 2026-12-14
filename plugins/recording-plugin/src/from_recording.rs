@@ -546,15 +546,18 @@ fn request_to_dsl(
                     | "attach-open"
                     | "attach-output"
                     | "detach"
-                    | "set-client-attach-policy"
-                    | "restrict-client" => return RequestDslResult::Skip,
+                    | "set-client-attach-policy" => return RequestDslResult::Skip,
                     _ => {}
                 }
             }
             // Recordings made before the interface's v2 name it without a version.
+            // A connection restricting itself is not a playbook action either.
             if matches!(
                 interface_id.as_str(),
-                "attach-runtime-state" | "attach-runtime-state/v2" | "attach-runtime-state/v3"
+                "attach-runtime-state"
+                    | "attach-runtime-state/v2"
+                    | "attach-runtime-state/v3"
+                    | "attach-client-restrictions-v1"
             ) {
                 return RequestDslResult::Skip;
             }

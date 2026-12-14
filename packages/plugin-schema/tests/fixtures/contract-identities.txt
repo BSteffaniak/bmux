@@ -127,6 +127,7 @@ plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-readi
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-state 2f4f210ce04f3909e76b2b7556aae36f0c1071c0366bc4cf356feca8c6e7d358
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-commands 669df4d91d3bdcb3ed4adbaf109b423c978d59468b4310201b2c1f4321668dbb
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-viewport-owner-v1 d5cf995eb2522fcb154b6febdc7784244e4e9a9fe649d7273490a82245ea6054
+plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-client-restrictions-v1 17f1b854f1dd83691200157d67002d386eaee89eda97330e1d20208c72af322c
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-runtime-commands 3daaaa8cb32e29a149a6fc26f20ce424d52f250a965d38b9ec05b81bf6ba4eba
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-runtime-state/v3 5a641eab3abb0ff8a1af00723fe2971b52fb5a2d92913d98fb55d34d6aaebcb3
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-paced-frames-v1 e804e83d314e55d50661fbaea88f53f5f190de964b0148d6fcfa644eb10667d5

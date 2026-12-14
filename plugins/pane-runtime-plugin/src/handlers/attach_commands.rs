@@ -16,6 +16,7 @@ use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
     AttachOutput as AttachOutputRecord, AttachReady, AttachRetargetReady, AttachViewportSet,
     ContextSelector, SessionSelector,
 };
+use bmux_pane_runtime_plugin_api::attach_client_restrictions_v1 as restrictions_api;
 use bmux_pane_runtime_plugin_api::attach_viewport_owner_v1 as owner_api;
 use bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::{
     ClaimViewportRequest, CurrentViewportOwnerRequest, SetClientLabelRequest,
@@ -2267,6 +2268,13 @@ impl api::v1::AttachRuntimeCommands for crate::PaneRuntimePlugin {
         .await
     }
 
+    async fn detach(&self, cx: &Call) -> AttachOutcome<u8> {
+        let (host, ctx) = self.admitted(cx).await?;
+        Ok(detach(&host, &ctx).await)
+    }
+}
+
+impl restrictions_api::v1::AttachClientRestrictionsV1 for crate::PaneRuntimePlugin {
     async fn restrict_client(
         &self,
         cx: &Call,
@@ -2284,11 +2292,6 @@ impl api::v1::AttachRuntimeCommands for crate::PaneRuntimePlugin {
             )
         })
         .await
-    }
-
-    async fn detach(&self, cx: &Call) -> AttachOutcome<u8> {
-        let (host, ctx) = self.admitted(cx).await?;
-        Ok(detach(&host, &ctx).await)
     }
 }
 
