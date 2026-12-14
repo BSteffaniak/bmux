@@ -48,11 +48,22 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 64;
 /// QUIC handshakes in flight: the only work an unpaired peer can cause. They
 /// are bounded apart from live sessions, so stalled handshakes never take a
-/// paired device's slot.
-const MAX_HANDSHAKES: usize = 16;
-/// Handshakes in flight from one source (an IP address, or a relayed peer's
-/// endpoint id), so one peer cannot hold every handshake slot.
+/// paired device's slot. When every slot is taken, a new handshake evicts the
+/// oldest one that has stalled (see [`STALLED_AFTER`]) rather than being
+/// refused, so peers that open handshakes and never finish them cannot keep
+/// everyone else out.
+const MAX_HANDSHAKES: usize = 64;
+/// Handshakes in flight from one source (an IP address, an IPv6 /64, or a
+/// relayed peer's endpoint id), so one peer cannot hold every handshake slot.
 const MAX_HANDSHAKES_PER_SOURCE: usize = 4;
+/// Handshakes in flight through relays, every relayed source together: a
+/// relayed source is an endpoint id its peer picks freely, so relayed peers
+/// share at most this much of the table and never crowd out direct ones.
+const MAX_RELAYED_HANDSHAKES: usize = MAX_HANDSHAKES * 3 / 4;
+/// A handshake this old is stalled: a new one may evict it when slots run
+/// out. Younger ones are never evicted, so a flood cannot cut every
+/// handshake short.
+const STALLED_AFTER: Duration = Duration::from_secs(1);
 const MAX_PAIRING_CONNECTIONS: usize = 8;
 /// Bidirectional streams a peer may have open on one connection. Each is one
 /// server client; an attach uses three. Enforced by QUIC flow control, so a
@@ -463,70 +474,172 @@ impl Drop for Listener {
 /// Where a handshake comes from, for the per-source bound.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Source {
+    /// An IPv4 address, or an IPv6 address's /64 (one host's usual share).
     Ip(std::net::IpAddr),
     Relayed([u8; 32]),
     Other,
 }
 
 impl Source {
-    const fn of(incoming: &quic::Incoming) -> Self {
+    fn of(incoming: &quic::Incoming) -> Self {
         match incoming.remote_addr() {
-            quic::IncomingAddr::Ip { addr } => Self::Ip(addr.ip()),
+            quic::IncomingAddr::Ip { addr } => Self::ip(addr.ip()),
             quic::IncomingAddr::Relay { endpoint_id } => Self::Relayed(*endpoint_id),
             quic::IncomingAddr::Other => Self::Other,
         }
     }
+
+    /// `ip` as a source: an IPv4 address (IPv4-mapped IPv6 included) as
+    /// itself, any other IPv6 address by its /64.
+    fn ip(ip: std::net::IpAddr) -> Self {
+        match ip {
+            std::net::IpAddr::V4(v4) => Self::Ip(v4.into()),
+            std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
+                || {
+                    let prefix = u128::from(v6) & !u128::from(u64::MAX);
+                    Self::Ip(std::net::Ipv6Addr::from(prefix).into())
+                },
+                |v4| Self::Ip(v4.into()),
+            ),
+        }
+    }
+
+    const fn relayed(&self) -> bool {
+        matches!(self, Self::Relayed(_))
+    }
+
+    /// The source as text, for bounds kept elsewhere (failed pairing proofs).
+    fn label(&self) -> String {
+        match self {
+            Self::Ip(ip) => ip.to_string(),
+            Self::Relayed(id) => format!("relayed:{}", data_hex(id)),
+            Self::Other => "other".to_owned(),
+        }
+    }
 }
 
-/// Handshakes in flight, in total and per source.
+fn data_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+/// One handshake in flight.
+struct InFlight {
+    id: u64,
+    source: Source,
+    started: Instant,
+    evicted: Arc<switchy_async::sync::Notify>,
+}
+
+/// Handshakes in flight, oldest first.
 #[derive(Default)]
 struct Handshakes {
-    by_source: Mutex<HashMap<Source, usize>>,
+    table: Mutex<HandshakeTable>,
 }
 
-/// One admitted handshake; dropping it frees its slots.
+#[derive(Default)]
+struct HandshakeTable {
+    next_id: u64,
+    in_flight: Vec<InFlight>,
+}
+
+/// One admitted handshake; dropping it frees its slot.
 struct HandshakeSlot {
     handshakes: Arc<Handshakes>,
+    id: u64,
     source: Source,
+    evicted: Arc<switchy_async::sync::Notify>,
+}
+
+impl HandshakeSlot {
+    /// Run one step of the handshake, unless a newer handshake evicts this
+    /// one first (`None`).
+    async fn step<T>(&self, step: impl std::future::Future<Output = T>) -> Option<T> {
+        switchy_async::select! {
+            output = step => Some(output),
+            () = self.evicted.notified() => None,
+        }
+    }
 }
 
 impl Handshakes {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Source, usize>> {
-        self.by_source
+    fn lock(&self) -> std::sync::MutexGuard<'_, HandshakeTable> {
+        self.table
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// A slot for a handshake from `source`, or `None` when the total or the
-    /// source's bound is reached.
+    /// A slot for a handshake from `source`, evicting the oldest stalled
+    /// handshake when the table (or the relayed share of it, for a relayed
+    /// source) is full. `None` when `source` already has its share in
+    /// flight, or every handshake that would make room is still young.
     fn admit(self: &Arc<Self>, source: Source) -> Option<HandshakeSlot> {
-        let mut by_source = self.lock();
-        let total: usize = by_source.values().sum();
-        let count = by_source.entry(source.clone()).or_default();
-        if total >= MAX_HANDSHAKES || *count >= MAX_HANDSHAKES_PER_SOURCE {
-            if *count == 0 {
-                by_source.remove(&source);
-            }
+        self.admit_at(source, Instant::now())
+    }
+
+    fn admit_at(self: &Arc<Self>, source: Source, now: Instant) -> Option<HandshakeSlot> {
+        let mut table = self.lock();
+        let from_source = table
+            .in_flight
+            .iter()
+            .filter(|entry| entry.source == source)
+            .count();
+        if from_source >= MAX_HANDSHAKES_PER_SOURCE {
             return None;
         }
-        *count += 1;
-        drop(by_source);
+        let relayed = table
+            .in_flight
+            .iter()
+            .filter(|entry| entry.source.relayed())
+            .count();
+        // What a new handshake may displace: a relayed one over the relayed
+        // share displaces only relayed ones.
+        let room = if source.relayed() && relayed >= MAX_RELAYED_HANDSHAKES {
+            Some(true)
+        } else if table.in_flight.len() >= MAX_HANDSHAKES {
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(relayed_only) = room {
+            // Oldest first: the first match is the oldest.
+            let index = table.in_flight.iter().position(|entry| {
+                (!relayed_only || entry.source.relayed())
+                    && now.saturating_duration_since(entry.started) >= STALLED_AFTER
+            })?;
+            let evicted = table.in_flight.remove(index);
+            evicted.evicted.notify_one();
+        }
+        let id = table.next_id;
+        table.next_id += 1;
+        let evicted = Arc::new(switchy_async::sync::Notify::new());
+        table.in_flight.push(InFlight {
+            id,
+            source: source.clone(),
+            started: now,
+            evicted: Arc::clone(&evicted),
+        });
+        drop(table);
         Some(HandshakeSlot {
             handshakes: Arc::clone(self),
+            id,
             source,
+            evicted,
         })
     }
 }
 
 impl Drop for HandshakeSlot {
     fn drop(&mut self) {
-        let mut by_source = self.handshakes.lock();
-        if let Some(count) = by_source.get_mut(&self.source) {
-            *count -= 1;
-            if *count == 0 {
-                by_source.remove(&self.source);
-            }
-        }
+        self.handshakes
+            .lock()
+            .in_flight
+            .retain(|entry| entry.id != self.id);
     }
 }
 
@@ -675,8 +788,11 @@ async fn accept(
         ..
     } = &shared;
     let (context, live, limits, stopped) = (context, live, limits, stopped.clone());
-    let connection = rt::time::timeout(HANDSHAKE_TIMEOUT, incoming.accept())
+    let source = handshake.source.label();
+    let connection = handshake
+        .step(rt::time::timeout(HANDSHAKE_TIMEOUT, incoming.accept()))
         .await
+        .ok_or_else(|| bmux_error::err!("stalled handshake evicted"))?
         .map_err(|_| bmux_error::err!("handshake timed out"))??;
     let alpn = connection.alpn().to_vec();
     if alpn == links::alpn()
@@ -689,14 +805,12 @@ async fn accept(
         // The delegation is part of the handshake: an unproven peer holds a
         // handshake slot while it is read, never a live session's.
         let admission = if alpn == SESSION_V2_ALPN {
-            match delegation::receive(&connection, &context.host_key).await {
-                Ok((device, answer)) => (device, Some(answer)),
-                Err(error) => {
-                    switchy_log::debug!(error = %format!("{error:#}"), "connections.session.delegation_refused");
-                    connection.close(close::NOT_PAIRED, b"invalid session delegation");
-                    return Ok(());
-                }
-            }
+            let Some((device, answer)) =
+                vouched(&handshake, &connection, context, Vouched::Session).await
+            else {
+                return Ok(());
+            };
+            (device, Some(answer))
         } else {
             (connection.remote_id(), None)
         };
@@ -719,13 +833,9 @@ async fn accept(
     {
         // Admitted like `bmux/session/2`: the device vouches for this
         // connection's endpoint key, read while a handshake slot is held.
-        let admission = match delegation::receive(&connection, &context.host_key).await {
-            Ok(admission) => admission,
-            Err(error) => {
-                switchy_log::debug!(error = %format!("{error:#}"), "connections.forward.delegation_refused");
-                connection.close(close::NOT_PAIRED, b"invalid session delegation");
-                return Ok(());
-            }
+        let Some(admission) = vouched(&handshake, &connection, context, Vouched::Forward).await
+        else {
+            return Ok(());
         };
         drop(handshake);
         let Ok(_slot) = limits.sessions.try_acquire() else {
@@ -760,6 +870,50 @@ async fn accept(
         connection.close(close::NOT_PAIRED, b"unsupported protocol");
     }
     Ok(())
+}
+
+/// What a delegation is read for, for the log.
+#[derive(Clone, Copy)]
+enum Vouched {
+    Session,
+    Forward,
+    Link,
+}
+
+/// Read the delegation on `connection` while `handshake` holds its slot: the
+/// device vouching for the connection and where to tell it it was admitted.
+/// `None` once the connection is closed: the delegation was invalid, or a
+/// newer handshake evicted this stalled one.
+async fn vouched(
+    handshake: &HandshakeSlot,
+    connection: &quic::Connection,
+    context: &ListenerContext,
+    kind: Vouched,
+) -> Option<(quic::PublicKey, quic::SendStream)> {
+    let Some(received) = handshake
+        .step(delegation::receive(connection, &context.host_key))
+        .await
+    else {
+        connection.close(close::BUSY, b"handshake evicted");
+        return None;
+    };
+    match received {
+        Ok(admission) => Some(admission),
+        Err(error) => {
+            let error = format!("{error:#}");
+            match kind {
+                Vouched::Session => {
+                    switchy_log::debug!(%error, "connections.session.delegation_refused");
+                }
+                Vouched::Forward => {
+                    switchy_log::debug!(%error, "connections.forward.delegation_refused");
+                }
+                Vouched::Link => switchy_log::debug!(%error, "connections.link.delegation_refused"),
+            }
+            connection.close(close::NOT_PAIRED, b"invalid session delegation");
+            None
+        }
+    }
 }
 
 /// Close the connection of a key that is not an active device. A revoked
@@ -811,13 +965,9 @@ async fn admit_link_channel(
     context: &ListenerContext,
     limits: &Limits,
 ) {
-    let (device, answer) = match delegation::receive(&connection, &context.host_key).await {
-        Ok(admission) => admission,
-        Err(error) => {
-            switchy_log::debug!(error = %format!("{error:#}"), "connections.link.delegation_refused");
-            connection.close(close::NOT_PAIRED, b"invalid session delegation");
-            return;
-        }
+    let Some((device, answer)) = vouched(&handshake, &connection, context, Vouched::Link).await
+    else {
+        return;
     };
     drop(handshake);
     let device_key = device.to_string();
@@ -1345,24 +1495,72 @@ mod tests {
     use super::*;
 
     #[test]
-    fn handshakes_are_bounded_in_total_and_per_source() {
+    fn handshakes_are_bounded_per_source_and_evict_the_oldest_stalled() {
         let handshakes = Arc::new(Handshakes::default());
-        let source = |n: u8| Source::Ip(std::net::IpAddr::from([10, 0, 0, n]));
+        let source = |n: u8| Source::Ip(std::net::IpAddr::from([10, 0, n / 200, n % 200]));
+        let start = Instant::now();
         let mut held: Vec<_> = (0..MAX_HANDSHAKES_PER_SOURCE)
-            .map(|_| handshakes.admit(source(1)).unwrap())
+            .map(|_| handshakes.admit_at(source(1), start).unwrap())
             .collect();
-        assert!(handshakes.admit(source(1)).is_none());
+        assert!(handshakes.admit_at(source(1), start).is_none());
         let mut n = 2;
         while held.len() < MAX_HANDSHAKES {
-            held.push(handshakes.admit(source(n)).unwrap());
+            held.push(handshakes.admit_at(source(n), start).unwrap());
             n += 1;
         }
-        assert!(handshakes.admit(source(200)).is_none());
-        // A refused source leaves no entry behind.
-        assert!(!handshakes.lock().contains_key(&source(200)));
-        held.remove(0);
-        assert!(handshakes.admit(source(1)).is_some());
+        // Full of young handshakes: a new one is refused.
+        assert!(handshakes.admit_at(source(250), start).is_none());
+        // Once they stall, a new one evicts the oldest instead.
+        let later = start + STALLED_AFTER;
+        let newcomer = handshakes.admit_at(source(250), later).unwrap();
+        let ids: Vec<_> = handshakes
+            .lock()
+            .in_flight
+            .iter()
+            .map(|entry| entry.id)
+            .collect();
+        assert!(!ids.contains(&held[0].id));
+        assert!(ids.contains(&held[1].id) && ids.contains(&newcomer.id));
+        assert_eq!(ids.len(), MAX_HANDSHAKES);
+        drop(newcomer);
         drop(held);
-        assert!(handshakes.lock().is_empty());
+        assert!(handshakes.lock().in_flight.is_empty());
+    }
+
+    #[test]
+    fn relayed_handshakes_share_part_of_the_table() {
+        let handshakes = Arc::new(Handshakes::default());
+        let start = Instant::now();
+        let relayed = |n: usize| Source::Relayed([u8::try_from(n % 256).unwrap(); 32]);
+        let _held: Vec<_> = (0..MAX_RELAYED_HANDSHAKES)
+            .map(|n| handshakes.admit_at(relayed(n), start).unwrap())
+            .collect();
+        // The relayed share is full: a relayed newcomer waits for one to stall...
+        assert!(handshakes.admit_at(relayed(999), start).is_none());
+        // ...while direct peers still get the rest of the table.
+        let direct = handshakes
+            .admit_at(Source::Ip([192, 0, 2, 1].into()), start)
+            .unwrap();
+        // A stalled relayed handshake is evicted only for a relayed newcomer.
+        let later = start + STALLED_AFTER;
+        assert!(handshakes.admit_at(relayed(999), later).is_some());
+        assert!(
+            handshakes
+                .lock()
+                .in_flight
+                .iter()
+                .any(|entry| entry.id == direct.id)
+        );
+    }
+
+    #[test]
+    fn ipv6_sources_are_their_64() {
+        let a: std::net::IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+        let b: std::net::IpAddr = "2001:db8:1:2:bbbb::2".parse().unwrap();
+        let c: std::net::IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert_eq!(Source::ip(a), Source::ip(b));
+        assert_ne!(Source::ip(a), Source::ip(c));
+        let mapped: std::net::IpAddr = "::ffff:192.0.2.7".parse().unwrap();
+        assert_eq!(Source::ip(mapped), Source::Ip([192, 0, 2, 7].into()));
     }
 }
