@@ -1948,6 +1948,7 @@ world pane-runtime {
     provide pane-runtime-commands;
     provide attach-runtime-commands;
     provide attach-viewport-owner-v1;
+    provide attach-client-restrictions-v1;
     provide attach-runtime-state;
     provide attach-paced-frames-v1;
     provide attach-capture-slices-v1;
