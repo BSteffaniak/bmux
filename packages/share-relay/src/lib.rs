@@ -114,6 +114,7 @@ impl Site for BmuxSite {
             secure: visit.secure,
             peer: visit.peer.map(|peer| peer.ip().to_canonical()),
             contact: self.contact.as_deref(),
+            slug: visit.slug,
         };
         screen::screen(head, &visitor).unwrap_or_else(|| {
             let page = Page::BadRequest;

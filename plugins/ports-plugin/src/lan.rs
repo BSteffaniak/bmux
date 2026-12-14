@@ -109,6 +109,7 @@ impl Router for Lan {
                 .map_or(UNKNOWN_CLIENT, |peer| peer.ip().to_canonical()),
             proto: "http",
             close: true,
+            drop: &[],
         };
         rewrite_request(request.head, &forwarded).map_or_else(
             || {

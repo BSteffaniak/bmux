@@ -312,7 +312,8 @@ async fn a_visit_is_screened_and_scoped_byte_for_byte() {
         raw(front, sent.as_bytes()).await,
         format!(
             "HTTP/1.1 200 OK\r\nSet-Cookie: id=1; Path=/\r\nset-cookie: b=2\r\n\
-             Content-Length: {}\r\nStrict-Transport-Security: max-age=31536000\r\n\r\n{received}",
+             Content-Length: {}\r\nStrict-Transport-Security: max-age=31536000\r\n\
+             Connection: close\r\n\r\n{received}",
             received.len()
         )
     );

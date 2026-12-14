@@ -57,6 +57,9 @@ pub struct Forwarded<'a> {
     /// Close the connection after this request's response (a WebSocket
     /// upgrade excepted).
     pub close: bool,
+    /// More headers to remove (lowercase names): `cookie` for a request
+    /// another site may have made, say.
+    pub drop: &'a [&'a str],
 }
 
 /// A request head as [`rewrite_request`] reads it.
@@ -194,7 +197,12 @@ pub fn rewrite_request(head: &[u8], forwarded: &Forwarded<'_>) -> Option<Vec<u8>
         .as_bytes(),
     );
     for (name, value) in &parsed.headers {
-        if is_forwarding_header(name) {
+        if is_forwarding_header(name)
+            || forwarded
+                .drop
+                .iter()
+                .any(|dropped| name.eq_ignore_ascii_case(dropped))
+        {
             continue;
         }
         if forwarded.close {
@@ -280,6 +288,7 @@ pub fn rewrite_relayed(start: &[u8]) -> Relayed {
                 client: relayed_client(start),
                 proto: if proto { "http" } else { "https" },
                 close: true,
+                drop: &[],
             };
             rewrite_request(start, &forwarded).map_or(Relayed::Refused, Relayed::Rewritten)
         }
@@ -363,6 +372,7 @@ mod tests {
                 client: client.parse().unwrap(),
                 proto: "https",
                 close,
+                drop: &[],
             },
         )
         .unwrap();
@@ -429,8 +439,15 @@ mod tests {
             client: UNKNOWN_CLIENT,
             proto: "http",
             close: true,
+            drop: &["cookie"],
         };
         assert!(rewrite_request(b"GET / HTTP/1.1\r\nHost: a\r\n", &forwarded).is_none());
+        let kept = rewrite_request(
+            b"GET / HTTP/1.1\r\nHost: a\r\nCookie: id=1\r\n\r\n",
+            &forwarded,
+        )
+        .unwrap();
+        assert!(!String::from_utf8(kept).unwrap().contains("id=1"));
         assert!(rewrite_request(b"\x16\x03\x01junk\r\n\r\n", &forwarded).is_none());
         assert!(
             rewrite_request(b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", &forwarded).is_none()
