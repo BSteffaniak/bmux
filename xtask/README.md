@@ -24,14 +24,13 @@ initialize a plugin runtime or contact a daemon.
 
 ```
 cargo xtask stage --target TARGET --artifact-dir DIR --destination DIR
-cargo xtask nfpm --target TARGET --config FILE --destination FILE
 cargo xtask install SOURCE DESTINATION [--binary-name bmux-SLOT]
 cargo xtask install SOURCE --prefix PREFIX --version VERSION
 ```
 
-bmux ships as a single binary: the release payload is `bmux`, the Rust
-installer `bmux-install`, and `artifacts.json`. `nfpm` appends the inventory to
-an nFPM configuration whose own `contents` list the binaries.
+A locally staged payload is `bmux`, the Rust installer `bmux-install`, and
+`artifacts.json`. Releases are packaged by `clippier dist` instead (see
+docs/distribution.md).
 `--activate-version VERSION` is an alias for `--version`. Version activation and
 slot renaming are mutually exclusive. Install destinations must be absent or
 empty dedicated directories. Unix activation retains immutable version

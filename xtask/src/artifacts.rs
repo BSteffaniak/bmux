@@ -271,20 +271,6 @@ pub fn stage(source: &Path, destination: &Path, target: &str) -> Result<()> {
     verify(&payload)?;
     publish(&payload, destination)
 }
-/// Append the staged inventory to an nFPM package configuration.
-pub fn nfpm(config: &Path, destination: &Path) -> Result<()> {
-    let mut text = String::new();
-    regular(config)?.read_to_string(&mut text)?;
-    text.push_str("  - src: ./dist/${TARGET}/artifacts.json\n    dst: /usr/share/bmux/artifacts.json\n    file_info:\n      mode: 0644\n");
-    safe_path(destination)?;
-    let staging = staging(destination)?;
-    let path = staging.path().join("config");
-    fs::write(&path, text)?;
-    // Flushing needs write access on Windows.
-    OpenOptions::new().write(true).open(&path)?.sync_all()?;
-    fs::rename(path, destination)?;
-    sync_dir(destination.parent().unwrap_or_else(|| Path::new(".")))
-}
 pub fn verify(source: &Path) -> Result<Inventory> {
     verify_with_extra_members(source, &[])
 }

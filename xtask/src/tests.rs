@@ -87,18 +87,6 @@ fn stage_install_slots_and_platform_policy() {
     .unwrap();
     assert!(root.path().join("windows-slot/bmux-test.exe").is_file());
     assert!(artifacts::unix_target("unrelated-unknown-linux-malicious").is_err());
-    let config = root.path().join("nfpm.yaml");
-    fs::write(
-        &config,
-        "contents:\n  - src: bmux\n    dst: /usr/bin/bmux\n",
-    )
-    .unwrap();
-    let generated = root.path().join("generated.yaml");
-    artifacts::nfpm(&config, &generated).unwrap();
-    let text = fs::read_to_string(generated).unwrap();
-    assert!(text.starts_with("contents:\n  - src: bmux\n    dst: /usr/bin/bmux\n"));
-    assert!(text.contains("dst: /usr/share/bmux/artifacts.json"));
-    assert_eq!(text.matches("dst: /usr/bin/").count(), 1);
 }
 
 #[test]
@@ -356,15 +344,7 @@ fn cli_rejects_unknown_duplicate_conflicting_and_missing_flags() {
         vec!["stage", "--unknown", "value"],
         vec!["stage", "extra", "--target", "x86_64-unknown-linux-gnu"],
         vec!["stage", "--workspace", "."],
-        vec![
-            "nfpm",
-            "--target",
-            "x86_64-pc-windows-msvc",
-            "--config",
-            "c",
-            "--destination",
-            "d",
-        ],
+        vec!["nfpm", "--target", "x86_64-unknown-linux-gnu"],
         vec!["auxiliary", "stage", "--target", "x86_64-unknown-linux-gnu"],
     ] {
         assert!(run(args.into_iter().map(str::to_string).collect()).is_err());

@@ -56,6 +56,38 @@ jobs:
             "https://api.github.com/repos/BSteffaniak/bmux/releases/tags/$RELEASE_TAG")"
           test "$STATUS" = 404 || { echo "Refusing release publication: HTTP $STATUS" >&2; exit 1; }
 
+  # Builds every target once and publishes the archives, deb/rpm packages,
+  # npm packages, install scripts and the apt/rpm repositories on
+  # packages.bmux.dev (see the [dist] section of clippier.toml).
+  dist:
+    needs: [rust-version, release-metadata]
+    uses: MoosicBox/MoosicBox/.github/workflows/clippier-dist.yml@master
+    with:
+      clippier-ref: master
+      product: bmux
+      tag: ${{ needs.release-metadata.outputs.tag }}
+      channel: ${{ needs.release-metadata.outputs.channel }}
+      version: ${{ needs.release-metadata.outputs.version }}
+      publish: github,npm,repos
+      rust-toolchain: ${{ needs.rust-version.outputs.version }}
+      extra-rust-targets: wasm32-unknown-unknown
+      build-env: BMUX_WEB_RELEASE_TAG=${{ needs.release-metadata.outputs.tag }}
+      packages-prefix: /
+    secrets:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+      R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      R2_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.CLOUDFLARE_R2_BUCKET }}
+    permissions:
+      contents: write
+      id-token: write
+      packages: write
+      attestations: write
+
   build-web-assets:
     needs: [release-metadata]
     runs-on: ubuntu-latest
@@ -74,76 +106,6 @@ jobs:
           name: web-assets
           path: web-release/*
           if-no-files-found: error
-
-  build-artifacts:
-    needs: [rust-version, release-metadata]
-    env:
-      BMUX_WEB_RELEASE_TAG: ${{ needs.release-metadata.outputs.tag }}
-    name: Build ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            bin: bmux
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            bin: bmux
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
-            bin: bmux
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-            bin: bmux
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            bin: bmux.exe
-    steps:
-      - name: Preserve source bytes for cross-platform renderer identity
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ needs.rust-version.outputs.version }}
-          targets: ${{ matrix.target }}, wasm32-unknown-unknown
-
-      - name: Install cross-compilation tools
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
-
-      - name: Configure linker
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          mkdir -p ~/.cargo
-          printf '[target.aarch64-unknown-linux-gnu]\nlinker = "aarch64-linux-gnu-gcc"\n' >> ~/.cargo/config.toml
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Build complete bmux product
-        shell: bash
-        run: cargo xtask build --profile release --target '${{ matrix.target }}'
-
-      - name: Prepare archive
-        shell: bash
-        run: |
-          VERSION="${{ needs.release-metadata.outputs.version }}"
-          cargo xtask stage --target '${{ matrix.target }}' --artifact-dir 'target/${{ matrix.target }}/release' --destination dist
-          tar -czf "bmux-${VERSION}-${{ matrix.target }}.tar.gz" -C dist .
-          # install.ps1 installs from a flat zip, which PowerShell lists before extracting.
-          if [[ '${{ matrix.target }}' == *-windows-* ]]; then
-            (cd dist && 7z a -tzip "../bmux-${VERSION}-${{ matrix.target }}.zip" *)
-          fi
-
-      - name: Upload release archives
-        uses: actions/upload-artifact@v4
-        with:
-          name: archive-${{ matrix.target }}
-          path: |
-            bmux-*.tar.gz
-            bmux-*.zip
 
   build-android:
     name: Build the Android app
@@ -193,175 +155,30 @@ jobs:
           path: dist/bmux-android-*.apk
           if-no-files-found: error
 
-  package-linux:
-    name: Build deb/rpm packages
+  # The web renderer assets and the Android app join the release the dist
+  # workflow created.
+  release-extras:
+    name: Add the web assets and Android app to the release
     runs-on: ubuntu-latest
-    needs: [rust-version, build-artifacts, release-metadata]
-    env:
-      BMUX_WEB_RELEASE_TAG: ${{ needs.release-metadata.outputs.tag }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            arch: amd64
-            rpm_arch: x86_64
-          - target: aarch64-unknown-linux-gnu
-            arch: arm64
-            rpm_arch: aarch64
+    needs: [dist, build-web-assets, build-android, release-metadata]
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/download-artifact@v4
         with:
-          toolchain: ${{ needs.rust-version.outputs.version }}
-          targets: ${{ matrix.target }}, wasm32-unknown-unknown
+          pattern: "{web-assets,android-apk}"
+          path: extras
+          merge-multiple: true
 
-      - name: Install Linux packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu rpm createrepo-c dpkg-dev apt-utils gnupg
-
-      - name: Configure linker
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          mkdir -p ~/.cargo
-          printf '[target.aarch64-unknown-linux-gnu]\nlinker = "aarch64-linux-gnu-gcc"\n' >> ~/.cargo/config.toml
-
-      - name: Install nfpm
-        run: |
-          curl -fsSL https://github.com/goreleaser/nfpm/releases/latest/download/nfpm_Linux_x86_64.tar.gz | tar -xz
-          sudo mv nfpm /usr/local/bin/nfpm
-
-      - name: Build complete bmux product
-        run: cargo xtask build --profile release --target '${{ matrix.target }}'
-
-      - name: Stage distribution
-        shell: bash
-        run: cargo xtask stage --target '${{ matrix.target }}' --artifact-dir 'target/${{ matrix.target }}/release' --destination 'dist/${{ matrix.target }}'
-
-      - name: Build deb package
-        shell: bash
-        run: |
-          export VERSION="${{ needs.release-metadata.outputs.version }}"
-          export TARGET="${{ matrix.target }}"
-          export ARCH="${{ matrix.arch }}"
-          CFG="packaging/nfpm/${{ needs.release-metadata.outputs.channel }}.yaml"
-          cargo xtask nfpm --target "$TARGET" --config "$CFG" --destination /tmp/bmux-deb.yaml
-          nfpm package --packager deb --target "out/${{ needs.release-metadata.outputs.channel }}/artifacts" --config /tmp/bmux-deb.yaml
-
-      - name: Build rpm package
-        shell: bash
-        run: |
-          export VERSION="${{ needs.release-metadata.outputs.version }}"
-          export TARGET="${{ matrix.target }}"
-          export ARCH="${{ matrix.rpm_arch }}"
-          CFG="packaging/nfpm/${{ needs.release-metadata.outputs.channel }}.yaml"
-          cargo xtask nfpm --target "$TARGET" --config "$CFG" --destination /tmp/bmux-rpm.yaml
-          nfpm package --packager rpm --target "out/${{ needs.release-metadata.outputs.channel }}/artifacts" --config /tmp/bmux-rpm.yaml
-
-      - name: Upload Linux packages
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-packages-${{ matrix.target }}
-          path: out/${{ needs.release-metadata.outputs.channel }}/artifacts/*
-
-  publish:
-    name: Publish release and package indexes
-    runs-on: ubuntu-latest
-    needs: [rust-version, build-artifacts, build-android, package-linux, release-metadata, build-web-assets]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download artifact archives
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: Collect release files
-        shell: bash
-        run: |
-          mkdir -p release-files
-          find artifacts -name '*.tar.gz' -type f -exec cp {} release-files/ \;
-          find artifacts -name 'bmux-*.zip' -type f -exec cp {} release-files/ \;
-          find artifacts -name '*.deb' -type f -exec cp {} release-files/ \;
-          find artifacts -name '*.rpm' -type f -exec cp {} release-files/ \;
-          find artifacts -name 'bmux-android-*.apk' -type f -exec cp {} release-files/ \;
-          cp artifacts/web-assets/bmux-web-assets-* release-files/
-          (cd release-files && shasum -a 256 * > SHA256SUMS)
-
-      - name: Install repo tools
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y dpkg-dev apt-utils gnupg createrepo-c qrencode
-
-      - name: Import repository signing key
-        if: ${{ env.GPG_PRIVATE_KEY != '' && env.GPG_KEY_ID != '' }}
-        shell: bash
+      - name: Upload to the release
         env:
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
-        run: |
-          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
-
-      - name: Build apt repository metadata
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-metadata.outputs.tag }}
         shell: bash
-        env:
-          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: |
-          mkdir -p out/${{ needs.release-metadata.outputs.channel }}/artifacts
-          cp release-files/*.deb out/${{ needs.release-metadata.outputs.channel }}/artifacts/ || true
-          cp release-files/*.rpm out/${{ needs.release-metadata.outputs.channel }}/artifacts/ || true
-          chmod +x packaging/repo/build-apt-repo.sh
-          ./packaging/repo/build-apt-repo.sh "${{ needs.release-metadata.outputs.channel }}" out
+        run: gh release upload "$TAG" extras/* --repo "$GITHUB_REPOSITORY"
 
-      - name: Build rpm repository metadata
-        shell: bash
-        env:
-          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: |
-          chmod +x packaging/repo/build-rpm-repo.sh
-          ./packaging/repo/build-rpm-repo.sh "${{ needs.release-metadata.outputs.channel }}" out
-
-      - name: Write latest channel manifest
-        shell: bash
-        run: |
-          CHANNEL="${{ needs.release-metadata.outputs.channel }}"
-          VERSION="${{ needs.release-metadata.outputs.version }}"
-          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          mkdir -p "out/$CHANNEL"
-          cat > "out/$CHANNEL/latest.json" <<EOF
-          {
-            "channel": "$CHANNEL",
-            "version": "$VERSION",
-            "updated_at": "$NOW",
-            "artifacts_base": "https://packages.bmux.dev/$CHANNEL/artifacts/$VERSION",
-            "apt_base": "https://packages.bmux.dev/$CHANNEL/apt",
-            "rpm_base": "https://packages.bmux.dev/$CHANNEL/rpm"
-          }
-          EOF
-
-      - name: Export public signing key
-        if: ${{ env.GPG_KEY_ID != '' }}
-        shell: bash
-        env:
-          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
-        run: |
-          mkdir -p out/keys
-          gpg --batch --yes --armor --export "$GPG_KEY_ID" > out/keys/bmux-packages.asc
-          gpg --batch --yes --fingerprint "$GPG_KEY_ID" > out/keys/bmux-packages-fingerprint.txt
-
-      - name: Upload release to GitHub
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.release-metadata.outputs.tag }}
-          name: bmux ${{ needs.release-metadata.outputs.version }}
-          prerelease: ${{ needs.release-metadata.outputs.prerelease == 'true' }}
-          files: |
-            release-files/*
+      - name: Install qrencode
+        run: sudo apt-get update && sudo apt-get install -y qrencode
 
       # A QR code at the top of the release notes that downloads the APK on a phone.
       - name: Add the install QR code
@@ -371,8 +188,10 @@ jobs:
           TAG: ${{ needs.release-metadata.outputs.tag }}
         run: scripts/android-release-qr.sh "$TAG"
 
-      - name: Upload artifacts and repos to R2
+      - name: Export the public repository signing key to R2
         env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
           AWS_REGION: auto
@@ -380,18 +199,11 @@ jobs:
           R2_BUCKET: ${{ secrets.CLOUDFLARE_R2_BUCKET }}
         shell: bash
         run: |
-          test -n "$AWS_ACCESS_KEY_ID"
-          test -n "$AWS_SECRET_ACCESS_KEY"
-          test -n "$R2_ENDPOINT"
-          test -n "$R2_BUCKET"
+          if [ -z "$GPG_PRIVATE_KEY" ] || [ -z "$GPG_KEY_ID" ]; then exit 0; fi
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          mkdir -p keys
+          gpg --batch --yes --armor --export "$GPG_KEY_ID" > keys/bmux-packages.asc
+          gpg --batch --yes --fingerprint "$GPG_KEY_ID" > keys/bmux-packages-fingerprint.txt
           python -m pip install --user awscli
           export PATH="$HOME/.local/bin:$PATH"
-          CHANNEL="${{ needs.release-metadata.outputs.channel }}"
-          VERSION="${{ needs.release-metadata.outputs.version }}"
-          aws --endpoint-url "$R2_ENDPOINT" s3 cp release-files "s3://$R2_BUCKET/$CHANNEL/artifacts/$VERSION" --recursive
-          aws --endpoint-url "$R2_ENDPOINT" s3 cp out/$CHANNEL/apt "s3://$R2_BUCKET/$CHANNEL/apt" --recursive
-          aws --endpoint-url "$R2_ENDPOINT" s3 cp out/$CHANNEL/rpm "s3://$R2_BUCKET/$CHANNEL/rpm" --recursive
-          aws --endpoint-url "$R2_ENDPOINT" s3 cp out/$CHANNEL/latest.json "s3://$R2_BUCKET/$CHANNEL/latest.json"
-          if [ -d out/keys ]; then
-            aws --endpoint-url "$R2_ENDPOINT" s3 cp out/keys "s3://$R2_BUCKET/keys" --recursive
-          fi
+          aws --endpoint-url "$R2_ENDPOINT" s3 cp keys "s3://$R2_BUCKET/keys" --recursive

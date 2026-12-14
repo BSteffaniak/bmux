@@ -10,3 +10,36 @@ exclude = [
 
 [runner.tools]
 clippier_md = { mode = "enabled", capabilities = ["format"], format-extensions = ["md"] }
+
+# Binary distribution through `clippier dist`: the reusable MoosicBox
+# workflow called by .github/workflows/release.yml builds every target once
+# and publishes the GitHub release, npm packages and the apt/rpm
+# repositories on packages.bmux.dev.
+[dist]
+license-files = ["LICENSE"]
+maintainer    = "Braden Steffaniak <braden@bmux.dev>"
+packages-url  = "https://packages.bmux.dev"
+repository    = "BSteffaniak/bmux"
+
+[dist.npm]
+scope = "@bmux"
+
+[[dist.products]]
+description = "Modern terminal multiplexer written in Rust"
+formats     = ["archive", "deb", "installer", "npm", "rpm"]
+id          = "bmux"
+package     = "bmux_cli"
+tag         = "v{version}"
+targets = [
+    "aarch64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+]
+
+[dist.products.npm]
+aliases          = ["@bmux/cli"]
+name             = "bmux"
+platform-package = "@bmux/{platform}"

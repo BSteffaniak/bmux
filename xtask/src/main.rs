@@ -42,7 +42,7 @@ fn run(args: Vec<String>) -> Result<()> {
     }
     let Some(command) = args.first() else {
         return Err(error(
-            "usage: cargo xtask sim NAME [ARGS] | verify-inventory | run-oracles [ORACLE...] | build [--target TARGET] [--profile PROFILE] [--features FEATURES] [--all-features] [--no-default-features] | stage --target TARGET --artifact-dir DIR --destination DIR | nfpm --target TARGET --config FILE --destination FILE | bterm {build,run} [--profile PROFILE] | bterm {stage,verify} --target TARGET | install SOURCE DESTINATION [--binary-name NAME | --activate-version VERSION]",
+            "usage: cargo xtask sim NAME [ARGS] | verify-inventory | run-oracles [ORACLE...] | build [--target TARGET] [--profile PROFILE] [--features FEATURES] [--all-features] [--no-default-features] | stage --target TARGET --artifact-dir DIR --destination DIR | bterm {build,run} [--profile PROFILE] | bterm {stage,verify} --target TARGET | install SOURCE DESTINATION [--binary-name NAME | --activate-version VERSION]",
         ));
     };
     let mut positional = Vec::new();
@@ -107,7 +107,6 @@ fn run(args: Vec<String>) -> Result<()> {
         ],
         "build" => &["--workspace", "--target", "--profile"],
         "stage" => &["--target", "--artifact-dir", "--destination"],
-        "nfpm" => &["--target", "--config", "--destination"],
         "install" => &[
             "--binary-name",
             "--activate-version",
@@ -215,25 +214,18 @@ fn run(args: Vec<String>) -> Result<()> {
         let target = options
             .get("--target")
             .ok_or_else(|| error("--target is required"))?;
-        let unix = artifacts::unix_target(target)?;
+        artifacts::unix_target(target)?;
         let required = |name: &str| {
             options
                 .get(name)
                 .map(PathBuf::from)
                 .ok_or_else(|| error(format!("{name} is required")))
         };
-        if command == "stage" {
-            artifacts::stage(
-                &required("--artifact-dir")?,
-                &required("--destination")?,
-                target,
-            )
-        } else {
-            if !unix {
-                return Err(error("nfpm requires a Unix target"));
-            }
-            artifacts::nfpm(&required("--config")?, &required("--destination")?)
-        }
+        artifacts::stage(
+            &required("--artifact-dir")?,
+            &required("--destination")?,
+            target,
+        )
     }
 }
 

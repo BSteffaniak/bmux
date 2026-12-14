@@ -29,10 +29,10 @@ def main():
         if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
             raise ValueError("invalid release commit")
         version = f"{base}-nightly.{sha}"
-        tag = f"nightly-{base}-{sha}"
     else:
         version = base
-        tag = f"v{version}"
+    # The tag template of the `bmux` product in clippier.toml.
+    tag = f"v{version}"
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         for key, value in (
             ("channel", channel), ("version", version), ("tag", tag),
