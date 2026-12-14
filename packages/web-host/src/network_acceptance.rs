@@ -67,10 +67,10 @@ async fn request_hosts_accept_aliases_and_optional_allowlist_is_independent_of_d
                 &exchange(address, &req).await,
                 // Unrestricted and unauthenticated, only IP literals pass:
                 // a DNS name may be a rebound attacker domain.
-                if (restricted && authority == "other.lan:8080")
-                    || (!restricted && authority != "[::1]:8080")
-                {
+                if restricted && authority == "other.lan:8080" {
                     403
+                } else if !restricted && authority != "[::1]:8080" {
+                    421
                 } else {
                     200
                 },
@@ -84,14 +84,18 @@ async fn request_hosts_accept_aliases_and_optional_allowlist_is_independent_of_d
                     ),
                 )
                 .await,
-                403,
+                if !restricted && authority != "[::1]:8080" {
+                    421
+                } else {
+                    403
+                },
             );
         }
         let claim =
             "POST /view HTTP/1.1\r\nHost: bmux.lan:8080\r\nOrigin: http://bmux.lan:8080\r\n\r\n";
         status(
             &exchange(address, claim).await,
-            if restricted { 200 } else { 403 },
+            if restricted { 200 } else { 421 },
         );
         status(
             &exchange(
@@ -99,7 +103,7 @@ async fn request_hosts_accept_aliases_and_optional_allowlist_is_independent_of_d
                 &claim.replace("Origin: http://bmux.lan:8080\r\n", ""),
             )
             .await,
-            403,
+            if restricted { 403 } else { 421 },
         );
         host.shutdown().await;
     }
@@ -235,13 +239,15 @@ async fn wildcard_token_free_serves_without_bearer_and_preserves_trust_checks() 
         .await,
         403,
     );
-    status(
-        &exchange(
-            address,
-            &get.replace(&format!("Host: {address}"), "Host: evil.example"),
-        )
-        .await,
-        403,
+    let refused = exchange(
+        address,
+        &get.replace(&format!("Host: {address}"), "Host: evil.example"),
+    )
+    .await;
+    status(&refused, 421);
+    assert!(
+        refused.contains("add this host to `allowed_hosts` or use token auth"),
+        "{refused}"
     );
     status(
         &exchange(

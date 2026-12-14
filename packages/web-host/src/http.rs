@@ -62,6 +62,14 @@ fn literal_or_localhost(authority: &str) -> bool {
         || host.ends_with(".localhost")
 }
 
+/// The answer for a DNS-named Host an unauthenticated listener without
+/// `allowed_hosts` will not serve: 421 Misdirected Request, with a hint.
+pub(crate) const HOST_NOT_ALLOWED: u16 = 421;
+
+/// What the 421 answer and the diagnostics log tell the user to do.
+pub(crate) const HOST_NOT_ALLOWED_HINT: &str = "This browser view is unauthenticated and answers only IP addresses, \
+localhost and *.localhost: add this host to `allowed_hosts` or use token auth.\n";
+
 fn valid_port(value: &str) -> bool {
     !value.is_empty()
         && value.bytes().all(|b| b.is_ascii_digit())
@@ -300,7 +308,7 @@ fn parse<'a>(bytes: &'a [u8], state: &State) -> Result<Route<'a>, u16> {
         && state.auth_mode == crate::AuthMode::None
         && !literal_or_localhost(authority)
     {
-        return Err(403);
+        return Err(HOST_NOT_ALLOWED);
     }
     let origin = format!("http://{authority}");
     if headers.get("origin").is_some_and(|value| *value != origin) {
@@ -446,6 +454,7 @@ async fn encoded_response(
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        421 => "Misdirected Request",
         405 => "Method Not Allowed",
         406 => "Not Acceptable",
         408 => "Request Timeout",
@@ -826,17 +835,27 @@ async fn observed_response(
 }
 
 async fn error(stream: &mut TcpStream, state: &State, status: u16) {
-    if status >= 400 {
+    if status == HOST_NOT_ALLOWED {
+        state.diagnostics.event(
+            "request_host_not_allowed_add_to_allowed_hosts_or_use_token_auth",
+            None,
+        );
+    } else if status >= 400 {
         state
             .diagnostics
             .event("request_rejected", Some(u64::from(status)));
     }
+    let body: &[u8] = if status == HOST_NOT_ALLOWED {
+        HOST_NOT_ALLOWED_HINT.as_bytes()
+    } else {
+        &[]
+    };
     observed_response(
         stream,
         state,
         status,
         "text/plain; charset=utf-8",
-        &[],
+        body,
         None,
     )
     .await;
@@ -919,8 +938,15 @@ mod tests {
             "bmux.lan:8080",
         ] {
             let bytes = format!("GET /snapshot HTTP/1.1\r\nHost: {host}\r\n\r\n");
-            assert_eq!(parse(bytes.as_bytes(), &state), Err(403), "{host}");
+            assert_eq!(
+                parse(bytes.as_bytes(), &state),
+                Err(HOST_NOT_ALLOWED),
+                "{host}"
+            );
         }
+        assert!(
+            HOST_NOT_ALLOWED_HINT.contains("add this host to `allowed_hosts` or use token auth")
+        );
         // An explicit host list, or token authentication, admits DNS names.
         state.allowed_hosts = vec!["bmux.lan:8080".into()];
         let bytes = b"GET /snapshot HTTP/1.1\r\nHost: bmux.lan:8080\r\n\r\n";

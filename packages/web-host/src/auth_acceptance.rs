@@ -126,10 +126,17 @@ async fn tokenless_output_control_and_origin_guards() {
         submit.replace(&origin, ""),
         submit.replace(&origin, "Origin: http://evil.example\r\n"),
         submit.replace(&origin, &format!("{origin}Sec-Fetch-Site: cross-site\r\n")),
-        submit.replace(&format!("Host: {address}"), "Host: evil.example:8080"),
     ] {
         status(&exchange(address, &bad).await, 403);
     }
+    // A DNS-named Host is not served unauthenticated without `allowed_hosts`.
+    let rebound = exchange(
+        address,
+        &submit.replace(&format!("Host: {address}"), "Host: evil.example:8080"),
+    )
+    .await;
+    status(&rebound, 421);
+    assert!(rebound.contains("add this host to `allowed_hosts` or use token auth"));
     status(&exchange(address, &submit).await, 204);
     let geometry = timeout(DEADLINE, requests.recv()).await.unwrap().unwrap();
     assert_eq!((geometry.cols, geometry.rows), (100, 40));

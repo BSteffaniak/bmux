@@ -133,9 +133,10 @@ Refresh works normally. `--web-public-host 192.168.1.188` optionally changes the
 printed URL only; it neither restricts hosts nor changes the listening
 interface.
 A bind address beyond loopback (a wildcard or LAN address) turns on token
-authentication unless `--web-auth` or `BMUX_WEB_AUTH` names the mode: open the
-full printed capability URL including `#token=...`. An explicit
-`--web-auth none` keeps an unauthenticated listener and prints a warning.
+authentication unless `--web-auth`, `BMUX_WEB_AUTH` or `auth` under `[web]`
+names the mode: open the full printed capability URL including `#token=...`.
+An explicit `none` from any of them keeps an unauthenticated listener and
+prints a warning.
 On loopback, add `--web-auth token` to opt in.
 Deployment owners can instead provide access controls at their network boundary.
 
@@ -145,8 +146,8 @@ Equivalent configuration:
 [web]
 host = "0.0.0.0"
 port = 8080
-auth = "none" # loopback default; beyond loopback becomes "token" unless
-              # --web-auth or BMUX_WEB_AUTH names the mode
+auth = "none" # named explicitly, so kept beyond loopback (with a warning);
+              # left unset, a non-loopback bind uses "token"
 ```
 
 `BMUX_WEB_HOST` and `BMUX_WEB_PUBLIC_HOST` are the environment equivalents.
@@ -161,7 +162,8 @@ With token authentication any syntactically valid HTTP Host is accepted. Without
 it (and without `allowed_hosts`), only hosts that need no DNS are accepted: IP
 literals (including the bind and public addresses), `localhost` and
 `*.localhost`. This stops DNS-rebinding pages from reading the view; to browse
-by a DNS name, use token authentication or list the name in `allowed_hosts`.
+by a DNS name, use token authentication or list the name in `allowed_hosts`;
+other names get `421 Misdirected Request` saying so.
 A supplied Origin must
 match `http://<request Host>`; viewport mutations require that same Origin.
 Cross-site Fetch Metadata is still rejected. No forwarded host/proto headers are
