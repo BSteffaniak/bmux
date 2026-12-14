@@ -137,7 +137,13 @@ pub fn bundled_cli_command_for_docs() -> Result<bmux_cli_args::Command> {
 
 /// The bundled plugin registry and the default configuration that enables it,
 /// as a fresh installation sees them, without discovering user plugins.
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "bundled-plugins",
+    feature = "web",
+    feature = "device-seal",
+    not(feature = "bench")
+))]
 pub(super) fn bundled_command_inputs() -> Result<(BmuxConfig, PluginRegistry)> {
     let mut registry = PluginRegistry::new();
     let mut config = BmuxConfig::default();

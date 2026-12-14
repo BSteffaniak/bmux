@@ -5598,16 +5598,13 @@ pub trait BmuxPaneRuntimeClientExt {
         left_inset: u16,
     ) -> impl Future<Output = ClientResult<AttachOpenInfo>> + Send;
 
-    #[cfg_attr(
-        not(any(test, feature = "bundled-plugin-playbook")),
-        allow(dead_code, reason = "playbooks open attach streams by grant")
-    )]
+    #[cfg(feature = "bundled-plugin-playbook")]
     fn open_attach_stream_info(
         &mut self,
         grant: &AttachGrant,
     ) -> impl Future<Output = ClientResult<AttachOpenInfo>> + Send;
 
-    /// As [`Self::open_attach_stream_info`], but `Ok(None)` when the grant
+    /// Open the attach stream `grant` authorizes, or `Ok(None)` when the grant
     /// expired before the open reached the server: the open had no effect,
     /// so the caller may ask for a fresh grant.
     fn try_open_attach_stream_info(
@@ -5786,6 +5783,7 @@ impl BmuxPaneRuntimeClientExt for bmux_client::BmuxClient {
         }
     }
 
+    #[cfg(feature = "bundled-plugin-playbook")]
     async fn open_attach_stream_info(
         &mut self,
         grant: &AttachGrant,
@@ -6354,6 +6352,7 @@ impl BmuxPaneRuntimeClientExt for bmux_client::StreamingBmuxClient {
         }
     }
 
+    #[cfg(feature = "bundled-plugin-playbook")]
     async fn open_attach_stream_info(
         &mut self,
         grant: &AttachGrant,
