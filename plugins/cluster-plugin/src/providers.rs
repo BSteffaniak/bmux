@@ -353,18 +353,28 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
         let req = ClusterCommandMemberRevokeRequest { node_id };
         let nodes = &self.nodes;
         serving(ctx, async {
+            // Without this node's consensus the revocation would stay on this
+            // machine while every other member kept trusting the revoked one:
+            // refuse before changing anything.
+            let node = nodes
+                .clone()
+                .get(
+                    *load_or_create_node_identity(ctx)
+                        .map_err(|error| ServiceResponse::error("member_revoke_failed", error))?
+                        .node_id(),
+                )
+                .map_err(|_| {
+                    ServiceResponse::error(
+                        "member_revoke_failed",
+                        "cluster consensus is not running on this machine, so the revocation would not reach the other members; start bmux here (its server runs consensus) and run the revoke again",
+                    )
+                })?;
             let result = revoke_member(ctx, &req.node_id)
                 .map_err(|error| ServiceResponse::error("member_revoke_failed", error))?;
-            if let Ok(node) = nodes.clone().get(
-                *load_or_create_node_identity(ctx)
-                    .map_err(|error| ServiceResponse::error("member_revoke_failed", error))?
-                    .node_id(),
-            ) {
-                let principal_id = result.member.credential_issuer_node_id.clone();
-                consensus_membership::publish_members(node, &principal_id, [result.member.clone()])
-                    .await
-                    .map_err(|error| ServiceResponse::error("member_revoke_failed", error))?;
-            }
+            let principal_id = result.member.credential_issuer_node_id.clone();
+            consensus_membership::publish_members(node, &principal_id, [result.member.clone()])
+                .await
+                .map_err(|error| ServiceResponse::error("member_revoke_failed", error))?;
             Ok(result)
         })
         .await
