@@ -16,7 +16,8 @@ use crate::declaration::requires::forward_tunnels;
 use crate::registry::{Lookup, Registry};
 use crate::scan::Scanner;
 use bmux_plugin_sdk::rt;
-use bmux_ports_gateway::origin::{cross_site, is_loopback_host, refused};
+use bmux_ports_gateway::http1::Http1;
+use bmux_ports_gateway::origin::{Screen, cross_site, is_loopback_host, refused};
 use bmux_ports_gateway::{
     Admission, Connecting, Listing, Request, Router, Screened, Unreachable, Upstream, serve_any,
 };
@@ -176,6 +177,19 @@ impl Local {
     }
 }
 
+/// Which hosts' pages are the apps' own: this machine by name, and its
+/// network names (`<app>-<this>.local`).
+fn trusted(this_host: Option<Label>) -> impl Fn(&str) -> bool + Send + 'static {
+    move |host: &str| {
+        is_loopback_host(host)
+            || this_host.as_ref().is_some_and(|this| {
+                host.strip_suffix(".local")
+                    .and_then(|name| name.strip_suffix(this.as_str()))
+                    .is_some_and(|app| app.ends_with('-'))
+            })
+    }
+}
+
 /// Why a short name reaches no app: several workspaces have one.
 fn ambiguous(name: &AppName, names: &[AppName]) -> Unreachable {
     let full: Vec<String> = names
@@ -244,19 +258,19 @@ impl Router for Local {
     // host: only the apps' own pages (and this machine's network names)
     // count, links followed, and programs that aren't browsers.
     fn screen(&self, request: &Request<'_>) -> Screened {
-        let trusted = |host: &str| {
-            is_loopback_host(host)
-                || self.this_host.as_ref().is_some_and(|this| {
-                    host.strip_suffix(".local")
-                        .and_then(|name| name.strip_suffix(this.as_str()))
-                        .is_some_and(|app| app.ends_with('-'))
-                })
-        };
-        if cross_site(request.head, &trusted) {
+        if cross_site(request.head, &trusted(self.this_host.clone())) {
             Screened::Answer(refused())
         } else {
             Screened::Pass(None)
         }
+    }
+
+    // And every later request on the kept-alive connection.
+    fn wrap(&self, _route: &Route, _peer: Option<SocketAddr>, upstream: Upstream) -> Upstream {
+        Box::new(Http1::new(
+            upstream,
+            Screen::new(trusted(self.this_host.clone()), None),
+        ))
     }
 
     // The app list only for this machine's own names.

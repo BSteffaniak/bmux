@@ -299,8 +299,9 @@ async fn a_visit_is_screened_and_scoped_byte_for_byte() {
          set-cookie: __Host-bmux_share_seen=1; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax; Secure\r\n\
          content-length: 0\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
     );
-    // With consent the app gets the request, closed after one response; its
-    // cookies lose their domain and the response gains HSTS.
+    // With consent the app gets the request, its connection kept alive and
+    // the visitor named by the relay; its cookies lose their domain and the
+    // response gains HSTS.
     let sent = format!(
         "GET /docs?x=1 HTTP/1.1\r\nHost: {name}\r\nSec-Fetch-Mode: navigate\r\n\
          Cookie: __Host-bmux_share_seen=1\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n"
@@ -311,14 +312,15 @@ async fn a_visit_is_screened_and_scoped_byte_for_byte() {
     );
     let received = format!(
         "GET /docs?x=1 HTTP/1.1\r\nHost: {name}\r\nSec-Fetch-Mode: navigate\r\n\
-         Cookie: __Host-bmux_share_seen=1\r\n{forwarded}Connection: close\r\n\r\n"
+         Cookie: __Host-bmux_share_seen=1\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\
+         {forwarded}\r\n"
     );
     assert_eq!(
         raw(front, sent.as_bytes()).await,
         format!(
             "HTTP/1.1 200 OK\r\nSet-Cookie: id=1; Path=/\r\nset-cookie: b=2\r\n\
              Content-Length: {}\r\nStrict-Transport-Security: max-age=31536000; includeSubDomains\r\n\
-             Connection: close\r\n\r\n{received}",
+             \r\n{received}",
             received.len()
         )
     );
@@ -328,10 +330,8 @@ async fn a_visit_is_screened_and_scoped_byte_for_byte() {
         "POST /api HTTP/1.1\r\nHost: {name}\r\nX-Forwarded-For: 10.0.0.1\r\n\
          Content-Length: 0\r\n\r\n"
     );
-    let api_received = format!(
-        "POST /api HTTP/1.1\r\nHost: {name}\r\nContent-Length: 0\r\n{forwarded}\
-         Connection: close\r\n\r\n"
-    );
+    let api_received =
+        format!("POST /api HTTP/1.1\r\nHost: {name}\r\nContent-Length: 0\r\n{forwarded}\r\n");
     assert!(
         raw(front, api.as_bytes()).await.ends_with(&api_received),
         "{api_received}"
@@ -340,8 +340,8 @@ async fn a_visit_is_screened_and_scoped_byte_for_byte() {
         "GET /ws HTTP/1.1\r\nHost: {name}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
     );
     let upgrade_received = format!(
-        "GET /ws HTTP/1.1\r\nHost: {name}\r\nUpgrade: websocket\r\n{forwarded}\
-         Connection: Upgrade\r\n\r\n"
+        "GET /ws HTTP/1.1\r\nHost: {name}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+         {forwarded}\r\n"
     );
     let answered = raw(front, upgrade.as_bytes()).await;
     assert!(answered.ends_with(&upgrade_received), "{answered}");

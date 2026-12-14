@@ -29,6 +29,7 @@
 //! forbidden one 403, and an unreachable one 502 with the reason.
 
 pub mod admission;
+pub mod http1;
 pub mod origin;
 mod tls;
 
@@ -128,9 +129,13 @@ pub trait Router: Send + Sync {
         Screened::Pass(None)
     }
 
-    /// The stream the gateway relays to the app: `upstream` itself, or a
-    /// wrapper that changes what passes (a relay's response rules, say).
-    fn wrap(&self, upstream: Upstream) -> Upstream {
+    /// The stream the gateway relays to the app for a connection from
+    /// `peer` routed to `route`: `upstream` itself, or a wrapper that changes
+    /// what passes. A router that screens or rewrites requests wraps it in
+    /// [`http1::Http1`], so every request on a kept-alive connection gets
+    /// the same treatment as the first ([`Self::screen`]).
+    fn wrap(&self, route: &Route, peer: Option<SocketAddr>, upstream: Upstream) -> Upstream {
+        let _ = (route, peer);
         upstream
     }
 }
@@ -273,7 +278,7 @@ pub(crate) async fn serve_by<C: Stream>(
             return respond(&mut client, 502, "App unreachable", &body).await;
         }
     };
-    let mut upstream = router.wrap(upstream);
+    let mut upstream = router.wrap(&route, peer, upstream);
     upstream.write_all(&head).await?;
     relay(client, upstream).await
 }

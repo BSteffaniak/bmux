@@ -17,10 +17,8 @@
 //!   other share. The relay removes the `Domain` attribute from every cookie a
 //!   share sets (through informational `1xx` heads up to the final one), so
 //!   each cookie belongs to its own host, and drops any cookie an app sets
-//!   under the relay's own `__bmux` names. Every response the browser gets
-//!   closes its connection (a WebSocket's `101` aside), so each request is
-//!   one the relay screened, and a response head too long to rewrite is
-//!   answered `502` instead of passed on.
+//!   under the relay's own `__bmux` names. A response head the relay can't
+//!   rewrite is answered `502` instead of passed on.
 //! * **No requests across shares with the visitor's cookies.** Shares are
 //!   one site to a browser, so a page on one share could send requests to
 //!   another with the visitor's cookies there. A request another share's
@@ -37,21 +35,18 @@
 //!   ([`bmux_ports_model::forwarded`]). A head the relay can't read is
 //!   refused, not passed on.
 //!
-//! Rewriting responses needs to find each response's head, so a request is
-//! relayed with `Connection: close` (a WebSocket upgrade keeps its
-//! `Connection: Upgrade`, and any other upgrade is dropped): one response
-//! per upstream connection, and only its head is read. Visitors' browsers keep their own connections to the
-//! front end, so this costs a connection per request between the relay and
-//! the machine's app, not between the browser and the relay.
+//! Connections stay alive: the stream to the app is followed message by
+//! message ([`bmux_ports_gateway::http1`], with [`ShareRules`]), so every
+//! request and response head on it is screened and rewritten, not only the
+//! first. A later request the relay would have answered itself (a notice, a
+//! consent redirect) or can't frame safely ends the connection instead,
+//! and the browser asks again on a new one, which the relay screens.
 
+use bmux_ports_gateway::http1::{Rules, Verdict};
 use bmux_ports_model::forwarded::{Forwarded, UNKNOWN_CLIENT};
 use std::fmt::Write as _;
-use std::io;
 use std::net::IpAddr;
-use std::pin::Pin;
-use std::task::{Context, Poll};
-use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
-use switchy_share_relay::front::{Screened, Upstream};
+use switchy_share_relay::front::Screened;
 
 /// The consent cookie a link's notice sets on a relay with `http` links
 /// (and did on every relay before [`SECURE_CONSENT_COOKIE`]).
@@ -67,21 +62,6 @@ const CONTINUE_PARAMETER: &str = "__bmux_share=continue";
 
 /// How long consent lasts: a week.
 const CONSENT_SECONDS: u32 = 7 * 24 * 60 * 60;
-
-/// Longest response head the relay rewrites; a longer one is answered
-/// `502` instead.
-const MAX_RESPONSE_HEAD: usize = 64 * 1024;
-
-/// What the browser gets for a response head the relay can't rewrite.
-fn bad_response() -> Vec<u8> {
-    let body = "The app's response could not be relayed.\n";
-    format!(
-        "HTTP/1.1 502 Bad Gateway\r\ncontent-type: text/plain; charset=utf-8\r\n\
-         content-length: {}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    )
-    .into_bytes()
-}
 
 /// A request head as the relay reads it.
 struct Request {
@@ -325,26 +305,90 @@ pub fn screen(head: &[u8], visitor: &Visitor<'_>) -> Option<Screened> {
     if bmux_ports_model::forwarded::is_websocket_upgrade(head) && head.len() > end {
         return None;
     }
+    // Relayed as it is: the stream to the app rewrites every head on it
+    // ([`ShareRules`]); one it couldn't is refused here.
+    rewrite(head, visitor).map(|_| Screened::Pass(None))
+}
+
+/// `head` (a request head, and whatever followed it) as the app gets it.
+///
+/// The visitor is named by the relay alone, and without the visitor's cookies
+/// when another share's page made it (see the module docs). `None` when it
+/// isn't a request the relay can rewrite.
+#[must_use]
+pub fn rewrite(head: &[u8], visitor: &Visitor<'_>) -> Option<Vec<u8>> {
+    let request = parse(head)?;
+    let browser_navigation = header(&request.headers, "sec-fetch-mode") == Some("navigate");
     // A request another share's page made carries none of this share's
     // cookies, unless it is a link followed.
-    let followed = browser_navigation && (method == "GET" || method == "HEAD");
-    let drop: &[&str] = if !followed && from_another_share(&headers, visitor.slug) {
+    let followed = browser_navigation && (request.method == "GET" || request.method == "HEAD");
+    let drop: &[&str] = if !followed && from_another_share(&request.headers, visitor.slug) {
         &["cookie"]
     } else {
         &[]
     };
-    // The visitor named by the relay alone, and one response per upstream
-    // connection unless it becomes a WebSocket.
     bmux_ports_model::forwarded::rewrite_request(
         head,
         &Forwarded {
             client: visitor.peer.unwrap_or(UNKNOWN_CLIENT),
-            proto: if secure { "https" } else { "http" },
-            close: true,
+            proto: if visitor.secure { "https" } else { "http" },
+            close: false,
             drop,
         },
     )
-    .map(|replaced| Screened::Pass(Some(replaced)))
+}
+
+/// What a share's kept-alive stream to the app does to each message on it.
+///
+/// As [`bmux_ports_gateway::http1::Rules`]: every request is screened as the
+/// first was ([`screen`]) and rewritten ([`rewrite`]); one the relay would
+/// answer itself ends the connection, so the browser asks again on a new
+/// one. Every response head is scoped ([`rewrite_response_head`]).
+#[derive(Clone, Debug)]
+pub struct ShareRules {
+    secure: bool,
+    peer: Option<IpAddr>,
+    contact: Option<String>,
+    slug: String,
+}
+
+impl ShareRules {
+    #[must_use]
+    pub fn new(visitor: &Visitor<'_>) -> Self {
+        Self {
+            secure: visitor.secure,
+            peer: visitor.peer,
+            contact: visitor.contact.map(ToOwned::to_owned),
+            slug: visitor.slug.to_owned(),
+        }
+    }
+
+    fn visitor(&self) -> Visitor<'_> {
+        Visitor {
+            secure: self.secure,
+            peer: self.peer,
+            contact: self.contact.as_deref(),
+            slug: &self.slug,
+        }
+    }
+}
+
+impl Rules for ShareRules {
+    fn request(&mut self, head: &[u8]) -> Verdict {
+        let visitor = self.visitor();
+        match screen(head, &visitor) {
+            Some(Screened::Pass(_)) => {
+                rewrite(head, &visitor).map_or(Verdict::Refuse, Verdict::Forward)
+            }
+            _ => Verdict::Refuse,
+        }
+    }
+
+    fn response(&mut self, head: &[u8], status: u16) -> Option<Vec<u8>> {
+        Some(
+            rewrite_response_head(&String::from_utf8_lossy(head), self.secure, status).into_bytes(),
+        )
+    }
 }
 
 /// Whether a `Set-Cookie` value names one of the relay's own cookies,
@@ -362,36 +406,10 @@ fn relay_cookie(value: &str) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
-/// Where a response head ends: just past its blank line, CRLF or bare LF.
-fn head_end(bytes: &[u8]) -> Option<usize> {
-    bytes.iter().enumerate().find_map(|(at, byte)| {
-        if *byte != b'\n' {
-            return None;
-        }
-        match bytes.get(at + 1..) {
-            Some([b'\n', ..]) => Some(at + 2),
-            Some([b'\r', b'\n', ..]) => Some(at + 3),
-            _ => None,
-        }
-    })
-}
-
-/// A response head's status code, when its status line is HTTP's.
-fn status_of(head: &str) -> Option<u16> {
-    let line = head.lines().next()?;
-    let mut parts = line.split(' ');
-    parts
-        .next()
-        .filter(|version| version.starts_with("HTTP/1."))?;
-    let code = parts.next()?;
-    (code.len() == 3).then_some(())?;
-    code.parse().ok()
-}
-
 /// A response head with every cookie's `Domain` attribute removed and the
-/// relay's own cookies dropped; a final one (not `1xx`) also closes the
-/// connection and, for `https` links, gains `Strict-Transport-Security`
-/// when missing. `status` is the head's status code.
+/// relay's own cookies dropped; a final one (not `1xx`), for `https`
+/// links, gains `Strict-Transport-Security` when missing. `status` is the
+/// head's status code.
 fn rewrite_response_head(head: &str, secure: bool, status: u16) -> String {
     let informational = status < 200;
     let mut out = String::with_capacity(head.len() + 96);
@@ -409,13 +427,6 @@ fn rewrite_response_head(head: &str, secure: bool, status: u16) -> String {
         let name_trimmed = name.trim();
         if name_trimmed.eq_ignore_ascii_case("strict-transport-security") {
             has_hsts = true;
-        }
-        if !informational
-            && status != 101
-            && (name_trimmed.eq_ignore_ascii_case("connection")
-                || name_trimmed.eq_ignore_ascii_case("keep-alive"))
-        {
-            continue;
         }
         if name_trimmed.eq_ignore_ascii_case("set-cookie") {
             if relay_cookie(value) {
@@ -438,150 +449,11 @@ fn rewrite_response_head(head: &str, secure: bool, status: u16) -> String {
         out.push_str(line);
         out.push_str("\r\n");
     }
-    if !informational {
-        if secure && !has_hsts {
-            out.push_str("Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n");
-        }
-        if status != 101 {
-            out.push_str("Connection: close\r\n");
-        }
+    if !informational && secure && !has_hsts {
+        out.push_str("Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n");
     }
     out.push_str("\r\n");
     out
-}
-
-/// Wraps an app's stream: its response heads, up to the final one, are
-/// rewritten ([`rewrite_response_head`]); everything after passes as is.
-pub struct ScopedResponse {
-    inner: Upstream,
-    secure: bool,
-    head: Vec<u8>,
-    ready: Vec<u8>,
-    at: usize,
-    done: bool,
-    /// The browser's answer is complete: read nothing more from the app.
-    ended: bool,
-}
-
-impl ScopedResponse {
-    #[must_use]
-    pub fn new(inner: Upstream, secure: bool) -> Self {
-        Self {
-            inner,
-            secure,
-            head: Vec::new(),
-            ready: Vec::new(),
-            at: 0,
-            done: false,
-            ended: false,
-        }
-    }
-
-    /// Rewrite every whole head in what was read; `false` once more must be
-    /// read for the next one.
-    fn rewrite_heads(&mut self) -> bool {
-        let mut progressed = false;
-        while !self.done {
-            let Some(end) = head_end(&self.head) else {
-                if self.head.len() > MAX_RESPONSE_HEAD {
-                    self.fail();
-                    return true;
-                }
-                return progressed;
-            };
-            let rest = self.head.split_off(end);
-            let head = String::from_utf8_lossy(&self.head).into_owned();
-            let Some(status) = status_of(&head) else {
-                self.fail();
-                return true;
-            };
-            self.ready
-                .extend_from_slice(rewrite_response_head(&head, self.secure, status).as_bytes());
-            self.head = rest;
-            progressed = true;
-            // 101 switches protocols; any other non-1xx is the final head.
-            if status == 101 || status >= 200 {
-                self.done = true;
-                let rest = std::mem::take(&mut self.head);
-                self.ready.extend_from_slice(&rest);
-            }
-        }
-        progressed
-    }
-
-    /// Answer `502` (after whatever was already rewritten) and end.
-    fn fail(&mut self) {
-        self.ready.extend_from_slice(&bad_response());
-        self.head = Vec::new();
-        self.done = true;
-        self.ended = true;
-    }
-}
-
-impl AsyncRead for ScopedResponse {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        loop {
-            if this.at < this.ready.len() {
-                let taken = (this.ready.len() - this.at).min(buf.remaining());
-                buf.put_slice(&this.ready[this.at..this.at + taken]);
-                this.at += taken;
-                if this.at == this.ready.len() {
-                    this.ready.clear();
-                    this.at = 0;
-                }
-                return Poll::Ready(Ok(()));
-            }
-            if this.ended {
-                return Poll::Ready(Ok(()));
-            }
-            if this.done {
-                return Pin::new(&mut this.inner).poll_read(cx, buf);
-            }
-            let mut chunk = [0; 8192];
-            let mut read = ReadBuf::new(&mut chunk);
-            match Pin::new(&mut this.inner).poll_read(cx, &mut read) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Ready(Ok(())) => {}
-            }
-            let filled = read.filled();
-            if filled.is_empty() {
-                // The app ended before a whole head: nothing it sent is
-                // passed unrewritten.
-                if this.head.is_empty() {
-                    this.ended = true;
-                } else {
-                    this.fail();
-                }
-                continue;
-            }
-            this.head.extend_from_slice(filled);
-            this.rewrite_heads();
-        }
-    }
-}
-
-impl AsyncWrite for ScopedResponse {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        data: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().inner).poll_write(cx, data)
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
-    }
 }
 
 #[cfg(test)]
@@ -595,11 +467,10 @@ mod tests {
         }
     }
 
-    fn passed(screened: Option<Screened>) -> String {
-        match screened {
-            Some(Screened::Pass(Some(head))) => String::from_utf8(head).unwrap(),
-            other => panic!("not rewritten: {other:?}"),
-        }
+    /// `head` passes the screen; as the app gets it.
+    fn passed(head: &[u8], visitor: &Visitor<'_>) -> String {
+        assert_eq!(screen(head, visitor), Some(Screened::Pass(None)));
+        String::from_utf8(rewrite(head, visitor).unwrap()).unwrap()
     }
 
     fn visitor(secure: bool, contact: Option<&str>) -> Visitor<'_> {
@@ -646,12 +517,13 @@ mod tests {
             notice.contains("href=\"/docs?__bmux_share=continue\""),
             "{notice}"
         );
-        // With consent, the request passes (closed after one response).
+        // With consent, the request passes, its connection kept alive.
         let again = b"GET /docs HTTP/1.1\r\nHost: a.share\r\nSec-Fetch-Mode: navigate\r\n\
                       Cookie: other=2; __Host-bmux_share_seen=1\r\nConnection: keep-alive\r\n\r\nbody";
-        let head = passed(screen(again, &visitor(true, None)));
-        assert!(head.ends_with("Connection: close\r\n\r\nbody"), "{head}");
-        assert!(!head.contains("keep-alive"), "{head}");
+        let head = passed(again, &visitor(true, None));
+        assert!(head.contains("Connection: keep-alive\r\n"), "{head}");
+        assert!(head.ends_with("\r\n\r\nbody"), "{head}");
+        assert!(!head.contains("close"), "{head}");
     }
 
     #[test]
@@ -661,25 +533,26 @@ mod tests {
         assert!(answer(screen(planted, &visitor(true, None))).contains("someone shared"));
         let own = b"GET / HTTP/1.1\r\nHost: a.share\r\nSec-Fetch-Mode: navigate\r\n\
                     Sec-Fetch-Site: same-origin\r\nCookie: __bmux_share_seen=1\r\n\r\n";
-        passed(screen(own, &visitor(true, None)));
+        passed(own, &visitor(true, None));
         // A relay without https links has only the older one.
-        passed(screen(planted, &visitor(false, None)));
+        passed(planted, &visitor(false, None));
     }
 
     #[test]
     fn scripts_and_upgrades_pass_without_a_notice_naming_the_visitor() {
         let api = b"POST /api HTTP/1.1\r\nHost: a.share\r\nX-Forwarded-For: 127.0.0.1\r\n\
                     Content-Length: 2\r\n\r\n{}";
-        let head = passed(screen(api, &visitor(true, None)));
-        assert!(head.ends_with("Connection: close\r\n\r\n{}"), "{head}");
+        let head = passed(api, &visitor(true, None));
+        assert!(head.ends_with("\r\n\r\n{}"), "{head}");
+        assert!(!head.contains("Connection"), "{head}");
         assert!(head.contains("X-Forwarded-For: 8.8.8.8\r\n"), "{head}");
         assert!(!head.contains("127.0.0.1"), "{head}");
         let socket = b"GET /ws HTTP/1.1\r\nHost: a.share\r\nConnection: Upgrade\r\n\
                        Upgrade: websocket\r\nX-Real-IP: ::1\r\n\r\n";
-        let head = passed(screen(socket, &visitor(true, None)));
+        let head = passed(socket, &visitor(true, None));
         assert!(head.contains("Upgrade: websocket\r\n"), "{head}");
         assert!(head.contains("X-Forwarded-For: 8.8.8.8\r\n"), "{head}");
-        assert!(head.ends_with("Connection: Upgrade\r\n\r\n"), "{head}");
+        assert!(head.contains("Connection: Upgrade\r\n"), "{head}");
         assert!(!head.contains("::1"), "{head}");
         // Nothing may ride along with an upgrade, and unreadable heads stop.
         let mut riding = socket.to_vec();
@@ -697,11 +570,11 @@ mod tests {
         let rewritten = rewrite_response_head(head, true, 200);
         assert!(rewritten.contains("Set-Cookie: y=2\r\n"), "{rewritten}");
         assert!(!rewritten.contains("bmux_share_seen"), "{rewritten}");
-        assert!(!rewritten.contains("keep-alive"), "{rewritten}");
         assert!(
-            rewritten.ends_with("Connection: close\r\n\r\n"),
+            rewritten.contains("Connection: keep-alive\r\n"),
             "{rewritten}"
         );
+        assert!(!rewritten.contains("close"), "{rewritten}");
         assert!(
             rewritten.contains("Set-Cookie: id=7; Path=/; HttpOnly\r\n"),
             "{rewritten}"
@@ -725,36 +598,42 @@ mod tests {
         assert!(!upgraded.contains("close"), "{upgraded}");
     }
 
-    async fn scoped(response: &[u8]) -> String {
-        use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let (near, mut app) = switchy_async::io::duplex(256 * 1024);
-        app.write_all(response).await.unwrap();
-        drop(app);
-        let mut scoped = ScopedResponse::new(Box::new(near), true);
-        let mut out = Vec::new();
-        scoped.read_to_end(&mut out).await.unwrap();
-        String::from_utf8(out).unwrap()
-    }
-
-    #[tokio::test]
-    async fn every_head_up_to_the_final_one_is_scoped() {
-        let out = scoped(
+    #[test]
+    fn every_message_on_a_kept_alive_stream_is_screened_and_scoped() {
+        use bmux_ports_gateway::http1::{Framer, bad_gateway};
+        let rules = ShareRules::new(&visitor(true, None));
+        let mut framer = Framer::new(rules.clone());
+        let fed = framer.requests(
+            b"GET / HTTP/1.1\r\nHost: a.share\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n\
+              GET /2 HTTP/1.1\r\nHost: a.share\r\nX-Real-IP: ::1\r\n\r\n",
+        );
+        let out = String::from_utf8(fed.out).unwrap();
+        assert_eq!(out.matches("X-Forwarded-For: 8.8.8.8").count(), 2, "{out}");
+        assert!(!out.contains("127.0.0.1") && !out.contains("::1"), "{out}");
+        let out = String::from_utf8(framer.responses(
             b"HTTP/1.1 103 Early Hints\r\nSet-Cookie: a=1; Domain=bmux.io\r\n\r\n\
-              HTTP/1.1 200 OK\nSet-Cookie: b=2; Domain=bmux.io\nContent-Length: 2\n\nhi",
-        )
-        .await;
+              HTTP/1.1 200 OK\nSet-Cookie: b=2; Domain=bmux.io\nContent-Length: 2\n\nhi\
+              HTTP/1.1 200 OK\r\nSet-Cookie: __bmux_share_seen=1\r\nContent-Length: 0\r\n\r\n",
+        ))
+        .unwrap();
         assert!(!out.contains("Domain="), "{out}");
+        assert!(!out.contains("bmux_share_seen"), "{out}");
         assert!(
             out.contains("HTTP/1.1 103 Early Hints\r\nSet-Cookie: a=1\r\n\r\n"),
             "{out}"
         );
-        assert!(out.ends_with("Connection: close\r\n\r\nhi"), "{out}");
-        let mut long = b"HTTP/1.1 200 OK\r\nX: ".to_vec();
-        long.resize(MAX_RESPONSE_HEAD + 10, b'x');
-        let bad = String::from_utf8(bad_response()).unwrap();
-        assert_eq!(scoped(&long).await, bad);
-        assert_eq!(scoped(b"garbage\r\n\r\n").await, bad);
-        assert_eq!(scoped(b"HTTP/1.1 200 OK\r\nSet-C").await, bad);
+        assert_eq!(out.matches("Strict-Transport-Security").count(), 2, "{out}");
+        assert!(!out.contains("close"), "{out}");
+        // A later navigation without consent would get the notice: it ends
+        // the connection, and the browser asks again on a new one.
+        let fed = framer
+            .requests(b"GET /3 HTTP/1.1\r\nHost: a.share\r\nSec-Fetch-Mode: navigate\r\n\r\n");
+        assert_eq!(fed.out, Vec::<u8>::new());
+        assert!(framer.ended());
+        // Response heads that can't be scoped are answered 502.
+        let mut framer = Framer::new(rules);
+        framer.requests(b"GET / HTTP/1.1\r\nHost: a.share\r\n\r\n");
+        assert_eq!(framer.responses(b"garbage\r\n\r\n"), bad_gateway());
     }
 
     #[test]
@@ -769,7 +648,7 @@ mod tests {
             let head = format!(
                 "POST /a HTTP/1.1\r\nHost: api-x.bmux.io\r\nCookie: id=1\r\n{extra}Content-Length: 0\r\n\r\n"
             );
-            passed(screen(head.as_bytes(), &visitor))
+            passed(head.as_bytes(), &visitor)
         };
         assert!(!from("Origin: https://evil-y.bmux.io\r\n").contains("id=1"));
         assert!(!from("Origin: https://bmux.io\r\n").contains("id=1"));
@@ -785,7 +664,7 @@ mod tests {
             b"GET / HTTP/1.1\r\nHost: api-x.bmux.io\r\nCookie: __Host-bmux_share_seen=1; id=1\r\n\
                      Sec-Fetch-Mode: navigate\r\nSec-Fetch-Site: same-site\r\n\
                      Referer: https://evil-y.bmux.io/\r\n\r\n";
-        assert!(passed(screen(link, &visitor)).contains("id=1"));
+        assert!(passed(link, &visitor).contains("id=1"));
     }
 
     #[test]

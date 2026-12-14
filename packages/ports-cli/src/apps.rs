@@ -6,7 +6,8 @@
 //! have, or that no longer answers, looks again (within that bound). Names
 //! are assigned with [`bmux_ports_model::names::assign`], so an exposed name
 //! always wins and a process keeps its name while it runs.
-use bmux_ports_gateway::origin::{cross_site, is_loopback_host, refused};
+use bmux_ports_gateway::http1::Http1;
+use bmux_ports_gateway::origin::{Screen, cross_site, is_loopback_host, refused};
 use bmux_ports_gateway::{Connecting, Listing, Request, Router, Screened, Unreachable, Upstream};
 use bmux_ports_model::exposed::Store;
 use bmux_ports_model::{Label, Route, names};
@@ -154,6 +155,16 @@ impl Router for Apps {
 
     fn serves_index(&self, host: Option<&str>) -> bool {
         host.is_none_or(is_loopback_host)
+    }
+
+    // And every later request on the kept-alive connection.
+    fn wrap(
+        &self,
+        _route: &Route,
+        _peer: Option<std::net::SocketAddr>,
+        upstream: Upstream,
+    ) -> Upstream {
+        Box::new(Http1::new(upstream, Screen::new(is_loopback_host, None)))
     }
 
     fn connect<'a>(&'a self, route: &'a Route) -> Connecting<'a> {

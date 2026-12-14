@@ -16,11 +16,14 @@
 //! all of them when the plugin stops.
 use crate::registry::Registry;
 use bmux_plugin_sdk::rt;
+use bmux_ports_gateway::http1::Http1;
+use bmux_ports_gateway::origin::Screen;
 use bmux_ports_gateway::{Connecting, Listing, Request, Router, Screened, Unreachable, Upstream};
 use bmux_ports_model::forwarded::{Forwarded, UNKNOWN_CLIENT, rewrite_request};
 use bmux_ports_model::{AppName, Endpoint, Label, Route, Sharing};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 /// The network name of `app` on the machine named `host`.
@@ -49,20 +52,31 @@ pub struct Lan {
     pub host: Label,
 }
 
+/// The address another machine's request is named as from.
+fn client(peer: Option<SocketAddr>) -> std::net::IpAddr {
+    peer.map_or(UNKNOWN_CLIENT, |peer| peer.ip().to_canonical())
+}
+
 impl Lan {
     /// The app a network name names: `<app>-<host>.local`, any case, with or
     /// without a port or a trailing dot.
     fn app(&self, authority: &str) -> Option<Label> {
-        let name = authority
-            .rsplit_once(':')
-            .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
-            .map_or(authority, |(name, _)| name);
-        let name = name.trim_end_matches('.').to_ascii_lowercase();
-        let app = name
-            .strip_suffix(".local")?
-            .strip_suffix(&format!("-{}", self.host))?;
-        Label::new(app).ok()
+        app_named(&self.host, authority)
     }
+}
+
+/// The app `authority` names on the machine named `host`
+/// (`<app>-<host>.local`).
+fn app_named(host: &Label, authority: &str) -> Option<Label> {
+    let name = authority
+        .rsplit_once(':')
+        .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(authority, |(name, _)| name);
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let app = name
+        .strip_suffix(".local")?
+        .strip_suffix(&format!("-{host}"))?;
+    Label::new(app).ok()
 }
 
 impl Router for Lan {
@@ -122,29 +136,41 @@ impl Router for Lan {
     // told who sent it, and nobody else may say. Requests other sites'
     // pages make are refused, as on this machine.
     fn screen(&self, request: &Request<'_>) -> Screened {
-        if bmux_ports_gateway::origin::cross_site(request.head, &|host: &str| {
-            self.app(host).is_some()
+        let host = self.host.clone();
+        if bmux_ports_gateway::origin::cross_site(request.head, &move |authority: &str| {
+            app_named(&host, authority).is_some()
         }) {
             return Screened::Answer(bmux_ports_gateway::origin::refused());
         }
         let forwarded = Forwarded {
-            client: request
-                .peer
-                .map_or(UNKNOWN_CLIENT, |peer| peer.ip().to_canonical()),
+            client: client(request.peer),
             proto: "http",
-            close: true,
+            close: false,
             drop: &[],
         };
-        rewrite_request(request.head, &forwarded).map_or_else(
-            || {
-                Screened::Answer(bmux_ports_gateway::page(
-                    400,
-                    "Bad request",
-                    "<p>That isn't an HTTP request the gateway can read.</p>",
-                ))
-            },
-            |head| Screened::Pass(Some(head)),
-        )
+        // Rewritten on the stream ([`Router::wrap`]); one that can't be is
+        // refused here.
+        if rewrite_request(request.head, &forwarded).is_none() {
+            return Screened::Answer(bmux_ports_gateway::page(
+                400,
+                "Bad request",
+                "<p>That isn't an HTTP request the gateway can read.</p>",
+            ));
+        }
+        Screened::Pass(None)
+    }
+
+    // Every request on the kept-alive connection, the first included, is
+    // screened the same way and names its sender.
+    fn wrap(&self, _route: &Route, peer: Option<SocketAddr>, upstream: Upstream) -> Upstream {
+        let host = self.host.clone();
+        Box::new(Http1::new(
+            upstream,
+            Screen::new(
+                move |authority: &str| app_named(&host, authority).is_some(),
+                Some(client(peer)),
+            ),
+        ))
     }
 }
 

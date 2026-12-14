@@ -12,9 +12,12 @@
 //! * `X-Forwarded-For`, `Forwarded`, `X-Forwarded-Proto` and
 //!   `X-Forwarded-Host` are added, naming the visitor as the party that
 //!   forwards the request knows it;
+//! * an `Upgrade` to anything but a WebSocket is dropped, so the
+//!   connection can't turn into a protocol nothing here reads;
 //! * when asked, the request closes its connection after one response
-//!   (a WebSocket upgrade keeps its `Connection: Upgrade`; any other upgrade
-//!   is dropped), so every request on the connection is one this rewrote.
+//!   (a WebSocket upgrade keeps its `Connection: Upgrade`). A proxy that
+//!   follows every message on a kept-alive connection (`bmux_ports_gateway`'s
+//!   `http1`) rewrites each head instead and needn't.
 //!
 //! A head that isn't a complete, plain HTTP/1 request (or names its `Host`
 //! twice, or targets an absolute URL) is not rewritten: the caller refuses
@@ -205,15 +208,17 @@ pub fn rewrite_request(head: &[u8], forwarded: &Forwarded<'_>) -> Option<Vec<u8>
         {
             continue;
         }
-        if forwarded.close {
-            let lower = name.to_ascii_lowercase();
-            let hop = matches!(
+        let lower = name.to_ascii_lowercase();
+        if lower == "upgrade" && !websocket {
+            continue;
+        }
+        if forwarded.close
+            && matches!(
                 lower.as_str(),
                 "connection" | "keep-alive" | "proxy-connection"
-            );
-            if hop || (lower == "upgrade" && !websocket) {
-                continue;
-            }
+            )
+        {
+            continue;
         }
         out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(b": ");
@@ -270,8 +275,9 @@ pub const MAX_RELAYED_HEAD: usize = 64 * 1024;
 ///
 /// Forwarding headers are replaced, naming the relay's visitor
 /// when that is a public address ([`relayed_client`]) and
-/// [`UNKNOWN_CLIENT`] otherwise, and the connection closed after one
-/// response unless it becomes a WebSocket.
+/// [`UNKNOWN_CLIENT`] otherwise. Each request head on the connection is
+/// rewritten so (the caller follows the framing), so the connection stays
+/// as the visitor's browser keeps it.
 #[must_use]
 pub fn rewrite_relayed(start: &[u8]) -> Relayed {
     let mut storage = [httparse::EMPTY_HEADER; MAX_HEADERS];
@@ -287,7 +293,7 @@ pub fn rewrite_relayed(start: &[u8]) -> Relayed {
             let forwarded = Forwarded {
                 client: relayed_client(start),
                 proto: if proto { "http" } else { "https" },
-                close: true,
+                close: false,
                 drop: &[],
             };
             rewrite_request(start, &forwarded).map_or(Relayed::Refused, Relayed::Rewritten)
@@ -422,6 +428,8 @@ mod tests {
 
     #[test]
     fn without_close_the_connection_headers_stay() {
+        let h2c = b"GET / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n";
+        assert!(!rewritten(h2c, "203.0.113.9", false).contains("h2c"));
         let head = b"GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive\r\n\r\n";
         let out = rewritten(head, "203.0.113.9", false);
         assert!(out.contains("Connection: keep-alive\r\n"), "{out}");
@@ -472,7 +480,7 @@ mod tests {
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("X-Forwarded-For: 192.0.2.1\r\n"), "{out}");
         assert!(out.contains("X-Forwarded-Proto: http\r\n"), "{out}");
-        assert!(out.ends_with("Connection: close\r\n\r\n"), "{out}");
+        assert!(!out.contains("Connection"), "{out}");
         let Relayed::Rewritten(out) =
             rewrite_relayed(b"GET / HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: 8.8.8.8\r\n\r\n")
         else {

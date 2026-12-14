@@ -104,26 +104,37 @@ pub struct BmuxSite {
     pub contact: Option<String>,
 }
 
+impl BmuxSite {
+    fn visitor<'a>(&'a self, visit: &Visit<'a>) -> screen::Visitor<'a> {
+        screen::Visitor {
+            secure: visit.secure,
+            peer: visit.peer.map(|peer| peer.ip().to_canonical()),
+            contact: self.contact.as_deref(),
+            slug: visit.slug,
+        }
+    }
+}
+
 impl Site for BmuxSite {
     fn accepts(&self, slug: &str) -> bool {
         Label::new(slug).is_ok()
     }
 
     fn screen(&self, visit: &Visit<'_>, head: &[u8]) -> Screened {
-        let visitor = screen::Visitor {
-            secure: visit.secure,
-            peer: visit.peer.map(|peer| peer.ip().to_canonical()),
-            contact: self.contact.as_deref(),
-            slug: visit.slug,
-        };
-        screen::screen(head, &visitor).unwrap_or_else(|| {
+        screen::screen(head, &self.visitor(visit)).unwrap_or_else(|| {
             let page = Page::BadRequest;
             Screened::Answer(self.render(&page, &self.page(&page)))
         })
     }
 
+    // Every message on the kept-alive stream to the app is screened and
+    // rewritten, not just the first.
     fn wrap(&self, visit: &Visit<'_>, upstream: Upstream) -> Upstream {
-        Box::new(screen::ScopedResponse::new(upstream, visit.secure))
+        let visitor = self.visitor(visit);
+        Box::new(bmux_ports_gateway::http1::Http1::new(
+            upstream,
+            screen::ShareRules::new(&visitor),
+        ))
     }
 
     fn page(&self, page: &Page<'_>) -> PageText {

@@ -15,6 +15,9 @@
 //!   a link followed (a `GET` or `HEAD` navigation), or its `Referer` names a
 //!   trusted host.
 //!
+//! [`Screen`] applies the same to every later request on a kept-alive
+//! connection.
+//!
 //! Requests from programs that aren't browsers (`curl`, CLIs, other
 //! servers) name neither and pass. The check keys on the origin's host, not
 //! on `Sec-Fetch-Site`: `localhost` is not on the Public Suffix List, so a
@@ -96,6 +99,52 @@ pub fn cross_site(head: &[u8], trusted: &dyn Fn(&str) -> bool) -> bool {
     !value("referer")
         .and_then(|referer| url_host(&referer))
         .is_some_and(|host| trusted(&host))
+}
+
+/// What a gateway's kept-alive stream to an app does to each request on it.
+///
+/// As [`crate::http1::Rules`]: one another site's page made ([`cross_site`])
+/// ends the connection (its first request was answered `403` already, so a
+/// later one only gets there on a connection that page reused); the others
+/// pass, rewritten to name `client` ([`bmux_ports_model::forwarded`]) when
+/// it is another machine's.
+pub struct Screen {
+    trusted: Box<dyn Fn(&str) -> bool + Send>,
+    client: Option<std::net::IpAddr>,
+}
+
+impl Screen {
+    /// Requests from pages on hosts `trusted` says are the apps' own, named
+    /// as from `client` when given.
+    pub fn new(
+        trusted: impl Fn(&str) -> bool + Send + 'static,
+        client: Option<std::net::IpAddr>,
+    ) -> Self {
+        Self {
+            trusted: Box::new(trusted),
+            client,
+        }
+    }
+}
+
+impl crate::http1::Rules for Screen {
+    fn request(&mut self, head: &[u8]) -> crate::http1::Verdict {
+        use crate::http1::Verdict;
+        if cross_site(head, &*self.trusted) {
+            return Verdict::Refuse;
+        }
+        let Some(client) = self.client else {
+            return Verdict::Forward(head.to_vec());
+        };
+        let forwarded = bmux_ports_model::forwarded::Forwarded {
+            client,
+            proto: "http",
+            close: false,
+            drop: &[],
+        };
+        bmux_ports_model::forwarded::rewrite_request(head, &forwarded)
+            .map_or(Verdict::Refuse, Verdict::Forward)
+    }
 }
 
 /// The answer to a request [`cross_site`] refuses.
