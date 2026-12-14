@@ -140,7 +140,7 @@ fn new_constructs_lower_into_the_ir() {
     assert!(
         matches!(&stat.params[0].ty, Type::Borrow(reference) if reference.scope == RefScope::Local)
     );
-    let TypeDefKind::Record { fields } = &files.type_def("stat").expect("record").kind else {
+    let TypeDefKind::Record { fields, .. } = &files.type_def("stat").expect("record").kind else {
         panic!("record");
     };
     assert!(matches!(&fields[0].ty, Type::Tuple(items) if items.len() == 2));

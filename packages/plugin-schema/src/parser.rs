@@ -31,7 +31,8 @@
 //! cli-help    := 'cli-help' STRING '{' ('summary' STRING | 'order' INT | 'before' STRING) ';' ... '}'
 //! cli-shared-namespace := 'cli-shared-namespace' WORD ';'
 //! keybinding  := 'keybinding' NAME STRING '=' ( STRING | WORD [STRING] ) ';'
-//! annotation  := '@' NAME ['(' (NAME | INT) ')']
+//! annotation  := '@' NAME ['(' (NAME | INT | STRING) ')']
+//! field       := ['@secret'] ['@default' ['(' literal ')']] NAME ':' type
 //! ```
 //!
 //! `WORD` is an identifier or any keyword spelling; see `docs/bpdl-spec.md`
@@ -41,10 +42,11 @@ use crate::{
     Error, Span,
     ast::{
         Access, CapabilityDecl, Contribution, DeliveryMode, Docs, EnumCase, EnumDef, EventsDecl,
-        ExtensionOperation, ExtensionPoint, ExtensionPointRef, Field, FlagDef, FlagsDef, Import,
-        Interface, InterfaceItem, InterfaceRef, Literal, Operation, PluginCommand, PluginHeader,
-        Primitive, RecordDef, ResourceDef, ResourceMethod, ResourceMethodKind, Schema,
-        ServiceKindDecl, Stability, TypeRef, VariantCase, VariantDef, World, WorldItem,
+        ExtensionOperation, ExtensionPoint, ExtensionPointRef, Field, FieldDefault, FlagDef,
+        FlagsDef, Import, Interface, InterfaceItem, InterfaceRef, Literal, Operation,
+        PluginCommand, PluginHeader, Primitive, RecordDef, ResourceDef, ResourceMethod,
+        ResourceMethodKind, Schema, ServiceKindDecl, Stability, TypeRef, VariantCase, VariantDef,
+        VariantTagging, World, WorldItem,
     },
     component::{
         ApiRange, CliArgument, CliArgumentKind, CliCommand, CliExecution, CliHelp, Component,
@@ -82,6 +84,7 @@ struct Annotation {
 enum AnnotationArg {
     Name(String),
     Int(u64),
+    Str(String),
 }
 
 fn parse_error(span: Span, message: impl Into<String>) -> Error {
@@ -132,6 +135,16 @@ impl Annotation {
             _ => Err(parse_error(
                 self.span,
                 format!("`@{}` requires an integer argument", self.name),
+            )),
+        }
+    }
+
+    fn string_arg(&self) -> Result<String, Error> {
+        match &self.arg {
+            Some(AnnotationArg::Str(value)) if !value.is_empty() => Ok(value.clone()),
+            _ => Err(parse_error(
+                self.span,
+                format!("`@{}` requires a non-empty string argument", self.name),
             )),
         }
     }
@@ -216,6 +229,59 @@ fn take_stability(annotations: &mut Vec<Annotation>) -> Result<Stability, Error>
     }
     *annotations = rest;
     Ok(stability)
+}
+
+/// `@strict`: whether present (at most once, no argument).
+fn strict_annotation(annotations: &[Annotation]) -> Result<bool, Error> {
+    let mut strict = false;
+    for annotation in annotations.iter().filter(|a| a.name == "strict") {
+        if annotation.arg.is_some() {
+            return Err(parse_error(annotation.span, "`@strict` takes no argument"));
+        }
+        if std::mem::replace(&mut strict, true) {
+            return Err(parse_error(
+                annotation.span,
+                "duplicate `@strict` annotation",
+            ));
+        }
+    }
+    Ok(strict)
+}
+
+/// `@tag("name")` with an optional `@content("name")`.
+fn variant_tagging(annotations: &[Annotation]) -> Result<Option<VariantTagging>, Error> {
+    let single = |name: &str| -> Result<Option<(String, Span)>, Error> {
+        let mut found = None;
+        for annotation in annotations.iter().filter(|a| a.name == name) {
+            if found
+                .replace((annotation.string_arg()?, annotation.span))
+                .is_some()
+            {
+                return Err(parse_error(
+                    annotation.span,
+                    format!("duplicate `@{name}` annotation"),
+                ));
+            }
+        }
+        Ok(found)
+    };
+    match (single("tag")?, single("content")?) {
+        (None, None) => Ok(None),
+        (None, Some((_, span))) => Err(parse_error(
+            span,
+            "`@content` names the payload field of an adjacently tagged variant; it needs `@tag`",
+        )),
+        (Some((tag, _)), None) => Ok(Some(VariantTagging::Internal { tag })),
+        (Some((tag, span)), Some((content, _))) => {
+            if tag == content {
+                return Err(parse_error(
+                    span,
+                    "`@tag` and `@content` must name different fields",
+                ));
+            }
+            Ok(Some(VariantTagging::Adjacent { tag, content }))
+        }
+    }
 }
 
 fn reject_annotations(annotations: &[Annotation], target: &str) -> Result<(), Error> {
@@ -524,12 +590,17 @@ impl Parser<'_> {
         }
         match &tok.kind {
             TokenKind::Record => {
-                item_annotations(&[], "a record")?;
-                Ok(InterfaceItem::Record(self.parse_record(docs, stability)?))
+                item_annotations(&["strict"], "a record")?;
+                let mut record = self.parse_record(docs, stability)?;
+                record.strict = strict_annotation(&annotations)?;
+                Ok(InterfaceItem::Record(record))
             }
             TokenKind::Variant => {
-                item_annotations(&[], "a variant")?;
-                Ok(InterfaceItem::Variant(self.parse_variant(docs, stability)?))
+                item_annotations(&["strict", "tag", "content"], "a variant")?;
+                let mut variant = self.parse_variant(docs, stability)?;
+                variant.strict = strict_annotation(&annotations)?;
+                variant.tagging = variant_tagging(&annotations)?;
+                Ok(InterfaceItem::Variant(variant))
             }
             TokenKind::Enum => {
                 item_annotations(&[], "an enum")?;
@@ -618,6 +689,7 @@ impl Parser<'_> {
             docs,
             stability,
             name,
+            strict: false,
             fields,
             span,
         })
@@ -668,6 +740,8 @@ impl Parser<'_> {
             docs,
             stability,
             name,
+            strict: false,
+            tagging: None,
             cases,
             span,
         })
@@ -860,6 +934,7 @@ impl Parser<'_> {
             params.push(Field {
                 docs,
                 secret,
+                default: None,
                 name: param_name,
                 ty,
                 span: param_span,
@@ -1773,11 +1848,15 @@ impl Parser<'_> {
                         kind: TokenKind::IntLiteral(value),
                         ..
                     }) => AnnotationArg::Int(value),
+                    Some(Token {
+                        kind: TokenKind::StringLiteral(value),
+                        ..
+                    }) => AnnotationArg::Str(value),
                     other => {
                         return Err(parse_error(
                             span,
                             format!(
-                                "expected name or integer argument in `@{name}(...)` (got {:?})",
+                                "expected name, integer or string argument in `@{name}(...)` (got {:?})",
                                 other.map(|token| token.kind)
                             ),
                         ));
@@ -1811,18 +1890,55 @@ impl Parser<'_> {
         Ok(true)
     }
 
+    /// `[@secret] [@default ['(' literal ')']]` before a record or variant
+    /// case field, in either order.
+    fn parse_field_annotations(&mut self) -> Result<(bool, Option<FieldDefault>), Error> {
+        let mut secret = false;
+        let mut default = None;
+        while self.check(&TokenKind::At) {
+            let span = self.expect(&TokenKind::At, "expected `@`")?;
+            let name = self.expect_identifier("expected field annotation")?;
+            match name.as_str() {
+                "secret" if !secret => secret = true,
+                "default" if default.is_none() => {
+                    default = Some(if self.check(&TokenKind::LParen) {
+                        self.advance();
+                        let value = self.parse_literal()?;
+                        self.expect(&TokenKind::RParen, "expected `)` closing `@default(...)`")?;
+                        FieldDefault::Value(value)
+                    } else {
+                        FieldDefault::Type
+                    });
+                }
+                "secret" | "default" => {
+                    return Err(parse_error(span, format!("duplicate `@{name}` on a field")));
+                }
+                other => {
+                    return Err(parse_error(
+                        span,
+                        format!(
+                            "unknown field annotation `@{other}`; fields take `@secret` and `@default`"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok((secret, default))
+    }
+
     fn parse_fields(&mut self) -> Result<Vec<Field>, Error> {
         let mut fields = Vec::new();
         while !self.check_after_docs(&TokenKind::RBrace) {
             let docs = self.take_docs();
             let span = self.peek().map_or(Span::new(0, 0), |t| t.span);
-            let secret = self.parse_field_secret()?;
+            let (secret, default) = self.parse_field_annotations()?;
             let name = self.expect_contextual_name("expected field name")?;
             self.expect(&TokenKind::Colon, "expected `:` after field name")?;
             let ty = self.parse_type()?;
             fields.push(Field {
                 docs,
                 secret,
+                default,
                 name,
                 ty,
                 span,

@@ -192,11 +192,32 @@ pub struct TypeDef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TypeDefKind {
-    Record { fields: Vec<Field> },
-    Variant { cases: Vec<Case> },
-    Enum { cases: Vec<EnumCase> },
-    Flags { flags: Vec<Flag> },
-    Resource { methods: Vec<Method> },
+    Record {
+        fields: Vec<Field>,
+        /// `@strict`: unknown fields are refused and only defaulted fields
+        /// may be absent. Identity-bearing when set.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        strict: bool,
+    },
+    Variant {
+        cases: Vec<Case>,
+        /// `@strict`: case payloads refuse unknown fields.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        strict: bool,
+        /// Case representation in self-describing encodings; `None` is
+        /// external tagging. Identity-bearing when set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tagging: Option<Tagging>,
+    },
+    Enum {
+        cases: Vec<EnumCase>,
+    },
+    Flags {
+        flags: Vec<Flag>,
+    },
+    Resource {
+        methods: Vec<Method>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,7 +226,38 @@ pub struct Field {
     pub ty: Type,
     /// Redact from diagnostics in every SDK. Not identity-bearing.
     pub secret: bool,
+    /// What an absent field decodes to. Identity-bearing when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<FieldDefault>,
     pub docs: Vec<String>,
+}
+
+/// An explicit field default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldDefault {
+    /// The type's own default.
+    Type,
+    /// A literal value.
+    Value(Literal),
+}
+
+/// A variant's case representation in self-describing encodings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tagging {
+    /// The case name is the `tag` field of the case's payload record.
+    Internal { tag: String },
+    /// `{tag: case, content: payload}`.
+    Adjacent { tag: String, content: String },
+}
+
+impl Field {
+    /// Whether this field changes the wire beyond its name and type.
+    #[must_use]
+    pub const fn has_wire_attributes(&self) -> bool {
+        self.default.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -832,6 +884,7 @@ impl Lowering<'_> {
                 stability: stability(&record.stability),
                 kind: TypeDefKind::Record {
                     fields: self.fields(&record.fields),
+                    strict: record.strict,
                 },
             }),
             InterfaceItem::Variant(variant) => Item::Type(TypeDef {
@@ -849,6 +902,16 @@ impl Lowering<'_> {
                             docs: case.docs.clone(),
                         })
                         .collect(),
+                    strict: variant.strict,
+                    tagging: variant.tagging.as_ref().map(|tagging| match tagging {
+                        ast::VariantTagging::Internal { tag } => {
+                            Tagging::Internal { tag: tag.clone() }
+                        }
+                        ast::VariantTagging::Adjacent { tag, content } => Tagging::Adjacent {
+                            tag: tag.clone(),
+                            content: content.clone(),
+                        },
+                    }),
                 },
             }),
             InterfaceItem::Enum(enumeration) => Item::Type(TypeDef {
@@ -942,6 +1005,10 @@ impl Lowering<'_> {
                 name: field.name.clone(),
                 ty: self.ty(&field.ty),
                 secret: field.secret,
+                default: field.default.as_ref().map(|default| match default {
+                    ast::FieldDefault::Type => FieldDefault::Type,
+                    ast::FieldDefault::Value(value) => FieldDefault::Value(literal(value)),
+                }),
                 docs: field.docs.clone(),
             })
             .collect()

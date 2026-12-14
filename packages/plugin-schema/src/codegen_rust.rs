@@ -6,7 +6,11 @@
 //! - Structs for each `record` (with `Clone`, `Debug`, `PartialEq`,
 //!   and serde derives).
 //! - Enums for each `variant` (tagged union) and `enum` (pure tag).
-//! - `impl Default` for any `enum`/`variant` with a `@default` case.
+//! - `impl Default` for any `enum`/`variant` with a `@default` case, and
+//!   for any record whose every field declares a `@default`.
+//! - `#[serde(deny_unknown_fields)]` for `@strict` records and variants,
+//!   `#[serde(tag = ..)]` (and `content = ..`) for `@tag`ged variants, and
+//!   `#[serde(default ..)]` for `@default` fields.
 //! - A `<Iface>Service` async trait bundling every `query` and
 //!   `command`.
 //! - `CapabilityId`, `InterfaceId`, `OperationId`, and event-kind
@@ -23,8 +27,8 @@ use std::fmt::Write as _;
 mod author;
 
 use crate::ast::{
-    CapabilityDecl, DeliveryMode, EnumDef, Field, Interface, InterfaceItem, Operation, Primitive,
-    RecordDef, Schema, TypeRef, VariantCase, VariantDef,
+    CapabilityDecl, DeliveryMode, EnumDef, Field, FieldDefault, Interface, InterfaceItem, Literal,
+    Operation, Primitive, RecordDef, Schema, TypeRef, VariantCase, VariantDef, VariantTagging,
 };
 
 /// Resolution table used by codegen to turn qualified BPDL type
@@ -359,17 +363,22 @@ fn emit_record(
             "    #[derive({debug}Clone, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]"
         );
     }
+    if r.strict {
+        out.push_str("    #[serde(deny_unknown_fields)]\n");
+    }
     let _ = writeln!(out, "    pub struct {name} {{");
     for f in &r.fields {
         let field_name = snake_case(&f.name);
         let ty = rust_type(&f.ty, imports, own_types);
-        // Emit `#[serde(default)]` on fields whose Rust type carries a
-        // sensible Default impl. This lets additively-added fields
-        // round-trip old payloads: a missing TOML/JSON key parses as
-        // the type's default value instead of rejecting the whole
-        // record. Option<T> already defaults to None without the
-        // attribute, but adding it is harmless.
-        if type_has_default(&f.ty) {
+        if let Some(attribute) = default_attribute(&[&r.name], f) {
+            let _ = writeln!(out, "        {attribute}");
+        } else if !r.strict && type_has_default(&f.ty) {
+            // Lenient records let a field whose Rust type carries a
+            // sensible Default be absent, so additively-added fields
+            // round-trip old payloads: a missing key parses as the type's
+            // default instead of rejecting the whole record. Strict
+            // records require every field without an explicit `@default`
+            // (an absent `T?` is still `None`).
             out.push_str("        #[serde(default)]\n");
         }
         if let Some(adapter) = serde_bytes_adapter(&f.ty) {
@@ -381,6 +390,117 @@ fn emit_record(
     out.push_str("    }\n\n");
     if secret {
         emit_redacted_debug(&name, &r.fields, out);
+    }
+    emit_default_functions(&[&r.name], &r.fields, imports, own_types, "    ", out);
+    if record_has_default(r) {
+        let _ = writeln!(
+            out,
+            "    impl ::core::default::Default for {name} {{\n        fn default() -> Self {{\n            Self {{"
+        );
+        for f in &r.fields {
+            let value = match &f.default {
+                Some(FieldDefault::Value(_)) => {
+                    format!("{}()", default_function_name(&[&r.name], &f.name))
+                }
+                _ => "::core::default::Default::default()".to_owned(),
+            };
+            let _ = writeln!(out, "                {}: {value},", snake_case(&f.name));
+        }
+        out.push_str("            }\n        }\n    }\n\n");
+    }
+}
+
+/// A record has a generated `Default` exactly when it declares fields and
+/// every one of them has an explicit `@default`.
+#[must_use]
+pub fn record_has_default(record: &RecordDef) -> bool {
+    !record.fields.is_empty() && record.fields.iter().all(|field| field.default.is_some())
+}
+
+/// The private function a `@default(literal)` field decodes through.
+fn default_function_name(owner: &[&str], field: &str) -> String {
+    let mut name = String::from("__bpdl_default");
+    for part in owner {
+        name.push('_');
+        name.push_str(&snake_case(part));
+    }
+    name.push('_');
+    name.push_str(&snake_case(field));
+    name
+}
+
+/// `#[serde(default ..)]` for a field that declares `@default`.
+fn default_attribute(owner: &[&str], field: &Field) -> Option<String> {
+    match field.default.as_ref()? {
+        FieldDefault::Type => Some("#[serde(default)]".to_owned()),
+        FieldDefault::Value(_) => Some(format!(
+            "#[serde(default = \"{}\")]",
+            default_function_name(owner, &field.name)
+        )),
+    }
+}
+
+/// One private function per `@default(literal)` field, returning the value.
+fn emit_default_functions(
+    owner: &[&str],
+    fields: &[Field],
+    imports: &ImportMap,
+    own_types: &OwnTypeMap,
+    indent: &str,
+    out: &mut String,
+) {
+    for field in fields {
+        if let Some(FieldDefault::Value(value)) = &field.default {
+            let _ = writeln!(
+                out,
+                "{indent}#[doc(hidden)]\n{indent}fn {}() -> {} {{\n{indent}    {}\n{indent}}}\n",
+                default_function_name(owner, &field.name),
+                rust_type(&field.ty, imports, own_types),
+                literal_expression(value, &field.ty, imports, own_types)
+            );
+        }
+    }
+}
+
+/// A Rust expression of type `ty` for a validated default literal.
+fn literal_expression(
+    value: &Literal,
+    ty: &TypeRef,
+    imports: &ImportMap,
+    own_types: &OwnTypeMap,
+) -> String {
+    match (value, ty) {
+        (_, TypeRef::Option(inner)) => {
+            format!(
+                "::core::option::Option::Some({})",
+                literal_expression(value, inner, imports, own_types)
+            )
+        }
+        (Literal::String(text), TypeRef::Primitive(Primitive::Char)) => {
+            format!("{:?}", text.chars().next().unwrap_or_default())
+        }
+        (Literal::String(text), _) => format!("::std::string::String::from({text:?})"),
+        (Literal::Int(number), TypeRef::Primitive(Primitive::F32 | Primitive::F64)) => {
+            format!("{number}.0")
+        }
+        (Literal::Int(number), _) => number.to_string(),
+        (Literal::Bool(flag), _) => flag.to_string(),
+        (Literal::Case(case), _) => {
+            format!(
+                "{}::{}",
+                rust_type(ty, imports, own_types),
+                pascal_case(case)
+            )
+        }
+        (Literal::List(items), TypeRef::List(inner)) => format!(
+            "::std::vec![{}]",
+            items
+                .iter()
+                .map(|item| literal_expression(item, inner, imports, own_types))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        (Literal::List(_), _) => "::core::default::Default::default()".to_owned(),
     }
 }
 
@@ -499,18 +619,39 @@ fn emit_variant(
     } else {
         out.push_str("    #[derive(Debug, Clone, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]\n");
     }
-    // External (default) tagging. Internally-tagged variants
-    // (`#[serde(tag = ...)]`) require `deserialize_any`, which the
-    // non-self-describing `bmux_codec` cannot implement. External
-    // tagging serializes the variant discriminant as a length-
-    // prefixed key for struct/tuple variants and works uniformly
-    // across codec and JSON encodings.
+    // External tagging unless the variant declares `@tag`. Internal and
+    // adjacent tagging decode through serde's buffered `deserialize_any`,
+    // which typed-stable `bmux_codec` frames support (they describe their
+    // own values); validation keeps internally tagged payloads to types
+    // that buffer faithfully.
+    match &v.tagging {
+        None => {}
+        Some(VariantTagging::Internal { tag }) => {
+            let _ = writeln!(out, "    #[serde(tag = {tag:?})]");
+        }
+        Some(VariantTagging::Adjacent { tag, content }) => {
+            let _ = writeln!(out, "    #[serde(tag = {tag:?}, content = {content:?})]");
+        }
+    }
+    if v.strict {
+        out.push_str("    #[serde(deny_unknown_fields)]\n");
+    }
     out.push_str("    #[serde(rename_all = \"snake_case\")]\n");
     let _ = writeln!(out, "    pub enum {name} {{");
     for c in &v.cases {
-        emit_variant_case(c, imports, own_types, out);
+        emit_variant_case(&v.name, c, imports, own_types, out);
     }
     out.push_str("    }\n\n");
+    for c in &v.cases {
+        emit_default_functions(
+            &[&v.name, &c.name],
+            &c.payload,
+            imports,
+            own_types,
+            "    ",
+            out,
+        );
+    }
 
     if let Some(default_case) = v.cases.iter().find(|c| c.is_default) {
         let case_name = pascal_case(&default_case.name);
@@ -522,6 +663,7 @@ fn emit_variant(
 }
 
 fn emit_variant_case(
+    variant: &str,
     case: &VariantCase,
     imports: &ImportMap,
     own_types: &OwnTypeMap,
@@ -536,6 +678,9 @@ fn emit_variant_case(
         for f in &case.payload {
             let field_name = snake_case(&f.name);
             let ty = rust_type(&f.ty, imports, own_types);
+            if let Some(attribute) = default_attribute(&[variant, &case.name], f) {
+                let _ = writeln!(out, "            {attribute}");
+            }
             if let Some(adapter) = serde_bytes_adapter(&f.ty) {
                 let _ = writeln!(out, "            #[serde(with = \"{adapter}\")]");
             }
@@ -1456,6 +1601,7 @@ fn rust_type(ty: &TypeRef, imports: &ImportMap, own_types: &OwnTypeMap) -> Strin
             Primitive::Bytes => "Vec<u8>".to_string(),
             Primitive::Uuid => "::switchy_uuid::Uuid".to_string(),
             Primitive::Char => "char".to_string(),
+            Primitive::Json => "::bmux_plugin_sdk::JsonValue".to_string(),
         },
         TypeRef::Named(name) => pascal_case(name),
         TypeRef::Qualified { alias, name } => resolve_qualified(alias, name, imports, own_types),
@@ -1610,7 +1756,7 @@ fn resolve_qualified(
     )
 }
 
-fn snake_case(s: &str) -> String {
+pub(crate) fn snake_case(s: &str) -> String {
     // BPDL identifiers use `kebab-case` or `snake_case`. Normalize to
     // snake_case for Rust field/module names.
     s.replace(['-', '.'], "_")

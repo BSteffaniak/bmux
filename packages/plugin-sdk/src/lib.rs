@@ -182,6 +182,10 @@ pub use host_services::{
     finish_command_outcome_capture, record_command_outcome_metadata, storage_key_is_valid,
 };
 pub use ident::{CapabilityId, InterfaceId, OperationId, PluginEventKind};
+/// Any JSON value: the Rust type of the BPDL `json` primitive. It travels
+/// in typed-stable `bmux_codec` frames as a self-describing value and in
+/// JSON as itself.
+pub use serde_json::Value as JsonValue;
 
 #[macro_export]
 macro_rules! storage_key {

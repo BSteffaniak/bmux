@@ -126,7 +126,7 @@ extension_point
                   ( "interface" "{" ( annotation* ( query | command ) )* "}" )?
               "}"
 
-field      := "@secret"? ident ":" type
+field      := "@secret"? ( "@default" ( "(" literal ")" )? )? ident ":" type
 variant_case
            := ( "@default" )? ident ( "{" field_list "}" )?
 enum_case  := ( "@default" )? ident
@@ -149,7 +149,7 @@ qualified  := ident "." ident           // alias.type-name
 
 primitive  := "bool" | "u8" | "u16" | "u32" | "u64"
             | "i8" | "i16" | "i32" | "i64"
-            | "f32" | "f64" | "char" | "string" | "bytes" | "uuid"
+            | "f32" | "f64" | "char" | "string" | "bytes" | "uuid" | "json"
 
 literal    := string | integer | "true" | "false" | "[" ( literal ( "," literal )* )? "]"
 ident          := [a-zA-Z_] [a-zA-Z0-9_\-]*
@@ -283,17 +283,26 @@ unary for now. The generated bindings bind the capability where it is known:
 
 ### Primitives
 
-| BPDL         | Rust (generated)       |
-| ------------ | ---------------------- |
-| `bool`       | `bool`                 |
-| `u8` … `u64` | `u8` … `u64`           |
-| `i8` … `i64` | `i8` … `i64`           |
-| `f32`, `f64` | `f32`, `f64`           |
-| `string`     | `String`               |
-| `bytes`      | `Vec<u8>`              |
-| `uuid`       | `::switchy_uuid::Uuid` |
-| `char`       | `char`                 |
-| `unit`       | `()`                   |
+| BPDL         | Rust (generated)                                   |
+| ------------ | -------------------------------------------------- |
+| `bool`       | `bool`                                             |
+| `u8` … `u64` | `u8` … `u64`                                       |
+| `i8` … `i64` | `i8` … `i64`                                       |
+| `f32`, `f64` | `f32`, `f64`                                       |
+| `string`     | `String`                                           |
+| `bytes`      | `Vec<u8>`                                          |
+| `uuid`       | `::switchy_uuid::Uuid`                             |
+| `char`       | `char`                                             |
+| `json`       | `bmux_plugin_sdk::JsonValue` (`serde_json::Value`) |
+| `unit`       | `()`                                               |
+
+`json` is any JSON value: tool arguments, JSON schemas and other payloads a
+contract carries without modeling. Typed-stable `bmux_codec` frames carry
+it as a self-describing value (objects, arrays, strings, booleans, `null`
+and numbers keep their kind), JSON carries it as itself, and WIT carries
+it as JSON text (`string`), since WIT has neither a dynamic nor a
+recursive type. It cannot be a map key and takes no `@default(literal)`;
+`@default` makes it `null` when absent.
 
 ### Containers
 
@@ -346,12 +355,90 @@ record pane-state {
 }
 ```
 
+A record whose every field declares a `@default` also gets an
+`impl Default`.
+
+#### `@strict` records
+
+```bpdl
+@strict
+record tool-call {
+    name: string,
+    arguments: json,
+    @default timeout-ms: u32,
+    @default(["tools"]) tags: list<string>,
+    caller: string?,
+}
+```
+
+A lenient (unannotated) record accepts fields it does not declare, so a
+newer writer can add fields, and lets any field of a primitive or container
+type be absent (it decodes to that type's default). A `@strict` record fails
+closed: decoding refuses an unknown field (`#[serde(deny_unknown_fields)]`)
+and requires every field that has no `@default`. An absent `T?` field is
+still `None` in both. The refusal holds in JSON and in typed-stable
+`bmux_codec` frames, which name their fields, so a provider never sees a
+strict request carrying anything it did not declare.
+
+Strictness is declared per record (and per variant, below), not per
+interface: it is a property of how one type decodes, a type is shared by
+every interface and package that references it, and its identity
+(contract identity and `EventPayload::SCHEMA`) is computed from its own
+definition. A per-interface default would let one type's meaning depend on
+the interface it happens to be declared in, and would hide which types
+evolve additively and which fail closed.
+
+#### Field defaults
+
+`@default` before a record field (or a variant case field) makes the field
+optional on the wire:
+
+- `@default` uses the type's default: zero, `false`, empty string, list or
+  map, `none`, `null` for `json`, the `@default` case of an enum or
+  variant, or a record whose every field has a default. Validation refuses
+  a type without one.
+- `@default(literal)` uses the value: `@default(3)`, `@default(true)`,
+  `@default("x")`, `@default(case)` (a case of the field's enum, or a unit
+  case of its variant) and lists of those. Integer literals must fit the
+  field type. It generates `#[serde(default = "...")]` through a private
+  function.
+
+Operation parameters, extension point data and plugin commands take no
+`@default`.
+
 ### `variant`
 
 Tagged unions. Cases may be unit (`running`) or carry a struct-like
-payload (`exited { code: i32 }`). Serde-serialized with a `"kind"` tag
-in snake_case. A single unit case may be marked `@default` to emit an
-`impl Default`.
+payload (`exited { code: i32 }`). By default a variant is externally
+tagged (`{"exited": {"exit_code": 1}}`, a unit case as `"running"`), with
+case names in snake_case. A single unit case may be marked `@default` to
+emit an `impl Default`.
+
+`@tag("name")` tags internally: the case name becomes a field of the case's
+own payload (`{"kind": "exited", "exit_code": 1}`; a unit case is
+`{"kind": "running"}`). Adding `@content("name")` tags adjacently:
+`{"kind": "exited", "data": {"exit_code": 1}}`. `@strict` makes case
+payloads refuse unknown fields. Validation refuses an internally tagged
+case field named like the tag.
+
+```bpdl
+@strict
+@tag("kind")
+variant tool-result {
+    ok { output: json },
+    failed { message: string, @default retryable: bool },
+}
+```
+
+Internal tagging decodes by buffering the payload and reading the tag from
+it. Typed-stable frames support that (they describe their own values), but
+an externally tagged variant with payload cases (and a `result`, which is
+one) cannot be told apart once buffered, so an internally tagged variant's
+payloads may only reach other `@tag`ged variants, unit-only variants,
+records, enums, `json` and the primitives and containers of those.
+Validation names the type that breaks this; tag it too, or use adjacent
+tagging, which decodes the payload without buffering when the tag comes
+first (as every BMUX writer puts it).
 
 ```bpdl
 variant pane-status {
@@ -708,7 +795,14 @@ before the IR hashes byte-for-byte as before, so all pinned repository
 identities (`packages/plugin-schema/tests/fixtures/contract-identities.txt`)
 are unchanged. New constructs (flags, resources, tuples, streams, futures,
 handles) use type and item tags no earlier schema could produce, which is
-why they extend v2 instead of requiring v3. `@major`, `@access`,
+why they extend v2 instead of requiring v3. So do wire attributes: a
+record or variant declaring `@strict`, `@tag`/`@content` or a field
+`@default` is hashed under its own item tag (attributed record 9,
+attributed variant 10) with the attributes, and `json` is the primitive
+keyword `json`. A type without attributes keeps its exact bytes, so only
+interfaces that reach an attributed type change identity, and every
+attribute change (making a record strict, changing a default value or the
+tag name) is a new identity. `@major`, `@access`,
 documentation and stability gates are not identity-bearing. Ambiguous or
 unresolved imported
 names produce empty evidence, never a guess.
@@ -733,7 +827,11 @@ stream<T>`; worlds map `provide`/`require` to `export`/`import`;
 extension points become `<name>-vN` interfaces and plugin commands a
 `plugin-commands` interface. Capabilities, retained-state delivery and
 `@secret` survive as documentation; opaque services, bare capabilities
-and contributions as comments.
+and contributions as comments. `json` lowers to `string` (JSON text).
+`@strict`, `@tag`/`@content` and `@default` keep the lowered shape and are
+recorded as documentation: the canonical ABI is positional and carries
+every field, so it is strict by construction, has no tag field and never
+needs a default.
 
 WIT worlds cannot export an interface that other exports `use` types
 from, so an interface holding both types and operations lowers to

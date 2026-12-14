@@ -225,6 +225,11 @@ pub struct RecordDef {
     pub docs: Docs,
     pub stability: Stability,
     pub name: String,
+    /// `@strict`: decoding refuses fields the record does not declare, and
+    /// only fields with an explicit `@default` may be absent (optional
+    /// `T?` fields may always be absent). Wire semantics, so part of the
+    /// record's identity when set.
+    pub strict: bool,
     pub fields: Vec<Field>,
     pub span: Span,
 }
@@ -235,9 +240,34 @@ pub struct Field {
     pub docs: Docs,
     /// Diagnostic-only: redact Debug without altering serialization.
     pub secret: bool,
+    /// `@default` / `@default(literal)`: the value a decoder uses when the
+    /// field is absent. Only record fields and variant case fields take one.
+    pub default: Option<FieldDefault>,
     pub name: String,
     pub ty: TypeRef,
     pub span: Span,
+}
+
+/// What a field decodes to when it is absent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldDefault {
+    /// `@default`: the type's own default (zero, empty, `none`, the
+    /// `@default` case, or a record whose every field has a default).
+    Type,
+    /// `@default(literal)`: this value.
+    Value(Literal),
+}
+
+/// How a variant's case is represented in self-describing encodings
+/// (JSON, typed-stable `bmux_codec`). WIT and the canonical ABI are
+/// positional and carry every representation the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VariantTagging {
+    /// `@tag("name")`: the case name is a field of the case's own payload
+    /// record (`{"name": "case", ...fields}`).
+    Internal { tag: String },
+    /// `@tag("name") @content("data")`: `{"name": "case", "data": {...}}`.
+    Adjacent { tag: String, content: String },
 }
 
 /// A `variant <name> { case-a, case-b { field: type }, ... }` definition.
@@ -247,6 +277,10 @@ pub struct VariantDef {
     pub docs: Docs,
     pub stability: Stability,
     pub name: String,
+    /// `@strict`: payload fields refuse unknown fields, as a strict record.
+    pub strict: bool,
+    /// `None` is the default external tagging (`{"case": {...}}`).
+    pub tagging: Option<VariantTagging>,
     pub cases: Vec<VariantCase>,
     pub span: Span,
 }
@@ -367,6 +401,10 @@ pub enum Primitive {
     Bytes,
     Uuid,
     Char,
+    /// Any JSON value (`null`, booleans, numbers, strings, arrays and
+    /// objects): tool arguments, schemas and other payloads the contract
+    /// does not model. Rust: `bmux_plugin_sdk::JsonValue`.
+    Json,
 }
 
 impl Primitive {
@@ -388,6 +426,7 @@ impl Primitive {
             Self::Bytes => "bytes",
             Self::Uuid => "uuid",
             Self::Char => "char",
+            Self::Json => "json",
         }
     }
 
@@ -409,6 +448,7 @@ impl Primitive {
             "bytes" => Self::Bytes,
             "uuid" => Self::Uuid,
             "char" => Self::Char,
+            "json" => Self::Json,
             _ => return None,
         })
     }

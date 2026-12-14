@@ -14,6 +14,8 @@
 //! | `record`, `enum`, `flags`, `resource` | same construct                    |
 //! | `variant` case `{ fields }`  | case payload record `<variant>-<case>`     |
 //! | `uuid` / `bytes`             | `tuple<u64, u64>` / `list<u8>`             |
+//! | `json`                       | `string` holding the value as JSON text    |
+//! | `@strict`, `@tag`, `@default` | unchanged shape, recorded as documentation |
 //! | `map<K, V>`                  | `list<tuple<K, V>>`                        |
 //! | `unit` result / parameter    | no result / `tuple<>` elsewhere            |
 //! | `query`/`command f(..) -> T` | `f: func(..) -> T`                         |
@@ -26,6 +28,13 @@
 //!
 //! Opaque services, bare capabilities and contributions have no WIT form and
 //! are emitted as comments.
+//!
+//! WIT has no dynamic value type and no recursive types, so `json` lowers to
+//! its JSON text. Strictness, variant tagging and field defaults describe how
+//! self-describing encodings (JSON, typed-stable `bmux_codec`) spell and
+//! accept a value; the canonical ABI is positional and always carries every
+//! field, so it is strict by construction, has no tag field and never needs
+//! a default. They are kept as documentation on the lowered types.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -113,6 +122,40 @@ pub fn label(name: &str) -> String {
         .join("-")
 }
 
+/// A literal in BPDL spelling.
+fn literal_text(value: &crate::ir::Literal) -> String {
+    use crate::ir::Literal;
+    match value {
+        Literal::String(value) => format!("{value:?}"),
+        Literal::Int(value) => value.to_string(),
+        Literal::Bool(value) => value.to_string(),
+        Literal::Case(name) => name.clone(),
+        Literal::List(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(literal_text)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Whether `ty` carries a `json` value anywhere (not through a reference).
+fn mentions_json(ty: &Type) -> bool {
+    match ty {
+        Type::Primitive(primitive) => *primitive == Primitive::Json,
+        Type::Option(inner) | Type::List(inner) | Type::Stream(inner) | Type::Future(inner) => {
+            mentions_json(inner)
+        }
+        Type::Map(first, second) | Type::Result(first, second) => {
+            mentions_json(first) || mentions_json(second)
+        }
+        Type::Tuple(items) => items.iter().any(mentions_json),
+        Type::Unit | Type::Own(_) | Type::Borrow(_) | Type::Ref(_) => false,
+    }
+}
+
 /// A label escaped for use as a WIT identifier.
 fn ident(name: &str) -> String {
     let label = label(name);
@@ -193,6 +236,7 @@ fn extension_point_interface(point: &ExtensionPoint, name: &str) -> Interface {
             stability: Stability::default(),
             kind: TypeDefKind::Record {
                 fields: point.data.clone(),
+                strict: false,
             },
         }))
         .chain(point.functions.iter().cloned().map(Item::Function))
@@ -598,7 +642,12 @@ impl<'a> InterfaceLowering<'a> {
         docs(out, "    ", &def.docs);
         gates(out, "    ", &def.stability);
         match &def.kind {
-            TypeDefKind::Record { fields } => {
+            TypeDefKind::Record { fields, strict } => {
+                if *strict {
+                    out.push_str(
+                        "    /// Strict: self-describing encodings refuse unknown fields.\n",
+                    );
+                }
                 if fields.is_empty() {
                     // WIT records need a field; an empty record carries no data.
                     let _ = writeln!(out, "    type {name} = tuple<>;");
@@ -608,7 +657,31 @@ impl<'a> InterfaceLowering<'a> {
                     out.push_str("    }\n");
                 }
             }
-            TypeDefKind::Variant { cases } => {
+            TypeDefKind::Variant {
+                cases,
+                strict,
+                tagging,
+            } => {
+                if *strict {
+                    out.push_str(
+                        "    /// Strict: self-describing encodings refuse unknown payload fields.\n",
+                    );
+                }
+                match tagging {
+                    None => {}
+                    Some(crate::ir::Tagging::Internal { tag }) => {
+                        let _ = writeln!(
+                            out,
+                            "    /// Self-describing encodings tag cases internally by field `{tag}`."
+                        );
+                    }
+                    Some(crate::ir::Tagging::Adjacent { tag, content }) => {
+                        let _ = writeln!(
+                            out,
+                            "    /// Self-describing encodings tag cases by field `{tag}`, payload in `{content}`."
+                        );
+                    }
+                }
                 let mut lines = Vec::new();
                 let mut payloads = String::new();
                 for case in cases {
@@ -706,6 +779,22 @@ impl<'a> InterfaceLowering<'a> {
             if field.secret {
                 out.push_str("        /// Secret: redact from diagnostics.\n");
             }
+            match &field.default {
+                None => {}
+                Some(crate::ir::FieldDefault::Type) => {
+                    out.push_str("        /// Defaults to its type's default when absent.\n");
+                }
+                Some(crate::ir::FieldDefault::Value(value)) => {
+                    let _ = writeln!(
+                        out,
+                        "        /// Defaults to `{}` when absent.",
+                        literal_text(value)
+                    );
+                }
+            }
+            if mentions_json(&field.ty) {
+                out.push_str("        /// `json` values are carried as JSON text.\n");
+            }
             let _ = writeln!(
                 out,
                 "        {}: {},",
@@ -779,6 +868,7 @@ impl<'a> InterfaceLowering<'a> {
                 Primitive::String => "string".to_string(),
                 Primitive::Bytes => "list<u8>".to_string(),
                 Primitive::Uuid => "tuple<u64, u64>".to_string(),
+                Primitive::Json => "string".to_string(),
             },
             Type::Unit => "tuple<>".to_string(),
             Type::Option(inner) => format!("option<{}>", self.ty(inner)?),

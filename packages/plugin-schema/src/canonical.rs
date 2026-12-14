@@ -22,7 +22,19 @@
 //!   name, items. The root keeps only operations and events; each
 //!   reachable definition is hashed as its own one-item package record.
 //! - item tags: record 0, variant 1, enum 2, query 3 (`@reentrant` query
-//!   6), command 4, events 5, flags 7, resource 8.
+//!   6), command 4, events 5, flags 7, resource 8, attributed record 9,
+//!   attributed variant 10.
+//! - a record or variant with no wire attributes (no `@strict`, no variant
+//!   `@tag`, no field `@default`) keeps tag 0 or 1 and its exact earlier
+//!   bytes. Otherwise it is hashed as tag 9 (`name`, strict flag, attributed
+//!   fields) or tag 10 (`name`, strict flag, tagging, cases as `name`,
+//!   default flag, attributed fields). Tagging is external 0, internal 1 +
+//!   tag, adjacent 2 + tag + content. An attributed field is `name`, type,
+//!   default: none 0, type default 1, literal 2 + literal (string 0 + text,
+//!   integer 1 + `u64` LE, bool 2 + flag, list 3 + count + items, case 4 +
+//!   name).
+//! - the `json` primitive is primitive 0 + keyword `json`, a keyword no
+//!   earlier schema could spell.
 //! - type tags: primitive 0 + keyword, local reference 1 + name, scoped
 //!   reference 2 + scope alias + name, list 3, map 4, option 5, result 6,
 //!   unit 7, tuple 8 + count, stream 9, future 10, `own` 11 + reference,
@@ -43,8 +55,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::{Interface as AstInterface, Schema};
 use crate::codegen_rust::ImportMap;
 use crate::ir::{
-    self, Delivery, ExtensionPoint, Field, Function, FunctionKind, Interface, Item, MethodKind,
-    Package, PackageSet, RefScope, Type, TypeDef, TypeDefKind, TypeRef,
+    self, Delivery, ExtensionPoint, Field, FieldDefault, Function, FunctionKind, Interface, Item,
+    Literal, MethodKind, Package, PackageSet, RefScope, Tagging, Type, TypeDef, TypeDefKind,
+    TypeRef,
 };
 
 const INTERFACE_DOMAIN: &[u8] =
@@ -137,6 +150,52 @@ fn fields(out: &mut Vec<u8>, values: &[Field]) {
     }
 }
 
+fn literal(out: &mut Vec<u8>, value: &Literal) {
+    match value {
+        Literal::String(value) => {
+            out.push(0);
+            text(out, value);
+        }
+        Literal::Int(value) => {
+            out.push(1);
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        Literal::Bool(value) => {
+            out.push(2);
+            out.push(u8::from(*value));
+        }
+        Literal::List(items) => {
+            out.push(3);
+            count(out, items.len());
+            for item in items {
+                literal(out, item);
+            }
+        }
+        Literal::Case(name) => {
+            out.push(4);
+            text(out, name);
+        }
+    }
+}
+
+/// Fields of an attributed record or variant case: each also carries its
+/// default.
+fn attributed_fields(out: &mut Vec<u8>, values: &[Field]) {
+    count(out, values.len());
+    for field in values {
+        text(out, &field.name);
+        ty(out, &field.ty);
+        match &field.default {
+            None => out.push(0),
+            Some(FieldDefault::Type) => out.push(1),
+            Some(FieldDefault::Value(value)) => {
+                out.push(2);
+                literal(out, value);
+            }
+        }
+    }
+}
+
 fn function(out: &mut Vec<u8>, value: &Function) {
     text(out, &value.name);
     fields(out, &value.params);
@@ -174,12 +233,53 @@ fn item(out: &mut Vec<u8>, value: &Item) {
 
 fn type_def(out: &mut Vec<u8>, def: &TypeDef) {
     match &def.kind {
-        TypeDefKind::Record { fields: values } => {
+        TypeDefKind::Record {
+            fields: values,
+            strict,
+        } if *strict || values.iter().any(Field::has_wire_attributes) => {
+            out.push(9);
+            text(out, &def.name);
+            out.push(u8::from(*strict));
+            attributed_fields(out, values);
+        }
+        TypeDefKind::Record { fields: values, .. } => {
             out.push(0);
             text(out, &def.name);
             fields(out, values);
         }
-        TypeDefKind::Variant { cases } => {
+        TypeDefKind::Variant {
+            cases,
+            strict,
+            tagging,
+        } if *strict
+            || tagging.is_some()
+            || cases
+                .iter()
+                .any(|case| case.fields.iter().any(Field::has_wire_attributes)) =>
+        {
+            out.push(10);
+            text(out, &def.name);
+            out.push(u8::from(*strict));
+            match tagging {
+                None => out.push(0),
+                Some(Tagging::Internal { tag }) => {
+                    out.push(1);
+                    text(out, tag);
+                }
+                Some(Tagging::Adjacent { tag, content }) => {
+                    out.push(2);
+                    text(out, tag);
+                    text(out, content);
+                }
+            }
+            count(out, cases.len());
+            for case in cases {
+                text(out, &case.name);
+                out.push(u8::from(case.default));
+                attributed_fields(out, &case.fields);
+            }
+        }
+        TypeDefKind::Variant { cases, .. } => {
             out.push(1);
             text(out, &def.name);
             count(out, cases.len());
@@ -336,8 +436,8 @@ impl<'a> WireClosure<'a> {
             Item::Function(op) => self.function(package, iface, op),
             Item::Events(events) => self.types(package, iface, &events.ty),
             Item::Type(def) => match &def.kind {
-                TypeDefKind::Record { fields } => self.fields(package, iface, fields),
-                TypeDefKind::Variant { cases } => {
+                TypeDefKind::Record { fields, .. } => self.fields(package, iface, fields),
+                TypeDefKind::Variant { cases, .. } => {
                     for case in cases {
                         self.fields(package, iface, &case.fields)?;
                     }

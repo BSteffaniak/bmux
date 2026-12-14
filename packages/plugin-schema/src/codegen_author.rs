@@ -1177,6 +1177,7 @@ const fn primitive_type(primitive: Primitive) -> &'static str {
         Primitive::Bytes => "Vec<u8>",
         Primitive::Uuid => "::switchy_uuid::Uuid",
         Primitive::Char => "char",
+        Primitive::Json => "::bmux_plugin_sdk::JsonValue",
     }
 }
 

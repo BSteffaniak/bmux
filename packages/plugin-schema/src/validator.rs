@@ -21,6 +21,11 @@
 //! - Capability constant names and ids are unique.
 //! - `@since`/`@deprecated` versions never exceed the package version and
 //!   `@unstable` is not combined with them.
+//! - `@default` field values fit their field and type defaults exist; only
+//!   record and variant case fields declare defaults.
+//! - `@tag`ged variants never shadow the tag with a payload field, and
+//!   internally tagged payloads only reach types that decode from a
+//!   buffered self-describing value (see [`validate_wire_attributes`]).
 //! - World entries resolve to service interfaces, extension point
 //!   contributions match the declared data record, and plugin command
 //!   parameters are command-line representable.
@@ -30,8 +35,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     Error,
     ast::{
-        ExtensionOperation, Field, Interface, InterfaceItem, InterfaceRef, Literal, Primitive,
-        RecordDef, Schema, Stability, TypeRef, VariantDef, WorldItem,
+        ExtensionOperation, Field, FieldDefault, Interface, InterfaceItem, InterfaceRef, Literal,
+        Primitive, RecordDef, Schema, Stability, TypeRef, VariantDef, VariantTagging, WorldItem,
     },
 };
 
@@ -139,6 +144,7 @@ pub fn validate_with_imports(
     validate_plugin_commands(schema)?;
     validate_contributions(schema, imports)?;
     validate_surface(schema)?;
+    validate_wire_attributes(schema, imports)?;
     Ok(())
 }
 
@@ -1490,6 +1496,368 @@ fn dfs<'a>(
     stack.pop();
     color.insert(node, Color::Black);
     Ok(())
+}
+
+/// Where a type reference made in `schema` resolves. Imported schemas are
+/// searched without their own imports, so a reference that leaves them is
+/// unresolved: checks that need it accept it here and the consuming build
+/// (which has every schema) decides.
+#[derive(Clone, Copy)]
+struct Resolution<'a> {
+    schema: &'a Schema,
+    imports: Option<&'a BTreeMap<String, Schema>>,
+}
+
+impl<'a> Resolution<'a> {
+    /// The defining schema, interface and item of a named type referenced
+    /// from interface `owner`.
+    fn resolve(
+        self,
+        owner: &'a Interface,
+        ty: &TypeRef,
+    ) -> Option<(Self, &'a Interface, &'a InterfaceItem)> {
+        let find = |iface: &'a Interface, name: &str| {
+            iface
+                .items
+                .iter()
+                .find(|item| defined_type_name(item).is_some_and(|defined| defined == name))
+        };
+        match ty {
+            TypeRef::Named(name) => Some((self, owner, find(owner, name)?)),
+            TypeRef::Qualified { alias, name } => {
+                if self
+                    .schema
+                    .imports
+                    .iter()
+                    .any(|import| import.alias == *alias)
+                {
+                    let imported = self.imports?.get(alias)?;
+                    let target = Self {
+                        schema: imported,
+                        imports: None,
+                    };
+                    imported
+                        .interfaces
+                        .iter()
+                        .find_map(|iface| Some((target, iface, find(iface, name)?)))
+                } else {
+                    self.schema
+                        .interfaces
+                        .iter()
+                        .filter(|iface| iface.name == *alias)
+                        .find_map(|iface| Some((self, iface, find(iface, name)?)))
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Field defaults, variant tagging and the payload types tagging admits.
+///
+/// Internally tagged variants decode by buffering the payload as a
+/// self-describing value and decoding the case from that buffer. A
+/// typed-stable `bmux_codec` frame cannot say whether an externally tagged
+/// payload is positional or named, so such a buffer cannot hold an
+/// externally tagged variant with payload (or a `result`, which is one).
+/// Internally tagged payloads may therefore reach only types that buffer
+/// faithfully: everything else, including unit-only and `@tag`ged variants.
+fn validate_wire_attributes(
+    schema: &Schema,
+    imports: &BTreeMap<String, Schema>,
+) -> Result<(), Error> {
+    let resolution = Resolution {
+        schema,
+        imports: Some(imports),
+    };
+    for iface in &schema.interfaces {
+        for item in &iface.items {
+            match item {
+                InterfaceItem::Record(record) => {
+                    check_field_defaults(
+                        &record.fields,
+                        resolution,
+                        iface,
+                        &format!("record `{}`", record.name),
+                    )?;
+                }
+                InterfaceItem::Variant(variant) => {
+                    for case in &variant.cases {
+                        check_field_defaults(
+                            &case.payload,
+                            resolution,
+                            iface,
+                            &format!("case `{}` of variant `{}`", case.name, variant.name),
+                        )?;
+                    }
+                    check_variant_tagging(variant, resolution, iface)?;
+                }
+                InterfaceItem::Resource(resource) => {
+                    for method in &resource.methods {
+                        reject_field_defaults(&method.params, "resource method parameters")?;
+                    }
+                }
+                InterfaceItem::Query(op) | InterfaceItem::Command(op) => {
+                    reject_field_defaults(&op.params, "operation parameters")?;
+                }
+                InterfaceItem::Enum(_) | InterfaceItem::Flags(_) | InterfaceItem::Events(_) => {}
+            }
+        }
+    }
+    for point in &schema.extension_points {
+        reject_field_defaults(&point.data, "extension point data")?;
+    }
+    for command in &schema.commands {
+        reject_field_defaults(&command.params, "plugin command parameters")?;
+    }
+    Ok(())
+}
+
+fn reject_field_defaults(fields: &[Field], what: &str) -> Result<(), Error> {
+    if let Some(field) = fields.iter().find(|field| field.default.is_some()) {
+        return Err(invalid(format!(
+            "`@default` on `{}`: {what} take no default; only record and variant case fields do",
+            field.name
+        )));
+    }
+    Ok(())
+}
+
+fn check_field_defaults(
+    fields: &[Field],
+    resolution: Resolution<'_>,
+    iface: &Interface,
+    owner: &str,
+) -> Result<(), Error> {
+    for field in fields {
+        match &field.default {
+            None => {}
+            Some(FieldDefault::Type) => {
+                if !type_has_default(&field.ty, resolution, iface) {
+                    return Err(invalid(format!(
+                        "`@default` field `{}` of {owner} has a type without a default; give the \
+                         type a `@default` case (enums, variants), default every field (records), \
+                         or write the value: `@default(literal)`",
+                        field.name
+                    )));
+                }
+            }
+            Some(FieldDefault::Value(value)) => {
+                literal_fits(value, &field.ty, resolution, iface).map_err(|reason| {
+                    invalid(format!(
+                        "`@default(...)` of field `{}` of {owner}: {reason}",
+                        field.name
+                    ))
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the Rust type generated for `ty` implements `Default`.
+fn type_has_default(ty: &TypeRef, resolution: Resolution<'_>, iface: &Interface) -> bool {
+    match ty {
+        TypeRef::Primitive(_)
+        | TypeRef::Unit
+        | TypeRef::Option(_)
+        | TypeRef::List(_)
+        | TypeRef::Map(_, _) => true,
+        TypeRef::Tuple(items) => {
+            items.len() <= 12
+                && items
+                    .iter()
+                    .all(|item| type_has_default(item, resolution, iface))
+        }
+        TypeRef::Result(_, _)
+        | TypeRef::Stream(_)
+        | TypeRef::Future(_)
+        | TypeRef::Own(_)
+        | TypeRef::Borrow(_) => false,
+        TypeRef::Named(_) | TypeRef::Qualified { .. } => match resolution.resolve(iface, ty) {
+            None => true,
+            Some((_, _, item)) => match item {
+                InterfaceItem::Record(record) => crate::codegen_rust::record_has_default(record),
+                InterfaceItem::Enum(enumeration) => {
+                    enumeration.cases.iter().any(|case| case.is_default)
+                }
+                InterfaceItem::Variant(variant) => variant.cases.iter().any(|case| case.is_default),
+                InterfaceItem::Flags(_) => true,
+                _ => false,
+            },
+        },
+    }
+}
+
+/// Whether `value` is a value of `ty`.
+fn literal_fits(
+    value: &Literal,
+    ty: &TypeRef,
+    resolution: Resolution<'_>,
+    iface: &Interface,
+) -> Result<(), String> {
+    let integer_fits = |number: u64, primitive: Primitive| -> bool {
+        let max = match primitive {
+            Primitive::U8 => u64::from(u8::MAX),
+            Primitive::U16 => u64::from(u16::MAX),
+            Primitive::U32 => u64::from(u32::MAX),
+            Primitive::U64 => u64::MAX,
+            Primitive::I8 => 127,
+            Primitive::I16 => 32_767,
+            Primitive::I32 => 2_147_483_647,
+            Primitive::I64 => 9_223_372_036_854_775_807,
+            // Integers the float represents exactly.
+            Primitive::F32 => 1 << 24,
+            Primitive::F64 => 1 << 53,
+            _ => return false,
+        };
+        number <= max
+    };
+    match (value, ty) {
+        (_, TypeRef::Option(inner)) => literal_fits(value, inner, resolution, iface),
+        (_, TypeRef::Primitive(Primitive::Json)) => {
+            Err("`json` takes `@default` (`null`), not a literal".to_owned())
+        }
+        (Literal::Bool(_), TypeRef::Primitive(Primitive::Bool))
+        | (Literal::String(_), TypeRef::Primitive(Primitive::String)) => Ok(()),
+        (Literal::String(text), TypeRef::Primitive(Primitive::Char)) => {
+            if text.chars().count() == 1 {
+                Ok(())
+            } else {
+                Err("a `char` default is one character".to_owned())
+            }
+        }
+        (Literal::Int(number), TypeRef::Primitive(primitive)) => {
+            if integer_fits(*number, *primitive) {
+                Ok(())
+            } else {
+                Err(format!("{number} is not a `{}`", primitive.keyword()))
+            }
+        }
+        (Literal::List(items), TypeRef::List(inner)) => items
+            .iter()
+            .try_for_each(|item| literal_fits(item, inner, resolution, iface)),
+        (Literal::Case(case), TypeRef::Named(_) | TypeRef::Qualified { .. }) => {
+            match resolution.resolve(iface, ty) {
+                None => Ok(()),
+                Some((_, _, InterfaceItem::Enum(enumeration)))
+                    if enumeration.cases.iter().any(|c| c.name == *case) =>
+                {
+                    Ok(())
+                }
+                Some((_, _, InterfaceItem::Variant(variant)))
+                    if variant
+                        .cases
+                        .iter()
+                        .any(|c| c.name == *case && c.payload.is_empty()) =>
+                {
+                    Ok(())
+                }
+                Some(_) => Err(format!(
+                    "`{case}` is not a case of the field's enum, or a unit case of its variant"
+                )),
+            }
+        }
+        _ => Err("the literal does not fit the field's type".to_owned()),
+    }
+}
+
+fn check_variant_tagging(
+    variant: &VariantDef,
+    resolution: Resolution<'_>,
+    iface: &Interface,
+) -> Result<(), Error> {
+    let Some(VariantTagging::Internal { tag }) = &variant.tagging else {
+        return Ok(());
+    };
+    let mut visiting = BTreeSet::new();
+    for case in &variant.cases {
+        for field in &case.payload {
+            if crate::codegen_rust::snake_case(&field.name) == *tag {
+                return Err(invalid(format!(
+                    "field `{}` of case `{}` shadows the tag `{tag}` of internally tagged variant `{}`",
+                    field.name, case.name, variant.name
+                )));
+            }
+            buffers_faithfully(&field.ty, resolution, iface, &mut visiting).map_err(|reached| {
+                invalid(format!(
+                    "field `{}` of case `{}` of internally tagged variant `{}` reaches {reached}, \
+                     which cannot decode from a buffered value; tag that variant too (`@tag`), or \
+                     tag `{}` adjacently (`@tag(..) @content(..)`)",
+                    field.name, case.name, variant.name, variant.name
+                ))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `ty` decodes from a buffered self-describing value. The error
+/// names the first type that does not.
+fn buffers_faithfully<'a>(
+    ty: &TypeRef,
+    resolution: Resolution<'a>,
+    iface: &'a Interface,
+    visiting: &mut BTreeSet<(String, String, String)>,
+) -> Result<(), String> {
+    match ty {
+        TypeRef::Primitive(_)
+        | TypeRef::Unit
+        | TypeRef::Stream(_)
+        | TypeRef::Future(_)
+        | TypeRef::Own(_)
+        | TypeRef::Borrow(_) => Ok(()),
+        TypeRef::Option(inner) | TypeRef::List(inner) => {
+            buffers_faithfully(inner, resolution, iface, visiting)
+        }
+        TypeRef::Map(key, value) => {
+            buffers_faithfully(key, resolution, iface, visiting)?;
+            buffers_faithfully(value, resolution, iface, visiting)
+        }
+        TypeRef::Tuple(items) => items
+            .iter()
+            .try_for_each(|item| buffers_faithfully(item, resolution, iface, visiting)),
+        TypeRef::Result(_, _) => Err("a `result`".to_owned()),
+        TypeRef::Named(_) | TypeRef::Qualified { .. } => {
+            let Some((target, owner, item)) = resolution.resolve(iface, ty) else {
+                return Ok(());
+            };
+            let Some(name) = defined_type_name(item) else {
+                return Ok(());
+            };
+            if !visiting.insert((
+                target.schema.plugin.plugin_id.clone(),
+                owner.name.clone(),
+                name.clone(),
+            )) {
+                return Ok(());
+            }
+            match item {
+                InterfaceItem::Record(record) => record
+                    .fields
+                    .iter()
+                    .try_for_each(|field| buffers_faithfully(&field.ty, target, owner, visiting)),
+                InterfaceItem::Variant(variant) => {
+                    if variant.tagging.is_none()
+                        && variant.cases.iter().any(|case| !case.payload.is_empty())
+                    {
+                        return Err(format!(
+                            "externally tagged variant `{}` with payload cases",
+                            variant.name
+                        ));
+                    }
+                    variant
+                        .cases
+                        .iter()
+                        .flat_map(|case| &case.payload)
+                        .try_for_each(|field| {
+                            buffers_faithfully(&field.ty, target, owner, visiting)
+                        })
+                }
+                _ => Ok(()),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
