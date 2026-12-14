@@ -22,12 +22,13 @@ use bmux_example_counter_plugin_api::commands::{BUMP, BumpArgs};
 use bmux_plugin_sdk::author::{self, Call, Declarations, Plugin};
 use bmux_plugin_sdk::typed_dispatch::TypedServiceEventSink;
 use bmux_plugin_sdk::{PluginCommandError, ServiceCancellation};
-use declaration::provides::{counter_commands, counter_events, counter_state};
+use declaration::provides::{counter_commands, counter_events, counter_notes, counter_state};
 
 /// The counter service.
 #[derive(Default)]
 pub struct Counter {
     value: AtomicU64,
+    notes: AtomicU64,
 }
 
 impl counter_commands::v1::CounterCommands for Counter {
@@ -79,6 +80,30 @@ impl counter_state::v1::CounterState for Counter {
     }
 }
 
+impl counter_notes::v1::CounterNotes for Counter {
+    /// The note arrives decoded: strict (unknown fields were refused before
+    /// this runs) and with its absent defaulted fields filled in.
+    async fn annotate(
+        &self,
+        _cx: &Call,
+        note: counter_notes::v1::Note,
+    ) -> author::Result<counter_notes::v1::Filed> {
+        use counter_notes::v1::{Anchor, Filed};
+        if note.text.trim().is_empty() {
+            return Ok(Filed::Rejected {
+                reason: "a note needs text".to_owned(),
+            });
+        }
+        let value = match &note.anchor {
+            Anchor::Current => self.value.load(Ordering::SeqCst),
+            Anchor::At { value } => *value,
+            Anchor::Span { from, .. } => *from,
+        };
+        let id = self.notes.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(Filed::Stored { id, value, note })
+    }
+}
+
 /// `bump`: commands run in the issuing CLI, so reach the server instance
 /// through the host like any other consumer.
 async fn bump(cx: &Call, args: BumpArgs) -> author::Result<()> {
@@ -97,6 +122,7 @@ impl Plugin for Counter {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn counter_commands::v1::CounterCommands>()
             .provide::<dyn counter_state::v1::CounterState>()
+            .provide::<dyn counter_notes::v1::CounterNotes>()
             .emits::<counter_events::v1::Changed>()
             .command(BUMP, bump);
     }
@@ -219,7 +245,8 @@ mod tests {
             "{interfaces:?}"
         );
         assert!(interfaces.contains(&"counter-state/v1"), "{interfaces:?}");
-        assert_eq!(declarations.modeled_service_contracts.len(), 2);
+        assert!(interfaces.contains(&"counter-notes/v1"), "{interfaces:?}");
+        assert_eq!(declarations.modeled_service_contracts.len(), 3);
         let manifest = definition.metadata.manifest_toml.as_deref().unwrap();
         assert!(manifest.contains("name = \"bump\""));
         let args = BUMP.parse(&["--by".to_owned(), "3".to_owned()]).unwrap();

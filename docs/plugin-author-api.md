@@ -109,6 +109,42 @@ generated traits here (`counter_commands`, `counter_state`,
 `counter_events`). Relaxing that needs a service kind per operation in the
 manifest and host routing; it is not required for Wave 2.
 
+## Wire attributes: strict records, defaults, `json` and tagged variants
+
+Generated types decode both from typed-stable `bmux_codec` frames (the
+checked frames every generated client and provider speak) and from JSON.
+Four BPDL constructs control how strictly they decode and how they are
+spelled; `examples/counter-plugin-api/bpdl/counter.bpdl` (`counter-notes`)
+uses all of them and `examples/counter-plugin/tests/notes_wire.rs` proves
+them bundled and as a dylib over the host's checked-frame route.
+
+| BPDL                            | Generated Rust                                                                          | On the wire                                                                                    |
+| ------------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `@strict record r { .. }`       | `#[serde(deny_unknown_fields)]`; no implicit `#[serde(default)]`                        | an unknown field fails the decode; every field without `@default` must be present, except `T?` |
+| `@default f: T`                 | `#[serde(default)]`                                                                     | absent: `T`'s default (an enum's or variant's `@default` case, `null` for `json`)              |
+| `@default(3) f: u32`            | `#[serde(default = "__bpdl_default_r_f")]` and a private function returning the literal | absent: the literal                                                                            |
+| `json`                          | `bmux_plugin_sdk::JsonValue` (`serde_json::Value`)                                      | any JSON value; a self-describing value in typed-stable frames; JSON text in WIT               |
+| `@tag("kind") variant v { .. }` | `#[serde(tag = "kind")]`                                                                | `{"kind": "case", ..fields}`                                                                   |
+| `@tag("kind") @content("data")` | `#[serde(tag = "kind", content = "data")]`                                              | `{"kind": "case", "data": {..}}`                                                               |
+| `@strict variant v { .. }`      | `#[serde(deny_unknown_fields)]`                                                         | case payloads refuse unknown fields                                                            |
+
+A record whose fields all declare `@default` also gets `impl Default`.
+
+Unannotated records stay lenient: in typed-stable frames a field the reader
+does not declare is stepped over whole (the frames describe their own
+values), so a newer writer's additions reach an older reader intact. A
+generated operation's parameter envelope is always lenient; make the
+record parameter `@strict` to fail closed, as `counter-notes`' `note` does.
+A provider never runs for a strict request it would refuse: the generated
+dispatch decodes the request first and answers with the decode error.
+
+Strictness is per type (see `docs/bpdl-spec.md`, "`@strict` records"), and
+every attribute is part of the type's contract identity, so an interface
+changes identity exactly when a type it reaches gains, loses or changes
+one. Internally tagged payloads are limited to types that decode from a
+buffered value (no externally tagged variant with payload, no `result`);
+validation names the offending type.
+
 ## `Plugin` and `Declarations`
 
 ```rust
