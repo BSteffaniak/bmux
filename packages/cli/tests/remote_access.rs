@@ -859,6 +859,7 @@ fn ports_forward(host: &Host, target: &str) -> (std::process::Child, SocketAddr)
 }
 
 /// A kind's streams in a host's link report (`resumable`).
+#[cfg(feature = "bundled-plugin-ports")]
 fn link_streams(link: &serde_json::Value, kind: &str) -> serde_json::Value {
     link["resumable"]["kinds"]
         .as_array()
@@ -869,6 +870,7 @@ fn link_streams(link: &serde_json::Value, kind: &str) -> serde_json::Value {
 
 /// Wait (at most [`STEP`]) for one of the host's live links to carry an open forward and
 /// satisfy `ready`; returns its report.
+#[cfg(feature = "bundled-plugin-ports")]
 fn wait_forwarding_link(
     host: &Host,
     what: &str,

@@ -284,11 +284,13 @@ impl Host {
     }
 
     /// Kill the server and start it again on the same state.
+    #[cfg(feature = "bundled-plugin-ports")]
     pub fn restart(&mut self) {
         self.env.restart();
     }
 
     /// A host CLI command to spawn, for one that runs until stopped.
+    #[cfg(feature = "bundled-plugin-ports")]
     #[must_use]
     pub fn command(&self, args: &[&str]) -> Command {
         self.env.command(args)
