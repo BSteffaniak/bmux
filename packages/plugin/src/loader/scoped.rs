@@ -3223,6 +3223,8 @@ impl LoadedExecution {
             }
             // The guest retains its own references; ours ends with this read.
             let waker = abi::HostWaker::new(context.waker());
+            // Host state that refuses the guest during this read wakes it again.
+            let _read = wake::ActiveRead::enter(context.waker());
             let bytes = read_bounded(|out, length| unsafe {
                 (artifact.read_wake)(
                     *handle,

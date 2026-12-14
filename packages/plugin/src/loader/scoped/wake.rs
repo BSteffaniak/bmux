@@ -10,9 +10,10 @@
 
 use bmux_plugin_sdk::{PluginError, Result};
 use std::{
+    cell::RefCell,
     cmp::Reverse,
     collections::BinaryHeap,
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
     task::{Poll, Wake, Waker},
     time::Instant,
 };
@@ -93,6 +94,63 @@ impl OperationSignal {
 fn poisoned() -> PluginError {
     PluginError::ServiceProtocol {
         details: "operation signal poisoned".into(),
+    }
+}
+
+thread_local! {
+    /// The observer waker lent to the native `read_wake` running on this thread.
+    static READER: RefCell<Option<Waker>> = const { RefCell::new(None) };
+}
+
+/// A native `read_wake` in progress on this thread: a host refusal the guest
+/// meets during it registers this reader ([`RefusedReaders`]).
+pub(super) struct ActiveRead(Option<Waker>);
+impl ActiveRead {
+    pub(super) fn enter(waker: &Waker) -> Self {
+        Self(READER.with(|reader| reader.replace(Some(waker.clone()))))
+    }
+}
+impl Drop for ActiveRead {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        READER.with(|reader| *reader.borrow_mut() = previous);
+    }
+}
+
+/// Native readers refused by host state, woken once that state clears.
+///
+/// A guest retries a refused terminal step (leaving a callback entry while the
+/// host still holds dependents of it, unsubscribing a cancellation the host is
+/// notifying) only when its operation is read again, and it cannot observe the
+/// host state that refused it: a guest's own progress wakes reach only the
+/// readers it registered itself. So the host registers the reader that met the
+/// refusal and wakes it when the refusing state clears; otherwise a finished
+/// operation stays parked in its terminal drain and is never read again.
+#[derive(Default)]
+pub(super) struct RefusedReaders(Mutex<Vec<Waker>>);
+impl RefusedReaders {
+    /// Whether `refused` holds. If it does, the native reader running on this
+    /// thread is woken by the next [`Self::release`]. Checked under this lock,
+    /// so a state change followed by `release` cannot slip between the check
+    /// and the registration.
+    pub(super) fn refuse_if(&self, refused: impl FnOnce() -> bool) -> bool {
+        let mut readers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !refused() {
+            return false;
+        }
+        if let Some(reader) = READER.with(|reader| reader.borrow().clone())
+            && !readers.iter().any(|known| known.will_wake(&reader))
+        {
+            readers.push(reader);
+        }
+        true
+    }
+    /// The refusing state cleared: wake every reader it refused.
+    pub(super) fn release(&self) {
+        let readers = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        for reader in readers {
+            reader.wake();
+        }
     }
 }
 

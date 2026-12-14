@@ -11,7 +11,10 @@ use bmux_plugin_sdk::callback_execution::{
     PluginCallbackExecutor, PluginCallbackSettlement,
 };
 use bmux_plugin_sdk::definition::PluginResult;
-use std::sync::Weak;
+use std::sync::{
+    Weak,
+    atomic::{AtomicUsize, Ordering},
+};
 
 const MAX_ANCESTORS: usize = 32;
 const MAX_ACCEPTED: usize = 8;
@@ -38,8 +41,20 @@ impl Default for CallbackOwner {
 }
 
 /// Opaque host-owned callback dependency. It cannot be built from resource IDs.
-#[derive(Clone)]
 pub struct CallbackEntryLease(Arc<Entry>);
+impl Clone for CallbackEntryLease {
+    fn clone(&self) -> Self {
+        Self::adopt(Arc::clone(&self.0))
+    }
+}
+impl Drop for CallbackEntryLease {
+    fn drop(&mut self) {
+        // One lease remains: a leave refused while this one lived may succeed.
+        if self.0.leases.fetch_sub(1, Ordering::AcqRel) == 2 {
+            self.0.refused.release();
+        }
+    }
+}
 
 /// Non-owning view of a callback entry. A nested call keeps only this to its
 /// parent, so anything the callee retains after the call cannot keep the
@@ -50,11 +65,15 @@ impl WeakCallbackEntryLease {
     /// The parent entry while it is still running; `None` once it has ended.
     #[must_use]
     pub fn upgrade(&self) -> Option<CallbackEntryLease> {
-        self.0.upgrade().map(CallbackEntryLease)
+        self.0.upgrade().map(CallbackEntryLease::adopt)
     }
 }
 
 impl CallbackEntryLease {
+    fn adopt(entry: Arc<Entry>) -> Self {
+        entry.leases.fetch_add(1, Ordering::AcqRel);
+        Self(entry)
+    }
     /// Observe this entry without extending its admission.
     #[must_use]
     pub fn downgrade(&self) -> WeakCallbackEntryLease {
@@ -89,8 +108,13 @@ impl CallbackEntryLease {
         }
         Ok(())
     }
-    pub(super) fn has_dependents(&self) -> bool {
-        Arc::strong_count(&self.0) > 1
+    /// Whether the author must not leave this entry yet: another lease of
+    /// it (a nested call in flight, say) still lives. A refused native reader
+    /// is woken once that lease is dropped.
+    pub(super) fn refuse_leave(&self) -> bool {
+        self.0
+            .refused
+            .refuse_if(|| self.0.leases.load(Ordering::Acquire) > 1)
     }
     /// Whether this entry was admitted as a same-instance re-entry.
     #[must_use]
@@ -106,6 +130,10 @@ struct Entry {
     // A contract-approved same-instance re-entry: a live ancestor entry of
     // this instance exists, so instance-local admission must not wait.
     reentered: bool,
+    /// Live leases of this entry; more than one means it has dependents.
+    leases: AtomicUsize,
+    /// Native readers whose leave was refused while it had dependents.
+    refused: super::wake::RefusedReaders,
     _admission: AdmissionGuard,
 }
 
@@ -712,7 +740,7 @@ impl CallbackBinding {
             .lock()
             .map_err(|_| super::failure("callback entry poisoned"))?
             .upgrade()
-            .map(CallbackEntryLease)
+            .map(CallbackEntryLease::adopt)
             .ok_or_else(|| super::failure("callback has no live author entry"))
     }
     /// The selected executor and authority for this exact admitted invocation.
@@ -792,6 +820,8 @@ impl CallbackBinding {
             binding: self.clone(),
             parent: self.0.parent.clone(),
             reentered,
+            leases: AtomicUsize::new(1),
+            refused: super::wake::RefusedReaders::default(),
             _admission: admission,
         });
         *active = Arc::downgrade(&entry);

@@ -40,12 +40,17 @@ async fn completed_elsewhere(delay: Duration) {
 
 const DELAY: Duration = Duration::from_millis(60);
 
-/// Released by [`release_held`]: what the `held` operation waits for.
-static HELD: Mutex<(bool, Option<Waker>)> = Mutex::new((false, None));
+/// A gate an operation waits on until the test releases it.
+type Gate = Mutex<(bool, Option<Waker>)>;
 
-fn release_held() {
+/// What the `held` operation waits for.
+static HELD: Gate = Mutex::new((false, None));
+/// What the `depended` operation waits for.
+static DEPENDED: Gate = Mutex::new((false, None));
+
+fn release(gate: &'static Gate) {
     let waker = {
-        let mut held = HELD.lock().unwrap();
+        let mut held = gate.lock().unwrap();
         held.0 = true;
         held.1.take()
     };
@@ -54,9 +59,9 @@ fn release_held() {
     }
 }
 
-async fn held_until_released() {
+async fn held_until_released(gate: &'static Gate) {
     std::future::poll_fn(|cx| {
-        let mut held = HELD.lock().unwrap();
+        let mut held = gate.lock().unwrap();
         if held.0 {
             Poll::Ready(())
         } else {
@@ -115,7 +120,10 @@ impl PluginInstance for Delayed {
                 // Suspends while holding its callback entry.
                 "entered" => within_entry(&call, self.instance, completed_elsewhere(DELAY)).await,
                 // Holds its callback entry until the test releases it.
-                "held" => within_entry(&call, self.instance, held_until_released()).await,
+                "held" => within_entry(&call, self.instance, held_until_released(&HELD)).await,
+                "depended" => {
+                    within_entry(&call, self.instance, held_until_released(&DEPENDED)).await;
+                }
                 _ => completed_elsewhere(DELAY).await,
             }
             Ok(contract.into_bytes())
@@ -451,22 +459,31 @@ async fn observer_racing_a_poll_is_woken_when_the_slot_is_released() {
 /// Start `contract` on a native execution under a root callback binding, so
 /// the guest projects the operation's callback authority.
 fn entered_extension(execution: &Arc<LoadedExecution>, contract: &str) -> u64 {
+    entered_extension_with_binding(execution, contract).0
+}
+
+/// [`entered_extension`], also returning the operation's callback binding.
+fn entered_extension_with_binding(
+    execution: &Arc<LoadedExecution>,
+    contract: &str,
+) -> (u64, CallbackBinding) {
     let invocation = execution.begin_invocation_scope().unwrap();
     let binding = execution
         .bind_root_callback(invocation, bmux_plugin_sdk::ServiceCancellation::new())
         .unwrap();
-    execution
+    let id = execution
         .begin_with_callback_dispatch(
             NativeOperation::Extension {
                 invocation_id: PluginInvocationId::new(),
                 contract: contract.into(),
                 payload: vec![],
             },
-            binding,
+            binding.clone(),
             None,
             None,
         )
-        .unwrap()
+        .unwrap();
+    (id, binding)
 }
 
 /// Observe one operation through its waker.
@@ -523,7 +540,7 @@ async fn native_operation_suspended_inside_its_entry_completes() {
             .unwrap()
             .is_pending()
     );
-    release_held();
+    release(&HELD);
     let outcome = observe_bounded(&execution, held).await;
     assert!(matches!(outcome, NativeOutcome::Bytes(bytes) if bytes == b"held"));
     execution.acknowledge(held).await.unwrap();
@@ -560,5 +577,52 @@ async fn concurrent_native_starts_reach_the_guest_in_identity_order() {
         assert!(matches!(outcome, NativeOutcome::Bytes(bytes) if bytes == b"delayed"));
         execution.acknowledge(id).await.unwrap();
     }
+    retire(execution).await;
+}
+
+/// Counts the wakes of one observer.
+#[derive(Default)]
+struct Wakes(std::sync::atomic::AtomicUsize);
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A host-side dependent of a native operation's callback entry (the lease a
+/// nested host call holds, which can outlive the delivery of its reply)
+/// refuses the guest's terminal leave, so the guest parks the finished
+/// operation in its terminal drain. The guest cannot observe the host
+/// releasing that dependent, so the release must wake the operation's
+/// observer; nothing else ever polls the operation again.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn releasing_a_host_dependent_of_a_finished_entry_wakes_its_observer() {
+    let artifact = load(&native::WAKE).unwrap();
+    let execution = selected_execution(&artifact, &Arc::new(Recorder::default()));
+    activate(&execution).await;
+    let (id, binding) = entered_extension_with_binding(&execution, "depended");
+    let wakes = Arc::new(Wakes::default());
+    let waker = Waker::from(Arc::clone(&wakes));
+    let mut context = Context::from_waker(&waker);
+    // The guest enters its callback entry and suspends inside it.
+    assert!(execution.poll(id, &mut context).unwrap().is_pending());
+    // The host retains the entry, as a nested call in flight does.
+    let dependent = binding.active_entry().unwrap();
+    release(&DEPENDED);
+    // The body finishes and leaves its entry; the host refuses the leave
+    // while its dependent lives, so the operation is parked, not finished.
+    assert!(execution.poll(id, &mut context).unwrap().is_pending());
+    let before = wakes.0.load(Ordering::SeqCst);
+    drop(dependent);
+    assert!(
+        wakes.0.load(Ordering::SeqCst) > before,
+        "releasing the host dependent must wake the parked operation's observer"
+    );
+    let outcome = observe_bounded(&execution, id).await;
+    assert!(matches!(outcome, NativeOutcome::Bytes(bytes) if bytes == b"depended"));
+    execution.acknowledge(id).await.unwrap();
     retire(execution).await;
 }

@@ -7,6 +7,7 @@ use crate::loader::scoped::{
     Result,
     callbacks::{CallbackBinding, CallbackEntryLease},
     failure,
+    wake::RefusedReaders,
 };
 use abi::callback_authority::{NativeCallbackAuthorityV1, NativeCallbackCancelNotifyV1};
 use bmux_plugin_sdk::abi::{self, AbiStatus};
@@ -43,6 +44,8 @@ enum Phase {
 struct Subscription {
     phase: Arc<Mutex<Phase>>,
     stop: Arc<switchy_async::sync::Notify>,
+    /// Native readers whose unsubscribe was refused while notifying.
+    refused: Arc<RefusedReaders>,
 }
 fn owner(handle: u64) -> Result<Arc<Owner>> {
     owners()
@@ -238,7 +241,7 @@ unsafe extern "C" fn leave(handle: u64, lease: u64) -> AbiStatus {
             .entries
             .get(&lease)
             .ok_or_else(|| failure("unknown callback entry lease"))?
-            .has_dependents()
+            .refuse_leave()
         {
             status = abi::BUSY;
             return Ok(());
@@ -285,9 +288,11 @@ unsafe extern "C" fn subscribe_cancel(
         let subscription = Subscription {
             phase: Arc::new(Mutex::new(Phase::Waiting)),
             stop: Arc::new(switchy_async::sync::Notify::new()),
+            refused: Arc::new(RefusedReaders::default()),
         };
         let phase = Arc::clone(&subscription.phase);
         let stop = Arc::clone(&subscription.stop);
+        let refused = Arc::clone(&subscription.refused);
         state.subscriptions.insert(id, subscription);
         unsafe {
             output.write(id);
@@ -322,6 +327,8 @@ unsafe extern "C" fn subscribe_cancel(
                 *phase
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Phase::Done;
+                // An unsubscribe refused meanwhile may now succeed.
+                refused.release();
             }
         }));
         Ok(())
@@ -347,8 +354,11 @@ unsafe extern "C" fn unsubscribe_cancel(handle: u64, subscription: u64) -> AbiSt
             match *phase {
                 // Fenced: the notifier can no longer start the external call.
                 Phase::Waiting => *phase = Phase::Done,
-                // The external call is running; the caller retries.
+                // The external call is running; the reader is woken to
+                // retry once it ends (registered under the phase lock the
+                // notifier ends it under).
                 Phase::Notifying => {
+                    sub.refused.refuse_if(|| true);
                     status = abi::BUSY;
                     return Ok(());
                 }
