@@ -92,6 +92,12 @@ impl FixtureDir {
     pub fn create(name: &str) -> std::io::Result<Self> {
         let root = root();
         sweep_abandoned_once(&root);
+        Self::create_in(&root, name)
+    }
+
+    /// Creates `<root>/<name>` (which must not exist) and takes ownership of it,
+    /// without sweeping `root`.
+    fn create_in(root: &Path, name: &str) -> std::io::Result<Self> {
         let path = root.join(name);
         let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -231,37 +237,75 @@ mod tests {
         format!("bmux-test-tmp-{label}-{}-{nanos}", std::process::id())
     }
 
+    /// A root only this test sweeps.
+    ///
+    /// Other processes sweep the shared [`root`] (every test binary's first fixture
+    /// does), and a peer's sweep holds an abandoned directory's owner lock while it
+    /// decides, so a sweep running alongside it skips that directory and returns
+    /// before the peer removes it. The private root is itself an owned fixture
+    /// directory, so peers leave it, and what it holds, alone until this test ends
+    /// (or sweep it once this process dies).
+    struct PrivateRoot(FixtureDir);
+
+    impl PrivateRoot {
+        fn new(label: &str) -> Self {
+            Self(FixtureDir::create(&unique(label)).unwrap())
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+
+        fn fixture(&self, label: &str) -> FixtureDir {
+            FixtureDir::create_in(self.path(), &unique(label)).unwrap()
+        }
+
+        fn sweep(&self) {
+            sweep_abandoned(self.path());
+        }
+    }
+
+    impl Drop for PrivateRoot {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                self.0.remove().unwrap();
+            }
+        }
+    }
+
     #[test]
     fn a_directory_whose_owner_is_gone_is_swept() {
-        let dir = FixtureDir::create(&unique("gone")).unwrap();
+        let root = PrivateRoot::new("gone");
+        let dir = root.fixture("gone");
         let path = dir.path().to_path_buf();
         drop(dir);
-        sweep_abandoned(&root());
+        root.sweep();
         assert!(!path.exists());
     }
 
     #[test]
     fn a_directory_still_owned_is_not_swept() {
-        let dir = FixtureDir::create(&unique("owned")).unwrap();
-        sweep_abandoned(&root());
+        let root = PrivateRoot::new("owned");
+        let dir = root.fixture("owned");
+        root.sweep();
         assert!(dir.path().exists());
-        std::fs::remove_dir_all(dir.path()).unwrap();
     }
 
     #[test]
     fn a_kept_directory_is_not_swept() {
-        let dir = FixtureDir::create(&unique("kept")).unwrap();
+        let root = PrivateRoot::new("kept");
+        let dir = root.fixture("kept");
         dir.keep().unwrap();
         let path = dir.path().to_path_buf();
         drop(dir);
-        sweep_abandoned(&root());
+        root.sweep();
         assert!(path.exists());
-        std::fs::remove_dir_all(&path).unwrap();
     }
 
     #[test]
     fn a_directory_whose_fence_is_held_is_swept_only_once_it_is_free() {
-        let dir = FixtureDir::create(&unique("fenced")).unwrap();
+        let root = PrivateRoot::new("fenced");
+        let dir = root.fixture("fenced");
         std::fs::create_dir(dir.path().join("runtime")).unwrap();
         let fence_path = dir.path().join("runtime/server.lock");
         let server = std::fs::File::create(&fence_path).unwrap();
@@ -270,11 +314,11 @@ mod tests {
         let path = dir.path().to_path_buf();
         drop(dir);
 
-        sweep_abandoned(&root());
+        root.sweep();
         assert!(path.exists(), "a held fence keeps the directory");
 
         drop(server);
-        sweep_abandoned(&root());
+        root.sweep();
         assert!(!path.exists());
     }
 
@@ -282,7 +326,8 @@ mod tests {
     #[test]
     fn a_removal_that_fails_partway_keeps_the_directory_sweepable() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = FixtureDir::create(&unique("partial")).unwrap();
+        let root = PrivateRoot::new("partial");
+        let dir = root.fixture("partial");
         // A subdirectory whose entries cannot be unlinked, as when a straggling
         // process keeps writing into the fixture while it is removed.
         let stuck = dir.path().join("stuck");
@@ -299,13 +344,14 @@ mod tests {
         std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = dir.path().to_path_buf();
         drop(dir);
-        sweep_abandoned(&root());
+        root.sweep();
         assert!(!path.exists());
     }
 
     #[test]
     fn remove_deletes_the_whole_directory() {
-        let dir = FixtureDir::create(&unique("remove")).unwrap();
+        let root = PrivateRoot::new("remove");
+        let dir = root.fixture("remove");
         std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
         std::fs::write(dir.path().join("a/b/file"), b"").unwrap();
         dir.fence("a/b/file").unwrap();
@@ -315,10 +361,10 @@ mod tests {
 
     #[test]
     fn a_directory_without_an_owner_file_is_not_swept() {
-        let path = root().join(unique("foreign"));
+        let root = PrivateRoot::new("foreign");
+        let path = root.path().join(unique("foreign"));
         std::fs::create_dir(&path).unwrap();
-        sweep_abandoned(&root());
+        root.sweep();
         assert!(path.exists());
-        std::fs::remove_dir_all(&path).unwrap();
     }
 }
