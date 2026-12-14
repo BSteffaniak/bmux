@@ -16,8 +16,10 @@ on:
         type: string
         required: false
 
+# Read-only by default; only the jobs that publish to the GitHub release get
+# `contents: write`, and they hold no other secrets.
 permissions:
-  contents: write
+  contents: read
 
 # Serialize publication so the existing-release gate cannot race another run.
 concurrency:
@@ -36,7 +38,7 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Resolve immutable release metadata once
         id: meta
         env:
@@ -61,9 +63,11 @@ jobs:
   # packages.bmux.dev (see the [dist] section of clippier.toml).
   dist:
     needs: [rust-version, release-metadata]
-    uses: MoosicBox/MoosicBox/.github/workflows/clippier-dist.yml@master
+    # Pinned: this workflow receives the release secrets. Keep clippier-ref equal to
+    # the commit in `uses:` when bumping either (Dependabot updates only `uses:`).
+    uses: MoosicBox/MoosicBox/.github/workflows/clippier-dist.yml@d4719e5710b2055f1a314aa4d843990bc22698b9 # master as of 2026-12-14
     with:
-      clippier-ref: master
+      clippier-ref: d4719e5710b2055f1a314aa4d843990bc22698b9
       product: bmux
       tag: ${{ needs.release-metadata.outputs.tag }}
       channel: ${{ needs.release-metadata.outputs.channel }}
@@ -95,13 +99,13 @@ jobs:
       BMUX_WEB_RELEASE_TAG: ${{ needs.release-metadata.outputs.tag }}
       BMUX_WEB_ASSET_OUTPUT: ${{ github.workspace }}/target/release-web-assets
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v31
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - name: Build browser WASM once with locked Nix and matching bindgen
         run: nix develop --command bash scripts/build-web-renderer.sh
       - name: Package exact renderer inputs and checksums
         run: nix develop --command python3 scripts/package-web-assets.py --assets "$BMUX_WEB_ASSET_OUTPUT" --output web-release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: web-assets
           path: web-release/*
@@ -113,7 +117,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The version code counts commits, so later releases always update earlier ones.
           fetch-depth: 0
@@ -124,7 +128,7 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -142,29 +146,33 @@ jobs:
         env:
           BMUX_ANDROID_KEYSTORE: ${{ runner.temp }}/release.jks
           BMUX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.BMUX_ANDROID_KEYSTORE_PASSWORD }}
-        run: scripts/android.sh release-apk --version '${{ needs.release-metadata.outputs.version }}' dist
+          RELEASE_VERSION: ${{ needs.release-metadata.outputs.version }}
+        run: scripts/android.sh release-apk --version "$RELEASE_VERSION" dist
 
       - name: Remove the signing key
         if: always()
         shell: bash
         run: rm -f "$RUNNER_TEMP/release.jks"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android-apk
           path: dist/bmux-android-*.apk
           if-no-files-found: error
 
   # The web renderer assets and the Android app join the release the dist
-  # workflow created.
+  # workflow created. This job writes to the release, so it holds no secret
+  # but the job's own GITHUB_TOKEN.
   release-extras:
     name: Add the web assets and Android app to the release
     runs-on: ubuntu-latest
     needs: [dist, build-web-assets, build-android, release-metadata]
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: "{web-assets,android-apk}"
           path: extras
@@ -188,22 +196,56 @@ jobs:
           TAG: ${{ needs.release-metadata.outputs.tag }}
         run: scripts/android-release-qr.sh "$TAG"
 
-      - name: Export the public repository signing key to R2
-        env:
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
-          AWS_REGION: auto
-          R2_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_ENDPOINT }}
-          R2_BUCKET: ${{ secrets.CLOUDFLARE_R2_BUCKET }}
+  # Publishes the apt/rpm repository's public key. The private key and the R2
+  # credentials live only in this job, which runs no third-party action and no
+  # repository code: only the runner's gpg and a version-pinned AWS CLI, called
+  # by absolute path.
+  publish-signing-key:
+    name: Publish the repository signing key
+    runs-on: ubuntu-latest
+    needs: [dist]
+    permissions: {}
+    env:
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      AWS_REGION: auto
+      R2_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.CLOUDFLARE_R2_BUCKET }}
+      AWSCLI_VERSION: "1.46.3"
+    steps:
+      - name: Import the key and export its public half
+        id: key
         shell: bash
         run: |
-          if [ -z "$GPG_PRIVATE_KEY" ] || [ -z "$GPG_KEY_ID" ]; then exit 0; fi
-          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          if [ -z "$GPG_PRIVATE_KEY" ] && [ -z "$GPG_KEY_ID" ]; then
+            echo "No repository signing key is configured; nothing to publish."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Half a configuration is a mistake, not an opt-out.
+          [ -n "$GPG_PRIVATE_KEY" ] || { echo "GPG_KEY_ID is set but GPG_PRIVATE_KEY is not" >&2; exit 1; }
+          [ -n "$GPG_KEY_ID" ] || { echo "GPG_PRIVATE_KEY is set but GPG_KEY_ID is not" >&2; exit 1; }
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          printf '%s' "$GPG_PRIVATE_KEY" | /usr/bin/gpg --batch --import
+          /usr/bin/gpg --batch --list-secret-keys "$GPG_KEY_ID" >/dev/null ||
+            { echo "GPG_PRIVATE_KEY does not contain the secret key GPG_KEY_ID names" >&2; exit 1; }
           mkdir -p keys
-          gpg --batch --yes --armor --export "$GPG_KEY_ID" > keys/bmux-packages.asc
-          gpg --batch --yes --fingerprint "$GPG_KEY_ID" > keys/bmux-packages-fingerprint.txt
-          python -m pip install --user awscli
-          export PATH="$HOME/.local/bin:$PATH"
-          aws --endpoint-url "$R2_ENDPOINT" s3 cp keys "s3://$R2_BUCKET/keys" --recursive
+          /usr/bin/gpg --batch --yes --armor --export "$GPG_KEY_ID" > keys/bmux-packages.asc
+          /usr/bin/gpg --batch --yes --fingerprint "$GPG_KEY_ID" > keys/bmux-packages-fingerprint.txt
+          test -s keys/bmux-packages.asc || { echo "exporting the public key failed" >&2; exit 1; }
+          /usr/bin/gpgconf --kill gpg-agent || true
+          rm -rf "$GNUPGHOME"
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the public key to R2
+        if: steps.key.outputs.configured == 'true'
+        shell: bash
+        run: |
+          # A pinned AWS CLI from wheels only (no build scripts), in its own venv,
+          # run by absolute path so nothing on PATH can stand in for it.
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/awscli"
+          "$RUNNER_TEMP/awscli/bin/python" -m pip install --quiet --only-binary=:all: "awscli==$AWSCLI_VERSION"
+          "$RUNNER_TEMP/awscli/bin/aws" --endpoint-url "$R2_ENDPOINT" s3 cp keys "s3://$R2_BUCKET/keys" --recursive

@@ -1,0 +1,11 @@
+# Workflow actions are pinned by commit SHA (with the version in a comment);
+# Dependabot proposes the bumps so the pins do not go stale.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
