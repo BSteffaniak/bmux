@@ -122,6 +122,35 @@ pub fn label(name: &str) -> String {
         .join("-")
 }
 
+/// `@strict` of a record, which WIT has no form for.
+fn record_attribute_docs(out: &mut String, strict: bool) {
+    if strict {
+        out.push_str("    /// Strict: self-describing encodings refuse unknown fields.\n");
+    }
+}
+
+/// `@strict` and `@tag` of a variant, which WIT has no form for.
+fn variant_attribute_docs(out: &mut String, strict: bool, tagging: Option<&crate::ir::Tagging>) {
+    if strict {
+        out.push_str("    /// Strict: self-describing encodings refuse unknown payload fields.\n");
+    }
+    match tagging {
+        None => {}
+        Some(crate::ir::Tagging::Internal { tag }) => {
+            let _ = writeln!(
+                out,
+                "    /// Self-describing encodings tag cases internally by field `{tag}`."
+            );
+        }
+        Some(crate::ir::Tagging::Adjacent { tag, content }) => {
+            let _ = writeln!(
+                out,
+                "    /// Self-describing encodings tag cases by field `{tag}`, payload in `{content}`."
+            );
+        }
+    }
+}
+
 /// A literal in BPDL spelling.
 fn literal_text(value: &crate::ir::Literal) -> String {
     use crate::ir::Literal;
@@ -643,11 +672,7 @@ impl<'a> InterfaceLowering<'a> {
         gates(out, "    ", &def.stability);
         match &def.kind {
             TypeDefKind::Record { fields, strict } => {
-                if *strict {
-                    out.push_str(
-                        "    /// Strict: self-describing encodings refuse unknown fields.\n",
-                    );
-                }
+                record_attribute_docs(out, *strict);
                 if fields.is_empty() {
                     // WIT records need a field; an empty record carries no data.
                     let _ = writeln!(out, "    type {name} = tuple<>;");
@@ -662,26 +687,7 @@ impl<'a> InterfaceLowering<'a> {
                 strict,
                 tagging,
             } => {
-                if *strict {
-                    out.push_str(
-                        "    /// Strict: self-describing encodings refuse unknown payload fields.\n",
-                    );
-                }
-                match tagging {
-                    None => {}
-                    Some(crate::ir::Tagging::Internal { tag }) => {
-                        let _ = writeln!(
-                            out,
-                            "    /// Self-describing encodings tag cases internally by field `{tag}`."
-                        );
-                    }
-                    Some(crate::ir::Tagging::Adjacent { tag, content }) => {
-                        let _ = writeln!(
-                            out,
-                            "    /// Self-describing encodings tag cases by field `{tag}`, payload in `{content}`."
-                        );
-                    }
-                }
+                variant_attribute_docs(out, *strict, tagging.as_ref());
                 let mut lines = Vec::new();
                 let mut payloads = String::new();
                 for case in cases {
@@ -865,10 +871,10 @@ impl<'a> InterfaceLowering<'a> {
                 Primitive::F32 => "f32".to_string(),
                 Primitive::F64 => "f64".to_string(),
                 Primitive::Char => "char".to_string(),
-                Primitive::String => "string".to_string(),
+                // `json` travels as its JSON text.
+                Primitive::String | Primitive::Json => "string".to_string(),
                 Primitive::Bytes => "list<u8>".to_string(),
                 Primitive::Uuid => "tuple<u64, u64>".to_string(),
-                Primitive::Json => "string".to_string(),
             },
             Type::Unit => "tuple<>".to_string(),
             Type::Option(inner) => format!("option<{}>", self.ty(inner)?),

@@ -719,6 +719,16 @@ fn literal(value: &ast::Literal) -> Literal {
     }
 }
 
+fn tagging(value: &ast::VariantTagging) -> Tagging {
+    match value {
+        ast::VariantTagging::Internal { tag } => Tagging::Internal { tag: tag.clone() },
+        ast::VariantTagging::Adjacent { tag, content } => Tagging::Adjacent {
+            tag: tag.clone(),
+            content: content.clone(),
+        },
+    }
+}
+
 fn interface_ref(reference: &ast::InterfaceRef) -> InterfaceRef {
     InterfaceRef {
         import: reference.alias.clone(),
@@ -903,15 +913,7 @@ impl Lowering<'_> {
                         })
                         .collect(),
                     strict: variant.strict,
-                    tagging: variant.tagging.as_ref().map(|tagging| match tagging {
-                        ast::VariantTagging::Internal { tag } => {
-                            Tagging::Internal { tag: tag.clone() }
-                        }
-                        ast::VariantTagging::Adjacent { tag, content } => Tagging::Adjacent {
-                            tag: tag.clone(),
-                            content: content.clone(),
-                        },
-                    }),
+                    tagging: variant.tagging.as_ref().map(tagging),
                 },
             }),
             InterfaceItem::Enum(enumeration) => Item::Type(TypeDef {
