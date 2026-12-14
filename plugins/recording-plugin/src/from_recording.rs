@@ -52,6 +52,12 @@ const OUTPUT_QUIESCENT_NS: u64 = 300_000_000; // 300ms
 // Pane state tracker
 // ---------------------------------------------------------------------------
 
+/// A recorded service request's arguments: the typed-stable service frame
+/// clients send.
+fn recorded_args<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Option<T> {
+    bmux_plugin_sdk::decode_service_message(payload).ok()
+}
+
 /// Tracks pane lifecycle and focus state from the recording event stream.
 struct RecordingStateTracker {
     /// Map from pane UUID to its stable index in the layout order.
@@ -469,7 +475,7 @@ fn request_to_dsl(
                 struct NewSessionArgs {
                     name: Option<String>,
                 }
-                if let Ok(args) = bmux_codec::from_positional_bytes::<NewSessionArgs>(payload) {
+                if let Some(args) = recorded_args::<NewSessionArgs>(payload) {
                     *has_session = true;
                     return RequestDslResult::Line(args.name.map_or_else(
                         || "new-session".to_string(),
@@ -488,7 +494,7 @@ fn request_to_dsl(
                     #[serde(default)]
                     name: Option<String>,
                 }
-                if let Ok(args) = bmux_codec::from_positional_bytes::<KillSessionArgs>(payload)
+                if let Some(args) = recorded_args::<KillSessionArgs>(payload)
                     && let Some(name) = args.selector.name
                 {
                     return RequestDslResult::Line(format!("kill-session name='{name}'"));
@@ -517,8 +523,7 @@ fn request_to_dsl(
                             #[serde(rename = "cell_pixel_h")]
                             _cell_pixel_h: u16,
                         }
-                        if let Ok(args) = bmux_codec::from_positional_bytes::<ViewportArgs>(payload)
-                        {
+                        if let Some(args) = recorded_args::<ViewportArgs>(payload) {
                             return RequestDslResult::Line(format!(
                                 "resize-viewport cols={} rows={}",
                                 args.cols, args.rows
@@ -532,7 +537,7 @@ fn request_to_dsl(
                             _session_id: Uuid,
                             data: Vec<u8>,
                         }
-                        if let Ok(args) = bmux_codec::from_positional_bytes::<InputArgs>(payload) {
+                        if let Some(args) = recorded_args::<InputArgs>(payload) {
                             if args.data.is_empty() || !*has_session {
                                 return RequestDslResult::Skip;
                             }

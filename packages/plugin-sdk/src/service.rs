@@ -756,10 +756,6 @@ impl ServiceResponse {
 
 /// Serialize a service message using canonical typed-stable `bmux_codec` bytes.
 ///
-/// Legacy positional bytes are accepted by [`decode_service_message`] for
-/// migration compatibility, but new service messages are always encoded with
-/// the typed-stable codec.
-///
 /// # Errors
 ///
 /// Returns [`PluginError::ServiceProtocol`] if serialization fails.
@@ -780,9 +776,9 @@ where
 
 /// Deserialize a service message from canonical typed-stable `bmux_codec` bytes.
 ///
-/// Legacy positional `bmux_codec` bytes are decoded as a migration
-/// compatibility fallback so old in-repo fixtures and plugins can be migrated
-/// without a second public transport API.
+/// A typed-stable decode failure is final: there is no fallback to another
+/// encoding, so a payload a type refuses (a `@strict` record's unknown field,
+/// a missing required field) can never be accepted some other way.
 ///
 /// # Errors
 ///
@@ -793,16 +789,10 @@ where
 {
     let timing_enabled = PhaseChannel::Service.enabled();
     let started_at = timing_enabled.then(Instant::now);
-    let result = match bmux_codec::from_typed_bytes(payload) {
-        Ok(message) => Ok(message),
-        Err(typed_error) => bmux_codec::from_positional_bytes(payload).map_err(|positional_error| {
-            PluginError::ServiceProtocol {
-                details: format!(
-                    "typed-stable decode failed: {typed_error}; legacy positional decode failed: {positional_error}",
-                ),
-            }
-        }),
-    };
+    let result =
+        bmux_codec::from_typed_bytes(payload).map_err(|error| PluginError::ServiceProtocol {
+            details: format!("typed-stable decode failed: {error}"),
+        });
     if let Some(started_at) = started_at {
         let total_us = started_at.elapsed().as_micros();
         let payload = PhasePayload::new("typed_service.message_decode")
@@ -909,33 +899,7 @@ pub fn decode_service_envelope_with_invocation_id<T>(
 where
     T: DeserializeOwned,
 {
-    let envelope = match decode_service_message::<ServiceEnvelope>(payload) {
-        Ok(envelope) => envelope,
-        Err(current_error) => {
-            #[derive(Deserialize)]
-            struct LegacyServiceEnvelope {
-                version: ServiceProtocolVersion,
-                request_id: u64,
-                kind: ServiceEnvelopeKind,
-                #[serde(with = "bmux_codec::serde_bytes_vec")]
-                payload: Vec<u8>,
-            }
-
-            let legacy: LegacyServiceEnvelope = bmux_codec::from_positional_bytes(payload)
-                .map_err(|legacy_error| PluginError::ServiceProtocol {
-                    details: format!(
-                        "current envelope decode failed: {current_error}; legacy envelope decode failed: {legacy_error}",
-                    ),
-                })?;
-            ServiceEnvelope {
-                version: legacy.version,
-                invocation_id: PluginInvocationId::new(),
-                request_id: legacy.request_id,
-                kind: legacy.kind,
-                payload: legacy.payload,
-            }
-        }
-    };
+    let envelope = decode_service_message::<ServiceEnvelope>(payload)?;
     if envelope.version != ServiceProtocolVersion::current() {
         return Err(PluginError::ServiceProtocol {
             details: format!(
@@ -1107,11 +1071,14 @@ mod tests {
     }
 
     #[test]
-    fn legacy_positional_response_message_still_decodes() {
-        let legacy_bytes = [3, 1, 2, 3, 0];
-        let decoded: ServiceResponse = decode_service_message(&legacy_bytes)
-            .expect("legacy positional service response should decode");
-        assert_eq!(decoded, ServiceResponse::ok(vec![1, 2, 3]));
+    fn positional_service_messages_are_refused() {
+        // A positional frame of a valid response: no fallback reads it.
+        let positional = [3, 1, 2, 3, 0];
+        assert_eq!(
+            bmux_codec::from_positional_bytes::<ServiceResponse>(&positional).unwrap(),
+            ServiceResponse::ok(vec![1, 2, 3])
+        );
+        assert!(decode_service_message::<ServiceResponse>(&positional).is_err());
     }
 
     #[test]
@@ -1244,13 +1211,12 @@ mod tests {
     }
 
     #[test]
-    fn legacy_positional_response_envelope_still_decodes() {
-        let legacy_bytes = [1, 99, 1, 5, 3, 7, 8, 9, 0];
-        let (request_id, decoded): (u64, ServiceResponse) =
-            decode_service_envelope(&legacy_bytes, ServiceEnvelopeKind::Response)
-                .expect("legacy positional response envelope should decode");
-        assert_eq!(request_id, 99);
-        assert_eq!(decoded, ServiceResponse::ok(vec![7, 8, 9]));
+    fn positional_response_envelopes_are_refused() {
+        let positional = [1, 99, 1, 5, 3, 7, 8, 9, 0];
+        assert!(
+            decode_service_envelope::<ServiceResponse>(&positional, ServiceEnvelopeKind::Response)
+                .is_err()
+        );
     }
 
     #[test]

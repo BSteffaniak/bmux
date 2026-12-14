@@ -18,6 +18,7 @@ use counter_notes::v1::{Anchor, Client, Filed, Note};
 use serde::Serialize;
 
 type Annotate = counter_notes::client::AnnotateEndpoint;
+type Relabel = counter_notes::client::RelabelEndpoint;
 
 /// The generated `annotate` route, with a request shape of the test's choosing.
 struct Raw<T>(PhantomData<T>);
@@ -32,6 +33,40 @@ impl<T: Serialize + Sync> TypedServiceEndpoint for Raw<T> {
         <Annotate as TypedServiceEndpoint>::INTERFACE_ID;
     const SERVICE_CONTRACT: &'static [u8] = <Annotate as TypedServiceEndpoint>::SERVICE_CONTRACT;
     const OPERATION: bmux_plugin_sdk::OperationId = <Annotate as TypedServiceEndpoint>::OPERATION;
+}
+
+/// `relabel`'s parameters as a writer that names its fields differently
+/// would send them.
+#[derive(Serialize)]
+struct RenamedChange {
+    smuggled: u64,
+    unknown: Vec<String>,
+}
+
+/// Send `payload` (already encoded, in whatever representation) to
+/// `relabel` through the host's checked-frame route.
+async fn relabel_raw(host: &TestHost, payload: &[u8]) -> Result<u64, String> {
+    use bmux_plugin_sdk::TypedDispatchClient as _;
+    let checked = bmux_plugin_sdk::service_contract::encode(
+        <Relabel as TypedServiceEndpoint>::INTERFACE_ID.as_str(),
+        <Relabel as TypedServiceEndpoint>::SERVICE_CONTRACT,
+        payload,
+    )
+    .unwrap();
+    let response = host
+        .services()
+        .invoke_service_raw(
+            <Relabel as TypedServiceEndpoint>::CAPABILITY.as_str(),
+            <Relabel as TypedServiceEndpoint>::KIND,
+            <Relabel as TypedServiceEndpoint>::INTERFACE_ID.as_str(),
+            <Relabel as TypedServiceEndpoint>::OPERATION.as_str(),
+            checked,
+        )
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    let accepted = bmux_plugin_sdk::service_contract::decode_response(&response)
+        .map_err(|error| error.to_string())?;
+    bmux_plugin_sdk::decode_service_message(accepted).map_err(|error| error.to_string())
 }
 
 #[derive(Serialize)]
@@ -233,6 +268,38 @@ async fn contract(mode: Mode) -> author::Result<()> {
     .await
     .expect_err("an unknown anchor field is refused");
     assert!(refused.contains("unknown field `smuggled`"), "{refused}");
+
+    // Typed-stable is the only representation a provider reads. A
+    // positional frame whose fields have names the strict record does not
+    // declare is a valid positional encoding of the request, so a decoder
+    // that fell back to positional bytes would accept it; it is refused.
+    let typed = bmux_plugin_sdk::encode_service_message(&counter_notes::client::RelabelRequest {
+        change: counter_notes::v1::LabelChange {
+            id: 1,
+            add: vec!["x".into(), "y".into()],
+        },
+    })
+    .unwrap();
+    assert_eq!(relabel_raw(&host, &typed).await, Ok(2));
+    let positional = bmux_plugin_sdk::codec::to_positional_vec(&Params {
+        note: RenamedChange {
+            smuggled: 1,
+            unknown: vec!["x".into()],
+        },
+    })
+    .unwrap();
+    assert!(
+        bmux_plugin_sdk::codec::from_positional_bytes::<counter_notes::client::RelabelRequest>(
+            &positional
+        )
+        .is_ok(),
+        "the positional frame decodes positionally"
+    );
+    let refused = relabel_raw(&host, &positional)
+        .await
+        .expect_err("a positional frame is refused");
+    assert!(refused.contains("typed-stable decode failed"), "{refused}");
+    assert!(!refused.contains("positional"), "{refused}");
 
     // Refused notes were never filed: ids continue from the accepted ones.
     let Filed::Stored { id, .. } = host.remote::<Client>().annotate(note).await? else {

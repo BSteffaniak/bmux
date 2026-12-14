@@ -1163,7 +1163,10 @@ messages.
 - transport marker: `BMUXPRC1`
 - frame layout: `<magic><u32_be_payload_len><payload_bytes>`
 - payload encoding: service codec message
-  (`encode_service_message` / `decode_service_message`)
+  (`encode_service_message` / `decode_service_message`): typed-stable
+  `bmux_codec`, the only encoding the host reads; responses echo the
+  request's `invocation_id`. `packages/plugin-ui-python/bmux_ui/codec.py` and
+  the Node and Python examples encode it by hand.
 - protocol version field in request/response envelopes: `1`
 
 Environment passed to the process runtime:

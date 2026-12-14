@@ -15,11 +15,6 @@ function encodeU32Leb128(value) {
   return Buffer.from(out);
 }
 
-function encodeI32ZigZag(value) {
-  const zigzag = ((value << 1) ^ (value >> 31)) >>> 0;
-  return encodeU32Leb128(zigzag);
-}
-
 function decodeU32Leb128(buffer, offset = 0) {
   let result = 0;
   let shift = 0;
@@ -44,6 +39,42 @@ function encodeString(value) {
   return Buffer.concat([encodeU32Leb128(bytes.length), bytes]);
 }
 
+// Typed-stable service-codec values: every value starts with a type tag,
+// integers are LEB128 varints (signed ones zigzag-encoded), strings are
+// length-prefixed, and a struct variant is NAMED_VARIANT, its name, its field
+// count, then (field name, value) pairs.
+const I32 = 4;
+const U16 = 7;
+const STRING = 13;
+const NONE = 15;
+const SOME = 16;
+const NAMED_VARIANT = 21;
+const PROTOCOL_VERSION = 1;
+
+function tagged(tag, ...parts) {
+  return Buffer.concat([Buffer.from([tag]), ...parts]);
+}
+
+function i32(value) {
+  return tagged(I32, encodeU32Leb128(((value << 1) ^ (value >> 31)) >>> 0));
+}
+
+function u16(value) {
+  return tagged(U16, encodeU32Leb128(value));
+}
+
+function string(value) {
+  return tagged(STRING, encodeString(value));
+}
+
+function structVariant(name, fields) {
+  const parts = [Buffer.from([NAMED_VARIANT]), encodeString(name), encodeU32Leb128(fields.length)];
+  for (const [field, value] of fields) {
+    parts.push(encodeString(field), value);
+  }
+  return Buffer.concat(parts);
+}
+
 function encodeFrame(payloadBuffer) {
   const len = Buffer.alloc(4);
   len.writeUInt32BE(payloadBuffer.length, 0);
@@ -66,38 +97,74 @@ function decodeFrame(buffer) {
   return buffer.subarray(start, end);
 }
 
-function encodeCommandSuccessResponse() {
-  // ProcessInvocationResponse::Command {
-  //   protocol_version: 1,
-  //   status: 0,
-  //   outcome: Some(PluginCommandOutcome { effects: [] }),
-  // }
-  return Buffer.from([0x00, 0x01, 0x00, 0x01, 0x00]);
-}
-
-function encodeErrorResponse(details, statusCode) {
-  // ProcessInvocationResponse::Error variant index = 4.
-  return Buffer.concat([
-    encodeU32Leb128(4),
-    encodeU32Leb128(1),
-    encodeString(details),
-    Buffer.from([0x01]),
-    encodeI32ZigZag(statusCode),
+function encodeCommandSuccessResponse(invocationId) {
+  // ProcessInvocationResponse::Command { protocol_version, invocation_id,
+  //   status: 0, outcome: None }
+  return structVariant("Command", [
+    ["protocol_version", u16(PROTOCOL_VERSION)],
+    ["invocation_id", string(invocationId)],
+    ["status", i32(0)],
+    ["outcome", Buffer.from([NONE])],
   ]);
 }
 
+function encodeErrorResponse(invocationId, details, statusCode) {
+  // ProcessInvocationResponse::Error { protocol_version, invocation_id,
+  //   details, status }
+  return structVariant("Error", [
+    ["protocol_version", u16(PROTOCOL_VERSION)],
+    [
+      "invocation_id",
+      invocationId === null ? Buffer.from([NONE]) : tagged(SOME, string(invocationId)),
+    ],
+    ["details", string(details)],
+    ["status", tagged(SOME, i32(statusCode))],
+  ]);
+}
+
+function readRawString(buffer, offset) {
+  const { value: length, nextOffset } = decodeU32Leb128(buffer, offset);
+  if (nextOffset + length > buffer.length) {
+    throw new Error("truncated string");
+  }
+  return {
+    value: buffer.toString("utf8", nextOffset, nextOffset + length),
+    next: nextOffset + length,
+  };
+}
+
+// The request's variant name and invocation id: a request is a struct variant
+// whose first fields are `protocol_version` (u16) and `invocation_id` (string).
+function requestHeader(payload) {
+  if (payload[0] !== NAMED_VARIANT) {
+    throw new Error("not a process invocation request");
+  }
+  const variant = readRawString(payload, 1);
+  let at = decodeU32Leb128(payload, variant.next).nextOffset;
+  let field = readRawString(payload, at);
+  if (field.value !== "protocol_version" || payload[field.next] !== U16) {
+    throw new Error("unexpected request header");
+  }
+  at = decodeU32Leb128(payload, field.next + 1).nextOffset;
+  field = readRawString(payload, at);
+  if (field.value !== "invocation_id" || payload[field.next] !== STRING) {
+    throw new Error("unexpected request header");
+  }
+  return { variant: variant.value, invocationId: readRawString(payload, field.next + 1).value };
+}
+
 function handleRequest(decodedPayload) {
-  let requestVariant;
+  let header;
   try {
-    requestVariant = decodeU32Leb128(decodedPayload, 0).value;
+    header = requestHeader(decodedPayload);
   } catch {
-    return encodeErrorResponse("invalid BMUX service-codec request payload", 2);
+    return encodeErrorResponse(null, "invalid BMUX service-codec request payload", 2);
   }
 
-  if (requestVariant === 0) {
-    return encodeCommandSuccessResponse();
+  if (header.variant === "Command") {
+    return encodeCommandSuccessResponse(header.invocationId);
   }
-  return encodeErrorResponse("unsupported request kind in node example", 2);
+  return encodeErrorResponse(header.invocationId, "unsupported request kind in node example", 2);
 }
 
 const chunks = [];

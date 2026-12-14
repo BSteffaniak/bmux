@@ -71,6 +71,18 @@ interface counter-notes {
 
     /// File a note on the counter.
     command annotate(note: note) -> filed;
+
+    /// Labels to add to a filed note. Strict and without `json`, so its
+    /// positional encoding is a valid positional frame too: the strict
+    /// decode must be the only one a provider tries.
+    @strict
+    record label-change {
+        id: u64,
+        add: list<string>,
+    }
+
+    /// Add labels to a filed note; returns how many were added.
+    command relabel(change: label-change) -> u64;
 }
 
 /// Retained counter changes.

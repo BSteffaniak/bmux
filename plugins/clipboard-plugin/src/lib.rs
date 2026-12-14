@@ -287,6 +287,7 @@ mod wire_tests {
     #[derive(Serialize)]
     struct CoreRemotePayloadV1 {
         mime: String,
+        #[serde(with = "bmux_codec::serde_bytes_vec")]
         bytes: Vec<u8>,
         text: Option<String>,
     }
@@ -294,6 +295,7 @@ mod wire_tests {
     #[derive(Serialize)]
     struct CoreRemotePayloadV2 {
         mime: String,
+        #[serde(with = "bmux_codec::serde_bytes_vec")]
         bytes: Vec<u8>,
         text: Option<String>,
         source: String,
@@ -339,7 +341,7 @@ mod wire_tests {
             text: None,
         };
         let request: clipboard_remote_sync_v1::client::MaterializePayloadRequest =
-            decode_service_message(&bmux_codec::to_positional_vec(&v1).unwrap()).unwrap();
+            decode_service_message(&encode_service_message(&v1).unwrap()).unwrap();
         assert_eq!(
             (
                 request.mime.as_str(),
@@ -357,7 +359,7 @@ mod wire_tests {
             attempts: "1".into(),
         };
         let request: clipboard_remote_sync_v2::client::MaterializePayloadRequest =
-            decode_service_message(&bmux_codec::to_positional_vec(&v2).unwrap()).unwrap();
+            decode_service_message(&encode_service_message(&v2).unwrap()).unwrap();
         assert_eq!(request.source, "osc52");
         assert_eq!(request.attempts, "1");
         assert_eq!(request.text.as_deref(), Some("x"));

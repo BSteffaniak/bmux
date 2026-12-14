@@ -2723,11 +2723,12 @@ async fn typed_runtime_appearance_service<Request>(
 where
     Request: serde::Serialize + Sync,
 {
-    let payload =
-        bmux_codec::to_positional_vec(request).map_err(|error| ClientError::ServerError {
+    let payload = bmux_plugin_sdk::encode_service_message(request).map_err(|error| {
+        ClientError::ServerError {
             code: bmux_ipc::ErrorCode::Internal,
             message: format!("encoding {operation} args: {error}"),
-        })?;
+        }
+    })?;
     let checked = bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(client);
     let payload = if checked {
         #[cfg(feature = "bundled-plugin-theme")]
@@ -17845,6 +17846,7 @@ pub fn attach_view_event_matches_target(
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct ClipboardRemotePayloadV1Request {
     mime: String,
+    #[serde(with = "bmux_codec::serde_bytes_vec")]
     bytes: Vec<u8>,
     text: Option<String>,
 }
@@ -17852,6 +17854,7 @@ struct ClipboardRemotePayloadV1Request {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct ClipboardRemotePayloadV2Request {
     mime: String,
+    #[serde(with = "bmux_codec::serde_bytes_vec")]
     bytes: Vec<u8>,
     text: Option<String>,
     source: String,
@@ -18134,8 +18137,8 @@ async fn complete_remote_clipboard_sync_in_span(
         protocol = "v2",
         "remote clipboard materialization invoke started"
     );
-    let v2_payload =
-        bmux_codec::to_positional_vec(&request_v2).context("encoding clipboard sync v2 payload")?;
+    let v2_payload = bmux_plugin_sdk::encode_service_message(&request_v2)
+        .context("encoding clipboard sync v2 payload")?;
     let v2_future = client.invoke_service_raw(
         "bmux.clipboard.remote_sync",
         InvokeServiceKind::Command,
@@ -18153,7 +18156,7 @@ async fn complete_remote_clipboard_sync_in_span(
     let (protocol, path, clipboard_written, warning) = match v2_result {
         Ok(response_bytes) => {
             let response: ClipboardRemoteMaterializeV2Response =
-                bmux_codec::from_positional_bytes(&response_bytes)
+                bmux_plugin_sdk::decode_service_message(&response_bytes)
                     .context("decoding clipboard materialize v2 response")?;
             (
                 "v2",
@@ -18178,7 +18181,7 @@ async fn complete_remote_clipboard_sync_in_span(
                 bytes,
                 text,
             };
-            let v1_payload = bmux_codec::to_positional_vec(&request_v1)
+            let v1_payload = bmux_plugin_sdk::encode_service_message(&request_v1)
                 .context("encoding clipboard sync v1 payload")?;
             let v1_future = client.invoke_service_raw(
                 "bmux.clipboard.remote_sync",
@@ -18195,7 +18198,7 @@ async fn complete_remote_clipboard_sync_in_span(
             .context("remote clipboard sync timed out")?
             .map_err(bmux_error::Error::new)?;
             let response: ClipboardRemoteMaterializeV1Response =
-                bmux_codec::from_positional_bytes(&response_bytes)
+                bmux_plugin_sdk::decode_service_message(&response_bytes)
                     .context("decoding clipboard materialize v1 response")?;
             ("v1", response.path, None, None)
         }
@@ -29024,18 +29027,16 @@ mod tests {
     }
 
     #[test]
-    fn appearance_startup_accepts_canonical_typed_and_explicit_legacy_positional_payloads() {
+    fn appearance_startup_accepts_only_typed_payloads() {
         let appearance = RuntimeAppearance::default();
-        for bytes in [
-            bmux_plugin_sdk::encode_service_message(&appearance).unwrap(),
-            bmux_codec::to_positional_vec(&appearance).unwrap(),
-        ] {
-            let decoded = decode_runtime_appearance_response("active-appearance", &bytes).unwrap();
-            assert_eq!(
-                serde_json::to_value(decoded).unwrap(),
-                serde_json::to_value(&appearance).unwrap()
-            );
-        }
+        let bytes = bmux_plugin_sdk::encode_service_message(&appearance).unwrap();
+        let decoded = decode_runtime_appearance_response("active-appearance", &bytes).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap(),
+            serde_json::to_value(&appearance).unwrap()
+        );
+        let positional = bmux_codec::to_positional_vec(&appearance).unwrap();
+        assert!(decode_runtime_appearance_response("active-appearance", &positional).is_err());
         assert!(decode_runtime_appearance_response("active-appearance", b"invalid").is_err());
     }
 

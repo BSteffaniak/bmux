@@ -102,6 +102,14 @@ impl counter_notes::v1::CounterNotes for Counter {
         let id = self.notes.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(Filed::Stored { id, value, note })
     }
+
+    async fn relabel(
+        &self,
+        _cx: &Call,
+        change: counter_notes::v1::LabelChange,
+    ) -> author::Result<u64> {
+        Ok(u64::try_from(change.add.len()).unwrap_or(u64::MAX))
+    }
 }
 
 /// `bump`: commands run in the issuing CLI, so reach the server instance

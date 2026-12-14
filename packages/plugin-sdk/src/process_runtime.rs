@@ -196,88 +196,7 @@ pub fn encode_process_invocation_response(response: &ProcessInvocationResponse) 
 ///
 /// Returns an error when framing or decoding fails.
 pub fn decode_process_invocation_response(bytes: &[u8]) -> Result<ProcessInvocationResponse> {
-    let payload = decode_process_runtime_frame(bytes)?;
-    decode_service_message(payload).or_else(|current_error| {
-        #[derive(Deserialize)]
-        enum LegacyProcessInvocationResponse {
-            Command {
-                protocol_version: u16,
-                status: i32,
-                outcome: Option<PluginCommandOutcome>,
-            },
-            Lifecycle {
-                protocol_version: u16,
-                status: i32,
-            },
-            Event {
-                protocol_version: u16,
-                status: Option<i32>,
-            },
-            Service {
-                protocol_version: u16,
-                response: ServiceResponse,
-            },
-            Error {
-                protocol_version: u16,
-                details: String,
-                status: Option<i32>,
-            },
-        }
-
-        let legacy: LegacyProcessInvocationResponse = decode_service_message(payload).map_err(|legacy_error| {
-            PluginError::ServiceProtocol {
-                details: format!(
-                    "current process response decode failed: {current_error}; legacy process response decode failed: {legacy_error}",
-                ),
-            }
-        })?;
-        Ok(match legacy {
-            LegacyProcessInvocationResponse::Command {
-                protocol_version,
-                status,
-                outcome,
-            } => ProcessInvocationResponse::Command {
-                protocol_version,
-                invocation_id: PluginInvocationId::new(),
-                status,
-                outcome,
-            },
-            LegacyProcessInvocationResponse::Lifecycle {
-                protocol_version,
-                status,
-            } => ProcessInvocationResponse::Lifecycle {
-                protocol_version,
-                invocation_id: PluginInvocationId::new(),
-                status,
-            },
-            LegacyProcessInvocationResponse::Event {
-                protocol_version,
-                status,
-            } => ProcessInvocationResponse::Event {
-                protocol_version,
-                invocation_id: PluginInvocationId::new(),
-                status,
-            },
-            LegacyProcessInvocationResponse::Service {
-                protocol_version,
-                response,
-            } => ProcessInvocationResponse::Service {
-                protocol_version,
-                invocation_id: PluginInvocationId::new(),
-                response,
-            },
-            LegacyProcessInvocationResponse::Error {
-                protocol_version,
-                details,
-                status,
-            } => ProcessInvocationResponse::Error {
-                protocol_version,
-                invocation_id: None,
-                details,
-                status,
-            },
-        })
-    })
+    decode_service_message(decode_process_runtime_frame(bytes)?)
 }
 
 #[cfg(test)]
@@ -312,23 +231,35 @@ mod tests {
         assert!(split_process_runtime_frames(&stdout[..stdout.len() - 1]).is_err());
     }
 
-    /// Hand-written plugins encode a publication positionally: variant 5, the
-    /// protocol version, the kind, the state flag and the JSON payload.
+    /// A publication a plugin wrote by hand, as `examples/process-plugin-python`
+    /// does: the typed-stable `Publish` struct variant.
     #[test]
     fn hand_encoded_publications_decode() {
-        let mut payload = vec![5, 1];
-        let kind = b"example/presentation";
-        payload.push(u8::try_from(kind.len()).unwrap());
-        payload.extend_from_slice(kind);
-        payload.push(1);
-        payload.push(2);
-        payload.extend_from_slice(b"{}");
+        fn text(out: &mut Vec<u8>, value: &str) {
+            out.push(u8::try_from(value.len()).unwrap());
+            out.extend_from_slice(value.as_bytes());
+        }
+        let mut payload = vec![21];
+        text(&mut payload, "Publish");
+        payload.push(4);
+        text(&mut payload, "protocol_version");
+        payload.extend_from_slice(&[7, 1]);
+        text(&mut payload, "kind");
+        payload.push(13);
+        text(&mut payload, "example/presentation");
+        text(&mut payload, "state");
+        payload.extend_from_slice(&[1, 1]);
+        text(&mut payload, "payload");
+        payload.extend_from_slice(&[17, 2, 6, b'{', 6, b'}']);
         let frame = encode_process_runtime_frame(&payload).unwrap();
         assert!(matches!(
             decode_process_invocation_response(&frame).unwrap(),
             ProcessInvocationResponse::Publish { kind, state: true, payload, .. }
                 if kind == "example/presentation" && payload == b"{}"
         ));
+        // The positional form older examples wrote is refused.
+        let positional = encode_process_runtime_frame(&[5, 1, 0, 0, 0]).unwrap();
+        assert!(decode_process_invocation_response(&positional).is_err());
     }
 
     #[test]
