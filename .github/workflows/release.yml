@@ -166,7 +166,7 @@ jobs:
   release-extras:
     name: Add the web assets and Android app to the release
     runs-on: ubuntu-latest
-    needs: [dist, build-web-assets, build-android, release-metadata]
+    needs: [dist, build-web-assets, build-android, release-metadata, sign-checksums]
     permissions:
       contents: write
     steps:
@@ -177,6 +177,12 @@ jobs:
           pattern: "{web-assets,android-apk}"
           path: extras
           merge-multiple: true
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.sign-checksums.outputs.signed == 'true'
+        with:
+          name: checksums-signature
+          path: extras
 
       - name: Upload to the release
         env:
@@ -195,6 +201,56 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-metadata.outputs.tag }}
         run: scripts/android-release-qr.sh "$TAG"
+
+  # Signs the release's SHA256SUMS with minisign, once a key is configured
+  # (secret BMUX_MINISIGN_SECRET_KEY, optionally BMUX_MINISIGN_PASSWORD; see
+  # docs/distribution.md). Without one this job does nothing and releases are
+  # unchanged. The secrets are confined to the signing step; the key file is
+  # deleted before any action runs.
+  sign-checksums:
+    name: Sign SHA256SUMS
+    runs-on: ubuntu-latest
+    needs: [dist, release-metadata]
+    permissions:
+      contents: read
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    env:
+      HAS_MINISIGN_KEY: ${{ secrets.BMUX_MINISIGN_SECRET_KEY != '' }}
+    steps:
+      - name: Sign
+        id: sign
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.BMUX_MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.BMUX_MINISIGN_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-metadata.outputs.tag }}
+        run: |
+          if [ "$HAS_MINISIGN_KEY" != true ]; then
+            echo "No minisign key is configured; SHA256SUMS stays unsigned."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+          mkdir -p signature
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir signature
+          key="$RUNNER_TEMP/minisign.key"
+          (umask 077 && printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
+          trap 'rm -f "$key"' EXIT
+          # A key made with `minisign -G -W` has no password; otherwise it is read from stdin.
+          printf '%s\n' "$MINISIGN_PASSWORD" | /usr/bin/minisign -S -s "$key" \
+            -m signature/SHA256SUMS -x signature/SHA256SUMS.minisig \
+            -t "bmux $TAG SHA256SUMS"
+          rm -f "$key" signature/SHA256SUMS
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.sign.outputs.signed == 'true'
+        with:
+          name: checksums-signature
+          path: signature/SHA256SUMS.minisig
+          if-no-files-found: error
 
   # Publishes the apt/rpm repository's public key. The private key and the R2
   # credentials live only in this job, which runs no third-party action and no

@@ -91,6 +91,28 @@ that to the user `PATH`.
 Until a release has published its scripts, the Worker serves its built-in
 installers for the previous release layout.
 
+**Signed checksums (optional).** Once the `BMUX_MINISIGN_SECRET_KEY`
+repository secret holds a minisign secret key, `release.yml` signs each
+release's `SHA256SUMS` and attaches `SHA256SUMS.minisig` to the GitHub
+release. Without the secret, releases are unchanged. To set it up:
+
+```sh
+minisign -G -p bmux-release.pub -s bmux-release.key  # or -W for no password
+gh secret set BMUX_MINISIGN_SECRET_KEY < bmux-release.key
+gh secret set BMUX_MINISIGN_PASSWORD   # skip for a -W key
+```
+
+Publish `bmux-release.pub` (for example in this document) and keep the
+secret key offline. Anyone can then check a release by hand:
+
+```sh
+minisign -Vm SHA256SUMS -p bmux-release.pub
+```
+
+The installers do not check the signature yet: they are rendered by
+`clippier dist`, which would verify `SHA256SUMS.minisig` against an embedded
+public key once one is published.
+
 ### Explicit installation and slots
 
 `cargo xtask stage` and `cargo xtask install` remain for local builds:
