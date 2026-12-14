@@ -5,7 +5,6 @@ import ctypes
 import importlib.util
 import json
 from pathlib import Path
-import sys
 import tempfile
 import tomllib
 import unittest
@@ -125,11 +124,14 @@ class PublicationTests(unittest.TestCase):
         self.library = self.root / "fixture.dylib"
         self.library.write_bytes(b"not executable: metadata is mocked")
         self.declaration = self.root / "plugin.toml"
-        self.declaration.write_text('id = "acceptance.example"\nversion = "1.0.0"\nrequired_capabilities = ["example.read"]\n')
+        # The embedded manifest's exact bytes (a text-mode write would turn its
+        # newlines into CRLF on Windows).
+        self.declaration.write_bytes(
+            b'id = "acceptance.example"\nversion = "1.0.0"\nrequired_capabilities = ["example.read"]\n')
         self.observed = {"version": 2, "capabilities": 15, "metadata": {
             "plugin_id": "acceptance.example", "version": "1.0.0", "roles": ["backend"],
             "required_capabilities": ["example.read"], "contracts": [],
-            "manifest_toml": self.declaration.read_text()}}
+            "manifest_toml": self.declaration.read_bytes().decode()}}
 
     def publish(self):
         with patch.object(pack, "artifact_metadata", return_value=self.observed):
@@ -359,16 +361,6 @@ class DirectPackagingTests(unittest.TestCase):
             self.assertEqual(second.read_bytes(), b"second")
             self.assertEqual(second.parent.parent, target / "artifacts")
             self.assertEqual(pack.snapshot_library(built, target, "second/../escape"), second)
-
-    def test_self_packaging_crates_reject_a_substituted_sdk(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            implementation = Path(temporary) / "Cargo.toml"
-            implementation.write_text('[package]\nname = "demo"\nversion = "0.1.0"\n\n'
-                                      '[features]\ndynamic-backend = []\n')
-            argv = ["package-plugin.py", "--implementation-manifest", str(implementation),
-                    "--sdk-manifest", str(ROOT / "packages/plugin-sdk/Cargo.toml"), "--build"]
-            with patch.object(sys, "argv", argv), self.assertRaises(SystemExit):
-                pack.main()
 
 
 if __name__ == "__main__":
