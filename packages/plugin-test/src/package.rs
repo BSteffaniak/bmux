@@ -45,7 +45,10 @@ pub fn dylib_artifact(manifest: &str) -> bmux_plugin_sdk::Result<Arc<DefinitionA
         return Ok(Arc::clone(artifact));
     }
     let library = backend_dylib(manifest)?;
-    let _host = host_runtime()?.enter();
+    // Through the handle: every switchy backend's handle can enter its runtime
+    // (the simulator's runtime itself cannot).
+    let host = host_runtime()?.handle();
+    let _host = host.enter();
     // SAFETY: the library was just built from the crate under test by the
     // shared packager; it is trusted test code.
     let artifact = Arc::new(unsafe { DefinitionArtifact::load(&library) }?);
