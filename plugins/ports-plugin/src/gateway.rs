@@ -16,7 +16,10 @@ use crate::declaration::requires::forward_tunnels;
 use crate::registry::{Lookup, Registry};
 use crate::scan::Scanner;
 use bmux_plugin_sdk::rt;
-use bmux_ports_gateway::{Connecting, Listing, Router, Unreachable, Upstream, serve_any};
+use bmux_ports_gateway::origin::{cross_site, is_loopback_host, refused};
+use bmux_ports_gateway::{
+    Connecting, Listing, Request, Router, Screened, Unreachable, Upstream, serve_any,
+};
 use bmux_ports_model::{AppName, Label, Route, Transport};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
@@ -235,6 +238,30 @@ impl Router for Local {
                 },
             }
         })
+    }
+
+    // Requests other sites' pages make reach no app, here or on a saved
+    // host: only the apps' own pages (and this machine's network names)
+    // count, links followed, and programs that aren't browsers.
+    fn screen(&self, request: &Request<'_>) -> Screened {
+        let trusted = |host: &str| {
+            is_loopback_host(host)
+                || self.this_host.as_ref().is_some_and(|this| {
+                    host.strip_suffix(".local")
+                        .and_then(|name| name.strip_suffix(this.as_str()))
+                        .is_some_and(|app| app.ends_with('-'))
+                })
+        };
+        if cross_site(request.head, &trusted) {
+            Screened::Answer(refused())
+        } else {
+            Screened::Pass(None)
+        }
+    }
+
+    // The app list only for this machine's own names.
+    fn serves_index(&self, host: Option<&str>) -> bool {
+        host.is_none_or(is_loopback_host)
     }
 
     fn apps(&self) -> Listing<'_> {

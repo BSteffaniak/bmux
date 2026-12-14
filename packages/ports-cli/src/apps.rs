@@ -6,7 +6,8 @@
 //! have, or that no longer answers, looks again (within that bound). Names
 //! are assigned with [`bmux_ports_model::names::assign`], so an exposed name
 //! always wins and a process keeps its name while it runs.
-use bmux_ports_gateway::{Connecting, Listing, Router, Unreachable, Upstream};
+use bmux_ports_gateway::origin::{cross_site, is_loopback_host, refused};
+use bmux_ports_gateway::{Connecting, Listing, Request, Router, Screened, Unreachable, Upstream};
 use bmux_ports_model::exposed::Store;
 use bmux_ports_model::{Label, Route, names};
 use std::collections::BTreeMap;
@@ -141,6 +142,20 @@ async fn connect(app: &App) -> std::io::Result<Upstream> {
 }
 
 impl Router for Apps {
+    // Requests other sites' pages make reach no app; the app list only for
+    // this machine's own names.
+    fn screen(&self, request: &Request<'_>) -> Screened {
+        if cross_site(request.head, &is_loopback_host) {
+            Screened::Answer(refused())
+        } else {
+            Screened::Pass(None)
+        }
+    }
+
+    fn serves_index(&self, host: Option<&str>) -> bool {
+        host.is_none_or(is_loopback_host)
+    }
+
     fn connect<'a>(&'a self, route: &'a Route) -> Connecting<'a> {
         Box::pin(async move {
             if route.host.is_some() {

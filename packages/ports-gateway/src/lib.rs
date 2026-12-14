@@ -25,6 +25,7 @@
 //! `localhost:<port>` lists the apps, an unknown app is 404 with that list, a
 //! forbidden one 403, and an unreachable one 502 with the reason.
 
+pub mod origin;
 mod tls;
 
 pub use tls::{Prefixed, serve_any};
@@ -92,6 +93,16 @@ pub trait Router: Send + Sync {
     /// (a public relay, say, which lists nothing); `None` lists the apps.
     fn index(&self) -> Option<(String, String)> {
         None
+    }
+
+    /// Whether a request naming `host` (`None`: no `Host` header) that
+    /// routes to no app gets the index page, which lists the apps; any
+    /// other is told no app has that name. A router serving only names it
+    /// gives keeps the list from pages that reach it under another name (a
+    /// DNS rebinding attack).
+    fn serves_index(&self, host: Option<&str>) -> bool {
+        let _ = host;
+        true
     }
 
     /// Look at a request before it is relayed: let it through (its head
@@ -173,6 +184,15 @@ pub async fn serve<C: Stream>(
         ));
     };
     let Some(route) = host.as_deref().and_then(|host| router.route(host)) else {
+        if !router.serves_index(host.as_deref()) {
+            return respond(
+                &mut client,
+                404,
+                "No such app",
+                "<p>This gateway answers <code>localhost</code> names only.</p>",
+            )
+            .await;
+        }
         return index(&mut client, router, listening).await;
     };
     let request = Request {

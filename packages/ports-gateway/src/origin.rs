@@ -1,0 +1,191 @@
+//! Requests other sites' pages make, kept from the apps.
+//!
+//! Browsers let any page send requests to `*.localhost`: a form posted from
+//! another site, a `fetch` in `no-cors` mode, a WebSocket. Through the
+//! gateway those reach apps on this machine and on every saved host, so a
+//! router refuses them ([`cross_site`], [`refused`]) unless the page that
+//! made them is one of the apps' own:
+//!
+//! * a request with an `Origin` is let through only when that origin's host
+//!   is one the router trusts (`localhost`, `*.localhost`, a loopback
+//!   address, or the router's network names); `Origin: null` (a sandboxed
+//!   page, a redirect across sites) never is;
+//! * a request without one is let through unless the browser says another
+//!   site made it (`Sec-Fetch-Site: cross-site` or `same-site`) and it isn't
+//!   a link followed (a `GET` or `HEAD` navigation), or its `Referer` names a
+//!   trusted host.
+//!
+//! Requests from programs that aren't browsers (`curl`, CLIs, other
+//! servers) name neither and pass. The check keys on the origin's host, not
+//! on `Sec-Fetch-Site`: `localhost` is not on the Public Suffix List, so a
+//! browser calls two `*.localhost` apps cross-site even though they are
+//! both this machine's.
+
+use std::net::IpAddr;
+
+/// `host` without a port, brackets or a trailing dot, lowercase.
+fn bare(host: &str) -> String {
+    let host = host.trim();
+    let host = host.strip_prefix('[').map_or_else(
+        || {
+            if host.matches(':').count() == 1 {
+                host.split(':').next().unwrap_or(host)
+            } else {
+                host
+            }
+        },
+        |rest| rest.split_once(']').map_or(rest, |(address, _)| address),
+    );
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether `host` (with or without a port) is this machine by name:
+/// `localhost`, a name under it, or a loopback address.
+#[must_use]
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = bare(host);
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
+/// The host of a URL or origin (`http://a.localhost:1355/x` is
+/// `a.localhost`), lowercase; `None` for an opaque one.
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.trim().split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = bare(authority);
+    (!host.is_empty()).then_some(host)
+}
+
+/// Whether the request `head` was made by another site's page, by the
+/// rules in the [module documentation](self); `trusted` says which hosts'
+/// pages are the apps' own.
+#[must_use]
+pub fn cross_site(head: &[u8], trusted: &dyn Fn(&str) -> bool) -> bool {
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut request = httparse::Request::new(&mut headers);
+    if !matches!(request.parse(head), Ok(httparse::Status::Complete(_))) {
+        return false;
+    }
+    let value = |name: &str| {
+        request
+            .headers
+            .iter()
+            .find(|header| header.name.eq_ignore_ascii_case(name))
+            .map(|header| String::from_utf8_lossy(header.value).trim().to_owned())
+    };
+    if let Some(origin) = value("origin") {
+        return url_host(&origin).is_none_or(|host| !trusted(&host));
+    }
+    let site = value("sec-fetch-site").unwrap_or_default();
+    if !(site.eq_ignore_ascii_case("cross-site") || site.eq_ignore_ascii_case("same-site")) {
+        return false;
+    }
+    let method = request.method.unwrap_or("");
+    let navigation =
+        value("sec-fetch-mode").is_some_and(|mode| mode.eq_ignore_ascii_case("navigate"));
+    if navigation && (method == "GET" || method == "HEAD") {
+        return false;
+    }
+    !value("referer")
+        .and_then(|referer| url_host(&referer))
+        .is_some_and(|host| trusted(&host))
+}
+
+/// The answer to a request [`cross_site`] refuses.
+#[must_use]
+pub fn refused() -> Vec<u8> {
+    crate::page(
+        403,
+        "Blocked a request from another site",
+        "<p>A page on another site sent this request. The gateway passes requests \
+         only from the apps' own pages (<code>*.localhost</code>), links you follow, \
+         and programs that aren't browsers.</p>",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn local(host: &str) -> bool {
+        is_loopback_host(host)
+    }
+
+    fn crossed(extra: &str) -> bool {
+        crossed_with("POST", extra)
+    }
+
+    fn crossed_with(method: &str, extra: &str) -> bool {
+        let head = format!("{method} /x HTTP/1.1\r\nHost: api.localhost:1355\r\n{extra}\r\n");
+        cross_site(head.as_bytes(), &local)
+    }
+
+    #[test]
+    fn only_the_apps_own_pages_links_and_programs_pass() {
+        // Programs, and the apps' own pages.
+        assert!(!crossed(""));
+        assert!(!crossed("Origin: http://api.localhost:1355\r\n"));
+        assert!(!crossed("Origin: http://web.desk.localhost:1355\r\n"));
+        assert!(!crossed("Origin: http://localhost:3000\r\n"));
+        assert!(!crossed("Origin: http://127.0.0.1:8080\r\n"));
+        assert!(!crossed("Origin: http://[::1]:8080\r\n"));
+        assert!(!crossed(
+            "Sec-Fetch-Site: cross-site\r\nReferer: http://web.localhost:1355/\r\n"
+        ));
+        // Other sites' pages.
+        assert!(crossed("Origin: https://evil.example\r\n"));
+        assert!(crossed("Origin: https://localhost.evil.example\r\n"));
+        assert!(crossed("Origin: null\r\n"));
+        assert!(crossed(
+            "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\n"
+        ));
+        assert!(crossed_with(
+            "GET",
+            "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\nReferer: https://evil.example/\r\n"
+        ));
+        assert!(crossed_with(
+            "GET",
+            "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: websocket\r\nOrigin: https://evil.example\r\n"
+        ));
+        // A link followed from anywhere.
+        assert!(!crossed_with(
+            "GET",
+            "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n"
+        ));
+        assert!(crossed(
+            "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n"
+        ));
+    }
+
+    #[test]
+    fn loopback_hosts_are_this_machine_by_name() {
+        for host in [
+            "localhost",
+            "LOCALHOST:1355",
+            "api.localhost",
+            "api.localhost.",
+            "127.0.0.1",
+            "127.1.2.3:80",
+            "[::1]:1355",
+            "::1",
+        ] {
+            assert!(is_loopback_host(host), "{host}");
+        }
+        for host in [
+            "evil.example",
+            "localhost.evil.example",
+            "192.168.1.2",
+            "[::2]",
+            "",
+        ] {
+            assert!(!is_loopback_host(host), "{host}");
+        }
+    }
+}

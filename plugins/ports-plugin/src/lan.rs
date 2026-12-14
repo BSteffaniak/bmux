@@ -100,9 +100,33 @@ impl Router for Lan {
         lan_name(&route.app, &self.host)
     }
 
+    // The app list only for this machine's network names and addresses.
+    fn serves_index(&self, host: Option<&str>) -> bool {
+        host.is_none_or(|host| {
+            let name = host
+                .rsplit_once(':')
+                .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
+                .map_or(host, |(name, _)| name)
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            name.strip_suffix(".local").is_some()
+                || name
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok()
+        })
+    }
+
     // Another machine's request reaches the app from loopback: the app is
-    // told who sent it, and nobody else may say.
+    // told who sent it, and nobody else may say. Requests other sites'
+    // pages make are refused, as on this machine.
     fn screen(&self, request: &Request<'_>) -> Screened {
+        if bmux_ports_gateway::origin::cross_site(request.head, &|host: &str| {
+            self.app(host).is_some()
+        }) {
+            return Screened::Answer(bmux_ports_gateway::origin::refused());
+        }
         let forwarded = Forwarded {
             client: request
                 .peer
