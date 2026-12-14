@@ -596,7 +596,7 @@ impl Panes {
         });
         loop {
             let (frames, pending) =
-                super::frames_for_panes(&refs, client_id, usize::MAX, OutputReader::Push)
+                super::frames_for_panes(&refs, client_id, usize::MAX, OutputReader::Push, false)
                     .map_err(|error| format!("taking frames failed: {error:?}"))?;
             for frame in frames {
                 replica
