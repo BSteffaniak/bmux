@@ -582,7 +582,9 @@ jobs:
           BMUX_TEST_TMP_ROOT: ${{ runner.temp }}
         run: |
           # Every package with a `both_modes` test binary, so a new one is never missed.
-          mapfile -t packages < <(cargo metadata --no-deps --format-version 1 | python -c '
+          # (A read loop, not `mapfile`: macOS runs Bash 3.2.)
+          packages=()
+          while IFS= read -r package; do packages+=("$package"); done < <(cargo metadata --no-deps --format-version 1 | python -c '
           import json, sys
           for package in json.load(sys.stdin)["packages"]:
               if any(t["name"] == "both_modes" and "test" in t["kind"] for t in package["targets"]):
