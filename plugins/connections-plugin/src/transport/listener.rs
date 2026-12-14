@@ -873,6 +873,8 @@ async fn serve_link_streams(
     remote_streams: &Arc<Semaphore>,
     forwards: Option<LinkForwards>,
     stopped: &mut watch::Receiver<bool>,
+    changes: &mut broadcast::Receiver<TrustChange>,
+    device_key: &str,
 ) {
     let mut streams = accepted.streams(forwards.is_some());
     let mut forwarding: Vec<rt::JoinHandle<()>> = Vec::new();
@@ -880,6 +882,13 @@ async fn serve_link_streams(
         switchy_async::select! {
             _ = stopped.changed() => break,
             () = binding.revoked() => break,
+            // Forwards joined under the old role end; the link stays, and
+            // every later forward is resolved for the new role.
+            () = role_changed(changes, device_key) => {
+                for task in std::mem::take(&mut forwarding) {
+                    task.abort();
+                }
+            }
             stream = streams.recv() => {
                 let Some((kind, stream)) = stream else { break };
                 if kind == StreamKind::Forward {
@@ -1008,6 +1017,9 @@ async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
         .map(|device| device.name.clone())
         .unwrap_or_default();
     let since = Instant::now();
+    // Subscribed before any forward is joined, so a role change ends every
+    // forward joined under the old role.
+    let mut changes = context.trust.subscribe();
     let audited = |kind: AuditKind| {
         device.as_ref().map_or_else(
             || AuditEvent::new(kind).key(&device_key),
@@ -1038,16 +1050,21 @@ async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
     }
     touch(&context, &device_key, principal);
     // Forwards on the link are answered as on a `bmux/forward/1` connection
-    // from this device: the same resolver, for the device as admitted.
-    let forwards = context
-        .forward
-        .clone()
-        .zip(device.clone())
-        .map(|(resolver, device)| LinkForwards {
-            resolve: forward::device_resolve(device, resolver),
-            streams: limits.forwards.clone(),
-        });
-    serve_link_streams(&accepted, &binding, &limits.streams, forwards, &mut stopped).await;
+    // from this device: the same resolver, for the device as it is now.
+    let forwards = context.forward.clone().map(|resolver| LinkForwards {
+        resolve: device_forwards(&context, &device_key, principal, resolver),
+        streams: limits.forwards.clone(),
+    });
+    serve_link_streams(
+        &accepted,
+        &binding,
+        &limits.streams,
+        forwards,
+        &mut stopped,
+        &mut changes,
+        &device_key,
+    )
+    .await;
     live.lock().remove(&connection_id);
     revocation.revoke();
     let device_revoked =
@@ -1231,9 +1248,16 @@ async fn serve_forward(
         live.revoke_device(&device_key, close::REVOKED, b"device revoked");
     }
     let audited = AuditEvent::new(AuditKind::Disconnected).device(&device);
+    let resolve = device_forwards(context, &device_key, principal, resolver);
+    let mut changes = context.trust.subscribe();
     switchy_async::select! {
-        () = forward::serve(connection.clone(), device, resolver, forwards) => {}
+        () = forward::serve_requests(connection.clone(), resolve, forwards) => {}
         _ = stopped.changed() => {}
+        // Streams joined under the old role end with the connection; the
+        // device reconnects and its next streams get the new role.
+        () = role_changed(&mut changes, &device_key) => {
+            connection.close(close::STOPPING, b"device role changed");
+        }
     }
     live.lock().remove(&connection_id);
     if connection.close_reason().is_none() {

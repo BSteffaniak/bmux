@@ -134,6 +134,33 @@ pub fn device_resolve(device: Device, resolver: Arc<dyn Resolver>) -> Resolve {
     })
 }
 
+/// `resolver`'s answers for the device `key`, admitted as `principal`, with
+/// the device read from `trust` for each stream, as a [`Resolve`].
+///
+/// A device that is no longer active as `principal` (revoked, or paired
+/// again since) is refused [`Refusal::Forbidden`]; otherwise its stream is
+/// resolved for the device as it is now, so a role change applies to every
+/// later stream of a connection or link admitted before it.
+#[must_use]
+pub fn live_device_resolve(
+    trust: Arc<crate::trust::TrustStore>,
+    key: String,
+    principal: switchy_uuid::Uuid,
+    resolver: Arc<dyn Resolver>,
+) -> Resolve {
+    let key = Arc::new(key);
+    Arc::new(move |target: String| {
+        let device = trust.get(&key).filter(|device| {
+            device.state == crate::trust::DeviceState::Active && device.principal == principal
+        });
+        let resolver = Arc::clone(&resolver);
+        Box::pin(async move {
+            let device = device.ok_or(Refusal::Forbidden)?;
+            resolver.resolve(&device, &target).await
+        })
+    })
+}
+
 /// Forwards served `streams` at once, every route and device together.
 ///
 /// A stream opened when none is left is answered [`Refusal::Busy`]. Each

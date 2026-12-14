@@ -841,6 +841,51 @@ async fn admitted_peers_act_with_the_derived_principal_until_revoked() {
     .await;
 }
 
+/// Demote the linked device: forwards it joined as full end, the link
+/// stays, and later forwards get the new role. Returns a fresh `echo` stream.
+async fn demote_and_forward(
+    fixture: &Fixture,
+    manager: &ConnectionManager,
+    route: &HostRoute,
+) -> bmux_remote_transport::transport::forward::ForwardStream {
+    let full = manager
+        .open_forward(route, "full-echo", HANG_GUARD)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut full = full.stream;
+    blocking(|| {
+        fixture
+            .host
+            .set_role("laptop", Role::ViewOnly, &fixture.grants)
+    })
+    .unwrap();
+    let mut rest = Vec::new();
+    let ended = tokio::time::timeout(HANG_GUARD, full.read_to_end(&mut rest))
+        .await
+        .expect("a demoted device's full-only stream ends");
+    assert!(ended.is_err() || rest.is_empty());
+    assert_eq!(
+        manager
+            .open_forward(route, "full-echo", HANG_GUARD)
+            .await
+            .unwrap()
+            .err(),
+        Some(Refusal::Forbidden)
+    );
+    let mut stream = manager
+        .open_forward(route, "echo", HANG_GUARD)
+        .await
+        .unwrap()
+        .unwrap()
+        .stream;
+    stream.write_all(b"pong").await.unwrap();
+    let mut echoed = [0; 4];
+    stream.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"pong");
+    stream
+}
+
 /// `echo` is a TCP echo service on the host and `udp-echo` a UDP service;
 /// nothing else exists.
 struct EchoTarget(std::net::SocketAddr);
@@ -852,6 +897,9 @@ impl Resolver for EchoTarget {
             assert_eq!(device.name, "laptop");
             match target {
                 "echo" => Ok(Target::Tcp(self.0)),
+                // Reachable with the full role only.
+                "full-echo" if device.role == Role::Full => Ok(Target::Tcp(self.0)),
+                "full-echo" => Err(Refusal::Forbidden),
                 "udp-echo" => Ok(Target::Udp("127.0.0.1:9".parse().unwrap())),
                 _ => Err(Refusal::NotFound),
             }
@@ -1207,6 +1255,8 @@ async fn a_linked_device_forwards_over_its_link_until_revoked() {
         assert_eq!(theirs["opened"], 3, "{report}");
         assert!(theirs["open"].as_u64().unwrap() >= 1, "{report}");
         assert!(theirs["bytes_received"].as_u64().unwrap() >= 4, "{report}");
+
+        let mut stream = demote_and_forward(&fixture, &manager, &route).await;
 
         fixture.host.revoke("laptop", &fixture.grants).unwrap();
         let mut rest = Vec::new();
