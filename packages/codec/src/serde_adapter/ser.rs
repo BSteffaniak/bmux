@@ -231,7 +231,7 @@ impl ser::Serializer for &mut Serializer {
         variant: &'static str,
         value: &T,
     ) -> Result<(), Error> {
-        self.write_tag(TypeTag::Enum);
+        self.write_tag(TypeTag::PositionalVariant);
         match self.mode {
             EncodingMode::Stable | EncodingMode::TypedStable => {
                 self.write_str(variant);
@@ -280,7 +280,7 @@ impl ser::Serializer for &mut Serializer {
         variant: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeTupleVariant, Error> {
-        self.write_tag(TypeTag::Enum);
+        self.write_tag(TypeTag::PositionalVariant);
         match self.mode {
             EncodingMode::Stable | EncodingMode::TypedStable => {
                 self.write_str(variant);
@@ -321,7 +321,7 @@ impl ser::Serializer for &mut Serializer {
         variant: &'static str,
         len: usize,
     ) -> Result<Self::SerializeStructVariant, Error> {
-        self.write_tag(TypeTag::Enum);
+        self.write_tag(TypeTag::NamedVariant);
         match self.mode {
             EncodingMode::Stable | EncodingMode::TypedStable => {
                 self.write_str(variant);

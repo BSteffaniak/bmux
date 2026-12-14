@@ -42,6 +42,16 @@ pub enum TypeTag {
     Map = 18,
     /// Struct value.
     Struct = 19,
-    /// Enum value.
+    /// Enum value: a unit variant (the variant name, then `0`). Writers
+    /// before [`TypeTag::NamedVariant`] and [`TypeTag::PositionalVariant`]
+    /// also used it for variants with payload, without saying whether the
+    /// payload is named or positional; readers accept that only when the
+    /// type being decoded says which.
     Enum = 20,
+    /// Struct variant: the variant name, a field count, then that many
+    /// (untagged field name, value) pairs.
+    NamedVariant = 21,
+    /// Newtype or tuple variant: the variant name, a value count, then that
+    /// many values.
+    PositionalVariant = 22,
 }

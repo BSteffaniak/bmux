@@ -432,8 +432,8 @@ variant tool-result {
 
 Internal tagging decodes by buffering the payload and reading the tag from
 it. Typed-stable frames support that (they describe their own values), but
-an externally tagged variant with payload cases (and a `result`, which is
-one) cannot be told apart once buffered, so an internally tagged variant's
+serde's buffer has no form for an externally tagged variant with payload
+cases (or a `result`, which is one), so an internally tagged variant's
 payloads may only reach other `@tag`ged variants, unit-only variants,
 records, enums, `json` and the primitives and containers of those.
 Validation names the type that breaks this; tag it too, or use adjacent

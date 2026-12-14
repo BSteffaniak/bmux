@@ -1556,10 +1556,9 @@ impl<'a> Resolution<'a> {
 /// Field defaults, variant tagging and the payload types tagging admits.
 ///
 /// Internally tagged variants decode by buffering the payload as a
-/// self-describing value and decoding the case from that buffer. A
-/// typed-stable `bmux_codec` frame cannot say whether an externally tagged
-/// payload is positional or named, so such a buffer cannot hold an
-/// externally tagged variant with payload (or a `result`, which is one).
+/// self-describing value and decoding the case from that buffer. Serde's
+/// buffer has no form for an externally tagged variant with payload (or a
+/// `result`, which is one), so it cannot hold one.
 /// Internally tagged payloads may therefore reach only types that buffer
 /// faithfully: everything else, including unit-only and `@tag`ged variants.
 fn validate_wire_attributes(

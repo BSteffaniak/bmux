@@ -3,8 +3,9 @@
 Every value starts with a type tag. Integers are LEB128 varints (signed ones
 zigzag-encoded first), strings and bytes are length-prefixed, structs are a
 field count then (field name, value) pairs, and enum values are the variant
-name then how many values follow (none, one, or the fields of a struct
-variant). Field names and variant names make the format tolerant: a decoder
+name then how many values follow. The tag says which: a unit variant is
+``ENUM`` with none, a struct variant ``NAMED_VARIANT`` with (field name,
+value) pairs, a newtype or tuple variant ``POSITIONAL_VARIANT`` with values. Field names and variant names make the format tolerant: a decoder
 fills fields the encoder left out with their defaults.
 
 Python values map to codec values like this:
@@ -31,6 +32,7 @@ from typing import Any
 UNIT, BOOL, I8, I16_TAG, I32_TAG, I64_TAG = 0, 1, 2, 3, 4, 5
 U8_TAG, U16_TAG, U32_TAG, U64_TAG, F32, F64_TAG = 6, 7, 8, 9, 10, 11
 CHAR, STRING, BYTES, NONE, SOME, SEQ, MAP, STRUCT, ENUM = 12, 13, 14, 15, 16, 17, 18, 19, 20
+NAMED_VARIANT, POSITIONAL_VARIANT = 21, 22
 
 
 class _Int(int):
@@ -170,16 +172,20 @@ def _encode_into(out: bytearray, value: Any) -> None:
             _encode_into(out, key)
             _encode_into(out, item)
     elif isinstance(value, Variant):
-        out.append(ENUM)
-        out += _raw_str(value.name)
         if value.fields is not None:
+            out.append(NAMED_VARIANT)
+            out += _raw_str(value.name)
             out += _varint(len(value.fields))
             for name, item in value.fields.items():
                 out += _raw_str(name)
                 _encode_into(out, item)
         elif value.value is _NO_VALUE:
+            out.append(ENUM)
+            out += _raw_str(value.name)
             out += _varint(0)
         else:
+            out.append(POSITIONAL_VARIANT)
+            out += _raw_str(value.name)
             out += _varint(1)
             _encode_into(out, value.value)
     elif isinstance(value, dict):
@@ -238,25 +244,6 @@ def _unzigzag(value: int) -> int:
     return (value >> 1) ^ -(value & 1)
 
 
-def _field_name_follows(reader: _Reader) -> bool:
-    """Whether a struct variant's field name (an untagged identifier, then a
-    tagged value) follows, rather than a newtype variant's tagged value. Both
-    declare one value; the bytes tell them apart."""
-    data, at = reader.data, reader.at
-    if at >= len(data):
-        return False
-    length = data[at]
-    name = data[at + 1 : at + 1 + length]
-    if length == 0 or len(name) != length or at + 1 + length >= len(data):
-        return False
-    first = chr(name[0])
-    return (
-        (first.isalpha() or first == "_")
-        and all(chr(byte).isalnum() or chr(byte) == "_" for byte in name)
-        and data[at + 1 + length] <= ENUM
-    )
-
-
 def _decode(reader: _Reader) -> Any:
     tag = reader.byte()
     if tag == UNIT:
@@ -297,10 +284,18 @@ def _decode(reader: _Reader) -> Any:
         return {reader.raw_str(): _decode(reader) for _ in range(count)}
     if tag == ENUM:
         name = reader.raw_str()
+        if reader.varint() != 0:
+            # Only an older writer puts a payload here, without saying
+            # whether it is named or positional.
+            raise ValueError(f"variant {name!r} has a payload of unstated shape")
+        return Variant(name)
+    if tag == NAMED_VARIANT:
+        name = reader.raw_str()
         count = reader.varint()
-        if count == 0:
-            return Variant(name)
-        if count == 1 and not _field_name_follows(reader):
-            return Variant(name, _decode(reader))
         return Variant(name, fields={reader.raw_str(): _decode(reader) for _ in range(count)})
+    if tag == POSITIONAL_VARIANT:
+        name = reader.raw_str()
+        count = reader.varint()
+        values = [_decode(reader) for _ in range(count)]
+        return Variant(name, values[0] if count == 1 else values)
     raise ValueError(f"unknown type tag {tag}")

@@ -736,6 +736,96 @@ mod tests {
         assert!(refused.contains("unknown field `text`"), "{refused}");
     }
 
+    #[test]
+    fn typed_stable_variant_payloads_say_whether_they_are_named() {
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        enum Shape {
+            Unit,
+            Newtype(u32),
+            Tuple(u8, String),
+            Struct { a: u64 },
+        }
+        let tag = |value: &Shape| to_typed_vec(value).unwrap()[0];
+        assert_eq!(tag(&Shape::Unit), crate::tag::TypeTag::Enum as u8);
+        assert_eq!(
+            tag(&Shape::Newtype(1)),
+            crate::tag::TypeTag::PositionalVariant as u8
+        );
+        assert_eq!(
+            tag(&Shape::Tuple(1, "t".into())),
+            crate::tag::TypeTag::PositionalVariant as u8
+        );
+        assert_eq!(
+            tag(&Shape::Struct { a: 1 }),
+            crate::tag::TypeTag::NamedVariant as u8
+        );
+        for value in [
+            Shape::Unit,
+            Shape::Newtype(7),
+            Shape::Tuple(1, "t".into()),
+            Shape::Struct { a: 9 },
+        ] {
+            let bytes = to_typed_vec(&value).unwrap();
+            assert_eq!(from_typed_bytes::<Shape>(&bytes).unwrap(), value);
+        }
+
+        // A frame read as a shape it says it is not is refused.
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        enum Reshaped {
+            Struct(u64),
+        }
+        let named = to_typed_vec(&Shape::Struct { a: 1 }).unwrap();
+        assert!(from_typed_bytes::<Reshaped>(&named).is_err());
+
+        // Frames from older writers put every payload under `Enum`: they
+        // still decode as the type says, but an unknown field holding one
+        // cannot be stepped over, because nothing says which shape it is.
+        let mut legacy_struct = vec![crate::tag::TypeTag::Enum as u8];
+        legacy_struct.extend_from_slice(&named[1..]);
+        assert_eq!(
+            from_typed_bytes::<Shape>(&legacy_struct).unwrap(),
+            Shape::Struct { a: 1 }
+        );
+        let positional = to_typed_vec(&Shape::Newtype(3)).unwrap();
+        let mut legacy_newtype = vec![crate::tag::TypeTag::Enum as u8];
+        legacy_newtype.extend_from_slice(&positional[1..]);
+        assert_eq!(
+            from_typed_bytes::<Shape>(&legacy_newtype).unwrap(),
+            Shape::Newtype(3)
+        );
+
+        #[derive(Serialize)]
+        struct Holder<'a> {
+            kept: u8,
+            extra: &'a Shape,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct Kept {
+            kept: u8,
+        }
+        let current = to_typed_vec(&Holder {
+            kept: 1,
+            extra: &Shape::Struct { a: 2 },
+        })
+        .unwrap();
+        assert_eq!(
+            from_typed_bytes::<Kept>(&current).unwrap(),
+            Kept { kept: 1 }
+        );
+        let at = current
+            .iter()
+            .position(|byte| *byte == crate::tag::TypeTag::NamedVariant as u8)
+            .unwrap();
+        let mut legacy = current.clone();
+        legacy[at] = crate::tag::TypeTag::Enum as u8;
+        let refused = from_typed_bytes::<Kept>(&legacy).unwrap_err().to_string();
+        assert!(
+            refused.contains("cannot skip a variant payload"),
+            "{refused}"
+        );
+    }
+
     fn arb_json_value() -> impl Strategy<Value = serde_json::Value> {
         let leaf = prop_oneof![
             Just(serde_json::Value::Null),

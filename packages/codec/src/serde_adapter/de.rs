@@ -17,6 +17,10 @@ pub struct Deserializer<'de> {
     limits: Option<crate::DecodeLimits>,
     remaining_entries: usize,
     depth: usize,
+    /// The type tag of the enum value being decoded: whether its payload is
+    /// named ([`TypeTag::NamedVariant`]), positional
+    /// ([`TypeTag::PositionalVariant`]) or not stated ([`TypeTag::Enum`]).
+    variant_shape: Option<TypeTag>,
 }
 
 /// Maximum container nesting the deserializer follows before refusing the input.
@@ -38,6 +42,7 @@ impl<'de> Deserializer<'de> {
             limits: None,
             remaining_entries: usize::MAX,
             depth: 0,
+            variant_shape: None,
         }
     }
 
@@ -97,6 +102,8 @@ impl<'de> Deserializer<'de> {
             18 => TypeTag::Map,
             19 => TypeTag::Struct,
             20 => TypeTag::Enum,
+            21 => TypeTag::NamedVariant,
+            22 => TypeTag::PositionalVariant,
             _ => return Err(Error::Message("invalid type tag".to_string())),
         };
         Ok(Some(tag))
@@ -241,47 +248,38 @@ impl<'de> Deserializer<'de> {
             }
             TypeTag::Struct => {
                 let len = self.read_varint_usize()?;
-                self.nested(|de| de.skip_named_fields(len, false))?;
+                self.nested(|de| de.skip_named_fields(len))?;
             }
             TypeTag::Enum => {
                 self.read_str()?;
-                let len = self.read_varint_usize()?;
-                if len > 0 {
-                    self.nested(|de| de.skip_variant_payload(len))?;
+                if self.read_varint_usize()? != 0 {
+                    // Only an older writer puts a payload under this tag,
+                    // and nothing says whether it is named or positional.
+                    return Err(Error::Message(
+                        "cannot skip a variant payload whose frame does not say whether it is named or positional"
+                            .to_owned(),
+                    ));
                 }
+            }
+            TypeTag::NamedVariant => {
+                self.read_str()?;
+                let len = self.read_varint_usize()?;
+                self.nested(|de| de.skip_named_fields(len))?;
+            }
+            TypeTag::PositionalVariant => {
+                self.read_str()?;
+                let len = self.read_varint_usize()?;
+                self.nested(|de| (0..len).try_for_each(|_| de.skip_typed_value()))?;
             }
         }
         Ok(())
     }
 
-    fn skip_named_fields(&mut self, len: usize, identifier_keys: bool) -> Result<(), Error> {
+    fn skip_named_fields(&mut self, len: usize) -> Result<(), Error> {
         (0..len).try_for_each(|_| {
-            let key = self.read_str()?;
-            if identifier_keys
-                && (key.is_empty()
-                    || !key
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'))
-            {
-                return Err(Error::Message("not a field name".to_owned()));
-            }
+            self.read_str()?;
             self.skip_typed_value()
         })
-    }
-
-    /// A variant's payload is either `len` tagged values (newtype and tuple
-    /// variants) or `len` named fields (struct variants); the encoding does
-    /// not say which. Field names are identifiers, while a tagged value
-    /// starts with a type tag (a control byte) followed by its data, so the
-    /// payload is read as named fields when that reading holds with
-    /// identifier keys, else as tagged values.
-    fn skip_variant_payload(&mut self, len: usize) -> Result<(), Error> {
-        let start = (self.pos, self.remaining_entries);
-        if self.skip_named_fields(len, true).is_ok() {
-            return Ok(());
-        }
-        (self.pos, self.remaining_entries) = start;
-        (0..len).try_for_each(|_| self.skip_typed_value())
     }
 }
 
@@ -396,10 +394,10 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
                     })
                 })
             }
-            TypeTag::Enum => {
+            TypeTag::Enum | TypeTag::NamedVariant | TypeTag::PositionalVariant => {
                 let variant = self.read_str()?;
                 let len = self.read_varint_usize()?;
-                if len == 0 {
+                if len == 0 && tag == TypeTag::Enum {
                     visitor.visit_borrowed_str(variant)
                 } else {
                     self.nested(|de| {
@@ -407,6 +405,7 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
                             de,
                             variant,
                             remaining: len,
+                            shape: tag,
                         })
                     })
                 }
@@ -640,7 +639,17 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
         _variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        self.expect_tag(TypeTag::Enum)?;
+        self.variant_shape = match self.read_tag()? {
+            None => None,
+            Some(tag @ (TypeTag::Enum | TypeTag::NamedVariant | TypeTag::PositionalVariant)) => {
+                Some(tag)
+            }
+            Some(actual) => {
+                return Err(Error::Message(format!(
+                    "unexpected type tag: expected an enum, got {actual:?}"
+                )));
+            }
+        };
         // An enum's own `Enum` type tag is consumed above. Its variant identifier is always
         // encoded as an untagged string (see `serialize_*_variant`), regardless of whether this
         // enum value was reached as a map key. Clear `tagged_identifier`, which only applies to
@@ -694,6 +703,7 @@ impl<'de> de::VariantAccess<'de> for &mut Deserializer<'de> {
     type Error = Error;
 
     fn unit_variant(self) -> Result<(), Error> {
+        check_shape(self.variant_shape, TypeTag::Enum)?;
         if self.mode == EncodingMode::TypedStable {
             let remaining = self.read_varint_usize()?;
             if remaining != 0 {
@@ -706,6 +716,7 @@ impl<'de> de::VariantAccess<'de> for &mut Deserializer<'de> {
     }
 
     fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, Error> {
+        check_shape(self.variant_shape, TypeTag::PositionalVariant)?;
         if self.mode == EncodingMode::TypedStable {
             let remaining = self.read_varint_usize()?;
             if remaining != 1 {
@@ -718,6 +729,7 @@ impl<'de> de::VariantAccess<'de> for &mut Deserializer<'de> {
     }
 
     fn tuple_variant<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, Error> {
+        check_shape(self.variant_shape, TypeTag::PositionalVariant)?;
         let remaining = if self.mode == EncodingMode::TypedStable {
             self.read_varint_usize()?
         } else {
@@ -735,6 +747,7 @@ impl<'de> de::VariantAccess<'de> for &mut Deserializer<'de> {
         fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
+        check_shape(self.variant_shape, TypeTag::NamedVariant)?;
         match self.mode {
             EncodingMode::Stable | EncodingMode::TypedStable => {
                 let len = self.read_varint_usize()?;
@@ -757,6 +770,20 @@ struct InternallyTaggedEnum<'a, 'de> {
     de: &'a mut Deserializer<'de>,
     variant: &'de str,
     remaining: usize,
+    shape: TypeTag,
+}
+
+/// Refuse a variant payload read as a shape its frame says it is not. A
+/// unit variant is `Enum`; a frame without a stated shape (`Enum` from an
+/// older writer) is read as the decoded type asks.
+fn check_shape(shape: Option<TypeTag>, wanted: TypeTag) -> Result<(), Error> {
+    match shape {
+        None | Some(TypeTag::Enum) => Ok(()),
+        Some(actual) if actual == wanted => Ok(()),
+        Some(actual) => Err(Error::Message(format!(
+            "variant payload is {actual:?}, but the type expects {wanted:?}"
+        ))),
+    }
 }
 
 impl<'de, 'a> de::EnumAccess<'de> for InternallyTaggedEnum<'a, 'de> {
@@ -776,14 +803,16 @@ impl<'de, 'a> de::VariantAccess<'de> for InternallyTaggedEnum<'a, 'de> {
     type Error = Error;
 
     fn unit_variant(self) -> Result<(), Error> {
-        Ok(())
+        check_shape(Some(self.shape), TypeTag::Enum)
     }
 
     fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, Error> {
+        check_shape(Some(self.shape), TypeTag::PositionalVariant)?;
         seed.deserialize(self.de)
     }
 
     fn tuple_variant<V: Visitor<'de>>(self, _len: usize, visitor: V) -> Result<V::Value, Error> {
+        check_shape(Some(self.shape), TypeTag::PositionalVariant)?;
         visitor.visit_seq(CountedAccess {
             de: self.de,
             remaining: self.remaining,
@@ -796,6 +825,7 @@ impl<'de, 'a> de::VariantAccess<'de> for InternallyTaggedEnum<'a, 'de> {
         _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
+        check_shape(Some(self.shape), TypeTag::NamedVariant)?;
         visitor.visit_map(CountedAccess {
             de: self.de,
             remaining: self.remaining,
