@@ -223,6 +223,7 @@ async fn serve(state: PathBuf, port: u16, https: bool) -> Result<(), String> {
             })?;
     let port = v4.local_addr().map_or(port, |address| address.port());
     let router: Arc<dyn Router> = Arc::new(Apps::new(&state));
+    let admission = bmux_ports_gateway::Admission::default();
     eprintln!("bmux-ports: serving http://<app>.localhost:{port}/");
     if let Ok(v6) = switchy_async::net::TcpListener::bind(SocketAddr::new(
         IpAddr::V6(Ipv6Addr::LOCALHOST),
@@ -231,9 +232,9 @@ async fn serve(state: PathBuf, port: u16, https: bool) -> Result<(), String> {
     .await
     {
         let (router, tls) = (Arc::clone(&router), tls.clone());
-        switchy_async::task::spawn(accept(v6, router, port, tls));
+        switchy_async::task::spawn(accept(v6, router, port, tls, admission.clone()));
     }
-    accept(v4, router, port, tls).await;
+    accept(v4, router, port, tls, admission).await;
     Ok(())
 }
 
@@ -242,12 +243,17 @@ async fn accept(
     router: Arc<dyn Router>,
     port: u16,
     tls: Option<Arc<bmux_ports_tls::rustls::ServerConfig>>,
+    admission: bmux_ports_gateway::Admission,
 ) {
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
+                let Some(admitted) = admission.admit(peer.ip()) else {
+                    continue;
+                };
                 let (router, tls) = (Arc::clone(&router), tls.clone());
                 switchy_async::task::spawn(async move {
+                    let _admitted = admitted;
                     let _ =
                         serve_any(stream, router.as_ref(), port, tls.as_ref(), Some(peer)).await;
                 });

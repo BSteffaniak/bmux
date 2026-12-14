@@ -14,7 +14,7 @@ version     = { workspace = true }
 bmux_ports_model = { workspace = true }
 httparse         = { workspace = true }
 rustls           = { workspace = true }
-switchy_async    = { workspace = true, features = ["io", "macros"] }
+switchy_async    = { workspace = true, features = ["io", "macros", "time"] }
 
 [dev-dependencies]
 bmux_ports_tls = { workspace = true }

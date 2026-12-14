@@ -6,13 +6,14 @@
 //! `switchy_rustls`, with the embedder's server configuration) or as HTTP.
 //! Either way the request's `Host` header routes it, and the page links use
 //! the scheme the client spoke.
-use crate::{Listening, Router, Stream, serve};
+use crate::{HEAD_TIMEOUT, Listening, Router, Stream, serve_by, within};
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf};
+use switchy_async::time::Instant;
 
 /// The first byte of a TLS handshake record.
 const HANDSHAKE: u8 = 0x16;
@@ -86,18 +87,27 @@ pub async fn serve_any<C: Stream>(
     tls: Option<&Arc<rustls::ServerConfig>>,
     peer: Option<SocketAddr>,
 ) -> io::Result<()> {
+    let deadline = Instant::now() + HEAD_TIMEOUT;
     let mut first = [0; 1];
-    if client.read(&mut first).await? == 0 {
+    if within(deadline, client.read(&mut first)).await?? == 0 {
         return Ok(());
     }
     let client = Prefixed::new(first.to_vec(), client);
     match tls {
         Some(config) if first[0] == HANDSHAKE => {
-            let stream = switchy_rustls::accept(Arc::clone(config), client).await?;
-            serve(stream, router, Listening { port, secure: true }, peer).await
+            let stream =
+                within(deadline, switchy_rustls::accept(Arc::clone(config), client)).await??;
+            serve_by(
+                stream,
+                router,
+                Listening { port, secure: true },
+                peer,
+                deadline,
+            )
+            .await
         }
         _ => {
-            serve(
+            serve_by(
                 client,
                 router,
                 Listening {
@@ -105,6 +115,7 @@ pub async fn serve_any<C: Stream>(
                     secure: false,
                 },
                 peer,
+                deadline,
             )
             .await
         }

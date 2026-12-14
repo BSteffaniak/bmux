@@ -18,7 +18,7 @@ use crate::scan::Scanner;
 use bmux_plugin_sdk::rt;
 use bmux_ports_gateway::origin::{cross_site, is_loopback_host, refused};
 use bmux_ports_gateway::{
-    Connecting, Listing, Request, Router, Screened, Unreachable, Upstream, serve_any,
+    Admission, Connecting, Listing, Request, Router, Screened, Unreachable, Upstream, serve_any,
 };
 use bmux_ports_model::{AppName, Label, Route, Transport};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -289,6 +289,8 @@ pub struct Https {
 struct Routers {
     local: Arc<dyn Router>,
     lan: Option<Arc<dyn Router>>,
+    /// The connections held, across both listeners.
+    admission: Admission,
 }
 
 impl Routers {
@@ -347,6 +349,7 @@ pub async fn run(
     let routers = Routers {
         local: Arc::new(router),
         lan: lan.map(|lan| Arc::new(lan) as Arc<dyn Router>),
+        admission: Admission::default(),
     };
     let tls = https.map(|https| https.config);
     // Browsers try `::1` for `*.localhost` too; serve it when this machine has
@@ -378,8 +381,14 @@ async fn accept(
                 let Some(router) = routers.for_peer(peer).map(Arc::clone) else {
                     continue;
                 };
+                // As many held as may be: close.
+                let Some(admitted) = routers.admission.admit(peer.ip()) else {
+                    switchy_log::debug!(peer = %peer, "ports.gateway.connection_refused");
+                    continue;
+                };
                 let tls = tls.clone();
                 drop(rt::spawn_named("ports-gateway-connection", async move {
+                    let _admitted = admitted;
                     if let Err(error) =
                         serve_any(stream, router.as_ref(), port, tls.as_ref(), Some(peer)).await
                     {

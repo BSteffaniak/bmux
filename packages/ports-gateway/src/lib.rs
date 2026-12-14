@@ -13,21 +13,26 @@
 //! browsers only reuse a connection for the same host, so one connection is
 //! always one app.
 //!
-//! The gateway owns no sockets, timers or tasks, and speaks `switchy_async`'s
-//! I/O traits, which plug-rt's sockets implement. The embedder accepts
+//! The gateway owns no sockets or tasks, and speaks `switchy_async`'s I/O
+//! traits, which plug-rt's sockets implement. The embedder accepts
 //! connections (plug-rt sockets in a plugin, a runtime's own elsewhere),
-//! bounds each [`serve`] with its own timeout, and decides in its router what
-//! a route reaches: an app on this machine, or one on a paired host through
-//! a forwarded stream. So the same gateway runs in the bmux server, bundled
+//! holds no more than an [`Admission`] lets it, and decides in its router
+//! what a route reaches: an app on this machine, or one on a paired host
+//! through a forwarded stream. A client has [`HEAD_TIMEOUT`] to send its
+//! request head (and its TLS handshake, before it), and a router
+//! [`CONNECT_TIMEOUT`] to reach the app; what is relayed after that (a
+//! WebSocket, say) is not timed. So the same gateway runs in the bmux server, bundled
 //! or as a dynamic library, and in a standalone process.
 //!
 //! Requests the gateway can't route get a small HTML page: bare
 //! `localhost:<port>` lists the apps, an unknown app is 404 with that list, a
 //! forbidden one 403, and an unreachable one 502 with the reason.
 
+pub mod admission;
 pub mod origin;
 mod tls;
 
+pub use admission::{Admission, Admitted};
 pub use tls::{Prefixed, serve_any};
 
 use bmux_ports_model::Route;
@@ -35,7 +40,16 @@ use std::fmt::Write as _;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::time::Duration;
 use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use switchy_async::time::Instant;
+
+/// How long a client has, from when the gateway starts serving its
+/// connection, for its TLS handshake (when it is HTTPS) and request head.
+pub const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long a router has to reach the app a request names.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Longest request head read before routing. Real heads are a few KiB; a
 /// longer one is refused rather than buffered.
@@ -153,8 +167,8 @@ pub struct Listening {
 /// Serve one client connection: route its first request and relay the
 /// connection to the app, or answer with a page.
 ///
-/// Returns when either side closes. The caller bounds how long a client may
-/// take to send its request head.
+/// Returns when either side closes. The request head must arrive within
+/// [`HEAD_TIMEOUT`], and the app be reached within [`CONNECT_TIMEOUT`].
 ///
 /// # Errors
 ///
@@ -162,12 +176,30 @@ pub struct Listening {
 /// client sends a request head the gateway can't read (more than
 /// [`MAX_HEAD`] bytes or not HTTP), after answering it with 400 when possible.
 pub async fn serve<C: Stream>(
-    mut client: C,
+    client: C,
     router: &dyn Router,
     listening: Listening,
     peer: Option<SocketAddr>,
 ) -> std::io::Result<()> {
-    let Some(head) = read_head(&mut client).await? else {
+    serve_by(
+        client,
+        router,
+        listening,
+        peer,
+        Instant::now() + HEAD_TIMEOUT,
+    )
+    .await
+}
+
+/// [`serve`], the request head due by `deadline`.
+pub(crate) async fn serve_by<C: Stream>(
+    mut client: C,
+    router: &dyn Router,
+    listening: Listening,
+    peer: Option<SocketAddr>,
+    deadline: Instant,
+) -> std::io::Result<()> {
+    let Some(head) = within(deadline, read_head(&mut client)).await?? else {
         return Ok(());
     };
     let Ok(host) = host_of(&head) else {
@@ -208,7 +240,14 @@ pub async fn serve<C: Stream>(
             return client.shutdown().await;
         }
     };
-    let upstream = match router.connect(&route).await {
+    let connected = switchy_async::time::timeout(CONNECT_TIMEOUT, router.connect(&route))
+        .await
+        .unwrap_or_else(|_| {
+            Err(Unreachable::Unavailable(
+                "it did not answer in time".to_owned(),
+            ))
+        });
+    let upstream = match connected {
         Ok(upstream) => upstream,
         Err(Unreachable::NotFound) => {
             let body = format!(
@@ -237,6 +276,18 @@ pub async fn serve<C: Stream>(
     let mut upstream = router.wrap(upstream);
     upstream.write_all(&head).await?;
     relay(client, upstream).await
+}
+
+/// `future`, unless `deadline` passes first ([`std::io::ErrorKind::TimedOut`]).
+pub(crate) async fn within<F: Future>(deadline: Instant, future: F) -> std::io::Result<F::Output> {
+    switchy_async::time::timeout_at(deadline, future)
+        .await
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the request head took too long",
+            )
+        })
 }
 
 /// Copy bytes both ways until both directions end, finishing each side's

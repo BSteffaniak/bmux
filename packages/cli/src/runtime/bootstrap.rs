@@ -652,6 +652,7 @@ async fn run_server_start_inner(
         return Ok(0);
     }
 
+    super::open_files::raise();
     super::priority::apply_process_interactive_priority(&config.performance.scheduling);
     switchy_log::info!("server.startup.plugins.scan.begin");
     let registry = scan_available_plugins(&config, &paths)?;

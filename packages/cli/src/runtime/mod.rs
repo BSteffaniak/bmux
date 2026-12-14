@@ -47,6 +47,7 @@ mod kiosk_cli;
 mod logs_cli;
 mod logs_watch;
 mod managed_companion;
+mod open_files;
 mod perf_telemetry;
 mod plugin_commands;
 mod plugin_host;
