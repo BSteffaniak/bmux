@@ -684,6 +684,13 @@ jobs:
       fail-fast: false
       matrix:
         package: ${{ fromJson(needs.determine-affected-packages.outputs.matrix) }}
+    # Each job builds its package's tests once per feature set, instrumented, into one target
+    # directory (bmux_cli's ran a hosted runner's disk out by the fourth): no incremental
+    # caches, and line tables only, which keep panics' backtraces readable.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
 
     steps:
       - uses: actions/checkout@v4
