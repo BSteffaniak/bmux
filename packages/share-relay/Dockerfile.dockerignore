@@ -1,7 +1,25 @@
-# Keep the build context to sources: no build output, history or editor state.
-target
+# An allowlist: only what `cargo build -p bmux_share_relay` reads (the
+# workspace manifests and sources). History, build output, secrets and local
+# agent or editor state (.claude/, .direnv, .env files) never enter the image
+# build. Keep in sync with the repository root .dockerignore, which builders
+# that ignore Dockerfile-specific ignore files use instead.
+*
+!Cargo.toml
+!Cargo.lock
+# Members inherit `readme` from the workspace, which defaults to this file.
+!README.md
+!LICENSE
+!.cargo/config.toml
+!xtask/
+!examples/
+!packages/
+!plugins/
+!tools/
 **/target
-.git
 **/node_modules
-.direnv
-result
+**/.claude
+**/.direnv
+**/.env
+**/.env.*
+**/result
+**/.DS_Store

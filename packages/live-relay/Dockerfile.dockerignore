@@ -1,5 +1,3 @@
-.git
-target
-**/node_modules
-.direnv
-result
+# An allowlist: the image is only the verified closure package-rootfs.sh made.
+*
+!artifacts/live-relay-rootfs/

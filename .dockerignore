@@ -1,25 +1,25 @@
-**/debug/
-**/target/
-
-# dependencies
+# Image builds with the repository root as context (the share relay, see
+# packages/share-relay/Dockerfile) get an allowlist: the workspace manifests and
+# sources only. History, build output, secrets and local agent or editor state
+# (.claude/, .direnv, .env files) never enter a build context. Keep in sync with
+# packages/share-relay/Dockerfile.dockerignore.
+*
+!Cargo.toml
+!Cargo.lock
+# Members inherit `readme` from the workspace, which defaults to this file.
+!README.md
+!LICENSE
+!.cargo/config.toml
+!xtask/
+!examples/
+!packages/
+!plugins/
+!tools/
+**/target
 **/node_modules
-
-# sst
-**/.sst
-**/.build
-
-# opennext
-**/.open-next
-
-# misc
+**/.claude
+**/.direnv
+**/.env
+**/.env.*
+**/result
 **/.DS_Store
-
-# local env files
-**/.env*.local
-
-**/*.db
-**/*.bak
-
-**/.git
-
-**/Dockerfile 
