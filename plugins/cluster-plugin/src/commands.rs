@@ -732,6 +732,17 @@ async fn run_membership_diagnostics(
             member.reason.as_deref().unwrap_or("-"),
         );
     }
+    match crate::member_trust::refused_members(context) {
+        Ok(refused) => {
+            for (node_id, device_key) in &refused {
+                println!(
+                    "  trust conflict: member {node_id} is not trusted here: its device {} was revoked with `bmux remote revoke`. Remove it from the cluster with `bmux cluster member revoke {node_id}`, or pair it again to trust it.",
+                    &device_key[..device_key.len().min(12)]
+                );
+            }
+        }
+        Err(error) => println!("  trust: unknown ({error})"),
+    }
     Ok(
         if doctor
             && status.members.iter().any(|member| {

@@ -833,6 +833,18 @@ async fn admitted_peers_act_with_the_derived_principal_until_revoked() {
                 .is_none()
         );
 
+        // Revoked by the cluster (the member left): rejoining re-admits it.
+        let (again, created) =
+            blocking(|| fixture.host.admit_peer(&peer, "node-b", &fixture.grants)).unwrap();
+        assert!(created);
+        assert_eq!(again.state, crate::trust::DeviceState::Active);
+        // Revoked by the owner: membership never brings it back.
+        let revoked = blocking(|| fixture.host.revoke(&peer, &fixture.grants)).unwrap();
+        assert_eq!(revoked.revoked_by, Some(crate::trust::RevokedBy::Owner));
+        let (kept, created) =
+            blocking(|| fixture.host.admit_peer(&peer, "node-b", &fixture.grants)).unwrap();
+        assert!(!created);
+        assert_eq!(kept.state, crate::trust::DeviceState::Revoked);
         let identity = fixture.host.transport_identity().unwrap();
         assert_eq!(identity.host_key, own);
         assert_ne!(identity.device_key, identity.host_key);

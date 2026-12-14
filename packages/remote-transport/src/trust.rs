@@ -25,6 +25,18 @@ pub enum DeviceState {
     Revoked,
 }
 
+/// Who revoked a device. Cluster reconciliation re-admits a device the
+/// cluster revoked (a member that left and rejoined), never one the owner
+/// revoked by hand: only pairing it again clears that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RevokedBy {
+    /// The owner, with `bmux remote revoke`.
+    Owner,
+    /// Cluster membership: the member left or was revoked.
+    Cluster,
+}
+
 /// Remote role of a device's principal (held by the permissions plugin).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -47,6 +59,10 @@ pub struct Device {
     pub revision: u64,
     pub approved_at: Option<u64>,
     pub last_seen: Option<u64>,
+    /// Who revoked the device, for a revoked one; `None` in records written
+    /// before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_by: Option<RevokedBy>,
 }
 
 /// Published after a change is durable.
@@ -255,6 +271,7 @@ impl TrustStore {
             revision,
             approved_at: None,
             last_seen: None,
+            revoked_by: None,
         };
         locked.put(device.clone())?;
         drop(locked);
@@ -302,15 +319,18 @@ impl TrustStore {
     }
 
     /// Revoke: the device can no longer connect and live connections close.
+    /// `by` records who revoked it (see [`RevokedBy`]).
     ///
     /// # Errors
     ///
     /// Fails when `key` isn't a known device or the database write fails.
-    pub fn revoke(&self, key: &str) -> Result<Device> {
-        let mut device = self.get(key).context("unknown device")?;
-        device.state = DeviceState::Revoked;
-        device.revision += 1;
-        self.commit(key, Some(device.clone()))?;
+    pub fn revoke(&self, key: &str, by: RevokedBy) -> Result<Device> {
+        let device = self.update(key, |device| {
+            device.state = DeviceState::Revoked;
+            device.revoked_by = Some(by);
+            device.revision += 1;
+            Ok(true)
+        })?;
         self.publish(TrustChange::Revoked {
             key: key.to_owned(),
         });
@@ -535,7 +555,7 @@ mod tests {
             "laptop-3"
         );
         // A revoked device's name is free again.
-        reopened.revoke(&key(1)).unwrap();
+        reopened.revoke(&key(1), RevokedBy::Owner).unwrap();
         assert_eq!(
             reopened
                 .stage_pending(&key(4), "laptop", Role::Full)
@@ -663,7 +683,7 @@ mod tests {
             events.try_recv().unwrap(),
             TrustChange::RoleChanged { key: key(1) }
         );
-        let revoked = store.revoke(&key(1)).unwrap();
+        let revoked = store.revoke(&key(1), RevokedBy::Owner).unwrap();
         assert!(revoked.revision > changed.revision);
         assert_eq!(
             events.try_recv().unwrap(),

@@ -127,7 +127,18 @@ pub async fn run(paths: &bmux_config::ConfigPaths, command: &str, args: &[String
                 .try_into()
                 .map_err(|_| bmux_error::err!("usage: bmux remote revoke <device>"))?;
             let device = hosting_commands::client::revoke_device(&mut client, device).await?;
-            println!("Revoked {}. Its connections were closed.", device.name);
+            println!(
+                "Revoked {} ({}). Its connections were closed.",
+                device.name,
+                short(&device.device_key)
+            );
+            // A device admitted as a peer is a cluster member's: it stays
+            // revoked here, but the cluster still lists the member.
+            if device.principal == crate::peer_trust::peer_principal(&device.device_key) {
+                println!(
+                    "It belongs to a cluster member, which stays revoked here; to remove it from the cluster too, run `bmux cluster member revoke <node-id>` (see `bmux cluster members`)."
+                );
+            }
         }
         "remote-role" => {
             let [device, role] = positional(args, &[]).try_into().map_err(|_| {

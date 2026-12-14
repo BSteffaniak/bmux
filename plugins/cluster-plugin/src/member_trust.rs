@@ -19,7 +19,9 @@
 use crate::ClusterRuntimeOps;
 use crate::membership::{load_cluster_id, load_identity_record, store_identity_record};
 use bmux_cluster_plugin_api::cluster_types::{ClusterMember, ClusterMemberState, MemberTransport};
-use bmux_connections_plugin_api::{peer_trust_commands, peer_trust_state, peer_trust_types};
+use bmux_connections_plugin_api::{
+    hosting_types, peer_trust_commands, peer_trust_state, peer_trust_types,
+};
 use bmux_plugin::{ServiceCaller, ServiceCallerDispatchClient};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -42,6 +44,29 @@ pub struct OwnedTrust {
     devices: BTreeMap<String, String>,
     /// Saved hosts: alias and pinned host key.
     hosts: BTreeMap<String, OwnedHost>,
+    /// Members whose device the owner revoked by hand on this machine
+    /// (`bmux remote revoke`), by node id: device key. They stay untrusted
+    /// here while the cluster lists them; `cluster status` reports each.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    refused: BTreeMap<String, String>,
+    /// Devices a `cluster invite` approved whose machine has not joined yet,
+    /// by device key: when (unix ms) to revoke the device if no member carries
+    /// it by then. Written before the approval, so an invite interrupted
+    /// after approving leaves no untracked full pairing behind.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pending: BTreeMap<String, u64>,
+}
+
+/// What admitting a member's device did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    /// The device is newly active.
+    Created,
+    /// The device was already active (paired by hand, or admitted before).
+    Existing,
+    /// The owner revoked the device by hand: it stays revoked until it is
+    /// paired again.
+    OwnerRevoked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,7 +102,7 @@ pub trait PeerTrust {
         &self,
         device_key: &str,
         name: &str,
-    ) -> impl Future<Output = Result<bool, String>> + Send;
+    ) -> impl Future<Output = Result<Admission, String>> + Send;
     fn revoke_device(&self, device_key: &str) -> impl Future<Output = Result<bool, String>> + Send;
 }
 
@@ -174,6 +199,12 @@ pub async fn apply(
     let mut problems = Vec::new();
     let wanted = plan.wanted.as_slice();
     let departed = |node_id: &str| plan.release_all || plan.departed.iter().any(|id| id == node_id);
+    owned.refused.retain(|node_id, _| {
+        !departed(node_id)
+            && wanted
+                .iter()
+                .any(|want| &want.node_id == node_id && !want.local)
+    });
     // Remove what this node owns for members that departed or changed first,
     // so a changed alias or key is re-created below.
     let stale_host = |node_id: &str, host: &OwnedHost| {
@@ -237,12 +268,22 @@ pub async fn apply(
             .admit_device(&want.transport.device_key, &want.alias)
             .await
         {
-            Ok(true) => {
+            Ok(Admission::Created) => {
+                owned.refused.remove(&want.node_id);
                 owned
                     .devices
                     .insert(want.node_id.clone(), want.transport.device_key.clone());
             }
-            Ok(false) => {}
+            Ok(Admission::Existing) => {
+                owned.refused.remove(&want.node_id);
+            }
+            // Not a problem to retry: the owner's revocation stands until
+            // the device is paired again. `cluster status` reports it.
+            Ok(Admission::OwnerRevoked) => {
+                owned
+                    .refused
+                    .insert(want.node_id.clone(), want.transport.device_key.clone());
+            }
             Err(error) => problems.push(format!("admitting member {}: {error}", want.alias)),
         }
     }
@@ -408,6 +449,17 @@ pub async fn undo_pairing<C: ServiceCaller + Sync + ?Sized>(
     .map(drop)
 }
 
+/// Members this machine refuses to trust because the owner revoked their
+/// device by hand, by node id: device key (see [`OwnedTrust`]).
+///
+/// # Errors
+/// Fails when cluster storage is unavailable or the record is corrupt.
+pub fn refused_members<C: ClusterRuntimeOps>(
+    caller: &C,
+) -> Result<BTreeMap<String, String>, String> {
+    load_owned(caller).map(|owned| owned.refused)
+}
+
 fn load_owned<C: ClusterRuntimeOps>(caller: &C) -> Result<OwnedTrust, String> {
     let Some(bytes) = load_identity_record(caller, OWNED_STORAGE_KEY)? else {
         return Ok(OwnedTrust {
@@ -482,7 +534,7 @@ impl<C: ServiceCaller + Sync + ?Sized> PeerTrust for Connections<'_, C> {
         .map_err(|error| error.to_string())
     }
 
-    async fn admit_device(&self, device_key: &str, name: &str) -> Result<bool, String> {
+    async fn admit_device(&self, device_key: &str, name: &str) -> Result<Admission, String> {
         let mut client = ServiceCallerDispatchClient::new_async(self.0);
         peer_trust_commands::client::admit_device(
             &mut client,
@@ -490,7 +542,15 @@ impl<C: ServiceCaller + Sync + ?Sized> PeerTrust for Connections<'_, C> {
             name.to_string(),
         )
         .await
-        .map(|admitted| admitted.created)
+        .map(|admitted| {
+            if admitted.created {
+                Admission::Created
+            } else if admitted.device.state == hosting_types::DeviceState::Revoked {
+                Admission::OwnerRevoked
+            } else {
+                Admission::Existing
+            }
+        })
         .map_err(|error| error.to_string())
     }
 
@@ -513,6 +573,8 @@ mod tests {
         hosts: Mutex<BTreeMap<String, String>>,
         /// Active device keys.
         devices: Mutex<Vec<String>>,
+        /// Device keys the owner revoked by hand.
+        owner_revoked: Mutex<Vec<String>>,
     }
 
     // The fake answers immediately (the trait's methods are async for the
@@ -543,13 +605,22 @@ mod tests {
             }
             Ok(false)
         }
-        async fn admit_device(&self, device_key: &str, _name: &str) -> Result<bool, String> {
+        async fn admit_device(&self, device_key: &str, _name: &str) -> Result<Admission, String> {
+            if self
+                .owner_revoked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|key| key == device_key)
+            {
+                return Ok(Admission::OwnerRevoked);
+            }
             let mut devices = self.devices.lock().unwrap();
             if devices.iter().any(|key| key == device_key) {
-                return Ok(false);
+                return Ok(Admission::Existing);
             }
             devices.push(device_key.into());
-            Ok(true)
+            Ok(Admission::Created)
         }
         async fn revoke_device(&self, device_key: &str) -> Result<bool, String> {
             let mut devices = self.devices.lock().unwrap();
@@ -684,6 +755,69 @@ mod tests {
         apply(&fake, &mut owned, &one("d2b")).await;
         assert_eq!(*fake.devices.lock().unwrap(), vec!["d2b".to_string()]);
         assert_eq!(owned.devices.get("n2").map(String::as_str), Some("d2b"));
+    }
+
+    #[switchy_async::test]
+    async fn an_owner_revoked_device_stays_revoked_and_is_reported() {
+        let fake = Fake::default();
+        let mut owned = OwnedTrust::default();
+        let one = Plan {
+            wanted: vec![want("n2", "desktop", "h2", "d2", false)],
+            ..Plan::default()
+        };
+        assert_eq!(apply(&fake, &mut owned, &one).await, Vec::<String>::new());
+        // The owner revokes the member's device with `bmux remote revoke`.
+        fake.devices.lock().unwrap().clear();
+        fake.owner_revoked.lock().unwrap().push("d2".into());
+        // Reconciling never brings it back, and it is not a problem to retry.
+        assert_eq!(apply(&fake, &mut owned, &one).await, Vec::<String>::new());
+        assert!(fake.devices.lock().unwrap().is_empty());
+        assert_eq!(owned.refused.get("n2").map(String::as_str), Some("d2"));
+        // Paired again by the owner: trusted, and no longer reported.
+        fake.owner_revoked.lock().unwrap().clear();
+        fake.devices.lock().unwrap().push("d2".into());
+        apply(&fake, &mut owned, &one).await;
+        assert!(owned.refused.is_empty());
+        // A member that departs is no longer reported either.
+        fake.devices.lock().unwrap().clear();
+        fake.owner_revoked.lock().unwrap().push("d2".into());
+        apply(&fake, &mut owned, &one).await;
+        assert!(!owned.refused.is_empty());
+        let gone = Plan {
+            departed: vec!["n2".into()],
+            ..Plan::default()
+        };
+        apply(&fake, &mut owned, &gone).await;
+        assert!(owned.refused.is_empty());
+    }
+
+    #[switchy_async::test]
+    async fn invite_pairings_are_claimed_by_their_member_or_revoked_when_due() {
+        let fake = Fake::default();
+        fake.devices
+            .lock()
+            .unwrap()
+            .extend(["d2".into(), "d3".into()]);
+        let mut owned = OwnedTrust::default();
+        owned.pending.insert("d2".into(), 1_000);
+        owned.pending.insert("d3".into(), 1_000);
+        // Not due yet, and nobody joined: kept.
+        let early = Plan {
+            now_unix_ms: 500,
+            ..Plan::default()
+        };
+        assert_eq!(apply(&fake, &mut owned, &early).await, Vec::<String>::new());
+        assert_eq!(owned.pending.len(), 2);
+        // `d2`'s machine joined: it is claimed. `d3`'s never did: revoked.
+        let due = Plan {
+            wanted: vec![want("n2", "desktop", "h2", "d2", false)],
+            now_unix_ms: 1_000,
+            ..Plan::default()
+        };
+        assert_eq!(apply(&fake, &mut owned, &due).await, Vec::<String>::new());
+        assert!(owned.pending.is_empty());
+        assert_eq!(owned.devices.get("n2").map(String::as_str), Some("d2"));
+        assert_eq!(*fake.devices.lock().unwrap(), vec!["d2".to_string()]);
     }
 
     #[test]

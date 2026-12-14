@@ -485,6 +485,7 @@ mod tests {
                         revision: 1,
                         approved_at: None,
                         last_seen: None,
+                        revoked_by: None,
                     };
                     serve(connection, device, resolver, &streams).await;
                 }));

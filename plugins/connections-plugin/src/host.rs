@@ -9,7 +9,7 @@ use crate::pairing::{Decision, Event, Sessions};
 use crate::roles::RoleGrants;
 use crate::storage::{self, RecordStore};
 use crate::transport::listener::{Listener, ListenerContext, LiveSummary};
-use crate::trust::{Device, Role, TrustStore};
+use crate::trust::{Device, DeviceState, RevokedBy, Role, TrustStore};
 use bmux_error::{Context, Result, ensure};
 use bmux_plugin::stream_admission::IngressPort;
 use serde::{Deserialize, Serialize};
@@ -422,6 +422,11 @@ impl Host {
     }
 
     /// Revoke: the device's connections close now and reconnects are refused.
+    /// The owner's revocation sticks: cluster membership never re-admits the
+    /// device (see [`Self::admit_peer`]); only pairing it again does.
+    ///
+    /// Fails, after revoking, when the device's role grant could not be
+    /// cleared: running it again finishes the job.
     pub fn revoke(&self, selector: &str, grants: &dyn RoleGrants) -> Result<Device> {
         self.with_trust(grants, |trust| {
             let device = trust.find(selector)?;
@@ -440,7 +445,9 @@ impl Host {
     /// Admit a peer another local authority vouches for: the device becomes
     /// active with the full role and the principal derived from its key.
     /// Returns the device and whether it was newly admitted (an already active
-    /// device is left as it is).
+    /// device is left as it is). A device the owner revoked is left revoked
+    /// and returned as it is (not created): the owner's revocation outlasts
+    /// the authority's vouching until the device is paired again.
     pub fn admit_peer(
         &self,
         device_key: &str,
@@ -455,7 +462,7 @@ impl Host {
         crate::known_hosts::valid_alias(name).context("invalid device name")?;
         self.with_trust(grants, |trust| {
             if let Some(device) = trust.get(&key)
-                && device.state == crate::trust::DeviceState::Active
+                && (device.state == DeviceState::Active || owner_revoked(&device))
             {
                 return Ok((device, false));
             }
@@ -463,7 +470,7 @@ impl Host {
                 trust.list().iter().any(|device| {
                     device.name == candidate
                         && device.key != key
-                        && device.state != crate::trust::DeviceState::Revoked
+                        && device.state != DeviceState::Revoked
                 })
             };
             let name = std::iter::once(name.to_owned())
@@ -498,10 +505,10 @@ impl Host {
             let Some(device) = trust.get(&key) else {
                 return Ok(false);
             };
-            if device.state != crate::trust::DeviceState::Active {
+            if device.state != DeviceState::Active {
                 return Ok(false);
             }
-            let revoked = trust.revoke(&key)?;
+            let revoked = trust.revoke(&key, RevokedBy::Cluster)?;
             if let Err(error) = grants.clear_peer(device.principal) {
                 switchy_log::warn!("revoked peer keeps a stale role grant: {error:#}");
             }
@@ -583,7 +590,7 @@ impl Host {
         self.with_trust(grants, |trust| {
             let device = trust.find(selector)?;
             ensure!(
-                device.state == crate::trust::DeviceState::Active,
+                device.state == DeviceState::Active,
                 "device '{}' is not active",
                 device.name
             );
@@ -719,6 +726,19 @@ impl Host {
         self.sessions.close(session_id);
         self.sync_pairing();
     }
+}
+
+/// Whether the owner revoked `device` by hand, so no other authority may
+/// re-admit it. A revoked record from before `revoked_by` was kept counts as
+/// the owner's unless its principal is the one peers are admitted as: a peer
+/// admitted by cluster membership and revoked when its member left (re-admitted
+/// when it rejoins, as before).
+pub fn owner_revoked(device: &Device) -> bool {
+    device.state == DeviceState::Revoked
+        && device.revoked_by.map_or_else(
+            || device.principal != crate::peer_trust::peer_principal(&device.key),
+            |by| by == RevokedBy::Owner,
+        )
 }
 
 /// Where the hosting choice comes from, in the order the policy applies.
