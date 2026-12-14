@@ -2,6 +2,15 @@
 //! under each colour setting a terminal user might have: forced colour
 //! (`CLICOLOR_FORCE`), `NO_COLOR`, `CLICOLOR=0` and none. Set
 //! `BMUX_UPDATE_CLI_PIN=1` to rewrite the fixture after an intended change.
+//!
+//! The pinned help is the default build's (as the CLI tree pins are): other
+//! feature sets declare other flags and lay their help out differently.
+#![cfg(all(
+    feature = "bundled-plugins",
+    feature = "web",
+    feature = "device-seal",
+    not(feature = "bench")
+))]
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
