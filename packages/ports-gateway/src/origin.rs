@@ -1,19 +1,22 @@
 //! Requests other sites' pages make, kept from the apps.
 //!
-//! Browsers let any page send requests to `*.localhost`: a form posted from
-//! another site, a `fetch` in `no-cors` mode, a WebSocket. Through the
+//! Browsers let any page send requests to `*.localhost`: a `fetch` in
+//! `no-cors` mode, a form posted into a frame, a WebSocket. Through the
 //! gateway those reach apps on this machine and on every saved host, so a
 //! router refuses them ([`cross_site`], [`refused`]) unless the page that
 //! made them is one of the apps' own:
 //!
-//! * a request with an `Origin` is let through only when that origin's host
+//! * a top-level page load (`Sec-Fetch-Mode: navigate` with
+//!   `Sec-Fetch-Dest: document`) is let through whatever its method and
+//!   origin: a link followed, or an OAuth provider posting its answer back
+//!   (`response_mode=form_post`);
+//! * any other request with an `Origin` is let through only when that origin's host
 //!   is one the router trusts (`localhost`, `*.localhost`, a loopback
 //!   address, or the router's network names); `Origin: null` (a sandboxed
 //!   page, a redirect across sites) never is;
 //! * a request without one is let through unless the browser says another
 //!   site made it (`Sec-Fetch-Site: cross-site` or `same-site`) and it isn't
-//!   a link followed (a `GET` or `HEAD` navigation), or its `Referer` names a
-//!   trusted host.
+//!   a navigation by `GET` or `HEAD`, or its `Referer` names a trusted host.
 //!
 //! [`Screen`] applies the same to every later request on a kept-alive
 //! connection.
@@ -83,8 +86,23 @@ pub fn cross_site(head: &[u8], trusted: &dyn Fn(&str) -> bool) -> bool {
             .find(|header| header.name.eq_ignore_ascii_case(name))
             .map(|header| String::from_utf8_lossy(header.value).trim().to_owned())
     };
+    let is =
+        |name: &str, wanted: &str| value(name).is_some_and(|got| got.eq_ignore_ascii_case(wanted));
+    // A top-level page load (a link followed, a form posted, an OAuth
+    // provider's `form_post` callback) is what a person does: it passes,
+    // whatever site it came from.
+    let top_level = is("sec-fetch-mode", "navigate") && is("sec-fetch-dest", "document");
     if let Some(origin) = value("origin") {
-        return url_host(&origin).is_none_or(|host| !trusted(&host));
+        // `null`: a sandboxed page or a redirect across sites, never one
+        // of the apps' own pages.
+        return match url_host(&origin) {
+            None => true,
+            Some(_) if top_level => false,
+            Some(host) => !trusted(&host),
+        };
+    }
+    if top_level {
+        return false;
     }
     let site = value("sec-fetch-site").unwrap_or_default();
     if !(site.eq_ignore_ascii_case("cross-site") || site.eq_ignore_ascii_case("same-site")) {
@@ -154,7 +172,7 @@ pub fn refused() -> Vec<u8> {
         403,
         "Blocked a request from another site",
         "<p>A page on another site sent this request. The gateway passes requests \
-         only from the apps' own pages (<code>*.localhost</code>), links you follow, \
+         only from the apps' own pages (<code>*.localhost</code>), pages you open, \
          and programs that aren't browsers.</p>",
     )
 }
@@ -210,6 +228,28 @@ mod tests {
         ));
         assert!(crossed(
             "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n"
+        ));
+        // A top-level form post from another site (an OAuth provider's
+        // `form_post`), with its Origin: a page load, so it passes.
+        assert!(!crossed(
+            "Origin: https://appleid.apple.com\r\nSec-Fetch-Site: cross-site\r\n\
+             Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n"
+        ));
+        assert!(!crossed(
+            "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n"
+        ));
+        // Not into a frame, not with Origin null, not as a fetch.
+        assert!(crossed(
+            "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n\
+             Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\n"
+        ));
+        assert!(crossed(
+            "Origin: null\r\nSec-Fetch-Site: cross-site\r\n\
+             Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n"
+        ));
+        assert!(crossed(
+            "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n\
+             Sec-Fetch-Mode: cors\r\nSec-Fetch-Dest: empty\r\n"
         ));
     }
 
