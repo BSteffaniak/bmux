@@ -483,8 +483,16 @@ interface share-links {
 @capability(CONNECTIONS_FORWARD)
 @access(owner-local)
 interface share-targets {
+    record share-target {
+        // What the visitor's stream joins.
+        target: forward-targets.forward-target,
+        // When the share expires (Unix seconds): its joined streams end
+        // then, whatever else happens.
+        expires-at: u64?,
+    }
+
     query resolve(slug: string)
-        -> result<forward-targets.forward-target, forward-targets.forward-refusal>;
+        -> result<share-target, forward-targets.forward-refusal>;
 }
 
 /// What `bmux.connections` provides to and requires from the host and other plugins.

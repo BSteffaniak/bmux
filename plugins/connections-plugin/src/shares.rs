@@ -7,8 +7,9 @@
 //! visitors' streams until the connection drops, and dials again with
 //! backoff. Visitors' streams are resolved through `share-targets`, whose
 //! provider (the owner of the shares) decides on every stream what a link
-//! still reaches. Withdrawing the last share on a relay closes its
-//! connection.
+//! still reaches. Withdrawing a share ends the visitors' streams already
+//! joined to it, and a share's streams end at its expiry; withdrawing the
+//! last share on a relay closes its connection.
 use crate::cli::CLIENT_PROFILE;
 use crate::connector::client_transport;
 use crate::declaration::requires::{forward_targets, share_targets};
@@ -16,11 +17,12 @@ use crate::identity::DeviceKey;
 use crate::transport::manager::ConnectionManager;
 use bmux_connections_plugin_api::share_links::{Published, ShareError};
 use bmux_plugin_sdk::PluginHostServices;
-use bmux_remote_transport::transport::forward::{self, Refusal, Resolve, Target};
+use bmux_remote_transport::transport::forward::{self, Refusal, Resolve, Target, Wrap};
 use bmux_remote_transport::transport::share::{HostSession, RelayAddr, SECRET_LEN};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use switchy_connect::forward::Destination;
 
 /// How long dialing a relay may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -41,9 +43,37 @@ struct Relay {
     session: switchy_async::sync::watch::Sender<Session>,
     /// The keeper's last dial error, for a publish that waited in vain.
     last_error: Mutex<Option<String>>,
+    /// Slug to the signal that ends its joined streams: set (or dropped)
+    /// when the share is withdrawn.
+    stops: Mutex<BTreeMap<String, Stop>>,
 }
 
+/// The stop signal of one share's joined streams.
+type Stop = switchy_async::sync::watch::Sender<bool>;
+
 impl Relay {
+    fn stops(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Stop>> {
+        self.stops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The share `slug`'s stop signal, created when it has none.
+    fn stop_of(&self, slug: &str) -> switchy_async::sync::watch::Receiver<bool> {
+        self.stops()
+            .entry(slug.to_owned())
+            .or_insert_with(|| switchy_async::sync::watch::channel(false).0)
+            .subscribe()
+    }
+
+    /// End every stream joined to `slug`.
+    fn stop(&self, slug: &str) {
+        let stop = self.stops().remove(slug);
+        if let Some(stop) = stop {
+            stop.send_replace(true);
+        }
+    }
+
     fn published(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, [u8; SECRET_LEN])>> {
         self.published
             .lock()
@@ -96,6 +126,7 @@ impl Shares {
             published: Mutex::default(),
             session: switchy_async::sync::watch::channel(None).0,
             last_error: Mutex::default(),
+            stops: Mutex::default(),
         });
         relays.insert(key.clone(), Arc::clone(&relay));
         drop(relays);
@@ -127,7 +158,7 @@ impl Shares {
                     }
                     relay.session.send_replace(Some(Arc::clone(&session)));
                     session
-                        .serve(self.resolve(), &forward::forwarding(MAX_STREAMS))
+                        .serve(self.resolve(relay), &forward::forwarding(MAX_STREAMS))
                         .await;
                     relay.session.send_replace(None);
                 }
@@ -157,32 +188,49 @@ impl Shares {
         ))
     }
 
-    /// Visitors' streams, resolved by the shares' owner.
-    fn resolve(&self) -> Resolve {
+    /// Visitors' streams, resolved by the shares' owner, each joined until
+    /// its share is withdrawn or expires.
+    fn resolve(&self, relay: &Arc<Relay>) -> Resolve {
         let host = self.host.clone();
+        let relay = Arc::clone(relay);
         Arc::new(move |slug: String| {
             let host = host.clone();
+            let relay = Arc::clone(&relay);
             Box::pin(async move {
-                let answer = share_targets::v1::Client::remote(host).resolve(slug).await;
-                match answer {
-                    Ok(Ok(forward_targets::ForwardTarget::Tcp { address })) => address
-                        .parse()
-                        .map(Target::Tcp)
-                        .map_err(|_| Refusal::Unavailable("invalid address".into())),
-                    Ok(Ok(forward_targets::ForwardTarget::Udp { address })) => address
-                        .parse()
-                        .map(Target::Udp)
-                        .map_err(|_| Refusal::Unavailable("invalid address".into())),
-
-                    Ok(Err(forward_targets::ForwardRefusal::Forbidden)) => Err(Refusal::Forbidden),
+                let answer = share_targets::v1::Client::remote(host)
+                    .resolve(slug.clone())
+                    .await;
+                let share = match answer {
+                    Ok(Ok(share)) => share,
+                    Ok(Err(forward_targets::ForwardRefusal::Forbidden)) => {
+                        return Err(Refusal::Forbidden);
+                    }
                     Ok(Err(forward_targets::ForwardRefusal::Unavailable { reason })) => {
-                        Err(Refusal::Unavailable(reason))
+                        return Err(Refusal::Unavailable(reason));
                     }
                     // Not shared, or nobody owns shares here (so nothing is).
                     Ok(Err(forward_targets::ForwardRefusal::NotFound)) | Err(_) => {
-                        Err(Refusal::NotFound)
+                        return Err(Refusal::NotFound);
                     }
-                }
+                };
+                let target = match share.target {
+                    forward_targets::ForwardTarget::Tcp { address } => address
+                        .parse()
+                        .map(Target::Tcp)
+                        .map_err(|_| Refusal::Unavailable("invalid address".into()))?,
+                    forward_targets::ForwardTarget::Udp { address } => address
+                        .parse()
+                        .map(Target::Udp)
+                        .map_err(|_| Refusal::Unavailable("invalid address".into()))?,
+                };
+                let stop = relay.stop_of(&slug);
+                let expires_at = share.expires_at;
+                Ok(Target::Wrapped(
+                    Box::new(target),
+                    Wrap::new(move |destination| {
+                        until_stopped(destination, stop.clone(), expires_at)
+                    }),
+                ))
             })
         })
     }
@@ -224,6 +272,7 @@ impl Shares {
                 relay
                     .published()
                     .insert(slug.clone(), (app.to_owned(), secret));
+                drop(relay.stop_of(&slug));
                 Ok(Published { slug, url })
             }
             Ok(Err(reason)) => {
@@ -259,6 +308,8 @@ impl Shares {
             published.remove(slug);
             published.is_empty()
         };
+        // Streams already joined end now, whatever the relay does.
+        relay.stop(slug);
         let session = relay.session.borrow().clone();
         if let Some(session) = session {
             let _ = session.withdraw(slug).await;
@@ -269,4 +320,104 @@ impl Shares {
         }
         Ok(())
     }
+}
+
+/// `destination` until `stop` is set (or its share's signal is gone) or
+/// `expires_at` (Unix seconds) passes.
+fn until_stopped(
+    destination: Destination,
+    stop: switchy_async::sync::watch::Receiver<bool>,
+    expires_at: Option<u64>,
+) -> Destination {
+    let signal = async move {
+        let mut stop = stop;
+        let stopped = async move {
+            let _ = stop.wait_for(|stopped| *stopped).await;
+        };
+        let Some(expires_at) = expires_at else {
+            return stopped.await;
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let left = Duration::from_secs(expires_at.saturating_sub(now));
+        switchy_async::select! {
+            () = stopped => {}
+            () = bmux_plugin_sdk::rt::time::sleep(left) => {}
+        }
+    };
+    match destination {
+        Destination::Stream(stream) => Destination::stream_until(stream, signal),
+        Destination::Datagrams(socket) => Destination::datagrams_until(Datagrams(socket), signal),
+    }
+}
+
+/// A boxed datagram socket, as a [`switchy_connect::forward::DatagramSocket`].
+struct Datagrams(Box<dyn switchy_connect::forward::DatagramSocket>);
+
+#[async_trait::async_trait]
+impl switchy_connect::forward::DatagramSocket for Datagrams {
+    async fn send(&self, datagram: &[u8]) -> std::io::Result<()> {
+        self.0.send(datagram).await
+    }
+
+    async fn recv(&self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.0.recv(buffer).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    fn stream(destination: Destination) -> Box<dyn switchy_connect::forward::ByteStream> {
+        match destination {
+            Destination::Stream(stream) => stream,
+            Destination::Datagrams(_) => panic!("not a stream"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn withdrawing_a_share_ends_its_joined_streams() {
+        let relay = Relay {
+            address: PUBLIC_TEST_RELAY.parse().unwrap(),
+            published: Mutex::default(),
+            session: switchy_async::sync::watch::channel(None).0,
+            last_error: Mutex::default(),
+            stops: Mutex::default(),
+        };
+        let (near, mut far) = switchy_async::io::duplex(64);
+        let mut joined = stream(until_stopped(
+            Destination::stream(near),
+            relay.stop_of("api-x"),
+            None,
+        ));
+        // Another share's withdrawal leaves it be.
+        relay.stop("web-y");
+        far.write_all(b"hi").await.unwrap();
+        let mut buffer = [0; 2];
+        joined.read_exact(&mut buffer).await.unwrap();
+        relay.stop("api-x");
+        let error = joined.read(&mut buffer).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_share_s_streams_end_at_its_expiry() {
+        let (_sender, stop) = switchy_async::sync::watch::channel(false);
+        let (near, _far) = switchy_async::io::duplex(64);
+        let past = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - 1;
+        let mut joined = stream(until_stopped(Destination::stream(near), stop, Some(past)));
+        let mut buffer = [0; 1];
+        let error = joined.read(&mut buffer).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
+    }
+
+    const PUBLIC_TEST_RELAY: &str =
+        "18298d32eaaf394f9694a681907631f5d8d61aab6f2d4193b1db497567a5aceb@relay.example.com:4433";
 }

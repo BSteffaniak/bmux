@@ -5392,6 +5392,7 @@ dependencies = [
 name = "bmux_connections_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "async-trait",
  "bmux_cli_args",
  "bmux_cli_output",
  "bmux_client",

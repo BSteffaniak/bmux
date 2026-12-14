@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+async-trait = { workspace = true }
 bmux_cli_args = { workspace = true }
 bmux_cli_output = { workspace = true }
 bmux_client = { workspace = true }
@@ -35,7 +36,7 @@ switchy_async = { workspace = true, features = [
     "sync",
     "util",
 ] }
-switchy_connect = { workspace = true, features = ["serde"] }
+switchy_connect = { workspace = true, features = ["forward", "serde"] }
 switchy_digest = { workspace = true }
 switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native"] }

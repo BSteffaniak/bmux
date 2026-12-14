@@ -96,7 +96,44 @@ pub enum Target {
     Tcp(SocketAddr),
     /// A UDP service: the stream carries datagrams to and from it.
     Udp(SocketAddr),
+    /// The target, its destination changed by the wrap once reached: a
+    /// share's streams ended when it is withdrawn, say
+    /// ([`Destination::stream_until`]).
+    Wrapped(Box<Self>, Wrap),
 }
+
+/// A change to the destination a [`Target::Wrapped`] reaches, applied once
+/// per stream.
+#[derive(Clone)]
+pub struct Wrap(Arc<dyn Fn(Destination) -> Destination + Send + Sync>);
+
+impl Wrap {
+    /// A wrap applying `wrap` to each reached destination.
+    pub fn new(wrap: impl Fn(Destination) -> Destination + Send + Sync + 'static) -> Self {
+        Self(Arc::new(wrap))
+    }
+
+    /// `destination`, wrapped.
+    #[must_use]
+    pub fn apply(&self, destination: Destination) -> Destination {
+        (self.0)(destination)
+    }
+}
+
+impl std::fmt::Debug for Wrap {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Wrap")
+    }
+}
+
+/// Two wraps are equal when they are the same wrap.
+impl PartialEq for Wrap {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Wrap {}
 
 /// A boxed resolution, so resolvers can be shared as `dyn Resolver`.
 pub type Resolution<'a> = Pin<Box<dyn Future<Output = Result<Target, Refusal>> + Send + 'a>>;
@@ -205,24 +242,30 @@ impl switchy_connect::forward::Resolver for Targets {
         // Targets are text (`config`): a request naming other bytes is
         // unreadable before it gets here.
         let target = String::from_utf8_lossy(target).into_owned();
-        match resolve(target).await? {
-            Target::Tcp(address) => {
-                match rt::time::timeout(CONNECT_TIMEOUT, rt::net::TcpStream::connect(address)).await
-                {
-                    Ok(Ok(service)) => Ok(Destination::stream(service)),
-                    Ok(Err(error)) => Err(Refusal::Unavailable(format!(
-                        "not accepting connections ({error})"
-                    ))),
-                    Err(_) => Err(Refusal::Unavailable(
-                        "did not accept the connection in time".to_owned(),
-                    )),
-                }
+        reach(resolve(target).await?).await
+    }
+}
+
+/// Reach `target`: a TCP connection or a connected UDP socket, wrapped as
+/// it says.
+async fn reach(target: Target) -> std::result::Result<Destination, Refusal> {
+    match target {
+        Target::Wrapped(target, wrap) => Ok(wrap.apply(Box::pin(reach(*target)).await?)),
+        Target::Tcp(address) => {
+            match rt::time::timeout(CONNECT_TIMEOUT, rt::net::TcpStream::connect(address)).await {
+                Ok(Ok(service)) => Ok(Destination::stream(service)),
+                Ok(Err(error)) => Err(Refusal::Unavailable(format!(
+                    "not accepting connections ({error})"
+                ))),
+                Err(_) => Err(Refusal::Unavailable(
+                    "did not accept the connection in time".to_owned(),
+                )),
             }
-            Target::Udp(address) => match rt::net::UdpSocket::connect(address).await {
-                Ok(socket) => Ok(Destination::datagrams(Udp(socket))),
-                Err(error) => Err(Refusal::Unavailable(format!("can't send to it ({error})"))),
-            },
         }
+        Target::Udp(address) => match rt::net::UdpSocket::connect(address).await {
+            Ok(socket) => Ok(Destination::datagrams(Udp(socket))),
+            Err(error) => Err(Refusal::Unavailable(format!("can't send to it ({error})"))),
+        },
     }
 }
 

@@ -593,7 +593,11 @@ impl share_targets::v1::ShareTargets for PortsPlugin {
         &self,
         _cx: &Call,
         slug: String,
-    ) -> impl Future<Output = author::Result<Result<ForwardTarget, ForwardRefusal>>> + Send {
+    ) -> impl Future<
+        Output = author::Result<
+            Result<bmux_connections_plugin_api::share_targets::ShareTarget, ForwardRefusal>,
+        >,
+    > + Send {
         let answer = self
             .keeper()
             .map_or(Err(ForwardRefusal::NotFound), |keeper| {

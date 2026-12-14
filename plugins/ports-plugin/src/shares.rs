@@ -7,7 +7,9 @@
 //! connection and asks this plugin (`share-targets`) what each visitor's
 //! stream reaches. That answer is decided here, on every stream: the grant
 //! must exist and not have expired, and the app must be running. So
-//! `unshare` and expiry stop a link at once, whatever the relay does.
+//! `unshare` and expiry stop a link at once, whatever the relay does: new
+//! streams are refused, and the connections plugin ends the streams already
+//! joined when the share is withdrawn or reaches its expiry.
 //!
 //! Grants are saved, and republished when the server starts; each is
 //! withdrawn from the relay when it expires. Sharing the same app again
@@ -15,6 +17,7 @@
 use crate::declaration::requires::share_links;
 use crate::registry::{Lookup, Registry};
 use bmux_connections_plugin_api::forward_targets::{ForwardRefusal, ForwardTarget};
+use bmux_connections_plugin_api::share_targets::ShareTarget;
 use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::rt;
 use bmux_ports_model::grants::{Grant, Store};
@@ -244,8 +247,9 @@ impl Keeper {
         Ok(())
     }
 
-    /// What a visitor's stream to the share `slug` reaches, decided now.
-    pub fn resolve(&self, slug: &str) -> Result<ForwardTarget, ForwardRefusal> {
+    /// What a visitor's stream to the share `slug` reaches, decided now,
+    /// and when the share expires (the stream ends then).
+    pub fn resolve(&self, slug: &str) -> Result<ShareTarget, ForwardRefusal> {
         let grant = self
             .grants()
             .iter()
@@ -262,9 +266,13 @@ impl Keeper {
                     reason: format!("{} isn't running right now", grant.app),
                 })?;
         let address = endpoint.connect_address().to_string();
-        Ok(match endpoint.transport {
+        let target = match endpoint.transport {
             Transport::Tcp => ForwardTarget::Tcp { address },
             Transport::Udp => ForwardTarget::Udp { address },
+        };
+        Ok(ShareTarget {
+            target,
+            expires_at: grant.expires_at,
         })
     }
 
