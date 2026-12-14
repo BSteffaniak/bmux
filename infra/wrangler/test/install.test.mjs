@@ -9,7 +9,8 @@ import test from "node:test";
 
 // Import the Worker without adding package metadata or requiring a deployment.
 const source = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
-const { installScript, powershellInstallScript } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+const worker = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+const { installScript, powershellInstallScript } = worker;
 const target = "aarch64-apple-darwin";
 const filename = `bmux-1.2.3-${target}.tar.gz`;
 
@@ -152,4 +153,49 @@ test("PowerShell installer rejects interpolation and keeps its integrity checks"
   // The checksum is verified before the archive is opened.
   assert.ok(script.indexOf("Archive checksum mismatch") < script.indexOf("ZipFile]::OpenRead"));
   assert.doesNotMatch(script, /[\x00-\x08\x0b\x0c\x0e-\x1f]/);
+});
+
+// A PACKAGES_BUCKET double holding `objects` (key -> text).
+function bucket(objects) {
+  return {
+    async get(key) {
+      if (!(key in objects)) return null;
+      const text = objects[key];
+      return { body: text, httpEtag: '"e"', text: async () => text, json: async () => JSON.parse(text) };
+    },
+  };
+}
+
+async function fetchPath(path, objects) {
+  return worker.default.fetch(new Request(`https://packages.bmux.dev${path}`), { PACKAGES_BUCKET: bucket(objects), STABLE_VERSION: "0.0.1" });
+}
+
+test("install routes serve the scripts clippier dist published for the channel", async () => {
+  const objects = {
+    "stable/bmux/install.sh": "#!/bin/sh\necho released stable\n",
+    "nightly/bmux/install.ps1": "Write-Host released nightly",
+  };
+  assert.equal(await (await fetchPath("/install", objects)).text(), objects["stable/bmux/install.sh"]);
+  assert.equal(await (await fetchPath("/install.ps1?channel=nightly", objects)).text(), objects["nightly/bmux/install.ps1"]);
+});
+
+test("install routes keep the built-in scripts until a release publishes its own", async () => {
+  const script = await (await fetchPath("/install", { "stable/latest.json": '{"version":"1.2.3"}' })).text();
+  assert.equal(script, installScript("packages.bmux.dev", "stable", "1.2.3"));
+});
+
+test("channel metadata prefers the clippier dist manifest", async () => {
+  const response = await fetchPath("/channels.json", {
+    "stable/bmux/latest.json": '{"product":"bmux","version":"2.0.0"}',
+    "stable/latest.json": '{"version":"1.2.3"}',
+  });
+  const { stable } = await response.json();
+  assert.equal(stable.version, "2.0.0");
+  assert.equal(stable.artifacts_base, "https://packages.bmux.dev/stable/bmux/2.0.0");
+});
+
+test("released assets under the product path are served", async () => {
+  const response = await fetchPath("/stable/bmux/2.0.0/SHA256SUMS", { "stable/bmux/2.0.0/SHA256SUMS": "abc  x\n" });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "abc  x\n");
 });

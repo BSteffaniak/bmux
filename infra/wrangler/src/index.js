@@ -1,6 +1,8 @@
 const CHANNELS = ["stable", "nightly"];
 const CHANNEL_SET = new Set(CHANNELS);
-const STATIC_PATH = /^\/(stable|nightly)\/(artifacts|apt|rpm)\/.+/;
+// `<channel>/bmux/` holds what `clippier dist` publishes for the product:
+// `latest.json`, the install scripts and a mirror of each release's assets.
+const STATIC_PATH = /^\/(stable|nightly)\/(artifacts|apt|rpm|bmux)\/.+/;
 
 function pickChannel(url) {
   const channel = url.searchParams.get("channel") || "stable";
@@ -38,6 +40,18 @@ async function fetchJsonObject(env, key) {
 }
 
 async function resolveChannelMetadata(host, channel, env) {
+  const released = await fetchJsonObject(env, `${channel}/bmux/latest.json`);
+  if (released?.version) {
+    return {
+      channel,
+      version: released.version,
+      artifacts_base: `https://${host}/${channel}/bmux/${released.version}`,
+      apt_base: `https://${host}/${channel}/apt`,
+      rpm_base: `https://${host}/${channel}/rpm`,
+      updated_at: null,
+    };
+  }
+
   const manifest = await fetchJsonObject(env, `${channel}/latest.json`);
   if (manifest?.version) {
     return {
@@ -245,6 +259,13 @@ try {
 `;
 }
 
+// The install script `clippier dist` rendered for the channel's latest
+// release, or null before the first such release.
+async function releasedInstaller(env, channel, file) {
+  const object = await env.PACKAGES_BUCKET.get(`${channel}/bmux/${file}`);
+  return object ? await object.text() : null;
+}
+
 async function serveStatic(pathname, env) {
   const key = pathname.replace(/^\//, "");
   const object = await env.PACKAGES_BUCKET.get(key);
@@ -263,7 +284,7 @@ async function serveStatic(pathname, env) {
   return new Response(object.body, { headers });
 }
 
-export { installScript, powershellInstallScript };
+export { installScript, powershellInstallScript, resolveChannelMetadata };
 
 export default {
   async fetch(request, env) {
@@ -289,8 +310,8 @@ export default {
 
     if (url.pathname === "/install") {
       const channel = pickChannel(url);
-      const metadata = await resolveChannelMetadata(host, channel, env);
-      const script = installScript(host, channel, metadata.version);
+      const script = (await releasedInstaller(env, channel, "install.sh")) ??
+        installScript(host, channel, (await resolveChannelMetadata(host, channel, env)).version);
       return new Response(script, {
         headers: {
           "content-type": "text/x-shellscript; charset=utf-8",
@@ -301,8 +322,8 @@ export default {
 
     if (url.pathname === "/install.ps1") {
       const channel = pickChannel(url);
-      const metadata = await resolveChannelMetadata(host, channel, env);
-      const script = powershellInstallScript(host, channel, metadata.version);
+      const script = (await releasedInstaller(env, channel, "install.ps1")) ??
+        powershellInstallScript(host, channel, (await resolveChannelMetadata(host, channel, env)).version);
       return new Response(script, {
         headers: {
           "content-type": "text/plain; charset=utf-8",
