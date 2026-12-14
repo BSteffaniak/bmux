@@ -172,6 +172,14 @@ impl switchy_connect::forward::tunnel::Listener for Visitors {
         self.0.accept().await.map(|(stream, _)| stream)
     }
 
+    // The visitor's address, so each visit knows where it came from.
+    async fn accept_from(&self) -> std::io::Result<(Self::Stream, Option<SocketAddr>)> {
+        self.0
+            .accept()
+            .await
+            .map(|(stream, peer)| (stream, Some(peer)))
+    }
+
     fn local_addr(&self) -> std::io::Result<SocketAddr> {
         self.0.local_addr()
     }
