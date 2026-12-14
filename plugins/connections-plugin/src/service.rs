@@ -63,6 +63,18 @@ fn status(host: &Host) -> api::HostingStatus {
     }
 }
 
+/// `status` without what only the local owner should see: the bound
+/// addresses, the relay this machine is homed on, and any warning.
+fn redacted(status: api::HostingStatus) -> api::HostingStatus {
+    api::HostingStatus {
+        bound_addrs: Vec::new(),
+        relay: None,
+        relay_latency_ms: None,
+        warning: None,
+        ..status
+    }
+}
+
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
@@ -215,11 +227,17 @@ impl ConnectionsInstance {
 }
 
 impl hosting_state::v1::HostingState for ConnectionsInstance {
-    // Status is in memory; the generated trait is async.
-    #[allow(clippy::unused_async_trait_impl)]
-    async fn status(&self, _cx: &Call) -> author::Result<api::HostingStatus> {
+    async fn status(&self, cx: &Call) -> author::Result<api::HostingStatus> {
         let host = self.hosting()?;
-        Ok(status(&host))
+        let status = status(&host);
+        Ok(match origin(cx).await {
+            Some(bmux_ipc::StreamProvenance::Local | bmux_ipc::StreamProvenance::HostInternal) => {
+                status
+            }
+            // A remote caller learns whether hosting runs, not where this
+            // machine listens or what went wrong with it.
+            _ => redacted(status),
+        })
     }
 }
 
