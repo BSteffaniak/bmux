@@ -484,6 +484,11 @@ async fn find(
                         )
                     }),
                 command: found.command,
+                directory: found
+                    .directory
+                    .as_deref()
+                    .and_then(std::path::Path::to_str)
+                    .map(ToOwned::to_owned),
             })
         })
         .collect();

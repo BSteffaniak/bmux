@@ -300,6 +300,7 @@ impl PortsPlugin {
                     session,
                     pane,
                     command,
+                    ..
                 } => ports_types::Origin::Pane {
                     session_id: *session,
                     pane_id: *pane,

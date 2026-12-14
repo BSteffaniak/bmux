@@ -42,6 +42,8 @@ pub struct Found {
     pub pane: Uuid,
     pub address: SocketAddr,
     pub command: Option<String>,
+    /// The listening process's working directory, when known.
+    pub directory: Option<String>,
     pub wish: Label,
 }
 
@@ -366,6 +368,7 @@ impl Inner {
                             session: found.session,
                             pane: found.pane,
                             command: found.command.clone(),
+                            directory: found.directory.clone(),
                         },
                         sharing: Sharing::default(),
                     },
@@ -394,6 +397,7 @@ mod tests {
             pane: Uuid::from_u128(pane),
             address: SocketAddr::from(([127, 0, 0, 1], port)),
             command: Some("node".into()),
+            directory: None,
             wish: label(wish),
         }
     }

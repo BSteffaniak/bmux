@@ -21,7 +21,7 @@ use bmux_connections_plugin_api::share_targets::ShareTarget;
 use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::rt;
 use bmux_ports_model::grants::{Grant, Store};
-use bmux_ports_model::{AppName, Pick, Transport};
+use bmux_ports_model::{AppName, Pick, Sharing, Transport};
 use bmux_ports_plugin_api::ports_types::{Share, ShareError, ShareExpiry};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -175,8 +175,8 @@ impl Keeper {
         let relay = self.relay.clone().ok_or(ShareError::NotConfigured)?;
         // The grant names the app's full name, so its link never reaches
         // another workspace's app of the same label.
-        let app = match self.registry.find(name) {
-            Lookup::Found(endpoint) => endpoint.name,
+        let endpoint = match self.registry.find(name) {
+            Lookup::Found(endpoint) => endpoint,
             Lookup::Missing => {
                 return Err(ShareError::NoSuchApp {
                     name: name.to_string(),
@@ -189,7 +189,13 @@ impl Keeper {
                 });
             }
         };
-        let app = &app;
+        // An app kept to this machine isn't shared anywhere.
+        if endpoint.sharing == Sharing::Local {
+            return Err(ShareError::KeptLocal {
+                name: endpoint.name.to_string(),
+            });
+        }
+        let app = &endpoint.name;
         // Sharing an app again keeps its secret: the same link.
         let existing = self
             .grants()
@@ -203,7 +209,10 @@ impl Keeper {
             slug: None,
             url: None,
             expires_at: None,
+            holder: None,
         });
+        // The link follows this program from now on.
+        grant.holder = Some(endpoint.holder());
         grant.expires_at =
             lifetime(expiry.as_ref(), &grant.relay).map(|seconds| now().saturating_add(seconds));
         let (slug, url) = self.publish(&grant).await?;
@@ -265,6 +274,25 @@ impl Keeper {
                 .ok_or_else(|| ForwardRefusal::Unavailable {
                     reason: format!("{} isn't running right now", grant.app),
                 })?;
+        let holder = endpoint.holder();
+        match &grant.holder {
+            Some(pinned) if !bmux_ports_model::endpoint::same_holder(pinned, &holder) => {
+                return Err(ForwardRefusal::Unavailable {
+                    reason: format!(
+                        "{} is now a different program; run bmux ports share {} again",
+                        grant.app, grant.app
+                    ),
+                });
+            }
+            Some(_) => {}
+            // A grant from before holders were kept: this one, from now on.
+            None => self.adopt(&grant.app, holder),
+        }
+        if endpoint.sharing == Sharing::Local {
+            return Err(ForwardRefusal::Unavailable {
+                reason: format!("{} is kept to this machine", grant.app),
+            });
+        }
         let address = endpoint.connect_address().to_string();
         let target = match endpoint.transport {
             Transport::Tcp => ForwardTarget::Tcp { address },
@@ -274,6 +302,21 @@ impl Keeper {
             target,
             expires_at: grant.expires_at,
         })
+    }
+
+    /// Pin `app`'s grant, saved before holders were kept, to `holder`.
+    fn adopt(&self, app: &AppName, holder: String) {
+        let adopted = {
+            let mut grants = self.grants();
+            grants
+                .iter_mut()
+                .find(|grant| &grant.app == app && grant.holder.is_none())
+                .map(|grant| grant.holder = Some(holder))
+                .is_some()
+        };
+        if adopted {
+            self.save();
+        }
     }
 
     /// Republish the saved grants, then withdraw each as it expires, until

@@ -28,6 +28,12 @@ pub struct Grant {
     pub url: Option<String>,
     /// Seconds since the Unix epoch after which the link reaches nothing.
     pub expires_at: Option<u64>,
+    /// What held the app's name when it was shared
+    /// ([`crate::Endpoint::holder`]): the link reaches the app only while
+    /// the same program holds the name. A grant saved before this was kept
+    /// takes the first holder it sees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
 }
 
 impl Grant {
@@ -138,6 +144,7 @@ mod tests {
             slug: Some("api-abc".to_owned()),
             url: Some("https://api-abc.share.example.com/".to_owned()),
             expires_at: Some(100),
+            holder: None,
         }];
         store.save(&grants).unwrap();
         assert_eq!(store.load(), (grants.clone(), None));

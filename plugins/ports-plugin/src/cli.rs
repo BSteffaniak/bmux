@@ -209,6 +209,9 @@ fn share_error(error: &bmux_ports_plugin_api::ports_types::ShareError) -> String
             .to_owned(),
         ShareError::NoSuchApp { name } => format!("no app is named {name}"),
         ShareError::NotShared { name } => format!("{name} isn't shared"),
+        ShareError::KeptLocal { name } => format!(
+            "{name} is kept to this machine (sharing = local); expose it with other sharing to share it"
+        ),
         ShareError::Ambiguous { name, candidates } => format!(
             "several workspaces have an app named {name}; give one of {}",
             candidates.join(", ")

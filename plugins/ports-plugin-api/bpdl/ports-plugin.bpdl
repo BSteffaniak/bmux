@@ -92,6 +92,8 @@ interface ports-types {
         // A short name several workspaces' apps have: their full names.
         ambiguous { name: string, candidates: list<string> },
         not-shared { name: string },
+        // The app is named with `sharing = local`: kept to this machine.
+        kept-local { name: string },
         // The relay couldn't be reached or refused the share.
         relay { reason: string },
     }
