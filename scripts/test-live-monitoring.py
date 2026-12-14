@@ -21,9 +21,13 @@ class MonitoringTests(unittest.TestCase):
         for service in compose["services"].values():
             self.assertIn(":?Run scripts/check-live-monitoring-images.py", service["image"])
             self.assertEqual(service["restart"], "unless-stopped")
-            self.assertTrue(all(p.startswith("127.0.0.1:") for p in service["ports"]))
+            self.assertTrue(all(p.startswith("127.0.0.1:") for p in service.get("ports", [])))
             self.assertTrue(any(not v.startswith(".") for v in service["volumes"]))
             self.assertIn("no-new-privileges:true", service["security_opt"])
+        # Only Grafana (authenticated) is published, and only on loopback. Prometheus and
+        # Alertmanager have no authentication and stay on the compose network.
+        self.assertNotIn("ports", compose["services"]["prometheus"])
+        self.assertNotIn("ports", compose["services"]["alertmanager"])
         args = compose["services"]["prometheus"]["command"]
         self.assertIn("--storage.tsdb.retention.time=30d", args)
         self.assertIn("--storage.tsdb.retention.size=5GB", args)

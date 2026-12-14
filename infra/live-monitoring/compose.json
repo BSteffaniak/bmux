@@ -10,9 +10,6 @@
         "--storage.tsdb.retention.time=30d",
         "--storage.tsdb.retention.size=5GB"
       ],
-      "ports": [
-        "127.0.0.1:9090:9090"
-      ],
       "volumes": [
         "./prometheus.json:/etc/prometheus/prometheus.json:ro",
         "./alerts.json:/etc/prometheus/alerts.json:ro",
@@ -34,9 +31,6 @@
         "--config.file=/etc/alertmanager/alertmanager.json",
         "--storage.path=/alertmanager",
         "--data.retention=720h"
-      ],
-      "ports": [
-        "127.0.0.1:9093:9093"
       ],
       "volumes": [
         "./alertmanager.json:/etc/alertmanager/alertmanager.json:ro",

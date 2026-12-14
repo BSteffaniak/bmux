@@ -35,11 +35,14 @@ python3 scripts/check-live-monitoring-images.py
 python3 scripts/check-live-monitoring-images.py --up
 ```
 
-All UI ports bind to loopback. Access Grafana on port 3000 through an SSH
-tunnel;
-Prometheus (9090) and Alertmanager (9093) have no additional HTTP authentication
-and must not be exposed on public interfaces. Local host users are inside the
-trust boundary. A remote-access reverse proxy must authenticate users and use
+Only Grafana publishes a port, bound to loopback. Access it on port 3000
+through an SSH tunnel. Prometheus (9090) and Alertmanager (9093) have no HTTP
+authentication, so they publish no host port at all: Grafana reaches them on
+the compose network, and its Explore view and alert pages replace their UIs.
+For a one-off look, use `docker compose -f infra/live-monitoring/compose.json
+exec prometheus wget -qO- http://localhost:9090/...`; never publish their
+ports. Local host users are inside the trust boundary. A remote-access reverse
+proxy must authenticate users and use
 TLS. Do not enable Grafana anonymous access.
 
 The collector requires outbound HTTPS to `live.bmux.dev:443`; alerts require
