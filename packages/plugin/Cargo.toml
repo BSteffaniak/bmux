@@ -87,6 +87,8 @@ fail-on-warnings = [
     "bmux_perf_telemetry/fail-on-warnings",
     "bmux_presentation_scene/fail-on-warnings",
     "bmux_presentation_state?/fail-on-warnings",
+    "bmux_codec/fail-on-warnings",
+    "bmux_toml/fail-on-warnings",
 ]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).

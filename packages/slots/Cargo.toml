@@ -20,7 +20,7 @@ switchy_error_derive = { workspace = true }
 switchy_fs = { workspace = true, features = ["std"] }
 
 [features]
-fail-on-warnings = []
+fail-on-warnings = ["bmux_toml/fail-on-warnings"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]

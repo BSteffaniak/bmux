@@ -28,6 +28,8 @@ default = []
 fail-on-warnings = [
     "bmux_keyboard?/fail-on-warnings",
     "bmux_wipe/fail-on-warnings",
+    "bmux_cell_geometry/fail-on-warnings",
+    "bmux_unicode_segmentation/fail-on-warnings",
 ]
 keyboard = ["dep:bmux_keyboard"]
 serde = ["dep:serde", "bmux_keyboard?/serde"]

@@ -38,5 +38,6 @@ fail-on-warnings = [
     "bmux_mermaid_render/fail-on-warnings",
     "bmux_syntax_render/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
+    "bmux_unicode_segmentation/fail-on-warnings",
 ]
 html = []

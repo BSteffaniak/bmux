@@ -27,8 +27,13 @@ bmux_tui          = { workspace = true }
 serde_json        = { workspace = true }
 
 [features]
-default          = []
-fail-on-warnings = []
+default = []
+fail-on-warnings = [
+    "bmux_cell_geometry/fail-on-warnings",
+    "bmux_codec/fail-on-warnings",
+    "bmux_terminal_protocol/fail-on-warnings",
+    "bmux_unicode_segmentation/fail-on-warnings",
+]
 # Streams record what they take in, so a simulation can check a grid against a replay
 # (`TerminalGridStream::check_record`).
 record = []

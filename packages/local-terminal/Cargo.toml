@@ -35,7 +35,7 @@ switchy_async = { workspace = true, features = [
 [features]
 default = ["native"]
 
-fail-on-warnings = ["bmux_pty/fail-on-warnings"]
+fail-on-warnings = ["bmux_pty/fail-on-warnings", "bmux_error/fail-on-warnings"]
 
 # Real pseudo-terminals and tokio.
 native = ["bmux_pty/native"]

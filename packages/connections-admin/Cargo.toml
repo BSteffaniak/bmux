@@ -20,4 +20,7 @@ switchy_digest = { workspace = true }
 switchy_uuid   = { workspace = true, features = ["native"] }
 
 [features]
-fail-on-warnings = ["bmux_config/fail-on-warnings"]
+fail-on-warnings = [
+    "bmux_config/fail-on-warnings",
+    "bmux_error/fail-on-warnings",
+]

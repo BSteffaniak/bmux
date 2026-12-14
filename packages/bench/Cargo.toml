@@ -56,6 +56,7 @@ fail-on-warnings = [
     "bmux_replay_marker/fail-on-warnings",
     "bmux_terminal_grid?/fail-on-warnings",
     "bmux_tui?/fail-on-warnings",
+    "bmux_toml/fail-on-warnings",
 ]
 internal = ["dep:bmux_terminal_grid", "dep:bmux_tui"]
 # Plugin benchmarks: one plugin bundled and as a dynamic library (`plugin`).

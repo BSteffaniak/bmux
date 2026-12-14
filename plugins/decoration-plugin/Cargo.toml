@@ -79,6 +79,7 @@ fail-on-warnings = [
     "bmux_pane_runtime_plugin_api/fail-on-warnings",
     "bmux_plugin/fail-on-warnings",
     "bmux_tabs_plugin_api/fail-on-warnings",
+    "bmux_toml/fail-on-warnings",
 ]
 scripting-lua54 = ["dep:mlua", "mlua/lua54", "mlua/vendored", "mlua/send"]
 scripting-luajit = ["dep:mlua", "mlua/luajit", "mlua/vendored", "mlua/send"]

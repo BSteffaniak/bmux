@@ -22,11 +22,13 @@ png = { workspace = true }
 switchy_digest = { workspace = true }
 
 [features]
-default          = []
-fail-on-warnings = ["bmux_gif?/fail-on-warnings"]
-formats          = ["gif", "jpeg"]
+default = []
+fail-on-warnings = [
+    "bmux_gif?/fail-on-warnings",
+    "bmux_deflate/fail-on-warnings",
+]
+formats = ["gif", "jpeg"]
 # GIF decoding, compositing and encoding (bmux_gif).
 gif = ["dep:bmux_gif"]
 # Baseline and progressive JPEG decoding.
 jpeg = []
-

@@ -30,7 +30,10 @@ raw-window-handle = { workspace = true }
 [features]
 default = []
 
-fail-on-warnings = ["bmux_mobile_core/fail-on-warnings"]
+fail-on-warnings = [
+    "bmux_mobile_core/fail-on-warnings",
+    "bmux_frontend_runtime/fail-on-warnings",
+]
 
 [dev-dependencies]
 switchy_fs = { workspace = true, features = ["std"] }

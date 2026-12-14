@@ -66,6 +66,8 @@ default = []
 fail-on-warnings = [
     "bmux_tui?/fail-on-warnings",
     "bmux_web_renderer?/fail-on-warnings",
+    "bmux_error?/fail-on-warnings",
+    "bmux_toml/fail-on-warnings",
 ]
 presentation = ["dep:bmux_error", "dep:bmux_tui", "dep:bmux_web_renderer"]
 

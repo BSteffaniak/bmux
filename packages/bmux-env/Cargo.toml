@@ -31,4 +31,5 @@ switchy_fs = { workspace = true, features = ["std"] }
 fail-on-warnings = [
     "bmux_cli_args/fail-on-warnings",
     "bmux_slots/fail-on-warnings",
+    "bmux_error/fail-on-warnings",
 ]

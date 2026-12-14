@@ -16,5 +16,8 @@ bmux_session_models = { workspace = true, features = ["serde"] }
 serde               = { workspace = true, features = ["derive", "std"] }
 
 [features]
-default          = []
-fail-on-warnings = ["bmux_session_models/fail-on-warnings"]
+default = []
+fail-on-warnings = [
+    "bmux_session_models/fail-on-warnings",
+    "bmux_error/fail-on-warnings",
+]

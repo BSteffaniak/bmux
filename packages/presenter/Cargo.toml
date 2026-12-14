@@ -43,5 +43,6 @@ fail-on-warnings = [
     "bmux_tui/fail-on-warnings",
     "bmux_tui_components/fail-on-warnings",
     "bmux_web_renderer/fail-on-warnings",
+    "bmux_raster/fail-on-warnings",
 ]
 wasm = ["dep:wasm-bindgen", "bmux_web_renderer/wasm"]

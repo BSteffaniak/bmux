@@ -15,4 +15,4 @@ bmux_unicode_segmentation = { workspace = true }
 
 [features]
 default          = []
-fail-on-warnings = []
+fail-on-warnings = ["bmux_unicode_segmentation/fail-on-warnings"]

@@ -53,4 +53,6 @@ fail-on-warnings = [
     "bmux_session_models/fail-on-warnings",
     "bmux_session_state/fail-on-warnings",
     "bmux_snapshot_runtime/fail-on-warnings",
+    "bmux_codec/fail-on-warnings",
+    "bmux_error/fail-on-warnings",
 ]

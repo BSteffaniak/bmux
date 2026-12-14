@@ -129,6 +129,10 @@ fail-on-warnings = [
     "bmux_tui_runtime/fail-on-warnings",
     "bmux_web_host/fail-on-warnings",
     "bmux_web_renderer/fail-on-warnings",
+    "bmux_error/fail-on-warnings",
+    "bmux_raster/fail-on-warnings",
+    "bmux_terminal/fail-on-warnings",
+    "bmux_unicode_segmentation/fail-on-warnings",
 ]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native

@@ -53,6 +53,8 @@ fail-on-warnings = [
     "bmux_attach_image_protocol/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
+    "bmux_deflate?/fail-on-warnings",
+    "bmux_raster/fail-on-warnings",
 ]
 iterm2 = []
 kitty = ["dep:bmux_deflate"]
