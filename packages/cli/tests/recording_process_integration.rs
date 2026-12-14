@@ -6,7 +6,7 @@
 //! CLI JSON assertions follow the sole recording-process-v4 contract.
 //! Start must automatically bootstrap an owned isolated runtime; this fixture never
 //! starts a server manually. Cleanup explicitly requests finish --cleanup-server.
-#![cfg(unix)]
+#![cfg(all(unix, feature = "bundled-plugin-recording"))]
 
 // Match nextest's recorded-processes budget under libtest too: each owned
 // fixture launches servers and/or rasterizes evidence. Keep deadlines strict.

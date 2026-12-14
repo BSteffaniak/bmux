@@ -3,7 +3,8 @@
 //! removes it once, and a graceful or abrupt restart restores each owner's
 //! arrangement, labels and recorded outcomes without bringing back removed
 //! or closed tabs. A fresh attachment after the restart receives it.
-#![cfg(unix)]
+// Restarts restore the arrangement from the snapshot plugin.
+#![cfg(all(unix, feature = "bundled-plugin-snapshot"))]
 
 #[allow(dead_code)] // Shared process/path fixture supports other integration targets too.
 mod support;

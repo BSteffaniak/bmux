@@ -1,4 +1,8 @@
 //! Real daemon/PTY/snapshot round trip with an application-protocol participant.
+#![cfg(all(
+    feature = "bundled-plugin-application-resurrection",
+    feature = "bundled-plugin-snapshot"
+))]
 #[allow(dead_code)]
 mod support;
 

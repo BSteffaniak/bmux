@@ -1,6 +1,6 @@
 //! Real interactive CLI acceptance. No mock transport, PATH BMUX, or Cargo calls.
 //! Coordinator runs this target against development and explicitly staged payloads.
-#![cfg(unix)]
+#![cfg(all(unix, feature = "bundled-plugin-recording"))]
 
 #[path = "support/packaging.rs"]
 mod packaging;
