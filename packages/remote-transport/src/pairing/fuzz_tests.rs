@@ -47,7 +47,7 @@ fn offer(secret: &Secret, hello: &DeviceMessage) -> bool {
         .unwrap();
     // Use the test's secret: `open` drew a random one.
     sessions.lock().as_mut().unwrap().secret = secret.clone();
-    let Ok(submitted) = sessions.submit(&key(1), key(2), hello) else {
+    let Ok(submitted) = sessions.submit(&key(1), key(2), "fuzz", hello) else {
         return false;
     };
     let runtime = tokio::runtime::Builder::new_current_thread()

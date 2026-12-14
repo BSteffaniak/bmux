@@ -66,6 +66,9 @@ pub enum Refusal {
     Busy,
     /// The host could not complete approval.
     Failed,
+    /// A second device proved the link's secret: the link leaked, so the
+    /// host ended pairing for every device.
+    Contested,
 }
 
 impl Refusal {
@@ -78,6 +81,9 @@ impl Refusal {
             Self::Invalid => "the pairing link is not valid for this host",
             Self::Busy => "the host is handling too many pairing requests; try again",
             Self::Failed => "the host could not complete pairing",
+            Self::Contested => {
+                "this pairing link was used by more than one device, so the host ended it; ask the host owner for a new link"
+            }
         }
     }
 }

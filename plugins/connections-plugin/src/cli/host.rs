@@ -193,6 +193,11 @@ async fn wait_for_requests(
             PairingEventKind::Idle => {}
             PairingEventKind::Withdrawn => println!("The waiting device disconnected."),
             PairingEventKind::Ended => {
+                if event.reason.as_deref() == Some("contested") {
+                    bail!(
+                        "more than one device used this pairing link, so pairing ended for all of them (the link may have been seen by someone else); run `bmux remote pair` again for a new link"
+                    );
+                }
                 bail!(
                     "pairing ended ({}); run `bmux remote pair` again for a new link",
                     event.reason.as_deref().unwrap_or("expired")

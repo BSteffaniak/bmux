@@ -2,7 +2,9 @@
 //!
 //! One session is open at a time, while the owner runs `bmux remote pair`. Its
 //! secret is single-use and expires; failed proofs and waiting requests are
-//! bounded. Each request waits on a one-shot decision that the owner's approval
+//! bounded. A link is meant for one device: when a second device key proves
+//! its secret, the link has leaked (for example, read off the owner's screen)
+//! and the session ends for every device ([`Refusal::Contested`]). Each request waits on a one-shot decision that the owner's approval
 //! or rejection resolves, and the owner's command receives requests as events
 //! (no polling interval).
 pub mod client;
@@ -12,15 +14,18 @@ use crate::link::Secret;
 use crate::trust::Role;
 use bmux_plugin_runtime::rt;
 use protocol::{DeviceMessage, Refusal};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use switchy_uuid::Uuid;
 
 pub const DEFAULT_TTL: Duration = Duration::from_secs(600);
 pub const MAX_TTL: Duration = Duration::from_secs(3_600);
-/// Failed proofs before the session closes.
-pub const MAX_FAILED_ATTEMPTS: u32 = 5;
+/// Failed proofs, from every source together, before the session closes.
+pub const MAX_FAILED_ATTEMPTS: u32 = 50;
+/// Failed proofs from one source before that source is refused (the session
+/// stays open for everyone else).
+pub const MAX_FAILED_PER_SOURCE: u32 = 5;
 /// Requests waiting for the owner at once.
 pub const MAX_WAITING: usize = 4;
 
@@ -63,6 +68,11 @@ struct Session {
     name: Option<String>,
     expires_at: Instant,
     failed_attempts: u32,
+    /// Failed proofs by source (bounded by [`MAX_FAILED_ATTEMPTS`]).
+    failed_by_source: HashMap<String, u32>,
+    /// Every device key that proved the secret (at most two: the second
+    /// ends the session).
+    provers: Vec<bmux_plugin_runtime::rt::quic::PublicKey>,
     waiting: BTreeMap<String, Waiting>,
     events: VecDeque<Event>,
     ended: Option<Refusal>,
@@ -156,6 +166,8 @@ impl Sessions {
             name,
             expires_at: Instant::now() + ttl,
             failed_attempts: 0,
+            failed_by_source: HashMap::new(),
+            provers: Vec::new(),
             waiting: BTreeMap::new(),
             events: VecDeque::new(),
             ended: None,
@@ -178,18 +190,23 @@ impl Sessions {
         })
     }
 
-    /// Check a device's hello. Only a valid proof creates a request.
+    /// Check a device's hello, from `source` (where the connection came from:
+    /// an address, for the per-source bound on failed proofs). Only a valid
+    /// proof creates a request.
     ///
     /// # Errors
     ///
     /// Refuses with [`Refusal::Expired`] when no session is open or it has
-    /// ended, [`Refusal::Invalid`] when the version or proof is wrong, and
-    /// [`Refusal::Busy`] when too many requests wait or this device already
-    /// has one waiting.
+    /// ended, [`Refusal::Invalid`] when the version or proof is wrong (or
+    /// `source` already failed too often), [`Refusal::Contested`] when a
+    /// second device key proves the secret (which ends the session for every
+    /// device), and [`Refusal::Busy`] when too many requests wait or this
+    /// device already has one waiting.
     pub fn submit(
         &self,
         host_key: &bmux_plugin_runtime::rt::quic::PublicKey,
         device_key: bmux_plugin_runtime::rt::quic::PublicKey,
+        source: &str,
         hello: &DeviceMessage,
     ) -> Result<Submitted, Refusal> {
         let DeviceMessage::Hello {
@@ -204,17 +221,37 @@ impl Sessions {
         if session.ended.is_some() {
             return Err(Refusal::Expired);
         }
+        if session
+            .failed_by_source
+            .get(source)
+            .is_some_and(|failed| *failed >= MAX_FAILED_PER_SOURCE)
+        {
+            return Err(Refusal::Invalid);
+        }
         let transcript = protocol::transcript(host_key, &device_key, &session.secret, *role);
         if *version != protocol::VERSION
             || !protocol::proof_matches(proof, &protocol::proof(&session.secret, &transcript))
         {
             session.failed_attempts += 1;
+            *session
+                .failed_by_source
+                .entry(source.to_owned())
+                .or_default() += 1;
             if session.failed_attempts >= MAX_FAILED_ATTEMPTS {
                 session.end(Refusal::Expired);
                 drop(state);
                 self.changed.notify_waiters();
             }
             return Err(Refusal::Invalid);
+        }
+        if !session.provers.contains(&device_key) {
+            session.provers.push(device_key);
+        }
+        if session.provers.len() > 1 {
+            session.end(Refusal::Contested);
+            drop(state);
+            self.changed.notify_waiters();
+            return Err(Refusal::Contested);
         }
         if session.waiting.len() >= MAX_WAITING
             || session.waiting.values().any(|w| w.device_key == device_key)
@@ -392,7 +429,12 @@ mod tests {
         let sessions = Sessions::default();
         let opened = sessions.open(Role::Full, None, DEFAULT_TTL).unwrap();
         let submitted = sessions
-            .submit(&key(1), key(2), &hello(&opened.secret, 1, 2, Role::Full))
+            .submit(
+                &key(1),
+                key(2),
+                "a",
+                &hello(&opened.secret, 1, 2, Role::Full),
+            )
             .unwrap();
         let Event::Request {
             request_id, phrase, ..
@@ -427,7 +469,12 @@ mod tests {
         assert!(!sessions.is_open());
         assert_eq!(
             sessions
-                .submit(&key(1), key(3), &hello(&opened.secret, 1, 3, Role::Full))
+                .submit(
+                    &key(1),
+                    key(3),
+                    "a",
+                    &hello(&opened.secret, 1, 3, Role::Full)
+                )
                 .err(),
             Some(Refusal::Expired)
         );
@@ -440,20 +487,30 @@ mod tests {
         let wrong = Secret([1; 32]);
         assert_eq!(
             sessions
-                .submit(&key(1), key(2), &hello(&wrong, 1, 2, Role::Full))
+                .submit(&key(1), key(2), "a", &hello(&wrong, 1, 2, Role::Full))
                 .err(),
             Some(Refusal::Invalid)
         );
         // A proof made for another host key, or replayed by another device key.
         assert_eq!(
             sessions
-                .submit(&key(1), key(2), &hello(&opened.secret, 9, 2, Role::Full))
+                .submit(
+                    &key(1),
+                    key(2),
+                    "a",
+                    &hello(&opened.secret, 9, 2, Role::Full)
+                )
                 .err(),
             Some(Refusal::Invalid)
         );
         assert_eq!(
             sessions
-                .submit(&key(1), key(3), &hello(&opened.secret, 1, 2, Role::Full))
+                .submit(
+                    &key(1),
+                    key(3),
+                    "a",
+                    &hello(&opened.secret, 1, 2, Role::Full)
+                )
                 .err(),
             Some(Refusal::Invalid)
         );
@@ -466,24 +523,111 @@ mod tests {
             proof,
         };
         assert_eq!(
-            sessions.submit(&key(1), key(2), &tampered).err(),
+            sessions.submit(&key(1), key(2), "a", &tampered).err(),
             Some(Refusal::Invalid)
         );
         assert!(sessions.is_open());
         assert_eq!(
             sessions
-                .submit(&key(1), key(2), &hello(&wrong, 1, 2, Role::Full))
+                .submit(&key(1), key(2), "a", &hello(&wrong, 1, 2, Role::Full))
                 .err(),
             Some(Refusal::Invalid)
         );
-        // Five failures close the session for everyone.
-        assert!(!sessions.is_open());
+        // Five failures refuse that source, even with a valid proof, but
+        // leave the session open for everyone else.
+        assert!(sessions.is_open());
         assert_eq!(
             sessions
-                .submit(&key(1), key(2), &hello(&opened.secret, 1, 2, Role::Full))
+                .submit(
+                    &key(1),
+                    key(2),
+                    "a",
+                    &hello(&opened.secret, 1, 2, Role::Full)
+                )
                 .err(),
-            Some(Refusal::Expired)
+            Some(Refusal::Invalid)
         );
+        assert!(
+            sessions
+                .submit(
+                    &key(1),
+                    key(2),
+                    "b",
+                    &hello(&opened.secret, 1, 2, Role::Full)
+                )
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn many_failures_from_many_sources_close_the_session() {
+        let sessions = Sessions::default();
+        sessions.open(Role::Full, None, DEFAULT_TTL).unwrap();
+        let wrong = Secret([1; 32]);
+        for n in 0..MAX_FAILED_ATTEMPTS {
+            assert!(sessions.is_open());
+            let source = n.to_string();
+            assert_eq!(
+                sessions
+                    .submit(&key(1), key(2), &source, &hello(&wrong, 1, 2, Role::Full))
+                    .err(),
+                Some(Refusal::Invalid)
+            );
+        }
+        assert!(!sessions.is_open());
+    }
+
+    #[tokio::test]
+    async fn a_second_device_proving_the_secret_ends_the_session_for_everyone() {
+        let sessions = Sessions::default();
+        let opened = sessions.open(Role::Full, None, DEFAULT_TTL).unwrap();
+        let first = sessions
+            .submit(
+                &key(1),
+                key(2),
+                "a",
+                &hello(&opened.secret, 1, 2, Role::Full),
+            )
+            .unwrap();
+        // The same device trying again (after its request was withdrawn) is fine.
+        sessions.withdraw(&first.request_id);
+        let again = sessions
+            .submit(
+                &key(1),
+                key(2),
+                "a",
+                &hello(&opened.secret, 1, 2, Role::Full),
+            )
+            .unwrap();
+        // A second device key proving the secret means the link leaked.
+        assert_eq!(
+            sessions
+                .submit(
+                    &key(1),
+                    key(3),
+                    "b",
+                    &hello(&opened.secret, 1, 3, Role::Full)
+                )
+                .err(),
+            Some(Refusal::Contested)
+        );
+        assert!(!sessions.is_open());
+        assert_eq!(
+            again.decision.await.unwrap(),
+            Decision::Refused(Refusal::Contested)
+        );
+        let mut reason = None;
+        for _ in 0..10 {
+            if let Event::Ended { reason: ended } = sessions
+                .next_event(&opened.session_id, Duration::from_millis(10))
+                .await
+                .unwrap()
+            {
+                reason = Some(ended);
+                break;
+            }
+        }
+        assert_eq!(reason, Some(Refusal::Contested));
     }
 
     #[tokio::test]
@@ -492,25 +636,28 @@ mod tests {
         let opened = sessions
             .open(Role::ViewOnly, Some("tablet".into()), DEFAULT_TTL)
             .unwrap();
-        let mut waiting = Vec::new();
-        for device in 2..2 + u8::try_from(MAX_WAITING).unwrap() {
-            waiting.push(
-                sessions
-                    .submit(
-                        &key(1),
-                        key(device),
-                        &hello(&opened.secret, 1, device, Role::Full),
-                    )
-                    .unwrap(),
-            );
-        }
+        let waiting = vec![
+            sessions
+                .submit(
+                    &key(1),
+                    key(2),
+                    "a",
+                    &hello(&opened.secret, 1, 2, Role::Full),
+                )
+                .unwrap(),
+        ];
+        // One request per device at a time.
         assert_eq!(
             sessions
-                .submit(&key(1), key(50), &hello(&opened.secret, 1, 50, Role::Full))
+                .submit(
+                    &key(1),
+                    key(2),
+                    "a",
+                    &hello(&opened.secret, 1, 2, Role::Full)
+                )
                 .err(),
             Some(Refusal::Busy)
         );
-        sessions.withdraw(&waiting.pop().unwrap().request_id);
         sessions.end(&opened.session_id, Refusal::Cancelled);
         for submitted in waiting {
             assert_eq!(
@@ -547,7 +694,12 @@ mod tests {
             .open(Role::Full, None, Duration::from_secs(1))
             .unwrap();
         let submitted = sessions
-            .submit(&key(1), key(2), &hello(&opened.secret, 1, 2, Role::Full))
+            .submit(
+                &key(1),
+                key(2),
+                "a",
+                &hello(&opened.secret, 1, 2, Role::Full),
+            )
             .unwrap();
         let mut events = Vec::new();
         loop {

@@ -862,7 +862,7 @@ async fn accept(
             connection.close(close::NO_PAIRING, b"no pairing session");
             return Ok(());
         }
-        let result = serve_pairing(&connection, context).await;
+        let result = serve_pairing(&connection, context, &source).await;
         connection.close(close::DONE, b"pairing done");
         result?;
     } else {
@@ -1422,7 +1422,12 @@ async fn serve_forward(
     );
 }
 
-async fn serve_pairing(connection: &quic::Connection, context: &ListenerContext) -> Result<()> {
+/// Serve one pairing request from `source` (a [`Source::label`]).
+async fn serve_pairing(
+    connection: &quic::Connection,
+    context: &ListenerContext,
+    source: &str,
+) -> Result<()> {
     let (mut send, mut recv) = rt::time::timeout(HANDSHAKE_TIMEOUT, connection.accept_bi())
         .await
         .map_err(|_| bmux_error::err!("pairing stream timed out"))??;
@@ -1430,18 +1435,19 @@ async fn serve_pairing(connection: &quic::Connection, context: &ListenerContext)
         rt::time::timeout(HANDSHAKE_TIMEOUT, protocol::read_frame(&mut recv))
             .await
             .map_err(|_| bmux_error::err!("pairing hello timed out"))??;
-    let submitted = match context
-        .sessions
-        .submit(&context.host_key, connection.remote_id(), &hello)
-    {
-        Ok(submitted) => submitted,
-        Err(reason) => {
-            protocol::write_frame(&mut send, &HostMessage::Refused { reason }).await?;
-            let _ = send.finish();
-            let _ = rt::time::timeout(OUTCOME_DELIVERY, send.stopped()).await;
-            return Ok(());
-        }
-    };
+    let submitted =
+        match context
+            .sessions
+            .submit(&context.host_key, connection.remote_id(), source, &hello)
+        {
+            Ok(submitted) => submitted,
+            Err(reason) => {
+                protocol::write_frame(&mut send, &HostMessage::Refused { reason }).await?;
+                let _ = send.finish();
+                let _ = rt::time::timeout(OUTCOME_DELIVERY, send.stopped()).await;
+                return Ok(());
+            }
+        };
     protocol::write_frame(
         &mut send,
         &HostMessage::Pending {
