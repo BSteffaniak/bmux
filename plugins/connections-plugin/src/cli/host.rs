@@ -172,7 +172,38 @@ async fn pair(client: &mut BmuxClient, args: &[String]) -> Result<()> {
         "The link works once and expires in {} minutes. Waiting for a device (Ctrl-C to stop)...",
         PAIR_TTL_SECS / 60
     );
-    let result = wait_for_requests(client, &session.session_id, role).await;
+    // Ctrl-C ends the pairing session on the host too, so the link stops
+    // working at once rather than when it expires. Where no interrupt can be
+    // caught, Ctrl-C ends the command as before.
+    let interrupt = bmux_plugin_sdk::rt::signal::Signal::new(
+        bmux_plugin_sdk::rt::signal::SignalKind::Interrupt,
+    )
+    .ok();
+    let result = match interrupt {
+        Some(mut interrupt) => {
+            let interrupted = async {
+                // A closed listener delivers nothing more: wait on.
+                if interrupt.recv().await.is_none() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let interrupted = switchy_async::select! {
+                result = wait_for_requests(client, &session.session_id, role) => Some(result),
+                () = interrupted => None,
+            };
+            if let Some(result) = interrupted {
+                result
+            } else {
+                let _ =
+                    hosting_commands::client::end_pairing(client, session.session_id.clone()).await;
+                eprintln!("\nPairing cancelled; the link no longer works.");
+                // A y/N prompt may be blocked reading the terminal, which no
+                // future can cancel: end the process as Ctrl-C always did.
+                std::process::exit(130);
+            }
+        }
+        None => wait_for_requests(client, &session.session_id, role).await,
+    };
     let _ = hosting_commands::client::end_pairing(client, session.session_id.clone()).await;
     result
 }
