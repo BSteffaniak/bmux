@@ -148,8 +148,20 @@ fn same_origin(headers: &[(String, String)]) -> bool {
     header(headers, "sec-fetch-site") == Some("same-origin")
 }
 
-/// `path` without the notice's continue parameter.
+/// `path` as a path on this host: one leading `/`, so neither the notice's
+/// link nor its redirect can name another host (`//evil.example/`,
+/// `/\\evil.example/`, or an absolute URL).
+fn local_path(path: &str) -> String {
+    if !path.starts_with('/') {
+        return "/".to_owned();
+    }
+    format!("/{}", path.trim_start_matches(['/', '\\']))
+}
+
+/// `path` without the notice's continue parameter, on this host.
 fn without_continue(path: &str) -> String {
+    let path = local_path(path);
+    let path = path.as_str();
     let Some((base, query)) = path.split_once('?') else {
         return path.to_owned();
     };
@@ -199,7 +211,8 @@ fn notice(path: &str, contact: Option<&str>) -> Vec<u8> {
     );
     format!(
         "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\n\
-         cache-control: no-store\r\nx-robots-tag: noindex\r\nconnection: close\r\n\r\n{page}",
+         cache-control: no-store\r\nx-robots-tag: noindex\r\nreferrer-policy: same-origin\r\n\
+         connection: close\r\n\r\n{page}",
         page.len()
     )
     .into_bytes()
@@ -427,7 +440,7 @@ fn rewrite_response_head(head: &str, secure: bool, status: u16) -> String {
     }
     if !informational {
         if secure && !has_hsts {
-            out.push_str("Strict-Transport-Security: max-age=31536000\r\n");
+            out.push_str("Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n");
         }
         if status != 101 {
             out.push_str("Connection: close\r\n");
@@ -730,7 +743,7 @@ mod tests {
               HTTP/1.1 200 OK\nSet-Cookie: b=2; Domain=bmux.io\nContent-Length: 2\n\nhi",
         )
         .await;
-        assert!(!out.contains("Domain"), "{out}");
+        assert!(!out.contains("Domain="), "{out}");
         assert!(
             out.contains("HTTP/1.1 103 Early Hints\r\nSet-Cookie: a=1\r\n\r\n"),
             "{out}"
@@ -773,6 +786,38 @@ mod tests {
                      Sec-Fetch-Mode: navigate\r\nSec-Fetch-Site: same-site\r\n\
                      Referer: https://evil-y.bmux.io/\r\n\r\n";
         assert!(passed(screen(link, &visitor)).contains("id=1"));
+    }
+
+    #[test]
+    fn the_notice_never_leads_to_another_host() {
+        for (path, local) in [
+            ("//evil.example/?x", "/evil.example/?x"),
+            ("/\\evil.example/", "/evil.example/"),
+            ("///a", "/a"),
+            ("http://evil.example/", "/"),
+            ("*", "/"),
+            ("/docs", "/docs"),
+        ] {
+            assert_eq!(local_path(path), local, "{path}");
+        }
+        let go = b"GET //evil.example/?__bmux_share=continue HTTP/1.1\r\nHost: a.share\r\n\
+                   Sec-Fetch-Site: same-origin\r\n\r\n";
+        let redirect = answer(screen(go, &visitor(true, None)));
+        assert!(
+            redirect.contains("location: /evil.example/\r\n"),
+            "{redirect}"
+        );
+        let first =
+            b"GET //evil.example/ HTTP/1.1\r\nHost: a.share\r\nSec-Fetch-Mode: navigate\r\n\r\n";
+        let notice = answer(screen(first, &visitor(true, None)));
+        assert!(
+            notice.contains("href=\"/evil.example/?__bmux_share=continue\""),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("referrer-policy: same-origin\r\n"),
+            "{notice}"
+        );
     }
 
     #[test]

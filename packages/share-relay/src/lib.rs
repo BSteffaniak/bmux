@@ -161,6 +161,7 @@ impl Site for BmuxSite {
             ),
             _ => {
                 let contact = self.contact.as_deref().map_or_else(String::new, |contact| {
+                    let contact = escape(contact);
                     format!("<p>Report abuse: <a href=\"mailto:{contact}\">{contact}</a></p>")
                 });
                 PageText::new(
