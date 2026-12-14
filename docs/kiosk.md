@@ -114,6 +114,11 @@ Pair this with the generated sshd include file from `bmux kiosk init`.
 
 ## Attach Behavior and Security Semantics
 
+- `kiosk.defaults.enabled` must be `true`; otherwise `kiosk attach` refuses before it spends a token.
+- `role = "observer"` attaches read-only: the server refuses every write from the connection (pane input, paste, mouse reports), and the client runs only scroll, selection, help, mode and detach bindings.
+- `role = "writer"` attaches with input. Every kiosk connection stays on the session it first opens; retargeting it to another session is refused.
+- A token carries the role it was issued with; changing the profile to `observer` later narrows existing tokens, never widens them.
+- `sandbox = "container"` and `sandbox = "native"` are not implemented and are refused; `auto` and `none` run without a sandbox.
 - `allow_detach = false` blocks detach for that kiosk connection.
 - Kiosk attach sets policy before attach and re-applies it after reconnect.
 - If a profile pins `target`, conflicting `--target` overrides are rejected.

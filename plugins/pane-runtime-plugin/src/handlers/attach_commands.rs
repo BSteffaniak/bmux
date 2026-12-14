@@ -98,6 +98,70 @@ pub(crate) struct AttachClients {
     detach_disallowed: std::collections::BTreeSet<ClientId>,
 }
 
+/// Restrictions client connections put on themselves with
+/// [`restrict_client`]. They only add up, and last until the connection ends
+/// (the host never reuses a connection's id): nothing clears them early.
+#[derive(Default)]
+pub(crate) struct ClientRestrictions {
+    /// Clients that may not write: no pane input, paste, mouse reports or
+    /// capture suppression, whatever the session policy grants.
+    input_denied: std::collections::BTreeSet<ClientId>,
+    /// Clients whose attach stream stays on one session: `None` until the
+    /// first session it opens, which it is then held to.
+    pinned: std::collections::BTreeMap<ClientId, Option<SessionId>>,
+}
+
+fn with_restrictions<R>(
+    host: &crate::runtime::PaneRuntimeHost,
+    f: impl FnOnce(&mut ClientRestrictions) -> R,
+) -> Option<R> {
+    host.client_restrictions()
+        .lock()
+        .ok()
+        .map(|mut r| f(&mut r))
+}
+
+/// Whether `client` may never write: an observer identity, or a connection
+/// that denied itself input. Fails closed when the state is unavailable.
+pub(crate) fn input_denied(host: &crate::runtime::PaneRuntimeHost, client: ClientId) -> bool {
+    observer_identity(host, client)
+        || with_restrictions(host, |r| r.input_denied.contains(&client)).unwrap_or(true)
+}
+
+/// Whether `client`'s attach stream may show `session`: always, unless the
+/// client pinned itself to another session. Fails closed.
+fn session_pin_allows(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: ClientId,
+    session: SessionId,
+) -> Result<(), AttachCommandError> {
+    let allowed = with_restrictions(host, |r| match r.pinned.get(&client) {
+        Some(Some(pinned)) => *pinned == session,
+        Some(None) | None => true,
+    })
+    .unwrap_or(false);
+    if allowed {
+        Ok(())
+    } else {
+        Err(AttachCommandError::Denied {
+            reason: "this connection is pinned to another session".to_string(),
+        })
+    }
+}
+
+/// A pinned client opened `session`: the first one it opens holds it.
+fn note_pinned_session(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: ClientId,
+    session: SessionId,
+) {
+    with_restrictions(host, |r| {
+        if let Some(pinned @ None) = r.pinned.get_mut(&client) {
+            *pinned = Some(session);
+        }
+    });
+}
+
 fn with_clients<R>(
     host: &crate::runtime::PaneRuntimeHost,
     f: impl FnOnce(&mut AttachClients) -> R,
@@ -122,6 +186,9 @@ fn set_attached_stream(
     client: ClientId,
     session: Option<SessionId>,
 ) {
+    if let Some(session) = session {
+        note_pinned_session(host, client, session);
+    }
     with_clients(host, |clients| {
         if let Some(session) = session {
             clients.streams.insert(client, session);
@@ -139,6 +206,7 @@ fn set_attached_stream_bound(
     session: SessionId,
     origin: Option<bmux_plugin::StreamOrigin>,
 ) {
+    note_pinned_session(host, client, session);
     with_clients(host, |clients| {
         clients.streams.insert(client, session);
         match origin {
@@ -227,6 +295,11 @@ pub(crate) fn fast_local_attach_input_check(
     if observer_identity(host, client) {
         return Some(FastInputDecision::DenyObserver);
     }
+    if input_denied(host, client) {
+        return Some(FastInputDecision::Deny {
+            reason: INPUT_DENIED.to_string(),
+        });
+    }
     if !is_local_attached_stream(host, client, session) {
         return None;
     }
@@ -253,6 +326,10 @@ pub(crate) fn client_connected(host: &crate::runtime::PaneRuntimeHost, client: C
 /// observer identity is reclaimed.
 pub(crate) fn client_disconnected(host: &crate::runtime::PaneRuntimeHost, client: ClientId) {
     super::output_push::forget_client(host, client.0);
+    with_restrictions(host, |r| {
+        r.input_denied.remove(&client);
+        r.pinned.remove(&client);
+    });
     let stream = with_clients(host, |clients| {
         clients.connected.remove(&client);
         clients.detach_disallowed.remove(&client);
@@ -271,7 +348,9 @@ pub(crate) fn client_disconnected(host: &crate::runtime::PaneRuntimeHost, client
             .chain(observed.filter(|s| Some(*s) != stream))
         {
             runtime.0.end_attach(session, client);
-            runtime.0.set_client_write_permission(session, client, false);
+            runtime
+                .0
+                .set_client_write_permission(session, client, false);
         }
     }
 }
@@ -520,6 +599,15 @@ pub struct AttachRetargetContextArgs {
 pub struct SetClientAttachPolicyArgs {
     pub allow_detach: bool,
 }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct RestrictClientArgs {
+    pub deny_input: bool,
+    pub pin_session: bool,
+}
+
+/// Why a connection that denied itself input cannot write.
+pub(crate) const INPUT_DENIED: &str = "this connection is read-only";
 
 // ── Helpers ──────────────────────────────────────────────────────
 
@@ -943,6 +1031,7 @@ pub async fn attach_session(
     let next_session_id = owners::resolve_session(&owners, &req.selector)
         .await?
         .ok_or(AttachCommandError::SessionNotFound)?;
+    session_pin_allows(host, client_id, next_session_id)?;
     // Resolve every fallible dependency before changing the selection.
     let tokens = attach_token_handle(host)?;
     let selected_context = owners::context_for_session(&owners, next_session_id).await?;
@@ -963,6 +1052,7 @@ pub async fn attach_context(
     let next_session_id = owners::session_for_context(&owners, context_id)
         .await?
         .ok_or_else(|| failed("context has no attached runtime"))?;
+    session_pin_allows(host, client_id, next_session_id)?;
     let tokens = attach_token_handle(host)?;
     if !owners::session_exists(&owners, next_session_id).await? {
         return Err(AttachCommandError::SessionNotFound);
@@ -1010,6 +1100,7 @@ async fn begin_open_attach(
         return Err(failed("observer connection is read-only").into());
     }
     let session_id = SessionId(req.session_id);
+    session_pin_allows(host, client_id, session_id)?;
     let runtime = host
         .registered_session_runtime()
         .ok_or_else(|| failed("pane-runtime manager handle not registered"))?;
@@ -1474,6 +1565,7 @@ pub async fn attach_retarget_context(
     let owners = owners::owners(host)?;
     let context_id = req.context_id;
     let (next_session_id, selection_revision) = retarget_session(&owners, ctx, context_id).await?;
+    session_pin_allows(host, client_id, next_session_id)?;
     if !owners::session_exists(&owners, next_session_id).await? {
         return Err(AttachCommandError::SessionNotFound.into());
     }
@@ -1535,6 +1627,36 @@ pub fn set_client_attach_policy(
         }
     });
     Ok(u8::from(req.allow_detach))
+}
+
+/// Restrict the calling connection for the rest of its life. A restriction
+/// once set stays: a later call can add one, never lift one. Denying input
+/// also takes write permission from the stream the client has open now.
+pub fn restrict_client(
+    host: &crate::runtime::PaneRuntimeHost,
+    req: RestrictClientArgs,
+    ctx: &NativeServiceContext,
+) -> Result<u8, AttachCommandError> {
+    let client_id = caller_client_id(ctx)?;
+    let current = attached_stream(host, client_id);
+    with_restrictions(host, |r| {
+        if req.deny_input {
+            r.input_denied.insert(client_id);
+        }
+        if req.pin_session {
+            r.pinned.entry(client_id).or_insert(current);
+        }
+    })
+    .ok_or_else(|| failed("client restrictions unavailable"))?;
+    if req.deny_input
+        && let Some(session) = current
+        && let Some(runtime) = host.registered_session_runtime()
+    {
+        runtime
+            .0
+            .set_client_write_permission(session, client_id, false);
+    }
+    Ok(u8::from(req.deny_input) | (u8::from(req.pin_session) << 1))
 }
 
 pub async fn detach(
@@ -1999,14 +2121,7 @@ impl api::v1::AttachRuntimeCommands for crate::PaneRuntimePlugin {
                     return crate::runtime::input_authority::with_local_settled_async(
                         &host,
                         (*ctx).clone(),
-                        || {
-                            attach_input(
-                                &host,
-                                AttachInputArgs { session_id, data },
-                                &ctx,
-                                target,
-                            )
-                        },
+                        || attach_input(&host, AttachInputArgs { session_id, data }, &ctx, target),
                     )
                     .await
                     .map_err(author::Error::failed);
@@ -2148,6 +2263,25 @@ impl api::v1::AttachRuntimeCommands for crate::PaneRuntimePlugin {
     async fn set_client_attach_policy(&self, cx: &Call, allow_detach: bool) -> AttachOutcome<u8> {
         self.attach_sync(cx, move |host, ctx| {
             set_client_attach_policy(host, SetClientAttachPolicyArgs { allow_detach }, ctx)
+        })
+        .await
+    }
+
+    async fn restrict_client(
+        &self,
+        cx: &Call,
+        deny_input: bool,
+        pin_session: bool,
+    ) -> AttachOutcome<u8> {
+        self.attach_sync(cx, move |host, ctx| {
+            restrict_client(
+                host,
+                RestrictClientArgs {
+                    deny_input,
+                    pin_session,
+                },
+                ctx,
+            )
         })
         .await
     }
@@ -2372,6 +2506,36 @@ mod selection_tests {
         };
         assert_eq!(reserve_selection(&confirmed).await.unwrap().revision, 5);
         assert!(confirmed.recovered.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn restricted_clients_cannot_write_or_leave_their_session_until_they_disconnect() {
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let host = &host;
+        let client = ClientId(crate::ids::new_uuid());
+        let other = ClientId(crate::ids::new_uuid());
+        let (first, second) = (
+            SessionId(crate::ids::new_uuid()),
+            SessionId(crate::ids::new_uuid()),
+        );
+        client_connected(host, client);
+        assert!(!input_denied(host, client));
+        with_restrictions(host, |r| {
+            r.input_denied.insert(client);
+            r.pinned.insert(client, None);
+        });
+        assert!(input_denied(host, client));
+        assert!(!input_denied(host, other));
+        // Pinned to the first session it opens, and only that one.
+        assert!(session_pin_allows(host, client, second).is_ok());
+        set_attached_stream(host, client, Some(first));
+        set_attached_stream(host, client, Some(second));
+        assert!(session_pin_allows(host, client, first).is_ok());
+        assert!(session_pin_allows(host, client, second).is_err());
+        assert!(session_pin_allows(host, other, second).is_ok());
+        client_disconnected(host, client);
+        assert!(!input_denied(host, client));
+        assert!(session_pin_allows(host, client, second).is_ok());
     }
 
     #[test]

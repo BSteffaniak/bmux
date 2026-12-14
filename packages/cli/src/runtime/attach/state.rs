@@ -1171,6 +1171,8 @@ pub struct AttachViewState {
     /// the server shares this machine. Set from the live client at attach and
     /// on every reconnect; never from config, which a reload could change.
     pub(super) local_transport: bool,
+    /// A read-only attachment (see `AttachTerminal::read_only`).
+    pub read_only: bool,
     pub decoration_lifetime: Uuid,
     pub decoration_layout_revision: u64,
     pub presentation_extensions: std::sync::Arc<bmux_plugin::RenderExtensionRegistry>,
@@ -1845,6 +1847,7 @@ impl AttachViewState {
             committed_source: None,
             observation_only: false,
             local_transport: false,
+            read_only: false,
             decoration_lifetime: Uuid::new_v4(),
             decoration_layout_revision: 0,
             presentation_events: std::sync::Arc::new(bmux_plugin::EventBus::new()),

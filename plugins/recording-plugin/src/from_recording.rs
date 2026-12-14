@@ -546,7 +546,8 @@ fn request_to_dsl(
                     | "attach-open"
                     | "attach-output"
                     | "detach"
-                    | "set-client-attach-policy" => return RequestDslResult::Skip,
+                    | "set-client-attach-policy"
+                    | "restrict-client" => return RequestDslResult::Skip,
                     _ => {}
                 }
             }

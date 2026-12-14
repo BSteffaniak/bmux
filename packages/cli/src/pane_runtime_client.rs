@@ -5623,6 +5623,14 @@ pub trait BmuxPaneRuntimeClientExt {
         allow_detach: bool,
     ) -> impl Future<Output = ClientResult<()>> + Send;
 
+    /// Restrict this connection for its lifetime (see `restrict-client`).
+    #[cfg(feature = "bundled-plugin-connections")]
+    fn restrict_client(
+        &mut self,
+        deny_input: bool,
+        pin_session: bool,
+    ) -> impl Future<Output = ClientResult<()>> + Send;
+
     #[cfg(feature = "bundled-plugin-playbook")]
     fn attach_input(
         &mut self,
@@ -5834,6 +5842,15 @@ impl BmuxPaneRuntimeClientExt for bmux_client::BmuxClient {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(err)) => typed_server_error("set-client-attach-policy", &err),
             Err(err) => typed_dispatch_error("set-client-attach-policy", &err),
+        }
+    }
+
+    #[cfg(feature = "bundled-plugin-connections")]
+    async fn restrict_client(&mut self, deny_input: bool, pin_session: bool) -> ClientResult<()> {
+        match AttachCommands::client::restrict_client(self, deny_input, pin_session).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(err)) => typed_server_error("restrict-client", &err),
+            Err(err) => typed_dispatch_error("restrict-client", &err),
         }
     }
 
@@ -6403,6 +6420,15 @@ impl BmuxPaneRuntimeClientExt for bmux_client::StreamingBmuxClient {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(err)) => typed_server_error("set-client-attach-policy", &err),
             Err(err) => typed_dispatch_error("set-client-attach-policy", &err),
+        }
+    }
+
+    #[cfg(feature = "bundled-plugin-connections")]
+    async fn restrict_client(&mut self, deny_input: bool, pin_session: bool) -> ClientResult<()> {
+        match AttachCommands::client::restrict_client(self, deny_input, pin_session).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(err)) => typed_server_error("restrict-client", &err),
+            Err(err) => typed_dispatch_error("restrict-client", &err),
         }
     }
 

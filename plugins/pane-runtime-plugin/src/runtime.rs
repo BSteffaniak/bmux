@@ -220,6 +220,10 @@ pub(crate) struct PaneRuntimeHost {
     observers: Arc<Mutex<crate::handlers::attach_commands::ObserverIdentities>>,
     /// This activation's client connections and their attach streams.
     attach_clients: Arc<Mutex<crate::handlers::attach_commands::AttachClients>>,
+    /// Restrictions client connections put on themselves (see
+    /// `attach_commands::restrict_client`). Its own lock: write checks read
+    /// it on every input, and may run while the attach clients are locked.
+    client_restrictions: Arc<Mutex<crate::handlers::attach_commands::ClientRestrictions>>,
     /// The activation's host services, through which the attach handlers
     /// reach the session, context and selection state other plugins own.
     owners: Option<bmux_plugin_sdk::PluginHostServices>,
@@ -284,6 +288,7 @@ impl PaneRuntimeHost {
             shared_input: Arc::default(),
             observers: Arc::default(),
             attach_clients: Arc::default(),
+            client_restrictions: Arc::default(),
             owners: None,
             session_records: Arc::new(crate::owner_state::NoRecords),
             session_contexts: Arc::default(),
@@ -533,6 +538,12 @@ impl PaneRuntimeHost {
 
     pub(crate) fn attach_clients(&self) -> &Mutex<crate::handlers::attach_commands::AttachClients> {
         &self.attach_clients
+    }
+
+    pub(crate) fn client_restrictions(
+        &self,
+    ) -> &Mutex<crate::handlers::attach_commands::ClientRestrictions> {
+        &self.client_restrictions
     }
 
     /// Reach other plugins' state through the activation's host services.
@@ -11842,7 +11853,7 @@ impl SessionRuntimeManager {
     ) -> Result<(usize, Uuid), SessionRuntimeError> {
         let host = self.host.clone();
         let host = &host;
-        if crate::handlers::attach_commands::observer_identity(host, client_id) {
+        if crate::handlers::attach_commands::input_denied(host, client_id) {
             return Err(SessionRuntimeError::NotAttached);
         }
         let fallback_focused_pane_id = {
@@ -13075,7 +13086,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         data: Vec<u8>,
     ) -> Result<usize, SessionRuntimeError> {
         let host = &self.host;
-        if crate::handlers::attach_commands::observer_identity(host, client_id) {
+        if crate::handlers::attach_commands::input_denied(host, client_id) {
             return Err(SessionRuntimeError::NotAttached);
         }
         let lookup_started = switchy_time::Instant::now();
@@ -13201,7 +13212,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         allowed: bool,
     ) {
         let host = &self.host;
-        if allowed && crate::handlers::attach_commands::observer_identity(host, client_id) {
+        if allowed && crate::handlers::attach_commands::input_denied(host, client_id) {
             return;
         }
         if let Ok(mut permissions) = self.client_write_permissions.write() {
@@ -13216,7 +13227,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
 
     fn client_can_write(&self, session_id: SessionId, client_id: ClientId) -> bool {
         let host = &self.host;
-        if crate::handlers::attach_commands::observer_identity(host, client_id) {
+        if crate::handlers::attach_commands::input_denied(host, client_id) {
             return false;
         }
         self.client_write_permissions

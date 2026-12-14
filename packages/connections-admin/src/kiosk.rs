@@ -160,6 +160,17 @@ pub struct AuthorizedAttach {
     pub target: Option<String>,
     pub allow_detach: bool,
     pub session: Option<String>,
+    /// The grant's role: observers attach read-only, and every kiosk
+    /// connection stays on the session it opens.
+    pub role: KioskRole,
+}
+
+impl AuthorizedAttach {
+    /// Whether the attachment may only watch.
+    #[must_use]
+    pub const fn read_only(&self) -> bool {
+        matches!(self.role, KioskRole::Observer)
+    }
 }
 pub fn authorize_attach(
     profile: &str,
@@ -175,24 +186,56 @@ pub fn authorize_attach(
         )
     })?;
 
+    // Refuse before a one-shot token is spent.
+    if !config.kiosk.defaults.enabled {
+        bmux_error::bail!("kiosk access is disabled (set kiosk.defaults.enabled = true)");
+    }
+    check_sandbox_supported(profile, resolved.sandbox)?;
+    let target = resolve_kiosk_attach_target(profile, resolved.target.as_deref(), target_override)?;
+
     let (token_id, token_secret) = parse_raw_token(token)?;
     let mut store = load_token_store()?;
-    let session = consume_token(&mut store, profile, token_id, token_secret)?;
+    let consumed = consume_token(&mut store, profile, token_id, token_secret)?;
     save_token_store(&store)?;
 
-    let target = resolve_kiosk_attach_target(profile, resolved.target.as_deref(), target_override)?;
     Ok(AuthorizedAttach {
         target,
         allow_detach: resolved.allow_detach,
-        session,
+        session: consumed.session,
+        // A profile changed to observer after the token was issued narrows
+        // the token too; nothing widens it.
+        role: if matches!(resolved.role, KioskRole::Observer) {
+            KioskRole::Observer
+        } else {
+            consumed.role
+        },
     })
+}
+
+/// No sandbox is implemented: `auto` and `none` run without one, and a
+/// profile asking for a real one is refused rather than run unsandboxed.
+fn check_sandbox_supported(profile: &str, sandbox: KioskSandboxMode) -> Result<()> {
+    match sandbox {
+        KioskSandboxMode::Auto | KioskSandboxMode::None => Ok(()),
+        KioskSandboxMode::Container | KioskSandboxMode::Native => bmux_error::bail!(
+            "kiosk profile '{profile}' asks for sandbox {sandbox:?}, which is not supported; \
+             use sandbox = \"none\""
+        ),
+    }
+}
+
+/// What a consumed token grants.
+#[derive(Debug)]
+struct ConsumedToken {
+    session: Option<String>,
+    role: KioskRole,
 }
 fn consume_token(
     store: &mut KioskTokenStore,
     profile: &str,
     token_id: &str,
     token_secret: &str,
-) -> Result<Option<String>> {
+) -> Result<ConsumedToken> {
     let record = store
         .tokens
         .get_mut(token_id)
@@ -211,12 +254,27 @@ fn consume_token(
         bmux_error::bail!("kiosk token already used");
     }
     let provided_hash = sha256_hex(token_secret.as_bytes());
-    if provided_hash != record.secret_sha256_hex {
+    if !constant_time_eq(
+        provided_hash.as_bytes(),
+        record.secret_sha256_hex.as_bytes(),
+    ) {
         bmux_error::bail!("invalid kiosk token secret");
     }
 
     record.used_at_unix = Some(current_unix_timestamp());
-    Ok(record.session.clone())
+    Ok(ConsumedToken {
+        session: record.session.clone(),
+        role: record.role,
+    })
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0_u8, |diff, (a, b)| diff | (a ^ b))
+            == 0
 }
 
 fn resolve_kiosk_attach_target(
@@ -589,12 +647,9 @@ mod tests {
             "invalid kiosk token secret"
         );
         assert!(store.tokens["id"].used_at_unix.is_none());
-        assert_eq!(
-            consume_token(&mut store, "fixture", "id", "fixture secret")
-                .unwrap()
-                .as_deref(),
-            Some("selected")
-        );
+        let consumed = consume_token(&mut store, "fixture", "id", "fixture secret").unwrap();
+        assert_eq!(consumed.session.as_deref(), Some("selected"));
+        assert_eq!(consumed.role, KioskRole::Observer);
         assert_eq!(
             consume_token(&mut store, "fixture", "id", "fixture secret")
                 .unwrap_err()
@@ -602,6 +657,21 @@ mod tests {
             "kiosk token already used"
         );
     }
+    #[test]
+    fn only_unsandboxed_modes_are_accepted() {
+        assert!(check_sandbox_supported("p", KioskSandboxMode::Auto).is_ok());
+        assert!(check_sandbox_supported("p", KioskSandboxMode::None).is_ok());
+        assert!(check_sandbox_supported("p", KioskSandboxMode::Container).is_err());
+        assert!(check_sandbox_supported("p", KioskSandboxMode::Native).is_err());
+    }
+
+    #[test]
+    fn constant_time_eq_compares_whole_values() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"ab"));
+    }
+
     #[test]
     fn kiosk_attach_target_uses_profile_pin_when_present() {
         let resolved = resolve_kiosk_attach_target("demo", Some("prod-ssh"), None)

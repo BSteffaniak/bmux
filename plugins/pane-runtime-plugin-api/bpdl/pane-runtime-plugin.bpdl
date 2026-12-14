@@ -1291,6 +1291,17 @@ interface attach-runtime-commands {
         allow_detach: bool,
     ) -> result<u8, attach-command-error>;
 
+    // Restricts the calling connection for the rest of its life; a restriction
+    // once set is never lifted, so any caller may restrict itself.
+    // `deny_input` refuses every write from the connection (pane input, paste,
+    // mouse reports, capture suppression) whatever the session policy grants;
+    // `pin_session` holds its attach stream to the session it shows now, or
+    // the first one it opens.
+    @access(observe) command restrict-client(
+        deny_input: bool,
+        pin_session: bool,
+    ) -> result<u8, attach-command-error>;
+
     @access(observe) command detach() -> result<u8, attach-command-error>;
 }
 

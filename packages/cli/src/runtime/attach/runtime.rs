@@ -105,6 +105,11 @@ pub trait AttachTerminal: Write {
     fn observation_only(&self) -> bool {
         false
     }
+    /// A read-only attachment: its user scrolls, opens help and detaches,
+    /// and nothing else (see [`read_only_terminal_event`]).
+    fn read_only(&self) -> bool {
+        false
+    }
     /// Whether the host has not yet taken all output handed to it. No new frame is rendered
     /// meanwhile, so a slow host is shown the newest screen instead of every frame.
     fn output_backlogged(&self) -> bool {
@@ -240,6 +245,10 @@ trait AttachHost {
     fn observation_only(&self) -> bool {
         false
     }
+    /// See [`AttachTerminal::read_only`].
+    fn read_only(&self) -> bool {
+        false
+    }
     /// Output-only drivers bypass terminal encoding and lifecycle entirely.
     fn presentation_only(&self) -> bool {
         false
@@ -317,6 +326,9 @@ struct TerminalAttachHost<'a, T: AttachTerminal + ?Sized>(&'a mut T);
 impl<T: AttachTerminal + ?Sized> AttachHost for TerminalAttachHost<'_, T> {
     fn observation_only(&self) -> bool {
         self.0.observation_only()
+    }
+    fn read_only(&self) -> bool {
+        self.0.read_only()
     }
     fn output_backlogged(&self) -> bool {
         self.0.output_backlogged()
@@ -1550,6 +1562,7 @@ pub struct RealAttachTerminal {
     terminal: bmux_attach_pipeline::terminal::TerminalIo<HostWriter>,
     startup_probe: Option<StartupTerminalProbe>,
     embedder_frontend: Option<super::frontend_bindings::EmbedderFrontend>,
+    read_only: bool,
 }
 
 impl RealAttachTerminal {
@@ -1577,7 +1590,16 @@ impl RealAttachTerminal {
                 .with_input_thread_init(super::super::priority::elevate_current_thread_interactive),
             startup_probe: None,
             embedder_frontend: None,
+            read_only: false,
         })
+    }
+
+    /// Run the attachment on this terminal read-only (see
+    /// [`AttachTerminal::read_only`]).
+    #[must_use]
+    pub const fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
     }
 
     /// Serve the embedding program's own frontend from the attachment run on
@@ -2040,6 +2062,10 @@ fn headless_image_capabilities_from_env() -> bmux_image::host_caps::HostImageCap
 impl AttachTerminal for RealAttachTerminal {
     fn take_embedder_frontend(&mut self) -> Option<super::frontend_bindings::EmbedderFrontend> {
         self.embedder_frontend.take()
+    }
+
+    fn read_only(&self) -> bool {
+        self.read_only
     }
 
     fn output_backlogged(&self) -> bool {
@@ -5139,6 +5165,9 @@ pub struct ClientAttachOptions {
     pub reconnect: Option<super::reconnect::AttachReconnect>,
     /// The embedding program's own frontend, served by this attachment.
     pub frontend: Option<super::frontend_bindings::EmbedderFrontend>,
+    /// Attach read-only: the user scrolls, opens help and detaches, nothing
+    /// else. The caller also restricts the connection server-side.
+    pub read_only: bool,
 }
 
 /// Attach on `client`. With `reconnect`, or on a connector-backed client, a
@@ -5186,6 +5215,7 @@ pub async fn run_session_attach_with_client_options(
         command_state,
         reconnect,
         frontend,
+        read_only,
     } = options;
     let origin = client.transport_origin().cloned();
     let (kernel_client_factory, reconnect) = match &origin {
@@ -5220,6 +5250,7 @@ pub async fn run_session_attach_with_client_options(
         reconnect,
         Some(reopen),
         frontend,
+        read_only,
     ))
     .await?;
     if let Some(origin) = &origin
@@ -5442,6 +5473,7 @@ pub async fn run_session_attach_with_provider_session_config(
         reconnect,
         reopen,
         None,
+        false,
     ))
     .await
 }
@@ -5458,11 +5490,14 @@ async fn run_provider_session(
     reconnect: Option<super::reconnect::AttachReconnect>,
     reopen: Option<super::reconnect::ProviderReopen>,
     frontend: Option<super::frontend_bindings::EmbedderFrontend>,
+    read_only: bool,
 ) -> Result<AttachRunOutcome> {
     let effective_target = session.target.as_deref().or(original_target);
     match session.backend {
         AttachProviderBackend::Legacy(client) => {
-            let mut terminal = RealAttachTerminal::new()?.with_embedder_frontend(frontend);
+            let mut terminal = RealAttachTerminal::new()?
+                .with_embedder_frontend(frontend)
+                .with_read_only(read_only);
             Box::pin(run_session_attach_with_terminal_reconnecting(
                 client,
                 effective_target,
@@ -5476,6 +5511,9 @@ async fn run_provider_session(
                 reconnect,
             ))
             .await
+        }
+        AttachProviderBackend::Session(_) if read_only => {
+            bmux_error::bail!("this attach target cannot be attached read-only")
         }
         AttachProviderBackend::Session(provider_session) => {
             // The provider loop reads its config through its attach scope's
@@ -7219,12 +7257,14 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         .transpose()?;
     view_state.presentation_only = terminal.presentation_only();
     view_state.observation_only = terminal.observation_only();
-    if view_state.observation_only {
+    view_state.read_only = terminal.read_only();
+    if view_state.observation_only || view_state.read_only {
         view_state.can_write = false;
     }
     view_state.viewport_guard = terminal.viewport_guard();
     view_state.client_label = terminal.client_label();
     view_state.allow_retarget = !view_state.observation_only
+        && !view_state.read_only
         && terminal
             .render_provider()
             .is_none_or(|provider| provider.allows_retarget());
@@ -10572,7 +10612,7 @@ async fn adopt_confirmed_attach_target(
     view_state.input_suspended = false;
     view_state.last_attach_view_revision = None;
     view_state.attached_context_id = target.context_id;
-    view_state.can_write = target.can_write;
+    view_state.can_write = target.can_write && !view_state.read_only;
     let synced = if sync_viewport {
         update_attach_viewport(client, view_state).await
     } else {
@@ -10766,7 +10806,7 @@ fn resume_view_after_reconnect(
 ) {
     view_state.attached_id = info.session_id;
     view_state.attached_context_id = info.context_id;
-    view_state.can_write = info.can_write && !view_state.observation_only;
+    view_state.can_write = info.can_write && !view_state.observation_only && !view_state.read_only;
     view_state.input_suspended = false;
     view_state.last_attach_view_revision = None;
     // Re-probed on the new connection.
@@ -15711,7 +15751,7 @@ pub async fn reconcile_attached_session_from_catalog(
     view_state.input_suspended = false;
     view_state.last_attach_view_revision = None;
     view_state.attached_context_id = attach_info.context_id.or(Some(context_id));
-    view_state.can_write = attach_info.can_write;
+    view_state.can_write = attach_info.can_write && !view_state.read_only;
     update_attach_viewport(client, view_state).await?;
     hydrate_attach_state_from_snapshot(client, view_state).await?;
     view_state.ui_mode = AttachUiMode::Normal;
@@ -18276,6 +18316,21 @@ pub async fn handle_attach_terminal_event(
         }
     }
 
+    if view_state.read_only {
+        return read_only_terminal_event(
+            client,
+            normalized_event.as_ref(),
+            &raw_event,
+            attach_input_processor,
+            view_state,
+            display_capture,
+            kernel_client_factory,
+            now,
+            geometry,
+        )
+        .await;
+    }
+
     if view_state.prompt.is_active() {
         let prompt_disposition = match &normalized_event {
             Some(TerminalInputEvent::Key(key))
@@ -18399,6 +18454,85 @@ pub async fn handle_attach_terminal_event(
         geometry,
     )
     .await
+}
+
+/// A read-only attachment's terminal event: keys run only the bindings that
+/// scroll, select, open help, change modes and detach. Paste, mouse, prompts,
+/// plugin surfaces and input hooks never see its input, and nothing reaches
+/// a pane (the server refuses the connection's writes as well).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "forwards handle_attach_terminal_event's parameters unchanged"
+)]
+async fn read_only_terminal_event(
+    client: &mut StreamingBmuxClient,
+    normalized_event: Option<&TerminalInputEvent>,
+    raw_event: &Event,
+    attach_input_processor: &mut InputProcessor,
+    view_state: &mut AttachViewState,
+    display_capture: &mut DisplayCaptureFanout,
+    kernel_client_factory: Option<&KernelClientFactory>,
+    now: Instant,
+    geometry: TerminalGeometry,
+) -> Result<AttachLoopControl> {
+    let actions = match normalized_event {
+        Some(event @ TerminalInputEvent::Key(_)) => {
+            attach_terminal_input_event_actions(event, attach_input_processor, view_state.ui_mode)?
+        }
+        None if matches!(raw_event, Event::Key(_)) => {
+            attach_event_actions(raw_event, attach_input_processor, view_state.ui_mode)?
+        }
+        // Paste, mouse and everything else never act for a read-only attachment.
+        _ => return Ok(AttachLoopControl::Continue),
+    };
+    let actions = actions
+        .into_iter()
+        .filter(read_only_action_allowed)
+        .collect();
+    execute_attach_event_actions(
+        actions,
+        client,
+        attach_input_processor,
+        view_state,
+        display_capture,
+        kernel_client_factory,
+        now,
+        geometry,
+    )
+    .await
+}
+
+/// Whether a read-only attachment runs `action`: scrolling, selecting,
+/// help, modes and detaching, and nothing that writes or acts on the server.
+const fn read_only_action_allowed(action: &AttachEventAction) -> bool {
+    match action {
+        AttachEventAction::Detach | AttachEventAction::Redraw | AttachEventAction::Ignore => true,
+        AttachEventAction::Ui(action) => matches!(
+            action,
+            RuntimeAction::NoOp
+                | RuntimeAction::Detach
+                | RuntimeAction::ShowHelp
+                | RuntimeAction::EnterScrollMode
+                | RuntimeAction::ExitScrollMode
+                | RuntimeAction::ScrollUpLine
+                | RuntimeAction::ScrollDownLine
+                | RuntimeAction::ScrollUpPage
+                | RuntimeAction::ScrollDownPage
+                | RuntimeAction::ScrollTop
+                | RuntimeAction::ScrollBottom
+                | RuntimeAction::BeginSelection
+                | RuntimeAction::MoveCursorLeft
+                | RuntimeAction::MoveCursorRight
+                | RuntimeAction::MoveCursorUp
+                | RuntimeAction::MoveCursorDown
+                | RuntimeAction::ExitMode
+                | RuntimeAction::EnterMode(_)
+        ),
+        AttachEventAction::Send(_)
+        | AttachEventAction::Paste(_)
+        | AttachEventAction::PluginCommand { .. }
+        | AttachEventAction::Mouse(_) => false,
+    }
 }
 
 /// Keys go to the focused pane: when focus moved since keys were pressed (and are still held)
@@ -18645,7 +18779,7 @@ async fn retarget_attach_to_session(
     view_state.input_suspended = false;
     view_state.last_attach_view_revision = None;
     view_state.attached_context_id = attach_info.context_id;
-    view_state.can_write = attach_info.can_write;
+    view_state.can_write = attach_info.can_write && !view_state.read_only;
     update_attach_viewport(client, view_state).await?;
     hydrate_attach_state_from_snapshot(client, view_state).await?;
     view_state.post_hydration_layout_sync_pending = true;
@@ -29341,6 +29475,36 @@ mod tests {
     // can surface as a Press plus one or more Repeat events. The
     // per-action `action_supports_repeat` classifier ensures the
     // mutating PluginCommand only fires on Press.
+
+    #[test]
+    fn read_only_attachments_run_only_viewing_actions() {
+        use super::{AttachEventAction, read_only_action_allowed};
+        for allowed in [
+            AttachEventAction::Detach,
+            AttachEventAction::Ui(RuntimeAction::ShowHelp),
+            AttachEventAction::Ui(RuntimeAction::EnterScrollMode),
+            AttachEventAction::Ui(RuntimeAction::ScrollUpPage),
+            AttachEventAction::Ui(RuntimeAction::EnterMode("normal".into())),
+        ] {
+            assert!(read_only_action_allowed(&allowed));
+        }
+        for denied in [
+            AttachEventAction::Send(b"x".to_vec()),
+            AttachEventAction::Paste("x".into()),
+            AttachEventAction::Ui(RuntimeAction::Quit),
+            AttachEventAction::Ui(RuntimeAction::ForwardToPane(b"x".to_vec())),
+            AttachEventAction::Ui(RuntimeAction::CopyScrollback),
+            AttachEventAction::Ui(RuntimeAction::SwitchProfile("p".into())),
+            AttachEventAction::Ui(windows_close_active_pane_action()),
+            AttachEventAction::PluginCommand {
+                plugin_id: "bmux.tabs".into(),
+                command_name: "new-tab".into(),
+                args: Vec::new(),
+            },
+        ] {
+            assert!(!read_only_action_allowed(&denied));
+        }
+    }
 
     #[test]
     fn action_supports_repeat_allows_navigation() {
