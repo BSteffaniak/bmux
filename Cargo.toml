@@ -268,7 +268,7 @@ swash = { version = "0.2", default-features = false, features = [
     "render",
     "std",
 ] }
-wasmtime = { version = "51.0.0", default-features = false, features = [
+wasmtime = { version = "51.0.1", default-features = false, features = [
     "cranelift",
     "runtime",
     "std",
@@ -582,7 +582,7 @@ rustls-pemfile = { version = "2.2.0", default-features = false, features = [
     "std",
 ] }
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
-serde_json = { version = "1.0.154", default-features = false, features = [
+serde_json = { version = "1.0.157", default-features = false, features = [
     "std",
 ] }
 signal-hook = { version = "0.4.6", default-features = false }
