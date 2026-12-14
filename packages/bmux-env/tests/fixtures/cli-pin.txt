@@ -304,11 +304,11 @@ Options:
 
 $ bmux-env --version
 exit 0
-bmux-env 0.0.1-alpha.4
+bmux-env 0.0.1-alpha.5
 
 $ bmux-env -V
 exit 0
-bmux-env 0.0.1-alpha.4
+bmux-env 0.0.1-alpha.5
 
 $ bmux-env shell
 parsed

@@ -273,25 +273,25 @@ Options:
 $ none bmux-env --version
 exit 0
 --- stdout
-bmux-env 0.0.1-alpha.4
+bmux-env 0.0.1-alpha.5
 --- stderr
 
 $ CLICOLOR_FORCE=1 bmux-env --version
 exit 0
 --- stdout
-bmux-env 0.0.1-alpha.4
+bmux-env 0.0.1-alpha.5
 --- stderr
 
 $ CLICOLOR_FORCE=1 NO_COLOR=1 bmux-env --version
 exit 0
 --- stdout
-bmux-env 0.0.1-alpha.4
+bmux-env 0.0.1-alpha.5
 --- stderr
 
 $ CLICOLOR=0 bmux-env --version
 exit 0
 --- stdout
-bmux-env 0.0.1-alpha.4
+bmux-env 0.0.1-alpha.5
 --- stderr
 
 $ none bmux-env list --format yaml

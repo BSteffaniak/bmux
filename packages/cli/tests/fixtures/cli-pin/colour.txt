@@ -437,25 +437,25 @@ Options:
 $ none bmux --version
 exit 0
 --- stdout
-bmux 0.0.1-alpha.4
+bmux 0.0.1-alpha.5
 --- stderr
 
 $ CLICOLOR_FORCE=1 bmux --version
 exit 0
 --- stdout
-bmux 0.0.1-alpha.4
+bmux 0.0.1-alpha.5
 --- stderr
 
 $ CLICOLOR_FORCE=1 NO_COLOR=1 bmux --version
 exit 0
 --- stdout
-bmux 0.0.1-alpha.4
+bmux 0.0.1-alpha.5
 --- stderr
 
 $ CLICOLOR=0 bmux --version
 exit 0
 --- stdout
-bmux 0.0.1-alpha.4
+bmux 0.0.1-alpha.5
 --- stderr
 
 $ none bmux --log-level loud
