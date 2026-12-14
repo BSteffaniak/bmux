@@ -425,11 +425,14 @@ impl Host {
     pub fn revoke(&self, selector: &str, grants: &dyn RoleGrants) -> Result<Device> {
         self.with_trust(grants, |trust| {
             let device = trust.find(selector)?;
-            let revoked = trust.revoke(&device.key)?;
-            if let Err(error) = grants.clear(device.principal) {
-                switchy_log::warn!("revoked device keeps a stale role grant: {error:#}");
-            }
+            let revoked = trust.revoke(&device.key, RevokedBy::Owner)?;
             trust.record(&AuditEvent::new(AuditKind::Revoked).device(&revoked));
+            grants.clear(device.principal).with_context(|| {
+                format!(
+                    "{} is revoked and its connections closed, but its role grant could not be cleared; run the revoke again",
+                    revoked.name
+                )
+            })?;
             Ok(revoked)
         })
     }

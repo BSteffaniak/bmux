@@ -9,7 +9,7 @@ use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, Tab
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::RwLock;
+use std::sync::{RwLock, RwLockWriteGuard};
 use switchy_uuid::Uuid;
 
 const DEVICES: TableDefinition<&str, &[u8]> = TableDefinition::new("devices");
@@ -133,28 +133,35 @@ impl TrustStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Persist `device` (or remove `key`), then update memory under the same lock.
-    fn commit(&self, key: &str, device: Option<Device>) -> Result<()> {
-        let mut devices = self
-            .devices
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let write = self.database.begin_write()?;
-        {
-            let mut table = write.open_table(DEVICES)?;
-            if let Some(device) = &device {
-                table.insert(key, serde_json::to_vec(device)?.as_slice())?;
-            } else {
-                table.remove(key)?;
-            }
+    /// The device map under the write lock, with the database: every change
+    /// reads and writes through it, so no change works from a stale copy.
+    fn locked(&self) -> Locked<'_> {
+        Locked {
+            devices: self
+                .devices
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            database: &self.database,
         }
-        write.commit()?;
-        match device {
-            Some(device) => devices.insert(key.to_owned(), device),
-            None => devices.remove(key),
-        };
-        drop(devices);
-        Ok(())
+    }
+
+    /// Change the device stored under `key`: `f` sees the current record, read
+    /// under the write lock, and returns whether it changed it. A change is
+    /// written through before the lock is released, so concurrent updates
+    /// never undo each other. Returns the record as stored afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `key` isn't a known device, when `f` fails (nothing is
+    /// written), or when the database write fails.
+    pub fn update(&self, key: &str, f: impl FnOnce(&mut Device) -> Result<bool>) -> Result<Device> {
+        let mut locked = self.locked();
+        let mut device = locked.devices.get(key).cloned().context("unknown device")?;
+        if f(&mut device)? {
+            locked.put(device.clone())?;
+        }
+        drop(locked);
+        Ok(device)
     }
 
     fn publish(&self, change: TrustChange) {
@@ -232,9 +239,9 @@ impl TrustStore {
         role: Role,
         principal: Uuid,
     ) -> Result<Device> {
-        if let Some(existing) = self.get(key)
-            && existing.state == DeviceState::Active
-        {
+        let mut locked = self.locked();
+        let existing = locked.devices.get(key);
+        if existing.is_some_and(|device| device.state == DeviceState::Active) {
             bail!("this device is already paired; revoke it first to pair again");
         }
         let name = self.free_name(key, name);
@@ -249,30 +256,9 @@ impl TrustStore {
             approved_at: None,
             last_seen: None,
         };
-        self.commit(key, Some(device.clone()))?;
+        locked.put(device.clone())?;
+        drop(locked);
         Ok(device)
-    }
-
-    /// `name`, or when another device that isn't revoked holds it (a phone paired
-    /// again after its data was cleared, two phones of the same model), the first
-    /// free `name-2`, `name-3`, ...
-    fn free_name(&self, key: &str, name: &str) -> String {
-        let devices = self.read();
-        let taken = |candidate: &str| {
-            devices.values().any(|device| {
-                device.name == candidate
-                    && device.key != key
-                    && device.state != DeviceState::Revoked
-            })
-        };
-        if !taken(name) {
-            return name.to_owned();
-        }
-        // One of the first `devices.len() + 1` numbers is free.
-        (2..=devices.len() + 2)
-            .map(|n| format!("{name}-{n}"))
-            .find(|candidate| !taken(candidate))
-            .unwrap_or_else(|| name.to_owned())
     }
 
     /// Step 3 of approval: the grant is committed, so the device becomes usable.
@@ -282,14 +268,15 @@ impl TrustStore {
     /// Fails when `key` isn't a known device, isn't pending, or the database
     /// write fails.
     pub fn activate(&self, key: &str) -> Result<Device> {
-        let mut device = self.get(key).context("pending device disappeared")?;
-        if device.state != DeviceState::Pending {
-            bail!("device is not pending");
-        }
-        device.state = DeviceState::Active;
-        device.revision += 1;
-        device.approved_at = Some(now_secs());
-        self.commit(key, Some(device.clone()))?;
+        let device = self.update(key, |device| {
+            if device.state != DeviceState::Pending {
+                bail!("device is not pending");
+            }
+            device.state = DeviceState::Active;
+            device.revision += 1;
+            device.approved_at = Some(now_secs());
+            Ok(true)
+        })?;
         self.publish(TrustChange::Activated {
             key: key.to_owned(),
         });
@@ -302,12 +289,15 @@ impl TrustStore {
     ///
     /// Fails when the database write fails.
     pub fn discard_pending(&self, key: &str) -> Result<()> {
-        if self
+        let mut locked = self.locked();
+        if locked
+            .devices
             .get(key)
             .is_some_and(|device| device.state == DeviceState::Pending)
         {
-            self.commit(key, None)?;
+            locked.remove(key)?;
         }
+        drop(locked);
         Ok(())
     }
 
@@ -334,25 +324,32 @@ impl TrustStore {
     /// Fails when `key` isn't a known device, isn't active, or the database
     /// write fails.
     pub fn set_role(&self, key: &str, role: Role) -> Result<Device> {
-        let mut device = self.get(key).context("unknown device")?;
-        if device.state != DeviceState::Active {
-            bail!("device is not active");
-        }
-        device.role = role;
-        device.revision += 1;
-        self.commit(key, Some(device.clone()))?;
+        let device = self.update(key, |device| {
+            if device.state != DeviceState::Active {
+                bail!("device is not active");
+            }
+            device.role = role;
+            device.revision += 1;
+            Ok(true)
+        })?;
         self.publish(TrustChange::RoleChanged {
             key: key.to_owned(),
         });
         Ok(device)
     }
 
-    /// Note a successful connection (best effort).
-    pub fn touch(&self, key: &str) {
-        if let Some(mut device) = self.get(key) {
+    /// Note a successful connection of the device admitted as `principal`
+    /// (best effort). Only `last_seen` changes, and only while the device is
+    /// still active as that principal: a connection admitted just before a
+    /// revocation or a new pairing never writes over it.
+    pub fn touch(&self, key: &str, principal: Uuid) {
+        let _ = self.update(key, |device| {
+            if device.state != DeviceState::Active || device.principal != principal {
+                return Ok(false);
+            }
             device.last_seen = Some(now_secs());
-            let _ = self.commit(key, Some(device));
-        }
+            Ok(true)
+        });
     }
 
     /// Append `event` to the audit log, dropping the oldest entries beyond
@@ -421,6 +418,73 @@ impl TrustStore {
         }
         Ok(())
     }
+}
+
+/// The device map and database under the store's write lock.
+struct Locked<'a> {
+    devices: RwLockWriteGuard<'a, BTreeMap<String, Device>>,
+    database: &'a Database,
+}
+
+impl Locked<'_> {
+    /// Persist `device`, then update memory (still under the lock).
+    fn put(&mut self, device: Device) -> Result<()> {
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(DEVICES)?;
+            table.insert(device.key.as_str(), serde_json::to_vec(&device)?.as_slice())?;
+        }
+        write.commit()?;
+        self.devices.insert(device.key.clone(), device);
+        Ok(())
+    }
+
+    /// Remove `key` from the database, then from memory.
+    fn remove(&mut self, key: &str) -> Result<()> {
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(DEVICES)?;
+            table.remove(key)?;
+        }
+        write.commit()?;
+        self.devices.remove(key);
+        Ok(())
+    }
+}
+
+/// Whether `text` reads as a device key or a prefix of one: 8 or more hex
+/// digits.
+fn key_like(text: &str) -> bool {
+    text.len() >= 8 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// `name`, unless selectors would read it as a key or a principal: then
+/// `device-<name>`, so no device is named after another's key.
+fn unambiguous_name(name: &str) -> String {
+    if key_like(name) || Uuid::parse_str(name).is_ok() {
+        format!("device-{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// `name`, or when another device that isn't revoked holds it (a phone paired
+/// again after its data was cleared, two phones of the same model), the first
+/// free `name-2`, `name-3`, ...
+fn free_name(devices: &BTreeMap<String, Device>, key: &str, name: &str) -> String {
+    let taken = |candidate: &str| {
+        devices.values().any(|device| {
+            device.name == candidate && device.key != key && device.state != DeviceState::Revoked
+        })
+    };
+    if !taken(name) {
+        return name.to_owned();
+    }
+    // One of the first `devices.len() + 1` numbers is free.
+    (2..=devices.len() + 2)
+        .map(|n| format!("{name}-{n}"))
+        .find(|candidate| !taken(candidate))
+        .unwrap_or_else(|| name.to_owned())
 }
 
 #[cfg(test)]
@@ -520,6 +584,66 @@ mod tests {
             details,
             [(CAPACITY + 3).to_string(), (CAPACITY + 4).to_string()]
         );
+    }
+
+    #[test]
+    fn touch_never_undoes_a_revocation_or_a_role_change() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let store = TrustStore::open(root.path()).unwrap();
+        let admitted = store.stage_pending(&key(1), "a", Role::Full).unwrap();
+        store.activate(&key(1)).unwrap();
+        store.touch(&key(1), admitted.principal);
+        assert!(store.get(&key(1)).unwrap().last_seen.is_some());
+        store.set_role(&key(1), Role::ViewOnly).unwrap();
+        store.touch(&key(1), admitted.principal);
+        assert_eq!(store.get(&key(1)).unwrap().role, Role::ViewOnly);
+        let revoked = store.revoke(&key(1), RevokedBy::Owner).unwrap();
+        store.touch(&key(1), admitted.principal);
+        assert_eq!(store.get(&key(1)).unwrap(), revoked);
+        // Paired again: a connection admitted as the old principal writes nothing.
+        store.stage_pending(&key(1), "a", Role::Full).unwrap();
+        let again = store.activate(&key(1)).unwrap();
+        assert_eq!(again.revoked_by, None);
+        store.touch(&key(1), admitted.principal);
+        assert_eq!(store.get(&key(1)).unwrap(), again);
+    }
+
+    #[test]
+    fn concurrent_touches_never_bring_back_a_revoked_device() {
+        for _ in 0..20 {
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let store = std::sync::Arc::new(TrustStore::open(root.path()).unwrap());
+            let admitted = store.stage_pending(&key(1), "a", Role::Full).unwrap();
+            store.activate(&key(1)).unwrap();
+            let start = std::sync::Arc::new(std::sync::Barrier::new(5));
+            let touching: Vec<_> = (0..4)
+                .map(|_| {
+                    let (store, start) =
+                        (std::sync::Arc::clone(&store), std::sync::Arc::clone(&start));
+                    // simulation-safe: a unit test of the store's own lock, outside any simulation.
+                    std::thread::spawn(move || {
+                        start.wait();
+                        for _ in 0..25 {
+                            store.touch(&key(1), admitted.principal);
+                        }
+                    })
+                })
+                .collect();
+            start.wait();
+            store.set_role(&key(1), Role::ViewOnly).unwrap();
+            store.revoke(&key(1), RevokedBy::Owner).unwrap();
+            for thread in touching {
+                thread.join().unwrap();
+            }
+            let device = store.get(&key(1)).unwrap();
+            assert_eq!(device.state, DeviceState::Revoked);
+            assert_eq!(device.role, Role::ViewOnly);
+            assert_eq!(store.active_principal(&key(1)), None);
+            drop(store);
+            // What reached the database agrees.
+            let reopened = TrustStore::open(root.path()).unwrap();
+            assert_eq!(reopened.get(&key(1)).unwrap(), device);
+        }
     }
 
     #[test]

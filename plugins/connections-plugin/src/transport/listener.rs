@@ -933,6 +933,47 @@ async fn serve_link_streams(
     }
 }
 
+/// Note `device_key`'s connection as `principal` off the runtime workers (a
+/// redb commit).
+fn touch(context: &ListenerContext, device_key: &str, principal: Uuid) {
+    let trust = Arc::clone(&context.trust);
+    let key = device_key.to_owned();
+    drop(rt::spawn_blocking_named("remote-device-touch", move || {
+        trust.touch(&key, principal);
+    }));
+}
+
+/// Wait until `device_key`'s role changes, or changes may have been missed.
+/// Never returns once the trust store is gone.
+async fn role_changed(changes: &mut broadcast::Receiver<TrustChange>, device_key: &str) {
+    loop {
+        match changes.recv().await {
+            Ok(TrustChange::RoleChanged { key }) if key == device_key => return,
+            Ok(_) => {}
+            Err(broadcast::error::RecvError::Lagged(_)) => return,
+            Err(broadcast::error::RecvError::Closed) => std::future::pending::<()>().await,
+        }
+    }
+}
+
+/// How `device_key`'s forwards are answered, on a link or a `bmux/forward/1`
+/// connection alike: the device is read from the trust store for each
+/// stream, so a demoted device's later forwards get its new role, and one
+/// revoked or paired again since `principal` was admitted gets none.
+fn device_forwards(
+    context: &ListenerContext,
+    device_key: &str,
+    principal: Uuid,
+    resolver: Arc<dyn forward::Resolver>,
+) -> forward::Resolve {
+    forward::live_device_resolve(
+        Arc::clone(&context.trust),
+        device_key.to_owned(),
+        principal,
+        resolver,
+    )
+}
+
 /// Serve a link from an admitted device: each resumable stream goes to the
 /// server as one client, or to its forward target, until the link closes,
 /// the device is revoked, or hosting stops.
@@ -995,13 +1036,7 @@ async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
     if context.trust.active_principal(&device_key) != Some(principal) {
         live.revoke_device(&device_key, close::REVOKED, b"device revoked");
     }
-    {
-        let trust = Arc::clone(&context.trust);
-        let key = device_key.clone();
-        drop(rt::spawn_blocking_named("remote-device-touch", move || {
-            trust.touch(&key);
-        }));
-    }
+    touch(&context, &device_key, principal);
     // Forwards on the link are answered as on a `bmux/forward/1` connection
     // from this device: the same resolver, for the device as admitted.
     let forwards = context
@@ -1099,13 +1134,7 @@ async fn serve_session(
     if context.trust.active_principal(&device_key) != Some(principal) {
         live.revoke_device(&device_key, close::REVOKED, b"device revoked");
     }
-    {
-        let trust = Arc::clone(&context.trust);
-        let key = device_key.clone();
-        drop(rt::spawn_blocking_named("remote-device-touch", move || {
-            trust.touch(&key);
-        }));
-    }
+    touch(context, &device_key, principal);
     loop {
         switchy_async::select! {
             _ = stopped.changed() => break,
