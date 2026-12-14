@@ -135,7 +135,6 @@ pub fn is_pid_running_crate(pid: u32) -> bmux_error::Result<bool> {
     server_runtime::is_pid_running(pid)
 }
 use session_cli::attach_quit_failure_status;
-#[cfg(feature = "bundled-plugin-sessions")]
 use session_follow::run_session_detach;
 use session_follow::{parse_session_selector, parse_uuid_value};
 use terminal_doctor::{

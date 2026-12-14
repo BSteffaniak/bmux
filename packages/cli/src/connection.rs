@@ -145,7 +145,6 @@ pub async fn connect_with_context(
     selected.connect(client_name).await
 }
 
-#[cfg(feature = "bundled-plugin-sessions")]
 pub async fn connect_if_running_with_context(
     scope: ConnectionPolicyScope,
     client_name: &'static str,

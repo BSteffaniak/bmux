@@ -234,6 +234,10 @@ fn registered_bundled_manifest(plugin_id: &str) -> Result<Option<String>> {
         .transpose()
 }
 
+#[cfg_attr(
+    not(any(test, feature = "bundled-plugins")),
+    allow(dead_code, reason = "used once per compiled-in bundled plugin")
+)]
 fn register_bundled_definition(
     plugin_id: &str,
     definition: bmux_plugin_sdk::definition::PluginDefinition,
@@ -3337,12 +3341,6 @@ fn emit_plugin_phase_timing(
 /// Drive a future from a synchronous plugin callback. Commands normally run on
 /// the CLI's multi-thread runtime; a current-thread worker cannot block in place,
 /// and callers outside any runtime get a private current-thread runtime.
-#[cfg(any(
-    feature = "bundled-plugin-sessions",
-    feature = "bundled-plugin-snapshot",
-    feature = "bundled-plugin-performance",
-    feature = "bundled-plugin-connections"
-))]
 fn block_on_command<T>(future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     match switchy_async::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread => {
