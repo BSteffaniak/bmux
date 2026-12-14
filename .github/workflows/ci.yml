@@ -158,6 +158,10 @@ jobs:
       - name: Verify feature inventory
         run: cargo xtask verify-inventory
 
+      # Seeded randomness must never reach a shipped build (secrets, tokens).
+      - name: Shipped builds enable no simulator backend
+        run: bash scripts/check-shipped-features.sh
+
   cargo-deny:
     name: Cargo Deny
     runs-on: ubuntu-latest
