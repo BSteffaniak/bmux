@@ -92,11 +92,12 @@ fn select_ip(
 /// Resolves every setting using CLI > environment > configured defaults.
 ///
 /// A listener bound beyond loopback requires token authentication unless the
-/// command line or `BMUX_WEB_AUTH` names the mode: an explicit `none` is kept,
-/// with a warning on stderr.
+/// command line, `BMUX_WEB_AUTH` or the configuration file names the mode: an
+/// explicit `none` is kept, with a warning on stderr.
 /// # Errors
 /// Rejects invalid environment settings unless the corresponding CLI override is present.
 pub fn resolve(config: WebConfig, options: WebOptions<'_>) -> Result<WebConfig> {
+    let auth_configured = config.auth_configured();
     let mut settings = select_web_settings(
         config.clone(),
         (options.port, options.auth),
@@ -121,7 +122,8 @@ pub fn resolve(config: WebConfig, options: WebOptions<'_>) -> Result<WebConfig> 
         std::env::var("BMUX_WEB_ALLOWED_HOSTS"),
         config.allowed_hosts,
     )?;
-    let auth_named = options.auth.is_some() || std::env::var_os("BMUX_WEB_AUTH").is_some();
+    let auth_named =
+        options.auth.is_some() || std::env::var_os("BMUX_WEB_AUTH").is_some() || auth_configured;
     if let Some(warning) = require_token_beyond_loopback(&mut settings, auth_named) {
         eprintln!("bmux warning: {warning}");
     }
@@ -284,6 +286,55 @@ mod tests {
             WebSettingsError::MissingHost.to_string(),
             "missing browser bind host"
         );
+    }
+
+    #[test]
+    fn a_configured_auth_counts_as_named_and_an_unset_one_does_not() {
+        let unset: WebConfig = bmux_toml::from_str("host = '0.0.0.0'").unwrap();
+        assert!(!unset.auth_configured());
+        let mut unset_lan = unset;
+        assert_eq!(require_token_beyond_loopback(&mut unset_lan, false), None);
+        assert_eq!(
+            unset_lan.auth,
+            WebAuth::Token,
+            "unset + LAN switches to token"
+        );
+
+        let none: WebConfig = bmux_toml::from_str("host = '0.0.0.0'\nauth = 'none'").unwrap();
+        assert!(none.auth_configured());
+        let mut none_lan = none.clone();
+        let warning = require_token_beyond_loopback(&mut none_lan, none.auth_configured());
+        assert!(warning.is_some(), "config none + LAN warns");
+        assert_eq!(
+            none_lan.auth,
+            WebAuth::None,
+            "config none + LAN stays unauthenticated"
+        );
+
+        // A configured mode survives the default merge the loader does, and an
+        // unset one stays unset through it.
+        let round_trip: WebConfig =
+            bmux_toml::from_str(&bmux_toml::to_string(&none).unwrap()).unwrap();
+        assert!(round_trip.auth_configured());
+        let default_round_trip: WebConfig =
+            bmux_toml::from_str(&bmux_toml::to_string(&WebConfig::default()).unwrap()).unwrap();
+        assert!(!default_round_trip.auth_configured());
+    }
+
+    #[test]
+    fn cli_none_beyond_loopback_is_kept_with_a_warning() {
+        let mut lan = select_web_settings(
+            WebConfig {
+                host: "0.0.0.0".parse().unwrap(),
+                ..WebConfig::default()
+            },
+            (None, Some("none")),
+            Err(VarError::NotPresent),
+            Err(VarError::NotPresent),
+        )
+        .unwrap();
+        assert!(require_token_beyond_loopback(&mut lan, true).is_some());
+        assert_eq!(lan.auth, WebAuth::None);
     }
 
     #[test]

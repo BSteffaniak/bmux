@@ -48,6 +48,8 @@ pub fn run_kiosk_status(as_json: bool) -> Result<u8> {
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "enabled": config.kiosk.defaults.enabled,
+                "enabled_configured": config.kiosk.defaults.enabled_setting().is_some(),
+                "attach_allowed": config.kiosk.defaults.attach_allowed(),
                 "profiles": profiles,
             }))
             .context("failed serializing kiosk status json")?
@@ -55,14 +57,7 @@ pub fn run_kiosk_status(as_json: bool) -> Result<u8> {
         return Ok(0);
     }
 
-    println!(
-        "kiosk: {}",
-        if config.kiosk.defaults.enabled {
-            "enabled"
-        } else {
-            "disabled"
-        }
-    );
+    println!("kiosk: {}", status_line(&config.kiosk.defaults));
     println!("profiles: {}", profiles.len());
     for profile in profiles.values() {
         println!(
@@ -187,9 +182,7 @@ pub fn authorize_attach(
     })?;
 
     // Refuse before a one-shot token is spent.
-    if !config.kiosk.defaults.enabled {
-        bmux_error::bail!("kiosk access is disabled (set kiosk.defaults.enabled = true)");
-    }
+    check_attach_allowed(&config.kiosk.defaults)?;
     check_sandbox_supported(profile, resolved.sandbox)?;
     let target = resolve_kiosk_attach_target(profile, resolved.target.as_deref(), target_override)?;
 
@@ -210,6 +203,27 @@ pub fn authorize_attach(
             consumed.role
         },
     })
+}
+
+/// Kiosk attach is refused only when `kiosk.defaults.enabled` is explicitly
+/// `false`; left unset, attach works as it always has (a token is still
+/// required).
+fn check_attach_allowed(defaults: &bmux_config::KioskDefaultsConfig) -> Result<()> {
+    if !defaults.attach_allowed() {
+        bmux_error::bail!(
+            "kiosk access is disabled by kiosk.defaults.enabled = false in the configuration"
+        );
+    }
+    Ok(())
+}
+
+/// What `kiosk status` says about whether kiosk attach is allowed.
+fn status_line(defaults: &bmux_config::KioskDefaultsConfig) -> &'static str {
+    match defaults.enabled_setting() {
+        Some(true) => "enabled",
+        Some(false) => "disabled (kiosk.defaults.enabled = false)",
+        None => "allowed (kiosk.defaults.enabled is unset; set it to false to refuse kiosk attach)",
+    }
 }
 
 /// No sandbox is implemented: `auto` and `none` run without one, and a
@@ -657,6 +671,19 @@ mod tests {
             "kiosk token already used"
         );
     }
+    #[test]
+    fn only_an_explicit_false_refuses_kiosk_attach() {
+        let unset = bmux_config::KioskDefaultsConfig::default();
+        assert!(check_attach_allowed(&unset).is_ok());
+        assert!(status_line(&unset).starts_with("allowed"));
+        let enabled = bmux_config::KioskDefaultsConfig::default().with_configured_enabled(true);
+        assert!(check_attach_allowed(&enabled).is_ok());
+        assert_eq!(status_line(&enabled), "enabled");
+        let disabled = bmux_config::KioskDefaultsConfig::default().with_configured_enabled(false);
+        assert!(check_attach_allowed(&disabled).is_err());
+        assert!(status_line(&disabled).starts_with("disabled"));
+    }
+
     #[test]
     fn only_unsandboxed_modes_are_accepted() {
         assert!(check_sandbox_supported("p", KioskSandboxMode::Auto).is_ok());

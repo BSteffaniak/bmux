@@ -1173,7 +1173,7 @@ pub enum PresenterWebMode {
 /// Browser hosting with opt-in token authentication.
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
 #[config_doc(section = "web")]
-#[serde(default)]
+#[serde(default, from = "WebConfigFile", into = "WebConfigFile")]
 pub struct WebConfig {
     /// Listener IP (default 127.0.0.1); independent of authentication
     pub host: std::net::IpAddr,
@@ -1185,6 +1185,11 @@ pub struct WebConfig {
     pub port: u16,
     /// Browser authentication: none (local users) or token (capability URL)
     pub auth: WebAuth,
+    /// Whether the configuration file named `auth` (rather than leaving the
+    /// default): an unset mode switches to token beyond loopback, a named one
+    /// is kept. An unset mode is not serialized, so the defaults the loader
+    /// merges under a file never make it look set.
+    auth_configured: bool,
 }
 impl Default for WebConfig {
     fn default() -> Self {
@@ -1194,6 +1199,71 @@ impl Default for WebConfig {
             allowed_hosts: Vec::new(),
             port: 8080,
             auth: WebAuth::None,
+            auth_configured: false,
+        }
+    }
+}
+impl WebConfig {
+    /// Whether the configuration named `auth` explicitly.
+    #[must_use]
+    pub const fn auth_configured(&self) -> bool {
+        self.auth_configured
+    }
+
+    /// This configuration with `auth` named explicitly (as a file setting it).
+    #[must_use]
+    pub const fn with_configured_auth(mut self, auth: WebAuth) -> Self {
+        self.auth = auth;
+        self.auth_configured = true;
+        self
+    }
+}
+
+/// `[web]` as written in a file: an absent `auth` stays distinguishable from
+/// one set to the default.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct WebConfigFile {
+    host: std::net::IpAddr,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_host: Option<std::net::IpAddr>,
+    allowed_hosts: Vec<String>,
+    port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth: Option<WebAuth>,
+}
+impl Default for WebConfigFile {
+    fn default() -> Self {
+        let defaults = WebConfig::default();
+        Self {
+            host: defaults.host,
+            public_host: defaults.public_host,
+            allowed_hosts: defaults.allowed_hosts,
+            port: defaults.port,
+            auth: None,
+        }
+    }
+}
+impl From<WebConfig> for WebConfigFile {
+    fn from(config: WebConfig) -> Self {
+        Self {
+            host: config.host,
+            public_host: config.public_host,
+            allowed_hosts: config.allowed_hosts,
+            port: config.port,
+            auth: config.auth_configured.then_some(config.auth),
+        }
+    }
+}
+impl From<WebConfigFile> for WebConfig {
+    fn from(file: WebConfigFile) -> Self {
+        Self {
+            host: file.host,
+            public_host: file.public_host,
+            allowed_hosts: file.allowed_hosts,
+            port: file.port,
+            auth: file.auth.unwrap_or_default(),
+            auth_configured: file.auth.is_some(),
         }
     }
 }
@@ -1370,9 +1440,10 @@ pub struct KioskConfig {
 
 /// Shared kiosk defaults.
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
-#[serde(default)]
+#[serde(default, from = "KioskDefaultsFile", into = "KioskDefaultsFile")]
 pub struct KioskDefaultsConfig {
-    /// Enable kiosk features and commands.
+    /// Enable kiosk features and commands. Only an explicit `false` refuses
+    /// kiosk attach; leaving it unset allows it (tokens are still required).
     pub enabled: bool,
     /// Default SSH user when profiles do not override it.
     pub ssh_user: String,
@@ -1386,6 +1457,11 @@ pub struct KioskDefaultsConfig {
     pub one_shot: bool,
     /// Sandbox mode preference.
     pub sandbox: KioskSandboxMode,
+    /// Whether the configuration named `enabled` (rather than leaving the
+    /// default). An unset value is not serialized, so the defaults the loader
+    /// merges under a file never make it look set. (`Some` marks it named;
+    /// `enabled` holds the value.)
+    enabled_named: Option<()>,
 }
 
 impl Default for KioskDefaultsConfig {
@@ -1398,6 +1474,88 @@ impl Default for KioskDefaultsConfig {
             token_ttl_secs: 15 * 60,
             one_shot: true,
             sandbox: KioskSandboxMode::Auto,
+            enabled_named: None,
+        }
+    }
+}
+
+impl KioskDefaultsConfig {
+    /// `enabled` as configured: `None` when the configuration left it unset.
+    #[must_use]
+    pub fn enabled_setting(&self) -> Option<bool> {
+        self.enabled_named.map(|()| self.enabled)
+    }
+
+    /// Whether kiosk attach is allowed: unless `enabled` is explicitly false.
+    #[must_use]
+    pub fn attach_allowed(&self) -> bool {
+        !matches!(self.enabled_setting(), Some(false))
+    }
+
+    /// These defaults with `enabled` named explicitly (as a file setting it).
+    #[must_use]
+    pub const fn with_configured_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self.enabled_named = Some(());
+        self
+    }
+}
+
+/// `[kiosk.defaults]` as written in a file: an absent `enabled` stays
+/// distinguishable from one set to `false`.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct KioskDefaultsFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    ssh_user: String,
+    role: KioskRole,
+    allow_detach: bool,
+    token_ttl_secs: u64,
+    one_shot: bool,
+    sandbox: KioskSandboxMode,
+}
+
+impl Default for KioskDefaultsFile {
+    fn default() -> Self {
+        let defaults = KioskDefaultsConfig::default();
+        Self {
+            enabled: None,
+            ssh_user: defaults.ssh_user,
+            role: defaults.role,
+            allow_detach: defaults.allow_detach,
+            token_ttl_secs: defaults.token_ttl_secs,
+            one_shot: defaults.one_shot,
+            sandbox: defaults.sandbox,
+        }
+    }
+}
+
+impl From<KioskDefaultsConfig> for KioskDefaultsFile {
+    fn from(config: KioskDefaultsConfig) -> Self {
+        Self {
+            enabled: config.enabled_setting(),
+            ssh_user: config.ssh_user,
+            role: config.role,
+            allow_detach: config.allow_detach,
+            token_ttl_secs: config.token_ttl_secs,
+            one_shot: config.one_shot,
+            sandbox: config.sandbox,
+        }
+    }
+}
+
+impl From<KioskDefaultsFile> for KioskDefaultsConfig {
+    fn from(file: KioskDefaultsFile) -> Self {
+        Self {
+            enabled: file.enabled.unwrap_or(false),
+            ssh_user: file.ssh_user,
+            role: file.role,
+            allow_detach: file.allow_detach,
+            token_ttl_secs: file.token_ttl_secs,
+            one_shot: file.one_shot,
+            sandbox: file.sandbox,
+            enabled_named: file.enabled.map(|_| ()),
         }
     }
 }
@@ -3785,6 +3943,35 @@ impl BmuxConfig {
         repaired_fields
     }
 
+    /// This configuration as `bmux config show` prints it: settings left
+    /// unset (whose absence matters, so they are not serialized) show their
+    /// default value, as they always have.
+    ///
+    /// # Errors
+    /// Returns an error if the configuration cannot be serialized.
+    pub fn display_value(&self) -> Result<bmux_toml::Value> {
+        let mut value = bmux_toml::to_value(self).map_err(|error| ConfigError::ParseError {
+            error: format!("failed to serialize config: {error}"),
+        })?;
+        if let Some(bmux_toml::Value::Table(defaults)) = value
+            .get_mut("kiosk")
+            .and_then(|kiosk| kiosk.get_mut("defaults"))
+        {
+            defaults
+                .entry("enabled".to_string())
+                .or_insert(bmux_toml::Value::Boolean(self.kiosk.defaults.enabled));
+        }
+        if let Some(bmux_toml::Value::Table(web)) = value.get_mut("web") {
+            let auth = match self.web.auth {
+                WebAuth::None => "none",
+                WebAuth::Token => "token",
+            };
+            web.entry("auth".to_string())
+                .or_insert_with(|| bmux_toml::Value::String(auth.to_string()));
+        }
+        Ok(value)
+    }
+
     /// Merge another configuration into this one
     pub fn merge(&mut self, other: Self) {
         let Ok(mut base) = bmux_toml::to_value(&*self) else {
@@ -3886,6 +4073,53 @@ mod tests {
         fn drop(&mut self) {
             std::env::set_current_dir(&self.previous).expect("restore current dir");
         }
+    }
+
+    #[test]
+    fn kiosk_enabled_distinguishes_unset_from_explicit_through_loading() {
+        let load = |toml: &str| {
+            BmuxConfig::from_resolved_raw_value(bmux_toml::from_str(toml).unwrap())
+                .unwrap()
+                .kiosk
+                .defaults
+        };
+        let unset = load("");
+        assert_eq!(unset.enabled_setting(), None);
+        assert!(unset.attach_allowed());
+        let enabled = load("[kiosk.defaults]\nenabled = true\n");
+        assert_eq!(enabled.enabled_setting(), Some(true));
+        assert!(enabled.attach_allowed());
+        let disabled = load("[kiosk.defaults]\nenabled = false\n");
+        assert_eq!(disabled.enabled_setting(), Some(false));
+        assert!(!disabled.attach_allowed());
+    }
+
+    #[test]
+    fn web_auth_distinguishes_unset_from_explicit_through_loading() {
+        let load = |toml: &str| {
+            BmuxConfig::from_resolved_raw_value(bmux_toml::from_str(toml).unwrap())
+                .unwrap()
+                .web
+        };
+        assert!(!load("").auth_configured());
+        assert!(load("[web]\nauth = 'none'\n").auth_configured());
+        assert!(load("[web]\nauth = 'token'\n").auth_configured());
+    }
+
+    #[test]
+    fn config_show_still_prints_unset_kiosk_enabled_and_web_auth_defaults() {
+        let value = BmuxConfig::default().display_value().unwrap();
+        assert_eq!(
+            value
+                .get("kiosk")
+                .and_then(|kiosk| kiosk.get("defaults"))
+                .and_then(|defaults| defaults.get("enabled")),
+            Some(&bmux_toml::Value::Boolean(false))
+        );
+        assert_eq!(
+            value.get("web").and_then(|web| web.get("auth")),
+            Some(&bmux_toml::Value::String("none".to_string()))
+        );
     }
 
     #[test]

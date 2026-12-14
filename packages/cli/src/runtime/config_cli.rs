@@ -54,19 +54,19 @@ pub(super) fn run_config_path(as_json: bool) -> Result<u8> {
 pub(super) fn run_config_show(as_json: bool) -> Result<u8> {
     let config = BmuxConfig::load().map_err(|e| bmux_error::err!("{e}"))?;
 
+    let value = config
+        .display_value()
+        .map_err(|e| bmux_error::err!("{e}"))?;
     if as_json {
         println!(
             "{}",
-            serde_json::to_string_pretty(
-                &bmux_toml::to_value(&config).context("failed to serialize config")?
-            )
-            .context("failed to encode config json")?
+            serde_json::to_string_pretty(&value).context("failed to encode config json")?
         );
         return Ok(0);
     }
 
     let toml_str =
-        bmux_toml::to_string_pretty(&config).context("failed to serialize config to TOML")?;
+        bmux_toml::to_string_pretty(&value).context("failed to serialize config to TOML")?;
     print!("{toml_str}");
     Ok(0)
 }
