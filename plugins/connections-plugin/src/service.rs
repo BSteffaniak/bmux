@@ -167,6 +167,26 @@ async fn require_local(cx: &Call) -> author::Result<()> {
     }
 }
 
+/// The plugin whose host-internal work may change peer trust: cluster
+/// membership vouches for its members' devices.
+const PEER_TRUST_AUTHORITY: &str = "bmux.cluster";
+
+/// Peer trust changes come from the local owner, or from the cluster plugin's
+/// host-internal work; no other plugin may admit or revoke devices.
+async fn require_local_or_peer_authority(cx: &Call) -> author::Result<()> {
+    match origin(cx).await {
+        Some(bmux_ipc::StreamProvenance::Local) => Ok(()),
+        Some(bmux_ipc::StreamProvenance::HostInternal)
+            if cx.caller_plugin_id() == Some(PEER_TRUST_AUTHORITY) =>
+        {
+            Ok(())
+        }
+        _ => Err(author::Error::failed(
+            "admitting or revoking peer devices requires the local owner or cluster membership",
+        )),
+    }
+}
+
 /// Typed endpoint calls come from local callers or host-internal plugin work.
 async fn require_local_or_internal(cx: &Call) -> author::Result<()> {
     match origin(cx).await {
@@ -500,7 +520,7 @@ impl peer_trust_commands::v1::PeerTrustCommands for ConnectionsInstance {
         device_key: String,
         name: String,
     ) -> author::Result<peer_trust_types::AdmittedDevice> {
-        require_local_or_internal(cx).await?;
+        require_local_or_peer_authority(cx).await?;
         let (admitted, created) = self
             .with_grants(cx, "connections-admit-peer", move |host, grants| {
                 host.admit_peer(&device_key, &name, grants)
@@ -513,7 +533,7 @@ impl peer_trust_commands::v1::PeerTrustCommands for ConnectionsInstance {
     }
 
     async fn revoke_device_key(&self, cx: &Call, device_key: String) -> author::Result<bool> {
-        require_local_or_internal(cx).await?;
+        require_local_or_peer_authority(cx).await?;
         self.with_grants(cx, "connections-revoke-key", move |host, grants| {
             host.revoke_key(&device_key, grants)
         })
