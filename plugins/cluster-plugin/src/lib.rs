@@ -1200,8 +1200,21 @@ pub fn command_scoped_plugin_definition()
 }
 
 // The one definition both bundling and generated dynamic packaging use:
-// fresh default author state per created instance.
-bmux_plugin_sdk::plugin!(ClusterPlugin);
+// fresh default author state per created instance. An instance created for one
+// CLI command is command-scoped, as `command_scoped_plugin_definition` makes it:
+// a host substitutes that definition only for a bundled plugin, so a dynamic
+// library's own definition must tell from its creation context. Otherwise the
+// command's instance starts this node's consensus runtime in the command's
+// process too, beside the server's.
+bmux_plugin_sdk::plugin!(
+    ClusterPlugin,
+    create = |scope: &bmux_plugin_sdk::definition::PluginCreateContext| {
+        Ok(ClusterPlugin {
+            command_scoped: scope.cli_command.is_some(),
+            ..ClusterPlugin::default()
+        })
+    }
+);
 
 /// Constructor-injected consensus authority. The supplied registry must belong
 /// to this runtime scope; it is not reconstructed from a logical plugin ID.
