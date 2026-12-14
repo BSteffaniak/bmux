@@ -142,10 +142,15 @@ async fn fetch_snapshot_status(
     )
     .await?;
 
-    let status = snapshot_state::client::status(&mut client)
-        .await
-        .context("snapshot status dispatch failed")?;
-    Ok(status.ok())
+    // Without the snapshot plugin (not bundled, not installed) the server
+    // still runs; its snapshot status is just unavailable.
+    match snapshot_state::client::status(&mut client).await {
+        Ok(status) => Ok(status.ok()),
+        Err(error) if crate::pane_runtime_client::absent_provider(&error, "snapshot-state") => {
+            Ok(None)
+        }
+        Err(error) => Err(error).context("snapshot status dispatch failed"),
+    }
 }
 
 fn print_snapshot_status(status: Option<&snapshot_types::SnapshotStatusPayload>) {
