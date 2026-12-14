@@ -980,6 +980,7 @@ async fn shutdown_panes_owned(
         // freezes its checkpoint before signaling; Drop provides the same fence
         // if startup has not yet reached its stop receiver.
         for pane in &mut panes {
+            crate::private_input::forget_pane(host, pane.meta.id);
             pane.publication.decide(false);
             if let Some(stop) = pane.stop_tx.take() {
                 let _ = stop.send(());
@@ -9344,7 +9345,8 @@ impl SessionRuntimeManager {
                         console_query.then(console_startup::PrefixQuery::default);
                     let mut protocol_engine = TerminalProtocolEngine::new(protocol_profile)
                         .with_bracketed_paste_support(bracketed_paste_supported);
-                    let mut capture_handshake = crate::capture_handshake::CaptureHandshake::default();
+                    let mut capture_handshake =
+                        crate::capture_handshake::CaptureHandshake::with_marker(shell_marker_token.clone());
                     let mut reader_state = PaneReader::new(
                         protocol_profile,
                         Some(PaneShellMetadataParser {
@@ -9394,10 +9396,6 @@ impl SessionRuntimeManager {
                                 break;
                             }
                             Ok(bytes_read) => {
-                                // Serialize the watermark with geometry and the
-                                // entire retained parser publication, not merely read.
-                                let Ok(mut requested_size) = last_requested_size_for_reader.lock() else { break; };
-                                let publication_ticket = reader.publication_ticket();
                                 // The raw bootstrap responder already answered this
                                 // execution's leading transport query. Keep it in
                                 // durable capture, but never replay its reply after
@@ -9407,6 +9405,8 @@ impl SessionRuntimeManager {
                                     .map(|projection| projection.project(&buffer[..bytes_read]).0);
                                 let protocol_chunk =
                                     projected.as_deref().unwrap_or(&buffer[..bytes_read]);
+                                // A capture barrier waits for producers (seconds at
+                                // most): never while holding the pane's geometry.
                                 let (capture_output, capture_reply) = capture_handshake.process_with_fence(&host, protocol_chunk, pane_id, || {
                                     let (sent, received) = switchy_thread::sync::mpsc::sync_channel(1);
                                     fence_input_for_reader.send(PaneRuntimeCommand::InputFence(sent)).is_ok()
@@ -9417,6 +9417,10 @@ impl SessionRuntimeManager {
                                         if writer.write_all(&capture_reply).is_err() || writer.flush().is_err() { break; }
                                     } else { break; }
                                 }
+                                // Serialize the watermark with geometry and the
+                                // entire retained parser publication, not merely read.
+                                let Ok(mut requested_size) = last_requested_size_for_reader.lock() else { break; };
+                                let publication_ticket = reader.publication_ticket();
                                 let chunk = capture_output.as_slice();
                                 host.record_lazily(
                                     RecordingEventKind::PaneOutputRaw,

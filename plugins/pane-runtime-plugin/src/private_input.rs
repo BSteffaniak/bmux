@@ -128,6 +128,8 @@ pub(crate) fn unregister_producer(
     }
 }
 
+/// Start a barrier. Every refusal is decided before admission is blocked, so
+/// a refused request leaves input as it was.
 pub(crate) fn begin_barrier(
     host: &crate::runtime::PaneRuntimeHost,
     pane: Uuid,
@@ -136,13 +138,15 @@ pub(crate) fn begin_barrier(
 ) -> Option<u64> {
     let mut panes = host.private_input().producers.lock().ok()?;
     let state = panes.get_mut(&pane)?;
+    // No producer could acknowledge an empty membership: refuse it outright.
     if state.barrier.is_some()
+        || state.members.is_empty()
         || (entering && state.active_nonce.is_some())
         || (!entering && state.active_nonce != Some(nonce))
     {
         return None;
     }
-    state.blocked = true;
+    let generation = state.generation.checked_add(1)?;
     if entering {
         let Ok(mut suppressed) = host.private_input().suppressed.lock() else {
             return None;
@@ -153,13 +157,14 @@ pub(crate) fn begin_barrier(
         }
         suppressed.insert(pane);
     }
-    state.generation = state.generation.checked_add(1)?;
+    state.blocked = true;
+    state.generation = generation;
     state.barrier = Some(ProducerBarrier {
         nonce,
         entering,
         expected: state.members.clone(),
         acknowledged: BTreeSet::new(),
-        denied: state.members.is_empty(),
+        denied: false,
     });
     let generation = state.generation;
     let members = state.members.clone();
@@ -279,6 +284,54 @@ pub(crate) fn finish_barrier(
     drop(panes);
     crate::handlers::output_push::producer_barriers_changed(host, members);
     true
+}
+
+/// End a barrier that did not settle: admission reopens (input fails open)
+/// while recording stays suppressed (it fails closed), and the pane's
+/// private state is what it was before the request.
+pub(crate) fn abort_barrier(
+    host: &crate::runtime::PaneRuntimeHost,
+    pane: Uuid,
+    nonce: Uuid,
+    generation: u64,
+) {
+    let Ok(mut panes) = host.private_input().producers.lock() else {
+        return;
+    };
+    let Some(state) = panes.get_mut(&pane) else {
+        return;
+    };
+    if state.generation != generation
+        || state
+            .barrier
+            .as_ref()
+            .is_none_or(|barrier| barrier.nonce != nonce)
+    {
+        return;
+    }
+    let members = state
+        .barrier
+        .take()
+        .map(|barrier| barrier.expected)
+        .unwrap_or_default();
+    state.blocked = false;
+    drop(panes);
+    crate::handlers::output_push::producer_barriers_changed(host, members);
+}
+
+/// A closed pane's producer membership and barrier go with it, so the
+/// bounded table never fills with panes that no longer exist. Recording
+/// suppression stays: it is absorbing.
+pub(crate) fn forget_pane(host: &crate::runtime::PaneRuntimeHost, pane: Uuid) {
+    let removed = host
+        .private_input()
+        .producers
+        .lock()
+        .ok()
+        .and_then(|mut panes| panes.remove(&pane));
+    if let Some(barrier) = removed.and_then(|state| state.barrier) {
+        crate::handlers::output_push::producer_barriers_changed(host, barrier.expected);
+    }
 }
 
 pub(crate) fn restore_recording(host: &crate::runtime::PaneRuntimeHost, pane: Uuid) -> bool {
@@ -491,6 +544,52 @@ mod tests {
             );
             assert!(with_producer_admission(host, pane, client, || ()).is_none());
         }
+    }
+
+    #[test]
+    fn refused_and_failed_barriers_leave_input_open_and_recording_suppressed() {
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let host = &host;
+        let pane = crate::ids::new_uuid();
+        let client = crate::ids::new_uuid();
+        let nonce = crate::ids::new_uuid();
+        // No producers: refused before anything is blocked.
+        assert!(register_producer(host, pane, client));
+        unregister_producer(host, pane, client);
+        assert!(begin_barrier(host, pane, nonce, true).is_none());
+        assert!(register_producer(host, pane, client));
+        assert!(with_producer_admission(host, pane, client, || ()).is_some());
+        assert_eq!(
+            with_capture_barrier(host, pane, |capture| capture),
+            Some(true)
+        );
+        // A barrier no producer acknowledged aborts: input reopens, recording
+        // stays suppressed, and the pane cannot be re-entered by v2.
+        let generation = begin_barrier(host, pane, nonce, true).unwrap();
+        assert!(with_producer_admission(host, pane, client, || ()).is_none());
+        abort_barrier(host, pane, nonce, generation);
+        assert!(with_producer_admission(host, pane, client, || ()).is_some());
+        assert_eq!(
+            with_capture_barrier(host, pane, |capture| capture),
+            Some(false)
+        );
+        assert!(begin_barrier(host, pane, crate::ids::new_uuid(), true).is_none());
+        assert!(with_producer_admission(host, pane, client, || ()).is_some());
+        // A stale abort changes nothing.
+        abort_barrier(host, pane, nonce, generation);
+        assert!(with_producer_admission(host, pane, client, || ()).is_some());
+    }
+
+    #[test]
+    fn closed_panes_leave_the_producer_table() {
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let host = &host;
+        let pane = crate::ids::new_uuid();
+        let client = crate::ids::new_uuid();
+        assert!(register_producer(host, pane, client));
+        begin_barrier(host, pane, crate::ids::new_uuid(), true).unwrap();
+        forget_pane(host, pane);
+        assert!(host.private_input().producers.lock().unwrap().is_empty());
     }
 
     #[test]

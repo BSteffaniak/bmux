@@ -41,7 +41,13 @@ or a successful unrelated connection. It must obtain the owning pane's exact
 suppression acknowledgment and establish its local ingress drain barrier before
 accepting a credential. Unsupported or ambiguous owners require a secret-free
 fallback. The owning pane also recognizes a bounded, fragmented OSC
-`633;bmux-input-capture-v1;<fresh UUID>` request terminated with BEL. The
+`633;bmux-input-capture-v1;<marker>;<fresh UUID>` request terminated with BEL,
+where `<marker>` is the pane execution's `BMUX_SHELL_MARKER` (compared in
+constant time; output that does not carry it is ignored, so a file or remote
+host printing the sequence cannot suppress recording or block input). The v2
+producer barrier uses `<marker>;enter-v2:<UUID>` and `<marker>;exit-v2:<UUID>`.
+A barrier that is refused or not acknowledged by every producer within its
+deadline is aborted: input reopens and recording stays suppressed. The
 pane-runtime plugin consumes that request before normal output projection and
 returns a bracketed-paste `bmux-input-capture-v1:` envelope containing generated
 `InputCaptureAckV1` public data. Suppression is established before the reply is
