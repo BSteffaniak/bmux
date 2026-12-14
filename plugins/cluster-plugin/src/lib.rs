@@ -390,6 +390,10 @@ async fn reconcile_member_trust_now(
     }
 }
 
+/// How often member trust looks for invite pairings to settle when nothing
+/// else wakes it.
+const PENDING_INVITE_TICK: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Keep this node's paired-transport trust in line with committed
 /// membership: each committed change that alters the member list reconciles
 /// saved hosts and admitted devices. Ends when the consensus node stops.
@@ -414,17 +418,26 @@ async fn reconcile_member_trust(
                 last = Some(members);
             }
         }
-        // A member that left is released when its grace ends, even if
-        // nothing else commits meanwhile.
-        let wait = recheck_at.map(|at| at.saturating_duration_since(std::time::Instant::now()));
+        // A member that left is released when its grace ends, and an invite
+        // pairing when it expires, even if nothing else commits meanwhile.
+        // An invite noted since the last pass is found on the next tick.
+        let wait = recheck_at
+            .map_or(PENDING_INVITE_TICK, |at| {
+                at.saturating_duration_since(std::time::Instant::now())
+            })
+            .min(PENDING_INVITE_TICK);
         tokio::select! {
             changed = revisions.changed() => {
                 if changed.is_err() {
                     return;
                 }
             }
-            () = bmux_plugin_sdk::rt::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {
-                last = None;
+            () = bmux_plugin_sdk::rt::time::sleep(wait) => {
+                if recheck_at.is_some_and(|at| at <= std::time::Instant::now())
+                    || member_trust::has_pending_invites(caller.as_ref()).unwrap_or(false)
+                {
+                    last = None;
+                }
             }
         }
     }

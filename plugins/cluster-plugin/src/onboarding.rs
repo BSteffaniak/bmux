@@ -25,6 +25,24 @@ use std::time::Duration;
 const INVITE_TTL: Duration = Duration::from_mins(10);
 /// One wait for the next pairing event; well inside a request timeout.
 const PAIRING_EVENT_WAIT_MS: u64 = 5_000;
+/// How long an invite waits after a machine proves the invite before
+/// approving it, so a second machine using a leaked invite at the same time
+/// ends it instead of one of them being approved.
+const INVITE_CONTEST_WINDOW_MS: u64 = 1_500;
+/// How long past the invite's own join deadline its pending pairing is kept
+/// before reconciliation revokes it.
+const INVITE_CLAIM_MARGIN_MS: u64 = 60_000;
+
+/// Why an invite ended before a machine joined.
+fn invite_ended(reason: Option<&str>) -> String {
+    if reason == Some("contested") {
+        return "more than one machine used this invite, so it ended for all of them (it may have been seen by someone else); run `bmux cluster invite` again".to_string();
+    }
+    format!(
+        "the invite ended before a machine used it ({})",
+        reason.unwrap_or("expired")
+    )
+}
 
 /// The first positional argument, skipping the values of `value_flags`.
 pub fn positional<'a>(arguments: &'a [String], value_flags: &[&str]) -> Option<&'a str> {
@@ -240,24 +258,60 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
                 let request_id = event
                     .request_id
                     .ok_or_else(|| "pairing request without an id".to_string())?;
-                let device = hosting_commands::client::decide_pairing(
+                let requester = event
+                    .device_key
+                    .ok_or_else(|| "pairing request without a device key".to_string())?;
+                // A second machine using the invite meanwhile means it
+                // leaked: pairing then ends for every machine (the host's
+                // one-device rule), and nothing is approved.
+                let raced = hosting_commands::client::next_pairing_event(
                     &mut client,
-                    session.session_id,
+                    session.session_id.clone(),
+                    INVITE_CONTEST_WINDOW_MS,
+                )
+                .await
+                .map_err(|error| format!("waiting for the new machine failed: {error}"))?;
+                match raced.kind {
+                    PairingEventKind::Ended => return Err(invite_ended(raced.reason.as_deref())),
+                    PairingEventKind::Withdrawn => continue,
+                    PairingEventKind::Idle | PairingEventKind::Request => {}
+                }
+                // Recorded before approving: an invite interrupted from here
+                // on leaves a pairing reconciliation revokes unless the
+                // machine joins.
+                crate::member_trust::note_pending_invite(
+                    context,
+                    &requester,
+                    now_unix_ms()
+                        .saturating_add(u64::try_from(INVITE_TTL.as_millis()).unwrap_or(u64::MAX))
+                        .saturating_add(INVITE_CLAIM_MARGIN_MS),
+                )?;
+                let decided = hosting_commands::client::decide_pairing(
+                    &mut client,
+                    session.session_id.clone(),
                     request_id,
                     true,
                 )
                 .await
-                .map_err(|error| format!("approving the new machine failed: {error}"))?
-                .ok_or_else(|| "the new machine's pairing was not approved".to_string())?;
-                println!("Paired with '{}'; joining...", device.name);
+                .map_err(|error| format!("approving the new machine failed: {error}"))
+                .and_then(|device| {
+                    device.ok_or_else(|| "the new machine's pairing was not approved".to_string())
+                });
+                let device = match decided {
+                    Ok(device) => device,
+                    Err(error) => {
+                        let _ = crate::member_trust::forget_pending_invite(context, &requester);
+                        return Err(error);
+                    }
+                };
+                println!(
+                    "Paired with '{}' (device {}); joining...",
+                    device.name,
+                    &device.device_key[..device.device_key.len().min(12)]
+                );
                 break device.device_key;
             }
-            PairingEventKind::Ended => {
-                return Err(format!(
-                    "the invite ended before a machine used it ({})",
-                    event.reason.as_deref().unwrap_or("expired")
-                ));
-            }
+            PairingEventKind::Ended => return Err(invite_ended(event.reason.as_deref())),
             PairingEventKind::Withdrawn | PairingEventKind::Idle => {}
         }
     };
@@ -297,10 +351,14 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
                 },
             )
             .await;
-            let note = undone
-                .err()
-                .map(|error| format!(" (revoking its pairing also failed: {error})"))
-                .unwrap_or_default();
+            let note = match undone {
+                Ok(()) => {
+                    let _ = crate::member_trust::forget_pending_invite(context, &device_key);
+                    String::new()
+                }
+                // Still pending: reconciliation revokes it when it is due.
+                Err(error) => format!(" (revoking its pairing also failed: {error})"),
+            };
             return Err(format!(
                 "the paired machine did not finish joining in time{note}"
             ));

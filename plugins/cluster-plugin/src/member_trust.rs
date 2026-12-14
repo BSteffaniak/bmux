@@ -122,6 +122,8 @@ pub struct Plan {
     pub departed: Vec<String>,
     pub leaving: Vec<String>,
     pub release_all: bool,
+    /// Now, in unix ms: invite pairings pending past this are revoked.
+    pub now_unix_ms: u64,
 }
 
 impl Plan {
@@ -130,6 +132,7 @@ impl Plan {
         departed: Vec::new(),
         leaving: Vec::new(),
         release_all: true,
+        now_unix_ms: 0,
     };
 
     /// Move members whose leave was first seen (recorded in `seen`) at least
@@ -247,6 +250,7 @@ pub async fn apply(
             Err(error) => problems.push(format!("revoking device of {node_id}: {error}")),
         }
     }
+    settle_pending(peers, owned, plan, &mut problems).await;
     for want in wanted {
         match peers.ensure_saved_host(&want.alias, &want.transport).await {
             Ok(true) => {
@@ -290,6 +294,45 @@ pub async fn apply(
     problems
 }
 
+/// Invite pairings: claimed by the member that joined with the device, or
+/// revoked once they expire (or this node leaves) without one.
+async fn settle_pending(
+    peers: &(impl PeerTrust + Sync),
+    owned: &mut OwnedTrust,
+    plan: &Plan,
+    problems: &mut Vec<String>,
+) {
+    let wanted = plan.wanted.as_slice();
+    let pending: Vec<_> = owned
+        .pending
+        .iter()
+        .map(|(key, at)| (key.clone(), *at))
+        .collect();
+    for (device_key, expires_at) in pending {
+        if let Some(joined) = wanted
+            .iter()
+            .find(|want| !want.local && want.transport.device_key == device_key)
+            .filter(|_| !plan.release_all)
+        {
+            owned
+                .devices
+                .entry(joined.node_id.clone())
+                .or_insert_with(|| device_key.clone());
+            owned.pending.remove(&device_key);
+        } else if plan.release_all || expires_at <= plan.now_unix_ms {
+            match peers.revoke_device(&device_key).await {
+                Ok(_) => {
+                    owned.pending.remove(&device_key);
+                }
+                Err(error) => problems.push(format!(
+                    "revoking an unclaimed invite pairing ({}): {error}",
+                    &device_key[..device_key.len().min(12)]
+                )),
+            }
+        }
+    }
+}
+
 /// Passes in this process run one at a time, so two member views never
 /// interleave their connections changes.
 static RECONCILING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -320,6 +363,7 @@ where
             Ok(None) => Plan::RELEASE_ALL,
             Err(error) => return failed(error),
         };
+        plan.now_unix_ms = crate::storage::now_unix_ms();
         let recheck_at = plan.settle(
             Instant::now(),
             &mut LEAVES_SEEN.lock().unwrap_or_else(PoisonError::into_inner),
@@ -339,6 +383,17 @@ where
     for problem in &problems {
         switchy_log::warn!(%problem, "cluster member transport trust incomplete");
     }
+    // Run again when the next invite pairing expires.
+    let pending_due = owned
+        .pending
+        .values()
+        .filter(|at| **at > plan.now_unix_ms)
+        .min()
+        .map(|at| Instant::now() + Duration::from_millis(at - plan.now_unix_ms));
+    let recheck_at = match (recheck_at, pending_due) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     Reconciled {
         problems,
         recheck_at,
@@ -372,6 +427,8 @@ fn store_changes<C: ClusterRuntimeOps>(
     let loaded = current.clone();
     merge(&before.devices, &after.devices, &mut current.devices);
     merge(&before.hosts, &after.hosts, &mut current.hosts);
+    merge(&before.refused, &after.refused, &mut current.refused);
+    merge(&before.pending, &after.pending, &mut current.pending);
     if current == loaded {
         return Ok(());
     }
@@ -424,12 +481,55 @@ pub fn claim<C: ClusterRuntimeOps>(
                 .devices
                 .entry(node_id.to_string())
                 .or_insert_with(|| device_key.to_string());
+            owned.pending.remove(device_key);
         }
     }
     if owned == before {
         return Ok(());
     }
     store_identity_record(caller, OWNED_STORAGE_KEY, &owned)
+}
+
+/// Record that a `cluster invite` is about to approve `device_key`: unless a
+/// member claims it first, reconciliation revokes it at `expires_at_unix_ms`.
+///
+/// # Errors
+/// Fails when cluster storage is unavailable or the record is corrupt.
+pub fn note_pending_invite<C: ClusterRuntimeOps>(
+    caller: &C,
+    device_key: &str,
+    expires_at_unix_ms: u64,
+) -> Result<(), String> {
+    let _guard = caller.durable_mutation()?;
+    let mut owned = load_owned(caller)?;
+    owned
+        .pending
+        .insert(device_key.to_string(), expires_at_unix_ms);
+    store_identity_record(caller, OWNED_STORAGE_KEY, &owned)
+}
+
+/// Forget a pending invite pairing (it was refused, or undone by hand).
+///
+/// # Errors
+/// Fails when cluster storage is unavailable or the record is corrupt.
+pub fn forget_pending_invite<C: ClusterRuntimeOps>(
+    caller: &C,
+    device_key: &str,
+) -> Result<(), String> {
+    let _guard = caller.durable_mutation()?;
+    let mut owned = load_owned(caller)?;
+    if owned.pending.remove(device_key).is_none() {
+        return Ok(());
+    }
+    store_identity_record(caller, OWNED_STORAGE_KEY, &owned)
+}
+
+/// Whether an invite pairing waits to be claimed or revoked.
+///
+/// # Errors
+/// Fails when cluster storage is unavailable or the record is corrupt.
+pub fn has_pending_invites<C: ClusterRuntimeOps>(caller: &C) -> Result<bool, String> {
+    load_owned(caller).map(|owned| !owned.pending.is_empty())
 }
 
 /// Remove an invite's pairing that never became a membership: the joiner's
