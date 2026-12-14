@@ -3,7 +3,11 @@
 //! * **A notice before a link's first page.** A browser navigating to a share
 //!   for the first time gets the relay's own page: what a share link is, who
 //!   runs the app (a machine running bmux, not the relay), and a button to
-//!   continue, which sets a consent cookie for that link's host alone. API
+//!   continue, which sets a consent cookie for that link's host alone. Only
+//!   the button's own click counts (`Sec-Fetch-Site: same-origin`): a link
+//!   that already says "continue" shows the notice too. Over `https` the
+//!   cookie is `__Host-` prefixed, which no other share can plant; the older
+//!   name still counts, but only on a request from the share's own pages. API
 //!   clients and scripts (anything that isn't a browser navigation) pass
 //!   untouched, so a shared API stays an API. This is the main defence
 //!   against a free relay being used for phishing.
@@ -49,8 +53,14 @@ use std::task::{Context, Poll};
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 use switchy_share_relay::front::{Screened, Upstream};
 
-/// The consent cookie a link's notice sets, for its own host only.
+/// The consent cookie a link's notice sets on a relay with `http` links
+/// (and did on every relay before [`SECURE_CONSENT_COOKIE`]).
 pub const CONSENT_COOKIE: &str = "__bmux_share_seen";
+
+/// The consent cookie a link's notice sets on a relay with `https` links:
+/// a `__Host-` cookie belongs to its own host, so another share can't set
+/// it for this one.
+pub const SECURE_CONSENT_COOKIE: &str = "__Host-bmux_share_seen";
 
 /// The query parameter the notice's button adds.
 const CONTINUE_PARAMETER: &str = "__bmux_share=continue";
@@ -116,12 +126,26 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
-fn consented(headers: &[(String, String)]) -> bool {
-    headers
-        .iter()
-        .filter(|(name, _)| name == "cookie")
-        .flat_map(|(_, value)| value.split(';'))
-        .any(|pair| pair.trim() == format!("{CONSENT_COOKIE}=1"))
+/// Whether a request carries consent for this link: over `https`, the
+/// `__Host-` cookie, or the older one on a request the share's own pages
+/// made (another share may have planted that one).
+fn consented(headers: &[(String, String)], secure: bool) -> bool {
+    let has = |cookie: &str| {
+        headers
+            .iter()
+            .filter(|(name, _)| name == "cookie")
+            .flat_map(|(_, value)| value.split(';'))
+            .any(|pair| pair.trim() == format!("{cookie}=1"))
+    };
+    if !secure {
+        return has(CONSENT_COOKIE);
+    }
+    has(SECURE_CONSENT_COOKIE) || (same_origin(headers) && has(CONSENT_COOKIE))
+}
+
+/// Whether the browser says the request came from the share's own pages.
+fn same_origin(headers: &[(String, String)]) -> bool {
+    header(headers, "sec-fetch-site") == Some("same-origin")
 }
 
 /// `path` without the notice's continue parameter.
@@ -253,25 +277,35 @@ pub fn screen(head: &[u8], visitor: &Visitor<'_>) -> Option<Screened> {
     } = parse(head)?;
     let secure = visitor.secure;
     let browser_navigation = header(&headers, "sec-fetch-mode") == Some("navigate");
+    // Only the notice's own button continues: a link that says so
+    // elsewhere shows the notice.
     if method == "GET"
+        && same_origin(&headers)
         && path
             .split('?')
             .nth(1)
             .is_some_and(|query| query.split('&').any(|pair| pair == CONTINUE_PARAMETER))
     {
-        let secure = if secure { "; Secure" } else { "" };
+        let (cookie, secure) = if secure {
+            (SECURE_CONSENT_COOKIE, "; Secure")
+        } else {
+            (CONSENT_COOKIE, "")
+        };
         return Some(Screened::Answer(
             format!(
                 "HTTP/1.1 303 See Other\r\nlocation: {}\r\n\
-                 set-cookie: {CONSENT_COOKIE}=1; Path=/; Max-Age={CONSENT_SECONDS}; HttpOnly; SameSite=Lax{secure}\r\n\
+                 set-cookie: {cookie}=1; Path=/; Max-Age={CONSENT_SECONDS}; HttpOnly; SameSite=Lax{secure}\r\n\
                  content-length: 0\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
                 without_continue(&path)
             )
             .into_bytes(),
         ));
     }
-    if browser_navigation && !consented(&headers) {
-        return Some(Screened::Answer(notice(&path, visitor.contact)));
+    if browser_navigation && !consented(&headers, secure) {
+        return Some(Screened::Answer(notice(
+            &without_continue(&path),
+            visitor.contact,
+        )));
     }
     // A WebSocket upgrade's client waits for the answer before sending
     // more: bytes after its head are another request riding along.
@@ -574,22 +608,49 @@ mod tests {
             "{notice}"
         );
         assert!(notice.contains("abuse@example.com"));
-        let go = b"GET /docs?x=1&__bmux_share=continue HTTP/1.1\r\nHost: a.share\r\n\r\n";
+        let go = b"GET /docs?x=1&__bmux_share=continue HTTP/1.1\r\nHost: a.share\r\n\
+                   Sec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: navigate\r\n\r\n";
         let redirect = answer(screen(go, &visitor(true, None)));
         assert!(redirect.starts_with("HTTP/1.1 303"), "{redirect}");
         assert!(redirect.contains("location: /docs?x=1\r\n"), "{redirect}");
         assert!(
-            redirect.contains("__bmux_share_seen=1; Path=/"),
+            redirect.contains("__Host-bmux_share_seen=1; Path=/"),
             "{redirect}"
         );
         assert!(redirect.contains("; Secure"));
-        assert!(!answer(screen(go, &visitor(false, None))).contains("Secure"));
+        let plain = answer(screen(go, &visitor(false, None)));
+        assert!(!plain.contains("Secure"), "{plain}");
+        assert!(
+            plain.contains("set-cookie: __bmux_share_seen=1;"),
+            "{plain}"
+        );
+        // A link that says "continue" from elsewhere shows the notice, whose
+        // button says it once.
+        let baked = b"GET /docs?__bmux_share=continue HTTP/1.1\r\nHost: a.share\r\n\
+                      Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n\r\n";
+        let notice = answer(screen(baked, &visitor(true, None)));
+        assert!(
+            notice.contains("href=\"/docs?__bmux_share=continue\""),
+            "{notice}"
+        );
         // With consent, the request passes (closed after one response).
         let again = b"GET /docs HTTP/1.1\r\nHost: a.share\r\nSec-Fetch-Mode: navigate\r\n\
-                      Cookie: other=2; __bmux_share_seen=1\r\nConnection: keep-alive\r\n\r\nbody";
+                      Cookie: other=2; __Host-bmux_share_seen=1\r\nConnection: keep-alive\r\n\r\nbody";
         let head = passed(screen(again, &visitor(true, None)));
         assert!(head.ends_with("Connection: close\r\n\r\nbody"), "{head}");
         assert!(!head.contains("keep-alive"), "{head}");
+    }
+
+    #[test]
+    fn the_older_consent_cookie_counts_only_from_the_shares_own_pages() {
+        let planted = b"GET / HTTP/1.1\r\nHost: a.share\r\nSec-Fetch-Mode: navigate\r\n\
+                        Sec-Fetch-Site: cross-site\r\nCookie: __bmux_share_seen=1\r\n\r\n";
+        assert!(answer(screen(planted, &visitor(true, None))).contains("someone shared"));
+        let own = b"GET / HTTP/1.1\r\nHost: a.share\r\nSec-Fetch-Mode: navigate\r\n\
+                    Sec-Fetch-Site: same-origin\r\nCookie: __bmux_share_seen=1\r\n\r\n";
+        passed(screen(own, &visitor(true, None)));
+        // A relay without https links has only the older one.
+        passed(screen(planted, &visitor(false, None)));
     }
 
     #[test]
@@ -708,7 +769,7 @@ mod tests {
         assert!(from("").contains("id=1"));
         // A link followed from another share keeps them.
         let link =
-            b"GET / HTTP/1.1\r\nHost: api-x.bmux.io\r\nCookie: __bmux_share_seen=1; id=1\r\n\
+            b"GET / HTTP/1.1\r\nHost: api-x.bmux.io\r\nCookie: __Host-bmux_share_seen=1; id=1\r\n\
                      Sec-Fetch-Mode: navigate\r\nSec-Fetch-Site: same-site\r\n\
                      Referer: https://evil-y.bmux.io/\r\n\r\n";
         assert!(passed(screen(link, &visitor)).contains("id=1"));

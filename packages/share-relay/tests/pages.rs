@@ -282,23 +282,27 @@ async fn a_visit_is_screened_and_scoped_byte_for_byte() {
             notice_page.len()
         )
     );
-    // Continuing sets consent for this host alone, and goes back.
+    // Continuing (the button's own click) sets consent for this host
+    // alone, and goes back.
     assert_eq!(
         raw(
             front,
-            format!("GET /docs?x=1&__bmux_share=continue HTTP/1.1\r\nHost: {name}\r\n\r\n")
-                .as_bytes()
+            format!(
+                "GET /docs?x=1&__bmux_share=continue HTTP/1.1\r\nHost: {name}\r\n\
+                 Sec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: navigate\r\n\r\n"
+            )
+            .as_bytes()
         )
         .await,
         "HTTP/1.1 303 See Other\r\nlocation: /docs?x=1\r\n\
-         set-cookie: __bmux_share_seen=1; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax; Secure\r\n\
+         set-cookie: __Host-bmux_share_seen=1; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax; Secure\r\n\
          content-length: 0\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
     );
     // With consent the app gets the request, closed after one response; its
     // cookies lose their domain and the response gains HSTS.
     let sent = format!(
         "GET /docs?x=1 HTTP/1.1\r\nHost: {name}\r\nSec-Fetch-Mode: navigate\r\n\
-         Cookie: __bmux_share_seen=1\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n"
+         Cookie: __Host-bmux_share_seen=1\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n"
     );
     let forwarded = format!(
         "X-Forwarded-For: 127.0.0.1\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Host: {name}\r\n\
@@ -306,7 +310,7 @@ async fn a_visit_is_screened_and_scoped_byte_for_byte() {
     );
     let received = format!(
         "GET /docs?x=1 HTTP/1.1\r\nHost: {name}\r\nSec-Fetch-Mode: navigate\r\n\
-         Cookie: __bmux_share_seen=1\r\n{forwarded}Connection: close\r\n\r\n"
+         Cookie: __Host-bmux_share_seen=1\r\n{forwarded}Connection: close\r\n\r\n"
     );
     assert_eq!(
         raw(front, sent.as_bytes()).await,
@@ -350,7 +354,11 @@ async fn a_visit_is_screened_and_scoped_byte_for_byte() {
     assert!(
         raw(
             running.http,
-            format!("GET /?__bmux_share=continue HTTP/1.1\r\nHost: {name}\r\n\r\n").as_bytes()
+            format!(
+                "GET /?__bmux_share=continue HTTP/1.1\r\nHost: {name}\r\n\
+                 Sec-Fetch-Site: same-origin\r\n\r\n"
+            )
+            .as_bytes()
         )
         .await
         .contains("SameSite=Lax\r\n")
