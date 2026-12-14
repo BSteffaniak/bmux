@@ -178,6 +178,111 @@ impl<'de> Deserializer<'de> {
         let bytes = self.read_bytes()?;
         std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)
     }
+
+    /// Skip one complete typed-stable value: the value of a field the
+    /// target type does not declare. Typed-stable values carry their own
+    /// type tags, so a reader can step over fields a newer writer added
+    /// (types that refuse unknown fields never get here: serde reports the
+    /// unknown key first).
+    fn skip_typed_value(&mut self) -> Result<(), Error> {
+        let Some(tag) = self.read_tag()? else {
+            return Err(Error::UnsupportedType(
+                "skipping a value (non-self-describing format)",
+            ));
+        };
+        match tag {
+            TypeTag::Unit | TypeTag::None => {}
+            TypeTag::Bool | TypeTag::U8 => {
+                self.consume(1)?;
+            }
+            TypeTag::I8 | TypeTag::I16 => {
+                self.read_varint_i16()?;
+            }
+            TypeTag::I32 => {
+                self.read_varint_i32()?;
+            }
+            TypeTag::I64 => {
+                self.read_varint_i64()?;
+            }
+            TypeTag::U16 => {
+                self.read_varint_u16()?;
+            }
+            TypeTag::U32 | TypeTag::Char => {
+                self.read_varint_u32()?;
+            }
+            TypeTag::U64 => {
+                self.read_varint_u64()?;
+            }
+            TypeTag::F32 => {
+                self.consume(4)?;
+            }
+            TypeTag::F64 => {
+                self.consume(8)?;
+            }
+            TypeTag::String => {
+                self.read_str()?;
+            }
+            TypeTag::Bytes => {
+                self.read_bytes()?;
+            }
+            TypeTag::Some => self.nested(Self::skip_typed_value)?,
+            TypeTag::Seq => {
+                let len = self.read_varint_usize()?;
+                self.nested(|de| (0..len).try_for_each(|_| de.skip_typed_value()))?;
+            }
+            TypeTag::Map => {
+                let len = self.read_varint_usize()?;
+                self.nested(|de| {
+                    (0..len).try_for_each(|_| {
+                        de.skip_typed_value()?;
+                        de.skip_typed_value()
+                    })
+                })?;
+            }
+            TypeTag::Struct => {
+                let len = self.read_varint_usize()?;
+                self.nested(|de| de.skip_named_fields(len, false))?;
+            }
+            TypeTag::Enum => {
+                self.read_str()?;
+                let len = self.read_varint_usize()?;
+                if len > 0 {
+                    self.nested(|de| de.skip_variant_payload(len))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn skip_named_fields(&mut self, len: usize, identifier_keys: bool) -> Result<(), Error> {
+        (0..len).try_for_each(|_| {
+            let key = self.read_str()?;
+            if identifier_keys
+                && (key.is_empty()
+                    || !key
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'))
+            {
+                return Err(Error::Message("not a field name".to_owned()));
+            }
+            self.skip_typed_value()
+        })
+    }
+
+    /// A variant's payload is either `len` tagged values (newtype and tuple
+    /// variants) or `len` named fields (struct variants); the encoding does
+    /// not say which. Field names are identifiers, while a tagged value
+    /// starts with a type tag (a control byte) followed by its data, so the
+    /// payload is read as named fields when that reading holds with
+    /// identifier keys, else as tagged values.
+    fn skip_variant_payload(&mut self, len: usize) -> Result<(), Error> {
+        let start = (self.pos, self.remaining_entries);
+        if self.skip_named_fields(len, true).is_ok() {
+            return Ok(());
+        }
+        (self.pos, self.remaining_entries) = start;
+        (0..len).try_for_each(|_| self.skip_typed_value())
+    }
 }
 
 pub(crate) fn from_bytes_bounded<'de, T: Deserialize<'de>>(
@@ -563,6 +668,11 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
     }
 
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        // Typed-stable values describe themselves, so an undeclared field is
+        // stepped over whole. The other modes cannot tell where it ends.
+        if self.mode == EncodingMode::TypedStable {
+            self.skip_typed_value()?;
+        }
         visitor.visit_unit()
     }
 }

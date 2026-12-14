@@ -676,6 +676,66 @@ mod tests {
         assert_eq!(from_typed_bytes::<UnitStruct>(&bytes).unwrap(), unit);
     }
 
+    #[test]
+    fn typed_stable_skips_fields_a_reader_does_not_declare() {
+        #[derive(Serialize)]
+        enum Extra {
+            Unit,
+            Newtype(u32),
+            Tuple(u8, String),
+            Struct { a: u64, b: Option<String> },
+        }
+        #[derive(Serialize)]
+        struct Newer {
+            before: u32,
+            text: String,
+            nested: BTreeMap<String, Vec<Option<i64>>>,
+            extras: Vec<Extra>,
+            float: f64,
+            flag: bool,
+            after: String,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct Older {
+            before: u32,
+            after: String,
+        }
+        #[derive(Debug, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Strict {
+            before: u32,
+            after: String,
+        }
+        let newer = Newer {
+            before: 7,
+            text: "skipped".into(),
+            nested: BTreeMap::from([("k".to_owned(), vec![Some(-3), None])]),
+            extras: vec![
+                Extra::Unit,
+                Extra::Newtype(9),
+                Extra::Tuple(1, "t".into()),
+                Extra::Struct {
+                    a: 5,
+                    b: Some("s".into()),
+                },
+            ],
+            float: 1.5,
+            flag: true,
+            after: "kept".into(),
+        };
+        let bytes = to_typed_vec(&newer).unwrap();
+        assert_eq!(
+            from_typed_bytes::<Older>(&bytes).unwrap(),
+            Older {
+                before: 7,
+                after: "kept".into()
+            }
+        );
+        let refused = from_typed_bytes::<Strict>(&bytes).unwrap_err().to_string();
+        assert!(refused.contains("unknown field `text`"), "{refused}");
+    }
+
     fn arb_json_value() -> impl Strategy<Value = serde_json::Value> {
         let leaf = prop_oneof![
             Just(serde_json::Value::Null),
