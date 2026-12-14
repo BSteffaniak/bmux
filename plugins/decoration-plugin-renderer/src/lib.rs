@@ -11,7 +11,8 @@
 //!    scene with shared surfaces) current on the attach runtime's own presentation bus.
 //! 2. [`renderer_for_bus`] creates an [`bmux_plugin::AttachRenderExtension`] subscribed to it;
 //!    [`AttachRenderExtension::refresh_state`] takes the latest replica before the next frame
-//!    renders (revision-guarded so stale scenes can't downgrade), re-deriving only surfaces whose
+//!    renders (the relay alone orders scenes, so a reconnected client's lower revisions are
+//!    taken too), re-deriving only surfaces whose
 //!    pointer changed.
 //! 3. Each surface's layers are published as retained scenes, with a revision hashed from the
 //!    scene's inputs, for the attach renderer to diff and emit.
@@ -50,7 +51,8 @@ mod raster_border;
 mod replica;
 
 pub use replica::{
-    REPLICA_STATE_KIND, SceneGap, SceneReplica, publish_relayed_scene_on, relay_scene_delta_on,
+    REPLICA_STATE_KIND, SceneGap, SceneReplica, forget_relayed_scene_on, publish_relayed_scene_on,
+    relay_scene_delta_on,
 };
 
 const VISUAL_REQUEST_BUDGET: Duration = Duration::from_millis(4);
@@ -112,12 +114,12 @@ struct VisualProjectionContext<'a> {
 }
 
 impl DecorationRendererCache {
-    /// Hold `scene` unless it is older than the one held. A surface whose pointer is unchanged
-    /// keeps its layer revisions; only new or changed surfaces are hashed again.
-    fn replace_if_newer(&mut self, scene: &SceneReplica) -> bool {
-        if scene.revision < self.revision {
-            return false;
-        }
+    /// Hold `scene`, the replica's latest. The relay alone decides which scenes reach the
+    /// replica, in order: a reconnected client forgets the old connection's scene there, and a
+    /// view on the new connection may number its scenes lower (fb-16), so the renderer must not
+    /// compare revisions itself. A surface whose pointer is unchanged keeps its layer revisions;
+    /// only new or changed surfaces are hashed again.
+    fn replace(&mut self, scene: &SceneReplica) {
         self.revision = scene.revision;
         let previous = std::mem::take(&mut self.surfaces);
         let mut revisions = std::mem::take(&mut self.layer_revisions);
@@ -144,7 +146,6 @@ impl DecorationRendererCache {
             })
             .collect();
         self.surfaces = scene.surfaces.clone();
-        true
     }
 
     /// The revision of a surface's layer: a hash of everything its scene is built from besides
@@ -171,7 +172,7 @@ impl DecorationRendererCache {
         };
         if let Ok(true) = rx.has_changed() {
             let scene = rx.borrow_and_update().clone();
-            self.replace_if_newer(&scene);
+            self.replace(&scene);
         }
     }
 
@@ -1897,7 +1898,7 @@ fn create_renderer(
     match bus.subscribe_state::<SceneReplica>(&REPLICA_STATE_KIND) {
         Ok((initial, rx)) => {
             let mut guard = cache.lock().expect("new decoration cache is not poisoned");
-            guard.replace_if_newer(&initial);
+            guard.replace(&initial);
             guard.set_scene_receiver(rx);
         }
         Err(error) => switchy_log::warn!(%error, "decoration scene subscription failed"),
@@ -2632,6 +2633,29 @@ mod tests {
         assert_eq!(second.cache.lock().unwrap().revision, 3);
         let restarted = create_renderer(&first_bus, Arc::default());
         assert_eq!(restarted.cache.lock().unwrap().revision, 7);
+    }
+
+    /// fb-16: after a server restart the reconnected client's view numbers its scenes from the
+    /// start; the renderer drew the old server's scene (its borders at the old size) until the
+    /// new revisions passed the old ones. It now draws what the relay holds.
+    #[test]
+    fn renderer_draws_a_reconnected_views_lower_revisions() {
+        let bus = bmux_plugin::EventBus::new();
+        let renderer = create_renderer(&bus, Arc::default());
+        let scene = |revision| DecorationScene {
+            revision,
+            surfaces: BTreeMap::new(),
+            animation: None,
+            input_hooks: Vec::new(),
+            visual_adapters: Vec::new(),
+        };
+        publish_relayed_scene_on(&bus, scene(333));
+        renderer.refresh_state();
+        assert_eq!(renderer.cache.lock().unwrap().revision, 333);
+        forget_relayed_scene_on(&bus);
+        publish_relayed_scene_on(&bus, scene(3));
+        renderer.refresh_state();
+        assert_eq!(renderer.cache.lock().unwrap().revision, 3);
     }
 
     #[test]

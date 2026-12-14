@@ -148,6 +148,21 @@ pub fn publish_relayed_scene_on(bus: &bmux_plugin::EventBus, scene: DecorationSc
     let _ = bus.publish_state(&REPLICA_STATE_KIND, SceneReplica::from_scene(scene));
 }
 
+/// Forget the scene held on `bus`, as a client does when it reconnects: its view on the new
+/// connection may number its revisions from the start (a restarted server does), and a scene
+/// held from the old connection would otherwise outrank every scene and delta the new one sends.
+pub fn forget_relayed_scene_on(bus: &bmux_plugin::EventBus) {
+    // Renderers subscribed to the held channel keep it: replace its value, never the channel.
+    if bus
+        .subscribe_state::<SceneReplica>(&REPLICA_STATE_KIND)
+        .is_err()
+    {
+        let _ = bus.register_state_channel(REPLICA_STATE_KIND, SceneReplica::default());
+        return;
+    }
+    let _ = bus.publish_state(&REPLICA_STATE_KIND, SceneReplica::default());
+}
+
 /// Relay a pushed delta to the renderers on `bus`; returns whether the scene changed.
 ///
 /// # Errors
@@ -256,5 +271,39 @@ mod tests {
         assert_eq!(held.revision, 42);
         let reconnected = SceneReplica::default().applied(whole(1)).unwrap();
         assert_eq!(reconnected.map(|replica| replica.revision), Some(1));
+    }
+
+    /// fb-16: after the server restarted, a reconnected client kept the old server's scene (its
+    /// borders at the old size) because the new server's revisions started lower. Forgetting the
+    /// held scene on reconnect lets the new connection's scene and deltas in.
+    #[test]
+    fn a_reconnected_client_takes_a_restarted_servers_lower_revisions() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let bus = bmux_plugin::EventBus::new();
+        publish_relayed_scene_on(&bus, scene(40, &[(a, 0)]));
+        publish_relayed_scene_on(&bus, scene(2, &[(b, 9)]));
+        assert_eq!(
+            current(&bus).revision,
+            40,
+            "a lower revision is stale on one connection"
+        );
+
+        forget_relayed_scene_on(&bus);
+        publish_relayed_scene_on(&bus, scene(2, &[(b, 9)]));
+        assert_eq!(
+            *current(&bus),
+            SceneReplica::from_scene(scene(2, &[(b, 9)]))
+        );
+        let next = scene_delta(Some(&scene(2, &[(b, 9)])), &scene(3, &[(b, 12)])).expect("delta");
+        assert_eq!(relay_scene_delta_on(&bus, next), Ok(true));
+        assert_eq!(current(&bus).revision, 3);
+    }
+
+    /// Forgetting before any scene was held leaves an empty replica to start from.
+    #[test]
+    fn forgetting_without_a_held_scene_starts_empty() {
+        let bus = bmux_plugin::EventBus::new();
+        forget_relayed_scene_on(&bus);
+        assert_eq!(*current(&bus), SceneReplica::default());
     }
 }

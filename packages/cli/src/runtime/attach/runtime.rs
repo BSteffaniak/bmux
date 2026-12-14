@@ -2610,6 +2610,57 @@ async fn typed_active_runtime_appearance_attach(
     typed_runtime_appearance_service(client, "active-appearance", &()).await
 }
 
+/// Read this attachment's appearance from the theme plugin and publish it on `events`. Reading
+/// it also themes the connection's decoration view, which belongs to that connection: a client
+/// that reconnects reads it again, or the new connection's panes are drawn unthemed (fb-16).
+///
+/// # Errors
+/// The theme plugin failed the query; its absence is not an error.
+async fn seed_runtime_appearance(
+    client: &mut StreamingBmuxClient,
+    events: &bmux_plugin::EventBus,
+    local_transport: bool,
+    runtime_appearance: &mut RuntimeAppearance,
+) -> std::result::Result<(), ClientError> {
+    match typed_active_runtime_appearance_attach(client).await {
+        Ok(appearance) => {
+            switchy_log::info!(
+                background = %appearance.background,
+                foreground = %appearance.foreground,
+                border_active = %appearance.border.active,
+                status_background = %appearance.status.background,
+                "attach seeded runtime appearance from theme plugin",
+            );
+            runtime_appearance.clone_from(&appearance);
+            let _ = events.publish_state(&RUNTIME_APPEARANCE_STATE_KIND, appearance);
+        }
+        Err(error) if optional_appearance_absent(&error) => {
+            switchy_log::debug!(%error, "theme plugin active-appearance query unavailable");
+            let _ =
+                events.publish_state(&RUNTIME_APPEARANCE_STATE_KIND, runtime_appearance.clone());
+        }
+        Err(error) => return Err(error),
+    }
+    // The working directory only hints at a cwd-scoped appearance: it names a
+    // path on this machine, so a connector's server never sees it, and a
+    // failed lookup keeps the runtime appearance instead of failing attach.
+    if local_transport
+        && let Ok(cwd) = std::env::current_dir()
+        && let Some(cwd_text) = cwd.to_str()
+    {
+        match typed_active_runtime_appearance_for_cwd_attach(client, cwd_text).await {
+            Ok(appearance) => {
+                runtime_appearance.clone_from(&appearance);
+                let _ = events.publish_state(&RUNTIME_APPEARANCE_STATE_KIND, appearance);
+            }
+            Err(error) => {
+                switchy_log::debug!(%error, cwd = %cwd.display(), "cwd-scoped runtime appearance unavailable");
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn typed_active_runtime_appearance_for_cwd_attach(
     client: &mut StreamingBmuxClient,
     cwd: &str,
@@ -7127,43 +7178,14 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         .await
         .map_err(map_attach_client_error)?;
 
-    match typed_active_runtime_appearance_attach(&mut client).await {
-        Ok(appearance) => {
-            switchy_log::info!(
-                background = %appearance.background,
-                foreground = %appearance.foreground,
-                border_active = %appearance.border.active,
-                status_background = %appearance.status.background,
-                "attach seeded runtime appearance from theme plugin",
-            );
-            runtime_appearance = appearance.clone();
-            let _ = presentation_events.publish_state(&RUNTIME_APPEARANCE_STATE_KIND, appearance);
-        }
-        Err(error) if optional_appearance_absent(&error) => {
-            switchy_log::debug!(%error, "theme plugin active-appearance query unavailable on attach startup");
-            let _ = presentation_events
-                .publish_state(&RUNTIME_APPEARANCE_STATE_KIND, runtime_appearance.clone());
-        }
-        Err(error) => return Err(map_attach_client_error(error)),
-    }
-    // The working directory only hints at a cwd-scoped appearance: it names a
-    // path on this machine, so a connector's server never sees it, and a
-    // failed lookup keeps the runtime appearance instead of failing attach.
-    if local_transport
-        && let Ok(cwd) = std::env::current_dir()
-        && let Some(cwd_text) = cwd.to_str()
-    {
-        match typed_active_runtime_appearance_for_cwd_attach(&mut client, cwd_text).await {
-            Ok(appearance) => {
-                runtime_appearance = appearance.clone();
-                let _ =
-                    presentation_events.publish_state(&RUNTIME_APPEARANCE_STATE_KIND, appearance);
-            }
-            Err(error) => {
-                switchy_log::debug!(%error, cwd = %cwd.display(), "cwd-scoped runtime appearance unavailable on attach startup");
-            }
-        }
-    }
+    seed_runtime_appearance(
+        &mut client,
+        &presentation_events,
+        local_transport,
+        &mut runtime_appearance,
+    )
+    .await
+    .map_err(map_attach_client_error)?;
 
     let mut display_capture = DisplayCaptureFanout::for_transport(local_transport);
     for target in &capture_targets {
@@ -9446,6 +9468,21 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     producer_barrier_tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
     unrendered_paint = None;
     render_deferred = false;
+    // Theme the new connection's decoration view, as attaching did.
+    if let Err(error) = seed_runtime_appearance(
+        &mut client,
+        &view_state.presentation_events,
+        local_transport,
+        &mut runtime_appearance,
+    )
+    .await
+    {
+        switchy_log::warn!(%error, "reading the runtime appearance after reconnecting");
+    }
+    // The decoration view on the new connection numbers its scenes anew when the server
+    // restarted: the scene held from the old one must not outrank them (fb-16).
+    #[cfg(feature = "bundled-plugin-decoration")]
+    bmux_decoration_plugin_renderer::forget_relayed_scene_on(&view_state.presentation_events);
     #[cfg(feature = "bundled-plugin-decoration")]
     if let Ok(scene) = bmux_decoration_plugin_api::decoration_view_v1::client::scene(&mut client).await {
         bmux_decoration_plugin_renderer::publish_relayed_scene_on(&view_state.presentation_events, scene);
