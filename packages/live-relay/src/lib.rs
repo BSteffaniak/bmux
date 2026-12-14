@@ -14,6 +14,8 @@ pub use ingest_reason::IngestReason;
 
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 pub const LEASE_MS: u64 = 15_000;
+/// Accepted frames renew a lease with less than this left (see [`Relay::renew`]).
+pub const RENEW_BELOW_MS: u64 = 10_000;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -214,6 +216,21 @@ impl Relay {
         next.expires_ms = now.saturating_add(LEASE_MS);
         self.commit(next, true)?;
         Ok(true)
+    }
+    /// Extend the current lease in memory after an accepted frame, so a broadcast whose
+    /// frames still flow outlives lost heartbeats. Never persisted: a restart still
+    /// starts from the last heartbeat's lease. Renews only once less than
+    /// [`RENEW_BELOW_MS`] is left, so viewers (who are told every lease change) get at
+    /// most one extra state message per few seconds, not one per frame.
+    pub fn renew(&mut self, now: u64) -> bool {
+        if self.poisoned
+            || !self.authority.active(now)
+            || self.authority.expires_ms.saturating_sub(now) >= RENEW_BELOW_MS
+        {
+            return false;
+        }
+        self.authority.expires_ms = now.saturating_add(LEASE_MS);
+        true
     }
     pub fn control(&mut self, action: &str, now: u64) -> io::Result<bool> {
         let mut next = self.authority.clone();

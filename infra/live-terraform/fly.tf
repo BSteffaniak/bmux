@@ -84,7 +84,10 @@ resource "fly_machine" "live" {
     autostart     = true
     autostop      = "off"
     port {
-      port     = 443
+      port = 443
+      # Keep the http handler: it sets Fly-Client-IP, which the relay trusts
+      # on Fly (FLY_APP_NAME) for its per-client budgets. Without it, every
+      # anonymous client would share the proxy's budget.
       handlers = ["tls", "http"]
     }
     check {

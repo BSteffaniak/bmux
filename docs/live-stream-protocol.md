@@ -157,11 +157,24 @@ Default bounds: 64 viewers, one publisher, 16 simultaneous control operations,
 10s send/ACK deadline. No per-viewer frame queue; each viewer holds at most one
 pending identity and bounded shared frame references. Publisher processing is
 serial with ACK backpressure. Configurable limits and ingress rate budgets are
-listed with deployment configuration below. HTTP has a global fixed-window
-32 requests/s limit (health exempt); at most 16 concurrent requests and a 10s
-handler/body deadline. Publisher ingress uses process-global one-second fixed
+listed with deployment configuration below. HTTP admission (health exempt)
+checks the bearer first: requests holding the publisher or metrics key spend
+their own token bucket (32/s, burst 64) and 4 concurrent requests, so anonymous
+traffic can never starve publisher heartbeats. Anonymous requests are charged to
+their client address (8/s, burst 16; IPv6 by /64; 4096 tracked addresses, later
+ones share one overflow bucket) and to an anonymous ceiling (128/s, burst 256),
+with at most 16 concurrent requests. Every request has a 10s handler/body
+deadline, and bodies are read only up to 4 KiB. The client address is the TCP
+peer, or on Fly (`FLY_APP_NAME` set, or `CLIENT_ADDRESS=fly-client-ip`) the
+`Fly-Client-IP` header Fly's `http` handler sets; `CLIENT_ADDRESS=peer` forces
+the peer. Each client address holds at most `MAX_VIEWERS_PER_CLIENT` viewer
+sockets. Publisher ingress uses process-global one-second fixed
 windows, so reconnecting does not reset the budget; exceeding rate closes WS.
-Viewer controls are limited to 120 messages / 64 KiB per second per connection.
+Viewer controls are limited to 120 messages / 64 KiB per second per connection,
+and repairs (each a full snapshot) to 1/s with a burst of 4; exceeding either
+closes the viewer. Every accepted publisher frame renews a lease with under 10s
+left back to 15s, in memory only, so lost heartbeats do not take a broadcast
+whose frames still flow offline.
 
 At idle there are no render messages, snapshots, uploads, or polling. WS ping /
 pong every 5s is independent keepalive; missing pong for 15s disconnects. Lease
@@ -190,14 +203,15 @@ Optional: `AUTHORITY_PATH` (default `/data/relay/authority.json`),
 port,
 or arbitrary third-party origin). Resource budgets:
 
-| Variable                             |  Default |    Maximum |
-| ------------------------------------ | -------: | ---------: |
-| `MAX_VIEWERS`                        |       64 |       1024 |
-| `MAX_MESSAGE_BYTES`                  |  8388608 |    8388608 |
-| `MAX_FRAMES_PER_SECOND`              |       60 |        240 |
-| `MAX_BYTES_PER_SECOND`               | 33554432 |  134217728 |
-| `MAX_VIEWER_EGRESS_BYTES_PER_SECOND` | 16777216 |  134217728 |
-| `MAX_EGRESS_BYTES_PER_SECOND`        | 67108864 | 1073741824 |
+| Variable                             |  Default |       Maximum |
+| ------------------------------------ | -------: | ------------: |
+| `MAX_VIEWERS`                        |       64 |          1024 |
+| `MAX_VIEWERS_PER_CLIENT`             |       16 | `MAX_VIEWERS` |
+| `MAX_MESSAGE_BYTES`                  |  8388608 |       8388608 |
+| `MAX_FRAMES_PER_SECOND`              |       60 |           240 |
+| `MAX_BYTES_PER_SECOND`               | 33554432 |     134217728 |
+| `MAX_VIEWER_EGRESS_BYTES_PER_SECOND` | 16777216 |     134217728 |
+| `MAX_EGRESS_BYTES_PER_SECOND`        | 67108864 |    1073741824 |
 
 Values must be positive decimal integers; invalid configuration fails startup.
 Every binary viewer payload (initial/reconnect full, normal patch, slow-viewer

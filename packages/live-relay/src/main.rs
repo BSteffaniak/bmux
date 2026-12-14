@@ -21,7 +21,9 @@ use tokio::{
     time::{Instant, interval, timeout},
 };
 
+use admission::{Admission, ClientKey, ViewerSlot};
 use observability::{Disconnect, Observability, Role};
+mod admission;
 mod logging;
 mod observability;
 
@@ -32,9 +34,10 @@ type WebSocket = switchy_http::ws::WebSocket<http::Connection>;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// JSON control envelopes (the only bodies the relay reads) are at most 1 KiB.
 const BODY_LIMIT: usize = 1024;
-/// Bodies of routes that ignore them are still read off the connection, bounded by the
-/// same 2 MiB default body limit axum applied.
-const SERVER_BODY_LIMIT: u64 = 2 * 1024 * 1024;
+/// Bodies of routes that ignore them are still read off the connection, bounded by
+/// this. No route takes more than [`BODY_LIMIT`], so a few KiB leave room for
+/// harmless padding without letting anonymous callers make the relay buffer MiBs.
+const SERVER_BODY_LIMIT: u64 = 4 * 1024;
 
 /// An HTTP status, as the handlers' error type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +101,7 @@ struct App {
     repairs: Arc<AtomicU64>,
     limits: Limits,
     ingress: Arc<Mutex<Rate>>,
-    http_rate: Arc<Mutex<Rate>>,
+    admission: Arc<Admission>,
     uploaded_bytes: Arc<AtomicU64>,
     delivered_bytes: Arc<AtomicU64>,
     egress: Arc<Mutex<Rate>>,
@@ -228,7 +231,6 @@ struct Start {
     publisher_id: Uuid,
 }
 async fn start(State(app): State<App>, headers: HeaderMap, body: Start) -> Result<Response> {
-    let _request = permit(&app.requests)?;
     publisher_auth(&app, &headers)?;
     let mut relay = app.relay.lock().await;
     if !relay
@@ -241,7 +243,6 @@ async fn start(State(app): State<App>, headers: HeaderMap, body: Start) -> Resul
     Ok(json_response(&status(&relay.authority)).header("x-bmux-publisher-observability", "1"))
 }
 async fn control(State(app): State<App>, action: String, headers: HeaderMap) -> Result<Response> {
-    let _request = permit(&app.requests)?;
     publisher_auth(&app, &headers)?;
     let (epoch, fence) = owner(&headers)?;
     let mut relay = app.relay.lock().await;
@@ -407,6 +408,9 @@ async fn publisher_loop(
                             if !relay.authority.owns(epoch, fence, now()) || relay.authority.state == Phase::Paused { connection.exit(Disconnect::AuthorityChanged); break; }
                             match relay.ingest_detailed(bytes, fresh) {
                                 Ok(()) => {
+                                    // Accepted frames prove the publisher is alive: a heartbeat lost
+                                    // to the network must not take a flowing broadcast offline.
+                                    relay.renew(now());
                                     fresh = false; app.frames.fetch_add(1, Ordering::Relaxed);
                                     let frame = &relay.delivery.as_ref().expect("admitted frame").frame;
                                     app.telemetry.admitted(frame.revision());
@@ -435,15 +439,20 @@ async fn publisher_loop(
 async fn viewer_ws(
     State(app): State<App>,
     headers: HeaderMap,
+    client: ClientKey,
     ws: switchy_http_wire::ws::Upgrade,
 ) -> Result<Reply> {
     let origin = headers.get("origin").ok_or(StatusCode::FORBIDDEN)?;
     if !app.origins.contains(origin) {
         return Err(StatusCode::FORBIDDEN);
     }
+    let slot = app
+        .admission
+        .viewer(client)
+        .ok_or(StatusCode::TOO_MANY_REQUESTS)?;
     let permit = permit(&app.viewers)?;
     Ok(accept_ws(ws, &[], 1024, move |socket| {
-        viewer_loop(app, socket, permit)
+        viewer_loop(app, socket, (permit, slot))
     }))
 }
 #[derive(Deserialize)]
@@ -481,7 +490,7 @@ async fn admit_egress_detailed(
     }
     Ok(())
 }
-async fn viewer_loop(app: App, mut socket: WebSocket, _permit: OwnedSemaphorePermit) {
+async fn viewer_loop(app: App, mut socket: WebSocket, _permit: (OwnedSemaphorePermit, ViewerSlot)) {
     let mut connection = app.telemetry.connection(Role::Viewer);
     let mut updates = app.updates.subscribe();
     let mut cursor: Option<(String, u64)> = None;
@@ -490,6 +499,7 @@ async fn viewer_loop(app: App, mut socket: WebSocket, _permit: OwnedSemaphorePer
     let mut last_authority = None;
     let mut egress = Rate::new();
     let mut rate = Rate::new();
+    let mut repairs = admission::repair_budget();
     let mut ping = interval(Duration::from_secs(5));
     let mut last_pong = Instant::now();
     loop {
@@ -572,7 +582,10 @@ async fn viewer_loop(app: App, mut socket: WebSocket, _permit: OwnedSemaphorePer
                         connection.ack(pending.as_ref().expect("checked pending").1);
                         cursor = pending.take();
                     }
-                    Ok(ViewerControl::Repair) => { connection.repair(); connection.reset(); cursor = None; pending = None; app.repairs.fetch_add(1, Ordering::Relaxed); }
+                    Ok(ViewerControl::Repair) => {
+                        // Each repair costs a full snapshot; a viewer may not loop on them.
+                        if !repairs.admit() { connection.exit(Disconnect::ControlThrottled); break; }
+                        connection.repair(); connection.reset(); cursor = None; pending = None; app.repairs.fetch_add(1, Ordering::Relaxed); }
                     Err(_) => { connection.exit(Disconnect::InvalidControl); break; },
                 } },
                 Some(Ok(Message::Pong(_))) => last_pong = Instant::now(),
@@ -586,17 +599,44 @@ async fn viewer_loop(app: App, mut socket: WebSocket, _permit: OwnedSemaphorePer
     drop(connection);
     let _ = send(&mut socket, Message::Close(None)).await;
 }
+/// Whether a request presents one of the relay's keys. A SHA-256 of at most 1 KiB:
+/// cheap enough to check before any budget, so keyed callers never share one.
+fn keyed(app: &App, headers: &HeaderMap) -> bool {
+    headers.contains("authorization")
+        && (authorize(headers, &app.publisher_key).is_ok()
+            || authorize(headers, &app.metrics_key).is_ok())
+}
 /// Per-request admission (all but `/health`), concurrency and time budget.
+///
+/// Keyed callers (the publisher and the metrics scraper) spend their own rate and
+/// concurrency budget. Everyone else is charged per client address and against
+/// one anonymous ceiling, so anonymous floods cannot starve the publisher.
 async fn request_budget(app: App, request: http::Request) -> Reply {
-    if request.path() != "/health" && !app.http_rate.lock().await.admit(0, 32, u64::MAX) {
+    let client = app
+        .admission
+        .address
+        .key(request.peer.ip(), request.header("fly-client-ip"));
+    let keyed = keyed(&app, &request.head.headers);
+    let admitted = request.path() == "/health"
+        || if keyed {
+            app.admission.admit_keyed()
+        } else {
+            app.admission.admit_anonymous(client)
+        };
+    if !admitted {
         app.telemetry.http_throttled();
         return StatusCode::TOO_MANY_REQUESTS.into_response().into();
     }
-    let Ok(_permit) = permit(&app.requests) else {
+    let concurrency = if keyed {
+        &app.admission.keyed_requests
+    } else {
+        &app.requests
+    };
+    let Ok(_permit) = permit(concurrency) else {
         app.telemetry.http_throttled();
         return StatusCode::TOO_MANY_REQUESTS.into_response().into();
     };
-    match timeout(IO_TIMEOUT, route(app.clone(), request)).await {
+    match timeout(IO_TIMEOUT, route(app.clone(), request, client)).await {
         Ok(reply) => reply,
         Err(_) => {
             app.telemetry.http_timeout();
@@ -623,7 +663,7 @@ fn method_not_allowed(allow: &str) -> Reply {
         .header("allow", allow)
         .into()
 }
-async fn route(app: App, request: http::Request) -> Reply {
+async fn route(app: App, request: http::Request, client: ClientKey) -> Reply {
     let headers = request.head.headers.clone();
     let method = request.method().to_owned();
     match (request.path(), method.as_str()) {
@@ -642,7 +682,7 @@ async fn route(app: App, request: http::Request) -> Reply {
             Err(rejection) => rejection,
         },
         ("/v1/viewer/ws", _) => match upgrade(&request) {
-            Ok(ws) => reply(viewer_ws(State(app), headers, ws).await),
+            Ok(ws) => reply(viewer_ws(State(app), headers, client, ws).await),
             Err(rejection) => rejection,
         },
         ("/health" | "/metrics" | "/v1/diagnostics" | "/v1/publisher/status", _) => {
@@ -749,6 +789,12 @@ async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             1024 * 1024 * 1024,
         )?,
     };
+    // Viewers behind one address (one NAT, one IPv6 /64) share this many slots.
+    let viewers_per_client = usize::try_from(limit(
+        "MAX_VIEWERS_PER_CLIENT",
+        u64::try_from(limits.viewers.min(16))?,
+        u64::try_from(limits.viewers)?,
+    )?)?;
     let relay = Relay::open(path, now())?;
     let (updates, _) = watch::channel(relay.view());
     let app = App {
@@ -765,7 +811,13 @@ async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         repairs: Arc::new(AtomicU64::new(0)),
         limits,
         ingress: Arc::new(Mutex::new(Rate::new())),
-        http_rate: Arc::new(Mutex::new(Rate::new())),
+        admission: Arc::new(Admission::new(
+            admission::ClientAddress::from_env()?,
+            admission::Budgets {
+                viewers_per_client,
+                ..admission::Budgets::default()
+            },
+        )),
         uploaded_bytes: Arc::new(AtomicU64::new(0)),
         delivered_bytes: Arc::new(AtomicU64::new(0)),
         egress: Arc::new(Mutex::new(Rate::new())),

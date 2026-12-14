@@ -11,6 +11,9 @@ use switchy_uuid::Uuid;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 const SOURCE_LEASE: Duration = Duration::from_secs(6);
+/// How often the publisher renews its relay lease, and how soon a failed renewal is retried.
+const HEARTBEAT_PERIOD: Duration = Duration::from_secs(3);
+const HEARTBEAT_RETRY: Duration = Duration::from_secs(1);
 const MAX_SOURCES: usize = 32;
 struct Source {
     owner: Uuid,
@@ -1017,7 +1020,7 @@ async fn worker(
             if relay.is_some() && current.local != "stopped"
                 || current.remote == "stop_unacknowledged"
             {
-                deadline = deadline.min(heartbeat + Duration::from_secs(3));
+                deadline = deadline.min(heartbeat + HEARTBEAT_PERIOD);
             }
             if matches!(current.local, "running" | "recovering") {
                 if let Some(source) = current
@@ -1120,7 +1123,7 @@ async fn worker(
                             if result == Err("source_expired") { state.invalidate(); state.local = "unavailable"; }
                     }
                 }
-                if heartbeat.elapsed() >= Duration::from_secs(3) {
+                if heartbeat.elapsed() >= HEARTBEAT_PERIOD {
                     let operation = match state.lock().ok().map(|s| (s.local, s.remote)) {
                         Some(("stopped", "stop_unacknowledged")) => "stop",
                         Some(("stopped", _)) => continue,
@@ -1128,6 +1131,7 @@ async fn worker(
                         _ => "heartbeat",
                     };
                     let result = remote.mutation(operation, None).await;
+                    let failed = result.is_err();
                     if let Ok(mut state) = state.lock() {
                         if let Err(code) = result {
                             state.error = Some(code);
@@ -1137,7 +1141,13 @@ async fn worker(
                         else if operation == "stop" { state.remote = "offline"; state.error = None; }
                         else if operation == "pause" { state.remote = "paused"; }
                     }
-                    heartbeat = Instant::now();
+                    // A failed heartbeat is retried after 1 s instead of the usual 3 s, so one
+                    // lost request cannot use up most of the relay's 15 s lease.
+                    heartbeat = if failed {
+                        Instant::now().checked_sub(HEARTBEAT_PERIOD - HEARTBEAT_RETRY).unwrap_or_else(Instant::now)
+                    } else {
+                        Instant::now()
+                    };
                 }
                 let recover = state.lock().is_ok_and(|state| state.local == "recovering" && state.available()) && Instant::now() >= retry_after;
                 if recover {

@@ -120,7 +120,10 @@ impl Fixture {
                 aggregate_egress_sec,
             },
             ingress: Arc::new(Mutex::new(Rate::new())),
-            http_rate: Arc::new(Mutex::new(Rate::new())),
+            admission: Arc::new(Admission::new(
+                admission::ClientAddress::Peer,
+                admission::Budgets::default(),
+            )),
             uploaded_bytes: Arc::new(AtomicU64::new(0)),
             delivered_bytes: Arc::new(AtomicU64::new(0)),
             egress: Arc::new(Mutex::new(Rate::new())),
@@ -661,4 +664,118 @@ async fn http_routes_methods_bodies_and_media_types_keep_their_statuses() {
     );
     // A WebSocket route without an upgrade.
     assert_eq!(http_status(&fixture, get("/v1/viewer/ws")).await, 400);
+}
+
+/// A raw HTTP/1.1 GET with extra header lines.
+fn raw_get(path: &str, headers: &str) -> String {
+    format!("GET {path} HTTP/1.1\r\nHost: relay\r\n{headers}Connection: close\r\n\r\n")
+}
+
+#[tokio::test]
+async fn anonymous_flood_cannot_starve_the_publisher() {
+    let fixture = Fixture::new().await;
+    let epoch = fixture.app.relay.lock().await.authority.epoch.unwrap();
+    // Exhaust this client's anonymous budget.
+    let mut throttled = false;
+    for _ in 0..64 {
+        if http_status(&fixture, raw_get("/nope", "")).await == 429 {
+            throttled = true;
+            break;
+        }
+    }
+    assert!(throttled, "anonymous requests must be rate limited");
+    // The same address, holding the publisher key, still gets through.
+    let auth = format!("Authorization: Bearer publisher-test-key\r\nX-Bmux-Epoch: {epoch}\r\n");
+    assert_eq!(
+        http_status(&fixture, raw_get("/v1/publisher/status", &auth)).await,
+        200
+    );
+    // A wrong key is anonymous and stays throttled.
+    assert_eq!(
+        http_status(
+            &fixture,
+            raw_get("/v1/publisher/status", "Authorization: Bearer wrong\r\n")
+        )
+        .await,
+        429
+    );
+}
+
+#[tokio::test]
+async fn accepted_frames_renew_the_lease_in_memory() {
+    let fixture = Fixture::new().await;
+    let mut publisher = fixture.publisher().await;
+    let short = now() + 2_000;
+    fixture.app.relay.lock().await.authority.expires_ms = short;
+    publisher
+        .send(ClientMessage::Binary(encode_binary(&frame(1)).unwrap()))
+        .await
+        .unwrap();
+    assert!(
+        message(&mut publisher)
+            .await
+            .into_text()
+            .unwrap()
+            .contains("ack")
+    );
+    let renewed = fixture.app.relay.lock().await.authority.expires_ms;
+    assert!(
+        renewed >= short + 5_000,
+        "lease was not renewed: {renewed} vs {short}"
+    );
+}
+
+#[test]
+fn renew_waits_until_the_lease_runs_low() {
+    let directory = env::temp_dir().join(format!("bmux-relay-renew-test-{}", Uuid::new_v4()));
+    let mut relay = Relay::open(directory.join("authority.json"), now()).unwrap();
+    assert!(!relay.renew(now()), "no lease to renew");
+    let start = now();
+    relay.start(Uuid::new_v4(), start).unwrap();
+    assert!(!relay.renew(start), "a fresh lease is not renewed");
+    assert!(relay.renew(start + bmux_live_relay::LEASE_MS - 1_000));
+    assert_eq!(
+        relay.authority.expires_ms,
+        start + 2 * bmux_live_relay::LEASE_MS - 1_000
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[tokio::test]
+async fn viewer_repairs_are_rate_limited() {
+    let fixture = Fixture::new().await;
+    let mut publisher = fixture.publisher().await;
+    publisher
+        .send(ClientMessage::Binary(encode_binary(&frame(1)).unwrap()))
+        .await
+        .unwrap();
+    let _ = message(&mut publisher).await;
+    let mut viewer = fixture.viewer().await;
+    let _ = binary(&mut viewer).await;
+    for _ in 0..16 {
+        if viewer
+            .send(ClientMessage::Text("{\"type\":\"repair\"}".into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+    timeout(bmux_test_support::wait::HANG_GUARD, async {
+        loop {
+            match viewer.next().await {
+                Some(Ok(ClientMessage::Close(_)) | Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await
+    .expect("a repair loop must disconnect the viewer");
+    assert!(
+        fixture
+            .app
+            .telemetry
+            .metrics()
+            .contains("event=\"viewer\",reason=\"control_throttled\"} 1")
+    );
 }
