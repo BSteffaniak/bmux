@@ -113,9 +113,80 @@ pub fn fixed_relays(policy: &RelayPolicy) -> Vec<String> {
     relays(policy).single_home().urls().to_vec()
 }
 
+/// Whether a relay hint a peer supplied may be dialed.
+///
+/// Hints come from pairing links and saved hosts' or cluster members'
+/// relays. Allowed is an `https` URL, or `http` to a loopback host (a local
+/// relay), with no credentials, query or fragment. Callers drop a hint that
+/// is not, and dial the host's addresses and its address lookup instead.
+#[must_use]
+pub fn relay_hint_allowed(hint: &str) -> bool {
+    let Ok(url) = hint.parse::<bmux_plugin_runtime::rt::quic::RelayUrl>() else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    let scheme = match url.scheme() {
+        "https" => true,
+        "http" => loopback,
+        _ => false,
+    };
+    scheme
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+/// `hint` when [`relay_hint_allowed`], else `None` (logged at debug).
+#[must_use]
+pub fn allowed_relay_hint(hint: Option<String>) -> Option<String> {
+    hint.filter(|hint| {
+        let allowed = relay_hint_allowed(hint);
+        if !allowed {
+            switchy_log::debug!(hint = %hint.escape_debug(), "remote.relay_hint.dropped");
+        }
+        allowed
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_hints_are_https_or_loopback_http_without_extras() {
+        for allowed in [
+            "https://use1.relay.bmux.io",
+            "https://relay.example:8443/",
+            "http://127.0.0.1:3340",
+            "http://localhost:3340/",
+            "http://[::1]:3340",
+        ] {
+            assert!(relay_hint_allowed(allowed), "{allowed}");
+        }
+        for refused in [
+            "http://relay.example",
+            "http://192.168.1.10:3340",
+            "https://user:pass@relay.example",
+            "https://relay.example/?x=1",
+            "https://relay.example/#frag",
+            "ftp://relay.example",
+            "file:///etc/passwd",
+            "not a url",
+            "",
+        ] {
+            assert!(!relay_hint_allowed(refused), "{refused}");
+        }
+        assert_eq!(allowed_relay_hint(Some("http://evil.example".into())), None);
+    }
 
     #[derive(serde::Deserialize)]
     struct Holder {

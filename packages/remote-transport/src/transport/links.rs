@@ -261,7 +261,8 @@ fn connector_secret(key: &quic::SecretKey) -> switchy_p2p::SecretKey {
     switchy_p2p::SecretKey::from_bytes(&key.to_bytes())
 }
 
-/// Where `route`'s host is: its addresses and its saved relay.
+/// Where `route`'s host is: its addresses and its saved relay (unless
+/// [`crate::relay::relay_hint_allowed`] refuses it).
 #[must_use]
 pub fn peer_addr(route: &HostRoute) -> PeerAddr {
     let addr = route
@@ -273,6 +274,7 @@ pub fn peer_addr(route: &HostRoute) -> PeerAddr {
     route
         .relay
         .iter()
+        .filter(|relay| crate::relay::relay_hint_allowed(relay))
         .fold(addr, |addr, relay| addr.with_relay(relay.clone()))
 }
 

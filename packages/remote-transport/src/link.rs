@@ -161,7 +161,9 @@ impl PairingLink {
             relay
                 .parse::<bmux_plugin_runtime::rt::quic::RelayUrl>()
                 .map_err(|_| bmux_error::err!("pairing link has an invalid relay"))?;
-            Some(relay.to_owned())
+            // A hint the device may not dial is dropped: the host is still
+            // reached at its addresses.
+            crate::relay::allowed_relay_hint(Some(relay.to_owned()))
         };
         let count = usize::from(reader.byte()?);
         ensure!(count <= MAX_ADDRS, "pairing link is damaged");

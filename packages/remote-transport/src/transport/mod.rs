@@ -64,7 +64,8 @@ pub fn config(
     }
 }
 
-/// Where to dial a host: its pinned key plus address and relay hints.
+/// Where to dial a host: its pinned key plus address and relay hints. A
+/// relay hint [`crate::relay::relay_hint_allowed`] refuses is left out.
 ///
 /// # Errors
 ///
@@ -79,7 +80,10 @@ pub fn endpoint_addr(
         addr = addr.with_ip_addr(*direct);
     }
     if let Some(relay) = relay {
-        addr = addr.with_relay_url(relay.parse()?);
+        let url = relay.parse()?;
+        if crate::relay::relay_hint_allowed(relay) {
+            addr = addr.with_relay_url(url);
+        }
     }
     Ok(addr)
 }

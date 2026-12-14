@@ -111,7 +111,9 @@ pub fn ensure_saved_host(state_dir: &Path, peer: PeerHost) -> Result<(KnownHost,
     let host = KnownHost {
         host_key,
         addrs: peer.addrs,
-        relay: peer.relay,
+        // A member's relay hint is the member's to give: one this device may
+        // not dial is dropped (its addresses still reach it).
+        relay: crate::relay::allowed_relay_hint(peer.relay),
         principal,
         role: Some(crate::trust::Role::Full),
         last_path: None,
