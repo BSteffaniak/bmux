@@ -21,6 +21,12 @@ pub(crate) fn stop_foreground_group(
     ))
 }
 
+/// A console program learns its size from the console itself: there is no window-change
+/// signal to send.
+pub(crate) fn notify_window_change(_master: &bmux_pty::PtyMaster) -> io::Result<bool> {
+    Ok(false)
+}
+
 pub(crate) fn send_process_signal(
     _process: &bmux_pane_runtime_state::PaneProcessIdentity,
     _signal: bmux_pane_runtime_state::PaneProcessSignal,

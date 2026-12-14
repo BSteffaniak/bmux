@@ -3407,6 +3407,83 @@ fn grid_cursor_position(grid: &TerminalGrid) -> (u16, u16) {
     )
 }
 
+/// A pane's program draws for its terminal's size, and the pane's grid parses that output at the
+/// grid's size: where they differ, everything drawn below the grid's last row piles onto it.
+/// Every resize moves both together, yet a pane was found (fb-16) with a 113-row terminal and a
+/// 56-row grid after a burst of client resizes. So before the reader parses output it checks that
+/// they agree, and when they do not, warns with the terminal's latest size changes and brings the
+/// one out of step to the other:
+///
+/// - The grid has the size last asked for (`requested`): the terminal is out of step (a size
+///   queued before it opened and not applied yet, or a program that sized its own terminal). The
+///   terminal takes the requested size, and its program is told by the terminal itself.
+/// - Otherwise the grid is: it takes the terminal's size, the size the program draws for, which
+///   becomes the size asked for.
+///
+/// A capture owns its terminal's geometry, in the capture's order: those are left alone.
+///
+/// The caller holds the reader's size lock (`requested`) and the grid. Returns the size the grid
+/// was brought to: the program, whose earlier output the grid parsed at another size, should be
+/// told to draw again.
+fn reconcile_grid_with_terminal(
+    execution: &execution::ExecutionCapture,
+    requested: &mut (u16, u16),
+    grid: &mut TerminalGridStream,
+    pane_id: Uuid,
+) -> Option<PtySize> {
+    if execution.geometry_is_captured() {
+        return None;
+    }
+    let terminal = execution
+        .terminal_size()
+        .filter(|size| size.rows > 0 && size.cols > 0)?;
+    let grid_size = (grid.grid().height(), grid.grid().width());
+    let matches = |(rows, cols): (u16, u16)| grid_size == (usize::from(rows), usize::from(cols));
+    if matches((terminal.rows, terminal.cols)) {
+        return None;
+    }
+    let terminal_out_of_step = matches(*requested);
+    warn!(
+        %pane_id,
+        terminal = ?(terminal.rows, terminal.cols),
+        grid = ?grid_size,
+        requested = ?*requested,
+        history = ?execution.resize_history(),
+        resizing = if terminal_out_of_step { "terminal" } else { "grid" },
+        "pane terminal and grid sizes differ"
+    );
+    if terminal_out_of_step {
+        let (rows, cols) = *requested;
+        let outcome = match execution.resize_terminal(rows, cols) {
+            Ok(()) => execution::ResizeOutcome::Applied,
+            Err(error) => execution::ResizeOutcome::Failed(error.to_string()),
+        };
+        execution.note_resize(
+            execution::ResizePath::ReconciledTerminal,
+            rows,
+            cols,
+            outcome,
+        );
+        return None;
+    }
+    let outcome = match grid.resize(terminal.cols, terminal.rows) {
+        Ok(()) => execution::ResizeOutcome::Applied,
+        Err(error) => execution::ResizeOutcome::Failed(format!("{error:?}")),
+    };
+    let applied = outcome == execution::ResizeOutcome::Applied;
+    if applied {
+        *requested = (terminal.rows, terminal.cols);
+        execution.geometry_revision.fetch_add(1, Ordering::SeqCst);
+    }
+    execution.note_resize(
+        execution::ResizePath::ReconciledGrid,
+        terminal.rows,
+        terminal.cols,
+        outcome,
+    );
+    applied.then_some(terminal)
+}
+
 /// One PTY read as the pane reader follows it: shell metadata is removed first, then the rest is
 /// parsed by the pane's grid while the protocol engine answers queries (cursor reports as of each
 /// query), and images, recognised by the same parse, are placed at the cursor as of each and move
@@ -5167,12 +5244,50 @@ impl PaneRuntimeHandle {
         }
     }
 
+    /// [`Self::commit_resize_under_order`], remembered in the terminal's resize history.
+    fn resize_pty_under_order(
+        &self,
+        rows: u16,
+        cols: u16,
+        permit: Option<switchy_async::sync::OwnedSemaphorePermit>,
+        reservation: Option<capture_writer::Reservation>,
+        ticket: &mut Option<capture_writer::Ticket>,
+        expected_grid_revision: Option<u64>,
+    ) -> Result<(), bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionError>
+    {
+        let path = if reservation.is_some() {
+            execution::ResizePath::Ordered
+        } else if expected_grid_revision.is_some() {
+            execution::ResizePath::Alternate
+        } else {
+            execution::ResizePath::Layout
+        };
+        let result = self.commit_resize_under_order(
+            rows,
+            cols,
+            permit,
+            reservation,
+            ticket,
+            expected_grid_revision,
+        );
+        self.execution.note_resize(
+            path,
+            rows,
+            cols,
+            result.as_ref().map_or_else(
+                |error| execution::ResizeOutcome::Failed(format!("{error:?}")),
+                |()| execution::ResizeOutcome::Applied,
+            ),
+        );
+        result
+    }
+
     // Caller owns capture_order and has drained the admitted live prefix before
     // entering the runtime manager. All capacity was reserved outside locks.
     // Keep geometry, image, parser, and PTY publication in one lock-ordered
     // transaction; splitting this sequence would obscure the resize barrier.
     #[allow(clippy::too_many_lines)]
-    fn resize_pty_under_order(
+    fn commit_resize_under_order(
         &self,
         rows: u16,
         cols: u16,
@@ -9270,7 +9385,7 @@ impl SessionRuntimeManager {
                             Ok(bytes_read) => {
                                 // Serialize the watermark with geometry and the
                                 // entire retained parser publication, not merely read.
-                                let Ok(requested_size) = last_requested_size_for_reader.lock() else { break; };
+                                let Ok(mut requested_size) = last_requested_size_for_reader.lock() else { break; };
                                 let publication_ticket = reader.publication_ticket();
                                 // The raw bootstrap responder already answered this
                                 // execution's leading transport query. Keep it in
@@ -9313,6 +9428,19 @@ impl SessionRuntimeManager {
                                 // the push. Replies are only collected: PTY writes happen
                                 // after the capture locks release.
                                 let Ok(mut grid) = terminal_grid_for_reader.lock() else { break; };
+                                // Parse at the size the program drew for (fb-16).
+                                let reconciled = reconcile_grid_with_terminal(
+                                    &execution_for_reader,
+                                    &mut requested_size,
+                                    &mut grid,
+                                    pane_id,
+                                );
+                                #[cfg(feature = "image-registry")]
+                                if let Some(size) = reconciled
+                                    && let Err(error) = registry.resize_alternate_viewport(size.rows)
+                                {
+                                    warn!(%pane_id, %error, "alternate image resize failed after reconciling the grid");
+                                }
                                 #[cfg(feature = "image-registry")]
                                 let mut images = {
                                     let (cpw, cph) =
@@ -9441,6 +9569,13 @@ impl SessionRuntimeManager {
                                 if execution_for_reader.commit_projection().is_err() { break; }
                                 execution_for_reader.notify();
                                 drop(requested_size);
+                                // What the program drew before the grid took its terminal's
+                                // size was parsed at the old one: have it draw everything again.
+                                if reconciled.is_some()
+                                    && let Err(error) = execution_for_reader.notify_window_change()
+                                {
+                                    warn!(%pane_id, %error, "could not ask the program to redraw after reconciling its grid");
+                                }
                                 for report in reports {
                                     if let PaneShellMetadataEvent::AgentReport { state, agent, message } = report {
                                         if let Ok(mut retained) = signals_for_reader.lock() {
@@ -22974,6 +23109,199 @@ exit 7"#
                 ((rows, cols), (usize::from(rows), usize::from(cols)))
             );
         }
+    }
+
+    /// Reconcile `pane`'s grid as its reader does before parsing a chunk.
+    fn reconcile(pane: &PaneRuntimeHandle) -> Option<PtySize> {
+        let mut requested = pane.last_requested_size.lock().unwrap();
+        let mut grid = pane.terminal_grid.lock().unwrap();
+        reconcile_grid_with_terminal(&pane.execution, &mut requested, &mut grid, pane.meta.id)
+    }
+
+    /// Resize `pane`'s open terminal alone, as nothing in bmux does.
+    fn resize_terminal_alone(pane: &PaneRuntimeHandle, rows: u16, cols: u16) {
+        pane.execution.resize_terminal(rows, cols).unwrap();
+    }
+
+    fn last_note(pane: &PaneRuntimeHandle) -> Option<(execution::ResizePath, u16, u16)> {
+        pane.execution
+            .resize_history()
+            .last()
+            .map(|note| (note.path, note.rows, note.cols))
+    }
+
+    // fb-16: a pane's terminal ended at 113 rows while its grid stayed at 56, so the program's
+    // lower rows piled on the grid's last row. A grid out of step with the size its terminal
+    // was asked to take now takes that size before the next output is parsed.
+    #[switchy_async::test]
+    async fn reader_brings_a_grid_out_of_step_to_its_terminal() {
+        let pane = dummy_pane(crate::ids::new_uuid());
+        let pty = bmux_pty::PtyPair::open(PtySize { rows: 1, cols: 1 }).unwrap();
+        *pane.execution.master.lock().unwrap() = Some(pty.master);
+        pane.resize_pty(113, 427);
+        assert_eq!(reconcile(&pane), None, "terminal and grid agree");
+
+        pane.terminal_grid.lock().unwrap().resize(163, 56).unwrap();
+        assert_eq!(
+            reconcile(&pane),
+            Some(PtySize {
+                rows: 113,
+                cols: 427
+            })
+        );
+        assert_eq!(terminal_and_grid_size(&pane), ((113, 427), (113, 427)));
+        assert_eq!(*pane.last_requested_size.lock().unwrap(), (113, 427));
+        assert_eq!(
+            last_note(&pane),
+            Some((execution::ResizePath::ReconciledGrid, 113, 427))
+        );
+        assert_eq!(reconcile(&pane), None, "nothing left to reconcile");
+
+        // A later layout resize still moves both.
+        pane.resize_pty(97, 427);
+        assert_eq!(terminal_and_grid_size(&pane), ((97, 427), (97, 427)));
+    }
+
+    // A terminal moved without its grid (a program sizing its own terminal) goes back to the
+    // size it was asked to take; its program is told by the terminal itself.
+    #[switchy_async::test]
+    async fn reader_brings_a_terminal_out_of_step_back_to_the_size_asked_for() {
+        let pane = dummy_pane(crate::ids::new_uuid());
+        let pty = bmux_pty::PtyPair::open(PtySize { rows: 1, cols: 1 }).unwrap();
+        *pane.execution.master.lock().unwrap() = Some(pty.master);
+        pane.resize_pty(56, 163);
+        resize_terminal_alone(&pane, 113, 427);
+        assert_eq!(reconcile(&pane), None, "the grid keeps its size");
+        assert_eq!(terminal_and_grid_size(&pane), ((56, 163), (56, 163)));
+        assert_eq!(*pane.last_requested_size.lock().unwrap(), (56, 163));
+        assert_eq!(
+            last_note(&pane),
+            Some((execution::ResizePath::ReconciledTerminal, 56, 163))
+        );
+    }
+
+    // When the terminal, its grid and the size asked for all differ, the program's terminal
+    // decides: the grid takes its size, which becomes the size asked for.
+    #[switchy_async::test]
+    async fn reader_follows_the_terminal_when_nothing_agrees() {
+        let pane = dummy_pane(crate::ids::new_uuid());
+        let pty = bmux_pty::PtyPair::open(PtySize { rows: 1, cols: 1 }).unwrap();
+        *pane.execution.master.lock().unwrap() = Some(pty.master);
+        pane.resize_pty(56, 163);
+        *pane.last_requested_size.lock().unwrap() = (40, 100);
+        resize_terminal_alone(&pane, 113, 427);
+        assert_eq!(
+            reconcile(&pane),
+            Some(PtySize {
+                rows: 113,
+                cols: 427
+            })
+        );
+        assert_eq!(terminal_and_grid_size(&pane), ((113, 427), (113, 427)));
+        assert_eq!(*pane.last_requested_size.lock().unwrap(), (113, 427));
+    }
+
+    // A size given before the terminal opened sizes the grid at once and the terminal from the
+    // input task's queue. Output read in between must not shrink the grid back to the size the
+    // terminal opened at, nor drop the queued size as superseded.
+    #[switchy_async::test]
+    async fn reader_keeps_a_size_queued_before_the_terminal_opened() {
+        let pane = dummy_pane(crate::ids::new_uuid());
+        pane.resize_pty(40, 120);
+        let pty = bmux_pty::PtyPair::open(PtySize { rows: 24, cols: 80 }).unwrap();
+        *pane.execution.master.lock().unwrap() = Some(pty.master);
+        assert_eq!(reconcile(&pane), None);
+        assert_eq!(terminal_and_grid_size(&pane), ((40, 120), (40, 120)));
+        assert_eq!(*pane.last_requested_size.lock().unwrap(), (40, 120));
+        assert!(
+            pane.execution
+                .resize_if_current(&pane.last_requested_size, 40, 120)
+                .unwrap(),
+            "the queued size is still the current one"
+        );
+    }
+
+    // fb-16, end to end: a program inside the pane sizes its own terminal (`stty`), which no
+    // resize of the pane's does. Before the program's next output is parsed, the reader puts
+    // the terminal back at the pane's size, so terminal and grid agree again.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn terminal_a_program_sized_returns_to_the_panes_size() {
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let session_id = SessionId(crate::ids::new_uuid());
+        let (pane_exit_tx, _pane_exit_rx) = mpsc::unbounded_channel();
+        let mut manager = SessionRuntimeManager::new(
+            PaneRuntimeHost::detached(),
+            "/bin/sh".into(),
+            "xterm-256color".into(),
+            ProtocolProfile::Bmux,
+            true,
+            None,
+            PanePaddingConfig::default(),
+            pane_exit_tx,
+        );
+        manager
+            .start_runtime_with_options(session_id, None)
+            .unwrap();
+        let mut runtime = manager.runtimes.remove(&session_id).unwrap();
+        let pane_id = runtime.focused_pane_id;
+        let pane = runtime.panes.remove(&pane_id).unwrap();
+        let mut changes = pane.execution.subscribe();
+        pane.resize_pty(56, 163);
+        pane.input_tx
+            .send(PaneRuntimeCommand::Input(
+                b"stty rows 30 cols 90; printf '\\033[30;1HBOTTOM'\n".to_vec(),
+            ))
+            .unwrap();
+        // The program's row 30 is the grid's row 30 (the shell, told of its size again, may
+        // redraw its prompt there).
+        let restored = |pane: &PaneRuntimeHandle| {
+            last_note(pane).map(|(path, ..)| path)
+                == Some(execution::ResizePath::ReconciledTerminal)
+                && grid_cursor_position(pane.terminal_grid.lock().unwrap().grid()).0 == 29
+        };
+        let reached =
+            bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+                while !restored(&pane) {
+                    changes.changed().await.unwrap();
+                }
+            })
+            .await;
+        let sizes = terminal_and_grid_size(&pane);
+        let requested = *pane.last_requested_size.lock().unwrap();
+        shutdown_pane_handle(&host, pane).await;
+        reached.expect("the terminal returns to the pane's size");
+        assert_eq!(sizes, ((56, 163), (56, 163)));
+        assert_eq!(requested, (56, 163));
+    }
+
+    // A capture owns its terminal's geometry, which changes only in the capture's order.
+    #[switchy_async::test]
+    async fn reader_leaves_a_captured_terminal_geometry_to_its_capture() {
+        let pane = dummy_pane(crate::ids::new_uuid());
+        let pty = bmux_pty::PtyPair::open(PtySize { rows: 10, cols: 20 }).unwrap();
+        *pane.execution.master.lock().unwrap() = Some(pty.master);
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let capture = durable_capture::DurableCapture::create(root.path()).unwrap();
+        *pane.execution.durable_capture.lock().unwrap() = Some(capture);
+        let before = pane.terminal_grid.lock().unwrap().grid().height();
+        assert_eq!(reconcile(&pane), None);
+        assert_eq!(pane.terminal_grid.lock().unwrap().grid().height(), before);
+    }
+
+    // The history keeps the latest size changes only.
+    #[switchy_async::test]
+    async fn resize_history_keeps_the_latest_changes() {
+        let pane = dummy_pane(crate::ids::new_uuid());
+        let pty = bmux_pty::PtyPair::open(PtySize { rows: 1, cols: 1 }).unwrap();
+        *pane.execution.master.lock().unwrap() = Some(pty.master);
+        for rows in 10..50 {
+            pane.resize_pty(rows, 80);
+        }
+        let history = pane.execution.resize_history();
+        assert_eq!(history.len(), 16);
+        assert_eq!(history.first().map(|note| note.rows), Some(34));
+        assert_eq!(history.last().map(|note| note.rows), Some(49));
     }
 
     // fb-12: when a capture could not record a resize the terminal had already taken, the

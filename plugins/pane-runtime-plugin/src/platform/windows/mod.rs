@@ -6,7 +6,7 @@ use super::{ProcessEntry, ProcessStartIdentity};
 
 pub(crate) use super::native::{path_is_usable_program, program_name_is_on_path};
 pub(crate) use process::{
-    reset_child_process_priority, send_process_signal, stop_foreground_group,
+    notify_window_change, reset_child_process_priority, send_process_signal, stop_foreground_group,
     supports_cooperative_stop,
 };
 
