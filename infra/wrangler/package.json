@@ -1,0 +1,8 @@
+{
+  "name": "bmux-packages-worker",
+  "private": true,
+  "description": "Deploy tooling for the packages.bmux.dev Worker; the Worker itself has no dependencies.",
+  "devDependencies": {
+    "wrangler": "4.13.2"
+  }
+}
