@@ -311,11 +311,19 @@ pub async fn unshare(cx: &Call, context: &NativeCommandContext) -> author::Resul
 }
 
 pub async fn shares(cx: &Call, _context: &NativeCommandContext) -> author::Result<i32> {
-    let host = cx.require_host("ports-state/list-shares")?.clone();
-    let shares = ports_state::v1::Client::remote(host)
-        .list_shares()
+    let host = cx.require_host("ports-commands/share-links")?.clone();
+    // With their links where this caller may manage shares; without them
+    // (a view-only device) where it may only look.
+    let shares = match ports_commands::v1::Client::remote(host.clone())
+        .share_links()
         .await
-        .map_err(|error| failed("list shares", error))?;
+    {
+        Ok(shares) => shares,
+        Err(_) => ports_state::v1::Client::remote(host)
+            .list_shares()
+            .await
+            .map_err(|error| failed("list shares", error))?,
+    };
     if shares.is_empty() {
         println!("nothing is shared: `bmux ports share APP` makes a public link");
     }
@@ -323,7 +331,7 @@ pub async fn shares(cx: &Call, _context: &NativeCommandContext) -> author::Resul
         println!(
             "{:<20} {}  ({})",
             share.app,
-            share.url.as_deref().unwrap_or("(not published)"),
+            share.url.as_deref().unwrap_or("(no link shown)"),
             until(share.expires_at)
         );
     }

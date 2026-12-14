@@ -305,8 +305,12 @@ impl Routers {
         };
         if local {
             Some(&self.local)
-        } else {
+        } else if bmux_ports_model::forwarded::is_nearby(peer.ip()) {
+            // Only machines on a network this one is on: private, shared
+            // (CGNAT), link-local and unique-local addresses.
             self.lan.as_ref()
+        } else {
+            None
         }
     }
 }

@@ -473,15 +473,20 @@ impl ports_state::v1::PortsState for PortsPlugin {
             .collect())
     }
 
-    fn list_shares(
-        &self,
-        _cx: &Call,
-    ) -> impl Future<Output = author::Result<Vec<ports_types::Share>>> + Send {
-        let shares = self
-            .keeper()
-            .map(|keeper| keeper.list().iter().map(shares::wire).collect())
-            .unwrap_or_default();
-        std::future::ready(Ok(shares))
+    async fn list_shares(&self, cx: &Call) -> author::Result<Vec<ports_types::Share>> {
+        // Links are bearer secrets: none for other devices, whatever their
+        // role (`share-links` names them to those who may manage shares).
+        let remote = remote_caller(cx).await;
+        Ok(self
+            .shares_with_links()
+            .into_iter()
+            .map(|mut share| {
+                if remote {
+                    share.url = None;
+                }
+                share
+            })
+            .collect())
     }
 
     fn gateway(
@@ -577,6 +582,13 @@ impl ports_commands::v1::PortsCommands for PortsPlugin {
         Ok(keeper.share(&app, expiry).await)
     }
 
+    fn share_links(
+        &self,
+        _cx: &Call,
+    ) -> impl Future<Output = author::Result<Vec<ports_types::Share>>> + Send {
+        std::future::ready(Ok(self.shares_with_links()))
+    }
+
     async fn unshare(
         &self,
         _cx: &Call,
@@ -587,6 +599,41 @@ impl ports_commands::v1::PortsCommands for PortsPlugin {
         };
         Ok(keeper.unshare(&name).await)
     }
+}
+
+impl PortsPlugin {
+    /// Every live share, with its link.
+    fn shares_with_links(&self) -> Vec<ports_types::Share> {
+        self.keeper()
+            .map(|keeper| keeper.list().iter().map(shares::wire).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// Whether the call came from another device (a stream the host admitted
+/// for a paired device), not from this machine.
+async fn remote_caller(cx: &Call) -> bool {
+    let request = bmux_plugin_sdk::HostServiceOwnedRequest::new(
+        bmux_plugin_sdk::CORE_INVOCATION_CAPABILITY,
+        bmux_plugin_sdk::ServiceKind::Query,
+        bmux_plugin_sdk::CORE_INVOCATION_INTERFACE_V1,
+        bmux_plugin_sdk::CORE_INVOCATION_STREAM_ORIGIN_OPERATION_V1,
+        Vec::new(),
+    );
+    let Some(host) = cx.host() else {
+        return false;
+    };
+    let origin = host
+        .call_service_async(request)
+        .await
+        .ok()
+        .and_then(|payload| {
+            bmux_plugin_sdk::decode_service_message::<bmux_ipc::StreamProvenance>(&payload).ok()
+        });
+    !matches!(
+        origin,
+        Some(bmux_ipc::StreamProvenance::Local | bmux_ipc::StreamProvenance::HostInternal) | None
+    )
 }
 
 impl share_targets::v1::ShareTargets for PortsPlugin {

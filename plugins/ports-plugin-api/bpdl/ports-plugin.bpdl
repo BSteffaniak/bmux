@@ -111,7 +111,9 @@ interface ports-state {
     // Every app with a name, sorted by name.
     query list-endpoints() -> list<ports-types.endpoint>;
     query gateway() -> ports-types.gateway-status;
-    // Every app shared through a relay, by name.
+    // Every app shared through a relay, by name. A link is a bearer secret:
+    // other devices get none here (`ports-commands.share-links` names them
+    // to those who may manage shares).
     query list-shares() -> list<ports-types.share>;
 }
 
@@ -135,6 +137,8 @@ interface ports-commands {
     command share(app: string, expiry: ports-types.share-expiry?)
         -> result<ports-types.share, ports-types.share-error>;
     command unshare(app: string) -> result<unit, ports-types.share-error>;
+    // Every app shared through a relay, by name, with its link.
+    command share-links() -> list<ports-types.share>;
 }
 
 // Every app found in a pane, published whenever they change, so views can
