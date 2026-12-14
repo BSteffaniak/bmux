@@ -597,14 +597,18 @@ fn stress_cli_headless_run_reports_pass_fail_and_cancelled_exit_codes() {
 #[test]
 fn plugin_runs_reject_terminal_settings_and_unknown_cases_before_packaging() {
     let cancelled = std::sync::atomic::AtomicBool::new(false);
+    // `--internal` is declared only with the `internal` runner.
+    let internal = cfg!(feature = "internal").then_some(&["--plugin", "--internal"][..]);
     for options in [
-        &["--plugin", "--internal"][..],
-        &["--plugin", "--category", "unicode"],
+        &["--plugin", "--category", "unicode"][..],
         &["--plugin", "--columns", "80"],
         &["--plugin", "--probe"],
         &["--plugin", "--case", "plain-logs"],
         &["--plugin", "--case", "timers", "--case", "timers"],
-    ] {
+    ]
+    .into_iter()
+    .chain(internal)
+    {
         let args = run_args(options);
         assert!(args.plugin.0);
         assert!(
