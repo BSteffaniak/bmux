@@ -90,6 +90,7 @@ mod own_tokio {
     /// work only, while plug-rt's tasks run on the host's runtime.
     const WORKER_THREADS: usize = 2;
 
+    // simulation-safe: only Windows and dylib-tokio plugin images build this; simulations link neither
     static RUNTIME: OnceLock<Option<switchy_async::runtime::Runtime>> = OnceLock::new();
 
     pub(super) fn enter() -> Entered {
