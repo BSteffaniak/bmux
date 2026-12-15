@@ -839,7 +839,7 @@ impl RecordingOwner {
                 .lock()
                 .map_err(|_| PluginCommandError::failed("manual runtime poisoned"))?
                 .report_interest(capture.reporter(host_capture::MANUAL))
-                .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+                .map_err(|error| PluginCommandError::failed(format!("{error:#}")))?;
             if let Some(runtime) = rolling
                 .lock()
                 .map_err(|_| PluginCommandError::failed("rolling runtime poisoned"))?
@@ -847,7 +847,7 @@ impl RecordingOwner {
             {
                 runtime
                     .report_interest(capture.reporter(host_capture::ROLLING))
-                    .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+                    .map_err(|error| PluginCommandError::failed(format!("{error:#}")))?;
             }
         }
         if let Some(options) = config.startup_recording.as_ref() {
@@ -991,7 +991,7 @@ impl RecordingOwner {
                 if runtime.status().active.is_some() {
                     runtime
                         .stop(None)
-                        .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+                        .map_err(|error| PluginCommandError::failed(format!("{error:#}")))?;
                 }
             }
             let mut runtime = rolling
@@ -1002,7 +1002,7 @@ impl RecordingOwner {
             {
                 runtime
                     .stop(None)
-                    .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+                    .map_err(|error| PluginCommandError::failed(format!("{error:#}")))?;
             }
             Ok::<(), PluginCommandError>(())
         })
@@ -2137,7 +2137,7 @@ fn auto_start_manual(
                 .clone()
                 .unwrap_or_else(default_event_kinds),
         )
-        .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+        .map_err(|error| PluginCommandError::failed(format!("{error:#}")))?;
     Ok(())
 }
 fn auto_start_rolling(
@@ -2165,7 +2165,7 @@ fn auto_start_rolling(
             RecordingProfile::Full,
             settings.event_kinds.clone(),
         )
-        .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+        .map_err(|error| PluginCommandError::failed(format!("{error:#}")))?;
     Ok(())
 }
 
