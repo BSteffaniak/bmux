@@ -779,8 +779,8 @@ dependencies = [
 
 [[package]]
 name = "switchy_async"
-version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#371d92c194356ae4a10762b31db311862649f29c"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d0eb3ba554e6473aafdfc8854f0e90ff04ae945e"
 dependencies = [
  "flume",
  "futures",
@@ -796,29 +796,29 @@ dependencies = [
 
 [[package]]
 name = "switchy_async_macros"
-version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#371d92c194356ae4a10762b31db311862649f29c"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d0eb3ba554e6473aafdfc8854f0e90ff04ae945e"
 dependencies = [
  "switchy_macro_toolkit",
 ]
 
 [[package]]
 name = "switchy_digest"
-version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#371d92c194356ae4a10762b31db311862649f29c"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d0eb3ba554e6473aafdfc8854f0e90ff04ae945e"
 
 [[package]]
 name = "switchy_error_derive"
-version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#371d92c194356ae4a10762b31db311862649f29c"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d0eb3ba554e6473aafdfc8854f0e90ff04ae945e"
 dependencies = [
  "switchy_macro_toolkit",
 ]
 
 [[package]]
 name = "switchy_log"
-version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#371d92c194356ae4a10762b31db311862649f29c"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d0eb3ba554e6473aafdfc8854f0e90ff04ae945e"
 dependencies = [
  "log",
  "tracing-core",
@@ -826,13 +826,13 @@ dependencies = [
 
 [[package]]
 name = "switchy_macro_toolkit"
-version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#371d92c194356ae4a10762b31db311862649f29c"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d0eb3ba554e6473aafdfc8854f0e90ff04ae945e"
 
 [[package]]
 name = "switchy_random"
-version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#371d92c194356ae4a10762b31db311862649f29c"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d0eb3ba554e6473aafdfc8854f0e90ff04ae945e"
 dependencies = [
  "libm",
  "switchy_log",
@@ -840,13 +840,13 @@ dependencies = [
 
 [[package]]
 name = "switchy_time"
-version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#371d92c194356ae4a10762b31db311862649f29c"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d0eb3ba554e6473aafdfc8854f0e90ff04ae945e"
 
 [[package]]
 name = "switchy_uuid"
-version = "0.5.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#371d92c194356ae4a10762b31db311862649f29c"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d0eb3ba554e6473aafdfc8854f0e90ff04ae945e"
 dependencies = [
  "serde",
  "switchy_random",

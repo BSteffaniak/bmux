@@ -645,9 +645,9 @@ reason = "Linked through hyper-rustls, hyper-timeout, igd-next and others; none 
 
 [[audit]]
 name = "hyperchad_docs_config"
-version = "=0.5.0"
+version = "=0.6.0"
 verdict = "pure"
-reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions. 0.6.0 (MoosicBox d0eb3ba5) changes only the version from the 0.5.0 that was audited (2026-12-15)."
 
 [[audit]]
 name = "iana-time-zone"
@@ -945,27 +945,27 @@ reason = "Linked through mdns-sd, tokio; none of it runs in a run: no line ran i
 
 [[audit]]
 name = "moosicbox_assert"
-version = "=0.5.0"
+version = "=0.6.0"
 verdict = "pure"
-reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions. 0.6.0 (MoosicBox d0eb3ba5) changes only the version from the 0.5.0 that was audited (2026-12-15)."
 
 [[audit]]
 name = "moosicbox_env_utils"
-version = "=0.5.0"
+version = "=0.6.0"
 verdict = "pure"
-reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions. 0.6.0 (MoosicBox d0eb3ba5) changes only the version from the 0.5.0 that was audited (2026-12-15)."
 
 [[audit]]
 name = "moosicbox_log_runtime"
-version = "^0.5"
+version = "^0.6"
 verdict = "not-run"
-reason = "Linked through switchy_telemetry; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+reason = "Linked through switchy_telemetry; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly. 0.6.0 (MoosicBox d0eb3ba5) changes only the version from the 0.5.0 that was audited (2026-12-15)."
 
 [[audit]]
 name = "moosicbox_profiles"
-version = "^0.5"
+version = "^0.6"
 verdict = "not-run"
-reason = "Linked through switchy_database; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+reason = "Linked through switchy_database; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly. 0.6.0 (MoosicBox d0eb3ba5) changes only the version from the 0.5.0 that was audited (2026-12-15)."
 
 [[audit]]
 name = "n0-dns-resolver"
