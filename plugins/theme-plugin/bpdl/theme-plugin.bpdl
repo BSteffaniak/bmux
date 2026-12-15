@@ -59,8 +59,11 @@ interface theme-state {
     }
 
     query active-appearance() -> appearance;
-    query active-appearance-for-cwd(cwd: string) -> appearance;
-    query active-appearance-for-scope(scope: string, attributes: map<string, string>) -> appearance;
+    // A cwd or scope attribute names a path on the host and makes it read
+    // project configuration found above that path; only the host's own
+    // user may ask (attach sends its cwd only over a local transport).
+    @access(owner-local) query active-appearance-for-cwd(cwd: string) -> appearance;
+    @access(owner-local) query active-appearance-for-scope(scope: string, attributes: map<string, string>) -> appearance;
 }
 
 @capability(THEME_CONTROL)
