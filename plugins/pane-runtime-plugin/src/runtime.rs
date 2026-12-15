@@ -2025,6 +2025,11 @@ struct SessionRuntimeHandle {
     attach_viewport: Option<AttachViewport>,
     attach_view_revision: u64,
     viewport_sizing: viewport_owner::ViewportSizing,
+    /// Each observer's own geometry while no client sizes the session (see
+    /// `observe_viewport`): its scene is laid out in it, so a session no one
+    /// has attached to yet still shows its panes, without the observer
+    /// sizing the session or resizing a PTY.
+    observer_projections: BTreeMap<ClientId, AttachViewport>,
 }
 
 struct PinReservation {
@@ -7586,6 +7591,7 @@ impl SessionRuntimeManager {
             return Err(SessionRuntimeError::NotAttached);
         }
         if let Some(viewport) = runtime.attach_viewport {
+            runtime.observer_projections.remove(&client_id);
             return Ok(viewport);
         }
         if cols == 0 || rows == 0 || usize::from(cols) * usize::from(rows) > 262_144 {
@@ -7593,7 +7599,9 @@ impl SessionRuntimeManager {
         }
         let viewport = AttachViewport::normalized(cols, rows, 0, 0, 0, 0);
         if crate::handlers::attach_commands::observer_identity(host, client_id) {
-            // Detached fallback is a local projection, not sizing authority.
+            // Detached fallback is a local projection, not sizing authority:
+            // only this observer's scene is laid out in it.
+            runtime.observer_projections.insert(client_id, viewport);
             return Ok(viewport);
         }
         runtime.attach_viewport = Some(viewport);
@@ -8014,6 +8022,7 @@ impl SessionRuntimeManager {
                 attach_viewport: None,
                 attach_view_revision: 0,
                 viewport_sizing: viewport_owner::ViewportSizing::default(),
+                observer_projections: BTreeMap::new(),
             }),
         })
     }
@@ -8159,6 +8168,7 @@ impl SessionRuntimeManager {
                 attach_viewport,
                 attach_view_revision: 0,
                 viewport_sizing: viewport_owner::ViewportSizing::default(),
+                observer_projections: BTreeMap::new(),
             },
         );
         let runtime = self
@@ -10859,11 +10869,16 @@ impl SessionRuntimeManager {
             .get(&session_id)
             .ok_or(SessionRuntimeError::NotFound)?;
         let context_id = self.host.current_context_id_for_session(session_id);
+        // An observer of a session no client sizes sees it in its own
+        // projection; otherwise everyone sees the session's viewport.
+        let viewport = session
+            .attach_viewport
+            .or_else(|| session.observer_projections.get(&client_id).copied());
         let mut scene = build_attach_scene(
             session_id,
             session,
             &self.padding_config,
-            session.attach_viewport,
+            viewport,
             client_id,
             context_id,
         );
@@ -11515,6 +11530,7 @@ impl SessionRuntimeManager {
         self.cancel_previews_for_client(client_id);
         if let Some(runtime) = self.runtimes.get_mut(&session_id) {
             let removed = runtime.attached_clients.remove(&client_id);
+            runtime.observer_projections.remove(&client_id);
             if removed {
                 runtime
                     .scrollback_pins
@@ -17236,6 +17252,78 @@ exit 7"#
             .unwrap();
     }
 
+    /// The width of `pane`'s surface in the scene `client` sees.
+    fn scene_pane_width(
+        manager: &SessionRuntimeManager,
+        session: SessionId,
+        client: ClientId,
+        pane: Uuid,
+    ) -> u16 {
+        manager
+            .build_attach_scene_for_client(session, client)
+            .unwrap()
+            .surfaces
+            .iter()
+            .find(|surface| surface.visible && surface.pane_id == Some(pane))
+            .expect("visible pane surface")
+            .rect
+            .w
+    }
+
+    #[switchy_async::test]
+    async fn observer_of_an_unsized_session_sees_its_panes_in_its_own_projection() {
+        use crate::handlers::attach_commands::mark_test_observer;
+        let session = SessionId(crate::ids::new_uuid());
+        let observer = ClientId(crate::ids::new_uuid());
+        let owner = ClientId(crate::ids::new_uuid());
+        let pane = crate::ids::new_uuid();
+        // A session no client has attached to (created detached, or a tab
+        // no one has viewed) has no viewport: its scene is a 1x1 fallback.
+        let mut runtime = runtime_with_panes(&[pane]);
+        runtime.attach_viewport = None;
+        let mut manager = manager_with_runtime(session, runtime);
+        let host = manager.host.clone();
+        mark_test_observer(&host, observer, session);
+        manager.begin_observer_attach(session, observer).unwrap();
+        let size = *manager.runtimes[&session].panes[&pane]
+            .last_requested_size
+            .lock()
+            .unwrap();
+        assert!(scene_pane_width(&manager, session, observer, pane) <= 1);
+
+        // The observer's own geometry lays out only its own scene; it sizes
+        // neither the session nor a PTY.
+        manager.observe_viewport(session, observer, 80, 24).unwrap();
+        assert!(scene_pane_width(&manager, session, observer, pane) > 40);
+        assert!(manager.runtimes[&session].attach_viewport.is_none());
+        assert_eq!(
+            *manager.runtimes[&session].panes[&pane]
+                .last_requested_size
+                .lock()
+                .unwrap(),
+            size
+        );
+        manager.begin_attach(session, owner).unwrap();
+        assert!(scene_pane_width(&manager, session, owner, pane) <= 1);
+
+        // Once a client sizes the session, everyone sees its viewport.
+        manager
+            .set_attach_viewport(session, owner, 30, 10, 0, 0, 0, 0, 0, 0)
+            .unwrap();
+        manager.observe_viewport(session, observer, 80, 24).unwrap();
+        assert_eq!(
+            scene_pane_width(&manager, session, observer, pane),
+            scene_pane_width(&manager, session, owner, pane)
+        );
+        assert!(manager.runtimes[&session].observer_projections.is_empty());
+
+        // A detached observer leaves no projection behind.
+        manager.runtimes.get_mut(&session).unwrap().attach_viewport = None;
+        manager.observe_viewport(session, observer, 80, 24).unwrap();
+        manager.end_attach(session, observer);
+        assert!(manager.runtimes[&session].observer_projections.is_empty());
+    }
+
     #[switchy_async::test]
     async fn interactive_attach_registers_producers_without_bypassing_private_barriers() {
         let session = SessionId(crate::ids::new_uuid());
@@ -19424,6 +19512,7 @@ exit 7"#
             }),
             attach_view_revision: 0,
             viewport_sizing: viewport_owner::ViewportSizing::default(),
+            observer_projections: BTreeMap::new(),
         }
     }
 

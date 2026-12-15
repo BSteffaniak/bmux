@@ -408,9 +408,12 @@ pub(crate) fn observer_operation_allowed(
     }
     match interface {
         "attach-runtime-state/v3" | "pane-runtime-state" => true,
+        // The grid reads an attachment's own replicas use. `frames` is how an
+        // attach runtime pulls them when this interface is offered (it
+        // replaced `deltas` in -v2), so an observer needs it to see output.
         "pane-runtime-pointer-grid-v3" => matches!(
             operation,
-            "capabilities" | "snapshots" | "snapshot" | "deltas" | "windows"
+            "capabilities" | "snapshots" | "snapshot" | "frames" | "windows"
         ),
         "attach-runtime-commands" => matches!(
             operation,
@@ -2673,6 +2676,16 @@ mod selection_tests {
             "attach-runtime-state/v3",
             "attach-snapshot"
         ));
+        // An observer reads its replicas' grids the way any attachment does:
+        // without `frames` it never sees a session no one else attached to.
+        for operation in ["capabilities", "snapshots", "snapshot", "frames", "windows"] {
+            assert!(observer_operation_allowed(
+                host,
+                observer,
+                "pane-runtime-pointer-grid-v3",
+                operation
+            ));
+        }
         assert!(observer_operation_allowed(
             host,
             observer,
