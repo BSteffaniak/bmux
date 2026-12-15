@@ -611,6 +611,16 @@ private fun MainScreen(vm: MainViewModel) {
         }
     }
 
+    // Recents shows no snapshot of an open terminal (Android 13 on); the user's own
+    // screenshots still work.
+    val activity = context as? android.app.Activity
+    val terminalOpen = state.activeTerminalHost != null
+    LaunchedEffect(activity, terminalOpen) {
+        if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            activity.setRecentsScreenshotEnabled(!terminalOpen)
+        }
+    }
+
     // The terminal takes the whole screen; it handles its own insets.
     state.activeTerminalHost?.let { activeHost ->
         if (!foreground) return
