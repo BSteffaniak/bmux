@@ -73,9 +73,24 @@ fn mobile_core_pairs_with_a_host_and_attaches_a_terminal() {
         &["remote", "pair", "--role", "full", "--name", "phone"],
     );
     let link = owner.expect("Pairing link: (bmux-pair:[^ \\t\\r\\n\\x1b]+)", STEP)[1].clone();
+    // A phone scans the https form; read without dialing, it names the host key
+    // `remote pair` prints and converts to the same link.
+    let phone_link = owner.expect(
+        "Phone link: (https://bmux\\.dev/p#[^ \\t\\r\\n\\x1b]+)",
+        STEP,
+    )[1]
+    .clone();
+    let printed_key = owner.expect("Host key: ([0-9a-z]{12}) ", STEP)[1].clone();
+    let inspected = manager
+        .inspect_pairing_link(&phone_link)
+        .expect("the phone link reads without dialing");
+    assert_eq!(inspected.link, link);
+    assert_eq!(inspected.host_key, host.endpoint_id().to_string());
+    assert!(inspected.host_key.starts_with(&printed_key));
+    assert_eq!(inspected.saved_alias, None);
     let started = manager
         .start_pairing(PairingRequest {
-            link,
+            link: inspected.link,
             alias: Some(ALIAS.to_owned()),
             device_name: "phone".to_owned(),
         })
@@ -111,6 +126,15 @@ fn mobile_core_pairs_with_a_host_and_attaches_a_terminal() {
     assert_eq!(
         manager.list_hosts().expect("list saved hosts"),
         vec![saved.clone()]
+    );
+    assert_eq!(
+        manager
+            .inspect_pairing_link(&phone_link)
+            .expect("a used link still reads")
+            .saved_alias
+            .as_deref(),
+        Some(ALIAS),
+        "a host saved here is named before pairing again"
     );
 
     // Connect: the saved host answers and accepts this device.

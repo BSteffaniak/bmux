@@ -26,10 +26,19 @@ bmux remote pair --role view-only    # watch only
 bmux remote pair --name laptop       # name the device yourself
 ```
 
-`remote pair` prints `Pairing link: bmux-pair:…` and a QR code, then waits.
-The link carries the host key, address hints and a 256-bit secret. It works
-once and expires after 10 minutes. Treat it as a secret: share it privately,
-never in an issue, recording or log.
+`remote pair` prints `Pairing link: bmux-pair:…`, the same link for phones
+(`Phone link: https://bmux.dev/p#…`), a QR code of the phone link and the
+first
+12 characters of the host key, then waits. The link carries the host key,
+address hints and a 256-bit secret. It works once and expires after 10 minutes.
+Treat it as a secret: share it privately, never in an issue, recording or log.
+
+The phone link keeps the link in its fragment (after `#`), which a browser
+never sends to a server. The bmux Android app opens it as a verified App Link
+(no chooser another app could answer), or scans the QR code itself with Scan
+QR. A phone without the app opens the static `bmux.dev/p` page, which explains
+how to install it and offers the `bmux-pair:` form. Both forms work anywhere a
+pairing link is asked for, `bmux connect --pair` included.
 
 On the other device:
 
@@ -39,7 +48,8 @@ bmux connect --pair --name desk              # choose the saved name
 bmux connect --pair --device-name work-mac   # what the host owner sees
 ```
 
-Paste the link at the `Pairing link (input hidden):` prompt. The device proves it holds
+Paste the link at the `Pairing link (input hidden):` prompt. The device proves
+it holds
 the link's secret, and both sides show the same phrase:
 
 - the device prints `Verify on the host: xxxx-xxxx-xxxx-xxxx`;

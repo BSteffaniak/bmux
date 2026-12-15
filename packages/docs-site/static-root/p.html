@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The pairing link is in this page's fragment (#...), which a browser never sends to a
+     server. Nothing here may send it anywhere: no requests (connect-src, img-src and
+     the rest default to 'none'), no referrer, and only the inline script and style
+     below, by hash: scripts/build-site-artifact.sh fills the hashes in. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SCRIPT_HASH'; style-src 'sha256-STYLE_HASH'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Pair with bmux</title>
+<style>
+:root { color-scheme: light dark; --bg: #fafafa; --fg: #1a1a1a; --muted: #5c5c5c; --accent: #2f6fde; --card: #ffffff; --line: #d9d9d9; }
+@media (prefers-color-scheme: dark) { :root { --bg: #141414; --fg: #ececec; --muted: #a3a3a3; --accent: #7aa7ff; --card: #1f1f1f; --line: #333333; } }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 32rem; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 1.5rem; margin: 0 0 8px; }
+p, li { color: var(--muted); }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 16px 0; }
+h2 { font-size: 1.05rem; margin: 0 0 8px; color: var(--fg); }
+a.button, button { display: block; width: 100%; box-sizing: border-box; margin: 8px 0; padding: 12px; border-radius: 8px; border: 1px solid var(--accent); font: inherit; text-align: center; text-decoration: none; cursor: pointer; }
+a.button.primary { background: var(--accent); color: var(--bg); }
+button, a.button { background: transparent; color: var(--accent); }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+.hidden { display: none; }
+#copied { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+<h1>Pair a phone with bmux</h1>
+<p id="intro">This code pairs a phone with a computer running <code>bmux remote pair</code>.</p>
+
+<section id="have-app" class="hidden">
+<h2>Have the bmux app?</h2>
+<a id="open" class="button primary" href="#">Open in bmux</a>
+<button id="copy" type="button">Copy pairing link</button>
+<p id="copied" class="hidden">Copied. In the bmux app, paste it into Pairing link and tap Pair.</p>
+<p>Or open the bmux app, tap <b>Scan QR</b> and scan the code again.</p>
+</section>
+
+<section id="no-link" class="hidden">
+<h2>No pairing link here</h2>
+<p>Scan the QR code <code>bmux remote pair</code> shows, or open its link, to pair.</p>
+</section>
+
+<section>
+<h2>Install the app</h2>
+<p>bmux for Android is on the project's GitHub releases: download the <code>bmux-android-…-arm64-v8a.apk</code> of the latest release on the phone, install it, then scan the code again.</p>
+<a class="button" href="https://github.com/BSteffaniak/bmux/releases" rel="noreferrer">bmux releases</a>
+</section>
+
+<p>The pairing link works once and expires after ten minutes. It never leaves this phone: it is in the part of the address after <code>#</code>, which browsers keep to themselves.</p>
+</main>
+<script>
+(function () {
+  var body = location.hash.slice(1);
+  // Keep the link out of this tab's history and the address bar once it is read.
+  if (body) history.replaceState(null, "", location.pathname);
+  var show = function (id) { document.getElementById(id).classList.remove("hidden"); };
+  if (!/^[a-z2-7]{16,1100}$/i.test(body)) { show("no-link"); return; }
+  var link = "bmux-pair:" + body.toLowerCase();
+  show("have-app");
+  // The app also takes `bmux-pair:` links: this opens it where it isn't yet verified
+  // as this site's app (or a debug build is installed).
+  document.getElementById("open").href = link;
+  document.getElementById("copy").addEventListener("click", function () {
+    var done = function () { show("copied"); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(done, function () { window.prompt("Copy this link:", link); });
+    } else {
+      window.prompt("Copy this link:", link);
+    }
+  });
+})();
+</script>
+</body>
+</html>

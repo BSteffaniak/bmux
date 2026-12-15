@@ -24,6 +24,21 @@ for page in Path(sys.argv[1]).rglob('*.html'):
                         'content="bmux terminal multiplexer documentation and live broadcasts"')
     page.write_text(text)
 PY
+# Files served at the site root as they are: the phone pairing page (/p) and the
+# Android App Links statement (/.well-known/assetlinks.json). The page's CSP
+# allows only its own inline script and style, by hash, filled in here.
+cp -R packages/docs-site/static-root/. "$OUTPUT/site/"
+python3 -I - "$OUTPUT/site/p.html" <<'PY'
+import base64, hashlib, re, sys
+from pathlib import Path
+page = Path(sys.argv[1])
+text = page.read_text()
+digest = lambda body: base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()
+script = re.search(r'<script>(.*?)</script>', text, re.S).group(1)
+style = re.search(r'<style>(.*?)</style>', text, re.S).group(1)
+assert 'SCRIPT_HASH' in text and 'STYLE_HASH' in text
+page.write_text(text.replace('SCRIPT_HASH', digest(script)).replace('STYLE_HASH', digest(style)))
+PY
 # Exact content-addressed URLs get immutable caching; HTML keeps Pages defaults.
 node scripts/site-cache-headers.mjs "$OUTPUT/site"
 mkdir "$OUTPUT/tools"

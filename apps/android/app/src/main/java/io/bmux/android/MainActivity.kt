@@ -65,7 +65,7 @@ import uniffi.bmux_mobile_ffi.PairingStateFfi
 import uniffi.bmux_mobile_ffi.PairingStatusFfi
 
 class MainActivity : ComponentActivity() {
-    /** A `bmux-pair:` link the app was opened with (a scanned pairing QR code). */
+    /** A pairing link the app was opened with (a scanned pairing QR code). */
     private val incomingPairingLink = mutableStateOf<String?>(null)
 
     /** A host (and session) to open the terminal on: an agent notification was tapped. */
@@ -126,8 +126,15 @@ class MainActivity : ComponentActivity() {
     private fun pairingLinkOf(intent: Intent?): String? =
         intent?.takeIf { it.action == Intent.ACTION_VIEW }
             ?.dataString
-            ?.takeIf { it.startsWith("bmux-pair:") }
+            ?.takeIf(::isPairingLink)
 }
+
+/** The https form of a pairing link (`bmux remote pair`'s QR code): the link's base32 in the fragment. */
+const val PAIRING_WEB_PREFIX = "https://bmux.dev/p#"
+
+/** Whether [text] is a pairing link, in its `bmux-pair:` or https form (the core checks the rest). */
+fun isPairingLink(text: String): Boolean =
+    text.startsWith("bmux-pair:") || text.startsWith(PAIRING_WEB_PREFIX)
 
 /**
  * The app-private directory holding this device's key and saved hosts. It is excluded from

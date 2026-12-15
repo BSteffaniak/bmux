@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "io.bmux.android",
+      "sha256_cert_fingerprints": [
+        "28:83:AE:B4:49:8A:20:53:75:6E:C1:AF:9E:A7:C5:0B:C5:BB:41:74:D5:23:A0:7B:A0:7D:7E:4D:0D:3A:1D:BC"
+      ]
+    }
+  }
+]

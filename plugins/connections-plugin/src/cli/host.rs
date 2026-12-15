@@ -164,10 +164,24 @@ async fn pair(client: &mut BmuxClient, args: &[String]) -> Result<()> {
     let session =
         hosting_commands::client::begin_pairing(client, role, name, PAIR_TTL_SECS).await?;
     println!("Pairing link: {}", session.link);
-    if let Some(code) = qr(&session.link) {
+    // Phones get the https form: the bmux app opens it as a verified App
+    // Link (no app chooser another app could claim), and its code works in
+    // the app's own scanner too. The secret stays in the URL's fragment, which
+    // never reaches a server.
+    let phone_link = crate::link::web_link(&session.link);
+    println!("Phone link: {phone_link}");
+    if let Some(code) = qr(&phone_link) {
         println!("{code}");
     }
-    println!("On the other device run: bmux connect --pair");
+    if let Ok(link) = crate::link::PairingLink::decode(&session.link) {
+        println!(
+            "Host key: {} (the phone shows it before pairing; check that it matches)",
+            short(&link.host_key.to_string())
+        );
+    }
+    println!(
+        "On the other device run: bmux connect --pair; on a phone, scan the code (or use Scan QR in the bmux app)"
+    );
     println!(
         "The link works once and expires in {} minutes. Waiting for a device (Ctrl-C to stop)...",
         PAIR_TTL_SECS / 60

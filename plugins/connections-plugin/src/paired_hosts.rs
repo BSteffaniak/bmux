@@ -235,6 +235,21 @@ pub fn check_link(link: &str) -> Result<()> {
     PairingLink::decode(link.trim()).map(drop)
 }
 
+/// The host key a pairing link (`bmux-pair:` or its https form) names, and
+/// the link in its `bmux-pair:` form, without dialing.
+///
+/// # Errors
+/// Fails with the reason the link cannot be used.
+pub fn inspect_link(link: &str) -> Result<(String, String)> {
+    let text = link.trim();
+    let decoded = PairingLink::decode(text)?;
+    let canonical = text.strip_prefix(crate::link::WEB_PREFIX).map_or_else(
+        || text.to_owned(),
+        |body| format!("{}{body}", crate::link::PREFIX),
+    );
+    Ok((decoded.host_key.to_string(), canonical))
+}
+
 /// Check that `alias` can name a saved host.
 ///
 /// # Errors
@@ -257,5 +272,21 @@ mod tests {
         let shown = format!("{request:?}");
         assert!(!shown.contains("secretsecret"), "{shown}");
         assert!(shown.contains("laptop"));
+    }
+
+    #[test]
+    fn inspect_reads_both_forms_and_returns_the_bmux_pair_form() {
+        let link = PairingLink {
+            host_key: bmux_plugin_runtime::rt::quic::SecretKey::from_bytes(&[3; 32]).public(),
+            secret: crate::link::Secret([7; 32]),
+            relay: None,
+            addrs: vec!["127.0.0.1:4433".parse().unwrap()],
+        };
+        let text = link.encode().unwrap();
+        let key = link.host_key.to_string();
+        assert_eq!(inspect_link(&text).unwrap(), (key.clone(), text.clone()));
+        let web = crate::link::web_link(&text);
+        assert_eq!(inspect_link(&format!(" {web}\n")).unwrap(), (key, text));
+        assert!(inspect_link("https://bmux.dev/p#zzzz").is_err());
     }
 }

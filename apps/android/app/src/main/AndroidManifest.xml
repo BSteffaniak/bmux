@@ -21,7 +21,24 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- `bmux remote pair`'s QR code: scanning it opens the app with the link. -->
+            <!-- `bmux remote pair`'s QR code is an https link to the bmux site's pairing
+                 page, the pairing link in its fragment. Verified (the site's
+                 /.well-known/assetlinks.json names this app and its signing key), it opens
+                 this app directly, with no chooser another app could claim; unverified, it
+                 opens that page, which offers the bmux-pair: form below. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="https" />
+                <data android:host="bmux.dev" />
+                <data android:path="/p" />
+            </intent-filter>
+            <!-- The bmux-pair: form `bmux remote pair` also prints, and earlier hosts' QR
+                 codes. Any app can claim this scheme, so a link opened this way only fills
+                 in the pairing card; nothing dials until the user taps Pair. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
 

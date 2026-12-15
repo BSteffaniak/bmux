@@ -2,7 +2,9 @@
 //! [`crate::NativeTerminalView`]s, which run the full attach client.
 
 use crate::error::{MobileCoreError, Result};
-use crate::paired_host::{PairedHost, PairedHostStore, PairingRequest, PairingState, runtime};
+use crate::paired_host::{
+    PairedHost, PairedHostStore, PairingLinkInfo, PairingRequest, PairingState, runtime,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -116,6 +118,16 @@ impl ConnectionManager {
     /// Returns [`MobileCoreError::HostNotFound`] for an unknown alias.
     pub fn forget_host(&mut self, alias: &str) -> Result<()> {
         self.hosts.forget(alias)
+    }
+
+    /// Read a pairing link without dialing: the host key it pins and the
+    /// alias that host is saved under here.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MobileCoreError::InvalidPairingLink`] for a malformed link.
+    pub fn inspect_pairing_link(&self, link: &str) -> Result<PairingLinkInfo> {
+        self.hosts.inspect_link(link)
     }
 
     /// Start pairing with the host whose `bmux-pair:` link is in `request`.

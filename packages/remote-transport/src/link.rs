@@ -1,9 +1,21 @@
 //! The compact pairing link: `bmux-pair:` followed by lowercase base32 of
 //! `version | host key | secret | relay hint | direct addresses | checksum`.
+//!
+//! A phone gets the same link as an https URL, [`WEB_PREFIX`] followed by the
+//! same base32 ([`web_link`]). The base32 sits in the URL's fragment, which a
+//! browser never sends to a server: the app opens the URL as a verified App
+//! Link, and a phone without the app gets a static page telling how to install
+//! it. Both forms decode alike.
 use bmux_error::{Result, bail, ensure};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 pub const PREFIX: &str = "bmux-pair:";
+/// The https form of a link, for phones.
+///
+/// It is the bmux site's pairing page, the link's base32 in its fragment. The
+/// Android app claims this URL as a verified App Link (apps/android's manifest
+/// and the site's `assetlinks.json`).
+pub const WEB_PREFIX: &str = "https://bmux.dev/p#";
 const VERSION: u8 = 1;
 const MAX_ADDRS: usize = 8;
 const MAX_LINK: usize = 1_024;
@@ -133,7 +145,10 @@ impl PairingLink {
     pub fn decode(text: &str) -> Result<Self> {
         let text = text.trim();
         ensure!(text.len() <= MAX_LINK, "pairing link is too long");
-        let Some(body) = text.strip_prefix(PREFIX) else {
+        let Some(body) = text
+            .strip_prefix(PREFIX)
+            .or_else(|| text.strip_prefix(WEB_PREFIX))
+        else {
             bail!("not a bmux pairing link (it should start with {PREFIX})");
         };
         let bytes =
@@ -185,6 +200,14 @@ impl PairingLink {
             addrs,
         })
     }
+}
+
+/// The https form of `link` (a `bmux-pair:` link): [`WEB_PREFIX`] and the
+/// same base32. Text that isn't a `bmux-pair:` link is returned unchanged.
+#[must_use]
+pub fn web_link(link: &str) -> String {
+    link.strip_prefix(PREFIX)
+        .map_or_else(|| link.to_owned(), |body| format!("{WEB_PREFIX}{body}"))
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -240,6 +263,7 @@ mod tests {
         assert!(PairingLink::decode(std::str::from_utf8(&damaged).unwrap()).is_err());
         assert!(PairingLink::decode("bmux-pair:").is_err());
         assert!(PairingLink::decode("https://x").is_err());
+        assert!(PairingLink::decode(WEB_PREFIX).is_err());
         let minimal = PairingLink {
             relay: None,
             addrs: vec![],
@@ -249,6 +273,25 @@ mod tests {
             PairingLink::decode(&minimal.encode().unwrap()).unwrap(),
             minimal
         );
+    }
+
+    #[test]
+    fn the_web_form_decodes_alike() {
+        let text = link().encode().unwrap();
+        let web = web_link(&text);
+        assert_eq!(web, format!("{WEB_PREFIX}{}", &text[PREFIX.len()..]));
+        assert_eq!(PairingLink::decode(&web).unwrap(), link());
+        assert_eq!(PairingLink::decode(&format!(" {web}\n")).unwrap(), link());
+        // Only the bmux site's pairing page: another page or host is refused.
+        for other in [
+            "https://bmux.dev/q#",
+            "https://evil.example/p#",
+            "http://bmux.dev/p#",
+        ] {
+            let body = &text[PREFIX.len()..];
+            assert!(PairingLink::decode(&format!("{other}{body}")).is_err());
+        }
+        assert_eq!(web_link("ssh://host"), "ssh://host");
     }
 
     #[test]

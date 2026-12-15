@@ -115,6 +115,31 @@ impl std::fmt::Debug for PairingRequest {
     }
 }
 
+/// What a pairing link names, read without dialing: what the app shows before
+/// it pairs through a link another app handed it. It carries the link, a
+/// secret, so `Debug` leaves that out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PairingLinkInfo {
+    /// The link in its `bmux-pair:` form (an https link is converted), for
+    /// [`PairedHostStore::start_pairing`].
+    pub link: String,
+    /// The host key (Iroh endpoint id) the link pins; `bmux remote pair`
+    /// prints its first 12 characters for comparison.
+    pub host_key: String,
+    /// The alias this device already saved that host under, if any.
+    pub saved_alias: Option<String>,
+}
+
+impl std::fmt::Debug for PairingLinkInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingLinkInfo")
+            .field("link", &"[redacted]")
+            .field("host_key", &self.host_key)
+            .field("saved_alias", &self.saved_alias)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PairingStatus {
@@ -279,6 +304,28 @@ impl PairedHostStore {
             .map_err(|error| store_error(&error))
     }
 
+    /// Read `link` (`bmux-pair:` or its https form) without dialing: the host
+    /// key it pins, and the alias that host is saved under here, if any.
+    ///
+    /// # Errors
+    /// Returns [`MobileCoreError::InvalidPairingLink`] for a malformed link.
+    pub fn inspect_link(&self, link: &str) -> Result<PairingLinkInfo> {
+        let (host_key, link) = paired_hosts::inspect_link(link)
+            .map_err(|error| MobileCoreError::InvalidPairingLink(format!("{error:#}")))?;
+        // An unreadable store only means no saved name to show.
+        let saved_alias = self.list().ok().and_then(|hosts| {
+            hosts
+                .into_iter()
+                .find(|host| host.host_key == host_key)
+                .map(|host| host.alias)
+        });
+        Ok(PairingLinkInfo {
+            link,
+            host_key,
+            saved_alias,
+        })
+    }
+
     /// Start pairing through `request.link`. Pairing runs in the background:
     /// read its progress with [`Self::pairing_state`]. A pairing already in
     /// progress is cancelled first; one device pairs with one host at a time.
@@ -427,6 +474,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn debug_never_shows_an_inspected_link() {
+        let info = PairingLinkInfo {
+            link: "bmux-pair:secretsecret".into(),
+            host_key: "abc".into(),
+            saved_alias: Some("desk".into()),
+        };
+        let shown = format!("{info:?}");
+        assert!(!shown.contains("secretsecret"), "{shown}");
+        assert!(shown.contains("abc") && shown.contains("desk"));
+    }
+
+    #[test]
     fn debug_never_shows_the_pairing_link() {
         let request = PairingRequest {
             link: "bmux-pair:secretsecret".into(),
@@ -473,6 +532,13 @@ mod tests {
                     Err(MobileCoreError::InvalidPairingLink(_))
                 ),
                 "{link:?} must be rejected"
+            );
+            assert!(
+                matches!(
+                    store.inspect_link(link),
+                    Err(MobileCoreError::InvalidPairingLink(_))
+                ),
+                "{link:?} must not inspect"
             );
         }
         assert!(matches!(

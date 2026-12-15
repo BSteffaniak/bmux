@@ -29,5 +29,6 @@ pub use native_view::{
     NativeViewSnapshot, NativeViewStatus,
 };
 pub use paired_host::{
-    PairedHost, PairedHostRole, PairedHostStore, PairingRequest, PairingState, PairingStatus,
+    PairedHost, PairedHostRole, PairedHostStore, PairingLinkInfo, PairingRequest, PairingState,
+    PairingStatus,
 };

@@ -6,7 +6,7 @@
 
 use bmux_mobile_core::{
     ConnectionManager, ConnectionRequest, ConnectionState, ConnectionStatus, MobileCoreError,
-    PairedHost, PairedHostRole, PairingRequest, PairingState, PairingStatus,
+    PairedHost, PairedHostRole, PairingLinkInfo, PairingRequest, PairingState, PairingStatus,
 };
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -81,6 +81,37 @@ pub struct PairedHostFfi {
     pub role: Option<PairedHostRoleFfi>,
     /// `direct` or `relay`, from the last connection.
     pub last_path: Option<String>,
+}
+
+/// What a pairing link names, read without dialing. `link` is the secret
+/// link itself (in its `bmux-pair:` form): pass it to `start_pairing`, and
+/// never log it.
+#[derive(Clone, uniffi::Record)]
+pub struct PairingLinkInfoFfi {
+    pub link: String,
+    /// The host key the link pins; `bmux remote pair` prints its first 12
+    /// characters.
+    pub host_key: String,
+    /// The alias this device already saved that host under, if any.
+    pub saved_alias: Option<String>,
+}
+
+impl std::fmt::Debug for PairingLinkInfoFfi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingLinkInfoFfi")
+            .field("link", &"[redacted]")
+            .field("host_key", &self.host_key)
+            .field("saved_alias", &self.saved_alias)
+            .finish()
+    }
+}
+
+fn map_pairing_link_info(value: PairingLinkInfo) -> PairingLinkInfoFfi {
+    PairingLinkInfoFfi {
+        link: value.link,
+        host_key: value.host_key,
+        saved_alias: value.saved_alias,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -254,6 +285,15 @@ impl MobileApi {
         self.lock_manager()?.forget_host(alias)
     }
 
+    /// Read a pairing link (`bmux-pair:` or its https form) without dialing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MobileCoreError::InvalidPairingLink`] for a malformed link.
+    pub fn inspect_pairing_link(&self, link: &str) -> Result<PairingLinkInfo> {
+        self.lock_manager()?.inspect_pairing_link(link)
+    }
+
     /// Start pairing through a `bmux-pair:` link.
     ///
     /// # Errors
@@ -398,6 +438,23 @@ impl MobileApiFfi {
         self.inner.forget_host(&alias).map_err(MobileFfiError::from)
     }
 
+    /// Read a pairing link (`bmux-pair:` or its https form, as a scanned
+    /// code or another app hands it) without dialing: the host key it pins,
+    /// to show before pairing, and the link to pair with.
+    ///
+    /// # Errors
+    ///
+    /// Returns a mapped link validation error.
+    pub fn inspect_pairing_link(
+        &self,
+        link: String,
+    ) -> std::result::Result<PairingLinkInfoFfi, MobileFfiError> {
+        self.inner
+            .inspect_pairing_link(&link)
+            .map(map_pairing_link_info)
+            .map_err(MobileFfiError::from)
+    }
+
     /// Start pairing through the `bmux-pair:` link `bmux remote pair` printed
     /// on the host. Poll [`Self::pairing_state`] for the phrase and outcome.
     ///
@@ -499,6 +556,10 @@ mod tests {
         let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary storage root");
         let api = MobileApiFfi::new(root.path().to_string_lossy().into_owned());
         assert!(api.list_hosts().expect("list saved hosts").is_empty());
+        assert!(matches!(
+            api.inspect_pairing_link("https://bmux.dev/p#zzzz".into()),
+            Err(MobileFfiError::InvalidPairingLink(_))
+        ));
         assert!(matches!(
             api.start_pairing("ssh://ops@prod:22".into(), None, "phone".into()),
             Err(MobileFfiError::InvalidPairingLink(_))
