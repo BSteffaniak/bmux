@@ -64,10 +64,8 @@ fn snapshot(bterm_snapshot: &[u8]) -> Result<bmux_toml::Value> {
     )?;
     // Reading plugin artifacts is distinct from sharing their writable state.
     let config: BmuxConfig = bmux_toml::from_value(value.clone())?;
-    let roots = super::super::plugin_runtime::resolve_plugin_search_paths(
-        &config,
-        &ConfigPaths::default(),
-    );
+    let roots =
+        super::super::plugin_runtime::resolve_plugin_search_paths(&config, &ConfigPaths::default());
     snapshot_value(value, roots)
 }
 
