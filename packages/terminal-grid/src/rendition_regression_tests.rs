@@ -115,6 +115,54 @@ fn omitted_scroll_region_bottom_defaults_to_last_row() {
     }
 }
 
+/// A new size resets the scroll margins to the whole screen, as xterm and tmux do, whether the
+/// terminal shrinks or grows.
+#[test]
+fn resize_resets_scroll_margins_to_the_whole_screen() {
+    for (cols, rows) in [(12, 6), (12, 3), (20, 4)] {
+        let mut stream = TerminalGridStream::new(12, 4, GridLimits::default()).unwrap();
+        stream.process(b"\x1b[2;3r");
+        stream.resize(cols, rows).unwrap();
+        assert_eq!(stream.grid().scroll_region(), None, "{cols}x{rows}");
+    }
+}
+
+/// fb-22: Claude Code sets a full-screen region (`CSI r`) and repaints with cursor-down moves.
+/// After the terminal shrank and grew back, the region still ended at the small size's last
+/// row, so every row below it was written onto that row and the rest of the screen stayed
+/// blank.
+#[test]
+fn cursor_down_repaint_after_a_shrink_and_grow_reaches_the_last_row() {
+    for alternate in [false, true] {
+        let mut stream = TerminalGridStream::new(20, 10, GridLimits::default()).unwrap();
+        if alternate {
+            stream.process(b"\x1b[?1049h");
+        }
+        stream.process(b"\x1b[r");
+        stream.resize(20, 5).unwrap();
+        stream.resize(20, 10).unwrap();
+        stream.process(b"\x1b[H");
+        for _ in 1..10 {
+            stream.process(b"\x1b[2K\r\x1b[1B");
+        }
+        stream.process(b"\x1b[2KFOOTER");
+        let snapshot = stream.grid().snapshot(0, 10);
+        let row = |index: usize| -> String {
+            snapshot.rows[index]
+                .runs
+                .iter()
+                .map(|run| run.text.as_str())
+                .collect()
+        };
+        assert_eq!(
+            row(9).trim_end(),
+            "FOOTER",
+            "alternate={alternate}: the repaint reaches the last row"
+        );
+        assert_eq!(row(4).trim_end(), "", "alternate={alternate}");
+    }
+}
+
 #[test]
 fn private_and_subparameter_cursor_commands_do_not_mutate_the_screen() {
     let mut stream = TerminalGridStream::new(20, 2, GridLimits::default()).unwrap();

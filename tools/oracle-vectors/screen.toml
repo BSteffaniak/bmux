@@ -250,3 +250,45 @@ name = "cursor_down_stops_at_scroll_region_bottom"
 cols = 8
 rows = 6
 input = '\x1b[2;4r\x1b[3;3H\x1b[9BX\x1b[9AY'
+
+# fb-22: scroll margins set at one size must not outlive a resize. xterm and tmux reset them
+# to the whole screen, so cursor-down moves after the resize reach the new last row.
+[[scenario]]
+name = "full_screen_region_resets_when_the_terminal_grows"
+cols = 10
+rows = 4
+input = '\x1b[r'
+resize = { cols = 10, rows = 8 }
+tail = '\x1b[H\x1b[20BLAST'
+
+[[scenario]]
+name = "partial_region_resets_when_the_terminal_grows"
+cols = 10
+rows = 6
+input = '\x1b[2;4r'
+resize = { cols = 10, rows = 9 }
+tail = '\x1b[3;1H\x1b[20BLAST'
+
+[[scenario]]
+name = "partial_region_resets_when_the_terminal_shrinks"
+cols = 10
+rows = 8
+input = '\x1b[2;7r'
+resize = { cols = 10, rows = 5 }
+tail = '\x1b[3;1H\x1b[20BLAST'
+
+[[scenario]]
+name = "alternate_screen_region_resets_when_the_terminal_grows"
+cols = 12
+rows = 4
+input = '\x1b[?1049h\x1b[r'
+resize = { cols = 12, rows = 7 }
+tail = '\x1b[H\x1b[2K\r\x1b[1B\x1b[2K\r\x1b[1B\x1b[2K\r\x1b[1B\x1b[2K\r\x1b[1B\x1b[2K\r\x1b[1B\x1b[2K\r\x1b[1B\x1b[2KFOOTER'
+
+[[scenario]]
+name = "linefeed_scrolls_the_whole_screen_after_a_resize"
+cols = 10
+rows = 4
+input = '\x1b[1;2r'
+resize = { cols = 10, rows = 6 }
+tail = 'top\x1b[6;1Hend\r\nscrolled'

@@ -1707,11 +1707,11 @@ impl TerminalGrid {
         self.pending_wrap = false;
         self.evict_excess_history();
         self.alt_rows.resize_with(height, PhysicalRow::new);
-        self.scroll_region = self.scroll_region.and_then(|(top, bottom)| {
-            let clamped_top = top.min(height.saturating_sub(1));
-            let clamped_bottom = bottom.min(height.saturating_sub(1));
-            (clamped_top < clamped_bottom).then_some((clamped_top, clamped_bottom))
-        });
+        // A new size resets the scroll margins to the whole screen, as xterm and tmux do. Kept
+        // (even clamped), margins set at the old size outlive it: after a shrink and a grow, a
+        // full-screen region (`CSI r`) still ended at the small size's last row, so a program
+        // repainting with cursor-down moves (Claude Code) piled every row below it onto that row.
+        self.scroll_region = None;
         for row in &mut self.alt_rows {
             row.truncate(width);
             row.set_wrapped(false);

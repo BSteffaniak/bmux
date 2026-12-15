@@ -58,6 +58,16 @@ const STATE_FIELDS: &[StateField] = &[
     ("mouse_all_flag", |s| flag(s.protocol.mouse_any_motion)),
     ("mouse_sgr_flag", |s| flag(s.protocol.mouse_sgr)),
     ("mouse_utf8_flag", |s| flag(s.protocol.mouse_utf8)),
+    // The scroll margins, whole screen when bmux holds no region. Compared after every
+    // scenario, resizes included (fb-22: margins outlived a resize).
+    ("scroll_region_upper", |s| {
+        s.scroll_region.map_or(0, |region| region.top).to_string()
+    }),
+    ("scroll_region_lower", |s| {
+        s.scroll_region
+            .map_or(s.height.saturating_sub(1), |region| region.bottom)
+            .to_string()
+    }),
 ];
 
 fn flag(on: bool) -> String {
