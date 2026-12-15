@@ -384,6 +384,46 @@ fn first_mapping_here(image: &Path) -> std::result::Result<bool, String> {
         .insert((metadata.dev(), metadata.ino())))
 }
 
+/// Refuse a native library that a user other than this one (or root) owns or
+/// could replace: one in a group/world-writable directory, or itself writable
+/// by others. Loading it would run their code as this user. A sticky
+/// directory (others may add files, not replace this user's) is acceptable,
+/// and group write only for this user's own primary group, which is private
+/// under the common user-private-group layout.
+#[cfg(unix)]
+fn ensure_artifact_not_replaceable(source: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: geteuid and getegid have no preconditions and cannot fail.
+    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let protected = |metadata: &std::fs::Metadata, directory: bool| {
+        let mode = metadata.mode();
+        let sticky = directory && mode & 0o1000 != 0;
+        (metadata.uid() == user || metadata.uid() == 0)
+            && (mode & 0o002 == 0 || sticky)
+            && (mode & 0o020 == 0 || metadata.gid() == group || sticky)
+    };
+    let canonical = source.canonicalize()?;
+    let file = std::fs::metadata(&canonical)?;
+    let parent = canonical.parent().map(std::fs::metadata).transpose()?;
+    if protected(&file, false)
+        && parent
+            .as_ref()
+            .is_some_and(|parent| protected(parent, true))
+    {
+        return Ok(());
+    }
+    Err(failure(format!(
+        "refusing plugin library {}: it must be owned by this user or root and not writable by other users",
+        canonical.display()
+    )))
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // Matches the Unix check's signature.
+const fn ensure_artifact_not_replaceable(_source: &Path) -> Result<()> {
+    Ok(())
+}
+
 /// Copy `source` to the new read-only file `destination`, returning the
 /// SHA-256 of the bytes copied.
 fn copy_private(source: &Path, destination: &Path) -> Result<String> {
@@ -638,6 +678,7 @@ impl DefinitionArtifact {
                 .manifest
                 .resolve_entry_path(base)
                 .ok_or_else(|| failure("selected native artifact has no entry path"))?;
+            ensure_artifact_not_replaceable(&source)?;
             let (private, digest) = PrivateArtifact::retain(&source)?;
             observed_identity.push_str(&digest);
             selected.validate_artifact_identity(&observed_identity)?;
@@ -4190,6 +4231,34 @@ mod tests {
                 if plugin_id == "example.net" && reason == "opens host sockets directly"
         ));
         assert!(refuse_bundled_only("example.any", None).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn libraries_other_users_could_replace_are_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let set = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let private = root.path().join("private");
+        let shared = root.path().join("shared");
+        let sticky = root.path().join("sticky");
+        for directory in [&private, &shared, &sticky] {
+            std::fs::create_dir(directory).unwrap();
+            std::fs::write(directory.join("libplugin.so"), b"x").unwrap();
+            set(&directory.join("libplugin.so"), 0o644);
+        }
+        set(&private, 0o755);
+        set(&shared, 0o777);
+        set(&sticky, 0o1777);
+        assert!(ensure_artifact_not_replaceable(&private.join("libplugin.so")).is_ok());
+        assert!(ensure_artifact_not_replaceable(&sticky.join("libplugin.so")).is_ok());
+        assert!(ensure_artifact_not_replaceable(&shared.join("libplugin.so")).is_err());
+        set(&private.join("libplugin.so"), 0o666);
+        assert!(ensure_artifact_not_replaceable(&private.join("libplugin.so")).is_err());
+        set(&shared, 0o755);
+        set(&sticky, 0o755);
     }
 
     /// A process loads an artifact from a retained image the digest cache

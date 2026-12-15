@@ -2302,7 +2302,7 @@ pub(super) fn register_plugin_service_handlers(
             bmux_plugin_sdk::ProviderId::Host => true,
         })
         .collect::<Vec<_>>();
-    let plugin_search_roots = resolve_plugin_search_paths(config, paths)?
+    let plugin_search_roots = resolve_plugin_search_paths(config, paths)
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect::<Vec<_>>();

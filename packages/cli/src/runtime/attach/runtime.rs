@@ -12569,7 +12569,7 @@ pub fn copy_text_with_clipboard_plugin(text: &str) -> Result<()> {
         .into_keys()
         .map(|entry| entry.to_string())
         .collect::<Vec<_>>();
-    let plugin_search_roots = resolve_plugin_search_paths(&config, &paths)?
+    let plugin_search_roots = resolve_plugin_search_paths(&config, &paths)
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect::<Vec<_>>();

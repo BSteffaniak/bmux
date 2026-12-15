@@ -67,7 +67,7 @@ fn snapshot(bterm_snapshot: &[u8]) -> Result<bmux_toml::Value> {
     let roots = super::super::plugin_runtime::resolve_plugin_search_paths(
         &config,
         &ConfigPaths::default(),
-    )?;
+    );
     snapshot_value(value, roots)
 }
 

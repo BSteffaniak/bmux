@@ -518,7 +518,7 @@ fn execution_owner<'a>(
 pub fn scan_available_plugins(config: &BmuxConfig, paths: &ConfigPaths) -> Result<PluginRegistry> {
     let total_started = Instant::now();
     let workspace_bundled_root = workspace_bundled_plugin_root();
-    let search_paths = resolve_plugin_search_paths(config, paths)?;
+    let search_paths = resolve_plugin_search_paths(config, paths);
     let search_root_count = search_paths.len();
     let discover_started = Instant::now();
     let reports = bmux_plugin::discover_plugin_manifests_in_roots(&search_paths)?;
@@ -827,7 +827,7 @@ pub(super) fn build_runtime_command_state(
         .map(ToString::to_string)
         .collect::<Vec<_>>();
     let available_services = available_service_descriptors(&config, &registry)?;
-    let plugin_search_roots = resolve_plugin_search_paths(&config, &paths)?
+    let plugin_search_roots = resolve_plugin_search_paths(&config, &paths)
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
@@ -875,7 +875,7 @@ fn emit_plugin_runtime_phase_timing(payload: &serde_json::Value) {
 pub(super) fn resolve_plugin_search_paths(
     config: &BmuxConfig,
     paths: &ConfigPaths,
-) -> Result<Vec<PathBuf>> {
+) -> Vec<PathBuf> {
     let mut resolved = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
 
@@ -890,20 +890,21 @@ pub(super) fn resolve_plugin_search_paths(
         resolved.push(user_plugins);
     }
 
+    // A relative search path is relative to the configuration directory, as
+    // other configured paths are, never to wherever bmux happens to start:
+    // a checked-out repository's `plugins/` must not become loadable code.
     for search_path in &config.plugins.search_paths {
         let absolute = if search_path.is_absolute() {
             search_path.clone()
         } else {
-            std::env::current_dir()
-                .context("failed resolving current directory for plugin search path")?
-                .join(search_path)
+            paths.config_dir.join(search_path)
         };
         if seen.insert(absolute.clone()) {
             resolved.push(absolute);
         }
     }
 
-    Ok(resolved)
+    resolved
 }
 
 /// Look up the `accepts_repeat` flag for a plugin command through the
@@ -1600,7 +1601,7 @@ pub(super) fn managed_companion_caller(
         .iter()
         .map(|plugin| plugin.declaration.id.as_str().to_owned())
         .collect();
-    let roots = resolve_plugin_search_paths(config, paths)?
+    let roots = resolve_plugin_search_paths(config, paths)
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
@@ -1838,13 +1839,9 @@ fn install_typed_service_registry(
         .map(|plugin| plugin.declaration.id.as_str().to_string())
         .collect::<Vec<_>>();
     let search_roots = resolve_plugin_search_paths(config, paths)
-        .map(|paths| {
-            paths
-                .into_iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
     let host_metadata = plugin_host_metadata();
     let host_connection = bmux_plugin_sdk::HostConnectionInfo {
         config_dir: paths.config_dir.to_string_lossy().into_owned(),
@@ -2058,7 +2055,7 @@ pub(super) async fn activate_loaded_plugins(
         data_dir: paths.data_dir.to_string_lossy().into_owned(),
         state_dir: paths.state_dir.to_string_lossy().into_owned(),
     };
-    let plugin_search_roots = resolve_plugin_search_paths(config, paths)?
+    let plugin_search_roots = resolve_plugin_search_paths(config, paths)
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
@@ -2243,7 +2240,7 @@ pub(super) async fn deactivate_loaded_plugins(
         data_dir: paths.data_dir.to_string_lossy().into_owned(),
         state_dir: paths.state_dir.to_string_lossy().into_owned(),
     };
-    let plugin_search_roots = resolve_plugin_search_paths(config, paths)?
+    let plugin_search_roots = resolve_plugin_search_paths(config, paths)
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
