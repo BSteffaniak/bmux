@@ -58,63 +58,59 @@ impl std::fmt::Debug for SourcePaths {
 impl SourcePaths {
     #[cfg(test)]
     fn sources(&self, cwd: &Path) -> Vec<ConfigSource> {
-        [
-            (&self.base, false),
-            (&self.primary, false),
-            (&self.state, false),
-            (&self.environment, true),
-            (&self.cli, true),
-        ]
-        .into_iter()
-        .filter_map(|(path, required)| {
-            path.as_ref().map(|path| ConfigSource {
-                path: absolute(cwd, path),
-                required,
-            })
-        })
-        .chain(self.local.iter().map(|path| ConfigSource {
+        let source = |path: &PathBuf, required| ConfigSource {
             path: absolute(cwd, path),
-            required: false,
-        }))
-        .collect()
+            required,
+        };
+        [&self.base, &self.primary, &self.state]
+            .into_iter()
+            .flatten()
+            .map(|path| source(path, false))
+            .chain(self.local.iter().map(|path| source(path, false)))
+            .chain(
+                [&self.environment, &self.cli]
+                    .into_iter()
+                    .flatten()
+                    .map(|path| source(path, true)),
+            )
+            .collect()
     }
 
+    /// Capture in precedence order: base < primary < state < local (project)
+    /// documents < environment < inline environment < CLI. A project file is
+    /// below every source the user chose for this launch, and is restricted by
+    /// [`restrict_local_document`].
     fn capture(&self, cwd: &Path, local: Option<ConfigFamily>) -> Result<ConfigFamily> {
         use bmux_config::{ConfigLayer, ConfigRequirement};
-        let mut layers = Vec::new();
-        for (name, path, required) in [
-            ("base", &self.base, false),
-            ("primary", &self.primary, false),
-            ("state", &self.state, false),
-            ("environment", &self.environment, true),
+        let file = |path: &PathBuf, required: bool| ConfigLayer::File {
+            path: absolute(cwd, path),
+            requirement: if required {
+                ConfigRequirement::Required
+            } else {
+                ConfigRequirement::Optional
+            },
+        };
+        let mut lower = Vec::new();
+        for (name, path) in [
+            ("base", &self.base),
+            ("primary", &self.primary),
+            ("state", &self.state),
         ] {
             if let Some(path) = path {
-                layers.push((
-                    name.to_owned(),
-                    ConfigLayer::File {
-                        path: absolute(cwd, path),
-                        requirement: if required {
-                            ConfigRequirement::Required
-                        } else {
-                            ConfigRequirement::Optional
-                        },
-                    },
-                ));
+                lower.push((name.to_owned(), file(path, false)));
             }
         }
+        let mut upper = Vec::new();
+        if let Some(path) = &self.environment {
+            upper.push(("environment".to_owned(), file(path, true)));
+        }
         if let Some(text) = &self.inline {
-            layers.push(("environment-inline".into(), ConfigLayer::Text(text.clone())));
+            upper.push(("environment-inline".into(), ConfigLayer::Text(text.clone())));
         }
         if let Some(path) = &self.cli {
-            layers.push((
-                "cli".into(),
-                ConfigLayer::File {
-                    path: absolute(cwd, path),
-                    requirement: ConfigRequirement::Required,
-                },
-            ));
+            upper.push(("cli".into(), file(path, true)));
         }
-        let mut family = ConfigFamily::capture_layers(layers, cwd.to_owned(), BTreeMap::new())?;
+        let mut family = ConfigFamily::capture_layers(lower, cwd.to_owned(), BTreeMap::new())?;
         let ordinary = family.documents.len();
         if let Some(local) = local {
             family.documents.extend(local.documents);
@@ -133,9 +129,167 @@ impl SourcePaths {
         }
         for document in &mut family.documents[ordinary..] {
             document.local = true;
+            if let Some(value) = &mut document.value {
+                restrict_local_document(value);
+            }
+        }
+        if !upper.is_empty() {
+            family.documents.extend(
+                ConfigFamily::capture_layers(upper, cwd.to_owned(), BTreeMap::new())?.documents,
+            );
         }
         Ok(family)
     }
+}
+
+/// Keys a project's `bterm.toml`/`bmux.toml` found above the working
+/// directory (`--config-scope`) may not set: what runs (the shell, plugins
+/// and their search paths), what listens or connects (web, presenter web,
+/// kiosk, connections), and theme code. Theme selection stays available.
+const LOCAL_DENIED_KEYS: &[&[&str]] = &[
+    &["general", "default_shell"],
+    &["web"],
+    &["presenter", "web"],
+    &["kiosk"],
+    &["connections"],
+    &["plugins", "enabled"],
+    &["plugins", "disabled"],
+    &["plugins", "search_paths"],
+    &["plugins", "sources"],
+    &["plugins", "routing"],
+    &["plugins", "settings", "bmux.theme", "persistence"],
+    &["plugins", "settings", "bmux.theme", "theme_settings"],
+    &[
+        "plugins",
+        "settings",
+        "bmux.theme",
+        "components",
+        "*",
+        "script",
+    ],
+    &[
+        "plugins",
+        "settings",
+        "bmux.theme",
+        "components",
+        "*",
+        "script-access",
+    ],
+    &[
+        "plugins",
+        "settings",
+        "bmux.theme",
+        "components",
+        "*",
+        "script_access",
+    ],
+    &[
+        "plugins",
+        "settings",
+        "bmux.theme",
+        "components",
+        "*",
+        "script-instance",
+    ],
+    &[
+        "plugins",
+        "settings",
+        "bmux.theme",
+        "components",
+        "*",
+        "script_instance",
+    ],
+    &[
+        "plugins",
+        "settings",
+        "bmux.theme",
+        "components",
+        "*",
+        "entrypoint",
+    ],
+    &[
+        "plugins",
+        "settings",
+        "bmux.theme",
+        "components",
+        "*",
+        "visual-adapters",
+    ],
+    &[
+        "plugins",
+        "settings",
+        "bmux.theme",
+        "components",
+        "*",
+        "visual_adapters",
+    ],
+];
+
+/// Restrict an untrusted local document before it is merged:
+/// - remove [`LOCAL_DENIED_KEYS`], and every plugin's settings except the
+///   theme plugin's (whose selection keys remain);
+/// - drop `[bmux.scopes.all]` (a project addresses scopes by name);
+/// - keep only `pane`/`new-pane` in a self-declared `bmux.config.default_scope`,
+///   so a project file cannot widen itself to every scope.
+fn restrict_local_document(value: &mut bmux_toml::Value) {
+    let denied: Vec<Vec<String>> = LOCAL_DENIED_KEYS
+        .iter()
+        .map(|path| path.iter().map(|segment| (*segment).to_owned()).collect())
+        .collect();
+    let restrict_plugin_settings = |value: &mut bmux_toml::Value| {
+        if let Some(settings) = value
+            .get_mut("plugins")
+            .and_then(|plugins| plugins.get_mut("settings"))
+            .and_then(bmux_toml::Value::as_table_mut)
+        {
+            settings.retain(|plugin, _| plugin == "bmux.theme");
+        }
+    };
+    restrict_plugin_settings(value);
+    let Some(bmux) = value
+        .get_mut("bmux")
+        .and_then(bmux_toml::Value::as_table_mut)
+    else {
+        bmux_config::strip_local_document_keys(value, &denied);
+        return;
+    };
+    if let Some(scopes) = bmux
+        .get_mut("scopes")
+        .and_then(bmux_toml::Value::as_table_mut)
+    {
+        scopes.retain(|scope, _| normalize_scope(scope) != "all");
+        for scope in scopes.values_mut() {
+            if let Some(config) = scope.get_mut("config") {
+                restrict_plugin_settings(config);
+            }
+        }
+    }
+    if let Some(metadata) = bmux
+        .get_mut("config")
+        .and_then(bmux_toml::Value::as_table_mut)
+        && let Some(default_scope) = metadata.get_mut("default_scope")
+    {
+        let allowed = |scope: &bmux_toml::Value| {
+            scope
+                .as_str()
+                .is_some_and(|scope| matches!(normalize_scope(scope).as_str(), "pane" | "new-pane"))
+        };
+        let kept: Vec<bmux_toml::Value> = match &*default_scope {
+            bmux_toml::Value::Array(scopes) => scopes
+                .iter()
+                .filter(|scope| allowed(scope))
+                .cloned()
+                .collect(),
+            scope if allowed(scope) => vec![scope.clone()],
+            _ => Vec::new(),
+        };
+        *default_scope = bmux_toml::Value::Array(kept);
+    }
+    bmux_config::strip_local_document_keys(value, &denied);
+}
+
+fn normalize_scope(scope: &str) -> String {
+    scope.trim().to_ascii_lowercase().replace('_', "-")
 }
 
 /// Inputs to discovery, distinct from the captured files used for resolution.

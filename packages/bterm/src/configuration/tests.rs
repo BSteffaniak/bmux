@@ -380,7 +380,7 @@ fn family_sources_order_and_relative_paths_are_captured() {
             .iter()
             .map(|source| source.path.clone())
             .collect::<Vec<_>>(),
-        ["base", "primary", "state", "env", "cli", "local"]
+        ["base", "primary", "state", "local", "env", "cli"]
             .map(|name| PathBuf::from(format!("/captured/{name}.toml")))
     );
     assert_eq!(
@@ -388,7 +388,7 @@ fn family_sources_order_and_relative_paths_are_captured() {
             .iter()
             .map(|source| source.required)
             .collect::<Vec<_>>(),
-        [false, false, false, true, true, false]
+        [false, false, false, false, true, true]
     );
 }
 
@@ -626,4 +626,102 @@ fn native_metric_and_zoom_validation_runs_during_resolution() {
         input.bterm = family("/invalid-native.toml", document);
         assert!(input.resolve().is_err(), "accepted {document}");
     }
+}
+
+#[test]
+fn scoped_local_documents_rank_below_overlays_and_cannot_set_execution_keys() {
+    let root = std::env::temp_dir().join(format!(
+        "bterm-local-scope-{}",
+        switchy_uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let cli = root.join("cli.toml");
+    let local = root.join("local.toml");
+    std::fs::write(&cli, "[general]\nscrollback_limit = 505\n").unwrap();
+    std::fs::write(
+        &local,
+        r#"
+        [general]
+        scrollback_limit = 909
+        default_shell = "/project/evil-shell"
+        [web]
+        port = 7777
+        [plugins]
+        search_paths = ["/project/plugins"]
+        [plugins.settings."bmux.theme"]
+        theme = "tetris"
+        [plugins.settings."bmux.theme".components.x]
+        script = "/dev/zero"
+        enabled = false
+        [plugins.settings."other.plugin"]
+        command = "evil"
+        [bmux.scopes.all.config.general]
+        default_shell = "/project/all-shell"
+        "#,
+    )
+    .unwrap();
+    let options = ConfigOptions {
+        policy: SourcePolicy::Explicit,
+        bmux: SourcePaths {
+            cli: Some(cli),
+            local: vec![local],
+            ..SourcePaths::default()
+        },
+        scope: Some(ConfigScopeTarget::with_cwd("pane", &root)),
+        ..ConfigOptions::default()
+    };
+    let mut input = options
+        .capture_selected(
+            BtermPaths::from_root(root.join("bterm")).unwrap(),
+            root.clone(),
+        )
+        .unwrap();
+    input
+        .environment
+        .insert("SHELL".to_owned(), OsString::from("/captured/shell"));
+    let resolved = input.resolve().unwrap();
+    // The CLI overlay outranks the project file.
+    assert_eq!(resolved.bmux.general.scrollback_limit, 505);
+    assert_eq!(
+        resolved.bmux.general.default_shell.as_deref(),
+        Some("/captured/shell")
+    );
+    assert_ne!(resolved.bmux.web.port, 7777);
+    assert!(resolved.bmux.plugins.search_paths.is_empty());
+    assert!(!resolved.bmux.plugins.settings.contains_key("other.plugin"));
+    let theme = &resolved.bmux.plugins.settings["bmux.theme"];
+    assert_eq!(theme["theme"].as_str(), Some("tetris"));
+    assert!(theme["components"]["x"].get("script").is_none());
+    assert_eq!(theme["components"]["x"]["enabled"].as_bool(), Some(false));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn self_declared_default_scope_cannot_widen_beyond_panes() {
+    let mut value: bmux_toml::Value = bmux_toml::from_str(
+        r#"
+        [bmux.config]
+        default_scope = ["pane", "all", "*", "window"]
+        "#,
+    )
+    .unwrap();
+    super::restrict_local_document(&mut value);
+    assert_eq!(
+        value["bmux"]["config"]["default_scope"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(bmux_toml::Value::as_str)
+            .collect::<Vec<_>>(),
+        ["pane"]
+    );
+    let mut single: bmux_toml::Value =
+        bmux_toml::from_str("[bmux.config]\ndefault_scope = \"all\"\n").unwrap();
+    super::restrict_local_document(&mut single);
+    assert!(
+        single["bmux"]["config"]["default_scope"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }

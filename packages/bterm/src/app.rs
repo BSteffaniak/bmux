@@ -126,7 +126,9 @@ pub struct Arguments {
     pub bmux_config: Option<PathBuf> [.long()],
     /// Do not discover the host BMUX configuration family.
     pub no_bmux_config: bool [.long()],
-    /// Resolve scoped/project configuration for this target kind.
+    /// Resolve scoped/project configuration for this target kind. Project files rank
+    /// below environment and --config overlays and cannot set the shell, plugins,
+    /// network services or theme scripts.
     pub config_scope: Option<String> [.long()],
     /// Select a composition profile using the existing BMUX resolver.
     pub config_profile: Option<String> [.long()],
