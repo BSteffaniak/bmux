@@ -820,19 +820,23 @@ impl Perform for ProtocolPerformer<'_> {
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
-        if !ignore && is_soft_reset(params, intermediates, action) {
-            *self.protocol = ProtocolState {
-                pointer_shapes: self.protocol.pointer_shapes,
-                keyboard_modes: self.protocol.keyboard_modes,
-                ..ProtocolState::default()
-            };
-            return;
-        }
-        if !ignore && let Some(request) = keyboard_mode_request(params, intermediates, action) {
-            self.protocol
-                .keyboard_modes
-                .apply(*self.alternate_screen, request);
-            return;
+        // Soft resets and keyboard mode requests both carry an intermediate: the common
+        // sequences (SGR, cursor moves) skip both checks.
+        if !ignore && !intermediates.is_empty() {
+            if is_soft_reset(params, intermediates, action) {
+                *self.protocol = ProtocolState {
+                    pointer_shapes: self.protocol.pointer_shapes,
+                    keyboard_modes: self.protocol.keyboard_modes,
+                    ..ProtocolState::default()
+                };
+                return;
+            }
+            if let Some(request) = keyboard_mode_request(params, intermediates, action) {
+                self.protocol
+                    .keyboard_modes
+                    .apply(*self.alternate_screen, request);
+                return;
+            }
         }
         if ignore || intermediates != *b"?" || !matches!(action, 'h' | 'l') {
             return;
@@ -1167,13 +1171,17 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
         reason = "single CSI dispatcher keeps terminal escape handling in one explicit state-machine branch"
     )]
     fn apply_csi(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
-        if !ignore && is_soft_reset(params, intermediates, action) {
-            self.grid.soft_reset();
-            return;
-        }
-        if !ignore && let Some(request) = keyboard_mode_request(params, intermediates, action) {
-            self.grid.apply_keyboard_mode(request);
-            return;
+        // Soft resets and keyboard mode requests both carry an intermediate: the common
+        // sequences (SGR, cursor moves) skip both checks.
+        if !ignore && !intermediates.is_empty() {
+            if is_soft_reset(params, intermediates, action) {
+                self.grid.soft_reset();
+                return;
+            }
+            if let Some(request) = keyboard_mode_request(params, intermediates, action) {
+                self.grid.apply_keyboard_mode(request);
+                return;
+            }
         }
         if ignore
             || !(intermediates.is_empty() || matches!(action, 'h' | 'l') && intermediates == b"?")
