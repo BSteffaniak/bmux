@@ -303,6 +303,8 @@ private fun KeyButton(label: String, onClick: () -> Unit) {
  * terminal's current text under the `BmuxScreen` tag (scripts/android.sh screen-text),
  * and `-a io.bmux.android.SET_FONT --ef size N` zooms as a pinch would
  * (scripts/android.sh font N): neither is reachable by touch alone in an emulator.
+ * Only senders holding DUMP may send them: the shell (`adb`) and the system, never another
+ * app, so no app on the phone can read the terminal's text this way.
  */
 @Composable
 private fun ScreenTextDump(terminal: NativeTerminalViewFfi) {
@@ -322,7 +324,15 @@ private fun ScreenTextDump(terminal: NativeTerminalViewFfi) {
             }
         }
         val filter = IntentFilter(DUMP_SCREEN_ACTION).apply { addAction(SET_FONT_ACTION) }
-        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        // Exported, for the shell's broadcasts, but only to senders holding DUMP.
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            filter,
+            android.Manifest.permission.DUMP,
+            null,
+            ContextCompat.RECEIVER_EXPORTED,
+        )
         onDispose { context.unregisterReceiver(receiver) }
     }
 }
