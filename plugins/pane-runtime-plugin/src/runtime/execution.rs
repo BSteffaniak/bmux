@@ -22,48 +22,6 @@ pub(crate) type Authorization =
 
 type SpawnAuthorization = Arc<dyn Fn() -> Authorization + Send + Sync>;
 
-/// How many of its latest size changes a terminal remembers, for the warning logged when its
-/// grid is found at another size (see `reconcile_grid_with_terminal`).
-const RESIZE_HISTORY: usize = 16;
-
-/// Which way a size reached a pane's terminal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ResizePath {
-    /// The pane's layout (a client's viewport, a split, a zoom), terminal and grid together.
-    Layout,
-    /// An execution client sizing an alternate-screen program.
-    Alternate,
-    /// A layout size committed through an ordered capture.
-    Ordered,
-    /// A size queued before the terminal opened, applied by the pane's input task.
-    Queued,
-    /// The grid brought to the size its terminal was found at.
-    ReconciledGrid,
-    /// The terminal, found out of step with its grid, brought back to the size asked for.
-    ReconciledTerminal,
-}
-
-/// What became of one size change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ResizeOutcome {
-    Applied,
-    /// A queued size a newer one replaced before it ran.
-    Superseded,
-    Failed(String),
-}
-
-/// One size change of a pane's terminal, as the warning about a terminal and grid that
-/// disagree lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ResizeNote {
-    /// The pane's geometry revision once the change was made.
-    pub(super) revision: u64,
-    pub(super) path: ResizePath,
-    pub(super) rows: u16,
-    pub(super) cols: u16,
-    pub(super) outcome: ResizeOutcome,
-}
-
 pub(super) struct ExecutionCapture {
     /// The pane's terminal session, once its leader has been spawned. Its lock is
     /// the control fence: leader exit, stops and retirement serialize on it.
@@ -94,8 +52,6 @@ pub(super) struct ExecutionCapture {
     pub(super) layout_size: Mutex<Option<(u16, u16)>>,
     pub(super) output_drained: AtomicBool,
     pub(super) geometry_revision: AtomicU64,
-    /// The terminal's latest size changes, oldest first.
-    resize_history: Mutex<std::collections::VecDeque<ResizeNote>>,
     pub(super) output_watermark: AtomicU64,
     pub(super) outcome: Mutex<(Option<u32>, Option<String>, Option<String>)>,
     changes: switchy_async::sync::watch::Sender<()>,
@@ -126,7 +82,6 @@ impl Default for ExecutionCapture {
             layout_size: Mutex::new(None),
             output_drained: AtomicBool::new(false),
             geometry_revision: AtomicU64::new(0),
-            resize_history: Mutex::new(std::collections::VecDeque::with_capacity(RESIZE_HISTORY)),
             output_watermark: AtomicU64::new(0),
             outcome: Mutex::new((None, None, None)),
             changes: switchy_async::sync::watch::channel(()).0,
@@ -149,96 +104,16 @@ impl ExecutionCapture {
             .lock()
             .map_err(|_| std::io::Error::other("geometry lock poisoned"))?;
         if *current != (rows, cols) {
-            self.note_resize(ResizePath::Queued, rows, cols, ResizeOutcome::Superseded);
             return Ok(false);
         }
-        let resized = self
-            .master
-            .lock()
-            .map_err(|_| std::io::Error::other("PTY master lock poisoned"))?
-            .as_ref()
-            .ok_or_else(|| std::io::Error::other("PTY master unavailable"))?
-            .resize(bmux_pty::PtySize { rows, cols })
-            .map_err(std::io::Error::other);
-        self.note_resize(
-            ResizePath::Queued,
-            rows,
-            cols,
-            resized.as_ref().map_or_else(
-                |error| ResizeOutcome::Failed(error.to_string()),
-                |()| ResizeOutcome::Applied,
-            ),
-        );
-        resized?;
-        Ok(true)
-    }
-
-    /// Remember a size change of the terminal, dropping the oldest beyond [`RESIZE_HISTORY`].
-    pub(super) fn note_resize(
-        &self,
-        path: ResizePath,
-        rows: u16,
-        cols: u16,
-        outcome: ResizeOutcome,
-    ) {
-        let Ok(mut history) = self.resize_history.lock() else {
-            return;
-        };
-        if history.len() == RESIZE_HISTORY {
-            history.pop_front();
-        }
-        history.push_back(ResizeNote {
-            revision: self.geometry_revision.load(Ordering::SeqCst),
-            path,
-            rows,
-            cols,
-            outcome,
-        });
-    }
-
-    /// The terminal's latest size changes, oldest first.
-    pub(super) fn resize_history(&self) -> Vec<ResizeNote> {
-        self.resize_history
-            .lock()
-            .map(|history| history.iter().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    /// Resize the open terminal alone (its grid already has the size).
-    pub(super) fn resize_terminal(&self, rows: u16, cols: u16) -> std::io::Result<()> {
         self.master
             .lock()
             .map_err(|_| std::io::Error::other("PTY master lock poisoned"))?
             .as_ref()
             .ok_or_else(|| std::io::Error::other("PTY master unavailable"))?
             .resize(bmux_pty::PtySize { rows, cols })
-            .map_err(std::io::Error::other)
-    }
-
-    /// The size the pane's terminal has now: `None` before it opens, or when it cannot say.
-    pub(super) fn terminal_size(&self) -> Option<bmux_pty::PtySize> {
-        self.master.lock().ok()?.as_ref()?.size().ok()
-    }
-
-    /// Whether a capture (durable or ordered) owns this terminal's geometry, which then
-    /// changes only in the capture's order.
-    pub(super) fn geometry_is_captured(&self) -> bool {
-        self.writer().ok().flatten().is_some()
-            || self
-                .durable_capture
-                .lock()
-                .is_ok_and(|capture| capture.is_some())
-    }
-
-    /// Tell the terminal's foreground job its window changed, so it draws everything again.
-    pub(super) fn notify_window_change(&self) -> std::io::Result<bool> {
-        let master = self
-            .master
-            .lock()
-            .map_err(|_| std::io::Error::other("PTY master lock poisoned"))?;
-        master
-            .as_ref()
-            .map_or(Ok(false), platform::notify_window_change)
+            .map_err(std::io::Error::other)?;
+        Ok(true)
     }
 
     pub(super) fn writer(&self) -> std::io::Result<Option<super::capture_writer::CaptureWriter>> {

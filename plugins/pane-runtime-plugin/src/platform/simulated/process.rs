@@ -47,31 +47,6 @@ pub(crate) fn stop_foreground_group(
     Ok(Some(true))
 }
 
-/// Tell the terminal's foreground job its window changed. `false` without a foreground group,
-/// when it has no running process, or on Windows, whose console programs learn their size from
-/// the console and have no such signal.
-pub(crate) fn notify_window_change(master: &bmux_pty::PtyMaster) -> io::Result<bool> {
-    if super::windows() {
-        return Ok(false);
-    }
-    let Some(group) = master
-        .foreground_process_group()
-        .and_then(|group| u32::try_from(group).ok())
-        .filter(|group| *group > 0)
-    else {
-        return Ok(false);
-    };
-    let running = simulator::snapshot()
-        .processes
-        .iter()
-        .any(|process| process.group == group && process.state == ProcessState::Running);
-    if !running {
-        return Ok(false);
-    }
-    switchy_pty::signal_group(group, Signal::WindowChange)?;
-    Ok(true)
-}
-
 /// Signal a pane's process group, or its process when it has no group.
 pub(crate) fn send_process_signal(
     process: &bmux_pane_runtime_state::PaneProcessIdentity,

@@ -53,10 +53,10 @@ pub(crate) mod host;
 
 pub(crate) use target::session;
 pub(crate) use target::{
-    baseline_shell, foreground_group_members, notify_window_change, path_is_usable_program,
-    process_directory, process_start_identity, program_name_is_on_path,
-    reset_child_process_priority, resolve_process_working_directory, send_process_signal,
-    stop_foreground_group, supports_cooperative_stop, wait_for_exit_without_reaping, watch_process,
+    baseline_shell, foreground_group_members, path_is_usable_program, process_directory,
+    process_start_identity, program_name_is_on_path, reset_child_process_priority,
+    resolve_process_working_directory, send_process_signal, stop_foreground_group,
+    supports_cooperative_stop, wait_for_exit_without_reaping, watch_process,
 };
 #[cfg(all(unix, test, not(feature = "simulator")))]
 pub(crate) use target::{

@@ -33,24 +33,6 @@ pub(crate) fn stop_foreground_group(
     Err(error)
 }
 
-/// Tell the terminal's foreground job its window changed, so it draws again for the size the
-/// terminal has. `false` without a foreground group, or when the group has no process left.
-pub(crate) fn notify_window_change(master: &bmux_pty::PtyMaster) -> io::Result<bool> {
-    let Some(group) = foreground_group(master) else {
-        return Ok(false);
-    };
-    // SAFETY: the caller holds the live PTY; the group comes from that PTY, never a cached
-    // numeric PID.
-    if unsafe { libc::kill(-group, libc::SIGWINCH) } == 0 {
-        return Ok(true);
-    }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
-        return Ok(false);
-    }
-    Err(error)
-}
-
 /// Reset a newly spawned pane child process back to normal OS scheduling and
 /// I/O priority so workloads inside panes do not inherit the server's elevated
 /// interactive priority.
