@@ -1661,7 +1661,7 @@ impl AttachWorker for BmuxWorker {
                     && let Some(uri) = self.link_under_pointer(viewport)
                 {
                     // The click opens the link; the pane never sees it.
-                    open_link(&uri);
+                    crate::links::open_link(&uri);
                     return Ok(());
                 }
                 self.drag = if phase == bmux_frontend_runtime::input::KeyPhase::Release {
@@ -1925,40 +1925,6 @@ const fn link_modifier(modifiers: bmux_frontend_runtime::input::Modifiers) -> bo
         modifiers.super_key
     } else {
         modifiers.control
-    }
-}
-
-/// Whether bterm opens `uri`: only schemes a browser or mail client handles, never a local
-/// program a terminal application could name.
-fn openable_link(uri: &str) -> bool {
-    let scheme = uri.split_once(':').map_or("", |(scheme, _)| scheme);
-    ["http", "https", "mailto", "ftp", "file"]
-        .iter()
-        .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
-}
-
-/// Open `uri` with the desktop's handler, without waiting for it.
-fn open_link(uri: &str) {
-    if !openable_link(uri) {
-        eprintln!("bterm: not opening link {uri:?}: only web, mail and file links open");
-        return;
-    }
-    let mut command = if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
-    } else if cfg!(windows) {
-        let mut command = std::process::Command::new("rundll32");
-        command.arg("url.dll,FileProtocolHandler");
-        command
-    } else {
-        std::process::Command::new("xdg-open")
-    };
-    command
-        .arg(uri)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    if let Err(error) = command.spawn() {
-        eprintln!("bterm: cannot open link: {error}");
     }
 }
 
