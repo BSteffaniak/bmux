@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -81,8 +82,9 @@ class MainActivity : ComponentActivity() {
                 val link = incomingPairingLink.value
                 LaunchedEffect(link) {
                     if (link != null) {
-                        vm.closeTerminal()
-                        vm.pairingLink = link
+                        // Any app can open a pairing link here: it only offers the pairing
+                        // (host key shown, nothing dialed) and leaves an open terminal be.
+                        vm.offerPairingLink(link)
                         incomingPairingLink.value = null
                     }
                 }
@@ -153,13 +155,36 @@ data class HostUi(
     val shortKey: String get() = hostKey.take(12)
 }
 
+/**
+ * A pairing link the app was handed (by another app, a link or the scanner), read but not used
+ * yet: pairing starts only when the user taps Pair after comparing [hostKey] with the host's.
+ */
+data class PendingPairingUi(
+    /** The secret link, in its `bmux-pair:` form; never shown or logged. */
+    val link: String,
+    val hostKey: String,
+    /** The name this host is already saved under here, if any. */
+    val savedAlias: String?,
+) {
+    /** As `bmux remote pair` prints it: the first 12 characters. */
+    val shortKey: String get() = hostKey.take(12)
+
+    override fun toString(): String = "PendingPairingUi(hostKey=$hostKey, savedAlias=$savedAlias)"
+}
+
 /** A pairing in progress, or the outcome of the last one. */
 data class PairingUi(
     val id: String,
     val status: PairingStatusFfi,
     val phrase: String?,
     val error: String?,
+    /** The host key the link pins, set when the app read the link first. */
+    val hostKey: String? = null,
+    /** Started from the prompt over an open terminal: its progress shows there too. */
+    val overTerminal: Boolean = false,
 ) {
+    val shortKey: String? get() = hostKey?.take(12)
+
     val finished: Boolean
         get() = status == PairingStatusFfi.PAIRED ||
             status == PairingStatusFfi.FAILED ||
@@ -170,6 +195,8 @@ data class MainUiState(
     val loading: Boolean = false,
     val hosts: List<HostUi> = emptyList(),
     val pairing: PairingUi? = null,
+    /** A pairing link waiting for the user's Pair, with what it names. */
+    val pendingPairing: PendingPairingUi? = null,
     /** The host whose agents are watched in the background, if any. */
     val watchedHost: String? = null,
     val selectedSession: String = "",
@@ -213,16 +240,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             state = state.copy(warning = "Paste the pairing link from `bmux remote pair` on the host")
             return
         }
+        beginPairing(link, hostKey = null, overTerminal = false) {
+            // The link is single-use and secret: never keep it after it is sent.
+            pairingLink = ""
+        }
+    }
+
+    /**
+     * Offer to pair through [link], which another app, a web link or the scanner handed the
+     * app: read it (nothing is dialed) and ask the user, showing the host key it pins.
+     */
+    fun offerPairingLink(link: String) {
+        viewModelScope.launch {
+            val read = withContext(Dispatchers.IO) { gateway.inspectPairingLink(link.trim()) }
+            read.fold(
+                onSuccess = { state = state.copy(pendingPairing = it, warning = null) },
+                onFailure = { state = state.copy(warning = it.message ?: "Not a bmux pairing link") },
+            )
+        }
+    }
+
+    /** The user tapped Pair on an offered link. */
+    fun confirmPendingPairing() {
+        val pending = state.pendingPairing ?: return
+        state = state.copy(pendingPairing = null)
+        beginPairing(pending.link, pending.hostKey, overTerminal = state.activeTerminalHost != null) {}
+    }
+
+    /** The user declined an offered link: it is dropped, never used. */
+    fun dismissPendingPairing() {
+        state = state.copy(pendingPairing = null)
+    }
+
+    private fun beginPairing(link: String, hostKey: String?, overTerminal: Boolean, onStarted: () -> Unit) {
         AlphaTelemetry.log(AlphaEventKind.PairStart, "alias=${hostAlias.ifBlank { "auto" }}")
         viewModelScope.launch {
             state = state.copy(warning = null)
             val started = withContext(Dispatchers.IO) {
+                // A pasted link is read first too, so the progress card names the host key.
+                val key = hostKey ?: gateway.inspectPairingLink(link).getOrNull()?.hostKey
                 gateway.startPairing(link, hostAlias.trim().ifBlank { null }, deviceLabel())
+                    .map { it.copy(hostKey = key, overTerminal = overTerminal) }
             }
             started.fold(
                 onSuccess = { pairing ->
-                    // The link is single-use and secret: never keep it after it is sent.
-                    pairingLink = ""
+                    onStarted()
                     state = state.copy(pairing = pairing)
                     followPairing(pairing.id)
                 },
@@ -236,7 +298,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pairingPoll?.cancel()
         viewModelScope.launch {
             val cancelled = withContext(Dispatchers.IO) { gateway.cancelPairing(pairing.id) }
-            state = state.copy(pairing = cancelled.getOrNull() ?: pairing.copy(status = PairingStatusFfi.CANCELLED))
+            val next = cancelled.getOrNull()?.let { it.copy(hostKey = pairing.hostKey, overTerminal = pairing.overTerminal) }
+            state = state.copy(pairing = next ?: pairing.copy(status = PairingStatusFfi.CANCELLED))
         }
     }
 
@@ -244,6 +307,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (state.pairing?.finished == true) {
             state = state.copy(pairing = null)
         }
+    }
+
+    fun clearWarning() {
+        state = state.copy(warning = null)
     }
 
     /** Follow a pairing until it finishes. The state is local, so reading it often is cheap. */
@@ -256,7 +323,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     state = state.copy(warning = it.message)
                     return@launch
                 }
-                state = state.copy(pairing = current)
+                val previous = state.pairing
+                state = state.copy(
+                    pairing = current.copy(
+                        hostKey = previous?.hostKey,
+                        overTerminal = previous?.overTerminal ?: false,
+                    ),
+                )
                 if (current.finished) {
                     when (current.status) {
                         PairingStatusFfi.PAIRED -> {
@@ -402,6 +475,12 @@ private class MobileGateway(application: Application) {
     fun startPairing(link: String, alias: String?, deviceName: String): Result<PairingUi> =
         runGatewayCall { mapPairing(client().startPairing(link, alias, deviceName)) }
 
+    fun inspectPairingLink(link: String): Result<PendingPairingUi> = runGatewayCall {
+        client().inspectPairingLink(link).let {
+            PendingPairingUi(link = it.link, hostKey = it.hostKey, savedAlias = it.savedAlias)
+        }
+    }
+
     fun pairingState(id: String): Result<PairingUi> =
         runGatewayCall { mapPairing(client().pairingState(id)) }
 
@@ -536,6 +615,8 @@ private fun MainScreen(vm: MainViewModel) {
             onBack = vm::closeTerminal,
         )
         }
+        // A pairing link opened meanwhile asks over the terminal, which stays attached.
+        PairingPrompt(vm)
         return
     }
 
@@ -554,7 +635,16 @@ private fun MainScreen(vm: MainViewModel) {
             Text(text = state.info, style = MaterialTheme.typography.bodyMedium)
 
             val pairing = state.pairing
-            if (pairing == null || pairing.finished) {
+            val pending = state.pendingPairing
+            if (pending != null) {
+                PendingPairingCard(
+                    pending = pending,
+                    alias = vm.hostAlias,
+                    onAliasChange = { vm.hostAlias = it },
+                    onPair = vm::confirmPendingPairing,
+                    onCancel = vm::dismissPendingPairing,
+                )
+            } else if (pairing == null || pairing.finished) {
                 OutlinedTextField(
                     value = vm.pairingLink,
                     onValueChange = { vm.pairingLink = it },
@@ -659,6 +749,90 @@ private fun hasAllPermissions(context: Context, permissions: Array<String>): Boo
     }
 }
 
+/** What an offered pairing link names: the host key to compare, and its saved name if any. */
+@Composable
+private fun PendingPairingDetails(pending: PendingPairingUi) {
+    Text(
+        text = pending.savedAlias?.let { "Pair again with $it?" } ?: "Pair with a new host?",
+        fontWeight = FontWeight.SemiBold,
+    )
+    Text("Host key ${pending.shortKey}")
+    Text(
+        text = "Check that `bmux remote pair` on the host shows the same host key.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+}
+
+@Composable
+private fun PendingPairingCard(
+    pending: PendingPairingUi,
+    alias: String,
+    onAliasChange: (String) -> Unit,
+    onPair: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            PendingPairingDetails(pending)
+            OutlinedTextField(
+                value = alias,
+                onValueChange = onAliasChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Save host as (optional)") },
+                singleLine = true,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = onPair) { Text("Pair") }
+                OutlinedButton(onClick = onCancel) { Text("Cancel") }
+            }
+        }
+    }
+}
+
+/**
+ * Over an open terminal: an offered pairing link asks here, and a pairing started here shows
+ * its progress (the phrase to compare) here, without closing the terminal.
+ */
+@Composable
+private fun PairingPrompt(vm: MainViewModel) {
+    val state = vm.state
+    val pending = state.pendingPairing
+    val pairing = state.pairing?.takeIf { it.overTerminal }
+    when {
+        pending != null -> AlertDialog(
+            onDismissRequest = vm::dismissPendingPairing,
+            title = { Text("Pairing link") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { PendingPairingDetails(pending) } },
+            confirmButton = { Button(onClick = vm::confirmPendingPairing) { Text("Pair") } },
+            dismissButton = { OutlinedButton(onClick = vm::dismissPendingPairing) { Text("Cancel") } },
+        )
+        pairing != null -> AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Pairing") },
+            text = { PairingStatusText(pairing) },
+            confirmButton = {
+                if (pairing.finished) {
+                    OutlinedButton(onClick = vm::dismissPairing) { Text("Dismiss") }
+                } else {
+                    OutlinedButton(onClick = vm::cancelPairing) { Text("Cancel") }
+                }
+            },
+        )
+        else -> state.warning?.takeIf { it.startsWith("not a bmux pairing link") }?.let { warning ->
+            AlertDialog(
+                onDismissRequest = vm::clearWarning,
+                text = { Text(warning) },
+                confirmButton = { OutlinedButton(onClick = vm::clearWarning) { Text("OK") } },
+            )
+        }
+    }
+}
+
 @Composable
 private fun PairingCard(pairing: PairingUi, onCancel: () -> Unit, onDismiss: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -668,6 +842,22 @@ private fun PairingCard(pairing: PairingUi, onCancel: () -> Unit, onDismiss: () 
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            PairingStatusText(pairing)
+            if (pairing.finished) {
+                OutlinedButton(onClick = onDismiss) { Text("Dismiss") }
+            } else {
+                OutlinedButton(onClick = onCancel) { Text("Cancel") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PairingStatusText(pairing: PairingUi) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            pairing.shortKey?.takeIf { !pairing.finished }?.let {
+                Text(text = "Host key $it", style = MaterialTheme.typography.bodySmall)
+            }
             when (pairing.status) {
                 PairingStatusFfi.CONNECTING -> Text("Contacting the host...")
                 PairingStatusFfi.AWAITING_APPROVAL -> {
@@ -685,12 +875,6 @@ private fun PairingCard(pairing: PairingUi, onCancel: () -> Unit, onDismiss: () 
                 )
                 PairingStatusFfi.CANCELLED -> Text("Pairing cancelled.")
             }
-            if (pairing.finished) {
-                OutlinedButton(onClick = onDismiss) { Text("Dismiss") }
-            } else {
-                OutlinedButton(onClick = onCancel) { Text("Cancel") }
-            }
-        }
     }
 }
 
