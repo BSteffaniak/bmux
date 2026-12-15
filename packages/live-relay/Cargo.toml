@@ -31,6 +31,10 @@ tokio = { workspace = true, features = [
 bmux_test_support = { workspace = true }
 bmux_tui          = { workspace = true }
 
+[features]
+default          = []
+fail-on-warnings = ["bmux_web_renderer/fail-on-warnings"]
+
 [package.metadata.cargo-machete]
 # switchy_async is linked only to select its Tokio backend (see [dependencies]).
 ignored = ["switchy_async"]
