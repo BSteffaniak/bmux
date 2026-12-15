@@ -59,6 +59,7 @@ impl Presenter<Progress> for InlineProgress {
     type Error = io::Error;
     fn reset(&mut self, _: ResetReason) {}
     fn present(&mut self, progress: &mut Progress) -> io::Result<PresentReport> {
+        progress.size = super::inline_ui::measured_size()?;
         let width = progress.size.width.saturating_sub(1).min(90);
         let height = progress.size.height.saturating_sub(1).min(5);
         let root = Column::new()

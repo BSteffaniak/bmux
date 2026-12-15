@@ -96,3 +96,19 @@ fn no_matches_never_selects_a_different_source() {
     key(&mut picker, KeyCode::Enter, false);
     assert!(!picker.review);
 }
+
+#[test]
+fn frames_fit_the_size_the_presenter_measured() {
+    // The presenter measures before each draw (a resize may not have reached
+    // `update` yet); a frame for that size must leave the spare row and
+    // column `InlineTerminal::draw` requires, or the interaction ends.
+    let mut picker = picker();
+    for (width, height) in [(50, 10), (21, 8), (12, 5), (200, 60)] {
+        picker.size = Size::new(width, height);
+        let area = picker.render().area();
+        assert!(
+            area.width < width && area.height < height,
+            "{width}x{height}"
+        );
+    }
+}

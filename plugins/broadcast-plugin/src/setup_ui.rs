@@ -66,6 +66,7 @@ impl Presenter<Field> for FieldPresenter {
     type Error = io::Error;
     fn reset(&mut self, _: ResetReason) {}
     fn present(&mut self, field: &mut Field) -> io::Result<PresentReport> {
+        field.size = super::inline_ui::measured_size()?;
         let width = field.size.width.saturating_sub(1).min(90);
         let height = field.size.height.saturating_sub(1).min(6);
         let policy = super::inline_ui::editing_policy();

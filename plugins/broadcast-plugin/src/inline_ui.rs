@@ -44,6 +44,15 @@ pub(super) fn editing_policy() -> TextInputPolicy {
     }
 }
 
+/// The terminal's size now. A resize can land after the last `Resize` event a
+/// program saw and before its next draw (input queued ahead of the resize
+/// redraws first), and an inline frame laid out for the old size no longer
+/// fits, which ends the interaction. Presenters measure before every draw.
+pub(super) fn measured_size() -> io::Result<Size> {
+    let (width, height) = bmux_terminal::terminal::size()?;
+    Ok(Size::new(width, height))
+}
+
 pub(super) struct Choice {
     pub id: String,
     pub title: String,
@@ -314,6 +323,7 @@ impl Presenter<Picker> for InlinePresenter {
     type Error = io::Error;
     fn reset(&mut self, _: ResetReason) {}
     fn present(&mut self, picker: &mut Picker) -> io::Result<PresentReport> {
+        picker.size = measured_size()?;
         self.terminal.draw(&picker.render())?;
         Ok(PresentReport::default())
     }
