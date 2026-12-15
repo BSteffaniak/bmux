@@ -1894,6 +1894,9 @@ fn run_selected_core_command(
     state: &super::plugin_runtime::RuntimeCommandState,
     request: &bmux_plugin_sdk::CoreCliCommandRequest,
 ) -> Result<i32> {
+    if is_plugin_invoke_path(&request.command_path) {
+        return super::plugin_invoke::run(state, &request.arguments);
+    }
     let mut argv = vec!["bmux".to_string(), "--core-builtins-only".to_string()];
     argv.extend(request.command_path.clone());
     argv.extend(request.arguments.clone());
@@ -2121,6 +2124,10 @@ fn run_core_built_in_command_fast_path(
     request: &bmux_plugin_sdk::CoreCliCommandRequest,
 ) -> Result<Option<i32>> {
     let path = request.command_path.as_slice();
+    if is_plugin_invoke_path(path) {
+        let state = super::plugin_runtime::selected_command_state()?;
+        return super::plugin_invoke::run(&state, &request.arguments).map(Some);
+    }
     match path {
         [logs, path] if logs == "logs" && path == "path" => {
             let as_json = parse_json_only_flag(&request.arguments)?;
@@ -2164,6 +2171,12 @@ fn parse_install_terminfo_flags(arguments: &[String]) -> Result<(bool, bool)> {
         }
     }
     Ok((yes, check_only))
+}
+
+/// `plugin invoke`, which `bmux.plugin_cli` declares and runs here: it needs
+/// the host's registry (every plugin's manifest) and the server connection.
+fn is_plugin_invoke_path(path: &[String]) -> bool {
+    matches!(path, [plugin, invoke] if plugin == "plugin" && invoke == "invoke")
 }
 
 fn run_sync_built_in<F>(f: F) -> Result<i32>

@@ -51,6 +51,7 @@ mod open_files;
 mod perf_telemetry;
 mod plugin_commands;
 mod plugin_host;
+mod plugin_invoke;
 mod plugin_kernel;
 mod plugin_runtime;
 pub mod priority;

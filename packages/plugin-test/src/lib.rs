@@ -116,6 +116,8 @@ where
 /// One loaded plugin.
 struct Loaded {
     id: String,
+    /// The manifest the artifact declares (a dylib's own, embedded one).
+    manifest: Option<String>,
     execution: Arc<LoadedExecution>,
     /// The bundled typed registry (direct fast path); dylibs have none.
     typed: Option<TypedServiceRegistry>,
@@ -581,6 +583,7 @@ impl TestHost {
         let invoker: Arc<dyn ExtensionInvoker> = Arc::new(Invoker(Arc::downgrade(&execution)));
         self.plugins.push(Loaded {
             id: metadata.plugin_id.clone(),
+            manifest: metadata.manifest_toml.clone(),
             execution,
             typed,
         });
@@ -613,6 +616,16 @@ impl TestHost {
                 plugin_settings_map: &settings,
             })
             .map_err(Into::into)
+    }
+
+    /// The manifest loaded plugin `plugin_id` declares: the bundled
+    /// definition's, or the one embedded in (and published from) its dylib.
+    #[must_use]
+    pub fn manifest(&self, plugin_id: &str) -> Option<&str> {
+        self.plugins
+            .iter()
+            .find(|plugin| plugin.id == plugin_id)
+            .and_then(|plugin| plugin.manifest.as_deref())
     }
 
     /// Host services for calls the test makes: attributed to

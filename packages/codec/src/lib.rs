@@ -36,7 +36,7 @@ pub use serde_adapter::stable::{from_bytes, to_vec};
 pub use serde_adapter::positional::{append_positional, from_positional_bytes, to_positional_vec};
 
 #[cfg(all(feature = "serde", feature = "typed-stable"))]
-pub use serde_adapter::typed_stable::{from_typed_bytes, to_typed_vec};
+pub use serde_adapter::typed_stable::{from_typed_bytes, from_typed_bytes_seed, to_typed_vec};
 
 #[cfg(feature = "serde")]
 pub use serde_adapter::flatten::{FlattenedVariantName, FlattenedVariants, split_variant};

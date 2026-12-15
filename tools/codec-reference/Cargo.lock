@@ -25,15 +25,15 @@ dependencies = [
 
 [[package]]
 name = "bmux_deflate"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_gif"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_raster"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_deflate",
  "bmux_gif",

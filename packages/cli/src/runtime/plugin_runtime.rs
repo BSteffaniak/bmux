@@ -49,6 +49,13 @@ pub struct RuntimeCommandState {
     pub(super) registered_plugin_infos: Vec<bmux_plugin_sdk::RegisteredPluginInfo>,
 }
 
+impl RuntimeCommandState {
+    /// The explicit CLI target of this standalone command, if any.
+    pub(super) fn connection_target(&self) -> Option<&str> {
+        self.connection_target.as_deref()
+    }
+}
+
 thread_local! {
     #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static RUNTIME_COMMAND_STATE_CACHE: RefCell<Option<RuntimeCommandState>> = const { RefCell::new(None) };
@@ -228,7 +235,7 @@ macro_rules! declare_bundled_plugins {
 /// The embedded manifest of a bundled definition this process already
 /// registered. The static definition registry refuses a second definition for
 /// an ID, so the first registration's identity check covers every later scan.
-fn registered_bundled_manifest(plugin_id: &str) -> Result<Option<String>> {
+pub(super) fn registered_bundled_manifest(plugin_id: &str) -> Result<Option<String>> {
     bmux_plugin::NativePluginLoader::registered_definition(plugin_id)?
         .map(|existing| {
             existing

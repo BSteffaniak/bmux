@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "bmux_unicode_segmentation"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "grapheme-perf-candidate"

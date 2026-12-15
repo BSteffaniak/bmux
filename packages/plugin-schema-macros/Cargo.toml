@@ -18,9 +18,11 @@ bmux_plugin_schema    = { workspace = true }
 switchy_macro_toolkit = { workspace = true }
 
 [dev-dependencies]
+bmux_codec      = { workspace = true }
 bmux_ipc        = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
 serde           = { workspace = true, features = ["derive", "std"] }
+serde_json      = { workspace = true, features = ["std"] }
 switchy_uuid    = { workspace = true, features = ["native", "serde"] }
 trybuild        = { workspace = true }
 

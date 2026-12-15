@@ -26,6 +26,7 @@ pub struct Package {
     pub id: String,
     /// Schema version from `plugin <id> version <n>;`.
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
     pub imports: Vec<Import>,
     pub capabilities: Vec<Capability>,
@@ -55,6 +56,7 @@ pub struct Capability {
     pub name: String,
     /// Canonical capability id, e.g. `bmux.tabs.read`.
     pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
 }
 
@@ -89,7 +91,9 @@ pub struct Interface {
     /// Interface-wide `@access` class. Authorization metadata, not identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<crate::ast::Access>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Stability::is_empty")]
     pub stability: Stability,
     /// Declaration order is preserved: it can affect wire encoding.
     pub items: Vec<Item>,
@@ -185,7 +189,9 @@ pub enum Item {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeDef {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Stability::is_empty")]
     pub stability: Stability,
     pub kind: TypeDefKind,
 }
@@ -225,10 +231,12 @@ pub struct Field {
     pub name: String,
     pub ty: Type,
     /// Redact from diagnostics in every SDK. Not identity-bearing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
     /// What an absent field decodes to. Identity-bearing when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<FieldDefault>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
 }
 
@@ -266,6 +274,7 @@ pub struct Case {
     /// Empty for unit cases.
     pub fields: Vec<Field>,
     pub default: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
 }
 
@@ -273,12 +282,14 @@ pub struct Case {
 pub struct EnumCase {
     pub name: String,
     pub default: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flag {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
 }
 
@@ -299,7 +310,9 @@ pub struct Method {
     pub params: Vec<Field>,
     /// `None` for constructors, which return an owned handle.
     pub result: Option<Type>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Stability::is_empty")]
     pub stability: Stability,
 }
 
@@ -322,7 +335,9 @@ pub struct Function {
     /// `@access` override of the interface class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<crate::ast::Access>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Stability::is_empty")]
     pub stability: Stability,
 }
 
@@ -337,7 +352,9 @@ pub enum Delivery {
 pub struct Events {
     pub ty: Type,
     pub delivery: Delivery,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Stability::is_empty")]
     pub stability: Stability,
 }
 
@@ -379,7 +396,9 @@ pub enum RefScope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct World {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Stability::is_empty")]
     pub stability: Stability,
     pub items: Vec<WorldItem>,
 }
@@ -457,7 +476,9 @@ pub struct Command {
     pub name: String,
     pub params: Vec<Field>,
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Stability::is_empty")]
     pub stability: Stability,
 }
 
@@ -482,6 +503,7 @@ pub struct ExtensionPointRef {
 pub struct Contribution {
     pub extension_point: ExtensionPointRef,
     pub values: Vec<(String, Literal)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
 }
 
@@ -489,7 +511,9 @@ pub struct Contribution {
 pub struct ExtensionPoint {
     pub name: String,
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Stability::is_empty")]
     pub stability: Stability,
     pub data: Vec<Field>,
     pub functions: Vec<Function>,

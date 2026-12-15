@@ -943,6 +943,62 @@ impl serde::Serialize for LiteralValue<'_> {
     }
 }
 
+/// The contracts of every operation interface the package's world
+/// provides, for generic callers that hold JSON (`crate::json_bridge`):
+/// one shared closure of wire definitions and the interfaces it describes.
+/// Interfaces without operations, and those whose identity does not
+/// resolve, are left out; `None` when nothing is left.
+///
+/// # Errors
+///
+/// As [`world_declarations`].
+pub fn service_schemas(
+    set: &PackageSet,
+    package: &Package,
+) -> Result<Option<crate::json_bridge::ContractSet>, Error> {
+    let world = single_world(package)?;
+    let mut roots: Vec<(&Package, &crate::ir::Interface)> = Vec::new();
+    for item in &world.items {
+        let WorldItem::Provide { interface, .. } = item else {
+            continue;
+        };
+        let owner = match &interface.import {
+            None => package,
+            Some(alias) => set.imported(package, alias).ok_or_else(|| {
+                manifest_error(format!(
+                    "world `{}` names import `{alias}`, whose schema was not supplied",
+                    world.name
+                ))
+            })?,
+        };
+        let Some(iface) = owner.find_interface(&interface.name, interface.version) else {
+            continue;
+        };
+        let operations = matches!(
+            iface.service_kind(),
+            Some(ServiceKind::Query | ServiceKind::Command)
+        );
+        if operations
+            && !roots
+                .iter()
+                .any(|(_, existing)| existing.wire_id() == iface.wire_id())
+            && !crate::canonical::interface_identity(set, owner, iface).is_empty()
+        {
+            roots.push((owner, iface));
+        }
+    }
+    if roots.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(crate::json_bridge::ContractSet {
+        interfaces: roots
+            .iter()
+            .map(|(owner, iface)| (iface.wire_id(), owner.id.clone()))
+            .collect(),
+        packages: crate::json_bridge::contract_closure(set, &roots),
+    }))
+}
+
 /// Generate the complete plugin manifest TOML from the package's BPDL
 /// declarations and the implementing crate's release metadata.
 ///
@@ -994,6 +1050,26 @@ pub fn generate(set: &PackageSet, package: &Package, release: &Release) -> Resul
     if !extensions.is_empty() {
         table.insert("extensions".into(), bmux_toml::Value::Array(extensions));
     }
+    if let Some(schemas) = service_schemas(set, package)? {
+        let mut entry = bmux_toml::Table::new();
+        entry.insert(
+            "interfaces".into(),
+            bmux_toml::Value::Array(
+                schemas
+                    .interfaces
+                    .iter()
+                    .map(|(interface, owner)| {
+                        bmux_toml::Value::Array(vec![
+                            interface.clone().into(),
+                            owner.clone().into(),
+                        ])
+                    })
+                    .collect(),
+            ),
+        );
+        entry.insert("packages".into(), schemas.packages_json().into());
+        table.insert("service_schemas".into(), bmux_toml::Value::Table(entry));
+    }
     let body = bmux_toml::to_string(&table)
         .map_err(|error| manifest_error(format!("failed to render manifest TOML: {error}")))?;
     Ok(format!(
@@ -1038,6 +1114,32 @@ mod tests {
         }
         component { name \"Files\"; bundled-only \"opens sockets\"; }
         keybinding runtime \"f\" = \"open\";";
+
+    #[test]
+    fn manifests_carry_operation_contracts_for_json_callers() {
+        let package = package(API);
+        let text = generate(&PackageSet::new(), &package, &release()).expect("manifest");
+        let value: bmux_toml::Table = bmux_toml::from_str(&text).expect("valid TOML");
+        let ids = value["service_schemas"]["interfaces"]
+            .as_array()
+            .expect("schemas")
+            .iter()
+            .map(|entry| entry[0].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        // Events-only and opaque services have no operations to describe.
+        assert_eq!(ids, ["state", "edit/v2"]);
+        let edit = crate::json_bridge::manifest_service(&text, "edit/v2").expect("edit");
+        assert_eq!(edit.capability, "acme.files.write");
+        assert_eq!(edit.kind, ServiceKind::Command);
+        let set = PackageSet::new();
+        let iface = package.find_interface("edit", Some(2)).unwrap();
+        assert_eq!(
+            edit.contract,
+            crate::canonical::interface_identity(&set, &package, iface)
+        );
+        assert!(crate::json_bridge::manifest_service(&text, "changes").is_err());
+        assert!(crate::json_bridge::manifest_service(&text, "legacy").is_err());
+    }
 
     #[test]
     fn services_carry_access_classes() {

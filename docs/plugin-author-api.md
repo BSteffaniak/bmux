@@ -145,6 +145,34 @@ one. Internally tagged payloads are limited to types that decode from a
 buffered value (no externally tagged variant with payload, no `result`);
 validation names the offending type.
 
+### Calling generated services with JSON
+
+Generic tools that hold JSON (a CLI, a script, another application's plugin
+host) reach generated providers through the JSON bridge, never by guessing an
+encoding. Every generated manifest carries each provided interface's
+contract (`service_schemas`), so both bundled definitions and packaged
+dylibs bring theirs:
+
+```rust
+use bmux_plugin_schema::json_bridge::manifest_service;
+
+let service = manifest_service(&manifest_toml, "counter-notes/v1")?;
+let payload = service.schema.encode_request("annotate", &request_json)?;
+let frame = bmux_plugin_sdk::service_contract::encode(
+    &service.schema.interface_id, &service.contract, &payload)?;
+// invoke `service.capability` / `service.kind` with `frame`, then:
+let accepted = bmux_plugin_sdk::service_contract::decode_response(&response)?;
+let answer = service.schema.decode_response("annotate", accepted)?;
+```
+
+JSON spellings are the generated types' `serde_json` spellings (fields and
+cases in `snake_case`, `result` as `{"Ok": ..}`, `bytes` as a number array,
+`uuid` as a string, an operation without parameters takes `null`), and the
+bridge refuses exactly what the generated types refuse.
+`examples/counter-plugin/tests/notes_json.rs` runs it bundled and as a
+dylib; `bmux plugin invoke example.counter counter-notes/v1 annotate
+'{"note": {"text": "peak"}}'` uses it from the command line.
+
 ## `Plugin` and `Declarations`
 
 ```rust

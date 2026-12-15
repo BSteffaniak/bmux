@@ -13,6 +13,8 @@ rejects self-invocation rather than re-entering the plugin CLI.
 
 - `plugin list` -- discover and display installed plugins with status
 - `plugin run <plugin-id> <command> [args...]` -- dispatch a command to a specific plugin
+- `plugin invoke <plugin-id> <interface> <operation> [JSON]` -- call a BPDL service
+  operation with JSON, converted through the contract in the plugin's manifest
 - `plugin rebuild [selector...]` -- recompile bundled plugin crates from source
 - `plugin doctor` -- check plugin installation and declarations
 

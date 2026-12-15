@@ -13899,6 +13899,7 @@ Usage: bmux plugin [OPTIONS] [COMMAND]
 Commands:
   list     List discovered plugins
   run      Run a declared plugin command
+  invoke   Invoke a plugin service operation with JSON via the core command proxy
   rebuild  Rebuild bundled plugin crates
   doctor   Validate plugin configuration and readiness
 
@@ -13916,6 +13917,7 @@ Usage: bmux plugin [OPTIONS] [COMMAND]
 Commands:
   list     List discovered plugins
   run      Run a declared plugin command
+  invoke   Invoke a plugin service operation with JSON via the core command proxy
   rebuild  Rebuild bundled plugin crates
   doctor   Validate plugin configuration and readiness
 
@@ -13933,6 +13935,7 @@ Usage: bmux plugin [OPTIONS] [COMMAND]
 Commands:
   list     List discovered plugins
   run      Run a declared plugin command
+  invoke   Invoke a plugin service operation with JSON via the core command proxy
   rebuild  Rebuild bundled plugin crates
   doctor   Validate plugin configuration and readiness
 
@@ -14043,6 +14046,66 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin invoke --help
+exit 0 stdout
+Invoke a plugin service operation with JSON via the core command proxy
+
+Usage: bmux plugin invoke [OPTIONS] <PLUGIN> <INTERFACE> <OPERATION> [JSON]
+
+Arguments:
+  <PLUGIN>     
+  <INTERFACE>  Interface id, e.g. counter-notes/v1
+  <OPERATION>  
+  [JSON]       JSON request (default null)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --payload-file <PATH>         Read the JSON request from a file
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin invoke -h
+exit 0 stdout
+Invoke a plugin service operation with JSON via the core command proxy
+
+Usage: bmux plugin invoke [OPTIONS] <PLUGIN> <INTERFACE> <OPERATION> [JSON]
+
+Arguments:
+  <PLUGIN>     
+  <INTERFACE>  Interface id, e.g. counter-notes/v1
+  <OPERATION>  
+  [JSON]       JSON request (default null)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --payload-file <PATH>         Read the JSON request from a file
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin invoke
+exit 0 stdout
+Invoke a plugin service operation with JSON via the core command proxy
+
+Usage: bmux plugin invoke [OPTIONS] <PLUGIN> <INTERFACE> <OPERATION> [JSON]
+
+Arguments:
+  <PLUGIN>     
+  <INTERFACE>  Interface id, e.g. counter-notes/v1
+  <OPERATION>  
+  [JSON]       JSON request (default null)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --payload-file <PATH>         Read the JSON request from a file
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]

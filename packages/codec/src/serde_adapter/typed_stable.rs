@@ -21,3 +21,17 @@ pub fn to_typed_vec<T: Serialize>(value: &T) -> Result<Vec<u8>, Error> {
 pub fn from_typed_bytes<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, Error> {
     de::from_bytes_with_mode(bytes, EncodingMode::TypedStable)
 }
+
+/// Deserialize typed-stable bytes through `seed`: a decoder that knows the
+/// type only at run time (a contract-driven one) reads exactly what the
+/// equivalent `Deserialize` type would.
+///
+/// # Errors
+///
+/// Returns an error if the seed refuses the bytes or bytes remain after it.
+pub fn from_typed_bytes_seed<'de, S: serde::de::DeserializeSeed<'de>>(
+    bytes: &'de [u8],
+    seed: S,
+) -> Result<S::Value, Error> {
+    de::from_bytes_seed_with_mode(bytes, EncodingMode::TypedStable, seed)
+}

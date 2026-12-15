@@ -5662,6 +5662,7 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_example_counter_plugin_api",
  "bmux_ipc",
+ "bmux_plugin_schema",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_plugin_test",
@@ -6364,6 +6365,7 @@ dependencies = [
  "bmux_codec",
  "bmux_toml",
  "serde",
+ "serde_json",
  "switchy_digest",
  "switchy_error_derive",
  "wit-parser",
@@ -6373,10 +6375,12 @@ dependencies = [
 name = "bmux_plugin_schema_macros"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_codec",
  "bmux_ipc",
  "bmux_plugin_schema",
  "bmux_plugin_sdk",
  "serde",
+ "serde_json",
  "switchy_macro_toolkit",
  "switchy_uuid",
  "trybuild",

@@ -679,6 +679,7 @@ dependencies = [
  "bmux_codec",
  "bmux_toml",
  "serde",
+ "serde_json",
  "switchy_digest",
  "switchy_error_derive",
 ]

@@ -892,6 +892,25 @@ manifest input:
 | `cli_help`                                                                                                                                                     | `cli-help`                                                                     |
 | `keybindings`                                                                                                                                                  | `keybinding`                                                                   |
 | `extensions`                                                                                                                                                   | `contribute`                                                                   |
+| `service_schemas`                                                                                                                                              | provided query and command interfaces and the IR of what they reach, see below |
+
+`service_schemas` makes a plugin's contracts reachable at run time by
+callers that hold JSON rather than generated types: `interfaces` names each
+provided query or command interface and its package, and `packages` holds,
+as JSON, the IR of every wire definition they reach
+(`json_bridge::contract_closure`: their operations and events and the types
+those reach across interfaces and imports, without documentation or
+anything else off the wire), shared by all of them.
+`json_bridge::manifest_service(manifest, interface)`
+reads one, checks that it reproduces the interface's contract identity (and
+the manifest's `modeled_service_contracts` evidence when present), and
+converts JSON requests to the exact typed-stable payload the operation's
+generated request type encodes, and responses back. The conversion follows
+the generated serde attributes: `@strict` refuses unknown fields and
+requires undefaulted ones, `@default` fills absent fields, `@tag`/`@content`
+pick the tagging and `json` crosses as itself; whatever the generated type
+refuses, the bridge refuses. `bmux plugin invoke <plugin> <interface>
+<operation> [JSON]` is built on it.
 
 Installation-local keys — `entry`, `runtime` and the optional
 `artifact_sha256` pin — are written by packaging into the installed sidecar

@@ -57,6 +57,7 @@ pub mod canonical;
 pub mod codegen_rust;
 pub mod component;
 pub mod ir;
+pub mod json_bridge;
 pub mod lexer;
 pub mod manifest;
 pub mod parser;

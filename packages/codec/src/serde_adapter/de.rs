@@ -324,6 +324,19 @@ pub(crate) fn from_bytes_with_mode<'de, T: Deserialize<'de>>(
     Ok(value)
 }
 
+pub(crate) fn from_bytes_seed_with_mode<'de, S: DeserializeSeed<'de>>(
+    bytes: &'de [u8],
+    mode: EncodingMode,
+    seed: S,
+) -> Result<S::Value, Error> {
+    let mut deserializer = Deserializer::new(bytes, mode);
+    let value = seed.deserialize(&mut deserializer)?;
+    if deserializer.pos != deserializer.input.len() {
+        return Err(Error::TrailingBytes);
+    }
+    Ok(value)
+}
+
 impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
     type Error = Error;
 

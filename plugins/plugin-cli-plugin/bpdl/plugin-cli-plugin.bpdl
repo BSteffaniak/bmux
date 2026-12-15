@@ -35,6 +35,15 @@ cli-command run "Run a declared plugin command" {
     positional 2 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
 }
 
+cli-command invoke "Invoke a plugin service operation with JSON via the core command proxy" {
+    path plugin invoke;
+    positional 0 plugin: string required value-name "PLUGIN";
+    positional 1 interface: string required value-name "INTERFACE" summary "Interface id, e.g. counter-notes/v1";
+    positional 2 operation: string required value-name "OPERATION";
+    positional 3 payload: string allow-hyphen-values value-name "JSON" summary "JSON request (default null)";
+    option payload-file: string value-name "PATH" summary "Read the JSON request from a file";
+}
+
 cli-command rebuild "Rebuild bundled plugin crates" {
     path plugin rebuild;
     option release: boolean;

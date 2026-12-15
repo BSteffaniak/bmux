@@ -59,6 +59,7 @@ macro_rules! sync_command {
 impl declaration::Commands for PluginCliPlugin {
     sync_command!(list);
     sync_command!(run);
+    sync_command!(invoke);
     sync_command!(rebuild);
     sync_command!(doctor);
     sync_command!(logs_path);
@@ -126,6 +127,9 @@ fn emit_phase_timing(command: &str, total_us: u128, result: &Result<i32, PluginC
 // never acquire core execution authority implicitly. Remove a row and its manifest
 // declaration together when the real owner registers that path.
 const CORE_COMPAT_COMMANDS: &[(&str, &[&str])] = &[
+    // The host's registry holds every plugin's manifest (and so each
+    // service's BPDL contract) and its server connection.
+    ("invoke", &["plugin", "invoke"]),
     ("logs-level", &["logs", "level"]),
     ("keymap-doctor", &["keymap", "doctor"]),
     ("terminal-doctor", &["terminal", "doctor"]),
@@ -443,11 +447,14 @@ mod tests {
                     core_proxy_command_path(&command.name),
                     Some(path.as_slice())
                 );
+                // Claimed exactly, or under a namespace this plugin owns
+                // (`plugin invoke`).
                 assert!(
                     manifest
                         .owns_paths
                         .iter()
                         .any(|claim| claim.0 == command.path)
+                        || manifest.owns_namespaces.contains(&command.path[0])
                 );
                 assert!(routed.insert(command.path));
             } else {

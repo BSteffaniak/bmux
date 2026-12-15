@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_attach_image_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "serde",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_attach_layout_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_plugin_schema_macros",
@@ -63,21 +63,21 @@ dependencies = [
 
 [[package]]
 name = "bmux_cell_geometry"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_unicode_segmentation",
 ]
 
 [[package]]
 name = "bmux_codec"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "bmux_color"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "libm",
  "serde",
@@ -85,15 +85,15 @@ dependencies = [
 
 [[package]]
 name = "bmux_deflate"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_gif"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_image"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_deflate",
@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_ipc"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_codec",
@@ -126,21 +126,21 @@ dependencies = [
 
 [[package]]
 name = "bmux_keyboard"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "bmux_named_pipe"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "bmux_perf_telemetry"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_plugin_runtime"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_named_pipe",
  "bmux_socket_path",
@@ -164,18 +164,19 @@ dependencies = [
 
 [[package]]
 name = "bmux_plugin_schema"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_toml",
  "serde",
+ "serde_json",
  "switchy_digest",
  "switchy_error_derive",
 ]
 
 [[package]]
 name = "bmux_plugin_schema_macros"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin_schema",
  "switchy_macro_toolkit",
@@ -183,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_plugin_sdk"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_codec",
  "bmux_ipc",
@@ -202,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_raster"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_deflate",
  "bmux_gif",
@@ -212,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_recording_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_codec",
@@ -222,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_scene_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
@@ -232,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_socket_path"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "libc",
  "switchy_digest",
@@ -240,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_terminal_grid"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_codec",
@@ -253,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_terminal_protocol"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
  "switchy_time",
@@ -261,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_test_support"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_toml",
  "serde",
@@ -270,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_text_edit"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_keyboard",
@@ -282,14 +283,14 @@ dependencies = [
 
 [[package]]
 name = "bmux_toml"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "bmux_tui"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_color",
@@ -308,11 +309,11 @@ dependencies = [
 
 [[package]]
 name = "bmux_unicode_segmentation"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_web_renderer"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_codec",
@@ -325,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "bmux_wipe"
-version = "0.0.1-alpha.4"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bumpalo"
@@ -718,9 +719,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.156"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ff6772e1658675ee7446b4443a9723add91340a1081c4e31432767c910f7cc3"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

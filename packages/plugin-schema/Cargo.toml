@@ -12,9 +12,11 @@ version     = { workspace = true }
 
 [dependencies]
 # Encodes contribution data into manifest extension payloads.
-bmux_codec           = { workspace = true }
-bmux_toml            = { workspace = true }
-serde                = { workspace = true, features = ["derive", "std"] }
+bmux_codec = { workspace = true }
+bmux_toml  = { workspace = true }
+serde      = { workspace = true, features = ["derive", "std"] }
+# The JSON bridge for generated operations (`json_bridge`).
+serde_json           = { workspace = true }
 switchy_digest       = { workspace = true }
 switchy_error_derive = { workspace = true }
 

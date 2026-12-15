@@ -371,6 +371,91 @@ fn generated_clients_reach_a_generated_provider_across_dylibs() {
     sandbox.wait_for_log(&["watcher: observed 12"]);
 }
 
+/// `bmux plugin invoke` reaches a generated provider with JSON: the CLI reads
+/// the contract from the dylib's own manifest, converts the request to the
+/// checked frame the operation expects (defaults, tags and strictness
+/// included) and prints the answer as JSON; what the contract refuses never
+/// reaches the server.
+#[test]
+fn plugin_invoke_converts_json_through_the_dylib_contract() {
+    let counter = build_cdylib("counter-plugin");
+    let mut sandbox = Sandbox::new(&[("example.counter", &counter)]);
+    sandbox.start();
+    let invoke = |args: &[&str]| {
+        let mut argv = vec!["plugin", "invoke", "example.counter"];
+        argv.extend_from_slice(args);
+        sandbox.run(&argv)
+    };
+    let json = |output: &Output| -> serde_json::Value {
+        support::assert_success(output, "plugin invoke");
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", support::combined_output(output)))
+    };
+
+    let incr = invoke(&["counter-commands/v1", "incr", r#"{"by": 3}"#]);
+    assert_eq!(json(&incr), serde_json::json!(3), "{}", sandbox.evidence());
+    let get = invoke(&["counter-state/v1", "get"]);
+    assert_eq!(json(&get), serde_json::json!(3));
+
+    let filed = invoke(&[
+        "counter-notes/v1",
+        "annotate",
+        r#"{"note": {"text": "peak", "anchor": {"kind": "span", "from": 2, "to": 8}, "meta": {"k": [1, null]}}}"#,
+    ]);
+    assert_eq!(
+        json(&filed),
+        serde_json::json!({"status": "stored", "detail": {"id": 1, "value": 2, "note": {
+            "text": "peak",
+            "anchor": {"kind": "span", "from": 2, "to": 8, "step": 1},
+            "meta": {"k": [1, null]},
+            "labels": ["counter"],
+            "priority": 0,
+            "author": null,
+        }}})
+    );
+
+    let payload = sandbox.env.root().join("note.json");
+    std::fs::write(&payload, r#"{"note": {"text": "from a file"}}"#).expect("write payload");
+    let from_file = invoke(&[
+        "counter-notes/v1",
+        "annotate",
+        "--payload-file",
+        payload.to_str().expect("UTF-8 path"),
+    ]);
+    assert_eq!(json(&from_file)["detail"]["value"], serde_json::json!(3));
+
+    let refused = invoke(&[
+        "counter-notes/v1",
+        "annotate",
+        r#"{"note": {"text": "x", "smuggled": true}}"#,
+    ]);
+    assert!(
+        !refused.status.success(),
+        "{}",
+        support::combined_output(&refused)
+    );
+    assert!(
+        support::combined_output(&refused).contains("unknown field `smuggled`"),
+        "{}",
+        support::combined_output(&refused)
+    );
+    let unknown = invoke(&["counter-notes/v1", "forget", "null"]);
+    assert!(!unknown.status.success());
+    assert!(
+        support::combined_output(&unknown).contains("no operation `forget`"),
+        "{}",
+        support::combined_output(&unknown)
+    );
+
+    // Refused requests were never filed: ids continue from the accepted ones.
+    let last = invoke(&[
+        "counter-notes/v1",
+        "annotate",
+        r#"{"note": {"text": "last"}}"#,
+    ]);
+    assert_eq!(json(&last)["detail"]["id"], serde_json::json!(3));
+}
+
 /// A process plugin (a Python script speaking the stdio protocol) publishes its
 /// presentation while answering activation; the server forwards it to
 /// streaming clients like any plugin's.
