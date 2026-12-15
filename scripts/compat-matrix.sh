@@ -219,6 +219,21 @@ profile_for_effective_term() {
   esac
 }
 
+# Search with grep, which every runner has (ripgrep is not on CI's PATH: a
+# missing searcher made every check here a silent "no match"). A grep error
+# (exit 2, e.g. an unreadable file) aborts the run instead of reading as no match.
+file_matches() {
+  local pattern="$1"
+  local file="$2"
+  local rc=0
+  grep -aqE -- "$pattern" "$file" || rc=$?
+  if [[ "$rc" -gt 1 ]]; then
+    echo "error: could not search $file (grep exit $rc)" >&2
+    exit 1
+  fi
+  return "$rc"
+}
+
 doctor_trace_json() {
   "$BMUX_BIN" --runtime default --target local --config "$CONFIG_FILE" terminal doctor --json --trace --trace-limit "$TRACE_LIMIT"
 }
@@ -270,7 +285,7 @@ EOF
 printf "__SCENARIO_vim__\\n"
 printf '\\033[?25\\044p\\033P\\044qm\\033\\\\'
 "$shell_bin" -Nu NONE -n -Es "$vim_output_file" -c "call setline(1, ['hello from bmux'])" -c "write!" -c "qall!" >/dev/null 2>&1 || true
-if [[ -f "$vim_output_file" ]] && rg -q "hello from bmux" "$vim_output_file"; then
+if [[ -f "$vim_output_file" ]] && grep -qF "hello from bmux" "$vim_output_file"; then
   printf "__VIM_WRITE_OK__\\n"
   printf "ok" >"$flow_ok_file"
 fi
@@ -285,7 +300,7 @@ printf "alpha\\nbeta\\ngamma\\n" | "$shell_bin" --filter a >/dev/null 2>"$WORK_D
 printf 'filter_a=%s\\n' "\$?" >"$WORK_DIR/fzf.status"
 printf "alpha\\nbeta\\ngamma\\n" | "$shell_bin" --filter alpha >"$fzf_output_file" 2>>"$WORK_DIR/fzf.stderr"
 printf 'filter_alpha=%s\\n' "\$?" >>"$WORK_DIR/fzf.status"
-if [[ -f "$fzf_output_file" ]] && rg -q "^alpha$" "$fzf_output_file"; then
+if [[ -f "$fzf_output_file" ]] && grep -qx "alpha" "$fzf_output_file"; then
   printf "__FZF_SELECT_OK__\\n"
   printf "ok" >"$flow_ok_file"
 fi
@@ -361,14 +376,14 @@ run_case() {
   fi
 
   if [[ "$status" == "PASS" && "$scenario" == "fish" ]]; then
-    if rg -q "Primary Device Attribute query" "$log_file"; then
+    if file_matches "Primary Device Attribute query" "$log_file"; then
       status="FAIL"
       notes="fish DA warning detected"
     fi
   fi
 
   if [[ "$status" == "PASS" ]]; then
-    if rg -q "failed to spawn shell in pane|failed reading pane PTY output|PTY output thread panicked" "$log_file"; then
+    if file_matches "failed to spawn shell in pane|failed reading pane PTY output|PTY output thread panicked" "$log_file"; then
       status="FAIL"
       notes="pane runtime error in log"
     fi
@@ -505,7 +520,7 @@ tail -n +2 "$RESULTS_FILE" | while IFS=$'\t' read -r scenario profile status not
   printf "%-8s %-13s %-8s %s\n" "$scenario" "$profile" "$status" "$notes"
 done
 
-if rg -q $'\tFAIL\t' "$RESULTS_FILE"; then
+if file_matches $'\tFAIL\t' "$RESULTS_FILE"; then
   echo "compatibility matrix checks failed" >&2
   exit 1
 fi
