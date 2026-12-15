@@ -704,7 +704,7 @@ impl Parser<'_> {
             let case_docs = self.take_docs();
             let is_default = self.consume_default_annotation();
             let case_span = self.peek().map_or(Span::new(0, 0), |t| t.span);
-            let case_name = self.expect_identifier("expected variant case name")?;
+            let case_name = self.expect_member_name("expected variant case name")?;
             let payload = if self.check(&TokenKind::LBrace) {
                 self.advance();
                 let fields = self.parse_fields()?;
@@ -756,7 +756,7 @@ impl Parser<'_> {
             let case_docs = self.take_docs();
             let is_default = self.consume_default_annotation();
             let case_span = self.peek().map_or(Span::new(0, 0), |t| t.span);
-            let case_name = self.expect_identifier("expected enum case name")?;
+            let case_name = self.expect_member_name("expected enum case name")?;
             cases.push(EnumCase {
                 docs: case_docs,
                 name: case_name,
@@ -788,7 +788,7 @@ impl Parser<'_> {
         while !self.check_after_docs(&TokenKind::RBrace) {
             let flag_docs = self.take_docs();
             let flag_span = self.peek().map_or(Span::new(0, 0), |t| t.span);
-            let flag_name = self.expect_identifier("expected flag name")?;
+            let flag_name = self.expect_member_name("expected flag name")?;
             flags.push(FlagDef {
                 docs: flag_docs,
                 name: flag_name,
@@ -928,7 +928,7 @@ impl Parser<'_> {
             let docs = self.take_docs();
             let param_span = self.peek().map_or(Span::new(0, 0), |t| t.span);
             let secret = self.parse_field_secret()?;
-            let param_name = self.expect_identifier("expected parameter name")?;
+            let param_name = self.expect_member_name("expected parameter name")?;
             self.expect(&TokenKind::Colon, "expected `:` after parameter name")?;
             let ty = self.parse_type()?;
             params.push(Field {
@@ -1675,7 +1675,7 @@ impl Parser<'_> {
         self.expect(&TokenKind::LBrace, "expected `{` opening contribution data")?;
         let mut values = Vec::new();
         while !self.check(&TokenKind::RBrace) {
-            let field = self.expect_contextual_name("expected contribution field name")?;
+            let field = self.expect_member_name("expected contribution field name")?;
             self.expect(&TokenKind::Colon, "expected `:` after contribution field")?;
             values.push((field, self.parse_literal()?));
             if self.check(&TokenKind::Comma) {
@@ -1932,7 +1932,7 @@ impl Parser<'_> {
             let docs = self.take_docs();
             let span = self.peek().map_or(Span::new(0, 0), |t| t.span);
             let (secret, default) = self.parse_field_annotations()?;
-            let name = self.expect_contextual_name("expected field name")?;
+            let name = self.expect_member_name("expected field name")?;
             self.expect(&TokenKind::Colon, "expected `:` after field name")?;
             let ty = self.parse_type()?;
             fields.push(Field {
@@ -2218,6 +2218,17 @@ impl Parser<'_> {
         Ok(name)
     }
 
+    /// A member name: a field, parameter, case or flag. Only a name can
+    /// stand here (a `:`, `,`, `{` or `}` follows it), so every keyword is
+    /// unambiguous and may be spelled as one (`version: u32`, `enum`).
+    fn expect_member_name(&mut self, message: &str) -> Result<String, Error> {
+        if let Some(keyword) = self.peek().and_then(|token| token.kind.keyword()) {
+            self.advance();
+            return Ok(keyword.to_owned());
+        }
+        self.expect_identifier(message)
+    }
+
     fn expect_identifier(&mut self, message: &str) -> Result<String, Error> {
         let tok = self.peek().cloned().ok_or_else(|| {
             parse_error(
@@ -2349,6 +2360,47 @@ mod tests {
             panic!("expected query");
         };
         assert_eq!(operation.name, "list");
+    }
+
+    #[test]
+    fn parses_keywords_as_member_names() {
+        let schema = must_parse(
+            "plugin p version 1;\n\
+             interface state {\n\
+               enum kind { version, @default enum }\n\
+               variant change { record { version: u32 }, unit }\n\
+               flags mode { list, import }\n\
+               record header { version: u32, plugin: string, enum: kind, interface: bool }\n\
+               query get(version: u32, command: string) -> header;\n\
+             }",
+        );
+        let names = |fields: &[Field]| fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        let items = &schema.interfaces[0].items;
+        let InterfaceItem::Enum(kind) = &items[0] else {
+            panic!("expected enum");
+        };
+        assert_eq!(kind.cases[0].name, "version");
+        assert_eq!(kind.cases[1].name, "enum");
+        let InterfaceItem::Variant(change) = &items[1] else {
+            panic!("expected variant");
+        };
+        assert_eq!(change.cases[0].name, "record");
+        assert_eq!(names(&change.cases[0].payload), ["version"]);
+        let InterfaceItem::Flags(mode) = &items[2] else {
+            panic!("expected flags");
+        };
+        assert_eq!(mode.flags[1].name, "import");
+        let InterfaceItem::Record(header) = &items[3] else {
+            panic!("expected record");
+        };
+        assert_eq!(
+            names(&header.fields),
+            ["version", "plugin", "enum", "interface"]
+        );
+        let InterfaceItem::Query(get) = &items[4] else {
+            panic!("expected query");
+        };
+        assert_eq!(names(&get.params), ["version", "command"]);
     }
 
     #[test]

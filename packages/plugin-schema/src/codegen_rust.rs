@@ -331,11 +331,12 @@ fn emit_redacted_debug(name: &str, fields: &[Field], out: &mut String) {
     out.push_str("fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {\n");
     let _ = writeln!(out, "let mut debug = f.debug_struct({name:?});");
     for field in fields {
-        let member = snake_case(&field.name);
+        let label = snake_case(&field.name);
         if field.secret {
-            let _ = writeln!(out, "debug.field({member:?}, &\"[REDACTED]\");");
+            let _ = writeln!(out, "debug.field({label:?}, &\"[REDACTED]\");");
         } else {
-            let _ = writeln!(out, "debug.field({member:?}, &self.{member});");
+            let member = rust_member(&field.name);
+            let _ = writeln!(out, "debug.field({label:?}, &self.{member});");
         }
     }
     out.push_str("debug.finish()\n}\n}\n");
@@ -368,7 +369,7 @@ fn emit_record(
     }
     let _ = writeln!(out, "    pub struct {name} {{");
     for f in &r.fields {
-        let field_name = snake_case(&f.name);
+        let field_name = rust_member(&f.name);
         let ty = rust_type(&f.ty, imports, own_types);
         if let Some(attribute) = default_attribute(&[&r.name], f) {
             let _ = writeln!(out, "        {attribute}");
@@ -404,7 +405,7 @@ fn emit_record(
                 }
                 _ => "::core::default::Default::default()".to_owned(),
             };
-            let _ = writeln!(out, "                {}: {value},", snake_case(&f.name));
+            let _ = writeln!(out, "                {}: {value},", rust_member(&f.name));
         }
         out.push_str("            }\n        }\n    }\n\n");
     }
@@ -676,7 +677,7 @@ fn emit_variant_case(
     } else {
         let _ = writeln!(out, "        {case_name} {{");
         for f in &case.payload {
-            let field_name = snake_case(&f.name);
+            let field_name = rust_member(&f.name);
             let ty = rust_type(&f.ty, imports, own_types);
             if let Some(attribute) = default_attribute(&[variant, &case.name], f) {
                 let _ = writeln!(out, "            {attribute}");
@@ -1022,7 +1023,7 @@ fn emit_provider_adapter(
         let mut args = op
             .params
             .iter()
-            .map(|p| format!("request.{}", snake_case(&p.name)))
+            .map(|p| format!("request.{}", rust_member(&p.name)))
             .collect::<Vec<_>>();
         if op.emits.is_some() {
             args.push("stream.typed_sink()".to_string());
@@ -1238,7 +1239,7 @@ fn emit_dispatch_client_function(iface: &Interface, op: &Operation, out: &mut St
     let mut args = op
         .params
         .iter()
-        .map(|field| format!("request.{}", snake_case(&field.name)))
+        .map(|field| format!("request.{}", rust_member(&field.name)))
         .collect::<Vec<_>>();
     if op.params.is_empty() {
         out.push_str("                let _ = request;\n");
@@ -1299,7 +1300,7 @@ fn emit_transport_endpoint(
         );
         let _ = writeln!(out, "        pub struct {request_name} {{");
         for param in &op.params {
-            let field_name = snake_case(&param.name);
+            let field_name = rust_member(&param.name);
             let ty = client_rust_type(&param.ty, imports, own_types);
             if let Some(adapter) = serde_bytes_adapter(&param.ty) {
                 let _ = writeln!(out, "            #[serde(with = \"{adapter}\")]");
@@ -1377,7 +1378,7 @@ fn emit_transport_client_function(
         .map(|f| {
             format!(
                 "{}: {}",
-                snake_case(&f.name),
+                rust_member(&f.name),
                 client_rust_type(&f.ty, imports, own_types)
             )
         })
@@ -1399,7 +1400,7 @@ fn emit_transport_client_function(
         let fields = op
             .params
             .iter()
-            .map(|f| snake_case(&f.name))
+            .map(|f| rust_member(&f.name))
             .collect::<Vec<_>>()
             .join(", ");
         format!("{}Request {{ {fields} }}", pascal_case(&op.name))
@@ -1453,7 +1454,7 @@ fn emit_scoped_client_function(
         let _ = write!(
             params,
             ", {}: {}",
-            snake_case(&f.name),
+            rust_member(&f.name),
             client_rust_type(&f.ty, imports, own_types)
         );
         params
@@ -1465,7 +1466,7 @@ fn emit_scoped_client_function(
         let fields = op
             .params
             .iter()
-            .map(|f| snake_case(&f.name))
+            .map(|f| rust_member(&f.name))
             .collect::<Vec<_>>()
             .join(", ");
         format!("{}Request {{ {fields} }}", pascal_case(&op.name))
@@ -1506,7 +1507,7 @@ fn emit_client_forwarder(
         .map(|f: &Field| {
             format!(
                 "{}: {}",
-                snake_case(&f.name),
+                rust_member(&f.name),
                 rust_type(&f.ty, imports, own_types)
             )
         })
@@ -1517,7 +1518,7 @@ fn emit_client_forwarder(
     let arg_names = op
         .params
         .iter()
-        .map(|f| snake_case(&f.name))
+        .map(|f| rust_member(&f.name))
         .collect::<Vec<_>>()
         .join(", ");
     out.push_str("\n        /// Forward to the provider's trait method.\n");
@@ -1562,7 +1563,7 @@ fn emit_operation_signature(
         .map(|f: &Field| {
             format!(
                 "{}: {}",
-                snake_case(&f.name),
+                rust_member(&f.name),
                 rust_type(&f.ty, imports, own_types)
             )
         })
@@ -1760,6 +1761,67 @@ pub(crate) fn snake_case(s: &str) -> String {
     // BPDL identifiers use `kebab-case` or `snake_case`. Normalize to
     // snake_case for Rust field/module names.
     s.replace(['-', '.'], "_")
+}
+
+/// The Rust identifier of a field or parameter: its `snake_case` name,
+/// raw (`r#type`) when that is a Rust keyword. Serde writes raw identifiers
+/// without the `r#`, so the wire name stays the BPDL name.
+pub(crate) fn rust_member(name: &str) -> String {
+    let member = snake_case(name);
+    if matches!(
+        member.as_str(),
+        "as" | "async"
+            | "await"
+            | "abstract"
+            | "become"
+            | "box"
+            | "break"
+            | "const"
+            | "continue"
+            | "do"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "final"
+            | "fn"
+            | "for"
+            | "gen"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "macro"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "override"
+            | "priv"
+            | "pub"
+            | "ref"
+            | "return"
+            | "static"
+            | "struct"
+            | "trait"
+            | "true"
+            | "try"
+            | "type"
+            | "typeof"
+            | "unsafe"
+            | "unsized"
+            | "use"
+            | "virtual"
+            | "where"
+            | "while"
+            | "yield"
+    ) {
+        format!("r#{member}")
+    } else {
+        member
+    }
 }
 
 fn operation_const_name(s: &str) -> String {

@@ -943,49 +943,7 @@ pub(super) fn command_handlers(
 
 /// Rust method name of a manifest command (`kill-session` → `kill_session`).
 fn command_method(name: &str) -> String {
-    let method = snake_case(name);
-    let reserved = matches!(
-        method.as_str(),
-        "as" | "async"
-            | "await"
-            | "box"
-            | "break"
-            | "const"
-            | "continue"
-            | "crate"
-            | "dyn"
-            | "else"
-            | "enum"
-            | "extern"
-            | "fn"
-            | "for"
-            | "if"
-            | "impl"
-            | "in"
-            | "let"
-            | "loop"
-            | "match"
-            | "mod"
-            | "move"
-            | "mut"
-            | "pub"
-            | "ref"
-            | "return"
-            | "static"
-            | "struct"
-            | "trait"
-            | "type"
-            | "unsafe"
-            | "use"
-            | "where"
-            | "while"
-            | "yield"
-    );
-    if reserved {
-        format!("r#{method}")
-    } else {
-        method
-    }
+    crate::codegen_rust::rust_member(name)
 }
 
 /// `ExtensionPoint::order`/`key` overrides from the data fields named
@@ -1118,28 +1076,7 @@ fn request_type(function: &Function) -> String {
 }
 
 fn field_name(field: &Field) -> String {
-    let name = snake_case(&field.name);
-    if matches!(
-        name.as_str(),
-        "type"
-            | "match"
-            | "ref"
-            | "mod"
-            | "fn"
-            | "impl"
-            | "loop"
-            | "move"
-            | "self"
-            | "use"
-            | "where"
-            | "async"
-            | "await"
-            | "dyn"
-    ) {
-        format!("r#{name}")
-    } else {
-        name
-    }
+    crate::codegen_rust::rust_member(&field.name)
 }
 
 /// Parse expression for one command argument, matching the generated

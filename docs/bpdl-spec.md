@@ -126,10 +126,11 @@ extension_point
                   ( "interface" "{" ( annotation* ( query | command ) )* "}" )?
               "}"
 
-field      := "@secret"? ( "@default" ( "(" literal ")" )? )? ident ":" type
+field      := "@secret"? ( "@default" ( "(" literal ")" )? )? member ":" type
 variant_case
-           := ( "@default" )? ident ( "{" field_list "}" )?
-enum_case  := ( "@default" )? ident
+           := ( "@default" )? member ( "{" field_list "}" )?
+enum_case  := ( "@default" )? member
+member     := ident | keyword        // fields, parameters, cases, flags
 
 type       := primitive
             | named
@@ -165,6 +166,15 @@ string         := '"' ( [^"\\\n] | '\"' | '\\' | '\n' | '\t' )* '"'
 without their following syntax (for example a `<`
 after `stream`) they remain ordinary names, so existing schemas keep using
 them as field, type and interface names.
+
+The reserved keywords (`plugin`, `version`, `interface`, `import`,
+`record`, `variant`, `enum`, `query`, `command`, `emits`, `events`, `list`,
+`map`, `result`, `unit`) are also names wherever only a name can stand: a
+record or case field, an operation, resource method, plugin command or
+extension point parameter, an enum or variant case, a flag and a
+contribution field (`version: u32`, `enum { ... }`). Generated Rust spells a
+field or parameter that is a Rust keyword as a raw identifier (`r#enum`,
+`r#type`), and serde keeps the BPDL name on the wire.
 
 ### Example
 
