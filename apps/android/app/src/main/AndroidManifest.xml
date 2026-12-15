@@ -49,6 +49,15 @@
             </intent-filter>
         </activity>
 
+        <!-- How agent notifications open a terminal. Not exported: only this app (its
+             notifications' pending intents) can start it, so no other app can make the app
+             attach to a saved host. MainActivity opens a terminal only for intents that came
+             through here. -->
+        <activity-alias
+            android:name=".OpenTerminal"
+            android:exported="false"
+            android:targetActivity=".MainActivity" />
+
         <service
             android:name=".ConnectionForegroundService"
             android:enabled="true"

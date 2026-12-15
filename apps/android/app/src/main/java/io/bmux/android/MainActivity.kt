@@ -2,6 +2,7 @@ package io.bmux.android
 
 import android.Manifest
 import android.app.Application
+import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -106,19 +107,28 @@ class MainActivity : ComponentActivity() {
         terminalOf(intent)?.let { incomingTerminal.value = it }
     }
 
-    private fun terminalOf(intent: Intent?): Pair<String, String?>? =
-        intent?.takeIf { it.action == ACTION_OPEN_TERMINAL }
-            ?.getStringExtra(EXTRA_HOST)
-            ?.let { host -> host to intent.getStringExtra(EXTRA_SESSION) }
-
     companion object {
         private const val ACTION_OPEN_TERMINAL = "io.bmux.android.OPEN_TERMINAL"
         private const val EXTRA_HOST = "host"
         private const val EXTRA_SESSION = "session"
 
+        /** The non-exported alias (the manifest's `.OpenTerminal`) terminal intents come through. */
+        private val OPEN_TERMINAL_ALIAS = "${MainActivity::class.java.`package`!!.name}.OpenTerminal"
+
+        /**
+         * The host and session [intent] opens a terminal on. Only an intent that came through
+         * the non-exported alias counts: MainActivity itself is exported (the launcher, pairing
+         * links), so any app could send it this action.
+         */
+        fun terminalOf(intent: Intent?): Pair<String, String?>? =
+            intent?.takeIf { it.action == ACTION_OPEN_TERMINAL && it.component?.className == OPEN_TERMINAL_ALIAS }
+                ?.getStringExtra(EXTRA_HOST)
+                ?.let { host -> host to intent.getStringExtra(EXTRA_SESSION) }
+
         /** Opens saved host [host]'s terminal on [session] (an agent notification's target). */
         fun openTerminalIntent(context: Context, host: String, session: String?): Intent =
-            Intent(context, MainActivity::class.java)
+            Intent()
+                .setComponent(ComponentName(context, OPEN_TERMINAL_ALIAS))
                 .setAction(ACTION_OPEN_TERMINAL)
                 .putExtra(EXTRA_HOST, host)
                 .putExtra(EXTRA_SESSION, session)
