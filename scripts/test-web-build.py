@@ -52,7 +52,7 @@ elif args[0] == 'install':
     (root / 'wasm-bindgen.version').write_text(args[args.index('--version') + 1])
     with open(os.environ['INSTALL_LOG'], 'a') as log:
         log.write(json.dumps(args) + '\\n')
-elif args[0] != 'build':
+elif args[0] != 'rustc' or '--crate-type' not in args:
     sys.exit('unexpected cargo command')
 ''')
         cargo.chmod(0o755)
