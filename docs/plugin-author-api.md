@@ -628,7 +628,10 @@ cause (`RT_RUNTIME_MISMATCH`; find it with `cargo tree -e features -i
 switchy_async` under the cfg). A plugin whose image runs on Tokio by design
 (broadcast and presenter, through their HTTP stacks) opts out with
 `bmux_plugin_sdk`'s `dylib-tokio` feature: plug-rt then leaves
-`switchy_async` alone.
+`switchy_async` alone. Such an image (and every Windows image, which runs
+Tokio for its named pipes) gets its own small Tokio runtime, which plug-rt
+enters whenever the host runs the image's code (a task poll, a blocking job,
+an instance entry), so `switchy_async` work started there runs on it.
 
 - `rt::linked::{spawn, spawn_blocking, JoinSet}` and
   `rt::linked::net::{bind, connect}` are exactly the image's runtime in hosts

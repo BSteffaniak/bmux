@@ -1,9 +1,11 @@
 //! `#[repr(C)]` host function table for dynamic (cdylib) plugins: `PlugRtV1`.
 //!
-//! A dynamic plugin never runs its own Tokio runtime. The host installs one
-//! table per loaded library through the exported [`INSTALL_SYMBOL`] before any
-//! instance is created, and every spawn, blocking job and timer goes through
-//! it onto the host's single runtime.
+//! The host installs one table per loaded library through the exported
+//! [`INSTALL_SYMBOL`] before any instance is created, and every plug-rt spawn,
+//! blocking job and timer goes through it onto the host's single runtime. (An
+//! image that runs `switchy_async` on its own Tokio backend, `dylib-tokio` or
+//! any Windows image, also has its own Tokio runtime for that work: see
+//! `scope::own_tokio`.)
 //!
 //! Ownership rules:
 //! - Plugin futures cross as [`RtTask`] `{data, poll, drop}` and blocking work

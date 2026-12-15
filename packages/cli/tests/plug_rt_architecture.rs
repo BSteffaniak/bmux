@@ -86,6 +86,13 @@ const LEGACY_SYNC_COMMAND_EXECUTORS: [(&str, usize); 0] = [];
 const SIMULATION_RUNTIMES: [(&str, usize); 1] =
     [("plugins/pane-runtime-plugin/src/runtime/simulation.rs", 1)];
 
+/// plug-rt's own runtime for an image that runs `switchy_async` on its own Tokio backend
+/// (`dylib-tokio`, and every Windows image): the host runs such an image's code on host
+/// threads, where its separately linked Tokio has no runtime, so plug-rt starts one per image
+/// and enters it with every scope (`rt::scope::own_tokio`). Not a command or service
+/// executor, and plug-rt is the only place that may build it.
+const PLUG_RT_IMAGE_RUNTIMES: [(&str, usize); 1] = [("packages/plugin-runtime/src/rt/scope.rs", 1)];
+
 #[test]
 fn plugin_code_never_builds_a_runtime() {
     let root = workspace_root();
@@ -112,6 +119,7 @@ fn plugin_code_never_builds_a_runtime() {
     let mut allowed: Vec<(String, usize)> = LEGACY_SYNC_COMMAND_EXECUTORS
         .iter()
         .chain(&SIMULATION_RUNTIMES)
+        .chain(&PLUG_RT_IMAGE_RUNTIMES)
         .map(|(path, count)| ((*path).to_string(), *count))
         .collect();
     observed.sort();
