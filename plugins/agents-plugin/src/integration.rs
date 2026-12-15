@@ -70,9 +70,7 @@ pub fn install_claude(dir: &Path) -> Result<String, String> {
     let script = dir.join("hooks").join(SCRIPT_NAME);
     std::fs::create_dir_all(script.parent().unwrap_or(dir))
         .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-    std::fs::write(&script, CLAUDE_SCRIPT)
-        .map_err(|error| format!("cannot write {}: {error}", script.display()))?;
-    make_executable(&script)?;
+    replace_file(&script, CLAUDE_SCRIPT, Some(0o755))?;
     let settings_path = dir.join("settings.json");
     let mut settings = read_settings(&settings_path)?;
     remove_hooks(&mut settings);
@@ -158,10 +156,69 @@ fn read_settings(path: &Path) -> Result<Json, String> {
 fn write_settings(path: &Path, settings: &Json) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(settings).map_err(|error| error.to_string())?;
     text.push('\n');
-    let temporary = path.with_extension("json.bmux-tmp");
-    std::fs::write(&temporary, text)
-        .and_then(|()| std::fs::rename(&temporary, path))
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+    replace_file(path, &text, None)
+}
+
+/// Replace `path`'s contents atomically.
+///
+/// A symlinked file (settings kept in a dotfiles repository) is updated where
+/// it points, not replaced by a plain file. The new contents go to a freshly
+/// created, randomly named temporary file next to the target (never an
+/// existing name, nor a symlink planted at one), private (0600) until it
+/// takes the target's place with the target's permissions: `mode`, else the
+/// replaced file's, else 0600.
+fn replace_file(path: &Path, contents: &str, mode: Option<u32>) -> Result<(), String> {
+    use std::io::Write as _;
+    let failed = |error: std::io::Error| format!("cannot write {}: {error}", path.display());
+    let target = match std::fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A dangling symlink: write where it points.
+            std::fs::read_link(path).map_or_else(
+                |_| path.to_path_buf(),
+                |link| path.parent().unwrap_or_else(|| Path::new("")).join(link),
+            )
+        }
+        Err(error) => return Err(failed(error)),
+    };
+    let existing = std::fs::metadata(&target)
+        .ok()
+        .map(|metadata| metadata.permissions());
+    let name = target
+        .file_name()
+        .map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned());
+    let temporary = target.with_file_name(format!(
+        ".{name}.{}.bmux-tmp",
+        switchy_uuid::Uuid::new_v4().simple()
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let written = options.open(&temporary).and_then(|mut file| {
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        let permissions = match (mode, existing) {
+            #[cfg(unix)]
+            (Some(mode), _) => {
+                use std::os::unix::fs::PermissionsExt as _;
+                Some(std::fs::Permissions::from_mode(mode))
+            }
+            (_, existing) => existing,
+        };
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        Ok(())
+    });
+    if let Err(error) = written.and_then(|()| std::fs::rename(&temporary, &target)) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(failed(error));
+    }
+    Ok(())
 }
 
 /// Remove every hook entry running bmux's script, and events left empty.
@@ -227,14 +284,14 @@ fn shell_quote(text: &str) -> String {
     quoted
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 fn make_executable(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
         .map_err(|error| format!("cannot make {} executable: {error}", path.display()))
 }
 
-#[cfg(not(unix))]
+#[cfg(all(test, not(unix)))]
 #[allow(
     clippy::unnecessary_wraps,
     reason = "shares the fallible signature of the Unix version"
@@ -400,6 +457,51 @@ mod tests {
                 .unwrap()
                 .contains("not installed")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installing_keeps_symlinks_and_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let dotfiles = dir.path().join("dotfiles");
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        let real = dotfiles.join("claude-settings.json");
+        std::fs::write(&real, r#"{"theme": "dark"}"#).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let claude = dir.path().join("claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::os::unix::fs::symlink(&real, claude.join("settings.json")).unwrap();
+        install_claude(&claude).unwrap();
+        let link = std::fs::symlink_metadata(claude.join("settings.json")).unwrap();
+        assert!(link.file_type().is_symlink(), "the symlink is kept");
+        let text = std::fs::read_to_string(&real).unwrap();
+        assert!(
+            text.contains(SCRIPT_NAME) && text.contains("dark"),
+            "{text}"
+        );
+        let mode = std::fs::metadata(&real).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+        let script = claude.join("hooks").join(SCRIPT_NAME);
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+        // A fresh settings file is private.
+        let fresh = dir.path().join("fresh");
+        install_claude(&fresh).unwrap();
+        let mode = std::fs::metadata(fresh.join("settings.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        // No temporary file is left behind.
+        assert!(std::fs::read_dir(&dotfiles).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("bmux-tmp")
+        }));
     }
 
     #[test]
