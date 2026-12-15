@@ -24104,6 +24104,7 @@ exit 7"#
 
     /// A pane's program pushes, pops and sets kitty keyboard flags on its grid, per screen,
     /// and its query is answered with the active screen's flags.
+    #[cfg(feature = "kitty-keyboard")]
     #[test]
     fn protocol_reply_answers_kitty_keyboard_queries_from_the_grid() {
         let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);

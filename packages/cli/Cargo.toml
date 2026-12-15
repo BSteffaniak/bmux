@@ -330,6 +330,7 @@ bracketed-paste = []
 # Kitty keyboard protocol support (CSI u encoding/decoding + inner program negotiation)
 kitty-keyboard = [
     "bmux_keyboard/csi-u",
+    "bmux_pane_runtime_plugin?/kitty-keyboard",
     "bmux_terminal_protocol/kitty-keyboard",
 ]
 

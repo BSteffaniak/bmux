@@ -74,10 +74,10 @@ bmux_test_support    = { workspace = true }
 switchy_async_cargo  = { workspace = true }
 
 [features]
+default     = ["kitty-keyboard"]
 device-seal = []
 # Package this crate as a dynamic library for one component. Only the
 # plugin packager enables these, together with `--cfg bmux_plugin_dylib`.
-default          = []
 dynamic-backend  = []
 dynamic-frontend = []
 # Run on simulated terminals, processes, threads, time and identifiers, for deterministic
@@ -113,6 +113,8 @@ fail-on-warnings = [
     "bmux_error/fail-on-warnings",
     "bmux_toml/fail-on-warnings",
 ]
+# Answer kitty keyboard protocol queries (CSI ? u) from the pane's grid.
+kitty-keyboard = ["bmux_terminal_protocol/kitty-keyboard"]
 image-registry = [
     "dep:bmux_image",
     "bmux_image/sixel",
