@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cloud backups and device-to-device transfers from Android 12 on
+     (android:dataExtractionRules); see backup_rules.xml for why. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="bmux_mobile_secure_store.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="bmux_mobile_secure_store.xml" />
+    </device-transfer>
+</data-extraction-rules>

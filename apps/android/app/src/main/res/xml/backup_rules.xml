@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Backups before Android 12 (android:fullBackupContent). The encrypted preferences'
+     key lives in this device's Keystore, which no backup carries: a restored copy could
+     never be read, so it is never backed up. The device key and saved hosts are in
+     noBackupFilesDir, which no backup includes. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="bmux_mobile_secure_store.xml" />
+</full-backup-content>

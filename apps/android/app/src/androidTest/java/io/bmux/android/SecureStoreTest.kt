@@ -35,6 +35,24 @@ class SecureStoreTest {
     }
 
     @Test
+    fun anUnreadableStoreStartsAfresh() {
+        val name = "bmux_mobile_secure_${System.nanoTime()}"
+        // What a backup restored on another device leaves: keysets this device's Keystore
+        // cannot decrypt.
+        context.getSharedPreferences(name, Context.MODE_PRIVATE).edit()
+            .putString("__androidx_security_crypto_encrypted_prefs_key_keyset__", "12a8deadbeef")
+            .putString("__androidx_security_crypto_encrypted_prefs_value_keyset__", "12a8deadbeef")
+            .putString("host_health", "not json")
+            .commit()
+        val store = SecureStore(context, name)
+        assertTrue(store.loadHostHealth().isEmpty())
+        assertNull(store.lastConnectedHost())
+        store.saveLastConnectedHost("desktop")
+        assertEquals("desktop", store.lastConnectedHost())
+        assertEquals("desktop", SecureStore(context, name).lastConnectedHost())
+    }
+
+    @Test
     fun coreStartsWithNoPairedHostsAndRejectsNonPairingLinks() {
         val dir = File(context.cacheDir, "bmux-test-${System.nanoTime()}")
         try {
