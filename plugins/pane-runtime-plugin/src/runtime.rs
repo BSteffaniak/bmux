@@ -13837,7 +13837,9 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             let mut added = Vec::new();
             let cells = sent_cells(&slice.cells, request.main_rows)
                 .map(|(cell, width)| {
-                    let next = style_index.len() + added.len();
+                    // `style_index` already holds this slice's new styles, so
+                    // number from the committed table, not the map.
+                    let next = styles.len() + added.len();
                     let index = *style_index.entry(cell.style()).or_insert_with(|| {
                         added.push(grid.palette().get(cell.style()));
                         next
@@ -22393,9 +22395,20 @@ exit 7"#
             let mut grid = runtime.panes[&pane].terminal_grid.lock().unwrap();
             for line in 0..60_usize {
                 // Long coloured lines with wide glyphs: several slices each.
-                let text = format!("\x1b[3{}m{line:04}", line % 5)
-                    + &"ab界".repeat(40 + line * 7 % 90)
-                    + "\x1b[0m\r\n";
+                // Every few lines also bring several styles no earlier slice
+                // sent, so one slice adds more than one entry to the table.
+                let mut text = format!("\x1b[3{}m{line:04}", line % 5);
+                if line % 3 == 0 {
+                    for n in 0..6 {
+                        std::fmt::Write::write_fmt(
+                            &mut text,
+                            format_args!("\x1b[4{};{}m{n}", (line + n) % 8, 1 + n % 4),
+                        )
+                        .unwrap();
+                    }
+                    text += "\x1b[0m";
+                }
+                let text = text + &"ab界".repeat(40 + line * 7 % 90) + "\x1b[0m\r\n";
                 grid.process(text.as_bytes());
             }
             grid.process("界".repeat(150).as_bytes());
