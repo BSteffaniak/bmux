@@ -236,6 +236,21 @@ impl Raft {
         .expect("a durable store always recovers")
     }
 
+    /// Ask `leader` to change the membership to `target`; whether it accepted.
+    /// A rejection (the learner not caught up, another change in flight, a
+    /// leader not ready) leaves the log as it was. Spending the model's one
+    /// change on a rejection left most random walks without a promotion.
+    fn propose_membership(
+        state: &mut State,
+        leader: usize,
+        token: u64,
+        target: Membership,
+    ) -> bool {
+        let before = state.nodes[leader].engine.last_log();
+        Self::step(state, leader, Input::ChangeMembership { token, target });
+        state.nodes[leader].engine.last_log() != before
+    }
+
     /// Feed `input` to a node and route every effect it produces.
     fn step(state: &mut State, index: usize, input: Input) {
         let mut inputs = vec![input];
@@ -450,11 +465,20 @@ fn proposal_committed(_: &Raft, state: &State) -> bool {
     })
 }
 
-fn membership_changed(_: &Raft, state: &State) -> bool {
+/// A node committed a single (non-joint) configuration in which a provisioned
+/// learner votes. Counting voters instead (more than the founding three) misses
+/// every walk that removed a voter before or during the promotion.
+fn learner_promoted(raft: &Raft, state: &State) -> bool {
+    let learners = (raft.voters().len()..raft.total())
+        .map(node_id)
+        .collect::<Vec<_>>();
     state.nodes.iter().any(|node| {
         node.engine.committed_membership().is_some_and(|stored| {
-            stored.membership.configurations().len() == 1
-                && stored.membership.configurations()[0].len() > 3
+            let configurations = stored.membership.configurations();
+            configurations.len() == 1
+                && learners
+                    .iter()
+                    .any(|learner| configurations[0].contains(learner))
         })
     })
 }
@@ -607,34 +631,27 @@ impl Model for Raft {
                     },
                 );
             }
+            // Each change is offered until the leader accepts it: a rejected one is
+            // no step at all (see `propose_membership`).
             Action::ChangeMembership(index) => {
-                next.changed = true;
                 let all = (0..self.total()).collect::<Vec<_>>();
-                Self::step(
-                    &mut next,
-                    index,
-                    Input::ChangeMembership {
-                        token: 1_000,
-                        target: membership(&all, &all),
-                    },
-                );
+                if !Self::propose_membership(&mut next, index, 1_000, membership(&all, &all)) {
+                    return None;
+                }
+                next.changed = true;
             }
             Action::RemoveVoter { leader, victim } => {
-                next.removed = true;
                 let all = (0..self.total()).collect::<Vec<_>>();
                 let remaining = self
                     .voters()
                     .into_iter()
                     .filter(|voter| *voter != victim)
                     .collect::<Vec<_>>();
-                Self::step(
-                    &mut next,
-                    leader,
-                    Input::ChangeMembership {
-                        token: 2_000,
-                        target: membership(&remaining, &all),
-                    },
-                );
+                let target = membership(&remaining, &all);
+                if !Self::propose_membership(&mut next, leader, 2_000, target) {
+                    return None;
+                }
+                next.removed = true;
             }
             Action::Crash(index) => {
                 next.crashes += 1;
@@ -664,7 +681,7 @@ impl Model for Raft {
             )
             .sometimes("a proposal commits", proposal_committed);
         if self.bounds.membership_change {
-            properties.sometimes("a learner is promoted", membership_changed);
+            properties.sometimes("a learner is promoted", learner_promoted);
         }
     }
 
