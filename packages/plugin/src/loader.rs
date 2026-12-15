@@ -2312,13 +2312,37 @@ mod tests {
         assert!(super::validate_storage_key("").is_err());
     }
 
+    /// A framed `Command` response with `status`, as a process plugin writes it.
+    fn command_frame(status: i32) -> Vec<u8> {
+        bmux_plugin_sdk::encode_process_invocation_response(
+            &bmux_plugin_sdk::ProcessInvocationResponse::Command {
+                protocol_version: 1,
+                invocation_id: bmux_plugin_sdk::PluginInvocationId::new(),
+                status,
+                outcome: None,
+            },
+        )
+        .expect("command response encodes")
+    }
+
+    /// `bytes` as a `printf` format string of octal escapes.
     #[cfg(unix)]
-    const PERSISTENT_WORKER_REUSE_SCRIPT: &str = r"#!/bin/sh
-printf 'BMUXPRC1\000\000\000\004\000\001\002\000'
-sleep 0.05
-printf 'BMUXPRC1\000\000\000\004\000\001\004\000'
-sleep 60
-";
+    fn printf_octal(bytes: &[u8]) -> String {
+        use std::fmt::Write as _;
+        bytes.iter().fold(String::new(), |mut out, byte| {
+            let _ = write!(out, "\\{byte:03o}");
+            out
+        })
+    }
+
+    #[cfg(unix)]
+    fn persistent_worker_reuse_script() -> String {
+        format!(
+            "#!/bin/sh\nprintf '{}'\nsleep 0.05\nprintf '{}'\nsleep 60\n",
+            printf_octal(&command_frame(1)),
+            printf_octal(&command_frame(2))
+        )
+    }
 
     // Consume one complete request before replying. An unsolicited response
     // followed by immediate exit races the host's pre-request child-exit check
@@ -2346,14 +2370,26 @@ length = struct.unpack('>I', header[8:])[0]
 if length > 16 * 1024 * 1024:
     raise ValueError('process request exceeds fixture bound')
 read_exact(length)
-sys.stdout.buffer.write(b'BMUXPRC1\x00\x00\x00\x04\x00\x01\x02\x00')
+sys.stdout.buffer.write(bytes.fromhex('{response}'))
 sys.stdout.buffer.flush()
 ";
 
     #[cfg(unix)]
+    fn persistent_worker_respawn_script() -> String {
+        let hex = command_frame(1)
+            .iter()
+            .fold(String::new(), |mut out, byte| {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{byte:02x}");
+                out
+            });
+        PERSISTENT_WORKER_RESPAWN_SCRIPT.replace("{response}", &hex)
+    }
+
+    #[cfg(unix)]
     const PERSISTENT_WORKER_DROP_SCRIPT_TEMPLATE: &str = r#"#!/bin/sh
 printf '%s' "$$" > {pid_file:?}
-printf 'BMUXPRC1\000\000\000\004\000\001\002\000'
+printf '{response}'
 sleep 60
 "#;
 
@@ -2907,9 +2943,7 @@ minimum = "1.0"
                 .unwrap(),
             );
         }
-        // Command { protocol 1, status 0, no outcome } in the positional form
-        // hand-written plugins use.
-        stdout.extend_from_slice(b"BMUXPRC1\x00\x00\x00\x04\x00\x01\x00\x00");
+        stdout.extend(command_frame(0));
         for persistent in [false, true] {
             let root = std::env::temp_dir().join(format!(
                 "bmux-process-publish-{}-{persistent}-{}",
@@ -2950,7 +2984,7 @@ minimum = "1.0"
     async fn persistent_workers_publish_between_invocations() {
         use bmux_plugin_sdk::{ProcessInvocationResponse, encode_process_invocation_response};
         // The response first, then a publication nothing asked for.
-        let mut stdout = b"BMUXPRC1\x00\x00\x00\x04\x00\x01\x00\x00".to_vec();
+        let mut stdout = command_frame(0);
         stdout.extend(
             encode_process_invocation_response(&ProcessInvocationResponse::publish(
                 "test.publisher/presentation",
@@ -3007,7 +3041,7 @@ minimum = "1.0"
         ));
         std::fs::create_dir_all(&temp_root).expect("temp test root should be created");
         let script_path = temp_root.join("worker.sh");
-        std::fs::write(&script_path, PERSISTENT_WORKER_REUSE_SCRIPT)
+        std::fs::write(&script_path, persistent_worker_reuse_script())
             .expect("worker script should be written");
 
         let loaded = load_persistent_worker_plugin(
@@ -3045,7 +3079,7 @@ minimum = "1.0"
         ));
         std::fs::create_dir_all(&temp_root).expect("temp test root should be created");
         let script_path = temp_root.join("worker_once.sh");
-        std::fs::write(&script_path, PERSISTENT_WORKER_RESPAWN_SCRIPT)
+        std::fs::write(&script_path, persistent_worker_respawn_script())
             .expect("worker script should be written");
 
         let loaded = load_persistent_worker_plugin(
@@ -3102,10 +3136,12 @@ minimum = "1.0"
         std::fs::create_dir_all(&temp_root).expect("temp test root should be created");
         let script_path = temp_root.join("worker_hang.sh");
         let pid_path = temp_root.join("worker.pid");
-        let script_contents = PERSISTENT_WORKER_DROP_SCRIPT_TEMPLATE.replace(
-            "{pid_file:?}",
-            &format!("{:?}", pid_path.display().to_string()),
-        );
+        let script_contents = PERSISTENT_WORKER_DROP_SCRIPT_TEMPLATE
+            .replace(
+                "{pid_file:?}",
+                &format!("{:?}", pid_path.display().to_string()),
+            )
+            .replace("{response}", &printf_octal(&command_frame(1)));
         std::fs::write(&script_path, script_contents).expect("worker script should be written");
 
         let loaded = load_persistent_worker_plugin(
