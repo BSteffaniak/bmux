@@ -767,7 +767,9 @@ pub fn metadata_with_host_io(
     }
     let manifest =
         bmux_toml::to_string(&value).map_err(|error| Error::failed(error.to_string()))?;
-    identity_metadata(&manifest)
+    // The identity comes from the table just serialized; reparsing the text
+    // would read the same values back.
+    identity_metadata(bmux_toml::Value::Table(value), manifest)
 }
 
 /// Version-negotiation contracts: the manifest's explicit ones plus one per
@@ -814,7 +816,10 @@ fn negotiation_contracts(
     Ok(contracts)
 }
 
-fn identity_metadata(manifest: &str) -> Result<crate::definition::PluginMetadata> {
+fn identity_metadata(
+    manifest_value: bmux_toml::Value,
+    manifest: String,
+) -> Result<crate::definition::PluginMetadata> {
     #[derive(serde::Deserialize)]
     struct Identity {
         id: String,
@@ -827,7 +832,7 @@ fn identity_metadata(manifest: &str) -> Result<crate::definition::PluginMetadata
         contracts: Vec<crate::definition::ContractDescriptor>,
     }
     let mut identity: Identity =
-        bmux_toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
+        bmux_toml::from_value(manifest_value).map_err(|error| Error::failed(error.to_string()))?;
     // Capabilities are a set; hosts read them in canonical (sorted) order.
     identity.required_capabilities.sort();
     identity.required_capabilities.dedup();
@@ -842,7 +847,7 @@ fn identity_metadata(manifest: &str) -> Result<crate::definition::PluginMetadata
         roles: identity.component_roles,
         required_capabilities: identity.required_capabilities,
         contracts: identity.contracts,
-        manifest_toml: Some(manifest.to_owned()),
+        manifest_toml: Some(manifest),
     })
 }
 

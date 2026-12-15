@@ -52,10 +52,23 @@ pub(super) fn parse_runtime_cli(
 ) -> Result<ParsedRuntimeCli> {
     super::startup_future_marker("parse.enter", 0);
     let total_started = Instant::now();
-    let argv_started = Instant::now();
     let argv = std::env::args_os().collect::<Vec<_>>();
+    if let Some(version) = version_request(&argv) {
+        return Ok(version);
+    }
+    parse_configured_runtime_cli(&argv, runtime_owner, total_started)
+}
+
+/// Parse with the loaded configuration and the scanned plugin registry: every
+/// command line except a bare version request.
+fn parse_configured_runtime_cli(
+    argv: &[std::ffi::OsString],
+    runtime_owner: Option<&crate::runtime_owner::RuntimeOwner>,
+    total_started: Instant,
+) -> Result<ParsedRuntimeCli> {
+    let argv_started = Instant::now();
     super::startup_future_marker("parse.raw_overrides.before", 0);
-    let raw_overrides = apply_runtime_override_from_raw_args(&argv)?;
+    let raw_overrides = apply_runtime_override_from_raw_args(argv)?;
     super::startup_future_marker("parse.raw_overrides.after", 0);
     let argv_us = argv_started.elapsed().as_micros();
     let slot_started = Instant::now();
@@ -102,7 +115,7 @@ pub(super) fn parse_runtime_cli(
     // retry a plugin callback, synthesize a plugin registry, or invoke an
     // administration command without the normal selected host authority.
     if argv.iter().any(|arg| arg == "--core-builtins-only")
-        && let Ok(cli) = Cli::try_parse_from(&argv)
+        && let Ok(cli) = Cli::try_parse_from(argv)
         && cli.core_builtins_only
         && cli.target.is_none()
         && matches!(
@@ -145,7 +158,7 @@ pub(super) fn parse_runtime_cli(
     super::startup_future_marker("parse.before_registry_parse", 0);
     let parse_started = Instant::now();
     let parsed = parse_runtime_cli_with_registry(
-        &argv,
+        argv,
         &config,
         &registry,
         Some(command_state),
@@ -161,6 +174,27 @@ pub(super) fn parse_runtime_cli(
         total_started.elapsed().as_micros(),
     );
     Ok(parsed)
+}
+
+/// `bmux --version` (or `-V`) alone: the version is the static schema's, so
+/// answer it before loading configuration or scanning plugins, which no
+/// version output depends on. Anything else on the line takes the full path,
+/// where a plugin command may own the arguments.
+fn version_request(argv: &[std::ffi::OsString]) -> Option<ParsedRuntimeCli> {
+    let [_, flag] = argv else {
+        return None;
+    };
+    if flag != "--version" && flag != "-V" {
+        return None;
+    }
+    let error = Cli::try_parse_from(argv).err()?;
+    (error.kind() == bmux_cli_args::ErrorKind::DisplayVersion).then(|| {
+        ParsedRuntimeCli::ImmediateExit {
+            code: 0,
+            output: error.to_string(),
+            stderr: false,
+        }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -734,6 +768,32 @@ mod tests {
         let local = help.find("--no-rolling-capture-images").unwrap();
         let global = help.find("--log-level").unwrap();
         assert!(local < global && global < help.find("-h, --help").unwrap());
+    }
+
+    #[test]
+    fn version_alone_answers_without_plugins() {
+        let argv = |args: &[&str]| {
+            args.iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        for flag in ["--version", "-V"] {
+            let Some(ParsedRuntimeCli::ImmediateExit {
+                code,
+                output,
+                stderr,
+            }) = version_request(&argv(&["bmux", flag]))
+            else {
+                panic!("{flag} is answered statically");
+            };
+            assert_eq!(code, 0);
+            assert!(!stderr);
+            assert_eq!(output.trim(), concat!("bmux ", env!("CARGO_PKG_VERSION")));
+        }
+        // Anything else may belong to a plugin command and takes the full path.
+        assert!(version_request(&argv(&["bmux", "plugin", "--version"])).is_none());
+        assert!(version_request(&argv(&["bmux", "--verbose", "--version"])).is_none());
+        assert!(version_request(&argv(&["bmux"])).is_none());
     }
 
     #[test]

@@ -1088,10 +1088,27 @@ impl PluginDefinition {
     /// Returns an error if the bound scope is unavailable, the request is invalid,
     /// or the implementation rejects the operation.
     pub fn declarations(&self) -> PluginResult<PluginDeclarations> {
-        let declarations: PluginDeclarations = self.metadata.manifest_toml.as_deref().map_or_else(
+        Self::checked_declarations(self.parsed_manifest()?)
+    }
+
+    fn parsed_manifest(&self) -> PluginResult<Option<bmux_toml::Value>> {
+        self.metadata
+            .manifest_toml
+            .as_deref()
+            .map(|manifest| {
+                bmux_toml::from_str(manifest)
+                    .map_err(|error| PluginCommandError::failed(error.to_string()))
+            })
+            .transpose()
+    }
+
+    fn checked_declarations(
+        manifest: Option<bmux_toml::Value>,
+    ) -> PluginResult<PluginDeclarations> {
+        let declarations: PluginDeclarations = manifest.map_or_else(
             || Ok(PluginDeclarations::default()),
             |manifest| {
-                bmux_toml::from_str(manifest)
+                bmux_toml::from_value(manifest)
                     .map_err(|error| PluginCommandError::failed(error.to_string()))
             },
         )?;
@@ -1117,11 +1134,11 @@ impl PluginDefinition {
     /// # Errors
     /// Rejects malformed declarations, duplicate contracts and identity conflicts.
     pub fn validate(&self) -> PluginResult<()> {
-        self.declarations()?;
+        // One parse serves the declarations and the identity checks.
+        let manifest = self.parsed_manifest()?;
+        Self::checked_declarations(manifest.clone())?;
         validate_contracts(&self.metadata.contracts)?;
-        if let Some(manifest) = &self.metadata.manifest_toml {
-            let value: bmux_toml::Value = bmux_toml::from_str(manifest)
-                .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+        if let Some(value) = manifest {
             if let Some(roles) = value.get("component_roles") {
                 let roles: Vec<ComponentRole> = bmux_toml::from_value(roles.clone())
                     .map_err(|error| PluginCommandError::failed(error.to_string()))?;

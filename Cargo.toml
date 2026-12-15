@@ -628,6 +628,12 @@ serial_test = { version = "4.0.1" }
 [profile.dev.package.switchy_digest]
 opt-level = 3
 
+# Every debug process parses the bundled plugins' generated manifests (about
+# 180 KB of TOML) at startup; unoptimized, the parser alone took most of a
+# debug `bmux --version` or `bmux plugin list`.
+[profile.dev.package.bmux_toml]
+opt-level = 3
+
 # Page scripts in debug and test builds: QuickJS's interpreter is C code that is
 # orders of magnitude slower unoptimized (library bundles take minutes).
 [profile.dev.package.rquickjs-sys]
