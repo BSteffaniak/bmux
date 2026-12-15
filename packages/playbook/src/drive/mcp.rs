@@ -105,7 +105,7 @@ async fn run_tool(driver: &Driver, name: &str, args: &Value) -> Result<Value> {
     let all_styles = args.get("all_styles").and_then(Value::as_bool) == Some(true);
     match name {
         "list" => {
-            let sessions = driver.list();
+            let sessions = driver.list()?;
             let mut text = String::new();
             if sessions.is_empty() {
                 text.push_str("no drive sessions running");

@@ -86,6 +86,22 @@ pub fn drive_home() -> PathBuf {
     std::env::temp_dir().join(format!("bmux-drive-{}", user_id()))
 }
 
+/// The drive home, created private if missing and checked on every command:
+/// a real directory owned by this user, mode 0700, under ancestors other
+/// users cannot replace. A home someone else created first (a squatted
+/// `$TMPDIR/bmux-drive-<uid>` in a shared `/tmp`) is refused with an error
+/// instead of being used; an owned home with a looser mode is tightened.
+pub fn private_drive_home() -> Result<PathBuf> {
+    let home = drive_home();
+    bmux_ipc::transport::prepare_private_directory(&home, true).with_context(|| {
+        format!(
+            "drive home {} is not private to this user; remove it or set BMUX_DRIVE_HOME",
+            home.display()
+        )
+    })?;
+    Ok(home)
+}
+
 #[cfg(unix)]
 fn user_id() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
@@ -164,16 +180,19 @@ pub fn default_name(program: &str) -> String {
 }
 
 /// Every session directory with a readable record, sorted by name.
-pub fn list_sessions() -> Vec<SessionRecord> {
-    let Ok(entries) = std::fs::read_dir(drive_home()) else {
-        return Vec::new();
+///
+/// # Errors
+/// Fails when the drive home is not private to this user.
+pub fn list_sessions() -> Result<Vec<SessionRecord>> {
+    let Ok(entries) = std::fs::read_dir(private_drive_home()?) else {
+        return Ok(Vec::new());
     };
     let mut records: Vec<SessionRecord> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| read_record(&entry.path()).ok())
         .collect();
     records.sort_by(|a, b| a.name.cmp(&b.name));
-    records
+    Ok(records)
 }
 
 pub fn read_record(dir: &Path) -> Result<SessionRecord> {
@@ -189,15 +208,42 @@ pub fn read_record(dir: &Path) -> Result<SessionRecord> {
     Ok(record)
 }
 
+/// Replace `session.json` atomically through a fresh, randomly named private
+/// file: an existing name (or a symlink planted at one) is never written
+/// through.
 pub fn write_record(dir: &Path, record: &SessionRecord) -> Result<()> {
-    let tmp = dir.join("session.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(record)?)?;
-    std::fs::rename(&tmp, dir.join("session.json"))?;
+    use std::io::Write as _;
+    let bytes = serde_json::to_vec_pretty(record)?;
+    let tmp = dir.join(format!(".session.json.{}.tmp", Uuid::new_v4().simple()));
+    let mut file = private_file_options()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .context("failed writing drive session record")?;
+    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written.and_then(|()| std::fs::rename(&tmp, dir.join("session.json"))) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error).context("failed writing drive session record");
+    }
     Ok(())
+}
+
+/// Options for a session file: mode 0600 when created, and a symlink at the
+/// final component is refused rather than followed.
+pub(crate) fn private_file_options() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options
 }
 
 /// Pick the session a command addresses: the named one, or the only one.
 pub fn resolve_session(name: Option<&str>) -> Result<(PathBuf, SessionRecord)> {
+    private_drive_home()?;
     if let Some(name) = name {
         validate_name(name)?;
         let dir = session_dir(name);
@@ -205,7 +251,7 @@ pub fn resolve_session(name: Option<&str>) -> Result<(PathBuf, SessionRecord)> {
             .with_context(|| format!("no drive session named '{name}' (see `bmux drive list`)"))?;
         return Ok((dir, record));
     }
-    let mut sessions = list_sessions();
+    let mut sessions = list_sessions()?;
     match sessions.len() {
         0 => bail!("no drive session is running; start one with `bmux drive start -- <program>`"),
         1 => {
@@ -227,7 +273,7 @@ pub fn resolve_session(name: Option<&str>) -> Result<(PathBuf, SessionRecord)> {
 pub struct SessionLock(#[allow(dead_code)] std::fs::File);
 
 pub fn lock_session(dir: &Path) -> Result<SessionLock> {
-    let file = std::fs::OpenOptions::new()
+    let file = private_file_options()
         .create(true)
         .truncate(false)
         .write(true)
@@ -260,10 +306,7 @@ pub struct LaunchOptions {
 
 /// Create the session directory and its private daemon server.
 pub async fn start_server(dir: &Path, bmux: &Path) -> Result<()> {
-    let home = drive_home();
-    if !home.exists() {
-        sandbox::create_private_directory(&home).context("failed creating drive home")?;
-    }
+    private_drive_home()?;
     sandbox::create_private_directory(dir)
         .with_context(|| format!("drive session directory {} already exists", dir.display()))?;
     let root = sandbox_root(dir);

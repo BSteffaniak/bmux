@@ -543,7 +543,7 @@ pub async fn run(bmux: PathBuf, arguments: Vec<String>) -> Result<u8> {
             driver.start(options).await
         }
         Command::List => {
-            let sessions = driver.list();
+            let sessions = driver.list()?;
             if global.json {
                 println!("{}", serde_json::to_string_pretty(&sessions)?);
             } else if sessions.is_empty() {

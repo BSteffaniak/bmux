@@ -304,6 +304,7 @@ impl Driver {
             (2..=1000).contains(&options.cols) && (2..=1000).contains(&options.rows),
             "size must be between 2x2 and 1000x1000"
         );
+        session::private_drive_home()?;
         let name = match &options.name {
             Some(name) => {
                 session::validate_name(name)?;
@@ -960,8 +961,10 @@ impl Driver {
         Ok(report)
     }
 
-    pub fn list(&self) -> Vec<SessionSummary> {
-        session::list_sessions()
+    /// # Errors
+    /// Fails when the drive home is not private to this user.
+    pub fn list(&self) -> Result<Vec<SessionSummary>> {
+        Ok(session::list_sessions()?
             .into_iter()
             .map(|record| SessionSummary {
                 name: record.name,
@@ -970,7 +973,7 @@ impl Driver {
                 size: format!("{}x{}", record.cols, record.rows),
                 age_secs: session::now_ms().saturating_sub(record.created_at_ms) / 1000,
             })
-            .collect()
+            .collect())
     }
 
     pub fn script(&self, name: Option<&str>) -> Result<Report> {

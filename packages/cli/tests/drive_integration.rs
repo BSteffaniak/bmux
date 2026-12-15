@@ -167,3 +167,39 @@ fn drive_acts_observes_lints_and_replays() {
         "{report}"
     );
 }
+
+#[test]
+fn drive_refuses_a_home_other_users_can_write() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = Home::new();
+    let drive = home.path().join("drive");
+    // An owned home with a looser mode is tightened, not refused.
+    std::fs::set_permissions(&drive, std::fs::Permissions::from_mode(0o755))
+        .expect("loosen drive home");
+    let listed = home.drive(&["list"]);
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let mode = std::fs::metadata(&drive)
+        .expect("drive home")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+    // A home anyone can write (as a squatted one in a shared temp directory)
+    // is refused on every command.
+    std::fs::set_permissions(&drive, std::fs::Permissions::from_mode(0o777))
+        .expect("open drive home");
+    for args in [&["list"][..], &["look", "-s", "missing"][..]] {
+        let output = home.drive(args);
+        assert!(!output.status.success(), "{args:?} must fail");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("not private"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    std::fs::set_permissions(&drive, std::fs::Permissions::from_mode(0o700))
+        .expect("restore drive home");
+}

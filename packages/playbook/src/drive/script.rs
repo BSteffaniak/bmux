@@ -35,7 +35,7 @@ pub fn append(dir: &Path, line: &str) -> Result<()> {
     use std::io::Write as _;
     let path = super::session::script_path(dir);
     let fresh = !path.exists();
-    let mut file = std::fs::OpenOptions::new()
+    let mut file = super::session::private_file_options()
         .create(true)
         .append(true)
         .open(&path)
