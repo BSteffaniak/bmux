@@ -14,6 +14,9 @@
 //! rejects test code that names `/tmp` or calls `std::env::temp_dir()` itself.
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+mod windows;
+
 /// The variable naming the root: an absolute directory, of any length.
 pub const ROOT_ENV: &str = "BMUX_TEST_TMP_ROOT";
 
@@ -53,6 +56,36 @@ fn default_root() -> PathBuf {
 #[cfg(not(unix))]
 fn default_root() -> PathBuf {
     std::env::temp_dir()
+}
+
+/// Creates the directory `path` (which must not exist; its parent must) private to
+/// the current user: mode `0o700` on Unix, and on Windows owned by the current user
+/// with a protected DACL granting only that user, inherited by what is created in it.
+///
+/// A directory made with `create_dir` under a shared root takes that root's
+/// permissions instead: on Windows a directory under `BMUX_TEST_TMP_ROOT` inherits
+/// the root's ACL (on CI runners, `D:\a\_temp` lets other users write), so code
+/// that refuses to keep private data under a parent others may write (the
+/// recording plugin's) rightly rejects it. Fixtures that hand a directory to such
+/// code create it here.
+///
+/// # Errors
+/// When the directory cannot be created, or (on Windows) the current user's
+/// identity or the security descriptor cannot be built.
+pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(windows)]
+    {
+        windows::create_private_dir(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::create_dir(path)
+    }
 }
 
 /// The file a live fixture directory's owner holds an exclusive lock on.
@@ -99,15 +132,7 @@ impl FixtureDir {
     /// without sweeping `root`.
     fn create_in(root: &Path, name: &str) -> std::io::Result<Self> {
         let path = root.join(name);
-        let builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        let builder = {
-            use std::os::unix::fs::DirBuilderExt as _;
-            let mut builder = builder;
-            builder.mode(0o700);
-            builder
-        };
-        builder.create(&path)?;
+        create_private_dir(&path)?;
         // Locked before it takes its name, so a sweep never finds an unlocked owner
         // file in a directory still being created.
         let pending = path.join(format!("{OWNER_LOCK}.pending"));
@@ -357,6 +382,33 @@ mod tests {
         dir.fence("a/b/file").unwrap();
         dir.remove().unwrap();
         assert!(!dir.path().exists());
+    }
+
+    #[test]
+    fn a_private_directory_is_created_once_and_usable() {
+        let root = PrivateRoot::new("private");
+        let path = root.path().join("private");
+        create_private_dir(&path).unwrap();
+        std::fs::create_dir(path.join("child")).unwrap();
+        std::fs::write(path.join("child/file"), b"data").unwrap();
+        assert_eq!(std::fs::read(path.join("child/file")).unwrap(), b"data");
+        assert_eq!(
+            create_private_dir(&path).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_directory_is_owner_only_on_unix() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = PrivateRoot::new("private-mode");
+        let path = root.path().join("private");
+        create_private_dir(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+            0
+        );
     }
 
     #[test]

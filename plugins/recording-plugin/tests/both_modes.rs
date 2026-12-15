@@ -52,14 +52,17 @@ fn output(events: &[Envelope], session: switchy_uuid::Uuid) -> Vec<u8> {
         .collect()
 }
 
-/// A fresh directory for one host's recordings.
+/// A fresh directory for one host's recordings, private to the user: the plugin
+/// refuses to create its recording directories under a parent others may write,
+/// as a directory under a shared `BMUX_TEST_TMP_ROOT` is on Windows when it only
+/// inherits that root's ACL.
 fn recordings_root(mode: Mode) -> PathBuf {
     let dir = bmux_test_tmp::root().join(format!(
         "bmux-recording-both-modes-{mode:?}-{}-{}",
         std::process::id(),
         switchy_uuid::Uuid::new_v4()
     ));
-    std::fs::create_dir_all(&dir).unwrap();
+    bmux_test_tmp::create_private_dir(&dir).unwrap();
     dir
 }
 
