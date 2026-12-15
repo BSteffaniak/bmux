@@ -1013,6 +1013,18 @@ pub fn capture_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
     let canonical = fs::canonicalize(path).map_err(io_error)?;
     read_regular(path, &canonical, max_bytes, SymlinkPolicy::Follow)
 }
+/// Read one regular file of at most `max` bytes, as configuration capture does:
+/// a FIFO, device or directory is refused without blocking, and a symlink
+/// swapped in after resolution is not followed.
+///
+/// # Errors
+/// [`ErrorKind::Missing`] when absent, [`ErrorKind::NotRegular`] for anything but
+/// a regular file, [`ErrorKind::Limit`] when larger than `max`, otherwise
+/// [`ErrorKind::Io`].
+pub fn read_regular_file(path: &Path, max: usize) -> Result<Vec<u8>> {
+    let canonical = fs::canonicalize(path).map_err(io_error)?;
+    read_regular(path, &canonical, max, SymlinkPolicy::Follow)
+}
 fn read_regular(
     path: &Path,
     canonical: &Path,

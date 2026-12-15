@@ -618,6 +618,38 @@ fn fifo_read_is_nonblocking_and_rejected_as_nonregular() {
         ErrorKind::NotRegular
     );
 }
+#[cfg(unix)]
+#[test]
+fn standalone_bounded_read_refuses_fifos_and_oversized_files() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let fifo = root.path().join("fifo");
+    let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: name is NUL terminated and mkfifo retains no pointers.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    assert_eq!(
+        read_regular_file(&fifo, 16).unwrap_err().kind,
+        ErrorKind::NotRegular
+    );
+    assert_eq!(
+        read_regular_file(root.path(), 16).unwrap_err().kind,
+        ErrorKind::NotRegular
+    );
+    let file = root.path().join("file");
+    fs::write(&file, "0123456789").unwrap();
+    assert_eq!(read_regular_file(&file, 10).unwrap(), b"0123456789");
+    assert_eq!(
+        read_regular_file(&file, 9).unwrap_err().kind,
+        ErrorKind::Limit
+    );
+    assert_eq!(
+        read_regular_file(&root.path().join("absent"), 9)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Missing
+    );
+}
 #[test]
 fn diagnostics_and_debug_never_include_values_paths_environment_or_keys() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();

@@ -38,7 +38,7 @@ pub mod scripting;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque, hash_map::DefaultHasher};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2893,18 +2893,51 @@ struct ResolvedScript {
     source: String,
 }
 
+/// Largest decoration script read from disk. The bundled scripts are under
+/// 40 KiB.
+const MAX_DECORATION_SCRIPT_BYTES: usize = 256 * 1024;
+
+/// Read a decoration script: a regular file only (a FIFO or device is refused
+/// without blocking), at most [`MAX_DECORATION_SCRIPT_BYTES`], UTF-8.
+fn read_decoration_script(path: &Path) -> std::io::Result<String> {
+    use bmux_config_composition::ErrorKind;
+    let bytes = bmux_config_composition::read_regular_file(path, MAX_DECORATION_SCRIPT_BYTES)
+        .map_err(|error| match error.kind {
+            ErrorKind::Missing => std::io::Error::from(std::io::ErrorKind::NotFound),
+            ErrorKind::NotRegular => std::io::Error::other("not a regular file"),
+            ErrorKind::Limit => std::io::Error::other(format!(
+                "larger than {} KiB",
+                MAX_DECORATION_SCRIPT_BYTES / 1024
+            )),
+            _ => std::io::Error::other("unreadable"),
+        })?;
+    String::from_utf8(bytes)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "not UTF-8"))
+}
+
+/// Whether a relative script path stays inside the directory it is joined
+/// to: plain names only, no `..`, root or drive components.
+fn relative_script_path_is_confined(path: &Path) -> bool {
+    path.components().all(|component| {
+        matches!(
+            component,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    })
+}
+
 /// Resolve a `script = "..."` theme value into a concrete source
 /// string. Resolution rules (first match wins):
 ///
 /// 1. An absolute path is read directly from the filesystem.
 /// 2. A relative path containing `/` or `.` is probed against each
 ///    candidate config dir in order, returning the first readable
-///    match.
+///    match. It may not leave the config dir through `..`.
 /// 3. A bare stem (no slashes, no dots) matches a bundled script by
 ///    name (`"pulse"` -> `pulse.lua`).
 ///
-/// Returns `None` (and logs a warning) when no match produces a
-/// readable script.
+/// Files are read with [`read_decoration_script`]. Returns `None` (and logs a
+/// warning) when no match produces a readable script.
 fn resolve_decoration_script(
     config_dir_candidates: &[PathBuf],
     spec: &str,
@@ -2917,7 +2950,7 @@ fn resolve_decoration_script(
     if looks_like_path {
         if std::path::Path::new(trimmed).is_absolute() {
             let candidate = PathBuf::from(trimmed);
-            return match std::fs::read_to_string(&candidate) {
+            return match read_decoration_script(&candidate) {
                 Ok(source) => Some(ResolvedScript {
                     path: candidate,
                     source,
@@ -2933,11 +2966,19 @@ fn resolve_decoration_script(
                 }
             };
         }
+        if !relative_script_path_is_confined(Path::new(trimmed)) {
+            switchy_log::warn!(
+                target: "decoration.script",
+                script = %trimmed,
+                "relative decoration script path leaves the config directory; decorations fall back to defaults",
+            );
+            return None;
+        }
         // Relative path — probe each candidate config dir.
         let mut last_error: Option<(PathBuf, std::io::Error)> = None;
         for dir in config_dir_candidates {
             let candidate = dir.join(trimmed);
-            match std::fs::read_to_string(&candidate) {
+            match read_decoration_script(&candidate) {
                 Ok(source) => {
                     return Some(ResolvedScript {
                         path: candidate,
@@ -5849,6 +5890,38 @@ exited = ""
             .expect("filesystem script must resolve against config_dir");
         assert_eq!(resolved.source, body);
         assert!(resolved.path.ends_with(rel));
+    }
+
+    #[test]
+    fn resolve_decoration_script_refuses_escapes_oversized_and_special_files() {
+        let root = std::env::temp_dir().join(format!("bmux-script-test-{}", Uuid::new_v4()));
+        let config = root.join("config");
+        std::fs::create_dir_all(&config).expect("mkdir");
+        let body = "function decorate(message) return {} end\n";
+        std::fs::write(root.join("outside.lua"), body).expect("write outside");
+        assert!(
+            resolve_decoration_script(std::slice::from_ref(&config), "../outside.lua").is_none()
+        );
+        std::fs::write(
+            config.join("huge.lua"),
+            vec![b'-'; MAX_DECORATION_SCRIPT_BYTES + 1],
+        )
+        .expect("write huge");
+        assert!(resolve_decoration_script(std::slice::from_ref(&config), "huge.lua").is_none());
+        let absolute = config.join("huge.lua");
+        assert!(resolve_decoration_script(&[], absolute.to_str().expect("utf-8")).is_none());
+        assert!(resolve_decoration_script(&[], &root.display().to_string()).is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let fifo = config.join("fifo.lua");
+            let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("path");
+            // SAFETY: name is NUL terminated and mkfifo retains no pointers.
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            // A FIFO with no writer would block a plain read forever.
+            assert!(resolve_decoration_script(std::slice::from_ref(&config), "fifo.lua").is_none());
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

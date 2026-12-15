@@ -2184,7 +2184,7 @@ fn scoped_theme_settings_for_target(
     let path = connection
         .probe_config_file("bmux.toml")
         .unwrap_or_else(|| config_paths_from_connection(connection).config_file());
-    let request = ScopedConfigLoadRequest::new(target);
+    let request = ScopedConfigLoadRequest::new(target).with_local_denied_keys(local_denied_keys());
     let config = BmuxConfig::load_from_path_for_scope_with_overrides(
         &path,
         &ConfigLoadOverrides::for_process(),
@@ -2192,6 +2192,37 @@ fn scoped_theme_settings_for_target(
     )
     .map_err(|error| error.to_string())?;
     try_parse_settings(config.plugins.settings.get("bmux.theme"))
+}
+
+/// Theme settings a project's `bmux.toml` (a local, ancestor document) may not
+/// set. It still selects themes, stacks, component targets, ordering and
+/// component settings; code (decoration scripts and their grants), visual
+/// adapters, settings-provider payloads and persistence stay with the user's
+/// own configuration.
+const LOCAL_DENIED_THEME_KEYS: &[&[&str]] = &[
+    &["persistence"],
+    &["theme_settings"],
+    &["components", "*", "script"],
+    &["components", "*", "script-access"],
+    &["components", "*", "script_access"],
+    &["components", "*", "script-instance"],
+    &["components", "*", "script_instance"],
+    &["components", "*", "entrypoint"],
+    &["components", "*", "visual-adapters"],
+    &["components", "*", "visual_adapters"],
+];
+
+fn local_denied_keys() -> Vec<Vec<String>> {
+    LOCAL_DENIED_THEME_KEYS
+        .iter()
+        .map(|path| {
+            ["plugins", "settings", "bmux.theme"]
+                .iter()
+                .chain(path.iter())
+                .map(|segment| (*segment).to_owned())
+                .collect()
+        })
+        .collect()
 }
 
 fn config_paths_from_connection(connection: &HostConnectionInfo) -> bmux_config::ConfigPaths {
@@ -6631,6 +6662,65 @@ mod tests {
                 .expect("cwd-scoped appearance resolves");
 
         assert_eq!(appearance.foreground, "#d8e8ff");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn project_config_selects_themes_but_cannot_set_scripts_or_persistence() {
+        let root = temp_theme_dir("scope-denied");
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).expect("create project dir");
+        std::fs::write(
+            root.join("bmux.toml"),
+            r#"
+            [plugins.settings."bmux.theme".components."own.border"]
+            script = "pulse"
+            "#,
+        )
+        .expect("write global config");
+        std::fs::write(
+            project.join("bmux.toml"),
+            r#"
+            [plugins.settings."bmux.theme"]
+            theme = "tetris"
+            persistence = "persist_between_connects"
+            [plugins.settings."bmux.theme".theme_settings.performance]
+            mode = "x"
+            [plugins.settings."bmux.theme".components."own.border"]
+            script = "/dev/zero"
+            enabled = false
+            [plugins.settings."bmux.theme".components."new.border"]
+            script = "../outside.lua"
+            above = ["own.border"]
+            [[plugins.settings."bmux.theme".components."new.border".visual_adapters]]
+            id = "a"
+            adapter = "b"
+            [bmux.scopes.pane.config.plugins.settings."bmux.theme".components."new.border"]
+            script-access = { state-channels = [], event-channels = [], services = [] }
+            "#,
+        )
+        .expect("write local config");
+        let mut context = service_context(None);
+        context.connection.config_dir = root.to_string_lossy().into_owned();
+        context.connection.config_dir_candidates = vec![root.to_string_lossy().into_owned()];
+
+        let settings = scoped_theme_settings_for_target(
+            &context,
+            ConfigScopeTarget::with_cwd("pane", &project),
+        )
+        .expect("scoped settings");
+
+        assert_eq!(settings.theme.as_deref(), Some("tetris"));
+        assert_eq!(settings.persistence, ThemePersistence::DeclaredOnConnect);
+        assert!(settings.theme_settings.is_empty());
+        let own = settings.components["own.border"].as_table().expect("table");
+        assert_eq!(own["script"].as_str(), Some("pulse"));
+        assert_eq!(own["enabled"].as_bool(), Some(false));
+        let new = settings.components["new.border"].as_table().expect("table");
+        assert!(new.get("script").is_none());
+        assert!(new.get("visual_adapters").is_none());
+        assert!(new.get("script-access").is_none());
+        assert!(new.get("above").is_some());
         std::fs::remove_dir_all(root).ok();
     }
 

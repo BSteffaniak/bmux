@@ -122,6 +122,10 @@ impl ConfigScopeTarget {
 pub struct ScopedConfigLoadRequest {
     pub target: ConfigScopeTarget,
     pub local_config_filename: String,
+    /// Key paths a local (ancestor) document may not set, removed before it
+    /// is merged; see [`strip_local_document_keys`]. The caller that consumes
+    /// the result names what an untrusted project file must not control.
+    pub local_denied_keys: Vec<Vec<String>>,
 }
 
 impl ScopedConfigLoadRequest {
@@ -130,6 +134,61 @@ impl ScopedConfigLoadRequest {
         Self {
             target,
             local_config_filename: "bmux.toml".to_string(),
+            local_denied_keys: Vec::new(),
+        }
+    }
+
+    /// Remove these key paths from every local document before merging.
+    #[must_use]
+    pub fn with_local_denied_keys(mut self, keys: Vec<Vec<String>>) -> Self {
+        self.local_denied_keys = keys;
+        self
+    }
+}
+
+/// Remove key paths from a local (ancestor) document.
+///
+/// Paths are removed both at its root and in
+/// each `[bmux.scopes.<scope>.config]` overlay it declares. Each path is a
+/// list of table keys (a key may itself contain dots); a `*` segment matches
+/// every key at that depth. Missing keys and non-table values are ignored.
+pub fn strip_local_document_keys(value: &mut bmux_toml::Value, denied: &[Vec<String>]) {
+    fn strip(value: &mut bmux_toml::Value, path: &[String]) {
+        let Some((head, rest)) = path.split_first() else {
+            return;
+        };
+        let Some(table) = value.as_table_mut() else {
+            return;
+        };
+        match (head.as_str(), rest.is_empty()) {
+            ("*", true) => table.clear(),
+            (_, true) => {
+                table.remove(head);
+            }
+            ("*", false) => {
+                for child in table.values_mut() {
+                    strip(child, rest);
+                }
+            }
+            (_, false) => {
+                if let Some(child) = table.get_mut(head) {
+                    strip(child, rest);
+                }
+            }
+        }
+    }
+    for path in denied {
+        strip(value, path);
+        if let Some(scopes) = value
+            .get_mut("bmux")
+            .and_then(|bmux| bmux.get_mut("scopes"))
+            .and_then(bmux_toml::Value::as_table_mut)
+        {
+            for scope in scopes.values_mut() {
+                if let Some(config) = scope.get_mut("config") {
+                    strip(config, path);
+                }
+            }
         }
     }
 }
@@ -810,9 +869,10 @@ fn merged_raw_config_value_for_scope(
             ConfigFamily::capture_ancestors(&cwd, &request.local_config_filename, base_path)?
                 .documents
         {
-            let Some(local_value) = document.value else {
+            let Some(mut local_value) = document.value else {
                 continue;
             };
+            strip_local_document_keys(&mut local_value, &request.local_denied_keys);
             if let Some(overlay) = scoped_local_overlay_for_target(local_value, &request.target)? {
                 merge_toml_value(&mut merged, overlay);
                 loaded_any = true;
@@ -3414,9 +3474,10 @@ impl BmuxConfig {
                 ConfigFamily::capture_ancestors(&cwd, &request.local_config_filename, path)?
                     .documents
             {
-                let Some(local_value) = document.value else {
+                let Some(mut local_value) = document.value else {
                     continue;
                 };
+                strip_local_document_keys(&mut local_value, &request.local_denied_keys);
                 let (overlay, scopes) =
                     scoped_local_overlay_for_target_with_scopes(local_value, &request.target)?;
                 sources.push(ScopedConfigSource {

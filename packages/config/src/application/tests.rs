@@ -478,3 +478,89 @@ fn explicit_sources_ignore_process_overrides_and_record_missing_inputs() {
         .is_err()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn ancestor_documents_writable_by_other_users_are_skipped() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = std::env::temp_dir().join(format!(
+        "bmux-ancestor-trust-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let shared = root.join("shared");
+    let sticky = shared.join("sticky");
+    let project = sticky.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    for directory in [&root, &shared, &sticky, &project] {
+        std::fs::write(directory.join("bmux.toml"), "[web]\nport = 1\n").unwrap();
+    }
+    let set = |path: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // World-writable without the sticky bit: anyone may replace the file.
+    set(&shared, 0o777);
+    // Sticky: others may add files but not replace this user's own.
+    set(&sticky, 0o1777);
+    // A file other users can rewrite.
+    set(&project.join("bmux.toml"), 0o666);
+    let family =
+        ConfigFamily::capture_ancestors(&project, "bmux.toml", std::path::Path::new("")).unwrap();
+    let paths: Vec<_> = family
+        .documents
+        .iter()
+        .map(|document| document.source.path.clone())
+        .collect();
+    assert!(paths.contains(&root.join("bmux.toml")), "{paths:?}");
+    assert!(paths.contains(&sticky.join("bmux.toml")), "{paths:?}");
+    assert!(!paths.contains(&shared.join("bmux.toml")), "{paths:?}");
+    assert!(!paths.contains(&project.join("bmux.toml")), "{paths:?}");
+    set(&shared, 0o755);
+    set(&sticky, 0o755);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn local_denied_keys_are_removed_at_the_root_and_in_scope_overlays() {
+    let mut value: bmux_toml::Value = bmux_toml::from_str(
+        r#"
+        keep = 1
+        [plugins.settings."a.b"]
+        theme = "x"
+        persistence = "y"
+        [plugins.settings."a.b".components.one]
+        script = "s"
+        enabled = true
+        [bmux.scopes.pane.config.plugins.settings."a.b".components.two]
+        script = "t"
+        above = ["one"]
+        "#,
+    )
+    .unwrap();
+    crate::strip_local_document_keys(
+        &mut value,
+        &[
+            ["plugins", "settings", "a.b", "persistence"]
+                .map(str::to_owned)
+                .to_vec(),
+            ["plugins", "settings", "a.b", "components", "*", "script"]
+                .map(str::to_owned)
+                .to_vec(),
+        ],
+    );
+    let settings = &value["plugins"]["settings"]["a.b"];
+    assert_eq!(settings["theme"].as_str(), Some("x"));
+    assert!(settings.get("persistence").is_none());
+    assert!(settings["components"]["one"].get("script").is_none());
+    assert_eq!(
+        settings["components"]["one"]["enabled"].as_bool(),
+        Some(true)
+    );
+    let scoped = &value["bmux"]["scopes"]["pane"]["config"]["plugins"]["settings"]["a.b"];
+    assert!(scoped["components"]["two"].get("script").is_none());
+    assert!(scoped["components"]["two"].get("above").is_some());
+    assert_eq!(value["keep"].as_integer(), Some(1));
+}

@@ -349,8 +349,92 @@ mod lua_backend {
     use serde_json::Value as JsonValue;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
+
+    /// Wall-clock budget for one `decorate` call, including any host service
+    /// calls the script makes. Generous: a frame normally takes microseconds;
+    /// this only stops a script that never returns.
+    const INVOKE_BUDGET: Duration = if cfg!(test) {
+        Duration::from_millis(300)
+    } else {
+        Duration::from_secs(5)
+    };
+    /// Budget for running a script's top level when it is compiled.
+    const COMPILE_BUDGET: Duration = if cfg!(test) {
+        Duration::from_millis(300)
+    } else {
+        Duration::from_secs(10)
+    };
+    /// Heap ceiling for one Lua state. The bundled scripts use well under 1 MiB.
+    const MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
+
+    /// The deadline of the Lua call in progress, as nanoseconds after
+    /// `epoch` (zero: none). The VM polls it, so a script cannot loop forever.
+    struct Budget {
+        epoch: Instant,
+        deadline: AtomicU64,
+    }
+
+    impl Budget {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                epoch: Instant::now(),
+                deadline: AtomicU64::new(0),
+            })
+        }
+
+        fn start(&self, budget: Duration) -> BudgetGuard<'_> {
+            let deadline = self.epoch.elapsed().saturating_add(budget);
+            let nanos = u64::try_from(deadline.as_nanos())
+                .unwrap_or(u64::MAX)
+                .max(1);
+            self.deadline.store(nanos, Ordering::Release);
+            BudgetGuard(self)
+        }
+
+        fn exceeded(&self) -> bool {
+            let deadline = self.deadline.load(Ordering::Acquire);
+            deadline != 0
+                && u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX) > deadline
+        }
+
+        fn install(self: &Arc<Self>, lua: &Lua) {
+            let budget = Arc::clone(self);
+            let check = move || {
+                if budget.exceeded() {
+                    Err(mlua::Error::runtime(
+                        "decoration script exceeded its time budget",
+                    ))
+                } else {
+                    Ok(mlua::VmState::Continue)
+                }
+            };
+            #[cfg(feature = "scripting-luau")]
+            lua.set_interrupt(move |_| check());
+            #[cfg(not(feature = "scripting-luau"))]
+            if let Err(error) = lua.set_hook(
+                mlua::HookTriggers::new().every_nth_instruction(10_000),
+                move |_, _| check(),
+            ) {
+                switchy_log::warn!(target: "decoration.script", %error, "decoration script time budget unavailable");
+            }
+            // LuaJIT manages its own heap; there the limit is unavailable.
+            if let Err(error) = lua.set_memory_limit(MEMORY_LIMIT_BYTES) {
+                switchy_log::debug!(target: "decoration.script", %error, "decoration script memory limit unavailable");
+            }
+        }
+    }
+
+    /// Clears the deadline when the call ends, however it ends.
+    struct BudgetGuard<'a>(&'a Budget);
+
+    impl Drop for BudgetGuard<'_> {
+        fn drop(&mut self) {
+            self.0.deadline.store(0, Ordering::Release);
+        }
+    }
 
     const BACKEND_NAME: &str = {
         #[cfg(feature = "scripting-luajit")]
@@ -378,6 +462,7 @@ mod lua_backend {
 
     struct LuaInner {
         lua: Lua,
+        budget: Arc<Budget>,
         current_path: Option<PathBuf>,
         /// Compiled `decorate` function; refreshed on every
         /// `compile()` call. Kept as a registry key so the Lua state
@@ -405,9 +490,12 @@ mod lua_backend {
             // Install the `bmux.*` helper table scripts use to
             // construct paint commands.
             install_bmux_helpers(&lua, access).expect("installing bmux helpers");
+            let budget = Budget::new();
+            budget.install(&lua);
             Self {
                 inner: Mutex::new(LuaInner {
                     lua,
+                    budget,
                     current_path: None,
                     registry_key: None,
                 }),
@@ -428,6 +516,9 @@ mod lua_backend {
                     .and_then(|s| s.to_str())
                     .unwrap_or("decoration"),
             );
+            // Held to the end: reading `decorate` back may run metamethods.
+            let budget = Arc::clone(&inner.budget);
+            let _running = budget.start(COMPILE_BUDGET);
             chunk.exec().map_err(|e| ScriptError::Compile {
                 path: path.to_path_buf(),
                 message: e.to_string(),
@@ -487,6 +578,8 @@ mod lua_backend {
                     message: format!("building script message table: {e}"),
                 })?;
             let started_at = Instant::now();
+            // Held through result conversion, which may run metamethods.
+            let _running = inner.budget.start(INVOKE_BUDGET);
             let result: Value = decorate
                 .call(message_table)
                 .map_err(|e| ScriptError::Runtime {
@@ -1334,6 +1427,46 @@ mod tests {
             backend
                 .invoke(&broadcast_event_message())
                 .expect("broadcast invoke");
+        }
+
+        #[test]
+        fn script_that_never_returns_is_stopped_by_its_budget() {
+            let backend = make_backend(ScriptHostAccess::default());
+            assert!(
+                backend
+                    .compile(Path::new("<test>"), "while true do end")
+                    .is_err()
+            );
+            backend
+                .compile(
+                    Path::new("<test>"),
+                    "function decorate(message) while true do end end",
+                )
+                .expect("compile");
+            let error = backend
+                .invoke(&render_message())
+                .expect_err("endless decorate must fail");
+            assert!(error.to_string().contains("time budget"), "{error}");
+            // The state stays usable after an interrupted call.
+            backend
+                .compile(
+                    Path::new("<test>"),
+                    "function decorate(message) return { surfaces = {} } end",
+                )
+                .expect("recompile");
+            assert!(backend.invoke(&render_message()).is_ok());
+        }
+
+        #[test]
+        fn script_allocation_beyond_the_memory_limit_fails() {
+            let backend = make_backend(ScriptHostAccess::default());
+            backend
+                .compile(
+                    Path::new("<test>"),
+                    "function decorate(message) local s = string.rep('x', 512 * 1024 * 1024) return nil end",
+                )
+                .expect("compile");
+            assert!(backend.invoke(&render_message()).is_err());
         }
 
         #[test]
