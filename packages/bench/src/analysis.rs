@@ -529,19 +529,7 @@ pub fn compare(baseline: &RunRecord, candidate: &RunRecord) -> BenchResult<Vec<C
             }
             let (low, high) = interval(estimates);
             let threshold = baseline.config.practical_change_percent;
-            let larger = low > threshold;
-            let smaller = high < -threshold;
-            let change = if larger || smaller {
-                if larger == higher_is_better {
-                    Change::Faster
-                } else {
-                    Change::Slower
-                }
-            } else if low >= -threshold && high <= threshold {
-                Change::NoMeaningfulChange
-            } else {
-                Change::Inconclusive
-            };
+            let change = classify(low, high, threshold, higher_is_better);
             comparisons.push(Comparison { case_id: id.into(), metric: metric.into(), change,
                 percent_change: Some(percent), ci_low: Some(low), ci_high: Some(high),
                 reason: format!("Independent median bootstrap 95% CI; practical band ±{threshold}%. Positive means larger raw metric. Estimates are not causal diagnosis; no multiplicity correction."),
@@ -549,6 +537,114 @@ pub fn compare(baseline: &RunRecord, candidate: &RunRecord) -> BenchResult<Vec<C
         }
     }
     Ok(comparisons)
+}
+
+/// Place a relative-change interval against the practical band `±threshold`%.
+fn classify(low: f64, high: f64, threshold: f64, higher_is_better: bool) -> Change {
+    let larger = low > threshold;
+    let smaller = high < -threshold;
+    if larger || smaller {
+        if larger == higher_is_better {
+            Change::Faster
+        } else {
+            Change::Slower
+        }
+    } else if low >= -threshold && high <= threshold {
+        Change::NoMeaningfulChange
+    } else {
+        Change::Inconclusive
+    }
+}
+
+/// Compare paired observations: `baseline[i]` and `candidate[i]` were measured
+/// together (interleaved on one machine, alternating which ran first), so each
+/// pair's relative difference `100*(candidate/baseline-1)` cancels the drift
+/// both shared. The estimate is the median of those differences, with a
+/// percentile bootstrap 95% interval classified against the practical band
+/// `±practical_change_percent`% exactly as [`compare`] classifies its interval:
+/// `Slower` means the whole interval lies past the band in the worse
+/// direction. `seed` fixes the resampling, so a result reproduces from its
+/// observations.
+#[must_use]
+pub fn compare_paired(
+    case_id: &str,
+    metric: &str,
+    unit: &str,
+    baseline: &[f64],
+    candidate: &[f64],
+    practical_change_percent: f64,
+    seed_value: u64,
+) -> Comparison {
+    let Some(higher_is_better) = direction(metric, unit) else {
+        return undecided(
+            case_id,
+            metric,
+            Change::Inconclusive,
+            "Unknown metric direction; no performance claim.",
+        );
+    };
+    if baseline.len() != candidate.len() {
+        return undecided(
+            case_id,
+            metric,
+            Change::Incompatible,
+            "Paired runs need one candidate observation per baseline observation.",
+        );
+    }
+    if baseline.len() < MIN_COMPARISON_SAMPLES {
+        return undecided(
+            case_id,
+            metric,
+            Change::Inconclusive,
+            "At least five observation pairs are required.",
+        );
+    }
+    if !practical_change_percent.is_finite() || !(0.0..=100.0).contains(&practical_change_percent) {
+        return undecided(
+            case_id,
+            metric,
+            Change::Incompatible,
+            "The practical threshold must be a finite percentage in 0..=100.",
+        );
+    }
+    if baseline
+        .iter()
+        .chain(candidate)
+        .any(|value| !value.is_finite() || *value <= 0.0)
+    {
+        return undecided(
+            case_id,
+            metric,
+            Change::Inconclusive,
+            "Paired relative differences need finite, positive observations.",
+        );
+    }
+    let mut changes: Vec<f64> = baseline
+        .iter()
+        .zip(candidate)
+        .map(|(before, after)| 100.0 * (after / before - 1.0))
+        .collect();
+    if changes.iter().any(|value| !value.is_finite()) {
+        return undecided(
+            case_id,
+            metric,
+            Change::Inconclusive,
+            "Relative estimate exceeds finite numeric range.",
+        );
+    }
+    let (low, high) = bootstrap(&changes, seed(seed_value, case_id, metric));
+    let percent = median(&mut changes);
+    Comparison {
+        case_id: case_id.into(),
+        metric: metric.into(),
+        change: classify(low, high, practical_change_percent, higher_is_better),
+        percent_change: Some(percent),
+        ci_low: Some(low),
+        ci_high: Some(high),
+        reason: format!(
+            "Paired median of per-pair relative differences; percentile bootstrap 95% CI; practical band ±{practical_change_percent}%. Positive means larger raw metric."
+        ),
+    }
 }
 
 fn escape(text: &str) -> String {
@@ -755,6 +851,45 @@ pub(crate) mod tests {
         assert_eq!(
             compare(&a, &fixture(&[102.0; 9])).unwrap()[0].change,
             Change::NoMeaningfulChange
+        );
+    }
+
+    #[test]
+    fn paired_comparison_cancels_shared_drift() {
+        // Both builds drift together from 100 to 300 ms; the candidate is a
+        // steady 20% slower within each pair.
+        let baseline: Vec<f64> = (0..20).map(|i| 100.0 + 10.0 * f64::from(i)).collect();
+        let slower: Vec<f64> = baseline.iter().map(|value| value * 1.2).collect();
+        let result = compare_paired("case", "wall_ms", "ms", &baseline, &slower, 10.0, 7);
+        assert_eq!(result.change, Change::Slower);
+        assert!((result.percent_change.unwrap() - 20.0).abs() < 1e-9);
+        let same = compare_paired("case", "wall_ms", "ms", &baseline, &baseline, 10.0, 7);
+        assert_eq!(same.change, Change::NoMeaningfulChange);
+        let faster: Vec<f64> = baseline.iter().map(|value| value * 0.8).collect();
+        assert_eq!(
+            compare_paired("case", "wall_ms", "ms", &baseline, &faster, 10.0, 7).change,
+            Change::Faster
+        );
+        assert_eq!(
+            compare_paired(
+                "case",
+                "wall_ms",
+                "ms",
+                &baseline[..4],
+                &slower[..4],
+                10.0,
+                7
+            )
+            .change,
+            Change::Inconclusive
+        );
+        assert_eq!(
+            compare_paired("case", "wall_ms", "ms", &baseline, &slower[..19], 10.0, 7).change,
+            Change::Incompatible
+        );
+        assert_eq!(
+            compare_paired("case", "wall", "widgets", &baseline, &slower, 10.0, 7).change,
+            Change::Inconclusive
         );
     }
 

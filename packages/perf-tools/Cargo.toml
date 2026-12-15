@@ -15,6 +15,7 @@ name = "bmux-perf-tools"
 path = "src/main.rs"
 
 [dependencies]
+bmux_bench = { workspace = true }
 bmux_client = { workspace = true }
 bmux_codec = { workspace = true }
 bmux_ipc = { workspace = true }
@@ -43,6 +44,7 @@ switchy_async = { workspace = true, features = [
 
 [features]
 fail-on-warnings = [
+    "bmux_bench/fail-on-warnings",
     "bmux_client/fail-on-warnings",
     "bmux_codec/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",

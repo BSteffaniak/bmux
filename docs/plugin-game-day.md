@@ -60,14 +60,14 @@ Follow-up commands:
 
 ```bash
 ./scripts/perf-plugin-command-latency.sh --iterations 20 --warmup 5 --max-p95-ms 250 --max-p99-ms 350 --artifact-json /tmp/plugin-command-latency.json
-./scripts/perf-plugin-artifact-compare.sh --candidate-dir /tmp --baseline-dir docs/perf-baselines --warn-regression-ms 20
+./scripts/perf-plugin-ab-gate.sh --pr-base origin/master --artifact-dir /tmp/plugin-perf-ab
 ```
 
 Artifacts to capture:
 
 - failing perf output
 - candidate artifact JSON
-- compare output
+- `ab-compare` output
 
 ## Quick Runner
 

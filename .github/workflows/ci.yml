@@ -292,116 +292,36 @@ jobs:
             echo "no plugin/runtime changes detected"
           fi
 
-      - name: Plugin command latency gate
-        if: ${{ steps.changes.outputs.run == 'true' }}
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/plugin-perf-artifacts/runtime-matrix"
-          ./scripts/perf-plugin-command-latency.sh \
-            --iterations 20 \
-            --warmup 5 \
-            --max-p95-ms 250 \
-            --max-p99-ms 350 \
-            --artifact-json "$RUNNER_TEMP/plugin-perf-artifacts/plugin-command-latency.json"
-
-      - name: Plugin runtime matrix gate
-        if: ${{ steps.changes.outputs.run == 'true' }}
-        shell: bash
-        run: |
-          ./scripts/perf-plugin-runtime-matrix.sh \
-            --iterations 20 \
-            --warmup 5 \
-            --artifact-dir "$RUNNER_TEMP/plugin-perf-artifacts/runtime-matrix"
-
-      - name: Plugin runtime matrix scale gate
-        if: ${{ steps.changes.outputs.run == 'true' }}
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/plugin-perf-artifacts/runtime-matrix-scale"
-          ./scripts/perf-plugin-runtime-matrix.sh \
-            --iterations 8 \
-            --warmup 2 \
-            --scale-profile medium \
-            --artifact-dir "$RUNNER_TEMP/plugin-perf-artifacts/runtime-matrix-scale"
-
-      - name: Plugin runtime matrix variance sample (informational)
-        if: ${{ steps.changes.outputs.run == 'true' }}
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/plugin-perf-artifacts/runtime-matrix-variance-2"
-          ./scripts/perf-plugin-runtime-matrix.sh \
-            --iterations 6 \
-            --warmup 1 \
-            --artifact-dir "$RUNNER_TEMP/plugin-perf-artifacts/runtime-matrix-variance-2"
-
-      - name: Plugin perf baseline metadata check (informational)
-        if: ${{ steps.changes.outputs.run == 'true' }}
-        shell: bash
-        run: |
-          ./scripts/perf-baseline-metadata.sh check --baseline-dir "docs/perf-baselines" --max-age-days 30
-          ./scripts/perf-baseline-metadata.sh check --baseline-dir "docs/perf-baselines/runtime-matrix" --max-age-days 30
-          ./scripts/perf-baseline-metadata.sh check --baseline-dir "docs/perf-baselines/runtime-matrix-scale" --max-age-days 30
-
-      - name: Plugin perf candidate metadata write
-        if: ${{ steps.changes.outputs.run == 'true' }}
-        shell: bash
-        run: |
-          ./scripts/perf-baseline-metadata.sh write --baseline-dir "$RUNNER_TEMP/plugin-perf-artifacts" --profile "command-latency-ci" --iterations 20 --warmup 5
-          ./scripts/perf-baseline-metadata.sh write --baseline-dir "$RUNNER_TEMP/plugin-perf-artifacts/runtime-matrix" --profile "runtime-matrix-ci" --iterations 20 --warmup 5
-          ./scripts/perf-baseline-metadata.sh write --baseline-dir "$RUNNER_TEMP/plugin-perf-artifacts/runtime-matrix-variance-2" --profile "runtime-matrix-variance-2-ci" --iterations 6 --warmup 1
-          ./scripts/perf-baseline-metadata.sh write --baseline-dir "$RUNNER_TEMP/plugin-perf-artifacts/runtime-matrix-scale" --profile "runtime-matrix-scale-medium-ci" --iterations 8 --warmup 2
-
-      - name: Plugin perf artifact compare (informational)
-        if: ${{ steps.changes.outputs.run == 'true' }}
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/plugin-perf-artifacts/compare"
-          ./scripts/perf-plugin-artifact-compare.sh \
-            --candidate-dir "$RUNNER_TEMP/plugin-perf-artifacts" \
-            --baseline-dir "docs/perf-baselines" \
-            --report-dir "$RUNNER_TEMP/plugin-perf-artifacts/compare/top-level" \
-            --warn-regression-ms 20
-          ./scripts/perf-plugin-artifact-compare.sh \
-            --candidate-dir "$RUNNER_TEMP/plugin-perf-artifacts/runtime-matrix" \
-            --baseline-dir "docs/perf-baselines/runtime-matrix" \
-            --extra-candidate-dir "$RUNNER_TEMP/plugin-perf-artifacts/runtime-matrix-variance-2" \
-            --report-dir "$RUNNER_TEMP/plugin-perf-artifacts/compare/runtime-matrix" \
-            --warn-regression-ms 20
-          ./scripts/perf-plugin-artifact-compare.sh \
-            --candidate-dir "$RUNNER_TEMP/plugin-perf-artifacts/runtime-matrix-scale" \
-            --baseline-dir "docs/perf-baselines/runtime-matrix-scale" \
-            --report-dir "$RUNNER_TEMP/plugin-perf-artifacts/compare/runtime-matrix-scale" \
-            --warn-regression-ms 30
-
-      - name: Plugin variance policy check
+      # Timings from different machines do not compare (the same command
+      # measures 160-270 ms across ubuntu-latest runners), so the gate builds
+      # the baseline (the PR's merge base, or the branch's previous tip) and
+      # this commit and measures both on this runner, interleaved
+      # (scripts/perf-plugin-ab-gate.sh; docs/plugin-performance-usability-gates.md).
+      - name: Plugin runtime perf A/B gate
         if: ${{ steps.changes.outputs.run == 'true' }}
         shell: bash
         env:
-          BMUX_PERF_VARIANCE_ENFORCE: ${{ vars.BMUX_PERF_VARIANCE_ENFORCE || '0' }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          mode="warn"
-          if [[ "${BMUX_PERF_VARIANCE_ENFORCE}" == "1" ]]; then
-            mode="soft-fail"
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            baseline=(--pr-base "$PR_BASE_SHA")
+          else
+            baseline=(--push-before "$PUSH_BEFORE")
           fi
-          echo "variance policy default mode: $mode"
-          ./scripts/perf-variance-policy-check.sh \
-            --report-dir "$RUNNER_TEMP/plugin-perf-artifacts/compare/runtime-matrix" \
-            --policy-file "docs/perf-baselines/variance-policy.json" \
-            --mode "$mode"
+          ./scripts/perf-plugin-ab-gate.sh "${baseline[@]}" \
+            --work-dir "$RUNNER_TEMP/plugin-perf-ab" \
+            --artifact-dir "$RUNNER_TEMP/plugin-perf-artifacts"
 
       - name: Upload plugin perf artifacts
-        if: ${{ steps.changes.outputs.run == 'true' }}
+        if: ${{ always() && steps.changes.outputs.run == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: plugin-perf-artifacts
-          path: |
-            ${{ runner.temp }}/plugin-perf-artifacts/plugin-command-latency.json
-            ${{ runner.temp }}/plugin-perf-artifacts/baseline-metadata.json
-            ${{ runner.temp }}/plugin-perf-artifacts/runtime-matrix
-            ${{ runner.temp }}/plugin-perf-artifacts/runtime-matrix-variance-2
-            ${{ runner.temp }}/plugin-perf-artifacts/runtime-matrix-scale
-            ${{ runner.temp }}/plugin-perf-artifacts/compare
-          if-no-files-found: error
+          path: ${{ runner.temp }}/plugin-perf-artifacts
+          if-no-files-found: warn
 
       - name: Skip message when unchanged
         if: ${{ steps.changes.outputs.run != 'true' }}

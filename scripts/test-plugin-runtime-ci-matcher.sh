@@ -31,6 +31,8 @@ check_match "plugins/plugin-cli-plugin/src/lib.rs"
 check_match "packages/cli/src/runtime/plugin_runtime.rs"
 check_match "scripts/perf-plugin-command-latency.sh"
 check_match "scripts/perf-plugin-runtime-matrix.sh"
+check_match "scripts/perf-plugin-ab-gate.sh"
+check_match "packages/perf-tools/src/ab.rs"
 check_match ".github/workflows/ci.yml"
 
 check_no_match "docs/README.md"

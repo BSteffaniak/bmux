@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PATTERN='^(packages/plugin/|packages/plugin-sdk/|plugins/|packages/cli/src/runtime/plugin[^/]*\.rs$|scripts/perf-plugin-command-latency\.sh$|scripts/perf-plugin-runtime-matrix\.sh$|scripts/plugin-runtime-ci-matcher\.sh$|scripts/test-plugin-runtime-ci-matcher\.sh$|\.github/workflows/ci\.yml$)'
+PATTERN='^(packages/plugin/|packages/plugin-sdk/|plugins/|packages/cli/src/runtime/plugin[^/]*\.rs$|scripts/perf-plugin-command-latency\.sh$|scripts/perf-plugin-runtime-matrix\.sh$|scripts/perf-plugin-ab-gate\.sh$|packages/perf-tools/|scripts/plugin-runtime-ci-matcher\.sh$|scripts/test-plugin-runtime-ci-matcher\.sh$|\.github/workflows/ci\.yml$)'
 
 usage() {
 	cat <<'USAGE'

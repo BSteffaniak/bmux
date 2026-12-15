@@ -1,3 +1,4 @@
+mod ab;
 mod benchmark_manifest;
 mod phase_schema;
 
@@ -55,7 +56,8 @@ fn run() -> Result<(), String> {
         "sample-core-services" => run_sample_core_services(args),
         "sample-tui-runtime-render" => run_sample_tui_runtime_render(args),
         "prepare-scale-fixture" => run_prepare_scale_fixture(args),
-        "compare-report" => run_compare_report(args),
+        "ab-sample" => ab::run_ab_sample(&args),
+        "ab-compare" => ab::run_ab_compare(&args),
         "discover-run-candidate" => run_discover_run_candidate(args),
         "-h" | "--help" => {
             println!("{}", usage());
@@ -82,7 +84,8 @@ fn usage() -> &'static str {
   sample-core-services --iterations N --warmup N --out-json PATH [--max-p99-us N]
   sample-tui-runtime-render --iterations N --warmup N --out-json PATH
   prepare-scale-fixture --config-dir PATH --plugin-root PATH --count N [--profile small|medium|large]
-  compare-report --baseline PATH --candidate PATH [--candidate PATH ...] [--warn-regression-ms N] [--json-output PATH]
+  ab-sample --baseline-bin PATH --candidate-bin PATH --baseline-sandbox DIR --candidate-sandbox DIR --baseline-out-json PATH --candidate-out-json PATH --iterations N [--warmup N] [--allow-nonzero 0|1] -- <bmux args...>
+  ab-compare --input-dir DIR --threshold-percent P [--seed N] [--json-output PATH] [--markdown-output PATH]
   discover-run-candidate --bmux-bin PATH"
 }
 
@@ -3444,193 +3447,6 @@ fn synthetic_plugin_manifest(profile: &str, plugin_id: &str, idx: usize) -> Stri
     out
 }
 
-fn run_compare_report(args: Vec<String>) -> Result<(), String> {
-    let mut baseline = None;
-    let mut candidates = Vec::new();
-    let mut warn_regression_ms = 10.0_f64;
-    let mut json_output = None;
-
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--baseline" => {
-                let Some(value) = args.get(index + 1) else {
-                    return Err("--baseline requires a value".to_string());
-                };
-                baseline = Some(value.clone());
-                index += 2;
-            }
-            "--candidate" => {
-                let Some(value) = args.get(index + 1) else {
-                    return Err("--candidate requires a value".to_string());
-                };
-                candidates.push(value.clone());
-                index += 2;
-            }
-            "--warn-regression-ms" => {
-                let Some(value) = args.get(index + 1) else {
-                    return Err("--warn-regression-ms requires a value".to_string());
-                };
-                warn_regression_ms = parse_u64(value, "--warn-regression-ms")? as f64;
-                index += 2;
-            }
-            "--json-output" => {
-                let Some(value) = args.get(index + 1) else {
-                    return Err("--json-output requires a value".to_string());
-                };
-                json_output = Some(value.clone());
-                index += 2;
-            }
-            other => return Err(format!("unknown argument for compare-report: {other}")),
-        }
-    }
-
-    let baseline = baseline.ok_or_else(|| "--baseline is required".to_string())?;
-    if candidates.is_empty() {
-        return Err("at least one --candidate is required".to_string());
-    }
-
-    let baseline_json = read_json_file(&baseline)?;
-    let baseline_latency = parse_report_latency_summary(&baseline_json)?;
-
-    let mut candidate_summaries = Vec::with_capacity(candidates.len());
-    for candidate in &candidates {
-        let candidate_json = read_json_file(candidate)?;
-        candidate_summaries.push(parse_report_latency_summary(&candidate_json)?);
-    }
-
-    let mut metric_summaries = vec![
-        print_compare_summary(
-            "startup_ms",
-            baseline_latency.startup_ms,
-            candidate_summaries
-                .iter()
-                .map(|summary| summary.startup_ms)
-                .collect(),
-            warn_regression_ms,
-        ),
-        print_compare_summary(
-            "p95_ms",
-            baseline_latency.p95_ms,
-            candidate_summaries
-                .iter()
-                .map(|summary| summary.p95_ms)
-                .collect(),
-            warn_regression_ms,
-        ),
-        print_compare_summary(
-            "p99_ms",
-            baseline_latency.p99_ms,
-            candidate_summaries
-                .iter()
-                .map(|summary| summary.p99_ms)
-                .collect(),
-            warn_regression_ms,
-        ),
-        print_compare_summary(
-            "avg_ms",
-            baseline_latency.avg_ms,
-            candidate_summaries
-                .iter()
-                .map(|summary| summary.avg_ms)
-                .collect(),
-            warn_regression_ms,
-        ),
-    ];
-
-    if let Some(steady_p95) = baseline_latency.steady_p95_ms {
-        if candidate_summaries
-            .iter()
-            .all(|summary| summary.steady_p95_ms.is_some())
-        {
-            let steady_candidates = candidate_summaries
-                .iter()
-                .filter_map(|summary| summary.steady_p95_ms)
-                .collect::<Vec<_>>();
-            metric_summaries.push(print_compare_summary(
-                "steady_p95_ms",
-                steady_p95,
-                steady_candidates,
-                warn_regression_ms,
-            ));
-        } else {
-            println!(
-                "compare steady_p95_ms skipped: one or more candidates missing steady_state_ms.p95"
-            );
-        }
-    }
-
-    if let Some(steady_p99) = baseline_latency.steady_p99_ms {
-        if candidate_summaries
-            .iter()
-            .all(|summary| summary.steady_p99_ms.is_some())
-        {
-            let steady_candidates = candidate_summaries
-                .iter()
-                .filter_map(|summary| summary.steady_p99_ms)
-                .collect::<Vec<_>>();
-            metric_summaries.push(print_compare_summary(
-                "steady_p99_ms",
-                steady_p99,
-                steady_candidates,
-                warn_regression_ms,
-            ));
-        } else {
-            println!(
-                "compare steady_p99_ms skipped: one or more candidates missing steady_state_ms.p99"
-            );
-        }
-    }
-
-    if let Some(steady_avg) = baseline_latency.steady_avg_ms {
-        if candidate_summaries
-            .iter()
-            .all(|summary| summary.steady_avg_ms.is_some())
-        {
-            let steady_candidates = candidate_summaries
-                .iter()
-                .filter_map(|summary| summary.steady_avg_ms)
-                .collect::<Vec<_>>();
-            metric_summaries.push(print_compare_summary(
-                "steady_avg_ms",
-                steady_avg,
-                steady_candidates,
-                warn_regression_ms,
-            ));
-        } else {
-            println!(
-                "compare steady_avg_ms skipped: one or more candidates missing steady_state_ms.avg"
-            );
-        }
-    }
-
-    if let Some(output_path) = json_output {
-        let report = json!({
-            "baseline": baseline,
-            "candidate_count": candidates.len(),
-            "warn_regression_ms": warn_regression_ms,
-            "metrics": metric_summaries.iter().map(CompareMetricSummary::to_json).collect::<Vec<_>>(),
-        });
-        if let Some(parent) = Path::new(&output_path).parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|error| {
-                format!(
-                    "failed creating compare report parent {}: {error}",
-                    parent.display()
-                )
-            })?;
-        }
-        let encoded = serde_json::to_string_pretty(&report)
-            .map_err(|error| format!("failed encoding compare report json: {error}"))?;
-        fs::write(&output_path, encoded).map_err(|error| {
-            format!("failed writing compare report json {output_path}: {error}")
-        })?;
-    }
-
-    Ok(())
-}
-
 fn run_discover_run_candidate(args: Vec<String>) -> Result<(), String> {
     let mut bmux_bin = None;
 
@@ -3802,195 +3618,6 @@ fn extract_json_marker_payload(line: &str) -> Option<&str> {
     }
 
     None
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ReportLatencySummary {
-    startup_ms: f64,
-    p95_ms: f64,
-    p99_ms: f64,
-    avg_ms: f64,
-    steady_p95_ms: Option<f64>,
-    steady_p99_ms: Option<f64>,
-    steady_avg_ms: Option<f64>,
-}
-
-fn parse_report_latency_summary(payload: &Value) -> Result<ReportLatencySummary, String> {
-    let startup_ms = payload
-        .get("startup_ms")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| "missing report startup_ms".to_string())?;
-    let latency = payload
-        .get("latency_ms")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "missing report latency_ms".to_string())?;
-    let p95_ms = latency
-        .get("p95")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| "missing report latency_ms.p95".to_string())?;
-    let p99_ms = latency
-        .get("p99")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| "missing report latency_ms.p99".to_string())?;
-    let avg_ms = latency
-        .get("avg")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| "missing report latency_ms.avg".to_string())?;
-
-    let steady = payload.get("steady_state_ms").and_then(Value::as_object);
-    let steady_p95_ms = steady
-        .and_then(|value| value.get("p95"))
-        .and_then(Value::as_f64);
-    let steady_p99_ms = steady
-        .and_then(|value| value.get("p99"))
-        .and_then(Value::as_f64);
-    let steady_avg_ms = steady
-        .and_then(|value| value.get("avg"))
-        .and_then(Value::as_f64);
-
-    Ok(ReportLatencySummary {
-        startup_ms,
-        p95_ms,
-        p99_ms,
-        avg_ms,
-        steady_p95_ms,
-        steady_p99_ms,
-        steady_avg_ms,
-    })
-}
-
-fn print_compare_summary(
-    label: &str,
-    baseline: f64,
-    candidates: Vec<f64>,
-    warn_regression_ms: f64,
-) -> CompareMetricSummary {
-    let stats = compare_delta_stats(baseline, &candidates);
-    let status = compare_status(stats, warn_regression_ms);
-    let variance = classify_variance(stats, warn_regression_ms);
-    println!(
-        "compare {label} baseline={baseline:.3} runs={} delta_median={:+.3} delta_mean={:+.3} delta_min={:+.3} delta_max={:+.3} delta_stddev={:.3} status={status} variance={variance}",
-        candidates.len(),
-        stats.median,
-        stats.mean,
-        stats.min,
-        stats.max,
-        stats.stddev,
-    );
-
-    CompareMetricSummary {
-        label: label.to_string(),
-        baseline,
-        runs: candidates.len(),
-        delta_median: stats.median,
-        delta_mean: stats.mean,
-        delta_min: stats.min,
-        delta_max: stats.max,
-        delta_stddev: stats.stddev,
-        status,
-        variance: variance.to_string(),
-    }
-}
-
-#[derive(Debug, Clone)]
-struct CompareMetricSummary {
-    label: String,
-    baseline: f64,
-    runs: usize,
-    delta_median: f64,
-    delta_mean: f64,
-    delta_min: f64,
-    delta_max: f64,
-    delta_stddev: f64,
-    status: &'static str,
-    variance: String,
-}
-
-impl CompareMetricSummary {
-    fn to_json(&self) -> Value {
-        json!({
-            "label": self.label,
-            "baseline": self.baseline,
-            "runs": self.runs,
-            "delta_median": self.delta_median,
-            "delta_mean": self.delta_mean,
-            "delta_min": self.delta_min,
-            "delta_max": self.delta_max,
-            "delta_stddev": self.delta_stddev,
-            "status": self.status,
-            "variance": self.variance,
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct DeltaStats {
-    min: f64,
-    max: f64,
-    mean: f64,
-    median: f64,
-    stddev: f64,
-}
-
-fn compare_delta_stats(baseline: f64, candidates: &[f64]) -> DeltaStats {
-    let mut deltas = candidates
-        .iter()
-        .map(|candidate| candidate - baseline)
-        .collect::<Vec<_>>();
-    deltas.sort_by(f64::total_cmp);
-
-    let min = *deltas.first().expect("at least one candidate required");
-    let max = *deltas.last().expect("at least one candidate required");
-    let mean = deltas.iter().sum::<f64>() / deltas.len() as f64;
-    let median = if deltas.len().is_multiple_of(2) {
-        let upper = deltas.len() / 2;
-        (deltas[upper - 1] + deltas[upper]) / 2.0
-    } else {
-        deltas[deltas.len() / 2]
-    };
-    let variance = deltas
-        .iter()
-        .map(|delta| {
-            let distance = delta - mean;
-            distance * distance
-        })
-        .sum::<f64>()
-        / deltas.len() as f64;
-    let stddev = variance.sqrt();
-
-    DeltaStats {
-        min,
-        max,
-        mean,
-        median,
-        stddev,
-    }
-}
-
-fn classify_variance(stats: DeltaStats, warn_regression_ms: f64) -> &'static str {
-    if stats.median > warn_regression_ms {
-        if stats.stddev > warn_regression_ms / 2.0 {
-            "likely_regression_with_variance"
-        } else {
-            "likely_regression"
-        }
-    } else if stats.max > warn_regression_ms {
-        "likely_noise"
-    } else {
-        "stable"
-    }
-}
-
-fn compare_status(stats: DeltaStats, warn_regression_ms: f64) -> &'static str {
-    if stats.median > warn_regression_ms {
-        "WARN"
-    } else if stats.max > warn_regression_ms {
-        "SPIKE"
-    } else if stats.median < 0.0 {
-        "IMPROVED"
-    } else {
-        "OK"
-    }
 }
 
 fn parse_u64(value: &str, flag: &str) -> Result<u64, String> {
@@ -4191,9 +3818,8 @@ fn percentile_nearest_rank(values: &[f64], percentile: f64) -> f64 {
 mod tests {
     use super::{
         LatencyBreakdown, LatencyStats, LatencyThresholds, RuntimeFaultCounts,
-        RuntimeFaultThresholds, annotate_attach_tab_switch_events, classify_variance,
-        compare_delta_stats, count_occurrences, count_runtime_faults, evaluate_fault_thresholds,
-        evaluate_latency_thresholds, parse_report_latency_summary, parse_u64,
+        RuntimeFaultThresholds, annotate_attach_tab_switch_events, count_occurrences,
+        count_runtime_faults, evaluate_fault_thresholds, evaluate_latency_thresholds, parse_u64,
         percentile_nearest_rank, synthetic_plugin_manifest,
     };
     use serde_json::json;
@@ -4331,26 +3957,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_report_latency_summary_reads_required_fields() {
-        let payload = json!({
-            "startup_ms": 111.0,
-            "latency_ms": {
-                "p95": 20.0,
-                "p99": 30.0,
-                "avg": 15.0,
-            }
-        });
-        let summary = parse_report_latency_summary(&payload).expect("summary should parse");
-        assert_eq!(summary.startup_ms, 111.0);
-        assert_eq!(summary.p95_ms, 20.0);
-        assert_eq!(summary.p99_ms, 30.0);
-        assert_eq!(summary.avg_ms, 15.0);
-        assert_eq!(summary.steady_p95_ms, None);
-        assert_eq!(summary.steady_p99_ms, None);
-        assert_eq!(summary.steady_avg_ms, None);
-    }
-
-    #[test]
     fn standard_artifact_latency_gate_requires_present_passing_p99() {
         let passing = json!({"p99": 19.5});
         let failing = json!({"p99": 101.0});
@@ -4359,54 +3965,6 @@ mod tests {
         assert!(!super::latency_gate_passed(Some(&failing), Some(100.0)));
         assert!(!super::latency_gate_passed(None, Some(100.0)));
         assert!(super::latency_gate_passed(None, None));
-    }
-
-    #[test]
-    fn compare_delta_stats_computes_median_and_stddev() {
-        let stats = compare_delta_stats(100.0, &[110.0, 95.0, 105.0]);
-        assert_eq!(stats.min, -5.0);
-        assert_eq!(stats.max, 10.0);
-        assert_eq!(stats.median, 5.0);
-        assert!(stats.stddev > 0.0);
-    }
-
-    #[test]
-    fn classify_variance_distinguishes_noise_and_regression() {
-        let stable = classify_variance(
-            super::DeltaStats {
-                min: -1.0,
-                max: 2.0,
-                mean: 0.5,
-                median: 0.5,
-                stddev: 0.8,
-            },
-            5.0,
-        );
-        assert_eq!(stable, "stable");
-
-        let noise = classify_variance(
-            super::DeltaStats {
-                min: -1.0,
-                max: 8.0,
-                mean: 2.0,
-                median: 2.0,
-                stddev: 3.0,
-            },
-            5.0,
-        );
-        assert_eq!(noise, "likely_noise");
-
-        let regression = classify_variance(
-            super::DeltaStats {
-                min: 6.0,
-                max: 8.0,
-                mean: 7.0,
-                median: 7.0,
-                stddev: 0.5,
-            },
-            5.0,
-        );
-        assert_eq!(regression, "likely_regression");
     }
 
     #[test]

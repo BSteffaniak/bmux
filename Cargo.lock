@@ -6123,6 +6123,7 @@ dependencies = [
 name = "bmux_perf_tools"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_bench",
  "bmux_client",
  "bmux_codec",
  "bmux_ipc",

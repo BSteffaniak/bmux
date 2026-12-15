@@ -68,25 +68,45 @@ For CI artifact archiving, use:
 - `./scripts/perf-plugin-command-latency.sh ... --artifact-json <path>.json`
 - `./scripts/perf-plugin-runtime-matrix.sh ... --artifact-dir <dir>`
 
-For baseline comparisons (informational):
+### 4b) Relative regression gate (same machine A/B)
 
-- `./scripts/perf-plugin-artifact-compare.sh --candidate-dir <dir> --baseline-dir docs/perf-baselines/runtime-matrix`
+Wall-clock timings only compare on one machine: the same command measures
+160–270 ms across CI runners, so no stored baseline survives a change of
+runner (or a laptop's). CI's "Plugin Runtime Perf Gates" job therefore builds
+the baseline and the candidate and measures both on its own runner:
 
-For repeated-run variance analysis (informational):
+```bash
+./scripts/perf-plugin-ab-gate.sh --pr-base origin/master      # a PR: its merge base
+./scripts/perf-plugin-ab-gate.sh --push-before <previous-tip> # a push: the previous tip
+./scripts/perf-plugin-ab-gate.sh --base <ref>                 # any commit
+```
 
-- `./scripts/perf-plugin-variance.sh --runs 3 --iterations 8 --warmup 2`
+The gate builds the baseline in a temporary worktree (sharing the target
+directory, so registry crates build once), copies both debug `bmux` builds
+next to each other, and runs `perf-plugin-runtime-matrix.sh --baseline-bin`
+for the standard and the medium scale scenarios. Each scenario runs
+`bmux-perf-tools ab-sample`: interleaved rounds that alternate which build
+goes first, each build in its own sandbox. The candidate's observations still
+have to meet the absolute SLOs below and show no runtime faults. Then
+`bmux-perf-tools ab-compare` pairs the rounds and takes the median of the
+per-round relative differences with a bootstrap 95% interval
+(`bmux_bench::analysis::compare_paired`): a scenario fails when the whole
+interval lies above the threshold (10%), that is, when it is confidently more
+than 10% slower. Pairing cancels the drift both builds see within a round, so
+a noisy runner widens the interval (an inconclusive result) instead of failing
+the gate.
 
-For variance policy evaluation (warn-only by default):
+Why 10% and 30 rounds: an A/A run (one debug build as both baseline and
+candidate, 30 rounds, five scenarios) on a laptop at roughly eight runnable
+threads per core put the paired medians between −4.7% and +12.7%, with 95%
+intervals 14–33 points wide. No interval's lower bound rose above +3%, so
+none came near a false failure. A CI runner is far quieter, so its intervals
+are narrower. At 10% the gate catches a regression of roughly 15% or more on
+a quiet runner, and still passes an unchanged build on a saturated one.
 
-- `./scripts/perf-variance-policy-check.sh --report-dir <compare-report-dir> --policy-file docs/perf-baselines/variance-policy.json --mode warn`
-
-To trial soft-fail behavior locally:
-
-- `./scripts/perf-variance-policy-check.sh --report-dir <compare-report-dir> --policy-file docs/perf-baselines/variance-policy.json --mode soft-fail`
-
-CI soft-fail trial toggle:
-
-- Set repository variable `BMUX_PERF_VARIANCE_ENFORCE=1`.
+When the baseline no longer builds, the gate warns and checks the absolute
+SLOs only. Results land in the job summary and the `plugin-perf-artifacts`
+artifact (`ab-samples/` holds every observation).
 
 ### 5) Plugin runtime command matrix SLO
 
@@ -130,4 +150,4 @@ The following workflows must remain functional and keep equivalent UX quality:
 
 - Plugin ops index: `docs/plugin-ops.md`
 - Plugin triage playbook: `docs/plugin-triage-playbook.md`
-- Perf troubleshooting and baseline updates: `docs/plugin-perf-troubleshooting.md`
+- Perf troubleshooting: `docs/plugin-perf-troubleshooting.md`

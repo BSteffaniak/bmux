@@ -23,12 +23,10 @@ bmux plugin run <plugin-id> <command> --help
 
 - Triage playbook (failure diagnosis and report artifacts):
   - `docs/plugin-triage-playbook.md`
-- Performance troubleshooting (gates, baseline compare, update policy):
+- Performance troubleshooting (gates, same-machine A/B compare):
   - `docs/plugin-perf-troubleshooting.md`
 - Perf/usability gates and thresholds:
   - `docs/plugin-performance-usability-gates.md`
-- Baseline artifacts and refresh commands:
-  - `docs/perf-baselines/README.md`
 - Game day scenarios:
   - `docs/plugin-game-day.md`
 

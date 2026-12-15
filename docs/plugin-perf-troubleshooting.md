@@ -35,72 +35,36 @@ For scale behavior:
 - A large startup spike with healthy steady-state can indicate cold cache/process startup noise.
 - Re-run with warmup and multiple iterations before treating as a true regression.
 
-## 3) Compare Against Baselines
+## 3) Compare Against the Baseline Commit
+
+Absolute timings from another machine say nothing about a change, so compare
+against the baseline commit on your own machine, as CI does:
 
 ```bash
-./scripts/perf-plugin-artifact-compare.sh \
-  --candidate-dir /tmp/plugin-runtime-matrix \
-  --baseline-dir docs/perf-baselines/runtime-matrix \
-  --warn-regression-ms 20
+./scripts/perf-plugin-ab-gate.sh --pr-base origin/master --artifact-dir /tmp/plugin-perf-ab
 ```
 
-Use scale baseline compare for scale scenarios:
+`/tmp/plugin-perf-ab/runtime-matrix/ab-compare.md` lists, per scenario, both
+builds' medians, the paired change and its 95% interval, and a verdict:
+
+- `SLOWER`: the whole interval is above the threshold (the gate fails)
+- `FASTER`: the whole interval is below minus the threshold
+- `NO_CHANGE`: the interval lies within plus or minus the threshold
+- `INCONCLUSIVE`: the interval straddles the threshold; rerun with more
+  `--iterations` (or on a quieter machine) to narrow it
+
+To compare two builds you already have:
 
 ```bash
-./scripts/perf-plugin-artifact-compare.sh \
-  --candidate-dir /tmp/plugin-runtime-matrix-scale \
-  --baseline-dir docs/perf-baselines/runtime-matrix-scale \
-  --warn-regression-ms 30
+./scripts/perf-plugin-runtime-matrix.sh \
+  --bmux-bin ./candidate/bmux \
+  --baseline-bin ./baseline/bmux \
+  --iterations 30 --warmup 3 \
+  --artifact-dir /tmp/plugin-perf-ab
 ```
 
-For variance-focused comparison (all metrics: startup, p95, p99, avg,
-steady-state p95/p99/avg), run repeated samples:
-
-```bash
-./scripts/perf-plugin-variance.sh --runs 3 --iterations 8 --warmup 2
-```
-
-The compare output includes per-metric:
-
-- `delta_median`, `delta_mean`, `delta_min`, `delta_max`, `delta_stddev`
-- `status` (`OK`, `IMPROVED`, `SPIKE`, `WARN`)
-- `variance` classification (`stable`, `likely_noise`, `likely_regression`, `likely_regression_with_variance`)
-
-To evaluate compare output against policy (warn-only by default):
-
-```bash
-./scripts/perf-variance-policy-check.sh \
-  --report-dir /tmp/bmux-compare-reports \
-  --policy-file docs/perf-baselines/variance-policy.json \
-  --mode warn
-```
-
-Use `--mode soft-fail` to trial enforcement locally before promoting CI
-behavior.
-Allowlist suppressions require an `expires_on` date and CI warns when entries
-expire.
-
-Scenario-level enforcement is controlled in
-`docs/perf-baselines/variance-policy.json`.
-Keep `plugin-list-json` and other known noisy paths in warn mode until they meet
-promotion criteria.
-
-## 4) Baseline Update Policy
-
-Refresh baselines only when behavior is intentionally changed or improved.
-
-- Do not refresh baselines to mask accidental regressions.
-- Keep baseline refresh in a dedicated PR when possible.
-- Include before/after compare output in PR description.
-
-Baseline refresh commands are documented in `docs/perf-baselines/README.md`.
-After refreshing baseline artifacts, refresh/check metadata with
-`scripts/perf-baseline-metadata.sh` so CI staleness checks stay meaningful.
-
-## 5) What to Include in Perf PRs
+## 4) What to Include in Perf PRs
 
 - command lines used (`iterations`, `warmup`, scale profile/count)
-- artifact file paths
-- compare output (`OK`/`IMPROVED`/`WARN` lines)
+- the baseline commit and the `ab-compare` table
 - whether failures were startup-only or steady-state
-- whether policy matches were allowlisted, warn-only, or soft-fail
