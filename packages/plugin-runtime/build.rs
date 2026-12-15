@@ -16,6 +16,19 @@ fn main() {
     {
         println!("cargo::rustc-cfg=bmux_quic_local");
     }
+    // A dynamic plugin whose image runs `switchy_async` on its own Tokio
+    // backend: one built with the `dylib-tokio` feature, and every Windows
+    // one, whose named pipes and signals need Tokio's (switchy_async's native
+    // Windows driver lacks the security-attribute and handle APIs plug-rt
+    // and bmux_ipc use). Only plug-rt's own API then runs on the host's
+    // runtime.
+    println!("cargo::rustc-check-cfg=cfg(bmux_plugin_own_tokio)");
+    if std::env::var_os("CARGO_CFG_BMUX_PLUGIN_DYLIB").is_some()
+        && (std::env::var_os("CARGO_FEATURE_DYLIB_TOKIO").is_some()
+            || std::env::var_os("CARGO_CFG_WINDOWS").is_some())
+    {
+        println!("cargo::rustc-cfg=bmux_plugin_own_tokio");
+    }
     println!("cargo::rerun-if-env-changed=RUSTC");
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let version = Command::new(&rustc)

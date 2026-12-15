@@ -221,8 +221,8 @@ mod dynamic {
     ///
     /// Installing it again (the host installing the same table twice) is
     /// accepted. Another executor installed first, or an image that does not
-    /// run `switchy_async` on its injected backend (unless it opted out with
-    /// the `dylib-tokio` feature), refuses the table: the image's
+    /// run `switchy_async` on its injected backend (unless it runs its own
+    /// Tokio: the `dylib-tokio` feature, or a Windows image), refuses the table: the image's
     /// `switchy_async` tasks would go to a runtime it does not have.
     pub(crate) fn install(client: &'static Client) -> Result<(), RtStatus> {
         let executor: &'static HostExecutor = EXECUTOR.get_or_init(|| HostExecutor::new(client));
@@ -242,11 +242,12 @@ mod dynamic {
                 );
                 Err(RT_INCOMPATIBLE)
             }
-            // The image runs `switchy_async` on Tokio by design (see the
-            // `dylib-tokio` feature): only plug-rt's own API is the host's.
-            Err(InstallError::NotSelected) if cfg!(feature = "dylib-tokio") => {
+            // The image runs `switchy_async` on Tokio by design (the
+            // `dylib-tokio` feature, or any Windows image: see build.rs):
+            // only plug-rt's own API is the host's.
+            Err(InstallError::NotSelected) if cfg!(bmux_plugin_own_tokio) => {
                 switchy_log::debug!(
-                    "this dynamic plugin runs switchy_async on its own Tokio backend (dylib-tokio); plug-rt's executor is not installed"
+                    "this dynamic plugin runs switchy_async on its own Tokio backend (dylib-tokio or Windows); plug-rt's executor is not installed"
                 );
                 Ok(())
             }

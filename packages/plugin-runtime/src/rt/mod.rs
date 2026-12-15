@@ -139,12 +139,12 @@ pub fn same_runtime(
     first: &switchy_async::runtime::Handle,
     second: &switchy_async::runtime::Handle,
 ) -> bool {
-    #[cfg(all(bmux_plugin_dylib, not(feature = "dylib-tokio")))]
+    #[cfg(all(bmux_plugin_dylib, not(bmux_plugin_own_tokio)))]
     {
         let _ = (first, second);
         true
     }
-    #[cfg(any(not(bmux_plugin_dylib), feature = "dylib-tokio"))]
+    #[cfg(any(not(bmux_plugin_dylib), bmux_plugin_own_tokio))]
     {
         first.id() == second.id()
     }

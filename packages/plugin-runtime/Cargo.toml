@@ -87,8 +87,9 @@ switchy_p2p = { workspace = true, optional = true, features = [
 # A dynamic plugin's image runs `switchy_async` on the executor plug-rt
 # installs over the host table (`rt::injected`): its injected backend, which
 # wins over `native` but loses to `tokio` and `simulator`, so nothing in a
-# dynamic build may enable those. Only dynamic builds enable it: a host built
-# with it would be switched off its own runtime.
+# dynamic build may enable those (except a `dylib-tokio` or Windows image,
+# which runs its own Tokio: see build.rs). Only dynamic builds enable it: a
+# host built with it would be switched off its own runtime.
 [target.'cfg(bmux_plugin_dylib)'.dependencies]
 switchy_async = { workspace = true, features = ["injected"] }
 # The library's own `log` and `tracing` crates, bridged into its `switchy_log`
@@ -99,9 +100,8 @@ switchy_log  = { workspace = true, features = ["log", "tracing"] }
 tracing-core = { workspace = true, features = ["std"] }
 
 # Named pipes private to the current user (`rt::net::NamedPipeListener`/`NamedPipeStream`).
+# Windows keeps Tokio, in hosts and dynamic plugins alike: a Windows plugin
+# image runs its own Tokio runtime, as `dylib-tokio` images do (see build.rs).
 [target.'cfg(windows)'.dependencies]
 bmux_named_pipe = { workspace = true }
-
-# Windows hosts keep Tokio (dynamic plugins never: see above).
-[target.'cfg(all(windows, not(bmux_plugin_dylib)))'.dependencies]
-switchy_async = { workspace = true, features = ["test-util", "tokio"] }
+switchy_async   = { workspace = true, features = ["test-util", "tokio"] }
