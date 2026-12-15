@@ -1469,6 +1469,70 @@ fn sandbox_cleanup_source_filter_only_reports_requested_source() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+#[serial]
+fn sandbox_cleanup_never_follows_a_manifest_root_or_a_foreign_directory() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sandbox = CommandSandbox::new("cleanup-planted-root");
+    let tmp_root = sandbox.root.path().join("tmp-root");
+    let victim = sandbox.root.path().join("victim");
+    std::fs::create_dir_all(&victim).expect("create victim dir");
+    std::fs::write(victim.join("keep"), "precious").expect("write victim file");
+    // A manifest naming someone else's directory as its root.
+    create_manifest_sandbox(&tmp_root, "bpb-planted", "playbook", "failed");
+    let manifest_path = tmp_root.join("bpb-planted").join("sandbox.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
+            .expect("manifest json");
+    manifest["paths"]["root"] = serde_json::json!(victim.to_string_lossy());
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec(&manifest).expect("encode manifest"),
+    )
+    .expect("rewrite manifest");
+    // A sandbox-named directory other users can write is never scanned.
+    create_manifest_sandbox(&tmp_root, "bpb-shared", "playbook", "failed");
+    std::fs::set_permissions(
+        tmp_root.join("bpb-shared"),
+        std::fs::Permissions::from_mode(0o777),
+    )
+    .expect("chmod shared");
+
+    let output = sandbox
+        .command()
+        .args(["sandbox", "cleanup", "--older-than", "0", "--json"])
+        .output()
+        .expect("run sandbox cleanup");
+    assert!(
+        output.status.success(),
+        "sandbox cleanup should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        victim.join("keep").exists(),
+        "cleanup must not follow paths.root"
+    );
+    assert!(
+        !tmp_root.join("bpb-planted").exists(),
+        "the scanned sandbox itself is removed"
+    );
+    assert!(
+        tmp_root.join("bpb-shared").exists(),
+        "a directory other users can write is not trusted"
+    );
+    let index = std::fs::read_to_string(sandbox.sandbox_index_path()).unwrap_or_default();
+    assert!(
+        !index.contains("victim"),
+        "index must not record a manifest's claimed root"
+    );
+    std::fs::set_permissions(
+        tmp_root.join("bpb-shared"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .expect("restore shared");
+}
+
 #[test]
 #[serial]
 fn sandbox_inspect_latest_source_filter_resolves_matching_source() {

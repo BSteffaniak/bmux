@@ -450,7 +450,22 @@ pub(super) async fn run_sandbox_run(
     command_args: &[String],
 ) -> Result<u8> {
     let sandbox = SandboxPaths::new(options.name);
+    create_sandbox_root(&sandbox.root_dir)?;
     run_sandbox_at(options, command_args, sandbox).await
+}
+
+/// Create a sandbox root exclusively, private to this user: never adopt a
+/// directory someone else created at the same name.
+fn create_sandbox_root(root: &Path) -> Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder
+        .create(root)
+        .with_context(|| format!("failed creating sandbox root {}", root.display()))
 }
 
 async fn run_sandbox_at(
@@ -1340,9 +1355,10 @@ pub(super) async fn run_sandbox_rerun(options: RerunSandboxOptions<'_>) -> Resul
     let resolved_env_mode = options
         .env_mode_override
         .unwrap_or_else(|| manifest_env_mode(&manifest));
-    let bmux_bin_owned = options
-        .bmux_bin_override
-        .map_or_else(|| manifest.bmux_bin.clone(), ToOwned::to_owned);
+    let bmux_bin_owned = match options.bmux_bin_override {
+        Some(path) => path.to_owned(),
+        None => rerun_binary(&root, &manifest.bmux_bin)?,
+    };
 
     run_sandbox_run(
         RunSandboxOptions {
@@ -1357,6 +1373,28 @@ pub(super) async fn run_sandbox_rerun(options: RerunSandboxOptions<'_>) -> Resul
         &manifest.command,
     )
     .await
+}
+
+/// The executable a rerun starts without `--bmux-bin`. The recorded binary
+/// is trusted only from a manifest this user wrote: in a sandbox directory
+/// this user owns and other users cannot write. A manifest anyone else could
+/// have planted (a squatted `bpb-…` in a shared temp directory) never chooses
+/// what program runs; the current executable runs instead.
+fn rerun_binary(root: &Path, recorded: &str) -> Result<String> {
+    if sandbox_dir_is_owned(root) && sandbox_manifest_is_own(root) {
+        return Ok(recorded.to_owned());
+    }
+    let current = std::env::current_exe().context("failed resolving current bmux executable")?;
+    switchy_log::warn!(
+        root = %root.display(),
+        "sandbox is not private to this user; rerunning with the current bmux executable",
+    );
+    Ok(current.to_string_lossy().into_owned())
+}
+
+fn sandbox_manifest_is_own(root: &Path) -> bool {
+    std::fs::symlink_metadata(root.join(MANIFEST_FILE))
+        .is_ok_and(|metadata| metadata.file_type().is_file() && owned_by_this_user(&metadata))
 }
 
 fn manifest_env_mode(manifest: &SandboxManifest) -> SandboxEnvModeArg {
@@ -1557,7 +1595,8 @@ fn run_sandbox_doctor_fix(target: Option<&str>, dry_run: bool) -> Result<DoctorF
         report.missing_manifest = rebuild.missing_manifest;
     } else if !dry_run {
         for root in &roots {
-            if let Ok(manifest) = read_manifest(root) {
+            if let Ok(mut manifest) = read_manifest(root) {
+                manifest.paths.root = root.to_string_lossy().into_owned();
                 let _ = upsert_sandbox_index_entry(&manifest);
             }
         }
@@ -2623,6 +2662,11 @@ fn evaluate_cleanup_candidate(
         return cleanup_entry(&root_path, source, age, status, "running", false);
     }
 
+    if !sandbox_root_is_removable(&root_path) {
+        skipped.delete_failed += 1;
+        return cleanup_entry(&root_path, source, age, status, "not_owned", false);
+    }
+
     let removed = std::fs::remove_dir_all(&root_path).is_ok();
     if removed || !root_path.exists() {
         let _ = remove_sandbox_index_entry(&root_path);
@@ -2663,19 +2707,51 @@ fn collect_sandbox_directories() -> Vec<PathBuf> {
     dir_entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| {
-            if !path.is_dir() {
-                return false;
-            }
-
-            path.file_name().is_some_and(|name| {
-                let name = name.to_string_lossy();
-                name.starts_with(SANDBOX_PREFIX)
-                    || name.starts_with("bpb-")
-                    || name.starts_with("brv-")
-            })
-        })
+        .filter(|path| has_sandbox_prefix(path) && sandbox_dir_is_owned(path))
         .collect()
+}
+
+fn has_sandbox_prefix(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        name.starts_with(SANDBOX_PREFIX) || name.starts_with("bpb-") || name.starts_with("brv-")
+    })
+}
+
+/// Whether `path` is a real directory (not a symlink) this user owns and other
+/// users cannot write: in a shared temp directory anyone can create a
+/// `bpb-…` directory, and nothing in it may be trusted or deleted on its say.
+fn sandbox_dir_is_owned(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.file_type().is_dir() && owned_by_this_user(&metadata))
+}
+
+/// Owned by the effective user and not writable by other users. Group write
+/// is accepted only for the user's own primary group, which is private under
+/// the common user-private-group layout (umask 002).
+#[cfg(unix)]
+fn owned_by_this_user(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: geteuid and getegid have no preconditions and cannot fail.
+    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    metadata.uid() == user
+        && metadata.mode() & 0o002 == 0
+        && (metadata.mode() & 0o020 == 0 || metadata.gid() == group)
+}
+
+#[cfg(not(unix))]
+const fn owned_by_this_user(_metadata: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// Checked again immediately before a sandbox is deleted, whatever listed it
+/// (the index or a scan): a sandbox-named directory this user owns, holding
+/// its manifest.
+fn sandbox_root_is_removable(root: &Path) -> bool {
+    has_sandbox_prefix(root)
+        && sandbox_dir_is_owned(root)
+        && std::fs::symlink_metadata(root.join(MANIFEST_FILE))
+            .is_ok_and(|metadata| metadata.file_type().is_file())
 }
 
 fn collect_sandbox_directories_index_first() -> Vec<PathBuf> {
@@ -2778,6 +2854,7 @@ fn recover_candidate_lifecycle_state(candidates: &[SandboxCandidate]) -> Recover
                 manifest.exit_code = Some(1);
             }
             manifest.kept = true;
+            manifest.paths.root = root.to_string_lossy().into_owned();
             if write_manifest(root, &manifest).is_ok() {
                 let _ = upsert_sandbox_index_entry(&manifest);
                 report.normalized_running += 1;
@@ -2830,7 +2907,8 @@ fn rebuild_sandbox_index_from_roots(
         if let Ok(manifest) = read_manifest(root) {
             rebuilt_entries.push(crate::sandbox_meta::SandboxIndexEntry {
                 id: manifest.id,
-                root: manifest.paths.root,
+                // The scanned directory, never the path its manifest claims.
+                root: root.to_string_lossy().into_owned(),
                 source: manifest.source,
                 status: manifest.status,
                 created_at_unix_ms: manifest.created_at_unix_ms,
