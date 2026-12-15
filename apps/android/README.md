@@ -5,9 +5,16 @@ Android client for connection-first bmux remote workflows.
 Paired-host status: the app is a paired bmux device, like `bmux connect` on a
 desktop.
 
-- Pairing: paste the `bmux-pair:` link from `bmux remote pair` on the host
-  (hidden input), compare the phrase both devices show, and approve on the
-  host. The host is saved with its pinned host key and granted role.
+- Pairing: tap Scan QR and scan the code `bmux remote pair` shows (the camera
+  is asked for only then), or paste its link (hidden input); compare the
+  phrase both devices show, and approve on the host. The host is saved with its
+  pinned host key and granted role. Scanning the code with the phone's own
+  camera opens its `https://bmux.dev/p#…` link: the release app claims it as a
+  verified App Link (`packages/docs-site/static-root/.well-known/assetlinks.json`),
+  and the app also takes the `bmux-pair:` form. A link opened that way, by any
+  app, only offers the pairing, with the host key it pins to compare with the
+  one `bmux remote pair` prints; nothing dials until Pair is tapped, and an
+  open terminal stays open.
 - Paired host list with connect, terminal, reconnect and forget actions.
 - Device key and saved hosts live in the Rust core under
   `noBackupFilesDir/bmux`; encrypted preferences keep only the last host and

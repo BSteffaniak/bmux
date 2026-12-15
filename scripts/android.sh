@@ -36,8 +36,15 @@
 #                                                 (sessions: main), reachable from the
 #                                                 emulator at 10.0.2.2, relay off; with
 #                                                 --lan, from a phone (LAN + relay)
-#   scripts/android.sh host pair                  pair the installed app (its data cleared)
-#                                                 with that host as `dev`, approving on it
+#   scripts/android.sh host pair [--scan | --link | --scheme]
+#                                                 pair the installed app (its data cleared)
+#                                                 with that host as `dev`, approving on it:
+#                                                 pasting its link (default), scanning the
+#                                                 QR code on its screen with Scan QR, or
+#                                                 opening its https phone link or its
+#                                                 bmux-pair: link as another app would
+#   scripts/android.sh scan FILE.png              hand Scan QR an image (debug app; the
+#                                                 emulator's camera sees no real code)
 #   scripts/android.sh host bmux ARGS...          run bmux against that host
 #
 # The emulator's virtual device lives in target/android/avd, apart from ~/.android
@@ -77,7 +84,7 @@ PACKAGE="io.bmux.android.debug"
 ACTIVITY="$PACKAGE/io.bmux.android.MainActivity"
 
 usage() {
-  sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -733,7 +740,59 @@ stop_pair_drive() {
 
 # Pair the app with the host: the owner side runs `bmux remote pair` in a private
 # terminal; the app gets its link typed in, and the owner approves.
+# The QR code on a `bmux drive look` screen (unicode half blocks, as `bmux remote pair`
+# draws it) as a PNG at $2: what a camera pointed at the terminal would see.
+qr_png_from_screen() {
+  python3 -I - "$1" "$2" <<'PY'
+import struct, sys, zlib
+import re
+# `look` numbers its rows ("  5|..."); a full block is two dark modules, a half block one.
+lines = [re.sub(r"^\s*\d+\|", "", line) for line in open(sys.argv[1], encoding="utf-8").read().splitlines()]
+blocks = {"\u2588": (1, 1), "\u2580": (1, 0), "\u2584": (0, 1), " ": (0, 0)}
+rows = [line for line in lines if line.strip() and set(line.rstrip()) <= set(blocks)]
+if not rows:
+    sys.exit("no QR code on the host's screen")
+width = max(len(row.rstrip()) for row in rows)
+margin = 4
+bits = [[0] * (width + 2 * margin) for _ in range(margin)]
+for row in rows:
+    cells = [blocks[c] for c in row.ljust(width)[:width]]
+    for half in (0, 1):
+        bits.append([0] * margin + [cell[half] for cell in cells] + [0] * margin)
+bits += [[0] * (width + 2 * margin) for _ in range(margin)]
+width += 2 * margin
+scale, height = 8, len(bits)
+raw = b""
+for bit_row in bits:
+    line = b"\x00" + bytes(0 if bit else 255 for bit in bit_row for _ in range(scale))
+    raw += line * scale
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width * scale, height * scale, 8, 0, 0, 0, 0))
+png += chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+open(sys.argv[2], "wb").write(png)
+PY
+}
+
+# Hand the debug app's open scanner the image $1, through the decoder camera frames use.
+scan_image() {
+  require_device
+  [[ -f "${1:-}" ]] || die "usage: $0 scan FILE.png"
+  local dir="/sdcard/Android/data/$PACKAGE/files"
+  adb shell mkdir -p "$dir"
+  adb push "$1" "$dir/scan.png" >/dev/null 2>&1 || die "could not copy $1 to the device"
+  adb shell am broadcast -a io.bmux.android.SCAN_IMAGE -p "$PACKAGE" --es path scan.png >/dev/null
+}
+
 host_pair() {
+  local via=paste
+  case "${1:-}" in
+    "") ;;
+    --scan) via=scan ;;
+    --link) via=link ;;
+    --scheme) via=scheme ;;
+    *) usage ;;
+  esac
   require_device
   host_running || die "the host is not running; run '$0 host start' first"
   stop_pair_drive
@@ -763,17 +822,49 @@ for device in json.load(sys.stdin)["host"].get("devices") or []:
   "$BMUX" drive start --name android-pair --size 400x60 --no-screen "${env_args[@]}" \
     -- "$BMUX" remote pair --role full --name emulator >/dev/null
   "$BMUX" drive -s android-pair wait --text 'Pairing link:' --timeout 60 >/dev/null
-  local link
-  link="$("$BMUX" drive -s android-pair look | grep -o 'bmux-pair:[^[:space:]]*' | head -1)"
+  local link screen
+  screen="$("$BMUX" drive -s android-pair look)"
+  link="$(grep -o 'bmux-pair:[^[:space:]]*' <<<"$screen" | head -1)"
   [[ -n "$link" ]] || die "no pairing link on the host's screen"
   launch >/dev/null
   wait_for --text "Pairing link" --timeout 30 >/dev/null
-  tap --text "Pairing link" >/dev/null
-  type_text "$link"
-  tap --text "Save host as (optional)" >/dev/null
-  type_text "$HOST_ALIAS"
-  key BACK >/dev/null
-  tap --text "Pair" >/dev/null
+  case "$via" in
+    paste)
+      tap --text "Pairing link" >/dev/null
+      type_text "$link"
+      tap --text "Save host as (optional)" >/dev/null
+      type_text "$HOST_ALIAS"
+      key BACK >/dev/null
+      tap --text "Pair" >/dev/null
+      ;;
+    scan)
+      # The QR code drawn on the host's terminal, as the camera would see it.
+      local png="$STATE_DIR/pair-qr.png"
+      printf '%s\n' "$screen" >"$STATE_DIR/pair-screen.txt"
+      qr_png_from_screen "$STATE_DIR/pair-screen.txt" "$png"
+      tap --text "Save host as (optional)" >/dev/null
+      type_text "$HOST_ALIAS"
+      key BACK >/dev/null
+      adb shell pm grant "$PACKAGE" android.permission.CAMERA
+      tap --text "Scan QR" >/dev/null
+      wait_for --text "Point the camera" --timeout 30 >/dev/null
+      scan_image "$png"
+      ;;
+    link | scheme)
+      # As a verified App Link (or another app) delivers it: straight to this app.
+      local opened="$link"
+      if [[ "$via" == link ]]; then
+        opened="$(grep -o 'https://[^[:space:]]*/p#[^[:space:]]*' <<<"$screen" | head -1)"
+        [[ -n "$opened" ]] || die "no phone link on the host's screen"
+      fi
+      adb shell "am start -a android.intent.action.VIEW -p $PACKAGE -d '$opened'" >/dev/null 2>&1
+      wait_for --text "Host key" --timeout 30 >/dev/null
+      tap --text "Save host as (optional)" >/dev/null
+      type_text "$HOST_ALIAS"
+      key BACK >/dev/null
+      tap --text "Pair" >/dev/null
+      ;;
+  esac
   "$BMUX" drive -s android-pair wait --text '\[y/N\]' --timeout 60 >/dev/null ||
     die "the host never asked to approve (see '$BMUX drive -s android-pair look')"
   "$BMUX" drive -s android-pair type y --enter >/dev/null
@@ -790,7 +881,7 @@ host() {
   case "${1:-}" in
     start) shift; host_start "$@" ;;
     stop) host_stop ;;
-    pair) host_pair ;;
+    pair) shift; host_pair "$@" ;;
     bmux) shift; host_bmux "$@" ;;
     *) usage ;;
   esac
@@ -819,7 +910,8 @@ for report in sorted(pathlib.Path(sys.argv[1]).rglob("TEST-*.xml")):
         outcome = "skipped" if case.find("skipped") is not None else "FAILED" if problem is not None else "passed"
         print(f"{outcome:7}  {case.get('classname')}.{case.get('name')}")
         if problem is not None:
-            print("         " + (problem.get("message") or "").splitlines()[0][:200])
+            text = problem.get("message") or problem.text or ""
+            print("         " + (text.splitlines() or [""])[0][:200])
 PY
   return "$status"
 }
@@ -851,5 +943,6 @@ case "${1:-}" in
   keystore) keystore ;;
   release-apk) shift; release_apk "$@" ;;
   phone) shift; phone "$@" ;;
+  scan) shift; scan_image "$@" ;;
   *) usage ;;
 esac

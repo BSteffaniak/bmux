@@ -108,6 +108,13 @@ dependencies {
 
     implementation("net.java.dev.jna:jna:5.17.0@aar")
 
+    // Scan QR: CameraX for frames, ZXing's pure-Java reader to decode them (no native code,
+    // no Google Play services; it also reads the inverted codes dark terminals draw).
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
+    implementation("com.google.zxing:core:3.5.3")
+
     androidTestImplementation("androidx.test:core-ktx:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")

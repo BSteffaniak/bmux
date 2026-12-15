@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.content.Intent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -270,6 +271,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** The user scanned [link] in the app's own scanner: pair at once, as with a pasted link. */
+    fun pairScanned(link: String) {
+        beginPairing(link.trim(), hostKey = null, overTerminal = false) {}
+    }
+
+    fun warn(message: String) {
+        state = state.copy(warning = message)
+    }
+
     /** The user tapped Pair on an offered link. */
     fun confirmPendingPairing() {
         val pending = state.pendingPairing ?: return
@@ -464,7 +474,7 @@ private class MobileGateway(application: Application) {
     private val ffi = runCatching { MobileApiFfi(mobileStorageDir(context)) }.getOrNull()
 
     val startupInfo: String = if (ffi != null) {
-        "Pair a host with the link from `bmux remote pair` on it"
+        "Pair a host: scan the QR code `bmux remote pair` shows on it, or paste its link"
     } else {
         "bmux native library unavailable in this build"
     }
@@ -621,6 +631,36 @@ private fun MainScreen(vm: MainViewModel) {
         }
     }
 
+    // Scan QR: the camera is asked for only when the user taps it.
+    var scanning by remember { mutableStateOf(false) }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            scanning = true
+        } else {
+            vm.warn("Scanning needs the camera. Paste the pairing link instead, or allow the camera in Settings.")
+        }
+    }
+    val scan = {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            scanning = true
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+    if (scanning && state.activeTerminalHost == null) {
+        BackHandler { scanning = false }
+        QrScannerScreen(
+            onLink = { link ->
+                scanning = false
+                vm.pairScanned(link)
+            },
+            onClose = { scanning = false },
+        )
+        return
+    }
+
     // The terminal takes the whole screen; it handles its own insets.
     state.activeTerminalHost?.let { activeHost ->
         if (!foreground) return
@@ -682,6 +722,9 @@ private fun MainScreen(vm: MainViewModel) {
                     singleLine = true,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = scan) {
+                        Text("Scan QR")
+                    }
                     Button(onClick = { vm.startPairing() }) {
                         Text("Pair")
                     }
@@ -720,7 +763,7 @@ private fun MainScreen(vm: MainViewModel) {
             )
             if (!state.loading && state.hosts.isEmpty()) {
                 Text(
-                    text = "No paired hosts. On the host, run `bmux remote pair` and paste its link above.",
+                    text = "No paired hosts. On the host, run `bmux remote pair`, then scan its code or paste its link above.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
