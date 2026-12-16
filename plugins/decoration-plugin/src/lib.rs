@@ -4697,6 +4697,14 @@ mod tests {
     }
 
     // Helpers shared by the new theme-aware build-scene tests below.
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     fn header_texts(plugin: &DecorationPlugin, pane: Uuid) -> Vec<String> {
         plugin
             .build_scene()
@@ -4717,6 +4725,14 @@ mod tests {
 
     /// A theme applied on the engine thread must keep receiving metrics
     /// publications, not only the snapshot current at application time.
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     #[test]
     fn performance_header_follows_live_metrics_publications() {
         let mut builder = switchy_async::runtime::Builder::new();
@@ -5016,6 +5032,14 @@ mod tests {
         assert!(script_events_empty);
     }
 
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     fn install_extension_with_script(
         plugin: &DecorationPlugin,
         extension: DecorationThemeExtension,
@@ -5866,6 +5890,7 @@ exited = ""
         );
     }
 
+    #[cfg(feature = "bundled-decoration-scripts")]
     #[test]
     fn resolve_decoration_script_matches_bundled_name() {
         let tmp = std::env::temp_dir().join(format!("bmux-script-test-{}", Uuid::new_v4()));
@@ -5931,6 +5956,11 @@ exited = ""
         assert!(resolve_decoration_script(std::slice::from_ref(&tmp), "no-such-script").is_none());
     }
 
+    #[cfg(any(
+        feature = "scripting-luajit",
+        feature = "scripting-luau",
+        feature = "scripting-lua54"
+    ))]
     #[test]
     fn install_script_backend_compiles_and_stores_backend() {
         let mut state = State::default();
@@ -5954,6 +5984,11 @@ exited = ""
         assert!(state.script_source_hash.is_some());
     }
 
+    #[cfg(any(
+        feature = "scripting-luajit",
+        feature = "scripting-luau",
+        feature = "scripting-lua54"
+    ))]
     #[test]
     fn install_script_backend_preserves_identical_script_backend() {
         let mut state = State::default();
@@ -5998,6 +6033,11 @@ exited = ""
         );
     }
 
+    #[cfg(any(
+        feature = "scripting-luajit",
+        feature = "scripting-luau",
+        feature = "scripting-lua54"
+    ))]
     #[test]
     fn build_scene_merges_script_paint_commands_for_known_geometry() {
         let plugin = DecorationPlugin::new();
@@ -6176,6 +6216,14 @@ exited = ""
         assert!(parse_decoration_extension("[focused]\nstyle = 42\n").is_err());
     }
 
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     #[test]
     fn identical_component_reapply_preserves_backend_and_interaction_state() {
         let plugin = DecorationPlugin::new();
@@ -6267,6 +6315,14 @@ exited = ""
         });
     }
 
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     #[test]
     fn changed_shared_component_replaces_entire_instance_group() {
         let plugin = DecorationPlugin::new();
@@ -6315,6 +6371,14 @@ exited = ""
         });
     }
 
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     #[test]
     fn removing_script_access_replaces_top_level_backend() {
         let plugin = DecorationPlugin::new();
@@ -6362,6 +6426,14 @@ exited = ""
         });
     }
 
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     #[test]
     fn script_checkpoint_restores_original_runtime_without_recompile() {
         let plugin = DecorationPlugin::new();
@@ -6426,6 +6498,14 @@ exited = ""
             .with_state(|state| assert!(state.script_checkpoint.is_none()));
     }
 
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     #[test]
     fn engine_checkpoint_restore_updates_read_model() {
         let plugin = DecorationPlugin::new();
@@ -6480,6 +6560,14 @@ exited = ""
         });
     }
 
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     #[test]
     fn invalid_lua_replacement_keeps_working_backend() {
         let plugin = DecorationPlugin::new();
@@ -6527,6 +6615,14 @@ exited = ""
         });
     }
 
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     #[test]
     fn pulse_border_theme_slice_installs_and_runs_bundled_script() {
         let plugin = DecorationPlugin::new();
@@ -6554,6 +6650,14 @@ exited = ""
         assert!(has_script_border, "pulse script border command emitted");
     }
 
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     #[test]
     fn rainbow_snake_theme_slice_installs_and_runs_bundled_script() {
         let plugin = DecorationPlugin::new();
@@ -6586,6 +6690,14 @@ exited = ""
         assert!(has_snake_text, "rainbow snake text command emitted");
     }
 
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     #[test]
     fn component_target_filters_render_payload_to_unfocused_panes() {
         let plugin = DecorationPlugin::new();
@@ -6684,6 +6796,14 @@ exited = ""
         assert_eq!(hook.filter.min_interval_ms, 16);
     }
 
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     #[test]
     fn pong_theme_slice_installs_split_components_and_runs_bundled_script() {
         let plugin = DecorationPlugin::new();
@@ -6746,6 +6866,14 @@ exited = ""
         );
     }
 
+    #[cfg(all(
+        feature = "bundled-decoration-scripts",
+        any(
+            feature = "scripting-luajit",
+            feature = "scripting-luau",
+            feature = "scripting-lua54"
+        )
+    ))]
     #[test]
     fn tetris_theme_slice_installs_component_and_runs_bundled_script() {
         let plugin = DecorationPlugin::new();
@@ -6780,6 +6908,11 @@ exited = ""
         );
     }
 
+    #[cfg(any(
+        feature = "scripting-luajit",
+        feature = "scripting-luau",
+        feature = "scripting-lua54"
+    ))]
     #[test]
     fn component_layering_uses_relative_above_below_order() {
         let plugin = DecorationPlugin::new();
@@ -6861,6 +6994,11 @@ exited = ""
         assert_eq!(ordered_text, vec!["B", "S", "H"]);
     }
 
+    #[cfg(any(
+        feature = "scripting-luajit",
+        feature = "scripting-luau",
+        feature = "scripting-lua54"
+    ))]
     #[test]
     fn pane_content_anchor_splits_component_paint_commands() {
         let plugin = DecorationPlugin::new();
@@ -6937,6 +7075,11 @@ exited = ""
         );
     }
 
+    #[cfg(any(
+        feature = "scripting-luajit",
+        feature = "scripting-luau",
+        feature = "scripting-lua54"
+    ))]
     fn write_component_test_script(config_dir: &Path, name: &str, label: &str) {
         std::fs::write(
             config_dir.join("decorations").join(format!("{name}.lua")),
@@ -7087,6 +7230,11 @@ exited = ""
         );
     }
 
+    #[cfg(any(
+        feature = "scripting-luajit",
+        feature = "scripting-luau",
+        feature = "scripting-lua54"
+    ))]
     #[test]
     fn install_script_backend_none_clears_existing_backend() {
         let mut state = State::default();

@@ -1766,6 +1766,7 @@ mod tests {
                 .expect("compile");
         }
 
+        #[cfg(feature = "bundled-decoration-scripts")]
         #[test]
         fn performance_color_provider_is_versioned_and_defaults_to_cpu() {
             let backend = make_backend(ScriptHostAccess::default());
@@ -1791,6 +1792,7 @@ mod tests {
                 .expect("provider contract");
         }
 
+        #[cfg(feature = "bundled-decoration-scripts")]
         #[test]
         fn standalone_performance_is_steady_and_pulse_falls_back_without_metrics() {
             for (script, source) in [
@@ -1830,6 +1832,7 @@ mod tests {
             }
         }
 
+        #[cfg(feature = "bundled-decoration-scripts")]
         #[test]
         fn pulse_composes_performance_colors_with_smoothing() {
             use bmux_scene_protocol::scene_protocol::{Color, PaintCommand};
@@ -1909,6 +1912,7 @@ mod tests {
             assert_eq!(color(500, true), rgb(60, 220, 90));
         }
 
+        #[cfg(feature = "bundled-decoration-scripts")]
         #[test]
         fn bundled_performance_header_script_uses_metrics_state() {
             let backend = make_backend(ScriptHostAccess::default());
@@ -1955,6 +1959,7 @@ mod tests {
             )));
         }
 
+        #[cfg(feature = "bundled-decoration-scripts")]
         #[test]
         fn bundled_performance_header_script_renders_unfocused_low_cpu_header() {
             let backend = make_backend(ScriptHostAccess::default());
@@ -2023,6 +2028,7 @@ mod tests {
                 .collect()
         }
 
+        #[cfg(feature = "bundled-decoration-scripts")]
         #[test]
         fn performance_header_never_shows_system_totals_as_pane_usage() {
             let system = json!({
@@ -2042,6 +2048,7 @@ mod tests {
             }
         }
 
+        #[cfg(feature = "bundled-decoration-scripts")]
         #[test]
         fn performance_header_formats_large_pane_memory_in_gibibytes() {
             assert_eq!(
@@ -2058,6 +2065,7 @@ mod tests {
             );
         }
 
+        #[cfg(feature = "bundled-decoration-scripts")]
         #[test]
         fn bundled_performance_header_script_formats_zero_without_padding() {
             let backend = make_backend(ScriptHostAccess::default());

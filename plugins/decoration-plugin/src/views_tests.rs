@@ -319,6 +319,11 @@ fn view_limit_is_explicit_not_live_state_eviction() {
     ));
 }
 
+#[cfg(any(
+    feature = "scripting-luajit",
+    feature = "scripting-luau",
+    feature = "scripting-lua54"
+))]
 #[test]
 fn two_valid_versioned_input_scripts_have_independent_vm_and_hooks() {
     use bmux_decoration_plugin_api::decoration_input_hooks::{self as wire, client};
