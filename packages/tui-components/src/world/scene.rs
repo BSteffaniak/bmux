@@ -9,6 +9,7 @@ use bmux_tui::component::{
 };
 use bmux_tui::geometry::{Point, Rect, Size};
 use bmux_tui::paint::{LocalRect, PaintCx};
+#[cfg(feature = "raster3d")]
 use bmux_tui::picture::{Picture, PictureError};
 use bmux_tui::resample::{PictureMapping, ResampleOptions};
 
@@ -211,6 +212,7 @@ impl World<'_> {
     /// # Errors
     /// [`PictureError`] when the recording does not fit the default budget; `Ok(None)` when
     /// `placed` is not one of this world's surfaces.
+    #[cfg(feature = "raster3d")]
     pub(crate) fn record_surface(
         &self,
         cx: &mut PaintCx<'_, '_>,
