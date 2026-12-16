@@ -175,6 +175,16 @@ impl Drop for Panes {
     }
 }
 
+impl Drop for Server {
+    /// Uninstall the runtime from the host: its handles hold the manager, which holds the
+    /// host, so the server (one per run, in a process that runs many) is freed only once
+    /// that cycle is broken.
+    fn drop(&mut self) {
+        self.host
+            .install_runtime(|handles| *handles = super::RuntimeHandles::default());
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> switchy_thread::sync::MutexGuard<'_, T> {
     mutex
         .lock()
