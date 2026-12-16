@@ -384,9 +384,16 @@ def artifact_metadata(library: Path) -> dict:
 
 
 def discover(root: Path) -> list[dict]:
-    """Read/hash immutable receipts without loading executable code or selecting it."""
+    """Read/hash immutable receipts without loading executable code or selecting it.
+
+    The Rust reader in packages/plugin/src/installed.rs is the authority for this
+    layout; packages/plugin/tests/installed_layout_parity.rs runs both on the same
+    installs. Hidden entries (an installer's `.pending-*` staging) are skipped.
+    """
     found = []
     for receipt_path in sorted(root.glob("*/*/*/artifact.json")):
+        if any(part.startswith(".") for part in receipt_path.relative_to(root).parts[:3]):
+            continue
         if len(found) >= 4096:
             raise RuntimeError("artifact inventory limit exceeded")
         if receipt_path.stat().st_size > 2 * 1024 * 1024:
@@ -401,13 +408,16 @@ def discover(root: Path) -> list[dict]:
             path = receipt_path.parent / name
             if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != receipt[digest_key]:
                 raise RuntimeError(f"artifact integrity mismatch: {path}")
-        if (receipt["component"] != receipt_path.parents[1].name
+        if (receipt["component"] not in {"backend", "frontend"}
+                or receipt["component"] != receipt_path.parents[1].name
                 or receipt["plugin_id"] != receipt_path.parents[2].name
                 or receipt_path.parent.name != f'{receipt["sha256"]}-{receipt["declaration_sha256"]}'):
             raise RuntimeError(f"artifact identity/layout mismatch: {receipt_path}")
         embedded = receipt["shared_descriptor"]["metadata"]
         declaration_text = (receipt_path.parent / receipt["declaration"]).read_bytes().decode()
         declaration = tomllib.loads(declaration_text)
+        if declaration.get("id") != receipt["plugin_id"]:
+            raise RuntimeError(f"artifact declaration names another plugin: {receipt_path}")
         descriptor_version = receipt["shared_descriptor"]["version"]
         if (descriptor_version not in CAPABILITIES_BY_ABI
                 or receipt["shared_descriptor"]["capabilities"] not in SUPPORTED_CAPABILITIES_BY_ABI[descriptor_version]

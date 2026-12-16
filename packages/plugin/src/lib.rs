@@ -44,6 +44,7 @@ pub mod host_lifecycle;
 pub mod host_ports;
 pub mod host_remote_access;
 mod host_runtime;
+mod installed;
 pub mod layout;
 mod loader;
 mod manifest;
@@ -113,6 +114,11 @@ pub use extension_points::{
 pub use host_builtins::InvocationHostBuiltins;
 pub use host_runtime::{
     HostRuntimeApi, InvocationKernelDispatch, InvocationKernelPort, ServiceCaller,
+};
+pub use installed::{
+    ARTIFACT_RECEIPT_FILE, ARTIFACT_RECEIPT_SCHEMA_VERSION, InstalledArtifact,
+    InstalledArtifactError, InstalledDescriptor, discover_installed_artifacts,
+    discover_installed_components,
 };
 pub use loader::scoped::{
     ActivationBinder, CallbackBinding, CallbackEntryLease, CallbackReentry, DefinitionArtifact,

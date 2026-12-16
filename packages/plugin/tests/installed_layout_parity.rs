@@ -1,0 +1,377 @@
+//! The Rust installed-layout reader and the packager's `--discover-root` agree.
+//!
+//! Every fixture is published by the packager's own `install` (with the
+//! library's descriptor observation supplied, since the fixture library is not
+//! native code), then altered and read by both: `scripts/package-plugin.py
+//! --discover-root` and `discover_installed_artifacts` plus `verify_library`
+//! (the packager's inventory hashes libraries; Rust listing defers that).
+//! Needs Python 3.11+, as the test host's packaging does.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use bmux_plugin::{
+    ARTIFACT_RECEIPT_FILE, InstalledArtifactError, discover_installed_artifacts,
+    discover_installed_components,
+};
+use bmux_plugin_sdk::definition::ComponentRole;
+use serde_json::{Value, json};
+
+/// Python 3, as `packages/plugin-test` runs the packager.
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
+fn packager() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/package-plugin.py")
+}
+
+fn temp_dir() -> switchy_fs::standard::temp_dir::TempDir {
+    switchy_fs::standard::temp_dir::Builder::new()
+        .prefix("bmux-installed-layout-")
+        .tempdir()
+        .expect("isolated temp dir")
+}
+
+/// Publish through the packager's `install`, as `--install-root` does after a build.
+const PUBLISH: &str = r#"
+import importlib.util, json, sys
+from pathlib import Path
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location("packager", sys.argv[1])
+packager = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(packager)
+with patch.object(packager, "artifact_metadata", return_value=json.loads(sys.argv[5])):
+    print(packager.install(Path(sys.argv[3]), Path(sys.argv[2]), sys.argv[4], "parity"))
+"#;
+
+fn declaration(plugin_id: &str) -> String {
+    format!(
+        "id = \"{plugin_id}\"\nname = \"Parity\"\nversion = \"1.0.0\"\nrequired_capabilities = [\"example.read\", \"example.write\"]\n"
+    )
+}
+
+/// Publish one artifact into `root` and return its directory.
+fn publish(
+    root: &Path,
+    plugin_id: &str,
+    component: &str,
+    descriptor: (u32, u64),
+    library: &[u8],
+) -> PathBuf {
+    // Hidden, so neither reader takes it for a plugin.
+    let staging = root.join(".libraries");
+    std::fs::create_dir_all(&staging).unwrap();
+    let library_path = staging.join(format!("lib{}-{component}.so", plugin_id.replace('.', "_")));
+    std::fs::write(&library_path, library).unwrap();
+    let observed = json!({
+        "version": descriptor.0,
+        "capabilities": descriptor.1,
+        "metadata": {
+            "plugin_id": plugin_id,
+            "version": "1.0.0",
+            "roles": [component],
+            // Order differs from the declaration's: compared as sets.
+            "required_capabilities": ["example.write", "example.read"],
+            "contracts": [],
+            "manifest_toml": declaration(plugin_id),
+        },
+    });
+    let output = Command::new(PYTHON)
+        .arg("-B")
+        .arg("-c")
+        .arg(PUBLISH)
+        .arg(packager())
+        .arg(root)
+        .arg(&library_path)
+        .arg(component)
+        .arg(observed.to_string())
+        .output()
+        .unwrap_or_else(|error| panic!("run {PYTHON} (3.11+): {error}"));
+    assert!(
+        output.status.success(),
+        "packager install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+}
+
+/// An artifact's identity as both readers report it.
+type Identity = (String, String, String, String, PathBuf);
+
+fn python_discover(root: &Path) -> Result<Vec<Identity>, String> {
+    let output = Command::new(PYTHON)
+        .arg("-B")
+        .arg(packager())
+        .arg("--discover-root")
+        .arg(root)
+        .output()
+        .unwrap_or_else(|error| panic!("run {PYTHON} (3.11+): {error}"));
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    let found: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    Ok(found
+        .iter()
+        .map(|receipt| {
+            let field = |key: &str| receipt[key].as_str().unwrap().to_owned();
+            (
+                field("plugin_id"),
+                field("component"),
+                field("sha256"),
+                field("declaration_sha256"),
+                std::fs::canonicalize(field("receipt_path")).unwrap(),
+            )
+        })
+        .collect())
+}
+
+fn rust_discover(root: &Path) -> Result<Vec<Identity>, String> {
+    let artifacts = discover_installed_artifacts(root).map_err(|error| error.to_string())?;
+    artifacts
+        .iter()
+        .map(|artifact| {
+            artifact
+                .verify_library()
+                .map_err(|error| error.to_string())?;
+            let component = match artifact.component {
+                ComponentRole::Backend => "backend",
+                ComponentRole::Frontend => "frontend",
+            };
+            Ok((
+                artifact.plugin_id.clone(),
+                component.to_owned(),
+                artifact.library_sha256.clone(),
+                artifact.declaration_sha256.clone(),
+                std::fs::canonicalize(&artifact.receipt_path).unwrap(),
+            ))
+        })
+        .collect()
+}
+
+/// A root holding a backend and a frontend of one plugin and an older-ABI
+/// backend of another; returns the first backend's directory.
+fn installation(root: &Path) -> PathBuf {
+    let backend = publish(root, "example.one", "backend", (3, 2047), b"one backend");
+    publish(root, "example.one", "frontend", (3, 32767), b"one frontend");
+    publish(root, "example.two", "backend", (2, 15), b"two backend");
+    backend
+}
+
+fn edit_receipt(artifact: &Path, edit: impl FnOnce(&mut Value)) {
+    let path = artifact.join(ARTIFACT_RECEIPT_FILE);
+    let mut receipt: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    edit(&mut receipt);
+    std::fs::write(&path, receipt.to_string()).unwrap();
+}
+
+fn copy_dir(source: &Path, destination: &Path) {
+    std::fs::create_dir_all(destination).unwrap();
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), destination.join(entry.file_name())).unwrap();
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    switchy_digest::sha256(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn installed_layout_readers_agree() {
+    let baseline = temp_dir();
+    installation(baseline.path());
+    let expected = python_discover(baseline.path()).expect("python reads the installation");
+    assert_eq!(expected.len(), 3);
+    assert_eq!(rust_discover(baseline.path()).as_ref(), Ok(&expected));
+
+    type Alteration = fn(&Path, &Path);
+    let cases: &[(&str, bool, Alteration)] = &[
+        ("tampered library", false, |_, artifact| {
+            std::fs::write(artifact.join("libexample_one-backend.so"), b"tampered").unwrap();
+        }),
+        ("missing library", false, |_, artifact| {
+            std::fs::remove_file(artifact.join("libexample_one-backend.so")).unwrap();
+        }),
+        ("tampered declaration", false, |_, artifact| {
+            std::fs::write(artifact.join("plugin.toml"), declaration("example.other")).unwrap();
+        }),
+        ("receipt schema version", false, |_, artifact| {
+            edit_receipt(artifact, |receipt| receipt["schema_version"] = json!(2));
+        }),
+        ("receipt component", false, |_, artifact| {
+            edit_receipt(artifact, |receipt| receipt["component"] = json!("frontend"));
+        }),
+        ("receipt library path", false, |_, artifact| {
+            edit_receipt(artifact, |receipt| {
+                receipt["library"] = json!("../plugin.toml")
+            });
+        }),
+        (
+            "capabilities outside every profile",
+            false,
+            |_, artifact| {
+                edit_receipt(artifact, |receipt| {
+                    receipt["shared_descriptor"]["capabilities"] = json!(63);
+                });
+            },
+        ),
+        (
+            "capabilities below the version's base",
+            false,
+            |_, artifact| {
+                edit_receipt(artifact, |receipt| {
+                    receipt["shared_descriptor"]["capabilities"] = json!(15);
+                });
+            },
+        ),
+        ("unknown descriptor version", false, |_, artifact| {
+            edit_receipt(artifact, |receipt| {
+                receipt["shared_descriptor"]["version"] = json!(4)
+            });
+        }),
+        ("embedded version", false, |_, artifact| {
+            edit_receipt(artifact, |receipt| {
+                receipt["shared_descriptor"]["metadata"]["version"] = json!("2.0.0");
+            });
+        }),
+        ("embedded roles", false, |_, artifact| {
+            edit_receipt(artifact, |receipt| {
+                receipt["shared_descriptor"]["metadata"]["roles"] = json!(["backend", "frontend"]);
+            });
+        }),
+        ("embedded required capabilities", false, |_, artifact| {
+            edit_receipt(artifact, |receipt| {
+                receipt["shared_descriptor"]["metadata"]["required_capabilities"] = json!([]);
+            });
+        }),
+        ("malformed receipt", false, |_, artifact| {
+            std::fs::write(artifact.join(ARTIFACT_RECEIPT_FILE), b"{").unwrap();
+        }),
+        ("oversized receipt", false, |_, artifact| {
+            let path = artifact.join(ARTIFACT_RECEIPT_FILE);
+            let mut receipt = std::fs::read(&path).unwrap();
+            receipt.resize(receipt.len() + 2 * 1024 * 1024, b' ');
+            std::fs::write(path, receipt).unwrap();
+        }),
+        ("renamed artifact directory", false, |_, artifact| {
+            std::fs::rename(artifact, artifact.with_file_name("0-0")).unwrap();
+        }),
+        ("declaration of another plugin", false, |_, artifact| {
+            // Consistent digests, names and embedded copy; only the id differs.
+            let text = declaration("example.other");
+            std::fs::write(artifact.join("plugin.toml"), &text).unwrap();
+            let digest = sha256_hex(text.as_bytes());
+            let mut library_digest = String::new();
+            edit_receipt(artifact, |receipt| {
+                receipt["declaration_sha256"] = json!(digest);
+                receipt["shared_descriptor"]["metadata"]["manifest_toml"] = json!(text);
+                library_digest = receipt["sha256"].as_str().unwrap().to_owned();
+            });
+            std::fs::rename(
+                artifact,
+                artifact.with_file_name(format!("{library_digest}-{digest}")),
+            )
+            .unwrap();
+        }),
+        ("hidden staging directory", true, |_, artifact| {
+            copy_dir(
+                artifact,
+                &artifact.with_file_name(".pending-1").join("artifact"),
+            );
+        }),
+        ("hidden artifact-depth directory", true, |_, artifact| {
+            copy_dir(artifact, &artifact.with_file_name(".retired"));
+        }),
+        ("hidden plugin directory", true, |root, artifact| {
+            let copy = root.join(".example.one").join("backend");
+            copy_dir(artifact, &copy.join(artifact.file_name().unwrap()));
+        }),
+        ("directory without a receipt", true, |_, artifact| {
+            std::fs::create_dir_all(artifact.with_file_name("incomplete")).unwrap();
+        }),
+        ("stray files", true, |root, artifact| {
+            std::fs::write(root.join("README"), b"").unwrap();
+            std::fs::write(artifact.parent().unwrap().join("notes"), b"").unwrap();
+        }),
+        #[cfg(unix)]
+        ("linked library", false, |_, artifact| {
+            let library = artifact.join("libexample_one-backend.so");
+            let copy = artifact.with_extension("so");
+            std::fs::rename(&library, &copy).unwrap();
+            std::os::unix::fs::symlink(&copy, &library).unwrap();
+        }),
+    ];
+    for (name, accepted, alter) in cases {
+        let root = temp_dir();
+        let artifact = installation(root.path());
+        alter(root.path(), &artifact);
+        let python = python_discover(root.path());
+        let rust = rust_discover(root.path());
+        assert_eq!(
+            python.is_ok(),
+            *accepted,
+            "{name}: python accepted={}: {python:?}",
+            python.is_ok()
+        );
+        assert_eq!(
+            rust.is_ok(),
+            *accepted,
+            "{name}: rust accepted={}: {rust:?}",
+            rust.is_ok()
+        );
+        if let (Ok(python), Ok(rust)) = (python, rust) {
+            assert_eq!(python, rust, "{name}");
+            assert_eq!(python.len(), 3, "{name}");
+        }
+    }
+}
+
+#[test]
+fn listing_never_reads_the_library_and_selection_is_never_guessed() {
+    let root = temp_dir();
+    let backend = installation(root.path());
+
+    let backends = discover_installed_components(root.path(), ComponentRole::Backend).unwrap();
+    assert_eq!(
+        backends.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["example.one", "example.two"]
+    );
+    let one = &backends["example.one"];
+    assert_eq!(one.directory, backend);
+    assert_eq!(one.declaration_path, backend.join("plugin.toml"));
+    // The receipt names the platform library.
+    assert_eq!(one.library_path, backend.join("libexample_one-backend.so"));
+    assert_eq!(one.artifact_id.as_deref(), Some("parity"));
+    assert_eq!(
+        (one.descriptor.version, one.descriptor.capabilities),
+        (3, 2047)
+    );
+    assert_eq!(one.declaration, declaration("example.one"));
+    let frontends = discover_installed_components(root.path(), ComponentRole::Frontend).unwrap();
+    assert_eq!(frontends.len(), 1);
+
+    // Listing checks the library's metadata only; its bytes are checked when used.
+    std::fs::write(one.library_path.clone(), b"replaced").unwrap();
+    assert!(discover_installed_artifacts(root.path()).is_ok());
+    assert!(one.verify_library().is_err());
+
+    publish(
+        root.path(),
+        "example.one",
+        "backend",
+        (3, 2047),
+        b"second backend",
+    );
+    let error = discover_installed_components(root.path(), ComponentRole::Backend).unwrap_err();
+    assert!(
+        matches!(&error, InstalledArtifactError::Ambiguous { plugin_id, count: 2, .. } if plugin_id == "example.one"),
+        "{error}"
+    );
+    // Other components are still selectable.
+    assert!(discover_installed_components(root.path(), ComponentRole::Frontend).is_ok());
+
+    let missing = root.path().join("missing");
+    assert!(discover_installed_artifacts(&missing).unwrap().is_empty());
+}
