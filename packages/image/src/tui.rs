@@ -375,7 +375,8 @@ pub struct TuiImageCompositor {
     // Retained bytes only grow on insertion. Unset after a trim leaves every
     // budget satisfied, so warm frames skip recounting all caches per placement.
     retention_grew: bool,
-    #[cfg(test)]
+    // Read only by the Kitty preparation test.
+    #[cfg(all(test, feature = "kitty"))]
     prefetched: usize,
 }
 
@@ -1096,7 +1097,7 @@ impl TuiImageCompositor {
                 },
             };
             self.install_fit(&job.allocation, &source, plan, prepared);
-            #[cfg(test)]
+            #[cfg(all(test, feature = "kitty"))]
             {
                 self.prefetched += 1;
             }

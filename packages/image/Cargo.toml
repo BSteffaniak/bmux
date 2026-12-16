@@ -34,6 +34,8 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# The PNG cancellation tests build their fixtures with it under `iterm2` too.
+bmux_deflate      = { workspace = true }
 bmux_test_support = { workspace = true }
 
 [[test]]
