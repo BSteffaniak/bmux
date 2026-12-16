@@ -416,6 +416,23 @@ optional on the wire:
 Operation parameters, extension point data and plugin commands take no
 `@default`.
 
+#### `@secret` fields
+
+`@secret` before a record field, a variant case field or an operation
+parameter keeps its value out of diagnostics: the generated type implements
+`Debug` by hand, in the derived layout, printing the field as
+`"[REDACTED]"` (a variant's handwritten `Debug` never binds the secret
+field). Only `Debug` changes: serde, the wire form and contract identity
+are the same as without it, and WIT records it as documentation. It marks
+fields only; a type, case or operation cannot be secret.
+
+```bpdl
+variant credential {
+    @default anonymous,
+    token { label: string, @secret value: string },
+}
+```
+
 ### `variant`
 
 Tagged unions. Cases may be unit (`running`) or carry a struct-like

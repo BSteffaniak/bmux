@@ -342,6 +342,44 @@ fn emit_redacted_debug(name: &str, fields: &[Field], out: &mut String) {
     out.push_str("debug.finish()\n}\n}\n");
 }
 
+/// The derived `Debug` layout of a variant, with `@secret` case fields
+/// printed as `[REDACTED]` and never bound.
+fn emit_redacted_variant_debug(name: &str, cases: &[VariantCase], out: &mut String) {
+    let _ = writeln!(out, "impl ::core::fmt::Debug for {name} {{");
+    out.push_str("fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {\n");
+    out.push_str("match self {\n");
+    for case in cases {
+        let case_name = pascal_case(&case.name);
+        if case.payload.is_empty() {
+            let _ = writeln!(out, "Self::{case_name} => f.write_str({case_name:?}),");
+            continue;
+        }
+        // Bind public fields to positional names, so no field name can
+        // shadow the formatter.
+        let bindings = case
+            .payload
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| !field.secret)
+            .map(|(index, field)| format!("{}: field_{index}", rust_member(&field.name)))
+            .chain(std::iter::once("..".to_owned()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "Self::{case_name} {{ {bindings} }} => {{");
+        let _ = writeln!(out, "let mut debug = f.debug_struct({case_name:?});");
+        for (index, field) in case.payload.iter().enumerate() {
+            let label = snake_case(&field.name);
+            if field.secret {
+                let _ = writeln!(out, "debug.field({label:?}, &\"[REDACTED]\");");
+            } else {
+                let _ = writeln!(out, "debug.field({label:?}, field_{index});");
+            }
+        }
+        out.push_str("debug.finish()\n}\n");
+    }
+    out.push_str("}\n}\n}\n");
+}
+
 fn emit_record(
     r: &RecordDef,
     imports: &ImportMap,
@@ -612,13 +650,22 @@ fn emit_variant(
     out: &mut String,
 ) {
     let name = pascal_case(&v.name);
+    let secret = v
+        .cases
+        .iter()
+        .any(|case| case.payload.iter().any(|field| field.secret));
+    let debug = if secret { "" } else { "Debug, " };
     emit_docs(&v.docs, "    ", out);
     if non_eq_types.contains(&v.name) {
-        out.push_str(
-            "    #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]\n",
+        let _ = writeln!(
+            out,
+            "    #[derive({debug}Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]"
         );
     } else {
-        out.push_str("    #[derive(Debug, Clone, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]\n");
+        let _ = writeln!(
+            out,
+            "    #[derive({debug}Clone, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]"
+        );
     }
     // External tagging unless the variant declares `@tag`. Internal and
     // adjacent tagging decode through serde's buffered `deserialize_any`,
@@ -643,6 +690,9 @@ fn emit_variant(
         emit_variant_case(&v.name, c, imports, own_types, out);
     }
     out.push_str("    }\n\n");
+    if secret {
+        emit_redacted_variant_debug(&name, &v.cases, out);
+    }
     for c in &v.cases {
         emit_default_functions(
             &[&v.name, &c.name],
@@ -1933,11 +1983,29 @@ mod tests {
     }
 
     #[test]
+    fn secret_variant_case_fields_redact_without_changing_contract() {
+        let source = "plugin example version 1; capability SEND = example.send; @capability(SEND) interface send { variant auth { @default none, token { label: string, @secret value: string }, only { @secret key: bytes } } command send(auth: auth) -> unit; }";
+        let schema = compile(source).unwrap();
+        let plain = compile(&source.replace("@secret ", "")).unwrap();
+        let generated = emit(&schema);
+        assert!(generated.contains("impl ::core::fmt::Debug for Auth"));
+        assert!(!generated.contains("#[derive(Debug, Clone, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]\n    #[serde(rename_all = \"snake_case\")]\n    pub enum Auth"));
+        assert!(generated.contains("Self::None => f.write_str(\"None\"),"));
+        assert!(generated.contains("Self::Token { label: field_0, .. } => {"));
+        assert!(generated.contains("debug.field(\"value\", &\"[REDACTED]\");"));
+        assert!(generated.contains("Self::Only { .. } => {"));
+        assert_eq!(
+            crate::canonical::interface_contract(&schema, &schema.interfaces[0], &ImportMap::new()),
+            crate::canonical::interface_contract(&plain, &plain.interfaces[0], &ImportMap::new())
+        );
+    }
+
+    #[test]
     fn secret_annotations_reject_unsupported_or_ambiguous_positions() {
         for source in [
             "plugin example version 1; interface types { record payload { @unknown value: string } }",
             "plugin example version 1; interface types { record payload { @secret @secret value: string } }",
-            "plugin example version 1; interface types { variant payload { value { @secret value: string } } }",
+            "plugin example version 1; interface types { variant payload { value { @secret @secret value: string } } }",
             "plugin example version 1; interface types { @secret record payload { value: string } }",
             "plugin example version 1; interface types { enum payload { @secret value } }",
             "plugin example version 1; capability SEND = example.send; @capability(SEND) interface send { @secret command send(value: string) -> string; }",

@@ -66,7 +66,7 @@ interface all {
 
     variant ext {
         @default idle,
-        run { pid: u32, name: string? },
+        run { pid: u32, @secret name: string? },
         fail-hard { code: i32, @default note: string },
     }
 
@@ -162,7 +162,7 @@ interface all {
 
     variant ext {
         @default idle,
-        run { pid: u32, name: string? },
+        run { pid: u32, @secret name: string? },
         fail-hard { code: i32, @default note: string },
     }
 

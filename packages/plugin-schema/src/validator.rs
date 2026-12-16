@@ -462,14 +462,6 @@ fn insert_type_name(set: &mut BTreeSet<String>, name: &str, iface_name: &str) ->
 }
 
 fn validate_variant_cases(v: &crate::ast::VariantDef) -> Result<(), Error> {
-    if v.cases
-        .iter()
-        .any(|case| case.payload.iter().any(|field| field.secret))
-    {
-        return Err(invalid(
-            "`@secret` is supported only on record fields and operation parameters",
-        ));
-    }
     let mut case_names = BTreeSet::new();
     let mut defaults = 0;
     for c in &v.cases {
