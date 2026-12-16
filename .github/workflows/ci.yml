@@ -739,7 +739,8 @@ jobs:
               commands: |
                 PACKAGE_PATH="{{matrix.package.path}}"
                 PACKAGE_PATH="${PACKAGE_PATH#./}"
-                if ! cargo metadata --format-version=1 --no-deps | jq -e ".packages[] | select(.manifest_path | contains(\"${PACKAGE_PATH}/Cargo.toml\")) | .targets[] | select(.kind[] | contains(\"lib\"))" > /dev/null 2>&1; then
+                if ! cargo metadata --format-version=1 --no-deps | jq -e ".packages[] | select(.manifest_path | contains(\"${PACKAGE_PATH}/Cargo.toml\")) | .targets[] | select(.kind[] | IN(\"lib\", \"rlib\", \"proc-macro\"))" > /dev/null 2>&1; then
+                    # A cdylib-only crate (bmux_mobile_ffi) has no target `cargo test --doc` runs.
                     echo "Skipping doctests for {{matrix.package.name}} - no library target found"
                     exit 0
                 fi
