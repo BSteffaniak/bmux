@@ -7,31 +7,43 @@
 //! ([`ArrangementMutation::lock_blocking`]).
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use switchy_async::sync::{Mutex, MutexGuard};
 
-static ROOT: OnceLock<PathBuf> = OnceLock::new();
 const CONTRACT: &[u8] = b"bmux.tabs/arrangements-writer-v2\n";
 const CONTRACT_FILE: &str = "bmux.tabs.arrangements.writer";
 const PERSONAL_VIEWS_CONTRACT: &[u8] = b"bmux.tabs/personal-views-writer-v1\n";
 const PERSONAL_VIEWS_CONTRACT_FILE: &str = "bmux.tabs.personal-views.writer";
 
-#[cfg(not(test))]
-pub fn configure(data_dir: &str) -> Result<(), String> {
+fn installation_root(data_dir: &str) -> Result<PathBuf, String> {
     validate_data_dir(data_dir)?;
-    let root = Path::new(data_dir).join("plugin-storage");
-    if ROOT.get_or_init(|| root.clone()) != &root {
-        return Err("tabs durable installation changed inside one plugin instance".into());
-    }
-    Ok(())
+    Ok(Path::new(data_dir).join("plugin-storage"))
+}
+
+/// The installation root an activation's transactions lock. Each plugin
+/// instance keeps its own (in its `TabsHost`), so instances of different
+/// installations in one process never share one.
+#[cfg(not(test))]
+pub fn activation_root(data_dir: &str) -> Result<Option<PathBuf>, String> {
+    installation_root(data_dir).map(Some)
 }
 
 // Unit service callers use in-memory storage and synthetic `/data` roots;
 // lock behavior is tested directly with real temporary roots below.
 #[cfg(test)]
-pub fn configure(data_dir: &str) -> Result<(), String> {
-    validate_data_dir(data_dir)
+pub fn activation_root(data_dir: &str) -> Result<Option<PathBuf>, String> {
+    installation_root(data_dir).map(|_| None)
+}
+
+/// Refuse a call naming a different installation than its instance's.
+pub fn check_installation(root: Option<&Path>, data_dir: &str) -> Result<(), String> {
+    let named = installation_root(data_dir)?;
+    match root {
+        Some(root) if root != named => {
+            Err("tabs durable installation changed inside one plugin instance".into())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn validate_data_dir(data_dir: &str) -> Result<(), String> {
@@ -92,12 +104,12 @@ impl ArrangementMutation {
 
     /// Take the transaction lock, waiting for the in-process holder without
     /// blocking a runtime worker; the file lock is taken on the blocking pool.
-    pub async fn lock(&self) -> Result<ArrangementGuard<'_>, String> {
+    pub async fn lock(&self, root: Option<&Path>) -> Result<ArrangementGuard<'_>, String> {
         let local = self.local.lock().await;
-        let Some(root) = ROOT.get() else {
+        let Some(root) = root else {
             return Self::unconfigured(local);
         };
-        let (root, name, contract) = (root.clone(), self.name, self.contract);
+        let (root, name, contract) = (root.to_path_buf(), self.name, self.contract);
         let file = bmux_plugin_sdk::author::blocking(name, move || {
             acquire_named(&root, name, &contract, LOCK_TIMEOUT)
         })
@@ -115,14 +127,14 @@ impl ArrangementMutation {
     /// the host runtime, where waiting on the async mutex's blocking path is
     /// refused, so the in-process holder is waited out by polling, as the
     /// file lock already is.
-    pub fn lock_blocking(&self) -> Result<ArrangementGuard<'_>, String> {
+    pub fn lock_blocking(&self, root: Option<&Path>) -> Result<ArrangementGuard<'_>, String> {
         let local = loop {
             match self.local.try_lock() {
                 Ok(local) => break local,
                 Err(_) => std::thread::sleep(LOCK_POLL),
             }
         };
-        let Some(root) = ROOT.get() else {
+        let Some(root) = root else {
             return Self::unconfigured(local);
         };
         let file = acquire_named(root, self.name, &self.contract, LOCK_TIMEOUT)?;

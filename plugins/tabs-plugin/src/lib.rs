@@ -1489,6 +1489,9 @@ pub(crate) struct TabsHost {
     principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
     pub(crate) arrangement_cache: arrangements::ArrangementCache,
     pub(crate) personal_views_cache: personal_views::PersonalViewsCache,
+    /// This instance's installation root, which its transactions lock; `None`
+    /// until activation (and in unit tests, which use in-memory storage).
+    pub(crate) durable_root: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for TabsHost {
@@ -1565,7 +1568,8 @@ impl Plugin for TabsPlugin {
             .map_err(author::Error::invalid_arguments)?;
         let native = cx.native_with_capabilities();
         let data_dir = native.connection.data_dir.clone();
-        durable_storage::configure(&data_dir).map_err(author::Error::failed)?;
+        let durable_root =
+            durable_storage::activation_root(&data_dir).map_err(author::Error::failed)?;
         let host = cx.host()?;
         // The activation's bus: in-process, or the host's over plug-rt as a
         // dynamic library; both serve the typed channels below.
@@ -1581,6 +1585,7 @@ impl Plugin for TabsPlugin {
             ),
             arrangement_cache: arrangements::ArrangementCache::default(),
             personal_views_cache: personal_views::PersonalViewsCache::default(),
+            durable_root,
         });
         {
             let mut runtime_state = self
@@ -1604,7 +1609,8 @@ impl Plugin for TabsPlugin {
         );
         author::blocking("bmux.tabs.activate", move || {
             {
-                let _migration = TAB_ORDER_MUTATION.lock_blocking()?;
+                let _migration =
+                    TAB_ORDER_MUTATION.lock_blocking(activation_states.durable_root.as_deref())?;
                 storage_migration::migrate(std::path::Path::new(&data_dir))?;
             }
             let arrangement = arrangements::activate(
@@ -2319,10 +2325,14 @@ async fn place_tab(
         .into_iter()
         .find(|context| context.id == context_id)
         .ok_or_else(|| format!("unknown tab {context_id}"))?;
-    let _transfer = TAB_TRANSFER_MUTATION.lock().await?;
     let states = tab_states(runtime_state);
+    let _transfer = TAB_TRANSFER_MUTATION
+        .lock(states.durable_root.as_deref())
+        .await?;
     {
-        let _mutation = TAB_ORDER_MUTATION.lock().await?;
+        let _mutation = TAB_ORDER_MUTATION
+            .lock(states.durable_root.as_deref())
+            .await?;
         let write_states = Arc::clone(&states);
         storage(caller, move |caller| {
             let mut state = arrangements::read_state_cached(&write_states, caller)?
@@ -2372,7 +2382,9 @@ async fn complete_tab_placement(
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| format!("{error:?}"))?;
-    let _mutation = TAB_ORDER_MUTATION.lock().await?;
+    let _mutation = TAB_ORDER_MUTATION
+        .lock(states.durable_root.as_deref())
+        .await?;
     let write_states = Arc::clone(states);
     storage(caller, move |caller| {
         let mut state = arrangements::read_state_cached(&write_states, caller)?
@@ -2387,7 +2399,9 @@ async fn recover_tab_placements(states: &Arc<TabsHost>, caller: &impl Host) -> R
     if states.arrangement_cache.has_pending() == Some(false) {
         return Ok(());
     }
-    let _transfer = TAB_TRANSFER_MUTATION.lock().await?;
+    let _transfer = TAB_TRANSFER_MUTATION
+        .lock(states.durable_root.as_deref())
+        .await?;
     let read_states = Arc::clone(states);
     let Some(state) = storage(caller, move |caller| {
         arrangements::read_state_cached(&read_states, caller)
@@ -2420,7 +2434,9 @@ async fn append_context_to_workspace_order(
     workspace_id: Uuid,
     context_id: Uuid,
 ) -> Result<(), String> {
-    let _mutation = TAB_ORDER_MUTATION.lock().await?;
+    let _mutation = TAB_ORDER_MUTATION
+        .lock(states.durable_root.as_deref())
+        .await?;
     let mut order = stored_tab_order_cached(Some(states), caller, workspace_id).await?;
     // Seed pre-existing resources before appending, including installations
     // predating persisted order. Never let a new tab precede those resources.
@@ -2449,7 +2465,9 @@ async fn remove_context_from_all_workspace_orders(
     caller: &impl Host,
     context_id: Uuid,
 ) -> Result<(), String> {
-    let _mutation = TAB_ORDER_MUTATION.lock().await?;
+    let _mutation = TAB_ORDER_MUTATION
+        .lock(states.durable_root.as_deref())
+        .await?;
     let write_states = Arc::clone(states);
     let migrated = storage(caller, move |caller| {
         let Some(mut state) = arrangements::read_state_cached(&write_states, caller)? else {
@@ -2645,7 +2663,11 @@ impl TabsPlugin {
         cx: &author::Call,
         context: &NativeCommandContext,
     ) -> author::Result<i32> {
-        durable_storage::configure(&context.connection.data_dir).map_err(author::Error::failed)?;
+        durable_storage::check_installation(
+            tab_states(&self.runtime_state).durable_root.as_deref(),
+            &context.connection.data_dir,
+        )
+        .map_err(author::Error::failed)?;
         let host = cx.require_host(&context.command)?.clone();
         handle_command(self, cx, &host, context).await?;
         Ok(EXIT_OK)
@@ -4096,7 +4118,9 @@ async fn reset_tab_order(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
 ) -> Result<usize, String> {
-    let _mutation = TAB_ORDER_MUTATION.lock().await?;
+    let _mutation = TAB_ORDER_MUTATION
+        .lock(tab_states(runtime_state).durable_root.as_deref())
+        .await?;
     let contexts = list_contexts_in_active_workspace(caller).await?;
     let creation = context_creation_order(caller).await;
     let mut ids: Vec<Uuid> = contexts.iter().map(|context| context.id).collect();
@@ -4525,8 +4549,10 @@ async fn move_tab(
         return Err(format!("target tab context not found: {target}"));
     }
 
-    let _mutation = TAB_ORDER_MUTATION.lock().await?;
     let states = tab_states(runtime_state);
+    let _mutation = TAB_ORDER_MUTATION
+        .lock(states.durable_root.as_deref())
+        .await?;
     let workspace_id = active_workspace_id(caller).await;
     let mut order_ids = stored_tab_order_cached(Some(&states), caller, workspace_id).await?;
     for id in resolve_tab_order_ids_with_states(caller, Some(&states), &contexts).await? {

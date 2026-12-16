@@ -206,7 +206,7 @@ pub fn activate(
     recovery: Arc<switchy_async::sync::Notify>,
 ) -> Result<StatefulPluginHandle, String> {
     {
-        let _guard = TAB_ORDER_MUTATION.lock_blocking()?;
+        let _guard = TAB_ORDER_MUTATION.lock_blocking(registry.durable_root.as_deref())?;
         if let Some(existing) = read_state(&caller)? {
             registry.arrangement_cache.set(Some(existing));
         } else {
@@ -280,12 +280,12 @@ impl StatefulPlugin for Arrangements {
     }
 
     fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {
-        let _guard = TAB_ORDER_MUTATION.lock_blocking().map_err(|details| {
-            StatefulPluginError::SnapshotFailed {
+        let _guard = TAB_ORDER_MUTATION
+            .lock_blocking(self.states.durable_root.as_deref())
+            .map_err(|details| StatefulPluginError::SnapshotFailed {
                 plugin: ID.as_str().into(),
                 details,
-            }
-        })?;
+            })?;
         let orders = read_state_cached(&self.states, &self.caller)
             .and_then(|value| value.ok_or_else(|| "arrangement authority missing".into()))
             .map_err(|details| StatefulPluginError::SnapshotFailed {
@@ -317,7 +317,7 @@ impl StatefulPlugin for Arrangements {
     fn restore_snapshot(&self, snapshot: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
         self.validate_snapshot(&snapshot)?;
         let restore = || -> Result<(), String> {
-            let _guard = TAB_ORDER_MUTATION.lock_blocking()?;
+            let _guard = TAB_ORDER_MUTATION.lock_blocking(self.states.durable_root.as_deref())?;
             let restored = snapshot_state(&snapshot)?;
             write_state_cached(&self.states, &self.caller, &restored)
         };
