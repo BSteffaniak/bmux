@@ -1283,103 +1283,61 @@ mod tests {
             return;
         }
         let directory = read_command_fixture();
-        let child = || read_fixture_child(directory.path());
-        assert!(
-            child()
-                .env(EXPECTED, "unavailable")
-                .status()
-                .unwrap()
-                .success()
-        );
+        // Runs the child with these variables set in order (a later one wins).
+        let child_passes = |vars: &[(&str, &str)]| {
+            let mut child = read_fixture_child(directory.path());
+            for (key, value) in vars {
+                child.env(key, value);
+            }
+            child.status().unwrap().success()
+        };
+        assert!(child_passes(&[(EXPECTED, "unavailable")]));
         let _socket = UnixListener::bind(
             bmux_socket_path::address(&directory.path().join("wayland-1")).unwrap(),
         )
         .unwrap();
-        assert!(
-            child()
-                .env(EXPECTED, "wayland-1")
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(
-            child()
-                .env(EXPECTED, "wayland-1")
-                .env("BMUX_CLIPBOARD_READ_TEST_EMPTY", "1")
-                .env(EXPECTED, "")
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(
-            child()
-                .env("WAYLAND_DISPLAY", "")
-                .env("DISPLAY", "")
-                .env("SSH_CONNECTION", "ssh")
-                .env(EXPECTED, "unavailable")
-                .status()
-                .unwrap()
-                .success()
-        );
+        assert!(child_passes(&[(EXPECTED, "wayland-1")]));
+        assert!(child_passes(&[
+            (EXPECTED, "wayland-1"),
+            ("BMUX_CLIPBOARD_READ_TEST_EMPTY", "1"),
+            (EXPECTED, ""),
+        ]));
+        assert!(child_passes(&[
+            ("WAYLAND_DISPLAY", ""),
+            ("DISPLAY", ""),
+            ("SSH_CONNECTION", "ssh"),
+            (EXPECTED, "unavailable"),
+        ]));
         for ssh in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] {
-            assert!(
-                child()
-                    .env(ssh, "ssh")
-                    .env(EXPECTED, "unavailable")
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-            assert!(
-                child()
-                    .env(ssh, "ssh")
-                    .env("DISPLAY", "localhost:10.0")
-                    .env(EXPECTED, "localhost:10.0")
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-            assert!(
-                child()
-                    .env(ssh, "ssh")
-                    .env("WAYLAND_DISPLAY", "forwarded-wayland")
-                    .env(EXPECTED, "forwarded-wayland")
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            assert!(child_passes(&[(ssh, "ssh"), (EXPECTED, "unavailable")]));
+            assert!(child_passes(&[
+                (ssh, "ssh"),
+                ("DISPLAY", "localhost:10.0"),
+                (EXPECTED, "localhost:10.0"),
+            ]));
+            assert!(child_passes(&[
+                (ssh, "ssh"),
+                ("WAYLAND_DISPLAY", "forwarded-wayland"),
+                (EXPECTED, "forwarded-wayland"),
+            ]));
         }
-        assert!(
-            child()
-                .env("WAYLAND_DISPLAY", "broken")
-                .env("DISPLAY", "localhost:10.0")
-                .env("BMUX_CLIPBOARD_READ_TEST_FAIL", "wayland")
-                .env(EXPECTED, "localhost:10.0")
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(
-            child()
-                .env("WAYLAND_DISPLAY", "broken")
-                .env("DISPLAY", "localhost:10.0")
-                .env("BMUX_CLIPBOARD_READ_TEST_FAIL", "all")
-                .env(EXPECTED, "failed")
-                .status()
-                .unwrap()
-                .success()
-        );
+        assert!(child_passes(&[
+            ("WAYLAND_DISPLAY", "broken"),
+            ("DISPLAY", "localhost:10.0"),
+            ("BMUX_CLIPBOARD_READ_TEST_FAIL", "wayland"),
+            (EXPECTED, "localhost:10.0"),
+        ]));
+        assert!(child_passes(&[
+            ("WAYLAND_DISPLAY", "broken"),
+            ("DISPLAY", "localhost:10.0"),
+            ("BMUX_CLIPBOARD_READ_TEST_FAIL", "all"),
+            (EXPECTED, "failed"),
+        ]));
         let _other_socket = UnixListener::bind(
             bmux_socket_path::address(&directory.path().join("wayland-2")).unwrap(),
         )
         .unwrap();
-        assert!(
-            child()
-                .env(EXPECTED, "unavailable")
-                .status()
-                .unwrap()
-                .success()
-        );
+        assert!(child_passes(&[(EXPECTED, "unavailable")]));
     }
 
     #[test]
