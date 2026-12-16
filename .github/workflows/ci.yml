@@ -732,7 +732,15 @@ jobs:
                   echo "Skipping {{matrix.package.name}}'s tests with simulator: it runs only inside simulations"
                   exit 0
                 fi
-                {{if matrix.package.env}}{{matrix.package.env}} {{endif}}cargo{{if matrix.package.nightly}} +nightly{{endif}} llvm-cov test --no-report {{if runner.debug}}-vv {{endif}}--no-default-features {{clippier.feature-flags}}{{if matrix.package.cargo}} {{matrix.package.cargo}}{{endif}} --no-fail-fast
+                status=0
+                {{if matrix.package.env}}{{matrix.package.env}} {{endif}}cargo{{if matrix.package.nightly}} +nightly{{endif}} llvm-cov test --no-report {{if runner.debug}}-vv {{endif}}--no-default-features {{clippier.feature-flags}}{{if matrix.package.cargo}} {{matrix.package.cargo}}{{endif}} --no-fail-fast || status=$?
+                # `--no-report` also turns off cargo-llvm-cov's own cleanup, so each feature set's
+                # instrumented package artifacts (bmux_cli's: a hundred linked test binaries) and
+                # coverage profiles stayed behind; nothing reads them, and bmux_cli's filled a
+                # hosted Linux runner's disk by the fourth. Drop them, keeping the dependencies.
+                cargo{{if matrix.package.nightly}} +nightly{{endif}} llvm-cov clean --profraw-only
+                cargo{{if matrix.package.nightly}} +nightly{{endif}} clean --package {{matrix.package.name}} --target-dir "$(cargo metadata --format-version=1 --no-deps | jq -r .target_directory)/llvm-cov-target"
+                exit $status
               label: "Tests"
               strategy: "sequential"
 
