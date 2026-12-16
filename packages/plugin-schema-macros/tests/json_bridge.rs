@@ -46,6 +46,8 @@ interface all {
 
     record defaults { @default a: u32, @default(true) b: bool }
 
+    record wide { v: u128, l: list<u128>, m: map<u128, u128>, o: u128?, @default(7) d: u128 }
+
     @strict
     record strict-rec {
         n: u32,
@@ -98,6 +100,8 @@ interface all {
     query echo-adjacent(value: adjacent) -> adjacent;
     query echo-adjacent-strict(value: adjacent-strict) -> adjacent-strict;
     query echo-color(value: color) -> color;
+    query echo-wide(value: wide) -> wide;
+    query wide-out(n: u128) -> u128;
     query multi(a: u32, b: string?, c: bytes?, d: list<lenient>, e: tuple<i8, char>?) -> map<string, ext>;
     query bytes-out(n: u8) -> bytes;
     query none() -> result<unit, string>;
@@ -142,6 +146,8 @@ interface all {
 
     record defaults { @default a: u32, @default(true) b: bool }
 
+    record wide { v: u128, l: list<u128>, m: map<u128, u128>, o: u128?, @default(7) d: u128 }
+
     @strict
     record strict-rec {
         n: u32,
@@ -194,6 +200,8 @@ interface all {
     query echo-adjacent(value: adjacent) -> adjacent;
     query echo-adjacent-strict(value: adjacent-strict) -> adjacent-strict;
     query echo-color(value: color) -> color;
+    query echo-wide(value: wide) -> wide;
+    query wide-out(n: u128) -> u128;
     query multi(a: u32, b: string?, c: bytes?, d: list<lenient>, e: tuple<i8, char>?) -> map<string, ext>;
     query bytes-out(n: u8) -> bytes;
     query none() -> result<unit, string>;
@@ -601,6 +609,48 @@ fn decoding_refuses_what_the_types_refuse() {
     let mut bytes = bmux_codec::to_typed_vec(&all::Color::Red).unwrap();
     bytes.push(0);
     assert!(schema.decode_response("echo-color", &bytes).is_err());
+}
+
+#[test]
+fn u128_matches_the_generated_type() {
+    let schema = schema();
+    let max = "340282366920938463463374607431768211455";
+    echo!(
+        &schema,
+        "echo-wide",
+        all::client::EchoWideRequest,
+        all::Wide,
+        [
+            json!({"v": max, "l": ["0", "18446744073709551616"], "m": {max: "1"}, "o": max}),
+            json!({"v": "5", "l": [], "m": {}, "o": null, "d": "9"}),
+            json!({"v": 5, "l": [1, "2"], "m": {"3": 4}}),
+            json!({"v": "007", "l": [], "m": {}}),
+            json!({"v": "-1", "l": [], "m": {}}),
+            json!({"v": -1, "l": [], "m": {}}),
+            json!({"v": "+1", "l": [], "m": {}}),
+            json!({"v": "340282366920938463463374607431768211456", "l": [], "m": {}}),
+            json!({"v": 1.5, "l": [], "m": {}}),
+            json!({"v": "1", "l": [], "m": {"x": "1"}}),
+            json!({"v": true, "l": [], "m": {}}),
+        ]
+    );
+    request::<all::client::WideOutRequest>(&schema, "wide-out", &json!({"n": max}));
+    response::<bmux_plugin_sdk::U128>(&schema, "wide-out", &json!(max));
+    // The generated encoding is the decimal string, in JSON and in frames.
+    let wide = all::Wide {
+        v: bmux_plugin_sdk::U128::MAX,
+        l: vec![],
+        m: std::collections::BTreeMap::new(),
+        o: None,
+        d: bmux_plugin_sdk::U128::new(7),
+    };
+    assert_eq!(serde_json::to_value(&wide).unwrap()["v"], json!(max));
+    let bytes = bmux_codec::to_typed_vec(&bmux_plugin_sdk::U128::MAX).unwrap();
+    assert_eq!(bmux_codec::from_typed_bytes::<String>(&bytes).unwrap(), max);
+    assert_eq!(
+        schema.decode_response("wide-out", &bytes).unwrap(),
+        json!(max)
+    );
 }
 
 #[test]

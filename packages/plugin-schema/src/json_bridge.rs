@@ -27,7 +27,8 @@
 //! JSON spellings are the generated types' `serde_json` spellings: field
 //! keys in `snake_case`, enum and variant cases in `snake_case`, `result`
 //! as `{"Ok": ..}`/`{"Err": ..}`, `bytes` as an array of numbers, `uuid` as
-//! a string, map keys as strings, `unit` as `null`, and an operation without
+//! a string, `u128` as a decimal string (a non-negative JSON integer is read
+//! too), map keys as strings, `unit` as `null`, and an operation without
 //! parameters takes `null`.
 //!
 //! Decoding requires a tagged variant's tag before its payload fields, which
@@ -692,6 +693,7 @@ impl<'a> Bridge<'a> {
                 Primitive::U16 => Wire::U16(0),
                 Primitive::U32 => Wire::U32(0),
                 Primitive::U64 => Wire::U64(0),
+                Primitive::U128 => Wire::String("0".to_owned()),
                 Primitive::I8 => Wire::I8(0),
                 Primitive::I16 => Wire::I16(0),
                 Primitive::I32 => Wire::I32(0),
@@ -786,6 +788,7 @@ impl<'a> Bridge<'a> {
                 Primitive::U16 => Wire::U16(int(*value)?),
                 Primitive::U32 => Wire::U32(int(*value)?),
                 Primitive::U64 => Wire::U64(*value),
+                Primitive::U128 => Wire::String(value.to_string()),
                 Primitive::I8 => Wire::I8(int(*value)?),
                 Primitive::I16 => Wire::I16(int(*value)?),
                 Primitive::I32 => Wire::I32(int(*value)?),
@@ -977,6 +980,7 @@ impl<'a> Bridge<'a> {
                 Primitive::U16 => Wire::U16(unsigned(value, path)?),
                 Primitive::U32 => Wire::U32(unsigned(value, path)?),
                 Primitive::U64 => Wire::U64(unsigned(value, path)?),
+                Primitive::U128 => Wire::String(decimal_u128(value, path)?.to_string()),
                 Primitive::I8 => Wire::I8(signed(value, path)?),
                 Primitive::I16 => Wire::I16(signed(value, path)?),
                 Primitive::I32 => Wire::I32(signed(value, path)?),
@@ -1441,6 +1445,31 @@ fn signed<T: TryFrom<i64>>(value: &Value, path: &str) -> Result<T> {
     T::try_from(number).map_err(|_| BridgeError::new(format!("{number} is out of range")).at(path))
 }
 
+/// A `u128` as `bmux_plugin_sdk::U128` reads JSON: its decimal string, or a
+/// non-negative integer.
+fn decimal_u128(value: &Value, path: &str) -> Result<u128> {
+    let parsed = match value {
+        Value::String(text) => parse_decimal_u128(text),
+        Value::Number(number) => number.as_u64().map(u128::from),
+        _ => None,
+    };
+    parsed.ok_or_else(|| {
+        BridgeError::new(format!(
+            "expected a u128 (a decimal string), found {}",
+            kind(value)
+        ))
+        .at(path)
+    })
+}
+
+/// Digits only, as `bmux_plugin_sdk::U128` reads its string.
+fn parse_decimal_u128(text: &str) -> Option<u128> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
 /// A map key from its JSON object key, as `serde_json` reads keys.
 fn map_key(ty: &Type, name: &str) -> Result<Wire> {
     let number = || -> Result<i128> {
@@ -1450,6 +1479,11 @@ fn map_key(ty: &Type, name: &str) -> Result<Wire> {
     let fit = |value: i128| BridgeError::new(format!("map key {value} is out of range"));
     Ok(match ty {
         Type::Primitive(Primitive::String) => Wire::String(name.to_owned()),
+        Type::Primitive(Primitive::U128) => Wire::String(
+            parse_decimal_u128(name)
+                .ok_or_else(|| BridgeError::new(format!("map key `{name}` is not a u128")))?
+                .to_string(),
+        ),
         Type::Primitive(Primitive::Uuid) => Wire::Bytes(
             parse_uuid(name)
                 .ok_or_else(|| BridgeError::new(format!("map key `{name}` is not a UUID")))?
@@ -1575,6 +1609,12 @@ impl Visitor<'_> for PrimitiveVisitor {
         Ok(Value::String(value.to_string()))
     }
     fn visit_str<E: de::Error>(self, value: &str) -> std::result::Result<Value, E> {
+        if self.0 == Primitive::U128 {
+            // The generated type refuses anything else.
+            return parse_decimal_u128(value)
+                .map(|number| Value::String(number.to_string()))
+                .ok_or_else(|| E::invalid_value(de::Unexpected::Str(value), &"a u128"));
+        }
         Ok(Value::String(value.to_owned()))
     }
     fn visit_bytes<E: de::Error>(self, value: &[u8]) -> std::result::Result<Value, E> {
@@ -1613,7 +1653,7 @@ impl<'de> DeserializeSeed<'de> for Decode<'_, '_> {
                     Primitive::F32 => deserializer.deserialize_f32(visitor),
                     Primitive::F64 => deserializer.deserialize_f64(visitor),
                     Primitive::Char => deserializer.deserialize_char(visitor),
-                    Primitive::String => deserializer.deserialize_string(visitor),
+                    Primitive::String | Primitive::U128 => deserializer.deserialize_string(visitor),
                     Primitive::Uuid => deserializer.deserialize_bytes(visitor),
                     Primitive::Bytes if self.adapter => deserializer.deserialize_byte_buf(visitor),
                     Primitive::Bytes => {

@@ -877,7 +877,8 @@ impl<'a> InterfaceLowering<'a> {
                 // `json` travels as its JSON text.
                 Primitive::String | Primitive::Json => "string".to_string(),
                 Primitive::Bytes => "list<u8>".to_string(),
-                Primitive::Uuid => "tuple<u64, u64>".to_string(),
+                // WIT has no 128-bit integer: the high and low halves.
+                Primitive::Uuid | Primitive::U128 => "tuple<u64, u64>".to_string(),
             },
             Type::Unit => "tuple<>".to_string(),
             Type::Option(inner) => format!("option<{}>", self.ty(inner)?),

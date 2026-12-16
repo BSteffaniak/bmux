@@ -1265,6 +1265,7 @@ fn literal_matches(literal: &Literal, ty: &TypeRef, owner: &Schema) -> bool {
                 | Primitive::U16
                 | Primitive::U32
                 | Primitive::U64
+                | Primitive::U128
                 | Primitive::I8
                 | Primitive::I16
                 | Primitive::I32
@@ -1733,7 +1734,7 @@ fn literal_fits(
             Primitive::U8 => u64::from(u8::MAX),
             Primitive::U16 => u64::from(u16::MAX),
             Primitive::U32 => u64::from(u32::MAX),
-            Primitive::U64 => u64::MAX,
+            Primitive::U64 | Primitive::U128 => u64::MAX,
             Primitive::I8 => 127,
             Primitive::I16 => 32_767,
             Primitive::I32 => 2_147_483_647,

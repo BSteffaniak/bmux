@@ -131,6 +131,9 @@ mod version;
 mod wire_event_sink;
 
 pub use bmux_codec as codec;
+/// The Rust type of the BPDL `u128` primitive: a `u128` that travels as its
+/// decimal string in JSON and in `bmux_codec` frames alike.
+pub use bmux_codec::U128;
 pub use bmux_perf_telemetry as perf_telemetry;
 /// plug-rt: spawn, blocking work and timers on the host's single runtime.
 /// Plugin code uses this instead of building or reaching a runtime directly.

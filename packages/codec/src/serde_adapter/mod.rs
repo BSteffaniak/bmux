@@ -13,6 +13,7 @@ pub mod stable;
 #[cfg(feature = "typed-stable")]
 pub mod typed_stable;
 
+pub mod decimal_u128;
 pub mod serde_bytes_vec;
 
 // For the crate's own suite, which builds with every default format.

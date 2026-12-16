@@ -1104,6 +1104,7 @@ const fn primitive_type(primitive: Primitive) -> &'static str {
         Primitive::U16 => "u16",
         Primitive::U32 => "u32",
         Primitive::U64 => "u64",
+        Primitive::U128 => "::bmux_plugin_sdk::U128",
         Primitive::I8 => "i8",
         Primitive::I16 => "i16",
         Primitive::I32 => "i32",

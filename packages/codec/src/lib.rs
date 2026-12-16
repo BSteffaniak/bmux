@@ -44,6 +44,9 @@ pub use serde_adapter::flatten::{FlattenedVariantName, FlattenedVariants, split_
 #[cfg(feature = "serde")]
 pub use serde_adapter::serde_bytes_vec;
 
+#[cfg(feature = "serde")]
+pub use serde_adapter::decimal_u128::U128;
+
 // The codec's own suite exercises every default format together.
 #[cfg(all(
     test,

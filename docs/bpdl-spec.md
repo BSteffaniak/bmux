@@ -149,7 +149,7 @@ type       := primitive
 
 qualified  := ident "." ident           // alias.type-name
 
-primitive  := "bool" | "u8" | "u16" | "u32" | "u64"
+primitive  := "bool" | "u8" | "u16" | "u32" | "u64" | "u128"
             | "i8" | "i16" | "i32" | "i64"
             | "f32" | "f64" | "char" | "string" | "bytes" | "uuid" | "json"
 
@@ -298,6 +298,7 @@ unary for now. The generated bindings bind the capability where it is known:
 | ------------ | -------------------------------------------------- |
 | `bool`       | `bool`                                             |
 | `u8` … `u64` | `u8` … `u64`                                       |
+| `u128`       | `bmux_plugin_sdk::U128` (`bmux_codec::U128`)       |
 | `i8` … `i64` | `i8` … `i64`                                       |
 | `f32`, `f64` | `f32`, `f64`                                       |
 | `string`     | `String`                                           |
@@ -315,6 +316,20 @@ it as JSON text (`string`), since WIT has neither a dynamic nor a
 recursive type. It cannot be a map key and takes no `@default(literal)`;
 `@default` makes it `null` when absent.
 
+`u128` is a `u128` that travels as its decimal string on every wire:
+`"340282366920938463463374607431768211455"` in JSON and the same string in
+`bmux_codec` frames. serde hands a bare `u128` to `serialize_u128`, which the
+codec does not implement and `serde_json::Value` cannot hold above
+`u64::MAX` (nor can a JavaScript number above 2^53), so the generated type
+is the newtype `U128(pub u128)` (with `new`, `get`, `From<u128>`,
+`Display`, `FromStr`, `Ord` and `Hash`), whose serde form is that string. It
+round-trips the full range through JSON text, `serde_json::Value`,
+typed-stable, stable and positional frames, and works as a map key.
+Decoding reads digits only (no sign, no empty string); JSON also accepts a
+non-negative integer (`5` reads as `"5"`), and so does the JSON bridge,
+which writes the canonical string back. `@default(N)` takes any integer
+literal.
+
 ### Containers
 
 | BPDL           | Rust (generated)                     |
@@ -327,7 +342,7 @@ recursive type. It cannot be a map key and takes no `@default(literal)`;
 
 `map<K, V>` lowers to `BTreeMap` for deterministic JSON key order in
 RPC payloads. Keys must be one of `string`, `uuid`, or an integer
-primitive (`u8`…`u64`, `i8`…`i64`); other key types are rejected at
+primitive (`u8`…`u64`, `u128`, `i8`…`i64`); other key types are rejected at
 validation time.
 
 ### Qualified references (imports)
@@ -883,7 +898,8 @@ interfaces use their version as their major; everything else is major 1.
 `bmux_plugin_schema::wit::emit` lowers a package to WIT
 (`plugin a.b version N` becomes `package a:b@N.0.0`). Records, enums,
 flags and resources map directly; variant case payloads become
-`<variant>-<case>` records; `uuid` becomes `tuple<u64, u64>`, `bytes`
+`<variant>-<case>` records; `uuid` and `u128` become `tuple<u64, u64>`
+(WIT has no 128-bit integer), `bytes`
 `list<u8>`, `map<K, V>` `list<tuple<K, V>>`; streaming operations return
 `tuple<stream<E>, future<R>>`; `events T` becomes `subscribe: func() ->
 stream<T>`; worlds map `provide`/`require` to `export`/`import`;
@@ -1070,10 +1086,13 @@ lints a macro expansion hides).
 (records, variants, enums and flags, with their serde, `Default` and redacted
 `Debug` code), in the same per-interface modules, and none of the items
 above. Its output references no plugin SDK or IPC crate (`json` is
-`::serde_json::Value`, `uuid` stays `::switchy_uuid::Uuid`), so a crate that
+`::serde_json::Value`, `u128` is `::bmux_codec::U128`, `uuid` stays
+`::switchy_uuid::Uuid`), so a crate that
 reads and writes contract values without hosting or calling the plugin's
 services (a browser frontend built for `wasm32-unknown-unknown`, say)
-can `include!` it with only `serde` and `serde_json`.
+can `include!` it with only `serde` and `serde_json` (plus `bmux_codec`, which
+builds without the SDK, when the schema uses `bytes` or `u128`, and
+`switchy_uuid` for `uuid`).
 
 With `manifest:` (or `plugin_manifest!`) the macro also emits `PLUGIN_ID`,
 `PLUGIN_MANIFEST`, `SERVICE_CONTRACTS` and the `provides`/`requires`
@@ -1128,7 +1147,7 @@ Only the single-schema form is supported; imports require `schema!`.
   `@capability`, at least one query or command, and no streaming operation.
   A world providing it names the capability; no world may `require` it.
 - `map<K, _>` keys must be one of `string`, `uuid`, or an integer
-  primitive (`u8`…`u64`, `i8`…`i64`).
+  primitive (`u8`…`u64`, `u128`, `i8`…`i64`).
 - `record`/`variant` types must be acyclic in their required fields.
   Cycles through `T?`, `list<T>`, or `map<_, T>` *value* position are
   allowed because the generated Rust compiles; direct `T` fields

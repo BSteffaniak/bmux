@@ -928,6 +928,8 @@ impl serde::Serialize for LiteralValue<'_> {
                 Primitive::U16 => serializer.serialize_u16(int(*value)?),
                 Primitive::U32 => serializer.serialize_u32(int(*value)?),
                 Primitive::U64 => serializer.serialize_u64(*value),
+                // `bmux_plugin_sdk::U128` is its decimal string.
+                Primitive::U128 => serializer.collect_str(value),
                 Primitive::I8 => serializer.serialize_i8(int(*value)?),
                 Primitive::I16 => serializer.serialize_i16(int(*value)?),
                 Primitive::I32 => serializer.serialize_i32(int(*value)?),

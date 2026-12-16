@@ -396,6 +396,9 @@ pub enum Primitive {
     U16,
     U32,
     U64,
+    /// A `u128`, carried as its decimal string on every wire (Rust:
+    /// `bmux_plugin_sdk::U128`).
+    U128,
     I8,
     I16,
     I32,
@@ -421,6 +424,7 @@ impl Primitive {
             Self::U16 => "u16",
             Self::U32 => "u32",
             Self::U64 => "u64",
+            Self::U128 => "u128",
             Self::I8 => "i8",
             Self::I16 => "i16",
             Self::I32 => "i32",
@@ -443,6 +447,7 @@ impl Primitive {
             "u16" => Self::U16,
             "u32" => Self::U32,
             "u64" => Self::U64,
+            "u128" => Self::U128,
             "i8" => Self::I8,
             "i16" => Self::I16,
             "i32" => Self::I32,
@@ -471,6 +476,7 @@ impl Primitive {
                 | Self::U16
                 | Self::U32
                 | Self::U64
+                | Self::U128
                 | Self::I8
                 | Self::I16
                 | Self::I32

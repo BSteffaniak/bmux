@@ -160,8 +160,9 @@ pub fn emit_with_imports(schema: &Schema, imports: &ImportMap) -> String {
 ///
 /// For consumers that read and write contract values but never host or call
 /// the plugin's services, such as a browser frontend: the output references
-/// no plugin SDK or IPC crate (BPDL `json` is `::serde_json::Value`), so it
-/// builds wherever `serde` and `serde_json` do.
+/// no plugin SDK or IPC crate (BPDL `json` is `::serde_json::Value` and
+/// `u128` is `::bmux_codec::U128`), so it builds wherever `serde`,
+/// `serde_json` and `bmux_codec` do.
 #[must_use]
 pub fn emit_types(schema: &Schema, imports: &ImportMap) -> String {
     let mut out = String::new();
@@ -180,7 +181,12 @@ pub fn emit_types(schema: &Schema, imports: &ImportMap) -> String {
         emit_interface_types(iface, imports, &own_types, &non_eq_types, &mut types);
         // `json` resolves to the SDK's re-export of `serde_json::Value`; name
         // the same type without the SDK.
-        out.push_str(&types.replace("::bmux_plugin_sdk::JsonValue", "::serde_json::Value"));
+        // `u128` resolves to the SDK's re-export of `bmux_codec::U128`.
+        out.push_str(
+            &types
+                .replace("::bmux_plugin_sdk::JsonValue", "::serde_json::Value")
+                .replace("::bmux_plugin_sdk::U128", "::bmux_codec::U128"),
+        );
         out.push_str("}\n\n");
     }
     emit_versioned_interface_aliases(schema, &module_counts, &mut out);
@@ -602,6 +608,9 @@ fn literal_expression(
         (Literal::String(text), _) => format!("::std::string::String::from({text:?})"),
         (Literal::Int(number), TypeRef::Primitive(Primitive::F32 | Primitive::F64)) => {
             format!("{number}.0")
+        }
+        (Literal::Int(number), TypeRef::Primitive(Primitive::U128)) => {
+            format!("::bmux_plugin_sdk::U128::new({number})")
         }
         (Literal::Int(number), _) => number.to_string(),
         (Literal::Bool(flag), _) => flag.to_string(),
@@ -1733,6 +1742,7 @@ fn rust_type(ty: &TypeRef, imports: &ImportMap, own_types: &OwnTypeMap) -> Strin
             Primitive::U16 => "u16".to_string(),
             Primitive::U32 => "u32".to_string(),
             Primitive::U64 => "u64".to_string(),
+            Primitive::U128 => "::bmux_plugin_sdk::U128".to_string(),
             Primitive::I8 => "i8".to_string(),
             Primitive::I16 => "i16".to_string(),
             Primitive::I32 => "i32".to_string(),
