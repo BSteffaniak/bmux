@@ -721,14 +721,15 @@ jobs:
               label: "Clippy"
               strategy: "sequential"
 
-            # The cluster plugin's `simulator` build runs only inside simulations (the
-            # simulation workspace's consensus-cluster member, in the Consensus Simulation
-            # job); outside a run its simulated files and tasks fail. Clippy above still
-            # lints that build.
+            # The cluster and pane runtime plugins' `simulator` builds run only inside
+            # simulations (the simulation workspace's consensus-cluster and pane-runtime
+            # members, in the Consensus and PTY Simulation jobs); outside a run their
+            # simulated files, processes and tasks fail or hang. Clippy above still lints
+            # those builds.
             tests:
               commands: |
-                if [[ "{{matrix.package.path}}" == *plugins/cluster-plugin && ",{{clippier.features}}," == *,simulator,* ]]; then
-                  echo "Skipping the cluster plugin's tests with simulator: it runs only inside simulations"
+                if [[ ( "{{matrix.package.path}}" == *plugins/cluster-plugin || "{{matrix.package.path}}" == *plugins/pane-runtime-plugin ) && ",{{clippier.features}}," == *,simulator,* ]]; then
+                  echo "Skipping {{matrix.package.name}}'s tests with simulator: it runs only inside simulations"
                   exit 0
                 fi
                 {{if matrix.package.env}}{{matrix.package.env}} {{endif}}cargo{{if matrix.package.nightly}} +nightly{{endif}} llvm-cov test --no-report {{if runner.debug}}-vv {{endif}}--no-default-features {{clippier.feature-flags}}{{if matrix.package.cargo}} {{matrix.package.cargo}}{{endif}} --no-fail-fast

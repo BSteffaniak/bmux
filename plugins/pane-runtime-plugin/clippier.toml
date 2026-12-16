@@ -1,0 +1,6 @@
+# The shell integration tests run fish (and bash) from PATH; hosted Ubuntu runners lack fish.
+[[config]]
+os = "ubuntu"
+
+[[config.dependencies]]
+command = "sudo apt-get update && sudo apt-get install -y fish"

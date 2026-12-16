@@ -89,6 +89,9 @@ struct Image {
 }
 
 #[cfg(all(test, unix))]
+// Under the simulator `inject_yields_mod!` re-emits this module's tokens, and clippy then
+// reads the `0o700` modes below as decimal literals.
+#[cfg_attr(feature = "simulator", allow(clippy::non_octal_unix_permissions))]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 

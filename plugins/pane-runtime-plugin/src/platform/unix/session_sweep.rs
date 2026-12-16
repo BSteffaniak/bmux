@@ -449,7 +449,9 @@ mod tests {
     /// HUP-ignoring background job in a separate process group.
     #[test]
     fn sweep_kills_every_group_in_a_real_session() {
-        let mut leader = std::process::Command::new("/bin/sh");
+        // Bash from PATH: its `set -m` gives the job its own group without a terminal,
+        // where dash (Debian's and Ubuntu's /bin/sh) turns job control off.
+        let mut leader = std::process::Command::new("bash");
         leader
             .args([
                 "-c",

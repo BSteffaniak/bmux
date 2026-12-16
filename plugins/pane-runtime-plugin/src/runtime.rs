@@ -15618,6 +15618,9 @@ pub(crate) fn activate_pane_runtime(
 }
 
 #[cfg(test)]
+// Under the simulator `inject_yields_mod!` re-emits this module's tokens, and clippy then
+// reads the `0o700`-style modes below as decimal literals.
+#[cfg_attr(feature = "simulator", allow(clippy::non_octal_unix_permissions))]
 mod tests {
     fn two_instance_config() -> PaneRuntimePluginConfig {
         PaneRuntimePluginConfig {
@@ -16786,9 +16789,10 @@ exit 7"#
     use super::*;
     // Native checks of the platform layer's Unix target.
     #[cfg(unix)]
+    use crate::platform::process_directory as observe_process_directory;
+    #[cfg(all(unix, not(feature = "simulator")))]
     use crate::platform::{
-        bounded_probe_output, parse_ps_process_entry,
-        process_directory as observe_process_directory, send_process_signal_command,
+        bounded_probe_output, parse_ps_process_entry, send_process_signal_command,
     };
 
     #[test]
@@ -19276,7 +19280,7 @@ exit 7"#
         assert_eq!(state.last_known_cwd.as_deref(), Some("/new"));
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn slow_inspection_probe_is_killed_and_reaped() {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
@@ -24250,7 +24254,7 @@ exit 7"#
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn parse_ps_process_entry_handles_command_with_spaces() {
         let entry = parse_ps_process_entry(" 101  99 Ss opencode --model gpt-5")
@@ -26385,7 +26389,7 @@ exit 7"#
         assert_eq!(result, b"BBBBBBBBBBBBBBBBBB");
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn process_signal_targets_group_with_named_signal() {
         use std::os::unix::fs::PermissionsExt;
