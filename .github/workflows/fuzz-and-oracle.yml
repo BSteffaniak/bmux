@@ -145,7 +145,12 @@ jobs:
             fi
             EXTRA_CORPORA+=("${dir}")
           done < fuzz/fixture-corpora
-          cargo "+${FUZZ_TOOLCHAIN}" fuzz run --fuzz-dir fuzz "${TARGET}" "${CORPUS_DIR}" "${EXTRA_CORPORA[@]}" \
+          # cargo-fuzz defaults to the target it was itself built for, and the prebuilt binary
+          # install-action fetches is a static musl one: the sanitizers need the toolchain's
+          # own (glibc) host target.
+          HOST_TARGET=$(rustc "+${FUZZ_TOOLCHAIN}" -vV | sed -n 's/^host: //p')
+          cargo "+${FUZZ_TOOLCHAIN}" fuzz run --fuzz-dir fuzz --target "${HOST_TARGET}" \
+            "${TARGET}" "${CORPUS_DIR}" "${EXTRA_CORPORA[@]}" \
             -- -max_total_time="${SECONDS_BUDGET}"
 
       - name: Upload crash artifacts on failure
