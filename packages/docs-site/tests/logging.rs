@@ -50,6 +50,11 @@ fn run_child(scenario: &str, filter: Option<&str>) -> String {
     if let Some(filter) = filter {
         command.env("RUST_LOG", filter);
     }
+    // A coverage build (cargo llvm-cov) writes its profile where this names, outside the
+    // directory; without it the child would write `default_*.profraw` into it.
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
     let output = command.output().expect("run logging subprocess");
     let stderr = std::fs::read_to_string(stderr_path).expect("read redirected stderr");
     assert!(output.status.success(), "child failed: {stderr}");

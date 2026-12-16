@@ -166,6 +166,11 @@ impl Inspection {
         }
         // Inspection uses only the selected bundle, never PATH discovery.
         command.env("PATH", self.root.join("w"));
+        // A coverage build (cargo llvm-cov) writes its profile where this names, outside
+        // the fixture; without it the child would write `default_*.profraw` into `w`.
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
         command
     }
 
