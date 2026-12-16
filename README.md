@@ -114,7 +114,7 @@ connect; see [Remote access and pairing](docs/remote-pairing.md).
 ## Development
 
 ```sh
-cargo fmt
+clippier fmt
 cargo check -p bmux_cli
 cargo test -p bmux_cli
 ```
