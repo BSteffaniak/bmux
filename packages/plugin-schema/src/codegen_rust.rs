@@ -153,6 +153,65 @@ pub fn emit_with_imports(schema: &Schema, imports: &ImportMap) -> String {
     out
 }
 
+/// Emit only the data types of `schema` (records, variants, enums and flags,
+/// with their serde, `Default` and redacted `Debug` code), one module per
+/// interface as [`emit_with_imports`] lays them out, resolving qualified
+/// type references through `imports`.
+///
+/// For consumers that read and write contract values but never host or call
+/// the plugin's services, such as a browser frontend: the output references
+/// no plugin SDK or IPC crate (BPDL `json` is `::serde_json::Value`), so it
+/// builds wherever `serde` and `serde_json` do.
+#[must_use]
+pub fn emit_types(schema: &Schema, imports: &ImportMap) -> String {
+    let mut out = String::new();
+    let own_types = own_type_map(schema);
+    let non_eq_types = non_eq_type_set(schema);
+    let module_counts = interface_module_counts(schema);
+    out.push_str("// AUTO-GENERATED FROM BPDL (data types only). DO NOT EDIT BY HAND.\n\n");
+    for iface in &schema.interfaces {
+        let duplicate = module_counts.get(iface.name.as_str()).copied().unwrap_or(0) > 1;
+        let _ = writeln!(
+            out,
+            "pub mod {} {{",
+            interface_module_name(iface, duplicate)
+        );
+        let mut types = String::new();
+        emit_interface_types(iface, imports, &own_types, &non_eq_types, &mut types);
+        // `json` resolves to the SDK's re-export of `serde_json::Value`; name
+        // the same type without the SDK.
+        out.push_str(&types.replace("::bmux_plugin_sdk::JsonValue", "::serde_json::Value"));
+        out.push_str("}\n\n");
+    }
+    emit_versioned_interface_aliases(schema, &module_counts, &mut out);
+    out
+}
+
+fn emit_interface_types(
+    iface: &Interface,
+    imports: &ImportMap,
+    own_types: &OwnTypeMap,
+    non_eq_types: &NonEqTypeSet,
+    out: &mut String,
+) {
+    for item in &iface.items {
+        match item {
+            InterfaceItem::Record(r) => emit_record(r, imports, own_types, non_eq_types, out),
+            InterfaceItem::Variant(v) => emit_variant(v, imports, own_types, non_eq_types, out),
+            InterfaceItem::Enum(e) => emit_enum(e, out),
+            InterfaceItem::Flags(f) => emit_flags(f, out),
+            InterfaceItem::Resource(r) => {
+                let message = format!(
+                    "BPDL resource `{}` has no Rust binding yet: resource handles need the host handle table",
+                    r.name
+                );
+                let _ = writeln!(out, "    ::core::compile_error!({message:?});");
+            }
+            InterfaceItem::Query(_) | InterfaceItem::Command(_) | InterfaceItem::Events(_) => {}
+        }
+    }
+}
+
 fn emit_versioned_interface_aliases(
     schema: &Schema,
     module_counts: &BTreeMap<&str, usize>,
@@ -283,22 +342,7 @@ fn emit_interface(
         "    /// SHA-256 of canonical interface wire contract v2.\n    pub const SERVICE_CONTRACT: &[u8] = &{contract:?};\n"
     );
 
-    for item in &iface.items {
-        match item {
-            InterfaceItem::Record(r) => emit_record(r, imports, own_types, non_eq_types, out),
-            InterfaceItem::Variant(v) => emit_variant(v, imports, own_types, non_eq_types, out),
-            InterfaceItem::Enum(e) => emit_enum(e, out),
-            InterfaceItem::Flags(f) => emit_flags(f, out),
-            InterfaceItem::Resource(r) => {
-                let message = format!(
-                    "BPDL resource `{}` has no Rust binding yet: resource handles need the host handle table",
-                    r.name
-                );
-                let _ = writeln!(out, "    ::core::compile_error!({message:?});");
-            }
-            InterfaceItem::Query(_) | InterfaceItem::Command(_) | InterfaceItem::Events(_) => {}
-        }
-    }
+    emit_interface_types(iface, imports, own_types, non_eq_types, out);
     // Every declared type can travel on the host event bus; its schema
     // identity lets a serialized boundary check it exactly.
     for (name, payload_schema) in
@@ -1949,7 +1993,9 @@ pub(crate) fn pascal_case(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ImportInfo, ImportMap, emit, emit_command_handlers, emit_with_imports};
+    use super::{
+        ImportInfo, ImportMap, emit, emit_command_handlers, emit_types, emit_with_imports,
+    };
     use crate::compile;
 
     #[test]
@@ -2081,6 +2127,76 @@ mod tests {
         assert!(rust.contains("interface_id == second::INTERFACE_ID.as_str()"));
         assert!(!rust.contains("super::super::SERVICE_CONTRACT"));
         assert!(!rust.contains("fn service_contract()"));
+    }
+
+    #[test]
+    fn type_emission_carries_the_types_without_the_plugin_sdk() {
+        let schema = compile(
+            "plugin example version 1;\n\
+             capability READ = example.read;\n\
+             @capability(READ)\n\
+             interface tools {\n\
+               @strict record tool { name: string, schema: json, @secret token: string? }\n\
+               @tag(\"type\") variant outcome { done { value: json }, failed }\n\
+               enum mode { fast, @default slow }\n\
+               query list() -> list<tool>;\n\
+             }",
+        )
+        .unwrap();
+        let types = emit_types(&schema, &ImportMap::new());
+        for expected in [
+            "pub mod tools {",
+            "pub struct Tool {",
+            "pub schema: ::serde_json::Value",
+            "pub enum Outcome {",
+            "pub enum Mode {",
+            "#[serde(deny_unknown_fields)]",
+            "#[serde(tag = \"type\")]",
+            "impl Default for Mode",
+            "[REDACTED]",
+        ] {
+            assert!(
+                types.contains(expected),
+                "missing {expected:?} in:\n{types}"
+            );
+        }
+        for absent in [
+            "bmux_plugin_sdk",
+            "bmux_ipc",
+            "SERVICE_CONTRACT",
+            "INTERFACE_ID",
+            "Contract",
+        ] {
+            assert!(
+                !types.contains(absent),
+                "unexpected {absent:?} in:\n{types}"
+            );
+        }
+        // The full emission declares the same types, with the plugin SDK around them.
+        let full = emit(&schema);
+        assert!(full.contains("pub struct Tool {") && full.contains("bmux_plugin_sdk"));
+    }
+
+    #[test]
+    fn type_emission_keeps_versioned_interface_modules() {
+        let schema = compile(
+            "plugin example version 1;\n\
+             capability READ = example.read;\n\
+             interface shapes { record item { id: u32 } }\n\
+             @capability(READ) @interface-version(1)\n\
+             interface state { query get() -> shapes.item; }\n\
+             @capability(READ) @interface-version(2)\n\
+             interface state { query get() -> u64; }",
+        )
+        .unwrap();
+        // Versioned families are service-only: their modules hold no types, but the
+        // module layout (and the v1 alias) matches the full emission's.
+        let types = emit_types(&schema, &ImportMap::new());
+        assert!(types.contains("pub mod shapes {"));
+        assert!(types.contains("pub struct Item {"));
+        assert!(types.contains("pub mod state_v1 {"));
+        assert!(types.contains("pub mod state_v2 {"));
+        assert!(types.contains("pub use state_v1 as state;"));
     }
 
     #[test]

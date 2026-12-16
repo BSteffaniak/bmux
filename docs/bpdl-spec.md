@@ -1066,6 +1066,15 @@ compiles without warnings both as a macro expansion and when a build script
 writes `codegen_rust::emit`'s text and `include!`s it (where rustc reports
 lints a macro expansion hides).
 
+`codegen_rust::emit_types(schema, imports)` emits only the data types
+(records, variants, enums and flags, with their serde, `Default` and redacted
+`Debug` code), in the same per-interface modules, and none of the items
+above. Its output references no plugin SDK or IPC crate (`json` is
+`::serde_json::Value`, `uuid` stays `::switchy_uuid::Uuid`), so a crate that
+reads and writes contract values without hosting or calling the plugin's
+services (a browser frontend built for `wasm32-unknown-unknown`, say)
+can `include!` it with only `serde` and `serde_json`.
+
 With `manifest:` (or `plugin_manifest!`) the macro also emits `PLUGIN_ID`,
 `PLUGIN_MANIFEST`, `SERVICE_CONTRACTS` and the `provides`/`requires`
 modules. See `docs/plugin-author-api.md` for how the author API consumes
