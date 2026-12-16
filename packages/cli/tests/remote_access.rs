@@ -1823,8 +1823,26 @@ struct ShareRelay {
 #[cfg(feature = "bundled-plugin-ports")]
 impl ShareRelay {
     fn start() -> Self {
+        Self::start_with(
+            bmux_plugin_runtime::rt::quic::SecretKey::generate(),
+            "127.0.0.1:0".parse().unwrap(),
+            None,
+        )
+    }
+
+    /// A relay with key `secret` on `bind`, publishing with bmux's names,
+    /// its tokens `token_len` characters long when given.
+    fn start_with(
+        secret: bmux_plugin_runtime::rt::quic::SecretKey,
+        bind: SocketAddr,
+        token_len: Option<usize>,
+    ) -> Self {
         use bmux_remote_transport::transport::share::{self, SHARE_ALPN};
         use switchy_share_relay::{PublicBase, ShareRelay};
+        let mut config = share::config();
+        if let Some(token_len) = token_len {
+            config.slugs = config.slugs.clone().with_token_len(token_len);
+        }
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1838,13 +1856,12 @@ impl ShareRelay {
         );
         let (address, front) = runtime.block_on(scope.clone().scoped(async move {
             use bmux_plugin_runtime::rt::quic;
-            let secret = quic::SecretKey::generate();
             let endpoint = quic::Endpoint::bind(&quic::EndpointConfig {
                 alpns: vec![SHARE_ALPN.to_vec()],
                 ..bmux_remote_transport::transport::config(
                     &secret,
                     &bmux_remote_transport::relay::RelayPolicy::Disabled,
-                    Some("127.0.0.1:0".parse().unwrap()),
+                    Some(bind),
                     &[],
                 )
             })
@@ -1857,7 +1874,7 @@ impl ShareRelay {
                     domain: "share.localhost".to_owned(),
                     port: 80,
                 },
-                share::config(),
+                config,
             );
             let hosts = std::sync::Arc::clone(&relay);
             let accepting = scope.clone();
@@ -1970,14 +1987,8 @@ fn gate12_a_shared_app_is_reached_through_its_public_link() {
         "expose the app",
     );
     let first = link(&host.ok(&["ports", "share", "api", "--for", "1h"], "share the app"));
-    // A new link gets a long token (`api-<20 characters>`), one no other host can find.
-    let label = first
-        .trim_start_matches("http://")
-        .split('.')
-        .next()
-        .unwrap_or_default();
-    let token = label.strip_prefix("api-").unwrap_or_default();
-    assert_eq!(token.len(), 20, "{first}");
+    // A link gets a long token (`api-<20 characters>`), one no other host can find.
+    assert_eq!(token_of(&first).len(), 20, "{first}");
     let visit = relay.get(&first);
     assert!(visit.ends_with("hello through a share link"), "{visit}");
     // Sharing again keeps the link; on a relay other than bmux's, a share
@@ -2019,6 +2030,77 @@ fn gate12_a_shared_app_is_reached_through_its_public_link() {
         visit = relay.get(&shared);
     }
     assert!(visit.ends_with("hello through a share link"), "{visit}");
+}
+
+/// The token of a share link `http://api-<token>.share.localhost/`.
+#[cfg(feature = "bundled-plugin-ports")]
+fn token_of(url: &str) -> &str {
+    url.trim_start_matches("http://")
+        .split('.')
+        .next()
+        .and_then(|label| label.strip_prefix("api-"))
+        .unwrap_or_default()
+}
+
+/// A relay that makes links differently once it restarts (one from before
+/// long tokens, then bmux's own) answers the running server's republish
+/// with another link: the share moves to it, listed and reached, without
+/// the server restarting, and the old link reaches nothing.
+#[test]
+#[cfg(feature = "bundled-plugin-ports")]
+fn gate12_a_share_follows_its_link_when_the_relay_makes_it_anew() {
+    let secret = bmux_plugin_runtime::rt::quic::SecretKey::generate();
+    let relay = ShareRelay::start_with(secret.clone(), "127.0.0.1:0".parse().unwrap(), Some(12));
+    let bound: SocketAddr = relay
+        .address
+        .rsplit_once('@')
+        .and_then(|(_, at)| at.parse().ok())
+        .expect("the relay's address");
+    let config = format!(
+        "[plugins.settings.\"bmux.ports\".gateway]\nport = {}\n\n[plugins.settings.\"bmux.ports\".share]\nrelay = \"{}\"\n",
+        free_tcp_port(),
+        relay.address
+    );
+    let host = Host::start_with(
+        "share-m",
+        RemoteSettings::loopback_host(reserve_udp_port()),
+        &config,
+    );
+    let app_port = serve_http("hello through a moved link");
+    host.ok(
+        &["ports", "expose", &app_port.to_string(), "--name", "api"],
+        "expose the app",
+    );
+    let first = link(&host.ok(&["ports", "share", "api", "--for", "1h"], "share the app"));
+    assert_eq!(token_of(&first).len(), 12, "{first}");
+    assert!(relay.get(&first).ends_with("hello through a moved link"));
+
+    // The relay restarts at the same address and key, making long tokens.
+    drop(relay);
+    let relay = ShareRelay::start_with(secret, bound, None);
+    let deadline = Instant::now() + STEP * 3;
+    let moved = loop {
+        let listed = host.ok(&["ports", "shares"], "list shares");
+        if let Some(url) = listed
+            .split_whitespace()
+            .find(|word| word.starts_with("http://") && token_of(word).len() == 20)
+        {
+            break url.to_owned();
+        }
+        assert!(Instant::now() < deadline, "the share never moved: {listed}");
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    assert!(
+        moved.starts_with(
+            first
+                .trim_end_matches('/')
+                .trim_end_matches(".share.localhost")
+        ),
+        "the same hash, cut longer: {first} then {moved}"
+    );
+    let visit = relay.get(&moved);
+    assert!(visit.ends_with("hello through a moved link"), "{visit}");
+    assert!(relay.get(&first).starts_with("HTTP/1.1 404"));
 }
 
 // ---------------------------------------------------------------------------------------

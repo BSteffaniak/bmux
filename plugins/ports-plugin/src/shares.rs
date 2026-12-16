@@ -14,7 +14,7 @@
 //! Grants are saved, and republished when the server starts; each is
 //! withdrawn from the relay when it expires. Sharing the same app again
 //! keeps its secret, so its link stays the same.
-use crate::declaration::requires::{share_links, share_links_v2};
+use crate::declaration::requires::share_links;
 use crate::registry::{Lookup, Registry};
 use bmux_connections_plugin_api::forward_targets::{ForwardRefusal, ForwardTarget};
 use bmux_connections_plugin_api::share_targets::ShareTarget;
@@ -141,28 +141,15 @@ impl Keeper {
     }
 
     async fn publish(&self, grant: &Grant) -> Result<(String, String), ShareError> {
-        // The link's slug starts with the app label alone.
-        let app = grant.app.app.to_string();
-        // A new link gets a long token; a link already handed out keeps its
-        // length, so it stays the same. Remote access that predates long
-        // tokens publishes with the relay's own length.
-        let answer = match share_links_v2::v1::Client::remote(self.host.clone())
+        match share_links::v1::Client::remote(self.host.clone())
             .publish(
                 grant.relay.clone(),
-                app.clone(),
+                // The link's slug starts with the app label alone.
+                grant.app.app.to_string(),
                 grant.secret.clone(),
-                Some(grant.token_len()),
             )
             .await
         {
-            Ok(answer) => Ok(answer),
-            Err(_) => {
-                share_links::v1::Client::remote(self.host.clone())
-                    .publish(grant.relay.clone(), app, grant.secret.clone())
-                    .await
-            }
-        };
-        match answer {
             Ok(Ok(published)) => Ok((published.slug, published.url)),
             Ok(Err(
                 share_links::ShareError::Invalid { reason }
@@ -315,6 +302,27 @@ impl Keeper {
             target,
             expires_at: grant.expires_at,
         })
+    }
+
+    /// The share at `old_slug` moved to `slug` (`url`): the connections
+    /// plugin published it again and the relay answered with another link
+    /// (one made with longer tokens, say). The grant follows it, so it is
+    /// the link shown, and the one resolved.
+    pub fn moved(&self, old_slug: &str, slug: String, url: String) {
+        let moved = {
+            let mut grants = self.grants();
+            grants
+                .iter_mut()
+                .find(|grant| grant.slug.as_deref() == Some(old_slug))
+                .map(|grant| {
+                    grant.slug = Some(slug);
+                    grant.url = Some(url);
+                })
+                .is_some()
+        };
+        if moved {
+            self.save();
+        }
     }
 
     /// Pin `app`'s grant, saved before holders were kept, to `holder`.

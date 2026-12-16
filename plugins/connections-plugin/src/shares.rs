@@ -12,13 +12,13 @@
 //! last share on a relay closes its connection.
 use crate::cli::CLIENT_PROFILE;
 use crate::connector::client_transport;
-use crate::declaration::requires::{forward_targets, share_targets};
+use crate::declaration::requires::{forward_targets, share_moves, share_targets};
 use crate::identity::DeviceKey;
 use crate::transport::manager::ConnectionManager;
 use bmux_connections_plugin_api::share_links::{Published, ShareError};
 use bmux_plugin_sdk::PluginHostServices;
 use bmux_remote_transport::transport::forward::{self, Refusal, Resolve, Target, Wrap};
-use bmux_remote_transport::transport::share::{HostSession, RelayAddr, SECRET_LEN, token_len_of};
+use bmux_remote_transport::transport::share::{HostSession, RelayAddr, SECRET_LEN};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -149,21 +149,7 @@ impl Shares {
             match self.connect(&relay.address).await {
                 Ok(session) => {
                     backoff = FIRST_BACKOFF;
-                    // Each share again with its slug's token length: the
-                    // same links.
-                    let shares: Vec<(usize, String, [u8; SECRET_LEN])> = relay
-                        .published()
-                        .iter()
-                        .map(|(slug, (app, secret))| (token_len_of(slug), app.clone(), *secret))
-                        .collect();
-                    for (token_len, app, secret) in shares {
-                        if let Ok(Err(reason)) = session
-                            .publish_with_token_len(&app, &secret, Some(token_len))
-                            .await
-                        {
-                            switchy_log::warn!(app = %app, reason = %reason, "connections.share.republish_refused");
-                        }
-                    }
+                    self.republish(relay, &session).await;
                     relay.session.send_replace(Some(Arc::clone(&session)));
                     session
                         .serve(self.resolve(relay), &forward::forwarding(MAX_STREAMS))
@@ -184,6 +170,46 @@ impl Shares {
             }
             bmux_plugin_sdk::rt::time::sleep(backoff).await;
             backoff = (backoff * 2).min(MAX_BACKOFF);
+        }
+    }
+
+    /// Publish every share on `relay` again, over its new `session`. The
+    /// same app and secret give the same link, unless the relay makes links
+    /// differently now (longer tokens, say): then the share moves to the
+    /// link it answers with, and its owner is told (`share-moves`).
+    async fn republish(&self, relay: &Arc<Relay>, session: &Arc<HostSession>) {
+        let shares: Vec<(String, String, [u8; SECRET_LEN])> = relay
+            .published()
+            .iter()
+            .map(|(slug, (app, secret))| (slug.clone(), app.clone(), *secret))
+            .collect();
+        for (old, app, secret) in shares {
+            match session.publish(&app, &secret).await {
+                Ok(Ok((slug, url))) if slug != old => {
+                    let kept = {
+                        let mut published = relay.published();
+                        let kept = published.remove(&old).is_some();
+                        if kept {
+                            published.insert(slug.clone(), (app.clone(), secret));
+                        }
+                        kept
+                    };
+                    // Withdrawn while this was asked: leave it gone.
+                    if !kept {
+                        let _ = session.withdraw(&slug).await;
+                        continue;
+                    }
+                    relay.stop(&old);
+                    switchy_log::info!(app = %app, "connections.share.moved");
+                    let _ = share_moves::v1::Client::remote(self.host.clone())
+                        .moved(relay.address.to_string(), old, slug, url)
+                        .await;
+                }
+                Ok(Err(reason)) => {
+                    switchy_log::warn!(app = %app, reason = %reason, "connections.share.republish_refused");
+                }
+                Ok(Ok(_)) | Err(_) => {}
+            }
         }
     }
 
@@ -243,14 +269,12 @@ impl Shares {
         })
     }
 
-    /// Publish `app`'s share made with `secret` on `relay`, its token
-    /// `token_len` characters long (`None`: the relay's own length).
+    /// Publish `app`'s share made with `secret` on `relay`.
     pub async fn publish(
         self: &Arc<Self>,
         relay: &str,
         app: &str,
         secret: &str,
-        token_len: Option<usize>,
     ) -> Result<Published, ShareError> {
         let address: RelayAddr =
             relay
@@ -277,10 +301,7 @@ impl Shares {
                         .clone()
                         .unwrap_or_else(|| "the relay did not answer in time".to_owned()),
                 })?;
-        match session
-            .publish_with_token_len(app, &secret, token_len)
-            .await
-        {
+        match session.publish(app, &secret).await {
             Ok(Ok((slug, url))) => {
                 relay
                     .published()

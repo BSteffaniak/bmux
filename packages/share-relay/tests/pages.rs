@@ -173,7 +173,7 @@ async fn the_fronts_pages_are_pinned() {
     let running = relay("https", root.path()).await;
     let (_session, slugs) = host(&running).await;
     let front = running.http;
-    assert_eq!(slugs[0], "api-srxvgskifkis");
+    assert_eq!(slugs[0], "api-srxvgskifkisdr2jfq2w");
 
     let index = page(
         "200 OK",

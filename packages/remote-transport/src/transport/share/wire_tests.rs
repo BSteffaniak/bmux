@@ -102,7 +102,7 @@ impl RawHost {
 }
 
 /// The slug a host keyed `[1; 32]` gets for `api` with the secret `[7; 16]`.
-const API_SLUG: &str = "api-srxvgskifkis";
+const API_SLUG: &str = "api-srxvgskifkisdr2jfq2w";
 const SECRET_HEX: &str = "07070707070707070707070707070707";
 
 #[test]
@@ -115,11 +115,11 @@ fn slugs_and_links_are_pinned() {
     assert_eq!(slug("api", &key, &[7; SECRET_LEN]), API_SLUG);
     assert_eq!(
         slug("api", &fixed_key(2).public(), &[7; SECRET_LEN]),
-        "api-s5fgjwmxf7sj"
+        "api-s5fgjwmxf7sj5kuoe65y"
     );
     assert_eq!(
         slug(&"a".repeat(MAX_APP), &key, &[0; SECRET_LEN]),
-        format!("{}-ikcsn5frq2tz", "a".repeat(MAX_APP))
+        format!("{}-ikcsn5frq2tzon3uu4x3", "a".repeat(MAX_APP))
     );
     assert_eq!(SHARE_ALPN, b"bmux/share/1");
     assert_eq!((SECRET_LEN, MAX_APP, MAX_SHARES_PER_HOST), (16, 40, 64));
@@ -131,7 +131,7 @@ fn slugs_and_links_are_pinned() {
     };
     assert_eq!(
         https.url(API_SLUG),
-        "https://api-srxvgskifkis.share.bmux.io/"
+        "https://api-srxvgskifkisdr2jfq2w.share.bmux.io/"
     );
     let odd_port = PublicBase {
         port: 8443,
@@ -139,7 +139,7 @@ fn slugs_and_links_are_pinned() {
     };
     assert_eq!(
         odd_port.url(API_SLUG),
-        "https://api-srxvgskifkis.share.bmux.io:8443/"
+        "https://api-srxvgskifkisdr2jfq2w.share.bmux.io:8443/"
     );
     let http = PublicBase {
         scheme: "http".to_owned(),
@@ -152,11 +152,17 @@ fn slugs_and_links_are_pinned() {
         "http://x.share.localhost:443/"
     );
     for (host, slug) in [
-        ("api-srxvgskifkis.share.bmux.io", Some("api-srxvgskifkis")),
-        ("API-SRXVGSKIFKIS.Share.Bmux.Io.", Some("api-srxvgskifkis")),
         (
-            "api-srxvgskifkis.share.bmux.io:443",
-            Some("api-srxvgskifkis"),
+            "api-srxvgskifkisdr2jfq2w.share.bmux.io",
+            Some("api-srxvgskifkisdr2jfq2w"),
+        ),
+        (
+            "API-SRXVGSKIFKISDR2JFQ2W.Share.Bmux.Io.",
+            Some("api-srxvgskifkisdr2jfq2w"),
+        ),
+        (
+            "api-srxvgskifkisdr2jfq2w.share.bmux.io:443",
+            Some("api-srxvgskifkisdr2jfq2w"),
         ),
         ("a.b.share.bmux.io", None),
         ("share.bmux.io", None),
@@ -341,14 +347,14 @@ async fn relay_asks_with_a_forward_request() {
     opened.stream.read_to_string(&mut joined).await.unwrap();
     assert_eq!(joined, "joined");
     let asked = answering.await.unwrap();
-    let expected = [&[1, 0, 16][..], API_SLUG.as_bytes()].concat();
+    let expected = [&[1, 0, 24][..], API_SLUG.as_bytes()].concat();
     assert!(
         asked.iter().all(|request| *request == expected),
         "{asked:?}"
     );
     // A slug nobody published is refused without asking anyone.
     assert_eq!(
-        relay.open("api-aaaaaaaaaaaa").await.unwrap_err(),
+        relay.open("api-aaaaaaaaaaaaaaaaaaaa").await.unwrap_err(),
         Refusal::NotFound
     );
 }
@@ -387,7 +393,7 @@ async fn raw_relay(
         }
         let (mut visitor_send, mut visitor_recv) = connection.open_bi().await.unwrap();
         visitor_send
-            .write_all(&[&[1, 0, 16][..], API_SLUG.as_bytes()].concat())
+            .write_all(&[&[1, 0, 24][..], API_SLUG.as_bytes()].concat())
             .await
             .unwrap();
         let mut answer = [0; 3];

@@ -93,7 +93,9 @@ use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt::io::HostIo;
 use bmux_ports_model::exposed::Store;
 use bmux_ports_model::{AppName, DeviceRole, Endpoint, Label, Origin, Sharing, Transport};
-use declaration::provides::{forward_targets, ports_commands, ports_state, share_targets};
+use declaration::provides::{
+    forward_targets, ports_commands, ports_state, share_moves, share_targets,
+};
 use declaration::requires::{
     forward_tunnels, pane_runtime_events, pane_runtime_state, pane_runtime_terminal_events,
 };
@@ -342,8 +344,8 @@ impl Plugin for PortsPlugin {
             .provide::<dyn ports_commands::v1::PortsCommands>()
             .provide::<dyn forward_targets::v1::ForwardTargets>()
             .provide::<dyn share_targets::v1::ShareTargets>()
+            .provide::<dyn share_moves::v1::ShareMoves>()
             .require::<declaration::requires::share_links::v1::Client>()
-            .require::<declaration::requires::share_links_v2::v1::Client>()
             .require::<pane_runtime_state::v1::Client>()
             .require::<forward_tunnels::v1::Client>()
             .require::<declaration::requires::saved_hosts_state::v1::Client>()
@@ -653,6 +655,22 @@ impl share_targets::v1::ShareTargets for PortsPlugin {
                 keeper.resolve(&slug)
             });
         std::future::ready(Ok(answer))
+    }
+}
+
+impl share_moves::v1::ShareMoves for PortsPlugin {
+    fn moved(
+        &self,
+        _cx: &Call,
+        _relay: String,
+        old_slug: String,
+        slug: String,
+        url: String,
+    ) -> impl Future<Output = author::Result<()>> + Send {
+        if let Some(keeper) = self.keeper() {
+            keeper.moved(&old_slug, slug, url);
+        }
+        std::future::ready(Ok(()))
     }
 }
 

@@ -60,21 +60,10 @@ pub const SHARE_ALPN: &[u8] = b"bmux/share/1";
 /// What every slug's hash starts with.
 const SLUG_TAG: &[u8] = b"bmux-share-v1\0";
 
-/// Characters of a slug's token: 60 bits, so no other host can find a secret
-/// that makes the same slug.
-pub const TOKEN_LEN: usize = 12;
-
-/// Characters of a long token, which a host asks for per share
-/// ([`HostSession::publish_with_token_len`]): 100 bits, and the relay keeps
-/// the slug for the host that made it. A relay that predates long tokens
-/// answers with [`TOKEN_LEN`].
-pub use switchy_connect::publish::LONG_TOKEN_LEN;
-
-/// The token length of `slug` (`<app>-<token>`).
-#[must_use]
-pub fn token_len_of(slug: &str) -> usize {
-    SlugScheme::token_len_of(slug)
-}
+/// Characters of a slug's token: 100 bits, so no other host can find a
+/// secret that makes the same slug, and the relay keeps each slug for the
+/// host that made it.
+const TOKEN_LEN: usize = switchy_connect::publish::LONG_TOKEN_LEN;
 
 /// Longest app name in a slug, so the slug stays one DNS label.
 pub const MAX_APP: usize = 40;
@@ -91,7 +80,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// bmux's names on `switchy_connect`'s publishing, for hosts and relays.
 ///
 /// `bmux/share/1` connections, slugs tagged `bmux-share-v1` with
-/// 12-character tokens, app names of up to [`MAX_APP`] characters, control
+/// [`TOKEN_LEN`]-character tokens, app names of up to [`MAX_APP`] characters, control
 /// messages of up to 16 KiB, [`MAX_SHARES_PER_HOST`] shares per host,
 /// visitors' streams asked for as `bmux/forward/1` requests
 /// ([`forward::config`]) answered within 20 seconds, and connections closed
@@ -262,31 +251,7 @@ impl HostSession {
         app: &str,
         secret: &[u8; SECRET_LEN],
     ) -> Result<std::result::Result<(String, String), String>> {
-        self.publish_with_token_len(app, secret, None).await
-    }
-
-    /// Publish `app`'s share made with `secret`, its token `token_len`
-    /// characters long (`None`, or [`TOKEN_LEN`]: the scheme's own, sent as
-    /// the request always was). A longer token is a different link.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the control stream fails.
-    pub async fn publish_with_token_len(
-        &self,
-        app: &str,
-        secret: &[u8; SECRET_LEN],
-        token_len: Option<usize>,
-    ) -> Result<std::result::Result<(String, String), String>> {
-        let answer = match token_len.filter(|len| *len != TOKEN_LEN) {
-            Some(len) => {
-                self.publisher
-                    .publish_with_token_len(app, secret, len)
-                    .await
-            }
-            None => self.publisher.publish(app, secret).await,
-        }
-        .map_err(control)?;
+        let answer = self.publisher.publish(app, secret).await.map_err(control)?;
         Ok(answer.map(|published| (published.slug, published.url)))
     }
 
