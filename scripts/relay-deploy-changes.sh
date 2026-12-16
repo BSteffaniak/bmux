@@ -4,7 +4,8 @@
 # infra/iroh-relay). Clippier owns Cargo analysis (Cargo.lock included); this
 # handles the relays' non-Cargo inputs and picks the share relay out of
 # Clippier's affected-packages JSON. A deploy restarts the relay, which drops
-# the shares it holds, so only a change to what it runs deploys it.
+# the shares it holds, so only a change to what it runs deploys it (not this
+# script or the workflow: run the workflow by hand to try a change to them).
 set -euo pipefail
 case "${1:?inputs or result required}" in
   inputs)
@@ -29,8 +30,6 @@ case "${1:?inputs or result required}" in
       git diff --no-renames --name-only -z "$BASE" "$HEAD" > "$changed"
       while IFS= read -r -d '' path; do
         case "$path" in
-          .github/workflows/relay-deploy.yml|scripts/relay-deploy-changes.sh)
-            share=true; iroh=true ;;
           infra/share-relay/*|packages/share-relay/Dockerfile*) share=true ;;
           infra/iroh-relay/*) iroh=true ;;
           Cargo.toml|Cargo.lock|*/Cargo.toml|.cargo/*|packages/*|plugins/*) analyze=true ;;
