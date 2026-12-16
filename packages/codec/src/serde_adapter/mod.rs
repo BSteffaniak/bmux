@@ -1,4 +1,7 @@
+// The serialization engine behind the format modules below; `serde` alone builds none of them.
+#[cfg(any(feature = "positional", feature = "stable", feature = "typed-stable"))]
 mod de;
+#[cfg(any(feature = "positional", feature = "stable", feature = "typed-stable"))]
 mod ser;
 
 pub mod flatten;
@@ -12,7 +15,13 @@ pub mod typed_stable;
 
 pub mod serde_bytes_vec;
 
-#[cfg(test)]
+// For the crate's own suite, which builds with every default format.
+#[cfg(all(
+    test,
+    feature = "stable",
+    feature = "positional",
+    feature = "typed-stable"
+))]
 pub(crate) const fn de_max_depth() -> usize {
     de::MAX_DEPTH
 }

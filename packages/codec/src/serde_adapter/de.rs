@@ -295,6 +295,8 @@ impl<'de> Deserializer<'de> {
     }
 }
 
+// Only the positional format takes decode limits.
+#[cfg(feature = "positional")]
 pub(crate) fn from_bytes_bounded<'de, T: Deserialize<'de>>(
     bytes: &'de [u8],
     limits: crate::DecodeLimits,
@@ -324,6 +326,7 @@ pub(crate) fn from_bytes_with_mode<'de, T: Deserialize<'de>>(
     Ok(value)
 }
 
+#[cfg(feature = "typed-stable")]
 pub(crate) fn from_bytes_seed_with_mode<'de, S: DeserializeSeed<'de>>(
     bytes: &'de [u8],
     mode: EncodingMode,

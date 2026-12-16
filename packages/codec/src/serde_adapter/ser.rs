@@ -53,6 +53,7 @@ pub(crate) fn to_vec_with_mode<T: Serialize>(
 
 /// Serialize `value`, appending to `output` (whose storage the serializer borrows, so a reused
 /// buffer allocates nothing once large enough).
+#[cfg(feature = "positional")]
 pub(crate) fn append_with_mode<T: Serialize + ?Sized>(
     value: &T,
     mode: EncodingMode,
