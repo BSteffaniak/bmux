@@ -102,6 +102,13 @@ tracing-core = { workspace = true, features = ["std"] }
 # Named pipes private to the current user (`rt::net::NamedPipeListener`/`NamedPipeStream`).
 # Windows keeps Tokio, in hosts and dynamic plugins alike: a Windows plugin
 # image runs its own Tokio runtime, as `dylib-tokio` images do (see build.rs).
+# `native` is the floor beneath it: Tokio takes precedence in every real build,
+# but under the simulator (which overrides Tokio) it is what still provides the
+# named pipes, sockets and signals `rt` links.
 [target.'cfg(windows)'.dependencies]
 bmux_named_pipe = { workspace = true }
-switchy_async   = { workspace = true, features = ["test-util", "tokio"] }
+switchy_async = { workspace = true, features = [
+    "native",
+    "test-util",
+    "tokio",
+] }

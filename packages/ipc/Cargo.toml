@@ -68,10 +68,16 @@ reason = "IPC protocol models; the simulations call the pane runtime in-process,
 runs   = false
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
-# Windows driver is verified on Windows.
+# Windows driver is verified on Windows. `native` stays enabled there as the floor: Tokio
+# takes precedence over it in every real build, but under the simulator (which overrides
+# Tokio) it is what still provides the named pipes and signals this crate links.
 [target.'cfg(not(windows))'.dependencies]
 switchy_async = { workspace = true, features = ["native"] }
 
 [target.'cfg(windows)'.dependencies]
 bmux_named_pipe = { workspace = true }
-switchy_async   = { workspace = true, features = ["test-util", "tokio"] }
+switchy_async = { workspace = true, features = [
+    "native",
+    "test-util",
+    "tokio",
+] }
