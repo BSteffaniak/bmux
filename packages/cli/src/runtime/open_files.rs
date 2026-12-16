@@ -14,6 +14,7 @@ const WANTED: libc::rlim_t = 10_240;
 
 /// Raise this process's soft limit on open files (see the module
 /// documentation). Never lowers it; does nothing where it can't.
+#[cfg_attr(not(unix), allow(clippy::missing_const_for_fn))] // Empty off Unix.
 pub fn raise() {
     #[cfg(unix)]
     {

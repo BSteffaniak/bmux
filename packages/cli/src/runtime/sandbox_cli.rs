@@ -457,6 +457,7 @@ pub(super) async fn run_sandbox_run(
 /// Create a sandbox root exclusively, private to this user: never adopt a
 /// directory someone else created at the same name.
 fn create_sandbox_root(root: &Path) -> Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))] // Only Unix sets a mode.
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {

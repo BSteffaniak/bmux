@@ -232,6 +232,7 @@ pub fn write_record(dir: &Path, record: &SessionRecord) -> Result<()> {
 /// Options for a session file: mode 0600 when created, and a symlink at the
 /// final component is refused rather than followed.
 pub(crate) fn private_file_options() -> std::fs::OpenOptions {
+    #[cfg_attr(not(unix), allow(unused_mut))] // Only Unix sets a mode and flags.
     let mut options = std::fs::OpenOptions::new();
     #[cfg(unix)]
     {
