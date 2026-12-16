@@ -57,9 +57,14 @@ def main():
     frame = args.fixture.read_bytes(); assert frame.startswith(b'BMWP\x05')
     module_path = f'/live-assets/{version}/live-page.js'
     pages = list(site.rglob('*.html')); assert pages
+    # Pages copied from static-root as they are (the phone pairing page) are not generated
+    # and carry no viewer: the pairing page loads nothing beside its own inline script.
+    static_root = ROOT / 'packages/docs-site/static-root'
     for page in pages:
-        if not page.is_relative_to(site / 'live-assets') and not page.is_relative_to(site / 'web-assets'):
-            assert module_path in page.read_text(), 'generated global viewer mount missing'
+        relative = page.relative_to(site)
+        if relative.parts[0] in ('live-assets', 'web-assets') or (static_root / relative).is_file():
+            continue
+        assert module_path in page.read_text(), f'generated global viewer mount missing in {relative}'
     LOCAL.verify_assets(assets)
     timer = subprocess.run([str(args.wire_tool.resolve()), '--timer'], input=frame, capture_output=True, check=True, timeout=5).stdout
     delta = subprocess.run([str(args.wire_tool.resolve()), '--delta', str(args.fixture.resolve())], input=timer, capture_output=True, check=True, timeout=5).stdout
