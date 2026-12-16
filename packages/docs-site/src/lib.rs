@@ -74,6 +74,10 @@ pub static SITE: LazyLock<DocsSite> = LazyLock::new(|| {
 /// Initialize the application builder with default configuration.
 #[must_use]
 pub fn init() -> AppBuilder {
+    #[cfg_attr(
+        not(feature = "assets"),
+        expect(unused_mut, reason = "only the assets feature adds routes")
+    )]
     let mut app = SITE
         .clone()
         .init()
