@@ -672,6 +672,15 @@ pub struct P2pConnection {
     incoming_streams: Option<u32>,
 }
 
+impl P2pConnection {
+    /// Record what the host's observer has seen so far. Once a close is done
+    /// (or seen) the history holds it, as a local connection's does, instead of
+    /// waiting for the mirror's subscription task to deliver it.
+    fn catch_up(&self, remote: &Remote) {
+        self.mirror.absorb(observe_remote(remote).events, false);
+    }
+}
+
 impl fmt::Debug for P2pConnection {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -793,6 +802,7 @@ impl switchy_p2p::Connection for P2pConnection {
                     reason: reason.to_vec(),
                 };
                 let _ = settle_now::<()>(remote.route, &request);
+                self.catch_up(remote);
             }
         }
     }
@@ -802,7 +812,11 @@ impl switchy_p2p::Connection for P2pConnection {
     }
 
     async fn closed(&self) -> CloseReason {
-        close_reason(self.connection.closed().await)
+        let reason = close_reason(self.connection.closed().await);
+        if let ConnectionInner::Remote(remote) = &self.connection.inner {
+            self.catch_up(remote);
+        }
+        reason
     }
 }
 
