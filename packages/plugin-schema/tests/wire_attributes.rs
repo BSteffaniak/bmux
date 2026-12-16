@@ -1,6 +1,7 @@
 //! Wire attributes: `@strict` records and variants, field `@default`s, the
-//! `json` primitive and `@tag`/`@content` variant tagging. Parsing,
-//! validation, generated Rust, IR, contract identity and WIT lowering.
+//! `json` primitive and `@tag`/`@content` variant tagging, and the
+//! representation-only `@boxed` field attribute. Parsing, validation,
+//! generated Rust, IR, contract identity and WIT lowering.
 
 use bmux_plugin_schema::canonical::interface_contract;
 use bmux_plugin_schema::codegen_rust::{ImportMap, emit};
@@ -301,5 +302,150 @@ fn wit_lowers_json_to_text_and_documents_the_attributes() {
         "/// Defaults to its type's default when absent.",
     ] {
         assert!(source.contains(expected), "missing {expected:?}\n{source}");
+    }
+}
+
+const BOXED: &str = r#"
+plugin acme.boxed version 1;
+
+capability W = acme.boxed.w;
+
+@capability(W)
+@interface-version(1)
+interface t {
+    enum level { low, @default mid }
+
+    record detail { code: u32, message: string }
+
+    record report {
+        @boxed detail: detail,
+        @boxed cause: detail?,
+        @boxed @default(mid) level: level,
+        @default(7) @boxed retries: u8?,
+        @boxed pair: tuple<u8, string>,
+        @boxed @secret token: uuid,
+    }
+
+    variant failure {
+        @default unknown,
+        rejected { @boxed detail: detail, @boxed context: detail?, reason: string },
+    }
+
+    command run(report: report) -> failure;
+}
+"#;
+
+#[test]
+fn boxed_fields_change_the_rust_type_only() {
+    let schema = bmux_plugin_schema::compile(BOXED).unwrap();
+    let rust = emit(&schema);
+    for expected in [
+        "pub detail: ::std::boxed::Box<Detail>,",
+        "pub cause: Option<::std::boxed::Box<Detail>>,",
+        "pub level: ::std::boxed::Box<Level>,",
+        "pub retries: Option<::std::boxed::Box<u8>>,",
+        "pub pair: ::std::boxed::Box<(u8, String)>,",
+        "pub token: ::std::boxed::Box<::switchy_uuid::Uuid>,",
+        "fn __bpdl_default_report_level() -> ::std::boxed::Box<Level> {\n        ::std::boxed::Box::new(Level::Mid)",
+        "fn __bpdl_default_report_retries() -> Option<::std::boxed::Box<u8>> {\n        ::core::option::Option::Some(::std::boxed::Box::new(7))",
+        "detail: ::std::boxed::Box<Detail>,\n",
+        "context: Option<::std::boxed::Box<Detail>>,\n",
+        "debug.field(\"token\", &\"[REDACTED]\");",
+    ] {
+        assert!(rust.contains(expected), "missing {expected}\n{rust}");
+    }
+    // Operation parameters keep their plain types.
+    assert!(rust.contains("pub report: super::Report,"), "{rust}");
+
+    // The wire is unchanged: identity, payload schemas and the wire IR the
+    // JSON bridge carries are the unboxed ones.
+    let plain = BOXED.replace("@boxed ", "");
+    assert_eq!(identity(BOXED), identity(&plain));
+    let plain_schema = bmux_plugin_schema::compile(&plain).unwrap();
+    assert_eq!(
+        bmux_plugin_schema::canonical::interface_payload_schemas(
+            &schema,
+            &schema.interfaces[0],
+            &ImportMap::new()
+        ),
+        bmux_plugin_schema::canonical::interface_payload_schemas(
+            &plain_schema,
+            &plain_schema.interfaces[0],
+            &ImportMap::new()
+        ),
+    );
+
+    let package = ir::lower(&schema);
+    let TypeDefKind::Record { fields, .. } =
+        &package.interfaces[0].type_def("report").unwrap().kind
+    else {
+        panic!("report is a record");
+    };
+    assert!(fields.iter().all(|field| field.boxed));
+    assert_eq!(
+        fields[2].default,
+        Some(FieldDefault::Value(Literal::Case("mid".into())))
+    );
+    let mut set = PackageSet::new();
+    set.insert(package.clone());
+    let wit = bmux_plugin_schema::wit::emit(&set, &package).expect("WIT");
+    assert!(
+        wit.contains("/// Boxed in generated Rust.\n        detail: detail,"),
+        "{wit}"
+    );
+    let bridge =
+        bmux_plugin_schema::json_bridge::ServiceSchema::new(&set, &package, &package.interfaces[0]);
+    assert!(!bridge.to_json().contains("\"boxed\""));
+    assert_eq!(bridge.identity(), identity(BOXED));
+}
+
+#[test]
+fn boxed_holds_only_plain_record_and_case_fields() {
+    for (items, expected) in [
+        (
+            "record holder { @boxed s: string }",
+            "already holds its contents on the heap",
+        ),
+        (
+            "record holder { @boxed b: bytes? }",
+            "already holds its contents on the heap",
+        ),
+        (
+            "record holder { @boxed l: list<u32> }",
+            "already holds its contents on the heap",
+        ),
+        (
+            "record holder { @boxed m: map<string, u32> }",
+            "a map already holds",
+        ),
+        (
+            "variant v { a { @boxed s: string? } } record holder { v: v }",
+            "case `a` of variant `v`",
+        ),
+        // A required self-reference has no finite value, boxed or not.
+        ("record holder { @boxed next: holder }", "cycle"),
+    ] {
+        let message = error(&wrap(items));
+        assert!(message.contains(expected), "{items}: {message}");
+    }
+    bmux_plugin_schema::compile(&wrap("record holder { @boxed next: holder? }")).unwrap();
+    let message =
+        error("plugin acme.t version 1; extension-point p version 1 { data { @boxed n: u32 } }");
+    assert!(
+        message.contains("extension point data are never boxed"),
+        "{message}"
+    );
+    let base =
+        "plugin acme.t version 1; capability W = acme.t.w; @capability(W) interface t { ITEM }";
+    for (item, expected) in [
+        ("record r { @boxed @boxed n: u32 }", "duplicate `@boxed`"),
+        (
+            "command run(@boxed n: u32) -> unit;",
+            "parameters take only `@secret`",
+        ),
+        ("@boxed record r { n: u32 }", "@boxed"),
+    ] {
+        let message = error(&base.replace("ITEM", item));
+        assert!(message.contains(expected), "{item}: {message}");
     }
 }

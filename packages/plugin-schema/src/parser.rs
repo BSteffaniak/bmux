@@ -32,7 +32,7 @@
 //! cli-shared-namespace := 'cli-shared-namespace' WORD ';'
 //! keybinding  := 'keybinding' NAME STRING '=' ( STRING | WORD [STRING] ) ';'
 //! annotation  := '@' NAME ['(' (NAME | INT | STRING) ')']
-//! field       := ['@secret'] ['@default' ['(' literal ')']] NAME ':' type
+//! field       := ( '@secret' | '@boxed' | '@default' ['(' literal ')'] )* NAME ':' type
 //! ```
 //!
 //! `WORD` is an identifier or any keyword spelling; see `docs/bpdl-spec.md`
@@ -85,6 +85,13 @@ enum AnnotationArg {
     Name(String),
     Int(u64),
     Str(String),
+}
+
+/// The annotations before a record or variant case field.
+struct FieldAnnotations {
+    secret: bool,
+    boxed: bool,
+    default: Option<FieldDefault>,
 }
 
 fn parse_error(span: Span, message: impl Into<String>) -> Error {
@@ -934,6 +941,7 @@ impl Parser<'_> {
             params.push(Field {
                 docs,
                 secret,
+                boxed: false,
                 default: None,
                 name: param_name,
                 ty,
@@ -1881,7 +1889,13 @@ impl Parser<'_> {
         }
         let span = self.expect(&TokenKind::At, "expected `@`")?;
         let name = self.expect_identifier("expected field annotation")?;
-        if name != "secret" || self.check(&TokenKind::At) {
+        if name != "secret" {
+            return Err(parse_error(
+                span,
+                format!("`@{name}` on a parameter: parameters take only `@secret`"),
+            ));
+        }
+        if self.check(&TokenKind::At) {
             return Err(parse_error(
                 span,
                 "only one `@secret` annotation is allowed on a field or parameter",
@@ -1890,16 +1904,18 @@ impl Parser<'_> {
         Ok(true)
     }
 
-    /// `[@secret] [@default ['(' literal ')']]` before a record or variant
-    /// case field, in either order.
-    fn parse_field_annotations(&mut self) -> Result<(bool, Option<FieldDefault>), Error> {
+    /// `@secret`, `@boxed` and `@default ['(' literal ')']` before a record
+    /// or variant case field, each at most once, in any order.
+    fn parse_field_annotations(&mut self) -> Result<FieldAnnotations, Error> {
         let mut secret = false;
+        let mut boxed = false;
         let mut default = None;
         while self.check(&TokenKind::At) {
             let span = self.expect(&TokenKind::At, "expected `@`")?;
             let name = self.expect_identifier("expected field annotation")?;
             match name.as_str() {
                 "secret" if !secret => secret = true,
+                "boxed" if !boxed => boxed = true,
                 "default" if default.is_none() => {
                     default = Some(if self.check(&TokenKind::LParen) {
                         self.advance();
@@ -1910,20 +1926,24 @@ impl Parser<'_> {
                         FieldDefault::Type
                     });
                 }
-                "secret" | "default" => {
+                "secret" | "boxed" | "default" => {
                     return Err(parse_error(span, format!("duplicate `@{name}` on a field")));
                 }
                 other => {
                     return Err(parse_error(
                         span,
                         format!(
-                            "unknown field annotation `@{other}`; fields take `@secret` and `@default`"
+                            "unknown field annotation `@{other}`; fields take `@secret`, `@boxed` and `@default`"
                         ),
                     ));
                 }
             }
         }
-        Ok((secret, default))
+        Ok(FieldAnnotations {
+            secret,
+            boxed,
+            default,
+        })
     }
 
     fn parse_fields(&mut self) -> Result<Vec<Field>, Error> {
@@ -1931,13 +1951,18 @@ impl Parser<'_> {
         while !self.check_after_docs(&TokenKind::RBrace) {
             let docs = self.take_docs();
             let span = self.peek().map_or(Span::new(0, 0), |t| t.span);
-            let (secret, default) = self.parse_field_annotations()?;
+            let FieldAnnotations {
+                secret,
+                boxed,
+                default,
+            } = self.parse_field_annotations()?;
             let name = self.expect_member_name("expected field name")?;
             self.expect(&TokenKind::Colon, "expected `:` after field name")?;
             let ty = self.parse_type()?;
             fields.push(Field {
                 docs,
                 secret,
+                boxed,
                 default,
                 name,
                 ty,

@@ -408,7 +408,7 @@ fn emit_record(
     let _ = writeln!(out, "    pub struct {name} {{");
     for f in &r.fields {
         let field_name = rust_member(&f.name);
-        let ty = rust_type(&f.ty, imports, own_types);
+        let ty = field_rust_type(f, imports, own_types);
         if let Some(attribute) = default_attribute(&[&r.name], f) {
             let _ = writeln!(out, "        {attribute}");
         } else if !r.strict && type_has_default(&f.ty) {
@@ -494,10 +494,47 @@ fn emit_default_functions(
                 out,
                 "{indent}#[doc(hidden)]\n{indent}fn {}() -> {} {{\n{indent}    {}\n{indent}}}\n",
                 default_function_name(owner, &field.name),
-                rust_type(&field.ty, imports, own_types),
-                literal_expression(value, &field.ty, imports, own_types)
+                field_rust_type(field, imports, own_types),
+                field_literal_expression(value, field, imports, own_types)
             );
         }
+    }
+}
+
+/// The Rust type of a record or variant case field: its type, behind a
+/// `Box` when `@boxed` (an optional field as `Option<Box<T>>`, so `None`
+/// allocates nothing). serde reads and writes a `Box` as its contents, so
+/// the wire form is the unboxed one.
+fn field_rust_type(field: &Field, imports: &ImportMap, own_types: &OwnTypeMap) -> String {
+    match (&field.ty, field.boxed) {
+        (_, false) => rust_type(&field.ty, imports, own_types),
+        (TypeRef::Option(inner), true) => {
+            format!(
+                "Option<::std::boxed::Box<{}>>",
+                rust_type(inner, imports, own_types)
+            )
+        }
+        (ty, true) => format!("::std::boxed::Box<{}>", rust_type(ty, imports, own_types)),
+    }
+}
+
+/// A Rust expression of [`field_rust_type`] for a validated default literal.
+fn field_literal_expression(
+    value: &Literal,
+    field: &Field,
+    imports: &ImportMap,
+    own_types: &OwnTypeMap,
+) -> String {
+    match (&field.ty, field.boxed) {
+        (ty, false) => literal_expression(value, ty, imports, own_types),
+        (TypeRef::Option(inner), true) => format!(
+            "::core::option::Option::Some(::std::boxed::Box::new({}))",
+            literal_expression(value, inner, imports, own_types)
+        ),
+        (ty, true) => format!(
+            "::std::boxed::Box::new({})",
+            literal_expression(value, ty, imports, own_types)
+        ),
     }
 }
 
@@ -728,7 +765,7 @@ fn emit_variant_case(
         let _ = writeln!(out, "        {case_name} {{");
         for f in &case.payload {
             let field_name = rust_member(&f.name);
-            let ty = rust_type(&f.ty, imports, own_types);
+            let ty = field_rust_type(f, imports, own_types);
             if let Some(attribute) = default_attribute(&[variant, &case.name], f) {
                 let _ = writeln!(out, "            {attribute}");
             }

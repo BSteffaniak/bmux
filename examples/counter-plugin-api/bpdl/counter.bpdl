@@ -26,7 +26,7 @@ interface counter-state {
 }
 
 /// Notes on counter values. A reference for strict records, field
-/// defaults, `json` and tagged variants: the note is refused if it carries
+/// defaults, `json`, tagged variants and boxed fields: the note is refused if it carries
 /// a field it does not declare, while the operation's parameter envelope
 /// stays lenient.
 @capability(COUNTER_WRITE)
@@ -63,8 +63,10 @@ interface counter-notes {
     @tag("status")
     @content("detail")
     variant filed {
-        /// Stored under `id`, as the provider read it.
-        stored { id: u64, value: u64, note: note },
+        /// Stored under `id`, as the provider read it. The note is boxed
+        /// (`Box<Note>` in Rust, the same on the wire), so a rejection does
+        /// not carry a note's size.
+        stored { id: u64, value: u64, @boxed note: note },
         /// Not stored.
         rejected { reason: string },
     }

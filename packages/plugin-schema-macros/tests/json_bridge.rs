@@ -31,7 +31,7 @@ interface all {
         b: bytes,
         m: map<u32, string>,
         o: string?,
-        c: color?,
+        @boxed c: color?,
         j: json,
         f: f64,
         h: f32,
@@ -41,7 +41,7 @@ interface all {
         r: result<u32, string>,
         ob: bytes?,
         p: perms,
-        e: ext,
+        @boxed e: ext,
     }
 
     record defaults { @default a: u32, @default(true) b: bool }
@@ -53,11 +53,11 @@ interface all {
         ob: bytes?,
         @default d: u32,
         @default(7) d7: u16,
-        @default(dark-green) c: color,
+        @default(dark-green) @boxed c: color,
         @default(["a", "b"]) tags: list<string>,
-        @default inner: defaults,
+        @boxed @default inner: defaults,
         @default ev: ext,
-        @default(3) of: u8?,
+        @default(3) @boxed of: u8?,
         @default blob: bytes,
         @default meta: json,
         version: u8,
@@ -67,14 +67,14 @@ interface all {
     variant ext {
         @default idle,
         run { pid: u32, @secret name: string? },
-        fail-hard { code: i32, @default note: string },
+        fail-hard { @boxed code: i32, @default note: string },
     }
 
     @strict
     variant ext-strict { stop, go { speed: u8 } }
 
     @tag("kind")
-    variant internal { ping, pong { n: u32 }, nested { e: color, @default d: u8 } }
+    variant internal { ping, pong { n: u32 }, nested { @boxed e: color, @default d: u8 } }
 
     @strict
     @tag("kind")
@@ -82,7 +82,7 @@ interface all {
 
     @tag("t")
     @content("c")
-    variant adjacent { none, some { v: u32 }, wrap { e: ext } }
+    variant adjacent { none, some { v: u32 }, wrap { @boxed e: ext } }
 
     @strict
     @tag("t")
@@ -127,7 +127,7 @@ interface all {
         b: bytes,
         m: map<u32, string>,
         o: string?,
-        c: color?,
+        @boxed c: color?,
         j: json,
         f: f64,
         h: f32,
@@ -137,7 +137,7 @@ interface all {
         r: result<u32, string>,
         ob: bytes?,
         p: perms,
-        e: ext,
+        @boxed e: ext,
     }
 
     record defaults { @default a: u32, @default(true) b: bool }
@@ -149,11 +149,11 @@ interface all {
         ob: bytes?,
         @default d: u32,
         @default(7) d7: u16,
-        @default(dark-green) c: color,
+        @default(dark-green) @boxed c: color,
         @default(["a", "b"]) tags: list<string>,
-        @default inner: defaults,
+        @boxed @default inner: defaults,
         @default ev: ext,
-        @default(3) of: u8?,
+        @default(3) @boxed of: u8?,
         @default blob: bytes,
         @default meta: json,
         version: u8,
@@ -163,14 +163,14 @@ interface all {
     variant ext {
         @default idle,
         run { pid: u32, @secret name: string? },
-        fail-hard { code: i32, @default note: string },
+        fail-hard { @boxed code: i32, @default note: string },
     }
 
     @strict
     variant ext-strict { stop, go { speed: u8 } }
 
     @tag("kind")
-    variant internal { ping, pong { n: u32 }, nested { e: color, @default d: u8 } }
+    variant internal { ping, pong { n: u32 }, nested { @boxed e: color, @default d: u8 } }
 
     @strict
     @tag("kind")
@@ -178,7 +178,7 @@ interface all {
 
     @tag("t")
     @content("c")
-    variant adjacent { none, some { v: u32 }, wrap { e: ext } }
+    variant adjacent { none, some { v: u32 }, wrap { @boxed e: ext } }
 
     @strict
     @tag("t")

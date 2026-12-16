@@ -23,6 +23,10 @@
 //!   `@unstable` is not combined with them.
 //! - `@default` field values fit their field and type defaults exist; only
 //!   record and variant case fields declare defaults.
+//! - `@boxed` holds only record and variant case fields, and never a
+//!   string, byte buffer, list, map, stream, future or handle (nor an
+//!   option of one). A `@boxed` field still forms a cycle edge: a required
+//!   self-reference has no finite value whatever Rust holds it in.
 //! - `@tag`ged variants never shadow the tag with a payload field, and
 //!   internally tagged payloads only reach types that decode from a
 //!   buffered self-describing value (see [`validate_wire_attributes`]).
@@ -1565,7 +1569,7 @@ fn validate_wire_attributes(
         for item in &iface.items {
             match item {
                 InterfaceItem::Record(record) => {
-                    check_field_defaults(
+                    check_field_attributes(
                         &record.fields,
                         resolution,
                         iface,
@@ -1574,7 +1578,7 @@ fn validate_wire_attributes(
                 }
                 InterfaceItem::Variant(variant) => {
                     for case in &variant.cases {
-                        check_field_defaults(
+                        check_field_attributes(
                             &case.payload,
                             resolution,
                             iface,
@@ -1585,42 +1589,79 @@ fn validate_wire_attributes(
                 }
                 InterfaceItem::Resource(resource) => {
                     for method in &resource.methods {
-                        reject_field_defaults(&method.params, "resource method parameters")?;
+                        reject_field_attributes(&method.params, "resource method parameters")?;
                     }
                 }
                 InterfaceItem::Query(op) | InterfaceItem::Command(op) => {
-                    reject_field_defaults(&op.params, "operation parameters")?;
+                    reject_field_attributes(&op.params, "operation parameters")?;
                 }
                 InterfaceItem::Enum(_) | InterfaceItem::Flags(_) | InterfaceItem::Events(_) => {}
             }
         }
     }
     for point in &schema.extension_points {
-        reject_field_defaults(&point.data, "extension point data")?;
+        reject_field_attributes(&point.data, "extension point data")?;
     }
     for command in &schema.commands {
-        reject_field_defaults(&command.params, "plugin command parameters")?;
+        reject_field_attributes(&command.params, "plugin command parameters")?;
     }
     Ok(())
 }
 
-fn reject_field_defaults(fields: &[Field], what: &str) -> Result<(), Error> {
+fn reject_field_attributes(fields: &[Field], what: &str) -> Result<(), Error> {
     if let Some(field) = fields.iter().find(|field| field.default.is_some()) {
         return Err(invalid(format!(
             "`@default` on `{}`: {what} take no default; only record and variant case fields do",
             field.name
         )));
     }
+    if let Some(field) = fields.iter().find(|field| field.boxed) {
+        return Err(invalid(format!(
+            "`@boxed` on `{}`: {what} are never boxed; only record and variant case fields are",
+            field.name
+        )));
+    }
     Ok(())
 }
 
-fn check_field_defaults(
+/// Why `@boxed` cannot hold a field of type `ty`, if it cannot. A string,
+/// byte buffer, list or map already keeps its contents behind its own heap
+/// pointer (boxing it only adds an allocation, and clippy's `box_collection`
+/// flags it), and handles, streams and futures are not plain values.
+fn boxed_refusal(ty: &TypeRef) -> Option<&'static str> {
+    match ty {
+        TypeRef::Option(inner) => boxed_refusal(inner),
+        TypeRef::Primitive(Primitive::String | Primitive::Bytes) | TypeRef::List(_) => {
+            Some("a string, byte buffer or list already holds its contents on the heap")
+        }
+        TypeRef::Map(_, _) => Some("a map already holds its contents on the heap"),
+        TypeRef::Stream(_) | TypeRef::Future(_) | TypeRef::Own(_) | TypeRef::Borrow(_) => {
+            Some("streams, futures and resource handles are not boxed values")
+        }
+        TypeRef::Primitive(_)
+        | TypeRef::Named(_)
+        | TypeRef::Qualified { .. }
+        | TypeRef::Result(_, _)
+        | TypeRef::Tuple(_)
+        | TypeRef::Unit => None,
+    }
+}
+
+fn check_field_attributes(
     fields: &[Field],
     resolution: Resolution<'_>,
     iface: &Interface,
     owner: &str,
 ) -> Result<(), Error> {
     for field in fields {
+        if field.boxed
+            && let Some(reason) = boxed_refusal(&field.ty)
+        {
+            return Err(invalid(format!(
+                "`@boxed` field `{}` of {owner}: {reason}",
+                field.name
+            )));
+        }
         match &field.default {
             None => {}
             Some(FieldDefault::Type) => {

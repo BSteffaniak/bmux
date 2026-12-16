@@ -233,6 +233,11 @@ pub struct Field {
     /// Redact from diagnostics in every SDK. Not identity-bearing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
+    /// Hold the value behind an owned pointer in SDKs that inline fields
+    /// (Rust: `Box<T>`, `Option<Box<T>>` for `T?`). Representation only:
+    /// never on the wire, not identity-bearing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub boxed: bool,
     /// What an absent field decodes to. Identity-bearing when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<FieldDefault>,
@@ -1031,6 +1036,7 @@ impl Lowering<'_> {
                 name: field.name.clone(),
                 ty: self.ty(&field.ty),
                 secret: field.secret,
+                boxed: field.boxed,
                 default: field.default.as_ref().map(|default| match default {
                     ast::FieldDefault::Type => FieldDefault::Type,
                     ast::FieldDefault::Value(value) => FieldDefault::Value(literal(value)),

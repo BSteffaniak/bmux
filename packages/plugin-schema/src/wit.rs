@@ -785,6 +785,9 @@ impl<'a> InterfaceLowering<'a> {
             if field.secret {
                 out.push_str("        /// Secret: redact from diagnostics.\n");
             }
+            if field.boxed {
+                out.push_str("        /// Boxed in generated Rust.\n");
+            }
             match &field.default {
                 None => {}
                 Some(crate::ir::FieldDefault::Type) => {

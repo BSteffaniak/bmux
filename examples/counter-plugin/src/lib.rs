@@ -100,7 +100,11 @@ impl counter_notes::v1::CounterNotes for Counter {
             Anchor::Span { from, .. } => *from,
         };
         let id = self.notes.fetch_add(1, Ordering::SeqCst) + 1;
-        Ok(Filed::Stored { id, value, note })
+        Ok(Filed::Stored {
+            id,
+            value,
+            note: Box::new(note),
+        })
     }
 
     async fn relabel(

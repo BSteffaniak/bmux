@@ -126,7 +126,8 @@ extension_point
                   ( "interface" "{" ( annotation* ( query | command ) )* "}" )?
               "}"
 
-field      := "@secret"? ( "@default" ( "(" literal ")" )? )? member ":" type
+field      := field_attr* member ":" type   // each attribute at most once
+field_attr := "@secret" | "@boxed" | "@default" ( "(" literal ")" )?
 variant_case
            := ( "@default" )? member ( "{" field_list "}" )?
 enum_case  := ( "@default" )? member
@@ -432,6 +433,40 @@ variant credential {
     token { label: string, @secret value: string },
 }
 ```
+
+#### `@boxed` fields
+
+`@boxed` before a record field or a variant case field holds the value
+behind a pointer in generated Rust: `T` becomes `Box<T>`, and `T?` becomes
+`Option<Box<T>>`, so an absent value allocates nothing (rather than
+`Box<Option<T>>`, which would allocate for `None` too). A `@default` of a
+boxed field is boxed (`@default(3) @boxed n: u8?` decodes an absent `n` as
+`Some(Box::new(3))`). Use it to keep a large or rarely set payload from
+inflating every value of its type, for example an error variant whose
+`Result` would otherwise be hundreds of bytes:
+
+```bpdl
+variant provider-error {
+    rate-limited { @boxed details: rate-limit-details },
+    http { status: u16, @boxed body: response-excerpt? },
+}
+```
+
+serde reads and writes a `Box` as its contents, so the wire form is
+exactly the unboxed one: a boxed and an unboxed peer interoperate, and
+`@boxed` is not identity-bearing (adding or removing it changes neither
+`SERVICE_CONTRACT` nor `EventPayload::SCHEMA`, and no pinned identity
+moves). It changes only the generated Rust API, which is the crate's own
+semver concern. The JSON bridge carries no trace of it, and WIT records
+it as documentation.
+
+`@boxed` refuses a `string`, `bytes`, `list` or `map` field (or an option
+of one): those already hold their contents on the heap, so boxing only adds
+an allocation (clippy's `box_collection`). Streams, futures and resource
+handles are not boxed either. Operation parameters, extension point data
+and plugin commands take no `@boxed`. A boxed field still forms a cycle
+edge: a required self-reference has no finite value however Rust holds it;
+make it `T?` (boxed or not).
 
 ### `variant`
 
@@ -829,7 +864,8 @@ attributed variant 10) with the attributes, and `json` is the primitive
 keyword `json`. A type without attributes keeps its exact bytes, so only
 interfaces that reach an attributed type change identity, and every
 attribute change (making a record strict, changing a default value or the
-tag name) is a new identity. `@major`, `@access`,
+tag name) is a new identity. `@major`, `@access`, field `@secret` and
+`@boxed` (diagnostics and Rust representation, never the wire),
 documentation and stability gates are not identity-bearing. Ambiguous or
 unresolved imported
 names produce empty evidence, never a guess.
@@ -997,7 +1033,8 @@ The macro expands to a module containing:
 
 - One submodule per `interface` (its name normalized to snake_case).
 - Each submodule contains:
-  - Rust structs for each `record` (serde-derived).
+  - Rust structs for each `record` (serde-derived; a `@boxed` field as
+    `Box<T>` or `Option<Box<T>>`).
   - Rust enums for each `variant` (tagged, snake_case serde rename).
   - Rust enums for each `enum` (tagged, snake_case serde rename).
   - `impl Default` for any `enum` or `variant` with a `@default` case.
@@ -1068,6 +1105,9 @@ Only the single-schema form is supported; imports require `schema!`.
 - At most one case per `enum` or `variant` may be annotated `@default`.
 - `@default` on a variant case is legal only when the case is unit
   (no payload).
+- `@default` and `@boxed` annotate only record and variant case fields;
+  `@boxed` never holds a `string`, `bytes`, `list`, `map`, stream, future
+  or handle (nor an option of one).
 - Operation names (queries + commands) share a namespace and must be
   unique within an interface.
 - An interface declares at most one `events` item.
@@ -1084,7 +1124,7 @@ Only the single-schema form is supported; imports require `schema!`.
   Cycles through `T?`, `list<T>`, or `map<_, T>` *value* position are
   allowed because the generated Rust compiles; direct `T` fields
   (including via `result<T, _>` or `result<_, T>`) form cycle edges
-  and are rejected.
+  and are rejected, `@boxed` or not (such a value would be infinite).
 
 Validation is performed by `bmux_plugin_schema::validate` (or
 `validate_with_imports` for full cross-schema resolution) and produces

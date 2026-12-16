@@ -15,8 +15,10 @@
 //! require every field without a `@default`; lenient records ignore unknown
 //! fields and let primitive and container fields be absent; `@default`
 //! fields take their declared default; `@tag`/`@content` variants use their
-//! internal or adjacent representation; `json` values cross as themselves.
-//! Whatever the generated type refuses, the bridge refuses.
+//! internal or adjacent representation; `json` values cross as themselves;
+//! `@boxed` fields cross as their value (a `Box` is transparent to serde),
+//! so a schema never carries the flag. Whatever the generated type refuses,
+//! the bridge refuses.
 //!
 //! A schema is only trusted for an interface whose contract identity it
 //! reproduces: [`ServiceSchema::identity`] recomputes the SHA-256 the
@@ -362,6 +364,8 @@ fn wire_kind(kind: &TypeDefKind) -> TypeDefKind {
             .iter()
             .map(|field| Field {
                 docs: Vec::new(),
+                // Rust representation, never on the wire.
+                boxed: false,
                 ..field.clone()
             })
             .collect()
@@ -428,6 +432,8 @@ fn wire_only(package: &Package) -> Package {
             .iter()
             .map(|field| Field {
                 docs: Vec::new(),
+                // Rust representation, never on the wire.
+                boxed: false,
                 ..field.clone()
             })
             .collect()

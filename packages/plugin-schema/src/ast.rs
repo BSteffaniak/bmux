@@ -240,6 +240,11 @@ pub struct Field {
     pub docs: Docs,
     /// Diagnostic-only: redact Debug without altering serialization.
     pub secret: bool,
+    /// `@boxed`: generated Rust holds the value behind a `Box` (`T?` as
+    /// `Option<Box<T>>`). Representation only: the wire and contract
+    /// identity are unchanged. Only record fields and variant case fields
+    /// take it.
+    pub boxed: bool,
     /// `@default` / `@default(literal)`: the value a decoder uses when the
     /// field is absent. Only record fields and variant case fields take one.
     pub default: Option<FieldDefault>,

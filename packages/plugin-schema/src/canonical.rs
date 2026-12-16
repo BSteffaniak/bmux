@@ -144,7 +144,8 @@ fn ty(out: &mut Vec<u8>, value: &Type) {
 fn fields(out: &mut Vec<u8>, values: &[Field]) {
     count(out, values.len());
     for field in values {
-        // `secret` affects diagnostics only, never wire compatibility.
+        // `secret` (diagnostics) and `boxed` (Rust representation) never
+        // affect wire compatibility.
         text(out, &field.name);
         ty(out, &field.ty);
     }

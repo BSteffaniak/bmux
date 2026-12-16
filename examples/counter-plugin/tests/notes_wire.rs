@@ -129,7 +129,7 @@ async fn raw<T: Serialize + Sync>(host: &TestHost, request: &T) -> Result<Filed,
 
 fn stored(filed: Filed) -> (u64, Note) {
     match filed {
-        Filed::Stored { value, note, .. } => (value, note),
+        Filed::Stored { value, note, .. } => (value, *note),
         Filed::Rejected { reason } => panic!("rejected: {reason}"),
     }
 }

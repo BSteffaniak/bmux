@@ -1,6 +1,6 @@
 //! Generated counter-notes types against their declared wire form, in JSON
-//! and in typed-stable `bmux_codec` frames: `@strict`, `@default`, `json`
-//! and `@tag`/`@content` produce exactly the serde representation BPDL
+//! and in typed-stable `bmux_codec` frames: `@strict`, `@default`, `json`,
+//! `@tag`/`@content` and `@boxed` produce exactly the serde representation BPDL
 //! documents.
 
 use bmux_example_counter_plugin_api::counter_notes::v1::{Anchor, Filed, Note};
@@ -26,7 +26,7 @@ fn json_spells_the_declared_representation() {
     let filed = Filed::Stored {
         id: 1,
         value: 2,
-        note: note(),
+        note: Box::new(note()),
     };
     assert_eq!(
         serde_json::to_value(&filed).unwrap(),
@@ -117,7 +117,7 @@ fn typed_stable_frames_round_trip_and_refuse_alike() {
     let filed = Filed::Stored {
         id: 9,
         value: 4,
-        note: note(),
+        note: Box::new(note()),
     };
     let bytes = bmux_codec::to_typed_vec(&filed).unwrap();
     assert_eq!(
