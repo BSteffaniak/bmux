@@ -529,7 +529,7 @@ fn directory() -> Option<PathBuf> {
     // This crate's unit tests record in a private directory, never the user's cache.
     #[cfg(test)]
     {
-        Some(tests::isolate().to_path_buf())
+        Some(tests::isolate())
     }
     #[cfg(not(test))]
     configured()
@@ -591,19 +591,22 @@ fn account_home() -> Option<PathBuf> {
 #[cfg(all(test, unix))]
 pub(super) mod tests {
     use super::*;
-    use std::sync::OnceLock;
 
-    /// This test process's private cache directory.
-    pub(in super::super) fn isolate() -> &'static Path {
-        static ROOT: OnceLock<(switchy_fs::standard::temp_dir::TempDir, PathBuf)> = OnceLock::new();
-        &ROOT
-            .get_or_init(|| {
-                let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-                let directory = root.path().join("digests");
-                super::super::retained::private_directory(&directory).unwrap();
-                (root, directory)
-            })
-            .1
+    thread_local! {
+        static ROOT: (switchy_fs::standard::temp_dir::TempDir, PathBuf) = {
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let directory = root.path().join("digests");
+            super::super::retained::private_directory(&directory).unwrap();
+            (root, directory)
+        };
+    }
+
+    /// This thread's private cache directory. Per thread, not per process: libtest
+    /// (`cargo test`, so `cargo llvm-cov test`) runs every test of a binary in one
+    /// process, one thread each, and tests that corrupt an image or count anchors must
+    /// not see another test's entries or links.
+    pub(in super::super) fn isolate() -> PathBuf {
+        ROOT.with(|root| root.1.clone())
     }
 
     fn file(bytes: &[u8]) -> (switchy_fs::standard::temp_dir::TempDir, PathBuf) {
@@ -616,7 +619,7 @@ pub(super) mod tests {
     fn counted(path: &Path, calls: &std::cell::Cell<u32>) -> Result<String, String> {
         let directory = isolate();
         let mut file = File::open(path).unwrap();
-        digest_in(directory, &mut file, Identity::of, |_| {
+        digest_in(&directory, &mut file, Identity::of, |_| {
             calls.set(calls.get() + 1);
             Ok(super::super::retained::hex(&switchy_digest::sha256(
                 std::fs::read(path).unwrap(),
@@ -631,7 +634,7 @@ pub(super) mod tests {
         let file = File::open(path).unwrap();
         let identity = Identity::of(&file).unwrap();
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-        store(isolate(), &identity, later, sha256);
+        store(&isolate(), &identity, later, sha256);
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 
@@ -730,7 +733,7 @@ pub(super) mod tests {
         let directory = isolate();
         let mut file = File::open(&path).unwrap();
         assert!(
-            digest_in(directory, &mut file, Identity::of, |_| Err(
+            digest_in(&directory, &mut file, Identity::of, |_| Err(
                 "read failed".into()
             ))
             .is_err()
