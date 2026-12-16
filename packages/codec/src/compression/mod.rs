@@ -212,6 +212,10 @@ pub fn maybe_compress_bytes(
 pub fn compress_bytes(
     algorithm: CompressionAlgorithm,
     bytes: &[u8],
+    #[cfg_attr(
+        not(feature = "compression-zstd"),
+        expect(unused_variables, reason = "only Zstandard takes a level")
+    )]
     level: i32,
 ) -> Result<Vec<u8>, Error> {
     match algorithm {
