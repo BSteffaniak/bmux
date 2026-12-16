@@ -53,6 +53,7 @@ fail-on-warnings = [
     "bmux_tui/fail-on-warnings",
     "bmux_frontend_runtime/fail-on-warnings",
     "bmux_raster/fail-on-warnings",
+    "bmux_fonts/fail-on-warnings",
 ]
 
 [package.metadata.cargo-machete]

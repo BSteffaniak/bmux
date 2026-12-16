@@ -70,5 +70,8 @@ tokio = { workspace = true, features = [
 ] }
 
 [features]
-default          = []
-fail-on-warnings = ["bmux_error/fail-on-warnings"]
+default = []
+fail-on-warnings = [
+    "bmux_error/fail-on-warnings",
+    "bmux_plugin_runtime/fail-on-warnings",
+]

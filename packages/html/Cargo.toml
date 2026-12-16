@@ -53,6 +53,7 @@ fail-on-warnings = [
     "bmux_cell_geometry/fail-on-warnings",
     "bmux_html_models/fail-on-warnings",
     "bmux_raster?/fail-on-warnings",
+    "bmux_fonts?/fail-on-warnings",
 ]
 
 # Html5ever, Stylo and Taffy through Blitz, measured in whole cells.

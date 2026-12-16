@@ -55,4 +55,5 @@ fail-on-warnings = [
     "bmux_ports_gateway/fail-on-warnings",
     "bmux_ports_model/fail-on-warnings",
     "bmux_remote_transport/fail-on-warnings",
+    "bmux_plugin_runtime/fail-on-warnings",
 ]

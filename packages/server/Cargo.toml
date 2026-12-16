@@ -70,6 +70,7 @@ fail-on-warnings = [
     "bmux_recording_protocol/fail-on-warnings",
     "bmux_recording_runtime/fail-on-warnings",
     "bmux_error/fail-on-warnings",
+    "bmux_plugin_runtime/fail-on-warnings",
 ]
 
 # IPC compression support

@@ -87,6 +87,7 @@ fail-on-warnings = [
     "bmux_error/fail-on-warnings",
     "bmux_raster/fail-on-warnings",
     "bmux_terminal/fail-on-warnings",
+    "bmux_fonts/fail-on-warnings",
 ]
 
 [target.'cfg(windows)'.dependencies]

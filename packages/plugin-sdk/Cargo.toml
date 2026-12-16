@@ -58,6 +58,7 @@ fail-on-warnings = [
     "bmux_perf_telemetry/fail-on-warnings",
     "bmux_plugin_schema/fail-on-warnings",
     "bmux_toml/fail-on-warnings",
+    "bmux_plugin_runtime/fail-on-warnings",
 ]
 quic = ["bmux_plugin_runtime/quic"]
 # A dynamic plugin whose image runs `switchy_async` on Tokio by design; see

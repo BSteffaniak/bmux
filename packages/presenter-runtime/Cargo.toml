@@ -50,6 +50,7 @@ fail-on-warnings = [
     "bmux_cell_geometry/fail-on-warnings",
     "bmux_raster/fail-on-warnings",
     "bmux_unicode_segmentation/fail-on-warnings",
+    "bmux_plugin_runtime/fail-on-warnings",
 ]
 
 [package.metadata.cargo-machete]

@@ -75,6 +75,7 @@ fail-on-warnings = [
     "bmux_terminal_protocol/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_wipe/fail-on-warnings",
+    "bmux_plugin_runtime/fail-on-warnings",
 ]
 image-iterm2 = ["images", "bmux_image/iterm2"]
 image-kitty = ["images", "bmux_image/kitty"]
