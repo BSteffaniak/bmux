@@ -509,12 +509,24 @@ impl PtyWriter {
     }
 }
 
-/// Shared by the threads of one process: the event queue and whether the exit was reported,
-/// after which late output is dropped so `Exited` stays last.
+/// Shared by the threads of one process: the event queue, whether the exit was reported (after
+/// which late output is dropped so `Exited` stays last), and how long readers waited on the
+/// consumer.
 #[derive(Clone)]
 struct Events {
     sender: mpsc::SyncSender<PtyEvent>,
     closed: Arc<AtomicBool>,
+    waiting: Arc<Mutex<Waiting>>,
+}
+
+/// Readers waiting for room in a full event queue: held back by the consumer, not by output
+/// still arriving, so the drain grace does not count that time.
+#[derive(Debug, Default, Clone, Copy)]
+struct Waiting {
+    /// Readers waiting now.
+    readers: usize,
+    /// How long readers that have stopped waiting waited, in all.
+    waited: Duration,
 }
 
 impl Events {
@@ -524,9 +536,35 @@ impl Events {
             Self {
                 sender,
                 closed: Arc::new(AtomicBool::new(false)),
+                waiting: Arc::new(Mutex::new(Waiting::default())),
             },
             receiver,
         )
+    }
+
+    fn waiting(&self) -> Waiting {
+        *self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queue `event`, waiting while the queue is full, and record how long that took.
+    /// `false` once the consumer is gone.
+    fn deliver(&self, event: PtyEvent) -> bool {
+        let event = match self.sender.try_send(event) {
+            Ok(()) => return true,
+            Err(mpsc::TrySendError::Disconnected(_)) => return false,
+            Err(mpsc::TrySendError::Full(event)) => event,
+        };
+        self.waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .readers += 1;
+        let started = switchy_time::instant_now();
+        let sent = self.sender.send(event).is_ok();
+        let waited = switchy_time::instant_now().saturating_duration_since(started);
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.readers -= 1;
+        waiting.waited += waited;
+        sent
     }
 
     /// Forward everything `reader` produces as events, then report on `done`. The reader
@@ -549,7 +587,7 @@ impl Events {
                     // not drained can block, even in its exit) but no longer delivered.
                     Ok(_) if events.closed.load(Ordering::Acquire) => {}
                     Ok(read) => {
-                        if events.sender.send(event(buffer[..read].to_vec())).is_err() {
+                        if !events.deliver(event(buffer[..read].to_vec())) {
                             break;
                         }
                     }
@@ -1005,7 +1043,9 @@ struct Exit {
 
 /// Wait for the process with `wait`, give its readers `exit.grace` to deliver the last output,
 /// and report the exit. Output arriving later is dropped (the exit says so): the exit is the
-/// last event.
+/// last event. Time readers spend waiting for room in the queue is not part of the grace:
+/// the consumer holds them back, and what they hold was written before the exit (unless
+/// output was stopped).
 /// Then run `after` on the same thread.
 fn report_exit(
     events: Events,
@@ -1024,13 +1064,27 @@ fn report_exit(
             ..status
         });
         exit.exited.store(true, Ordering::Release);
-        let deadline = switchy_time::instant_now() + exit.grace;
-        for _ in 0..exit.readers {
+        let started = switchy_time::instant_now();
+        let waited_before = events.waiting().waited;
+        let mut reading = exit.readers;
+        while reading > 0 {
+            let waiting = events.waiting();
+            let deadline = started + exit.grace + waiting.waited.saturating_sub(waited_before);
             let left = deadline.saturating_duration_since(switchy_time::instant_now());
-            match exit.finished.recv_timeout(left) {
-                Ok(true) => {}
-                Ok(false) => status.complete = false,
-                Err(_) => {
+            // While a reader waits on the consumer, the grace is paused: look again shortly.
+            let held = waiting.readers > 0 && !events.closed.load(Ordering::Acquire);
+            let wait = if held { left.max(POLL) } else { left };
+            if wait.is_zero() {
+                status.complete = false;
+                break;
+            }
+            match exit.finished.recv_timeout(wait) {
+                Ok(finished) => {
+                    status.complete &= finished;
+                    reading -= 1;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
                     status.complete = false;
                     break;
                 }

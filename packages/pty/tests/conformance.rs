@@ -154,6 +154,18 @@ mod world {
             let lines: String = (1..=last).map(|n| format!("{n}\n")).collect();
             i32::from(p.write(lines.as_bytes()).is_err())
         });
+        simulator::register_program("trickle", |p: &mut Process| {
+            // As `i=1; while [ $i -le N ]; do echo $i; i=$((i+1)); sleep 0.002; done`: one
+            // write per line, each read on its own.
+            let last: u32 = p.args().get(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+            for n in 1..=last {
+                if p.write(format!("{n}\n").as_bytes()).is_err() {
+                    return 1;
+                }
+                p.sleep(Duration::from_millis(2));
+            }
+            0
+        });
         simulator::register_program("early-late", |p: &mut Process| {
             // As `trap '' HUP; (sleep 0.4; echo late) & echo early`.
             p.handle(Signal::Hangup, Disposition::Ignore);
@@ -418,6 +430,40 @@ fn output_is_complete_and_ordered_under_backpressure() {
         assert!(exited);
         let expected: String = (1..=20000).map(|n| format!("{n}\n")).collect();
         assert_eq!(text(&stdout), expected);
+    });
+}
+
+#[test]
+fn output_written_before_the_exit_is_delivered_however_late_it_is_read() {
+    // More separate writes than the event queue holds, so its reader waits on the consumer;
+    // the consumer reads nothing until long after the exit and the drain grace. Waiting on
+    // the consumer is not output still arriving: none of it may be dropped.
+    const LINES: u32 = 200;
+    const GRACE: Duration = Duration::from_millis(50);
+    scenario(|| {
+        let script =
+            format!("i=1; while [ $i -le {LINES} ]; do echo $i; i=$((i+1)); sleep 0.002; done");
+        let mut process = program(&script, "trickle", &[&LINES.to_string()])
+            .capture_stdout()
+            .drain_grace(GRACE)
+            .spawn(PtySize::new(80, 24))
+            .unwrap();
+        let control = process.control();
+        eventually("the exit", || control.exit_status().is_some());
+        thread::sleep(GRACE * 4);
+        let mut stdout = Vec::new();
+        let mut exit = None;
+        for event in process.events() {
+            match event {
+                PtyEvent::Stdout(bytes) => stdout.extend(bytes),
+                PtyEvent::Exited(status) => exit = Some(status),
+                PtyEvent::Output(_) => {}
+            }
+        }
+        let exit = exit.expect("an exit");
+        let expected: String = (1..=LINES).map(|n| format!("{n}\n")).collect();
+        assert_eq!(text(&stdout), expected);
+        assert!(exit.success() && exit.output_complete());
     });
 }
 
