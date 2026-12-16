@@ -99,6 +99,7 @@ fn poisoned() -> PluginError {
 
 thread_local! {
     /// The observer waker lent to the native `read_wake` running on this thread.
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static READER: RefCell<Option<Waker>> = const { RefCell::new(None) };
 }
 
