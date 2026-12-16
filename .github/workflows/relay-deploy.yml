@@ -1,0 +1,124 @@
+# Deploys bmux's own relays on Fly when a master push changes what they run:
+#   - the share relay (bmux.io share links; infra/share-relay, packages/share-relay)
+#   - the iroh relay (use1.relay.bmux.io; infra/iroh-relay)
+# Each deploy waits for approval (production-approval), like the live release.
+# Run it by hand from the Actions tab to redeploy either relay.
+name: Relay deploy
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      relay:
+        description: 'Which relay to deploy'
+        type: choice
+        options: [both, share, iroh]
+        default: both
+permissions:
+  contents: read
+jobs:
+  changes:
+    name: Check relay changes
+    if: github.repository == 'BSteffaniak/bmux' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      share: ${{ steps.select.outputs.share }}
+      iroh: ${{ steps.inputs.outputs.iroh }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: {fetch-depth: 0}
+      - name: Analyze affected packages with Clippier
+        id: affected
+        if: github.event_name == 'push'
+        uses: MoosicBox/MoosicBox/.github/actions/clippier@da5e373bf68f141a8689b3b51fb9d8a07062d3e6
+        with:
+          clippier-version: da5e373bf68f141a8689b3b51fb9d8a07062d3e6
+          command: affected-packages
+          workspace-path: .
+          git-strategy: auto
+      - name: Check the relays' non-package inputs
+        id: inputs
+        env:
+          BASE: ${{ steps.affected.outputs.git-base }}
+          HEAD: ${{ steps.affected.outputs.git-head }}
+          RELAY: ${{ inputs.relay || 'both' }}
+        run: bash scripts/relay-deploy-changes.sh inputs
+      - name: Select the relays to deploy
+        id: select
+        env:
+          SHARE: ${{ steps.inputs.outputs.share }}
+          IROH: ${{ steps.inputs.outputs.iroh }}
+          ANALYZE: ${{ steps.inputs.outputs.analyze }}
+          CLIPPIER_RESULT: ${{ steps.affected.outputs.raw-output }}
+        run: bash scripts/relay-deploy-changes.sh result
+  approve:
+    needs: changes
+    if: needs.changes.outputs.share == 'true' || needs.changes.outputs.iroh == 'true'
+    runs-on: ubuntu-24.04
+    environment: production-approval
+    steps:
+      - run: >-
+          echo 'Approved relay deploy (share: ${{ needs.changes.outputs.share }},
+          iroh: ${{ needs.changes.outputs.iroh }})'
+  share:
+    name: Deploy share relay (bmux.io)
+    needs: [changes, approve]
+    if: needs.changes.outputs.share == 'true'
+    environment: Production
+    concurrency:
+      group: bmux-share-relay-deploy
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # 1.5
+        with: {version: 0.5.35}
+      # The relay keeps its key on its volume, so its address (and bmux's
+      # default share relay) is unchanged; open shares reconnect on their own.
+      - name: Deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy . --config infra/share-relay/fly.toml --remote-only --wait-timeout 10m
+      - name: Check it answers
+        run: |
+          for _ in $(seq 1 30); do
+            if curl -fsS -o /dev/null --max-time 10 https://bmux.io/; then
+              echo "bmux.io answers"; exit 0
+            fi
+            sleep 10
+          done
+          echo "bmux.io did not answer after the deploy" >&2; exit 1
+  iroh:
+    name: Deploy iroh relay (use1.relay.bmux.io)
+    needs: [changes, approve]
+    if: needs.changes.outputs.iroh == 'true'
+    environment: Production
+    concurrency:
+      group: bmux-iroh-relay-deploy
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # 1.5
+        with: {version: 0.5.35}
+      - name: Deploy
+        working-directory: infra/iroh-relay
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy --remote-only --wait-timeout 10m
+      - name: Check it answers
+        run: |
+          for _ in $(seq 1 30); do
+            if curl -fsS -o /dev/null --max-time 10 https://use1.relay.bmux.io/ping &&
+               test "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://use1.relay.bmux.io/generate_204)" = 204; then
+              echo "use1.relay.bmux.io answers"; exit 0
+            fi
+            sleep 10
+          done
+          echo "use1.relay.bmux.io did not answer after the deploy" >&2; exit 1

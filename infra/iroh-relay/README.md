@@ -7,6 +7,10 @@ they can't). bmux uses it per the connections plugin's relay setting:
 `bmux` uses it alone. It runs upstream `iroh-relay` at the version in
 bmux's `Cargo.lock`; settings are in `relay.toml`.
 
+Deploys run in CI (`.github/workflows/relay-deploy.yml`): a master push that
+changes this directory deploys it after approval, and the workflow can be
+run by hand from the Actions tab.
+
 One-time setup (from the repository root, with `FLY_API_TOKEN` and a
 Cloudflare token for the `bmux.io` zone in the environment):
 
@@ -24,4 +28,4 @@ through it: `cargo run -p bmux_share_relay --example relays -- bmux` (two
 endpoints connect on the relay, then move to a direct path).
 
 When bumping iroh in `Cargo.lock`, bump the version in the `Dockerfile` to
-match and redeploy.
+match; the push deploys it.

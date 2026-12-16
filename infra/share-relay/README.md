@@ -3,6 +3,12 @@
 The public relay for `bmux ports share` links: `https://<slug>.bmux.io/`.
 See `packages/share-relay` for what it does.
 
+Deploys run in CI (`.github/workflows/relay-deploy.yml`): a master push that
+changes what the relay runs (`bmux_share_relay` or a crate it uses, its
+Dockerfile, or this directory) deploys it after approval, and the workflow
+can be run by hand from the Actions tab. A deploy restarts the relay, which
+drops open shares for a moment; machines republish on their own.
+
 One-time setup (from the repository root, with `FLY_API_TOKEN` and a
 Cloudflare token for the `bmux.io` zone in the environment):
 
