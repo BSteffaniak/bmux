@@ -770,7 +770,17 @@ fn emit_schema_service_declarations(schema: &Schema, imports: &ImportMap, out: &
     out.push_str("        ]\n    }\n}\n\n");
     out.push_str("impl ::bmux_plugin_sdk::PluginContract for Contract {\n");
     out.push_str("    fn service_contract_descriptors() -> &'static [::bmux_plugin_sdk::typed_dispatch::ModeledServiceContractDescriptor] { Self::service_contract_descriptors() }\n");
-    out.push_str("    fn service_contract_for(interface_id: &str) -> Option<&'static [u8]> {\n");
+    // A schema without services never reads the id; name it unused so the
+    // generated impl compiles without warnings.
+    let interface_id = if modules.is_empty() {
+        "_interface_id"
+    } else {
+        "interface_id"
+    };
+    let _ = writeln!(
+        out,
+        "    fn service_contract_for({interface_id}: &str) -> Option<&'static [u8]> {{"
+    );
     for module in &modules {
         let _ = writeln!(
             out,
@@ -1854,6 +1864,30 @@ pub(crate) fn pascal_case(s: &str) -> String {
 mod tests {
     use super::{ImportInfo, ImportMap, emit, emit_command_handlers, emit_with_imports};
     use crate::compile;
+
+    #[test]
+    fn schemas_without_services_never_name_an_unread_contract_parameter() {
+        // Build scripts `include!` generated code, where rustc reports unused
+        // variables (a proc-macro expansion hides them).
+        let types_only = emit(
+            &compile("plugin example version 1; interface types { record item { id: u32 } }")
+                .unwrap(),
+        );
+        assert!(types_only.contains(
+            "fn service_contract_for(_interface_id: &str) -> Option<&'static [u8]> {\n        None\n"
+        ));
+        let with_service = emit(
+            &compile(
+                "plugin example version 1; capability READ = example.read; @capability(READ) interface state { query get() -> u32; }",
+            )
+            .unwrap(),
+        );
+        assert!(
+            with_service
+                .contains("fn service_contract_for(interface_id: &str) -> Option<&'static [u8]> {")
+        );
+        assert!(with_service.contains("if interface_id == state::INTERFACE_ID.as_str()"));
+    }
 
     #[test]
     fn access_classes_travel_in_the_generated_service_descriptor() {

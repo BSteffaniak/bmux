@@ -1005,6 +1005,13 @@ The macro expands to a module containing:
 - An `extension_points` module (`<name>_v<N>`: `Data`, `Behavior`,
   `Request`, `Point`) for `extension-point` declarations.
 
+Every schema also gets a `Contract` type implementing
+`bmux_plugin_sdk::PluginContract`, and `service_declarations()`. A schema
+whose interfaces only declare types gets them too, empty. Generated code
+compiles without warnings both as a macro expansion and when a build script
+writes `codegen_rust::emit`'s text and `include!`s it (where rustc reports
+lints a macro expansion hides).
+
 With `manifest:` (or `plugin_manifest!`) the macro also emits `PLUGIN_ID`,
 `PLUGIN_MANIFEST`, `SERVICE_CONTRACTS` and the `provides`/`requires`
 modules. See `docs/plugin-author-api.md` for how the author API consumes
