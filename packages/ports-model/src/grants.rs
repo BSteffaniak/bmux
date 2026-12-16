@@ -36,7 +36,24 @@ pub struct Grant {
     pub holder: Option<String>,
 }
 
+/// Characters of a new link's token: 100 bits, a link no other host can find,
+/// which the relay keeps for this machine (the relay's own default is 12).
+pub const LONG_TOKEN_LEN: u32 = 20;
+
 impl Grant {
+    /// The token length to publish the link with: the length its slug
+    /// already has, so a link handed out stays the same, or
+    /// [`LONG_TOKEN_LEN`] for a link the relay never answered.
+    #[must_use]
+    pub fn token_len(&self) -> u32 {
+        self.slug
+            .as_deref()
+            .and_then(|slug| slug.rsplit_once('-'))
+            .and_then(|(_, token)| u32::try_from(token.len()).ok())
+            .filter(|len| *len > 0)
+            .unwrap_or(LONG_TOKEN_LEN)
+    }
+
     /// Whether the grant has expired at `now` (seconds since the epoch).
     #[must_use]
     pub fn expired(&self, now: u64) -> bool {
@@ -158,6 +175,26 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    /// A link the relay already answered keeps its token length (so the same
+    /// link); a link not yet made gets a long token.
+    #[test]
+    fn a_grant_publishes_with_its_links_token_length() {
+        let mut grant = Grant {
+            app: "my-api.work".parse().unwrap(),
+            relay: "key@relay.example.com:4433".to_owned(),
+            secret: "00".repeat(16),
+            slug: None,
+            url: None,
+            expires_at: None,
+            holder: None,
+        };
+        assert_eq!(grant.token_len(), LONG_TOKEN_LEN);
+        grant.slug = Some("my-api-abcdefghjkmn".to_owned());
+        assert_eq!(grant.token_len(), 12);
+        grant.slug = Some(format!("my-api-{}", "a".repeat(20)));
+        assert_eq!(grant.token_len(), 20);
     }
 
     #[test]

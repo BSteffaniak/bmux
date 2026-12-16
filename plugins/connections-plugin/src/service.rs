@@ -10,6 +10,7 @@ use bmux_connections_plugin_api::{
     connection_types, connections_commands, forward_tunnels, hosting_admin_state, hosting_commands,
     hosting_links, hosting_observe, hosting_state, pairing_client_commands, peer_trust_commands,
     peer_trust_state, peer_trust_types, saved_host_types, saved_hosts_state, share_links,
+    share_links_v2,
 };
 use bmux_plugin_sdk::author::{self, Call};
 use std::sync::Arc;
@@ -622,6 +623,24 @@ impl forward_tunnels::v1::ForwardTunnels for ConnectionsInstance {
     }
 }
 
+impl share_links_v2::v1::ShareLinksV2 for ConnectionsInstance {
+    async fn publish(
+        &self,
+        cx: &Call,
+        relay: String,
+        app: String,
+        secret: String,
+        token_len: Option<u32>,
+    ) -> author::Result<Result<share_links::Published, share_links::ShareError>> {
+        require_local_or_internal(cx).await?;
+        let shares = self
+            .shares()
+            .ok_or_else(|| author::Error::failed("share links run in the server"))?;
+        let token_len = token_len.and_then(|len| usize::try_from(len).ok());
+        Ok(shares.publish(&relay, &app, &secret, token_len).await)
+    }
+}
+
 impl share_links::v1::ShareLinks for ConnectionsInstance {
     async fn publish(
         &self,
@@ -634,7 +653,7 @@ impl share_links::v1::ShareLinks for ConnectionsInstance {
         let shares = self
             .shares()
             .ok_or_else(|| author::Error::failed("share links run in the server"))?;
-        Ok(shares.publish(&relay, &app, &secret).await)
+        Ok(shares.publish(&relay, &app, &secret, None).await)
     }
 
     async fn withdraw(

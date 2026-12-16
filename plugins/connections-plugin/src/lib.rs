@@ -48,7 +48,7 @@ pub use cli::kiosk::KioskAttachPort;
 use bmux_connections_plugin_api::{
     connections_commands, forward_tunnels, hosting_admin_state, hosting_commands, hosting_links,
     hosting_observe, hosting_state, pairing_client_commands, peer_trust_commands, peer_trust_state,
-    saved_hosts_state, share_links,
+    saved_hosts_state, share_links, share_links_v2,
 };
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
@@ -211,7 +211,8 @@ impl Plugin for ConnectionsInstance {
             .provide::<dyn peer_trust_commands::v1::PeerTrustCommands>()
             .provide::<dyn peer_trust_state::v1::PeerTrustState>()
             .provide::<dyn forward_tunnels::v1::ForwardTunnels>()
-            .provide::<dyn share_links::v1::ShareLinks>();
+            .provide::<dyn share_links::v1::ShareLinks>()
+            .provide::<dyn share_links_v2::v1::ShareLinksV2>();
         for command in [
             "connect",
             "remote-enable",

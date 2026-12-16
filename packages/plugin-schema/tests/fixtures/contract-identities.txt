@@ -87,6 +87,7 @@ plugins/connections-plugin-api/bpdl/connections-plugin.bpdl peer-trust-state 4b6
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl forward-targets ea16df88babbb8059135c6ef708e3c048d6553e156073dfdadc47e767cbec322
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl forward-tunnels 375edf5ee30066858449c28b9042c13fec2fd6bb4753aac23a3bda170eaf4f89
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl share-links 5eed114c083c28a23297a02d09975b32dd6675290199a7c577c6f59f8c18cca5
+plugins/connections-plugin-api/bpdl/connections-plugin.bpdl share-links-v2 a64e0d159afee00172d66cb20c42082256ada22c8ba38278ec3dca47d1dcded1
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl share-targets b6e3410c7444f9a361814189ee4d6626ac13e18e596e258e1e4d73bde5da9275
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-spawn-v1 93e07110bc168c8840f70f0fc23c711c50fa05185c659a185146482bdab3e85c
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-visits-v1 c7c2d63a52098d0b822c8764b3d46de40d8059d45344d208b166992ad3b834ed

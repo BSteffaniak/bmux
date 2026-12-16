@@ -343,6 +343,7 @@ impl Plugin for PortsPlugin {
             .provide::<dyn forward_targets::v1::ForwardTargets>()
             .provide::<dyn share_targets::v1::ShareTargets>()
             .require::<declaration::requires::share_links::v1::Client>()
+            .require::<declaration::requires::share_links_v2::v1::Client>()
             .require::<pane_runtime_state::v1::Client>()
             .require::<forward_tunnels::v1::Client>()
             .require::<declaration::requires::saved_hosts_state::v1::Client>()

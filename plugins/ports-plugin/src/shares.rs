@@ -14,7 +14,7 @@
 //! Grants are saved, and republished when the server starts; each is
 //! withdrawn from the relay when it expires. Sharing the same app again
 //! keeps its secret, so its link stays the same.
-use crate::declaration::requires::share_links;
+use crate::declaration::requires::{share_links, share_links_v2};
 use crate::registry::{Lookup, Registry};
 use bmux_connections_plugin_api::forward_targets::{ForwardRefusal, ForwardTarget};
 use bmux_connections_plugin_api::share_targets::ShareTarget;
@@ -141,15 +141,28 @@ impl Keeper {
     }
 
     async fn publish(&self, grant: &Grant) -> Result<(String, String), ShareError> {
-        match share_links::v1::Client::remote(self.host.clone())
+        // The link's slug starts with the app label alone.
+        let app = grant.app.app.to_string();
+        // A new link gets a long token; a link already handed out keeps its
+        // length, so it stays the same. Remote access that predates long
+        // tokens publishes with the relay's own length.
+        let answer = match share_links_v2::v1::Client::remote(self.host.clone())
             .publish(
                 grant.relay.clone(),
-                // The link's slug starts with the app label alone.
-                grant.app.app.to_string(),
+                app.clone(),
                 grant.secret.clone(),
+                Some(grant.token_len()),
             )
             .await
         {
+            Ok(answer) => Ok(answer),
+            Err(_) => {
+                share_links::v1::Client::remote(self.host.clone())
+                    .publish(grant.relay.clone(), app, grant.secret.clone())
+                    .await
+            }
+        };
+        match answer {
             Ok(Ok(published)) => Ok((published.slug, published.url)),
             Ok(Err(
                 share_links::ShareError::Invalid { reason }

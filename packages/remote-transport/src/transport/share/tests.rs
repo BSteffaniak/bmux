@@ -135,9 +135,39 @@ async fn published_share_reaches_its_app() {
     live.lock().unwrap().push(slug.clone());
     assert_eq!(visit(&relay, &slug, "hello").await.unwrap(), "hello");
     assert_eq!(visit(&relay, &slug, "again").await.unwrap(), "again");
-    // Publishing again (after a reconnect, say) keeps the link.
+    // Publishing again (after a reconnect, say) keeps the link, also when
+    // the scheme's own length is asked for by name.
     let (same, _) = session.publish("api", &secret).await.unwrap().unwrap();
     assert_eq!(same, slug);
+    let (named, _) = session
+        .publish_with_token_len("api", &secret, Some(super::TOKEN_LEN))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(named, slug);
+    assert_eq!(relay.len(), 1);
+
+    // A long token is another link, from the same app and secret, which
+    // publishing again with its length keeps.
+    let (long, long_url) = session
+        .publish_with_token_len("api", &secret, Some(super::LONG_TOKEN_LEN))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(long, slug);
+    assert!(long.starts_with(&slug), "the same hash, cut longer");
+    assert_eq!(super::token_len_of(&slug), super::TOKEN_LEN);
+    assert_eq!(super::token_len_of(&long), super::LONG_TOKEN_LEN);
+    assert_eq!(long_url, format!("http://{long}.share.localhost:8000/"));
+    let (again, _) = session
+        .publish_with_token_len("api", &secret, Some(super::token_len_of(&long)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again, long);
+    live.lock().unwrap().push(long.clone());
+    assert_eq!(visit(&relay, &long, "long").await.unwrap(), "long");
+    session.withdraw(&long).await.unwrap();
     assert_eq!(relay.len(), 1);
 
     session.withdraw(&slug).await.unwrap();

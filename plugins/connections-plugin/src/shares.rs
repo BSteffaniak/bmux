@@ -18,7 +18,7 @@ use crate::transport::manager::ConnectionManager;
 use bmux_connections_plugin_api::share_links::{Published, ShareError};
 use bmux_plugin_sdk::PluginHostServices;
 use bmux_remote_transport::transport::forward::{self, Refusal, Resolve, Target, Wrap};
-use bmux_remote_transport::transport::share::{HostSession, RelayAddr, SECRET_LEN};
+use bmux_remote_transport::transport::share::{HostSession, RelayAddr, SECRET_LEN, token_len_of};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -149,10 +149,18 @@ impl Shares {
             match self.connect(&relay.address).await {
                 Ok(session) => {
                     backoff = FIRST_BACKOFF;
-                    let shares: Vec<(String, [u8; SECRET_LEN])> =
-                        relay.published().values().cloned().collect();
-                    for (app, secret) in shares {
-                        if let Ok(Err(reason)) = session.publish(&app, &secret).await {
+                    // Each share again with its slug's token length: the
+                    // same links.
+                    let shares: Vec<(usize, String, [u8; SECRET_LEN])> = relay
+                        .published()
+                        .iter()
+                        .map(|(slug, (app, secret))| (token_len_of(slug), app.clone(), *secret))
+                        .collect();
+                    for (token_len, app, secret) in shares {
+                        if let Ok(Err(reason)) = session
+                            .publish_with_token_len(&app, &secret, Some(token_len))
+                            .await
+                        {
                             switchy_log::warn!(app = %app, reason = %reason, "connections.share.republish_refused");
                         }
                     }
@@ -235,12 +243,14 @@ impl Shares {
         })
     }
 
-    /// Publish `app`'s share made with `secret` on `relay`.
+    /// Publish `app`'s share made with `secret` on `relay`, its token
+    /// `token_len` characters long (`None`: the relay's own length).
     pub async fn publish(
         self: &Arc<Self>,
         relay: &str,
         app: &str,
         secret: &str,
+        token_len: Option<usize>,
     ) -> Result<Published, ShareError> {
         let address: RelayAddr =
             relay
@@ -267,7 +277,10 @@ impl Shares {
                         .clone()
                         .unwrap_or_else(|| "the relay did not answer in time".to_owned()),
                 })?;
-        match session.publish(app, &secret).await {
+        match session
+            .publish_with_token_len(app, &secret, token_len)
+            .await
+        {
             Ok(Ok((slug, url))) => {
                 relay
                     .published()

@@ -478,6 +478,19 @@ interface share-links {
     command withdraw(relay: string, slug: string) -> result<unit, share-error>;
 }
 
+// Share links whose token length the owner chooses (`share-links` keeps its
+// pinned contract). A longer token is a different link that no other host
+// can find, and that the relay keeps for this machine: a new share asks for
+// a long one, and a share already handed out asks for the length its slug
+// has, so its link stays. `token-len` none is the relay's own length; a
+// relay that predates long tokens answers with its own.
+@capability(CONNECTIONS_INVOKE)
+@access(owner-local)
+interface share-links-v2 {
+    command publish(relay: string, app: string, secret: string, token-len: u32?)
+        -> result<share-links.published, share-links.share-error>;
+}
+
 // What a share reaches on this machine, asked once per visitor stream: the
 // owner of the shares provides it.
 @capability(CONNECTIONS_FORWARD)
@@ -509,6 +522,7 @@ world connections {
     provide peer-trust-state;
     provide forward-tunnels;
     provide share-links;
+    provide share-links-v2;
     require capability bmux.commands;
     require capability bmux.permissions.write;
     require capability bmux.permissions.read;

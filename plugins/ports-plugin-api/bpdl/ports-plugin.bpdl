@@ -180,6 +180,9 @@ world ports {
     require optional connections.saved-hosts-state;
     // Public links, through a relay, when remote access is installed.
     require optional connections.share-links;
+    // Public links with long tokens (new links), when the installed remote
+    // access provides them; `share-links` otherwise.
+    require optional connections.share-links-v2;
     // Which workspace each session's tabs are in, so apps are named within
     // their workspace (`api.work`), when workspaces are installed: the
     // workspaces and their tabs, each tab's session, and when they change.

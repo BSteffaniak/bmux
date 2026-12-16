@@ -1970,6 +1970,14 @@ fn gate12_a_shared_app_is_reached_through_its_public_link() {
         "expose the app",
     );
     let first = link(&host.ok(&["ports", "share", "api", "--for", "1h"], "share the app"));
+    // A new link gets a long token (`api-<20 characters>`), one no other host can find.
+    let label = first
+        .trim_start_matches("http://")
+        .split('.')
+        .next()
+        .unwrap_or_default();
+    let token = label.strip_prefix("api-").unwrap_or_default();
+    assert_eq!(token.len(), 20, "{first}");
     let visit = relay.get(&first);
     assert!(visit.ends_with("hello through a share link"), "{visit}");
     // Sharing again keeps the link; on a relay other than bmux's, a share
