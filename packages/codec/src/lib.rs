@@ -44,7 +44,14 @@ pub use serde_adapter::flatten::{FlattenedVariantName, FlattenedVariants, split_
 #[cfg(feature = "serde")]
 pub use serde_adapter::serde_bytes_vec;
 
-#[cfg(test)]
+// The codec's own suite exercises every default format together.
+#[cfg(all(
+    test,
+    feature = "serde",
+    feature = "stable",
+    feature = "positional",
+    feature = "typed-stable"
+))]
 mod tests {
     use super::*;
     use proptest::prelude::*;

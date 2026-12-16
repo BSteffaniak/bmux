@@ -209,6 +209,10 @@ pub fn maybe_compress_bytes(
 /// # Errors
 ///
 /// Returns an error when the algorithm is unavailable or compression fails.
+#[cfg_attr(
+    not(any(feature = "compression-lz4", feature = "compression-zstd")),
+    expect(unused_variables, reason = "no algorithm is built in")
+)]
 pub fn compress_bytes(
     algorithm: CompressionAlgorithm,
     bytes: &[u8],
@@ -231,6 +235,10 @@ pub fn compress_bytes(
 /// # Errors
 ///
 /// Returns an error when the algorithm is unavailable, decompression fails, or the length mismatches.
+#[cfg_attr(
+    not(any(feature = "compression-lz4", feature = "compression-zstd")),
+    expect(unused_variables, reason = "no algorithm is built in")
+)]
 pub fn decompress_bytes(
     algorithm: CompressionAlgorithm,
     bytes: &[u8],
@@ -310,6 +318,7 @@ where
     crate::from_positional_bytes(&decompress_bytes(algorithm, bytes, expected_len)?)
 }
 
+#[cfg(any(feature = "compression-lz4", feature = "compression-zstd"))]
 pub(crate) fn validate_decompressed_len(
     bytes: Vec<u8>,
     expected_len: usize,
@@ -328,6 +337,7 @@ pub(crate) fn validate_decompressed_len(
 mod tests {
     use super::*;
 
+    #[cfg(any(feature = "compression-lz4", feature = "compression-zstd"))]
     fn repeated_payload() -> Vec<u8> {
         "bmux-codec-compression-test-payload|"
             .repeat(4096)
