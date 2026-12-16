@@ -772,9 +772,25 @@ impl StorageBackend for OwnedBackend {
     fn close(&self) -> io::Result<()> {
         self.operate(|file| {
             file.sync_all()?;
+            // Release the inode lock explicitly rather than by closing this handle:
+            // the lock belongs to the open file description, which a child forked
+            // elsewhere in the process shares until it execs, so closing alone could
+            // leave the authority locked against an immediate reopen.
+            file.unlock()?;
             self.status.store(1, Ordering::SeqCst);
             Ok(())
         })
+    }
+}
+
+impl Drop for OwnedBackend {
+    fn drop(&mut self) {
+        // As in `close`, for a backend dropped without a clean close.
+        let file = match self.file.get_mut() {
+            Ok(file) => file,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let _ = file.unlock();
     }
 }
 
@@ -4052,6 +4068,35 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{name}: {error}");
             assert_eq!(std::fs::read(&path).unwrap(), before, "{name}");
         }
+    }
+
+    /// A child forked elsewhere in the process shares the store's open file
+    /// description until it execs; closing must still release the authority.
+    #[cfg(all(unix, not(feature = "simulator")))]
+    #[test]
+    fn close_releases_the_authority_while_a_forked_child_awaits_exec() {
+        use std::os::unix::process::CommandExt as _;
+
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = root.path().join("authority");
+        let store = OwnedVoteStore::create(&path, "cluster").unwrap();
+        let mut command = std::process::Command::new("true");
+        // SAFETY: the hook only sleeps, which is async-signal-safe in the child.
+        unsafe {
+            command.pre_exec(|| {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                Ok(())
+            });
+        }
+        let child = std::thread::spawn(move || command.status().unwrap());
+        // Let the child fork; it then holds the store's descriptor until its exec.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        store.close().unwrap();
+        OwnedVoteStore::open(&path, "cluster")
+            .unwrap()
+            .close()
+            .unwrap();
+        assert!(child.join().unwrap().success());
     }
 
     #[test]

@@ -102,8 +102,19 @@ thread_local! {
 
 struct MutationLease {
     _local: StoreLockGuard,
-    _file: Option<File>,
+    file: Option<File>,
     root: Option<PathBuf>,
+}
+
+impl Drop for MutationLease {
+    fn drop(&mut self) {
+        // Release the file lock explicitly rather than by closing the file: the
+        // lock belongs to the open file description, which a child forked elsewhere
+        // in the process shares until it execs.
+        if let Some(file) = &self.file {
+            let _ = file.unlock();
+        }
+    }
 }
 
 pub struct MutationGuard {
@@ -128,7 +139,7 @@ pub fn mutation_at(root: Option<&Path>) -> Result<MutationGuard, String> {
     };
     let lease = Rc::new(MutationLease {
         _local: local,
-        _file: file,
+        file,
         root: root.map(Path::to_path_buf),
     });
     ACTIVE.with(|active| *active.borrow_mut() = Rc::downgrade(&lease));

@@ -111,7 +111,17 @@ struct Owner {
     // lock, and a rename can never create a second admission authority. The
     // marker sits in an owner-private directory and staging never unlinks it,
     // so only the owning user could detach the lock from the directory.
-    _marker: File,
+    marker: File,
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        // Release the lock explicitly rather than by closing the marker: the lock
+        // belongs to the open file description, which a child forked elsewhere in
+        // the process shares until it execs, so closing alone could leave the
+        // directory locked against an immediate reopen.
+        let _ = self.marker.unlock();
+    }
 }
 
 impl StagingDirectory {
@@ -188,10 +198,7 @@ fn lock_directory(path: &Path) -> io::Result<(StagingDirectory, bool)> {
         Err(error) => return Err(error),
     };
     Ok((
-        StagingDirectory(Arc::new(Owner {
-            directory,
-            _marker: marker,
-        })),
+        StagingDirectory(Arc::new(Owner { directory, marker })),
         created,
     ))
 }
