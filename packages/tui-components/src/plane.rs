@@ -101,7 +101,8 @@ pub use arrange::{
 };
 pub use camera::{
     ContentThresholds, DetailLevel, DetailThresholds, FitMargin, NavigationScoring, PlaneCamera,
-    PlaneConfig, PlaneMotion, PlaneState, ScreenSize, ZoomLimits, visual_distance_squared,
+    PlaneConfig, PlaneMotion, PlaneState, ScreenSize, VisibleItem, ZoomLimits,
+    visual_distance_squared,
 };
 pub use clusters::{ClusterItems, ClusterStyle, ClusterSummary};
 pub use connectors::{
@@ -111,7 +112,7 @@ pub use connectors::{
 pub use editing::{
     EditOutcome, EditResponse, ItemPorts, PlaneEditor, PlaneEditorConfig, PlaneEditorStyles, Port,
 };
-pub use geometry::{Heading, ItemId, WorldBounds, WorldRect};
+pub use geometry::{Heading, ItemId, WorldBounds, WorldRect, WorldTransform};
 pub use index::{PlaneIndex, PlaneQueryStats};
 pub use input::{
     ExpandedItem, PlaneController, PlaneGesture, PlaneInputConfig, PlaneInputContext, PlaneOutcome,
@@ -158,3 +159,7 @@ mod live_tests;
 
 #[cfg(test)]
 mod source_tests;
+
+#[cfg(test)]
+mod rebase_tests;
+

@@ -43,7 +43,7 @@ use bmux_tui::style::{Color, Easing};
 use bmux_tui::text::Line;
 
 use super::connectors::ItemBounds;
-use super::geometry::{ItemId, WorldRect};
+use super::geometry::{ItemId, WorldRect, WorldTransform};
 use super::index::PlaneIndex;
 use super::items::{CardInterior, PlaneItem, PlaneItems};
 use super::live::ItemContent;
@@ -224,6 +224,20 @@ impl ItemTransitions {
                 self.tracks.remove(id);
             }
             self.order.retain(|id| !gone.contains(id));
+        }
+    }
+
+    /// Re-express every rectangle (where each item moves from and to) through `map`, with the
+    /// [`PlaneState::rebase`](super::PlaneState::rebase) of the same transform, so motions under
+    /// way carry on along the mapped path. Retarget with indexes in the new coordinates
+    /// afterwards.
+    pub fn rebase(&mut self, map: &WorldTransform) {
+        if !map.is_valid() {
+            return;
+        }
+        for track in self.tracks.values_mut() {
+            track.from = map.apply_rect(&track.from);
+            track.to = map.apply_rect(&track.to);
         }
     }
 

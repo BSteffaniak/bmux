@@ -13,7 +13,7 @@ use bmux_tui::paint::PaintCx;
 use bmux_tui::style::Style;
 
 use super::camera::{PlaneCamera, PlaneState};
-use super::geometry::{Heading, ItemId, WorldBounds};
+use super::geometry::{Heading, ItemId, WorldBounds, WorldTransform};
 use super::index::PlaneIndex;
 use super::overview::OverviewLayout;
 
@@ -395,6 +395,16 @@ impl PlaneController {
     #[must_use]
     pub const fn frame_scheduled(&self) -> bool {
         self.frame_scheduled
+    }
+
+    /// Re-express the press in progress through `map`, with the [`PlaneState::rebase`] of the
+    /// same transform, so a drag under way carries on along the mapped path.
+    pub fn rebase(&mut self, map: &WorldTransform) {
+        if let Some(gesture) = self.gesture.as_mut()
+            && map.is_valid()
+        {
+            gesture.camera = gesture.camera.mapped(map);
+        }
     }
 
     /// Drop the gesture and the hovered item (after the items changed, as bdag does when a new

@@ -1,4 +1,5 @@
-//! World-space geometry of a plane: item identities, rectangles and bounds.
+//! World-space geometry of a plane: item identities, rectangles, bounds and transforms between
+//! world coordinate systems.
 
 /// A stable, caller-owned identity of an item on a plane.
 ///
@@ -8,6 +9,110 @@
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub struct ItemId(pub u64);
+
+/// A uniform scale and a translation between two world coordinate systems: a point `p` maps
+/// to `p × scale + (dx, dy)`.
+///
+/// It re-expresses world coordinates without changing what is drawn: a plane's camera, its
+/// target and anything in flight map through one with [`PlaneState::rebase`](super::PlaneState::rebase),
+/// and a [`FrameStack`](super::FrameStack) places each frame inside its parent with one (frame
+/// coordinates to parent coordinates). Zooms (cells per world unit) divide by the scale.
+///
+/// Points map with one fused multiply-add per coordinate, so mapping is deterministic.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldTransform {
+    /// World units of the target system per unit of the source system (positive).
+    pub scale: f64,
+    /// Horizontal translation, in target units.
+    pub dx: f64,
+    /// Vertical translation, in target units.
+    pub dy: f64,
+}
+
+impl WorldTransform {
+    /// The identity.
+    pub const IDENTITY: Self = Self {
+        scale: 1.0,
+        dx: 0.0,
+        dy: 0.0,
+    };
+
+    /// `p × scale + (dx, dy)`.
+    #[must_use]
+    pub const fn new(scale: f64, dx: f64, dy: f64) -> Self {
+        Self { scale, dx, dy }
+    }
+
+    /// The transform that places a system whose content spans `natural` (width, height, from
+    /// its origin) into `slot`: the origin lands on the slot's corner and the content is
+    /// scaled to the slot's width. A slot of another aspect than `natural` keeps the width's
+    /// scale; a zero natural width scales by 1.
+    #[must_use]
+    pub fn placing(slot: &WorldRect, natural_width: f64) -> Self {
+        let scale = if natural_width > 0.0 {
+            slot.width / natural_width
+        } else {
+            1.0
+        };
+        Self::new(scale, slot.x, slot.y)
+    }
+
+    /// The point `(x, y)` mapped.
+    #[must_use]
+    pub const fn apply(&self, x: f64, y: f64) -> (f64, f64) {
+        (
+            x.mul_add(self.scale, self.dx),
+            y.mul_add(self.scale, self.dy),
+        )
+    }
+
+    /// `rect` mapped (its corner mapped, its size scaled).
+    #[must_use]
+    pub fn apply_rect(&self, rect: &WorldRect) -> WorldRect {
+        let (x, y) = self.apply(rect.x, rect.y);
+        WorldRect::new(x, y, rect.width * self.scale, rect.height * self.scale)
+    }
+
+    /// The point `(x, y)` of the target system mapped back: `((x − dx) / scale, (y − dy) /
+    /// scale)`.
+    #[must_use]
+    pub fn apply_inverse(&self, x: f64, y: f64) -> (f64, f64) {
+        ((x - self.dx) / self.scale, (y - self.dy) / self.scale)
+    }
+
+    /// The inverse transform.
+    #[must_use]
+    pub fn inverse(&self) -> Self {
+        Self::new(
+            1.0 / self.scale,
+            -self.dx / self.scale,
+            -self.dy / self.scale,
+        )
+    }
+
+    /// This transform followed by `outer`: a point maps through `self`, then through `outer`.
+    #[must_use]
+    pub fn then(&self, outer: &Self) -> Self {
+        Self::new(
+            self.scale * outer.scale,
+            self.dx.mul_add(outer.scale, outer.dx),
+            self.dy.mul_add(outer.scale, outer.dy),
+        )
+    }
+
+    /// Whether the scale is finite and positive and the translation finite.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.scale.is_finite() && self.scale > 0.0 && self.dx.is_finite() && self.dy.is_finite()
+    }
+}
+
+impl Default for WorldTransform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
 
 /// An item's rectangle in world coordinates (one unit is one cell at zoom 1): its top-left
 /// corner and its size.

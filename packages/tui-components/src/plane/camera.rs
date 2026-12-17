@@ -11,7 +11,7 @@ use bmux_tui::clock::PresentationClock;
 use bmux_tui::geometry::Rect;
 use bmux_tui::projection::{Projection, ProjectionError};
 
-use super::geometry::{Heading, ItemId, WorldBounds, WorldRect};
+use super::geometry::{Heading, ItemId, WorldBounds, WorldRect, WorldTransform};
 use super::index::PlaneIndex;
 
 /// Where a camera looks: the world point drawn at the viewport's center, and the zoom.
@@ -32,6 +32,93 @@ impl PlaneCamera {
     pub const fn new(x: f64, y: f64, zoom: f64) -> Self {
         Self { x, y, zoom }
     }
+}
+
+impl PlaneCamera {
+    /// This camera re-expressed through `map`: its world point mapped, its zoom divided by the
+    /// scale, so it draws the mapped world exactly as it drew the original one.
+    #[must_use]
+    pub fn mapped(self, map: &WorldTransform) -> Self {
+        let (x, y) = map.apply(self.x, self.y);
+        Self::new(x, y, self.zoom / map.scale)
+    }
+
+    /// Screen → world for this camera drawn in `viewport`, with the formula of
+    /// [`PlaneState::to_world`].
+    #[must_use]
+    pub fn to_world(self, viewport: Rect, sx: f64, sy: f64) -> (f64, f64) {
+        let (cx, cy) = viewport_center(viewport);
+        (
+            (sx - cx) / self.zoom + self.x,
+            (sy - cy) / self.zoom + self.y,
+        )
+    }
+
+    /// World → screen for this camera drawn in `viewport`, with the formula of
+    /// [`PlaneState::to_screen`].
+    #[must_use]
+    pub fn to_screen(self, viewport: Rect, wx: f64, wy: f64) -> (f64, f64) {
+        let (cx, cy) = viewport_center(viewport);
+        (
+            (wx - self.x).mul_add(self.zoom, cx),
+            (wy - self.y).mul_add(self.zoom, cy),
+        )
+    }
+
+    /// The world region this camera shows in `viewport` (as [`PlaneState::visible_world`]
+    /// computes it for the drawn camera).
+    #[must_use]
+    pub fn visible_world(self, viewport: Rect) -> WorldBounds {
+        let (min_x, min_y) = self.to_world(viewport, f64::from(viewport.x), f64::from(viewport.y));
+        let (max_x, max_y) = self.to_world(
+            viewport,
+            f64::from(viewport.right()),
+            f64::from(viewport.bottom()),
+        );
+        WorldBounds {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        }
+    }
+
+    /// The camera at which `rect` fills `viewport` exactly: centered on the rectangle, at the
+    /// largest zoom that shows it whole (`min(columns / width, rows / height)`). A rectangle of
+    /// the viewport's aspect maps onto it edge to edge. The zoom is not clamped to any limits;
+    /// an empty viewport or rectangle keeps zoom 1.
+    #[must_use]
+    pub fn filling(rect: &WorldRect, viewport: Rect) -> Self {
+        let (x, y) = rect.center();
+        let (columns, rows) = (f64::from(viewport.width), f64::from(viewport.height));
+        let zoom = if rect.width > 0.0 && rect.height > 0.0 && columns > 0.0 && rows > 0.0 {
+            (columns / rect.width).min(rows / rect.height)
+        } else {
+            1.0
+        };
+        Self::new(x, y, zoom)
+    }
+}
+
+/// The center of `viewport` in cells.
+fn viewport_center(viewport: Rect) -> (f64, f64) {
+    (
+        f64::from(viewport.x) + f64::from(viewport.width) / 2.0,
+        f64::from(viewport.y) + f64::from(viewport.height) / 2.0,
+    )
+}
+
+/// An item visible from a camera (see [`PlaneState::visible_from`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VisibleItem {
+    /// The item.
+    pub id: ItemId,
+    /// Its world rectangle.
+    pub rect: WorldRect,
+    /// Its size on screen from that camera, in cells.
+    pub size: ScreenSize,
+    /// Its detail level from that camera ([`DetailThresholds::level`]).
+    pub level: DetailLevel,
 }
 
 impl Default for PlaneCamera {
@@ -406,6 +493,15 @@ struct Anchor {
     offset: (f64, f64),
 }
 
+impl Anchor {
+    const fn mapped(self, map: &WorldTransform) -> Self {
+        Self {
+            world: map.apply(self.world.0, self.world.1),
+            offset: self.offset,
+        }
+    }
+}
+
 /// Squared visual distance between `point` and `(cx, cy)`, with vertical offsets multiplied by
 /// `row_aspect` (terminal rows are taller than columns are wide).
 #[must_use]
@@ -420,6 +516,25 @@ pub fn visual_distance_squared(point: (f64, f64), cx: f64, cy: f64, row_aspect: 
 /// The viewport is layout write-back (set it with [`Self::set_viewport`] each frame before
 /// using screen coordinates) and the last step time is transient; neither is serialized.
 /// Everything else round-trips through serde.
+///
+/// # Re-expressing the world
+///
+/// [`Self::rebase`] maps the drawn camera, the target, a zoom's fixed point and the lock through
+/// a [`WorldTransform`] together, so the plane draws exactly what it drew before and a motion in
+/// flight carries on along the mapped path: the easing (log-zoom and position each moved a
+/// fraction of the remaining way, or a zoom about a fixed point) commutes with a uniform scale
+/// plus translation, up to floating-point rounding. [`FrameStack`](super::FrameStack) uses it
+/// to move the camera between nested frames without anything visibly moving.
+///
+/// # Lock
+///
+/// [`Self::lock`] flies to the camera at which a world rectangle fills the viewport exactly
+/// ([`PlaneCamera::filling`]) and then keeps it there: [`Self::set_viewport`] with another size
+/// re-places the camera exactly at once (no animation) when it has arrived, or re-aims the
+/// flight while it is under way, and [`Self::set_lock_rect`] follows a rectangle that moves or
+/// changes size the same way. Manual camera changes (pan, zoom, drag, jumps, framing, focusing,
+/// revealing, setting the camera or target) release the lock. A locked camera's zoom is not
+/// clamped to [`ZoomLimits`]: the fill is exact.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaneState {
@@ -428,6 +543,8 @@ pub struct PlaneState {
     camera: PlaneCamera,
     target: PlaneCamera,
     anchor: Option<Anchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lock: Option<WorldRect>,
     #[serde(skip)]
     last_step: Option<Instant>,
     #[serde(skip)]
@@ -449,6 +566,7 @@ impl PlaneState {
             camera: PlaneCamera::default(),
             target: PlaneCamera::default(),
             anchor: None,
+            lock: None,
             last_step: None,
             viewport: Rect::default(),
         }
@@ -467,8 +585,10 @@ impl PlaneState {
     }
 
     /// Head for `target` (zoom clamped to the limits) from wherever the camera is drawn.
+    /// Releases the lock.
     pub const fn set_target(&mut self, target: PlaneCamera) {
         self.anchor = None;
+        self.lock = None;
         self.target = PlaneCamera {
             zoom: self.config.zoom.clamp(target.zoom),
             ..target
@@ -476,7 +596,7 @@ impl PlaneState {
     }
 
     /// Put the drawn camera and the target at `camera` at once (zoom clamped), for example to
-    /// restore a saved view.
+    /// restore a saved view. Releases the lock.
     pub const fn set_camera(&mut self, camera: PlaneCamera) {
         self.set_target(camera);
         self.settle();
@@ -489,8 +609,15 @@ impl PlaneState {
     }
 
     /// Record the viewport the plane is drawn in (layout write-back).
-    pub const fn set_viewport(&mut self, viewport: Rect) {
+    ///
+    /// While locked ([`Self::lock`]), a changed viewport re-derives the fill camera: a camera
+    /// that has arrived is placed there exactly at once, one still flying heads there instead.
+    pub fn set_viewport(&mut self, viewport: Rect) {
+        let changed = viewport != self.viewport;
         self.viewport = viewport;
+        if changed && let Some(rect) = self.lock {
+            self.follow_lock(rect);
+        }
     }
 
     /// Viewport center in cells.
@@ -642,7 +769,9 @@ impl PlaneState {
     }
 
     /// Move the camera (at its zoom, without animating) so `world` is drawn at `screen`.
+    /// Releases the lock.
     pub fn place(&mut self, world: (f64, f64), screen: (f64, f64)) {
+        self.lock = None;
         let (cx, cy) = self.center();
         let zoom = self.camera.zoom;
         self.camera = PlaneCamera {
@@ -654,7 +783,7 @@ impl PlaneState {
         self.anchor = None;
     }
 
-    /// Jump straight to the target.
+    /// Jump straight to the target (a lock stays, now engaged).
     pub const fn settle(&mut self) {
         self.camera = self.target;
         self.anchor = None;
@@ -667,7 +796,10 @@ impl PlaneState {
     /// The point is taken as the *target* camera sees it, so repeated zooms compose even
     /// mid-animation. When the drawn camera shows the same world point there (within half a
     /// cell), the animation keeps it fixed throughout, so the motion is a pure zoom.
+    ///
+    /// Releases the lock.
     pub fn zoom_by(&mut self, factor: f64, at: Option<(f64, f64)>) {
+        self.lock = None;
         let zoom = self.config.zoom.clamp(self.target.zoom * factor);
         let (cx, cy) = self.center();
         let (sx, sy) = at.unwrap_or((cx, cy));
@@ -709,9 +841,10 @@ impl PlaneState {
         self.zoom_by(factor, at);
     }
 
-    /// Pan the target by screen cells.
+    /// Pan the target by screen cells. Releases the lock.
     pub fn pan_by(&mut self, dx: f64, dy: f64) {
         self.anchor = None;
+        self.lock = None;
         self.target.x += dx / self.target.zoom;
         self.target.y += dy / self.target.zoom;
     }
@@ -733,16 +866,20 @@ impl PlaneState {
 
     /// Pan immediately while dragging: the drawn camera is `from` (the camera when the drag
     /// started) moved by the pointer's travel `(dx, dy)` in cells, and becomes the target.
+    /// Releases the lock.
     pub const fn drag_to(&mut self, from: PlaneCamera, dx: f64, dy: f64) {
         self.anchor = None;
+        self.lock = None;
         self.camera.x = from.x - dx / from.zoom;
         self.camera.y = from.y - dy / from.zoom;
         self.camera.zoom = from.zoom;
         self.target = self.camera;
     }
 
-    /// Center the camera on `world` at once, at the target zoom (an overview jump).
+    /// Center the camera on `world` at once, at the target zoom (an overview jump). Releases
+    /// the lock.
     pub const fn jump_to(&mut self, world: (f64, f64)) {
+        self.lock = None;
         self.target.x = world.0;
         self.target.y = world.1;
         self.settle();
@@ -760,9 +897,10 @@ impl PlaneState {
             .clamp(self.config.zoom.min, self.config.fit_max_zoom)
     }
 
-    /// Head for a camera that shows `bounds` whole.
+    /// Head for a camera that shows `bounds` whole. Releases the lock.
     pub fn frame(&mut self, bounds: WorldBounds) {
         self.anchor = None;
+        self.lock = None;
         let (x, y) = bounds.center();
         self.target = PlaneCamera {
             x,
@@ -784,10 +922,12 @@ impl PlaneState {
         self.frame_rects(ids.into_iter().filter_map(|id| index.rect(id)));
     }
 
-    /// Head for a camera centered on `rect` at `zoom` (or the target zoom), clamped.
+    /// Head for a camera centered on `rect` at `zoom` (or the target zoom), clamped. Releases
+    /// the lock.
     pub fn focus(&mut self, rect: &WorldRect, zoom: Option<f64>) {
         let (x, y) = rect.center();
         self.anchor = None;
+        self.lock = None;
         self.target = PlaneCamera {
             x,
             y,
@@ -795,7 +935,8 @@ impl PlaneState {
         };
     }
 
-    /// Pan the target just enough to bring `rect` inside the viewport with the reveal margin.
+    /// Pan the target just enough to bring `rect` inside the viewport with the reveal margin
+    /// (releasing the lock when it pans).
     ///
     /// A rectangle wider (or taller) than the viewport less its margins is aligned to the left
     /// (or top) edge.
@@ -823,9 +964,148 @@ impl PlaneState {
         }
         if dx != 0.0 || dy != 0.0 {
             self.anchor = None;
+            self.lock = None;
             self.target.x += dx;
             self.target.y += dy;
         }
+    }
+
+    /// Re-express the world through `map`: the drawn camera, the target, the fixed point of a
+    /// zoom in flight and the locked rectangle all map together, so nothing drawn moves and a
+    /// motion in flight continues along the mapped path. Zooms are not clamped to the limits
+    /// here (they apply to the next manual zoom). An invalid `map` (see
+    /// [`WorldTransform::is_valid`]) is ignored.
+    ///
+    /// Map anything else that holds world coordinates through the same transform at the same
+    /// time: a [`PlaneController`](super::PlaneController)'s gesture
+    /// ([`PlaneController::rebase`](super::PlaneController::rebase)), an
+    /// [`ItemTransitions`](super::ItemTransitions) ([`ItemTransitions::rebase`](super::ItemTransitions::rebase)),
+    /// and the caller's own world rectangles.
+    pub fn rebase(&mut self, map: &WorldTransform) {
+        if !map.is_valid() {
+            return;
+        }
+        self.camera = self.camera.mapped(map);
+        self.target = self.target.mapped(map);
+        self.anchor = self.anchor.map(|anchor| anchor.mapped(map));
+        self.lock = self.lock.map(|rect| map.apply_rect(&rect));
+    }
+
+    /// The camera at which `rect` fills the viewport exactly ([`PlaneCamera::filling`]).
+    #[must_use]
+    pub fn fill_camera(&self, rect: &WorldRect) -> PlaneCamera {
+        PlaneCamera::filling(rect, self.viewport)
+    }
+
+    /// Fly to `target` (zoom not clamped), as a zoom about the world point that the drawn and
+    /// the target camera draw at the same screen point when that point lies inside the
+    /// viewport (so whatever lies between stays on screen throughout), else as a plain eased
+    /// move. Keeps the lock; [`Self::set_target`] releases it.
+    pub fn fly_to(&mut self, target: PlaneCamera) {
+        self.target = target;
+        self.anchor = self.fixed_point();
+    }
+
+    /// The point the drawn and target cameras draw at the same screen point, as an anchor,
+    /// when the zooms differ and it lies inside the viewport.
+    fn fixed_point(&self) -> Option<Anchor> {
+        let (c, t) = (self.camera, self.target);
+        let ratio = libm::log(c.zoom / t.zoom);
+        if !ratio.is_finite() || ratio.abs() < 1e-6 {
+            return None;
+        }
+        let world = (
+            c.x.mul_add(c.zoom, -t.x * t.zoom) / (c.zoom - t.zoom),
+            c.y.mul_add(c.zoom, -t.y * t.zoom) / (c.zoom - t.zoom),
+        );
+        let offset = ((world.0 - c.x) * c.zoom, (world.1 - c.y) * c.zoom);
+        let (half_w, half_h) = (
+            f64::from(self.viewport.width) / 2.0,
+            f64::from(self.viewport.height) / 2.0,
+        );
+        let inside = offset.0.is_finite()
+            && offset.1.is_finite()
+            && offset.0.abs() <= half_w
+            && offset.1.abs() <= half_h;
+        inside.then_some(Anchor { world, offset })
+    }
+
+    /// Fly to the camera at which `rect` fills the viewport exactly and lock there (see the
+    /// [lock](Self#lock)). The flight is [`Self::fly_to`]'s; once it arrives the lock is engaged.
+    pub fn lock(&mut self, rect: WorldRect) {
+        self.lock = Some(rect);
+        let target = self.fill_camera(&rect);
+        self.fly_to(target);
+    }
+
+    /// Move the locked rectangle to `rect` (a rectangle that morphs or moves): an engaged lock
+    /// re-places the camera exactly at once, a flight re-aims. Returns whether the plane was
+    /// locked; when it was not, nothing changes.
+    pub fn set_lock_rect(&mut self, rect: WorldRect) -> bool {
+        if self.lock.is_none() {
+            return false;
+        }
+        self.lock = Some(rect);
+        self.follow_lock(rect);
+        true
+    }
+
+    /// Re-derive the fill camera of the locked `rect`: exactly at once when the camera has
+    /// arrived, as a new flight target when it has not.
+    fn follow_lock(&mut self, rect: WorldRect) {
+        let target = self.fill_camera(&rect);
+        if self.is_animating() {
+            self.fly_to(target);
+        } else {
+            self.target = target;
+            self.camera = target;
+            self.anchor = None;
+        }
+    }
+
+    /// Release the lock, leaving the camera and any flight as they are.
+    pub const fn unlock(&mut self) {
+        self.lock = None;
+    }
+
+    /// The locked rectangle, while locked (flying there or arrived).
+    #[must_use]
+    pub const fn locked(&self) -> Option<WorldRect> {
+        self.lock
+    }
+
+    /// Whether the plane is locked and the camera has arrived: the rectangle fills the
+    /// viewport exactly.
+    #[must_use]
+    pub fn is_lock_engaged(&self) -> bool {
+        self.lock.is_some() && !self.is_animating()
+    }
+
+    /// The items visible from `camera` drawn in `viewport`, in index order, with their
+    /// on-screen sizes and detail levels, without changing anything: for example what a flight
+    /// will show when it lands ([`Self::target`]), to prepare it before it arrives. Uses this
+    /// state's [`DetailThresholds`].
+    #[must_use]
+    pub fn visible_from(
+        &self,
+        index: &PlaneIndex,
+        camera: PlaneCamera,
+        viewport: Rect,
+    ) -> Vec<VisibleItem> {
+        let mut found = Vec::new();
+        index.query_into(camera.visible_world(viewport), &mut found);
+        found
+            .into_iter()
+            .map(|(id, rect)| VisibleItem {
+                id,
+                rect,
+                size: ScreenSize::new(rect.width * camera.zoom, rect.height * camera.zoom),
+                level: self
+                    .config
+                    .detail
+                    .level(rect.width, rect.height, camera.zoom),
+            })
+            .collect()
     }
 
     /// The best item to move to from `from` toward `heading`, scored by
