@@ -4,6 +4,10 @@
 //! ([`PtyWriter::lock`]). The input task lends the writer for a whole input
 //! ([`PtyWriter::lend`]) so it can await each authority re-check between
 //! partial writes while no reply interleaves with the input's bytes.
+//!
+//! Both wait, and a write waits for the program to read: only blocking
+//! threads may take or use the writer, never an executor worker. The loan is
+//! owned, so it can move onto a blocking job and back between writes.
 use std::io::{self, Write};
 use std::ops::{Deref, DerefMut};
 use switchy_thread::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -62,9 +66,12 @@ impl PtyWriter {
     ///
     /// # Errors
     /// Fails when a holder panicked.
-    pub(crate) fn lend(&self) -> Result<Lent<'_>, Poisoned> {
+    pub(crate) fn lend(self: &Arc<Self>) -> Result<Lent, Poisoned> {
         let writer = self.present()?.take();
-        Ok(Lent { writer, home: self })
+        Ok(Lent {
+            writer,
+            home: Arc::clone(self),
+        })
     }
 }
 
@@ -86,25 +93,25 @@ impl DerefMut for WriterGuard<'_> {
 
 /// The writer, lent to one input until this drops (even when the input's
 /// task is cancelled mid-write).
-pub(crate) struct Lent<'a> {
+pub(crate) struct Lent {
     writer: Option<Inner>,
-    home: &'a PtyWriter,
+    home: Arc<PtyWriter>,
 }
 
-impl Deref for Lent<'_> {
+impl Deref for Lent {
     type Target = Inner;
     fn deref(&self) -> &Inner {
         self.writer.as_ref().expect("a lent PTY writer is present")
     }
 }
 
-impl DerefMut for Lent<'_> {
+impl DerefMut for Lent {
     fn deref_mut(&mut self) -> &mut Inner {
         self.writer.as_mut().expect("a lent PTY writer is present")
     }
 }
 
-impl Drop for Lent<'_> {
+impl Drop for Lent {
     fn drop(&mut self) {
         let mut slot = self
             .home

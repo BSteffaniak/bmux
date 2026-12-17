@@ -1,0 +1,568 @@
+//! Delivering queued input to a pane's terminal without holding an executor.
+//!
+//! A write to a terminal waits until its program reads, and a program that
+//! stops reading (stuck, stopped, or busy for good) holds it forever. So the
+//! writer is taken, and each piece of an input written, on the blocking pool:
+//! a pane that does not read holds its own input, never an executor worker.
+//!
+//! A delivery that writes nothing for [`STALL`] is *stalled*: the pane is not
+//! reading. Whoever waits on it learns so then, not when (if ever) the program
+//! reads again. The write itself carries on, and the pane takes input again
+//! once it completes. Until then [`Inputs`] answers new input that someone
+//! waits on at once (it is not delivered), so a requester never queues behind
+//! a program that does not read, and keeps input nobody waits on, in order,
+//! for when it does.
+use std::collections::VecDeque;
+use std::future::Future;
+use std::io::{self, Write};
+use std::pin::Pin;
+use std::time::Duration;
+use switchy_thread::sync::Arc;
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+
+use super::input_authority::{InputAuthority, WriteReceiptSender};
+use super::pty_writer::{Lent, PtyWriter};
+
+/// The answer to input sent while its pane is not reading.
+const NOT_READING: &str = "the pane is not reading its input; input not delivered";
+/// The answer to the input whose delivery stalled.
+const STALLED: &str =
+    "the pane stopped reading its input; delivery unconfirmed (do not replay)";
+
+/// How long a delivery may write nothing before its pane counts as not reading.
+pub(crate) const STALL: Duration = Duration::from_secs(2);
+
+/// The most one blocking write takes, so a slow reader's progress shows between pieces.
+const PIECE: usize = 1024;
+
+type Pending = Pin<Box<dyn Future<Output = io::Result<()>> + Send>>;
+
+/// One input on its way to a pane's terminal.
+pub(crate) struct Delivery {
+    pending: Pending,
+    written: Arc<AtomicU64>,
+}
+
+impl Delivery {
+    /// Start delivering `bytes`. With an `authority`, it is checked once the
+    /// writer is held and again before each later piece, never retrying an
+    /// uncertain write. Once every byte is written the input is delivered: a
+    /// check after the last write could only misreport delivered input as
+    /// failed (the program may already have read it and exited, ending the
+    /// authority).
+    pub(crate) fn start(
+        writer: &Arc<PtyWriter>,
+        authority: Option<InputAuthority>,
+        bytes: Vec<u8>,
+    ) -> Self {
+        let written = Arc::new(AtomicU64::new(0));
+        let pending = Box::pin(deliver(
+            Arc::clone(writer),
+            authority,
+            bytes,
+            Arc::clone(&written),
+        ));
+        Self { pending, written }
+    }
+
+    /// Wait while the delivery makes progress: its result, or `None` once a
+    /// whole [`STALL`] passes without a byte written. A stalled delivery
+    /// carries on; [`Self::finish`] waits for the rest.
+    pub(crate) async fn until_stalled(&mut self) -> Option<io::Result<()>> {
+        let mut seen = self.written.load(Ordering::SeqCst);
+        loop {
+            // `inject_yields` cannot see inside `select!`: yield here by hand.
+            switchy_async::task::yield_now().await;
+            switchy_async::select! {
+                result = &mut self.pending => return Some(result),
+                () = bmux_plugin_sdk::rt::time::sleep(STALL) => {
+                    let now = self.written.load(Ordering::SeqCst);
+                    if now == seen {
+                        return None;
+                    }
+                    seen = now;
+                }
+            }
+        }
+    }
+
+    /// Wait for a stalled delivery to end, however long its program takes to read.
+    pub(crate) async fn finish(&mut self) -> io::Result<()> {
+        (&mut self.pending).await
+    }
+}
+
+/// One input for a pane's terminal.
+pub(crate) struct Input {
+    pub(crate) bytes: Vec<u8>,
+    /// Checked before each write; `None` for the server's own local input.
+    pub(crate) authority: Option<InputAuthority>,
+    /// Who waits for the input's outcome.
+    pub(crate) answer: Option<WriteReceiptSender>,
+    /// The process-wide write slot the input holds until it is written.
+    pub(crate) _permit: Option<switchy_async::sync::OwnedSemaphorePermit>,
+}
+
+impl Input {
+    fn answer(&mut self, result: Result<(), String>) {
+        if let Some(answer) = self.answer.take() {
+            let _ = answer.send(result);
+        }
+    }
+}
+
+/// A pane's inputs, delivered in order, one at a time.
+pub(crate) struct Inputs {
+    writer: Arc<PtyWriter>,
+    /// The delivery its program stopped reading, with its input (already answered).
+    stalled: Option<(Delivery, Input)>,
+    /// Inputs nobody waits on, kept for when the program reads again.
+    backlog: VecDeque<Input>,
+}
+
+impl Inputs {
+    pub(crate) fn new(writer: Arc<PtyWriter>) -> Self {
+        Self {
+            writer,
+            stalled: None,
+            backlog: VecDeque::new(),
+        }
+    }
+
+    /// Whether a delivery is waiting for the program to read.
+    pub(crate) const fn stalled(&self) -> bool {
+        self.stalled.is_some()
+    }
+
+    /// Deliver `input` (its answer says how that went), or, while a delivery
+    /// is stalled, answer it at once or keep it for later.
+    ///
+    /// `retired` says whether the terminal no longer takes authorized input.
+    ///
+    /// # Errors
+    /// The server's own local input failed to write: the terminal is broken.
+    pub(crate) async fn offer(
+        &mut self,
+        mut input: Input,
+        retired: &(dyn Fn() -> bool + Send + Sync),
+    ) -> io::Result<()> {
+        if self.stalled.is_some() {
+            if input.answer.is_some() {
+                input.answer(Err(NOT_READING.to_owned()));
+            } else {
+                self.backlog.push_back(input);
+            }
+            return Ok(());
+        }
+        self.deliver(input, retired).await
+    }
+
+    async fn deliver(
+        &mut self,
+        mut input: Input,
+        retired: &(dyn Fn() -> bool + Send + Sync),
+    ) -> io::Result<()> {
+        if input.authority.is_some() && retired() {
+            input.answer(Err("PTY input target retired".to_owned()));
+            return Ok(());
+        }
+        let mut delivery = Delivery::start(
+            &self.writer,
+            input.authority.clone(),
+            std::mem::take(&mut input.bytes),
+        );
+        let Some(result) = delivery.until_stalled().await else {
+            input.answer(Err(STALLED.to_owned()));
+            self.stalled = Some((delivery, input));
+            return Ok(());
+        };
+        Self::settle(input, result)
+    }
+
+    fn settle(mut input: Input, result: io::Result<()>) -> io::Result<()> {
+        let local = input.authority.is_none();
+        match result {
+            Ok(()) => {
+                input.answer(Ok(()));
+                Ok(())
+            }
+            Err(error) => {
+                input.answer(Err(format!(
+                    "PTY input write failed ({error}); do not replay"
+                )));
+                if local { Err(error) } else { Ok(()) }
+            }
+        }
+    }
+
+    /// Wait for the stalled delivery to end. Only while [`Self::stalled`].
+    pub(crate) async fn unstalled(&mut self) -> io::Result<()> {
+        match &mut self.stalled {
+            Some((delivery, _)) => delivery.finish().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// The stalled delivery ended with `result`: settle it, then deliver what
+    /// waited behind it, until the program stops reading again.
+    ///
+    /// # Errors
+    /// As [`Self::offer`].
+    pub(crate) async fn resume(
+        &mut self,
+        result: io::Result<()>,
+        retired: &(dyn Fn() -> bool + Send + Sync),
+    ) -> io::Result<()> {
+        if let Some((_, input)) = self.stalled.take() {
+            Self::settle(input, result)?;
+        }
+        while self.stalled.is_none()
+            && let Some(input) = self.backlog.pop_front()
+        {
+            self.deliver(input, retired).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Run `work` on the blocking pool.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> io::Result<T> {
+    bmux_plugin_sdk::rt::spawn_blocking(work)
+        .await
+        .map_err(|error| io::Error::other(format!("PTY input worker failed: {error}")))
+}
+
+async fn deliver(
+    writer: Arc<PtyWriter>,
+    authority: Option<InputAuthority>,
+    mut bytes: Vec<u8>,
+    written: Arc<AtomicU64>,
+) -> io::Result<()> {
+    // Held for the whole input: no protocol reply interleaves with its bytes.
+    let mut lent: Lent = blocking(move || writer.lend()).await??;
+    let mut offset = 0;
+    while offset < bytes.len() {
+        if let Some(authority) = &authority {
+            authority.check().await?;
+        }
+        let end = bytes.len().min(offset + PIECE);
+        let (back, returned, wrote) = blocking(move || {
+            let wrote = lent.write(&bytes[offset..end]).and_then(|count| {
+                // The last piece is flushed with it; revoked input never is.
+                if count == end - offset && end == bytes.len() {
+                    lent.flush()?;
+                }
+                Ok(count)
+            });
+            (lent, bytes, wrote)
+        })
+        .await?;
+        (lent, bytes) = (back, returned);
+        match wrote? {
+            0 => return Err(io::ErrorKind::WriteZero.into()),
+            count => {
+                offset += count;
+                written.fetch_add(count as u64, Ordering::SeqCst);
+            }
+        }
+    }
+    if bytes.is_empty() {
+        blocking(move || lent.flush()).await??;
+    }
+    Ok(())
+}
+
+/// Deliver `bytes` as a pane's terminal would get them under `authority`,
+/// appending what was written to `output`.
+#[cfg(test)]
+pub(crate) async fn deliver_into(
+    authority: &InputAuthority,
+    output: &mut Vec<u8>,
+    bytes: &[u8],
+) -> io::Result<()> {
+    #[derive(Clone, Default)]
+    struct Shared(Arc<switchy_thread::sync::Mutex<Vec<u8>>>);
+    impl Write for Shared {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let written = Shared::default();
+    let writer = PtyWriter::new(Box::new(written.clone()));
+    let result = Delivery::start(&writer, Some(authority.clone()), bytes.to_vec())
+        .finish()
+        .await;
+    output.extend_from_slice(&written.0.lock().unwrap());
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use switchy_thread::sync::Mutex;
+    use switchy_thread::sync::atomic::AtomicBool;
+
+    /// What a test writer was given, shared with the test.
+    #[derive(Clone, Default)]
+    struct Output(Arc<Mutex<Vec<u8>>>);
+
+    impl Output {
+        fn bytes(&self) -> Vec<u8> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// A terminal whose program reads everything at once.
+    struct Recording(Output);
+
+    impl Write for Recording {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn authority(allowed: &Arc<AtomicBool>, reason: &'static str) -> InputAuthority {
+        let allowed = Arc::clone(allowed);
+        InputAuthority::new(move || {
+            std::future::ready(
+                allowed
+                    .load(Ordering::SeqCst)
+                    .then_some(())
+                    .ok_or(reason.into()),
+            )
+        })
+    }
+
+    async fn deliver_to(
+        writer: impl Write + Send + 'static,
+        authority: Option<InputAuthority>,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        let writer = PtyWriter::new(Box::new(writer));
+        Delivery::start(&writer, authority, bytes.to_vec())
+            .finish()
+            .await
+    }
+
+    #[switchy_async::test]
+    async fn admitted_input_writes_literal_bytes() {
+        let output = Output::default();
+        let allowed = Arc::new(AtomicBool::new(true));
+        deliver_to(
+            Recording(output.clone()),
+            Some(authority(&allowed, "denied")),
+            b"\0\xff\n",
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.bytes(), b"\0\xff\n");
+        // Larger than a piece, and without an authority (local input).
+        let large: Vec<u8> = (0..PIECE * 3 + 7)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        let output = Output::default();
+        deliver_to(Recording(output.clone()), None, &large).await.unwrap();
+        assert_eq!(output.bytes(), large);
+    }
+
+    #[switchy_async::test]
+    async fn queued_revocation_and_cancellation_prevent_writes() {
+        for reason in ["admission revoked", "request cancelled"] {
+            let allowed = Arc::new(AtomicBool::new(true));
+            let authority = authority(&allowed, reason);
+            authority.check().await.unwrap(); // ingress, before enqueue
+            allowed.store(false, Ordering::SeqCst);
+            let output = Output::default();
+            assert!(
+                deliver_to(Recording(output.clone()), Some(authority), b"queued")
+                    .await
+                    .is_err()
+            );
+            assert_eq!(output.bytes(), b"");
+        }
+    }
+
+    #[switchy_async::test]
+    async fn partial_write_revocation_stops_remaining_bytes_without_retry() {
+        struct Partial {
+            allowed: Arc<AtomicBool>,
+            output: Output,
+        }
+        impl Write for Partial {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.output.0.lock().unwrap().push(bytes[0]);
+                self.allowed.store(false, Ordering::SeqCst);
+                Ok(1)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                panic!("revoked input must not flush")
+            }
+        }
+        let allowed = Arc::new(AtomicBool::new(true));
+        let output = Output::default();
+        let writer = Partial {
+            allowed: Arc::clone(&allowed),
+            output: output.clone(),
+        };
+        assert!(
+            deliver_to(writer, Some(authority(&allowed, "revoked")), b"abc")
+                .await
+                .is_err()
+        );
+        assert_eq!(output.bytes(), b"a");
+    }
+
+    /// Input whose delivery ends the authority (a program that exits on the
+    /// Enter it was sent) was delivered: the write reports success.
+    #[switchy_async::test]
+    async fn input_that_ends_its_authority_once_delivered_succeeds() {
+        struct ExitsOnInput {
+            allowed: Arc<AtomicBool>,
+            output: Output,
+        }
+        impl Write for ExitsOnInput {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.output.0.lock().unwrap().extend_from_slice(bytes);
+                self.allowed.store(false, Ordering::SeqCst);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let allowed = Arc::new(AtomicBool::new(true));
+        let output = Output::default();
+        let writer = ExitsOnInput {
+            allowed: Arc::clone(&allowed),
+            output: output.clone(),
+        };
+        deliver_to(writer, Some(authority(&allowed, "exited")), b"\r")
+            .await
+            .unwrap();
+        assert_eq!(output.bytes(), b"\r");
+    }
+
+    /// A terminal whose program reads nothing until `read` is sent, then everything.
+    struct Deaf {
+        reading: Option<switchy_thread::sync::mpsc::Receiver<()>>,
+        output: Output,
+    }
+
+    impl Write for Deaf {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            // Waits as a terminal whose program does not read does.
+            if let Some(reading) = self.reading.take() {
+                reading.recv().map_err(io::Error::other)?;
+            }
+            self.output.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn deaf() -> (Arc<PtyWriter>, switchy_thread::sync::mpsc::Sender<()>, Output) {
+        let (read, reading) = switchy_thread::sync::mpsc::channel();
+        let output = Output::default();
+        let writer = PtyWriter::new(Box::new(Deaf {
+            reading: Some(reading),
+            output: output.clone(),
+        }));
+        (writer, read, output)
+    }
+
+    fn answered(
+        bytes: &[u8],
+    ) -> (
+        Input,
+        switchy_async::sync::oneshot::Receiver<Result<(), String>>,
+    ) {
+        let (answer, answered) = switchy_async::sync::oneshot::channel();
+        let allowed = Arc::new(AtomicBool::new(true));
+        let input = Input {
+            bytes: bytes.to_vec(),
+            authority: Some(authority(&allowed, "denied")),
+            answer: Some(WriteReceiptSender::Async(answer)),
+            _permit: None,
+        };
+        (input, answered)
+    }
+
+    fn unanswered(bytes: &[u8]) -> Input {
+        Input {
+            bytes: bytes.to_vec(),
+            authority: None,
+            answer: None,
+            _permit: None,
+        }
+    }
+
+    /// Behind a program that stopped reading, input someone waits on is
+    /// answered at once (and not delivered), so its requester never queues
+    /// behind the program; input nobody waits on is kept, in order, and
+    /// delivered once the program reads again.
+    #[switchy_async::test]
+    async fn a_stalled_pane_answers_new_input_at_once_and_keeps_the_rest_in_order() {
+        let retired = || false;
+        let (writer, read, output) = deaf();
+        let mut inputs = Inputs::new(writer);
+        let (first, first_answer) = answered(b"first");
+        inputs.offer(first, &retired).await.unwrap();
+        assert!(inputs.stalled());
+        assert_eq!(first_answer.await.unwrap().unwrap_err(), STALLED);
+
+        let (second, second_answer) = answered(b"second");
+        inputs.offer(second, &retired).await.unwrap();
+        assert_eq!(second_answer.await.unwrap().unwrap_err(), NOT_READING);
+        inputs.offer(unanswered(b"third"), &retired).await.unwrap();
+        inputs.offer(unanswered(b"fourth"), &retired).await.unwrap();
+        assert_eq!(output.bytes(), b"");
+
+        read.send(()).unwrap();
+        let result = inputs.unstalled().await;
+        inputs.resume(result, &retired).await.unwrap();
+        assert!(!inputs.stalled());
+        assert_eq!(output.bytes(), b"firstthirdfourth");
+
+        // Reading again, the pane answers as it delivers.
+        let (fifth, fifth_answer) = answered(b"fifth");
+        inputs.offer(fifth, &retired).await.unwrap();
+        assert_eq!(fifth_answer.await.unwrap(), Ok(()));
+        assert_eq!(output.bytes(), b"firstthirdfourthfifth");
+    }
+
+    /// Input to a retired terminal is refused, not written.
+    #[switchy_async::test]
+    async fn a_retired_terminal_refuses_authorized_input() {
+        let (writer, _read, output) = deaf();
+        let mut inputs = Inputs::new(writer);
+        let (input, answer) = answered(b"late");
+        inputs.offer(input, &|| true).await.unwrap();
+        assert!(answer.await.unwrap().unwrap_err().contains("retired"));
+        assert!(!inputs.stalled());
+        assert_eq!(output.bytes(), b"");
+    }
+
+    /// A program that stops reading holds the write, not the executor: the
+    /// delivery reports the stall while the write waits, and completes once
+    /// the program reads again.
+    #[switchy_async::test]
+    async fn a_pane_that_stops_reading_stalls_its_delivery_not_the_executor() {
+        let (writer, read, output) = deaf();
+        let mut delivery = Delivery::start(&writer, None, b"typed".to_vec());
+        assert!(delivery.until_stalled().await.is_none());
+        assert_eq!(output.bytes(), b"");
+        read.send(()).unwrap();
+        delivery.finish().await.unwrap();
+        assert_eq!(output.bytes(), b"typed");
+    }
+}

@@ -1,5 +1,5 @@
 //! Retained request authority for queued terminal input.
-use std::io::{self, Write};
+use std::io;
 use std::time::Duration;
 use switchy_thread::sync::Arc;
 use switchy_time::Instant;
@@ -387,58 +387,11 @@ impl InputAuthority {
     pub(crate) async fn check(&self) -> io::Result<()> {
         (self.0)().await.map_err(io::Error::other)
     }
-
-    /// Recheck after acquiring the writer, and before every partial-write
-    /// continuation. Never retry Interrupted or any other uncertain failure.
-    ///
-    /// Once every byte is written the input is delivered: a check after the
-    /// last write could only misreport delivered input as failed (the program
-    /// may already have read it and exited, ending the authority).
-    pub(crate) async fn write(
-        &self,
-        writer: &mut (impl Write + Send),
-        mut bytes: &[u8],
-    ) -> io::Result<()> {
-        while !bytes.is_empty() {
-            self.check().await?;
-            let written = writer.write(bytes)?;
-            if written == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
-            }
-            bytes = &bytes[written..];
-        }
-        writer.flush()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use switchy_thread::sync::atomic::{AtomicBool, Ordering};
-
-    #[switchy_async::test]
-    async fn queued_revocation_and_cancellation_prevent_writes() {
-        for reason in ["admission revoked", "request cancelled"] {
-            let allowed = Arc::new(AtomicBool::new(true));
-            let current = allowed.clone();
-            let authority = InputAuthority::new(move || {
-                std::future::ready(
-                    current
-                        .load(Ordering::SeqCst)
-                        .then_some(())
-                        .ok_or(reason.into()),
-                )
-            });
-            authority.check().await.unwrap(); // ingress, before enqueue
-            let (tx, rx) = switchy_thread::sync::mpsc::channel();
-            tx.send((authority, b"queued".to_vec())).unwrap();
-            allowed.store(false, Ordering::SeqCst);
-            let (authority, bytes) = rx.recv().unwrap();
-            let mut output = Vec::new();
-            assert!(authority.write(&mut output, &bytes).await.is_err());
-            assert_eq!(output, [] as [u8; 0]);
-        }
-    }
 
     #[test]
     fn settlement_preserves_success_and_reports_unconfirmed_completion() {
@@ -463,76 +416,6 @@ mod tests {
         worker.join().unwrap();
     }
 
-    #[switchy_async::test]
-    async fn partial_write_revocation_stops_remaining_bytes_without_retry() {
-        struct Partial {
-            allowed: Arc<AtomicBool>,
-            output: Vec<u8>,
-        }
-        impl Write for Partial {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                self.output.push(bytes[0]);
-                self.allowed.store(false, Ordering::SeqCst);
-                Ok(1)
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                panic!("revoked input must not flush")
-            }
-        }
-        let allowed = Arc::new(AtomicBool::new(true));
-        let current = allowed.clone();
-        let authority = InputAuthority::new(move || {
-            std::future::ready(
-                current
-                    .load(Ordering::SeqCst)
-                    .then_some(())
-                    .ok_or("revoked".into()),
-            )
-        });
-        let mut writer = Partial {
-            allowed,
-            output: Vec::new(),
-        };
-        assert!(authority.write(&mut writer, b"abc").await.is_err());
-        assert_eq!(writer.output, b"a");
-    }
-
-    /// Input whose delivery ends the authority (a program that exits on the
-    /// Enter it was sent) was delivered: the write reports success.
-    #[switchy_async::test]
-    async fn input_that_ends_its_authority_once_delivered_succeeds() {
-        struct ExitsOnInput {
-            allowed: Arc<AtomicBool>,
-            output: Vec<u8>,
-        }
-        impl Write for ExitsOnInput {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                self.output.extend_from_slice(bytes);
-                self.allowed.store(false, Ordering::SeqCst);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let allowed = Arc::new(AtomicBool::new(true));
-        let current = allowed.clone();
-        let authority = InputAuthority::new(move || {
-            std::future::ready(
-                current
-                    .load(Ordering::SeqCst)
-                    .then_some(())
-                    .ok_or("exited".into()),
-            )
-        });
-        let mut writer = ExitsOnInput {
-            allowed,
-            output: Vec::new(),
-        };
-        authority.write(&mut writer, b"\r").await.unwrap();
-        assert_eq!(writer.output, b"\r");
-    }
-
     #[test]
     fn execution_write_receipts_require_and_join_invocation_settlement() {
         // Outside a settled invocation the write would be re-authorized after
@@ -553,13 +436,5 @@ mod tests {
             .unwrap();
         // The write's actual failure reaches the invocation's response.
         assert_eq!(settle(receipts).unwrap_err(), "authority denied at write");
-    }
-
-    #[switchy_async::test]
-    async fn admitted_input_writes_literal_bytes() {
-        let authority = InputAuthority::new(|| std::future::ready(Ok(())));
-        let mut output = Vec::new();
-        authority.write(&mut output, b"\0\xff\n").await.unwrap();
-        assert_eq!(output, b"\0\xff\n");
     }
 }

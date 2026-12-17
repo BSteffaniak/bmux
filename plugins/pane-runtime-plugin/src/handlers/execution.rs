@@ -454,15 +454,15 @@ mod tests {
         // No optional domain plugins: baseline local execution still works.
         let authority = input_authority(&ctx, &execution);
         let mut output = Vec::new();
-        authority.write(&mut output, b"local").await.unwrap();
+        crate::runtime::input_delivery::deliver_into(&authority, &mut output, b"local")
+            .await
+            .unwrap();
         assert_eq!(output, b"local");
         let (tx, rx) = switchy_thread::sync::mpsc::channel();
         tx.send(authority).unwrap();
         *origin.lock().unwrap() = StreamProvenance::Invalid;
         assert!(
-            rx.recv()
-                .unwrap()
-                .write(&mut output, b"revoked")
+            crate::runtime::input_delivery::deliver_into(&rx.recv().unwrap(), &mut output, b"revoked")
                 .await
                 .is_err()
         );
@@ -471,7 +471,11 @@ mod tests {
         let authority = input_authority(&ctx, &execution);
         // The host port observes live cancellation; token clones are snapshots.
         cancellation.cancel();
-        assert!(authority.write(&mut output, b"cancelled").await.is_err());
+        assert!(
+            crate::runtime::input_delivery::deliver_into(&authority, &mut output, b"cancelled")
+                .await
+                .is_err()
+        );
         assert_eq!(output, b"local");
         *origin.lock().unwrap() = StreamProvenance::Admitted {
             subject_id: crate::ids::new_uuid(),
@@ -484,8 +488,7 @@ mod tests {
                 .is_err()
         );
         assert!(
-            input_authority(&remote, &execution)
-                .write(&mut output, b"remote")
+            crate::runtime::input_delivery::deliver_into(&input_authority(&remote, &execution), &mut output, b"remote")
                 .await
                 .is_err()
         );
@@ -514,10 +517,14 @@ mod tests {
             panic!("service input lost authority");
         };
         let mut output = Vec::new();
-        authority.write(&mut output, &bytes).await.unwrap();
+        crate::runtime::input_delivery::deliver_into(&authority, &mut output, &bytes).await.unwrap();
         assert_eq!(output, b"queued");
         cancellation.cancel();
-        assert!(authority.write(&mut output, &bytes).await.is_err());
+        assert!(
+            crate::runtime::input_delivery::deliver_into(&authority, &mut output, &bytes)
+                .await
+                .is_err()
+        );
         assert_eq!(output, b"queued");
         // Scope restoration keeps ordinary in-process terminal input unchanged.
         assert!(matches!(

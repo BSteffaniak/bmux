@@ -9,6 +9,7 @@ pub(crate) mod human_input;
 #[cfg(test)]
 mod ingest_bench;
 pub(crate) mod input_authority;
+pub(crate) mod input_delivery;
 pub(crate) mod live_presentation;
 pub(crate) mod managed_idle;
 mod managed_scope;
@@ -9641,6 +9642,33 @@ impl SessionRuntimeManager {
             }
 
             let mut owner_exited = false;
+            // Input is written off the executor, and a program that stops reading holds
+            // only its own pane's input (see `input_delivery`).
+            let mut inputs = input_delivery::Inputs::new(Arc::clone(&writer));
+            let input_retired = {
+                let execution = Arc::clone(&execution_for_task);
+                move || {
+                    execution.terminal_session_ended.load(Ordering::SeqCst)
+                        || execution.terminal_owner_retired.load(Ordering::SeqCst)
+                }
+            };
+            // The server's own input could not be written: the terminal is broken.
+            macro_rules! input_failed {
+                () => {{
+                    execution_for_task.record_error("PTY input write failed".into());
+                    // Sweep while the live PTY/session still supplies group
+                    // authority; killing its leader first can strand descendants
+                    // on direct paths.
+                    if let Err(error) = execution_for_task
+                        .signal_owned_group(&host, crate::platform::StopAction::Force)
+                    {
+                        execution_for_task.record_cleanup_error(format!(
+                            "input-failure group cleanup failed: {error}"
+                        ));
+                    }
+                    kill_unreaped_leader(&execution_for_task, &mut child_killer);
+                }};
+            }
             let mut execution_changes = execution_for_task.subscribe();
             execution_for_task.notify();
             // Stop the pane: end everything in its session, release its lifetime, and reap
@@ -9785,52 +9813,44 @@ impl SessionRuntimeManager {
                                 (Some(PaneRuntimeCommand::Resize { rows, cols }), Some(permit)),
                             other => (other, None),
                         };
-                        match input {
-                            Some(PaneRuntimeCommand::AdmittedInput(bytes, acknowledgement, _permit, authority)) => {
-                                let result = if execution_for_task.terminal_session_ended.load(Ordering::SeqCst)
-                                    || execution_for_task.terminal_owner_retired.load(Ordering::SeqCst)
-                                {
-                                    Err("PTY input target retired".to_string())
-                                } else {
-                                    // Lent for the whole input: no reply interleaves with it
-                                    // while each re-check is awaited. `inject_yields` cannot
-                                    // see inside `select!`: yield here by hand.
-                                    match writer.lend() {
-                                        Ok(mut lent) => switchy_async::task::yield_after(authority.write(&mut *lent, &bytes)).await.map_err(|error| format!("PTY input write failed ({error}); do not replay")),
-                                        Err(error) => Err(error.to_string()),
-                                    }
-                                };
-                                let _ = acknowledgement.send(result);
+                        let delivered = match input {
+                            Some(PaneRuntimeCommand::AdmittedInput(bytes, answer, permit, authority)) => {
+                                // `inject_yields` cannot see inside `select!`: yield here by hand.
+                                switchy_async::task::yield_after(inputs.offer(input_delivery::Input {
+                                    bytes,
+                                    authority: Some(authority),
+                                    answer: Some(answer),
+                                    _permit: Some(permit),
+                                }, &input_retired)).await
                             }
                             Some(PaneRuntimeCommand::AuthorizedInput(bytes, authority)) => {
-                                if !execution_for_task.terminal_session_ended.load(Ordering::SeqCst)
-                                    && !execution_for_task.terminal_owner_retired.load(Ordering::SeqCst)
-                                    && let Ok(mut lent) = writer.lend()
-                                {
-                                    let _ = switchy_async::task::yield_after(authority.write(&mut *lent, &bytes)).await;
-                                }
+                                switchy_async::task::yield_after(inputs.offer(input_delivery::Input {
+                                    bytes,
+                                    authority: Some(authority),
+                                    answer: None,
+                                    _permit: None,
+                                }, &input_retired)).await
+                            }
+                            Some(PaneRuntimeCommand::Input(bytes)) => {
+                                switchy_async::task::yield_after(inputs.offer(input_delivery::Input {
+                                    bytes,
+                                    authority: None,
+                                    answer: None,
+                                    _permit: None,
+                                }, &input_retired)).await
                             }
                             Some(PaneRuntimeCommand::InputFence(ack)) => {
                                 // This task owns FIFO writes. The mutex also serializes
                                 // concurrent protocol replies from the output reader.
-                                if let Ok(_writer) = writer.lock() { let _ = ack.send(()); }
-                            }
-                            Some(PaneRuntimeCommand::Input(bytes)) => {
-                                if let Ok(mut writer) = writer.lock()
-                                    && writer.write_all(&bytes).is_ok()
-                                {
-                                    let _ = writer.flush();
-                                } else {
-                                    execution_for_task.record_error("PTY input write failed".into());
-                                    // Sweep while the live PTY/session still
-                                    // supplies group authority; killing its leader
-                                    // first can strand descendants on direct paths.
-                                    if let Err(error) = execution_for_task.signal_owned_group(&host, crate::platform::StopAction::Force) {
-                                        execution_for_task.record_cleanup_error(format!("input-failure group cleanup failed: {error}"));
-                                    }
-                                    kill_unreaped_leader(&execution_for_task, &mut child_killer);
-                                    break;
+                                // Behind a stalled delivery no fence can hold: dropping
+                                // its answer fails it now, instead of after its wait.
+                                if !inputs.stalled() {
+                                    let fence_writer = Arc::clone(&writer);
+                                    let _ = switchy_async::task::yield_after(bmux_plugin_sdk::rt::spawn_blocking(move || {
+                                        if let Ok(_writer) = fence_writer.lock() { let _ = ack.send(()); }
+                                    })).await;
                                 }
+                                Ok(())
                             }
                             Some(PaneRuntimeCommand::Resize { rows, cols }) => {
                                 // Serialize with synchronous guarded sizing. A queued
@@ -9839,9 +9859,23 @@ impl SessionRuntimeManager {
                                 if let Err(error) = execution_for_task.resize_if_current(&last_requested_size_for_input, rows, cols) {
                                     execution_for_task.record_error(format!("PTY resize failed: {error}"));
                                 }
+                                Ok(())
                             }
                             Some(PaneRuntimeCommand::GuardedResize { .. }) => unreachable!("guarded command normalized"),
                             None => break,
+                        };
+                        if delivered.is_err() {
+                            input_failed!();
+                            break;
+                        }
+                    }
+                    // The program reads again (or its terminal went away): finish the
+                    // input it stopped on, then what waited behind it.
+                    result = inputs.unstalled(), if inputs.stalled() => {
+                        // `inject_yields` cannot see inside `select!`: yield here by hand.
+                        if switchy_async::task::yield_after(inputs.resume(result, &input_retired)).await.is_err() {
+                            input_failed!();
+                            break;
                         }
                     }
                 }
@@ -9923,6 +9957,8 @@ impl SessionRuntimeManager {
                     kill_unreaped_leader(&execution_for_task, &mut child_killer);
                 }
             }
+            // A stalled write keeps its own hold until its terminal fails it.
+            drop(inputs);
             drop(writer);
             // A stopped reader can never drain again. After authoritative
             // retirement, release its remaining master even when capture is
@@ -21946,8 +21982,7 @@ exit 7"#
                 }
             };
             let mut out = Vec::new();
-            let result = authority
-                .write(&mut out, &bytes)
+            let result = crate::runtime::input_delivery::deliver_into(&authority, &mut out, &bytes)
                 .await
                 .map_err(|error| error.to_string());
             written_for_pane.lock().unwrap().extend_from_slice(&out);
@@ -21984,8 +22019,7 @@ exit 7"#
             let _ = queued_tx.send(());
             let _ = release_rx.await;
             let mut out = Vec::new();
-            let result = authority
-                .write(&mut out, &bytes)
+            let result = crate::runtime::input_delivery::deliver_into(&authority, &mut out, &bytes)
                 .await
                 .map_err(|error| error.to_string());
             assert!(out.is_empty(), "revoked queued write must emit zero bytes");
