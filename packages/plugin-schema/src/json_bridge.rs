@@ -319,6 +319,9 @@ pub fn contract_closure<'a>(
                 let fields: Vec<&Field> = match &def.kind {
                     TypeDefKind::Record { fields, .. } => fields.iter().collect(),
                     TypeDefKind::Variant { cases, .. } => {
+                        for value in cases.iter().filter_map(|case| case.value.as_ref()) {
+                            pending.push((owner, target, value));
+                        }
                         cases.iter().flat_map(|case| case.fields.iter()).collect()
                     }
                     TypeDefKind::Resource { methods } => {
@@ -387,6 +390,7 @@ fn wire_kind(kind: &TypeDefKind) -> TypeDefKind {
                 .map(|case| Case {
                     name: case.name.clone(),
                     fields: fields(&case.fields),
+                    value: case.value.clone(),
                     default: case.default,
                     docs: Vec::new(),
                 })
@@ -1134,20 +1138,13 @@ impl<'a> Bridge<'a> {
         path: &str,
     ) -> Result<Wire> {
         match &def.kind {
-            TypeDefKind::Record { fields, strict } => {
-                let shape = StructShape {
-                    strict: *strict,
-                    sequence: true,
-                    fill: if *strict {
-                        Fill::Declared
-                    } else {
-                        Fill::Lenient
-                    },
-                };
-                Ok(Wire::Struct(
-                    self.structure(scope, fields, shape, value, path)?,
-                ))
-            }
+            TypeDefKind::Record { fields, strict } => Ok(Wire::Struct(self.structure(
+                scope,
+                fields,
+                record_shape(*strict),
+                value,
+                path,
+            )?)),
             TypeDefKind::Enum { cases } => {
                 let name = enum_case_from(value).ok_or_else(|| {
                     BridgeError::new(format!(
@@ -1204,9 +1201,9 @@ impl<'a> Bridge<'a> {
             None => {
                 if let Some(name) = value.as_str() {
                     let case = find(name)?;
-                    if !case.fields.is_empty() {
+                    if !case.is_unit() {
                         return Err(BridgeError::new(format!(
-                            "case `{name}` carries fields; write `{{\"{name}\": {{..}}}}`"
+                            "case `{name}` carries a payload; write `{{\"{name}\": ..}}`"
                         ))
                         .at(path));
                     }
@@ -1222,6 +1219,11 @@ impl<'a> Bridge<'a> {
                 })?;
                 let case = find(name)?;
                 let wire = intern(name);
+                if let Some(ty) = &case.value {
+                    let value =
+                        self.encode(scope, ty, bytes_adapter(ty), payload, &join(path, name))?;
+                    return Ok(Wire::NewtypeVariant(wire, Box::new(value)));
+                }
                 if case.fields.is_empty() {
                     if !payload.is_null() {
                         return Err(
@@ -1245,9 +1247,14 @@ impl<'a> Bridge<'a> {
                 let name = tag_value(object.get(tag), tag, path)?;
                 let case = find(&name)?;
                 let mut fields = vec![(intern(tag), Wire::String(name.clone()))];
+                // A value case's record fields sit beside the tag.
+                let (scope, case_fields, shape) = match &case.value {
+                    Some(ty) => self.tagged_record(scope, ty)?,
+                    None => (scope, case.fields.as_slice(), shape),
+                };
                 fields.extend(self.object_fields(
                     scope,
-                    &case.fields,
+                    case_fields,
                     shape,
                     object,
                     Some(tag),
@@ -1271,6 +1278,29 @@ impl<'a> Bridge<'a> {
                 let name = tag_value(object.get(tag), tag, path)?;
                 let case = find(&name)?;
                 let tag_wire = Wire::UnitVariant(intern(&name));
+                if let Some(ty) = &case.value {
+                    let value = match object.get(content) {
+                        Some(payload) => self.encode(
+                            scope,
+                            ty,
+                            bytes_adapter(ty),
+                            payload,
+                            &join(path, content),
+                        )?,
+                        // serde reads a missing value as an absent field:
+                        // `None` for an option, refused otherwise.
+                        None if matches!(ty, Type::Option(_)) => Wire::None,
+                        None => {
+                            return Err(
+                                BridgeError::new(format!("missing field `{content}`")).at(path)
+                            );
+                        }
+                    };
+                    return Ok(Wire::Struct(vec![
+                        (intern(tag), tag_wire),
+                        (intern(content), value),
+                    ]));
+                }
                 if case.fields.is_empty() {
                     if object
                         .get(content)
@@ -1293,6 +1323,30 @@ impl<'a> Bridge<'a> {
                     (intern(content), Wire::Struct(fields)),
                 ]))
             }
+        }
+    }
+
+    /// The record an internally tagged value case carries (validation
+    /// admits nothing else): its scope, fields and how they decode.
+    fn tagged_record(
+        &self,
+        scope: Scope<'a>,
+        ty: &Type,
+    ) -> Result<(Scope<'a>, &'a [Field], StructShape)> {
+        let Type::Ref(reference) = ty else {
+            return Err(BridgeError::new(
+                "an internally tagged case's value is not a record",
+            ));
+        };
+        let (scope, def) = self.named(scope, reference)?;
+        match &def.kind {
+            TypeDefKind::Record { fields, strict } => {
+                Ok((scope, fields.as_slice(), record_shape(*strict)))
+            }
+            _ => Err(BridgeError::new(format!(
+                "an internally tagged case's value `{}` is not a record",
+                def.name
+            ))),
         }
     }
 
@@ -1329,6 +1383,20 @@ impl<'a> Bridge<'a> {
             },
         )
         .map_err(|error| BridgeError::new(error.to_string()))
+    }
+}
+
+/// How a record's fields decode: strict records refuse unknown fields and
+/// fill only `@default`s; lenient ones fill primitive and container fields.
+const fn record_shape(strict: bool) -> StructShape {
+    StructShape {
+        strict,
+        sequence: true,
+        fill: if strict {
+            Fill::Declared
+        } else {
+            Fill::Lenient
+        },
     }
 }
 
@@ -1870,15 +1938,7 @@ impl<'de> DeserializeSeed<'de> for Named<'_, '_> {
                     decode: self.decode,
                     scope: self.scope,
                     fields,
-                    shape: StructShape {
-                        strict: *strict,
-                        sequence: true,
-                        fill: if *strict {
-                            Fill::Declared
-                        } else {
-                            Fill::Lenient
-                        },
-                    },
+                    shape: record_shape(*strict),
                     first: None,
                 },
             ),
@@ -2150,6 +2210,16 @@ impl<'de> Visitor<'de> for VariantVisitor<'_, '_> {
         use de::VariantAccess as _;
         let (name, variant) = access.variant_seed(KeySeed)?;
         let case = self.case(&name)?;
+        if let Some(ty) = &case.value {
+            let value = variant.newtype_variant_seed(self.decode.with(
+                self.scope,
+                ty,
+                bytes_adapter(ty),
+            ))?;
+            let mut out = Map::new();
+            out.insert(name, value);
+            return Ok(Value::Object(out));
+        }
         if case.fields.is_empty() {
             variant.unit_variant()?;
             return Ok(Value::String(name));
@@ -2189,11 +2259,20 @@ impl<'de> Visitor<'de> for VariantVisitor<'_, '_> {
         let name = access.next_value_seed(CaseNameSeed)?;
         let case = self.case(&name)?;
         let Some(content) = content else {
+            // A value case's record fields sit beside the tag.
+            let (scope, fields, shape) = match &case.value {
+                Some(ty) => self
+                    .decode
+                    .bridge
+                    .tagged_record(self.scope, ty)
+                    .map_err(custom)?,
+                None => (self.scope, case.fields.as_slice(), self.payload_shape()),
+            };
             return StructVisitor {
                 decode: self.decode,
-                scope: self.scope,
-                fields: &case.fields,
-                shape: self.payload_shape(),
+                scope,
+                fields,
+                shape,
                 first: Some((tag.to_owned(), Value::String(name))),
             }
             .read(access, Some(tag));
@@ -2204,7 +2283,14 @@ impl<'de> Visitor<'de> for VariantVisitor<'_, '_> {
         while let Some(key) = access.next_key_seed(KeySeed)? {
             if key == content && !found {
                 found = true;
-                if case.fields.is_empty() {
+                if let Some(ty) = &case.value {
+                    let value = access.next_value_seed(self.decode.with(
+                        self.scope,
+                        ty,
+                        bytes_adapter(ty),
+                    ))?;
+                    out.insert(content.to_owned(), value);
+                } else if case.fields.is_empty() {
                     access.next_value::<()>()?;
                 } else {
                     let payload = access.next_value_seed(PayloadSeed {
@@ -2221,8 +2307,18 @@ impl<'de> Visitor<'de> for VariantVisitor<'_, '_> {
                 access.next_value::<IgnoredAny>()?;
             }
         }
-        if !found && !case.fields.is_empty() {
-            return Err(de::Error::custom(format!("missing field `{content}`")));
+        if !found {
+            match &case.value {
+                // serde reads a missing value as an absent field.
+                Some(Type::Option(_)) => {
+                    out.insert(content.to_owned(), Value::Null);
+                }
+                Some(_) => return Err(de::Error::custom(format!("missing field `{content}`"))),
+                None if !case.fields.is_empty() => {
+                    return Err(de::Error::custom(format!("missing field `{content}`")));
+                }
+                None => {}
+            }
         }
         Ok(Value::Object(out))
     }

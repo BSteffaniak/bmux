@@ -720,7 +720,18 @@ impl Parser<'_> {
             } else {
                 Vec::new()
             };
-            if is_default && !payload.is_empty() {
+            let value = if payload.is_empty() && self.check(&TokenKind::LParen) {
+                self.advance();
+                let value = self.parse_type()?;
+                self.expect(
+                    &TokenKind::RParen,
+                    "expected `)` closing variant case value; a value case carries one type",
+                )?;
+                Some(value)
+            } else {
+                None
+            };
+            if is_default && (!payload.is_empty() || value.is_some()) {
                 return Err(parse_error(
                     case_span,
                     format!(
@@ -732,6 +743,7 @@ impl Parser<'_> {
                 docs: case_docs,
                 name: case_name,
                 payload,
+                value,
                 is_default,
                 span: case_span,
             });

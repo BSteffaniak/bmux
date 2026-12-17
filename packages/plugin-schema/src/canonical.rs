@@ -23,7 +23,7 @@
 //!   reachable definition is hashed as its own one-item package record.
 //! - item tags: record 0, variant 1, enum 2, query 3 (`@reentrant` query
 //!   6), command 4, events 5, flags 7, resource 8, attributed record 9,
-//!   attributed variant 10.
+//!   attributed variant 10, variant with value cases 11.
 //! - a record or variant with no wire attributes (no `@strict`, no variant
 //!   `@tag`, no field `@default`) keeps tag 0 or 1 and its exact earlier
 //!   bytes. Otherwise it is hashed as tag 9 (`name`, strict flag, attributed
@@ -33,6 +33,10 @@
 //!   default: none 0, type default 1, literal 2 + literal (string 0 + text,
 //!   integer 1 + `u64` LE, bool 2 + flag, list 3 + count + items, case 4 +
 //!   name).
+//! - a variant with any value case (`failed(error-detail)`) is hashed as
+//!   tag 11: `name`, strict flag, tagging, then each case as `name`, default
+//!   flag and its payload: attributed fields 0 + fields (empty for a unit
+//!   case), or value 1 + type.
 //! - the `json` primitive is primitive 0 + keyword `json`, a keyword no
 //!   earlier schema could spell.
 //! - type tags: primitive 0 + keyword, local reference 1 + name, scoped
@@ -197,6 +201,48 @@ fn attributed_fields(out: &mut Vec<u8>, values: &[Field]) {
     }
 }
 
+/// A variant with any value case: item tag 11, each case's payload marked as
+/// attributed fields (0) or a value (1).
+fn value_variant(
+    out: &mut Vec<u8>,
+    name: &str,
+    cases: &[ir::Case],
+    strict: bool,
+    tagging: Option<&Tagging>,
+) {
+    out.push(11);
+    text(out, name);
+    out.push(u8::from(strict));
+    variant_tagging(out, tagging);
+    count(out, cases.len());
+    for case in cases {
+        text(out, &case.name);
+        out.push(u8::from(case.default));
+        if let Some(value) = &case.value {
+            out.push(1);
+            ty(out, value);
+        } else {
+            out.push(0);
+            attributed_fields(out, &case.fields);
+        }
+    }
+}
+
+fn variant_tagging(out: &mut Vec<u8>, tagging: Option<&Tagging>) {
+    match tagging {
+        None => out.push(0),
+        Some(Tagging::Internal { tag }) => {
+            out.push(1);
+            text(out, tag);
+        }
+        Some(Tagging::Adjacent { tag, content }) => {
+            out.push(2);
+            text(out, tag);
+            text(out, content);
+        }
+    }
+}
+
 fn function(out: &mut Vec<u8>, value: &Function) {
     text(out, &value.name);
     fields(out, &value.params);
@@ -252,6 +298,13 @@ fn type_def(out: &mut Vec<u8>, def: &TypeDef) {
             cases,
             strict,
             tagging,
+        } if cases.iter().any(|case| case.value.is_some()) => {
+            value_variant(out, &def.name, cases, *strict, tagging.as_ref());
+        }
+        TypeDefKind::Variant {
+            cases,
+            strict,
+            tagging,
         } if *strict
             || tagging.is_some()
             || cases
@@ -261,18 +314,7 @@ fn type_def(out: &mut Vec<u8>, def: &TypeDef) {
             out.push(10);
             text(out, &def.name);
             out.push(u8::from(*strict));
-            match tagging {
-                None => out.push(0),
-                Some(Tagging::Internal { tag }) => {
-                    out.push(1);
-                    text(out, tag);
-                }
-                Some(Tagging::Adjacent { tag, content }) => {
-                    out.push(2);
-                    text(out, tag);
-                    text(out, content);
-                }
-            }
+            variant_tagging(out, tagging.as_ref());
             count(out, cases.len());
             for case in cases {
                 text(out, &case.name);
@@ -441,6 +483,9 @@ impl<'a> WireClosure<'a> {
                 TypeDefKind::Variant { cases, .. } => {
                     for case in cases {
                         self.fields(package, iface, &case.fields)?;
+                        if let Some(value) = &case.value {
+                            self.types(package, iface, value)?;
+                        }
                     }
                     Some(())
                 }

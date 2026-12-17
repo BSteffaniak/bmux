@@ -48,6 +48,29 @@ interface all {
 
     record wide { v: u128, l: list<u128>, m: map<u128, u128>, o: u128?, @default(7) d: u128 }
 
+    record point { x: i32, y: i32, label: string? }
+
+    @strict
+    record strict-point { x: i32 }
+
+    variant shape {
+        @default empty,
+        dot(point),
+        many(list<point>),
+        maybe(point?),
+        nested(ext),
+        raw(bytes),
+        count(u32),
+        sized { w: u32 },
+    }
+
+    @tag("kind")
+    variant tagged-shape { empty, dot(point), strict(strict-point), sized { w: u32 } }
+
+    @tag("t")
+    @content("c")
+    variant adjacent-shape { empty, dot(point), maybe(point?), count(u32), nested(shape), many(list<u8>) }
+
     @strict
     record strict-rec {
         n: u32,
@@ -102,6 +125,9 @@ interface all {
     query echo-color(value: color) -> color;
     query echo-wide(value: wide) -> wide;
     query wide-out(n: u128) -> u128;
+    query echo-shape(value: shape) -> shape;
+    query echo-tagged-shape(value: tagged-shape) -> tagged-shape;
+    query echo-adjacent-shape(value: adjacent-shape) -> adjacent-shape;
     query multi(a: u32, b: string?, c: bytes?, d: list<lenient>, e: tuple<i8, char>?) -> map<string, ext>;
     query bytes-out(n: u8) -> bytes;
     query none() -> result<unit, string>;
@@ -148,6 +174,29 @@ interface all {
 
     record wide { v: u128, l: list<u128>, m: map<u128, u128>, o: u128?, @default(7) d: u128 }
 
+    record point { x: i32, y: i32, label: string? }
+
+    @strict
+    record strict-point { x: i32 }
+
+    variant shape {
+        @default empty,
+        dot(point),
+        many(list<point>),
+        maybe(point?),
+        nested(ext),
+        raw(bytes),
+        count(u32),
+        sized { w: u32 },
+    }
+
+    @tag("kind")
+    variant tagged-shape { empty, dot(point), strict(strict-point), sized { w: u32 } }
+
+    @tag("t")
+    @content("c")
+    variant adjacent-shape { empty, dot(point), maybe(point?), count(u32), nested(shape), many(list<u8>) }
+
     @strict
     record strict-rec {
         n: u32,
@@ -202,6 +251,9 @@ interface all {
     query echo-color(value: color) -> color;
     query echo-wide(value: wide) -> wide;
     query wide-out(n: u128) -> u128;
+    query echo-shape(value: shape) -> shape;
+    query echo-tagged-shape(value: tagged-shape) -> tagged-shape;
+    query echo-adjacent-shape(value: adjacent-shape) -> adjacent-shape;
     query multi(a: u32, b: string?, c: bytes?, d: list<lenient>, e: tuple<i8, char>?) -> map<string, ext>;
     query bytes-out(n: u8) -> bytes;
     query none() -> result<unit, string>;
@@ -743,6 +795,129 @@ fn u128_matches_the_generated_type() {
     assert_eq!(
         schema.decode_response("wide-out", &bytes).unwrap(),
         json!(max)
+    );
+}
+
+#[test]
+fn value_cases_match_the_generated_types() {
+    let schema = schema();
+    let point = json!({"x": 1, "y": -2, "label": "p"});
+    echo!(
+        &schema,
+        "echo-shape",
+        all::client::EchoShapeRequest,
+        all::Shape,
+        [
+            json!("empty"),
+            json!({"dot": point.clone()}),
+            json!({"dot": {"x": 1, "y": 2}}),
+            json!({"dot": {"y": 2}}),
+            json!({"dot": [1, 2]}),
+            json!({"dot": {"x": 1, "y": 2, "extra": 0}}),
+            json!({"many": [point.clone(), {"x": 0, "y": 0}]}),
+            json!({"maybe": point.clone()}),
+            json!({"maybe": null}),
+            json!({"nested": {"run": {"pid": 3}}}),
+            json!({"nested": "idle"}),
+            json!({"raw": [1, 2, 255]}),
+            json!({"count": 7}),
+            json!({"count": "7"}),
+            json!({"sized": {"w": 4}}),
+            json!("dot"),
+            json!({"dot": null}),
+            json!({"empty": null}),
+        ]
+    );
+    echo!(
+        &schema,
+        "echo-tagged-shape",
+        all::client::EchoTaggedShapeRequest,
+        all::TaggedShape,
+        [
+            json!({"kind": "empty"}),
+            json!({"kind": "dot", "x": 1, "y": 2, "label": "p"}),
+            json!({"kind": "dot", "x": 1, "y": 2}),
+            json!({"kind": "dot", "y": 2}),
+            json!({"kind": "dot", "x": 1, "y": 2, "extra": true}),
+            json!({"x": 1, "y": 2, "kind": "dot"}),
+            json!({"kind": "strict", "x": 1}),
+            json!({"kind": "strict", "x": 1, "extra": true}),
+            json!({"kind": "strict"}),
+            json!({"kind": "sized", "w": 3}),
+            json!({"kind": "dot", "kind2": 1, "x": 0, "y": 0}),
+        ]
+    );
+    echo!(
+        &schema,
+        "echo-adjacent-shape",
+        all::client::EchoAdjacentShapeRequest,
+        all::AdjacentShape,
+        [
+            json!({"t": "empty"}),
+            json!({"t": "dot", "c": point.clone()}),
+            json!({"t": "dot", "c": {"x": 1}}),
+            json!({"t": "dot"}),
+            json!({"t": "maybe", "c": point.clone()}),
+            json!({"t": "maybe", "c": null}),
+            json!({"t": "maybe"}),
+            json!({"t": "count", "c": 9}),
+            json!({"t": "count"}),
+            json!({"t": "nested", "c": {"dot": {"x": 1, "y": 1}}}),
+            json!({"t": "nested", "c": {"maybe": null}}),
+            json!({"t": "many", "c": [1, 2, 3]}),
+            json!({"c": 9, "t": "count"}),
+            json!({"t": "count", "c": 9, "x": 0}),
+        ]
+    );
+    // The generated Rust is a newtype variant in serde's representation of
+    // each tagging.
+    let dot = all::Point {
+        x: 1,
+        y: 2,
+        label: None,
+    };
+    assert_eq!(
+        serde_json::to_value(all::Shape::Dot(dot.clone())).unwrap(),
+        json!({"dot": {"x": 1, "y": 2}})
+    );
+    assert_eq!(
+        serde_json::to_value(all::TaggedShape::Dot(dot.clone())).unwrap(),
+        json!({"kind": "dot", "x": 1, "y": 2})
+    );
+    assert_eq!(
+        serde_json::to_value(all::AdjacentShape::Maybe(None)).unwrap(),
+        json!({"t": "maybe", "c": null})
+    );
+    for value in [
+        all::Shape::Dot(dot.clone()),
+        all::Shape::Maybe(None),
+        all::Shape::Nested(all::Ext::Idle),
+        all::Shape::Raw(vec![1, 2]),
+    ] {
+        let bytes = bmux_codec::to_typed_vec(&value).unwrap();
+        assert_eq!(
+            bmux_codec::from_typed_bytes::<all::Shape>(&bytes).unwrap(),
+            value
+        );
+    }
+    // The bridge takes each tagging's value case (the oracle above also
+    // passes when both sides refuse).
+    for (operation, value) in [
+        ("echo-shape", json!({"maybe": null})),
+        ("echo-shape", json!({"many": [point.clone()]})),
+        ("echo-tagged-shape", json!({"kind": "dot", "x": 1, "y": 2})),
+        ("echo-adjacent-shape", json!({"t": "maybe"})),
+        ("echo-adjacent-shape", json!({"t": "many", "c": [1, 2]})),
+    ] {
+        schema
+            .encode_request(operation, &json!({ "value": value }))
+            .unwrap_or_else(|error| panic!("{operation} {value}: {error}"));
+    }
+    let tagged = all::TaggedShape::Dot(dot);
+    let bytes = bmux_codec::to_typed_vec(&tagged).unwrap();
+    assert_eq!(
+        bmux_codec::from_typed_bytes::<all::TaggedShape>(&bytes).unwrap(),
+        tagged
     );
 }
 

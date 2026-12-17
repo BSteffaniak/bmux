@@ -530,6 +530,9 @@ fn resolve_type_references(iface: &Interface, cx: TypeContext<'_>) -> Result<(),
             InterfaceItem::Variant(v) => {
                 for c in &v.cases {
                     check_fields(&c.payload, cx)?;
+                    if let Some(value) = &c.value {
+                        check_type(value, cx)?;
+                    }
                 }
             }
             InterfaceItem::Enum(_) | InterfaceItem::Flags(_) => {}
@@ -1387,6 +1390,9 @@ fn check_acyclic(iface: &Interface) -> Result<(), Error> {
                     for f in &case.payload {
                         collect_required_named(&f.ty, &mut deps);
                     }
+                    if let Some(value) = &case.value {
+                        collect_required_named(value, &mut deps);
+                    }
                 }
                 edges.insert(name.clone(), deps);
             }
@@ -1779,10 +1785,7 @@ fn literal_fits(
                     Ok(())
                 }
                 Some((_, _, InterfaceItem::Variant(variant)))
-                    if variant
-                        .cases
-                        .iter()
-                        .any(|c| c.name == *case && c.payload.is_empty()) =>
+                    if variant.cases.iter().any(|c| c.name == *case && c.is_unit()) =>
                 {
                     Ok(())
                 }
@@ -1805,6 +1808,17 @@ fn check_variant_tagging(
     };
     let mut visiting = BTreeSet::new();
     for case in &variant.cases {
+        if let Some(value) = &case.value {
+            check_internally_tagged_value(variant, case, value, tag, resolution, iface)?;
+            buffers_faithfully(value, resolution, iface, &mut visiting).map_err(|reached| {
+                invalid(format!(
+                    "the value of case `{}` of internally tagged variant `{}` reaches {reached}, \
+                     which cannot decode from a buffered value; tag that variant too (`@tag`), or \
+                     tag `{}` adjacently (`@tag(..) @content(..)`)",
+                    case.name, variant.name, variant.name
+                ))
+            })?;
+        }
         for field in &case.payload {
             if crate::codegen_rust::snake_case(&field.name) == *tag {
                 return Err(invalid(format!(
@@ -1823,6 +1837,51 @@ fn check_variant_tagging(
         }
     }
     Ok(())
+}
+
+/// An internally tagged case writes its tag beside its payload's fields, so
+/// a value case must carry a record (one this schema can see, when it is
+/// imported, must not name a field like the tag). Anything else, an
+/// optional record included (serde has no tagged form of `None`), needs
+/// adjacent tagging.
+fn check_internally_tagged_value(
+    variant: &VariantDef,
+    case: &crate::ast::VariantCase,
+    value: &TypeRef,
+    tag: &str,
+    resolution: Resolution<'_>,
+    iface: &Interface,
+) -> Result<(), Error> {
+    let refuse = || {
+        invalid(format!(
+            "case `{}` of internally tagged variant `{}` carries a value that is not a record; \
+             its tag sits beside the payload's fields, so the value must be a record \
+             (tag `{}` adjacently, `@tag(..) @content(..)`, for any other value)",
+            case.name, variant.name, variant.name
+        ))
+    };
+    if !matches!(value, TypeRef::Named(_) | TypeRef::Qualified { .. }) {
+        return Err(refuse());
+    }
+    match resolution.resolve(iface, value) {
+        // An import this schema was compiled without: its shape is unknown.
+        None => Ok(()),
+        Some((_, _, InterfaceItem::Record(record))) => {
+            if let Some(field) = record
+                .fields
+                .iter()
+                .find(|field| crate::codegen_rust::snake_case(&field.name) == tag)
+            {
+                return Err(invalid(format!(
+                    "field `{}` of record `{}`, the value of case `{}`, shadows the tag `{tag}` of \
+                     internally tagged variant `{}`",
+                    field.name, record.name, case.name, variant.name
+                )));
+            }
+            Ok(())
+        }
+        Some(_) => Err(refuse()),
+    }
 }
 
 /// Whether `ty` decodes from a buffered self-describing value. The error
@@ -1871,21 +1930,20 @@ fn buffers_faithfully<'a>(
                     .iter()
                     .try_for_each(|field| buffers_faithfully(&field.ty, target, owner, visiting)),
                 InterfaceItem::Variant(variant) => {
-                    if variant.tagging.is_none()
-                        && variant.cases.iter().any(|case| !case.payload.is_empty())
+                    if variant.tagging.is_none() && variant.cases.iter().any(|case| !case.is_unit())
                     {
                         return Err(format!(
                             "externally tagged variant `{}` with payload cases",
                             variant.name
                         ));
                     }
-                    variant
-                        .cases
-                        .iter()
-                        .flat_map(|case| &case.payload)
-                        .try_for_each(|field| {
-                            buffers_faithfully(&field.ty, target, owner, visiting)
-                        })
+                    variant.cases.iter().try_for_each(|case| {
+                        case.payload
+                            .iter()
+                            .map(|field| &field.ty)
+                            .chain(&case.value)
+                            .try_for_each(|ty| buffers_faithfully(ty, target, owner, visiting))
+                    })
                 }
                 _ => Ok(()),
             }

@@ -295,12 +295,23 @@ pub struct VariantDef {
 pub struct VariantCase {
     pub docs: Docs,
     pub name: String,
-    /// Empty for unit cases (`focused`), non-empty for struct-like cases
-    /// (`exited { code: i32 }`).
+    /// Empty for unit cases (`focused`) and value cases, non-empty for
+    /// struct-like cases (`exited { code: i32 }`).
     pub payload: Vec<Field>,
+    /// The single value a value case carries (`failed(error-detail)`, Rust
+    /// `Failed(ErrorDetail)`); `None` for unit and struct-like cases.
+    pub value: Option<TypeRef>,
     /// Marked `@default`. Only legal for unit cases.
     pub is_default: bool,
     pub span: Span,
+}
+
+impl VariantCase {
+    /// Whether the case carries nothing (neither fields nor a value).
+    #[must_use]
+    pub fn is_unit(&self) -> bool {
+        self.payload.is_empty() && self.value.is_none()
+    }
 }
 
 /// An `enum <name> { case-a, case-b }` definition. Enums are unit-only

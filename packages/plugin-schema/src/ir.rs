@@ -286,11 +286,22 @@ impl Field {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Case {
     pub name: String,
-    /// Empty for unit cases.
+    /// Empty for unit and value cases.
     pub fields: Vec<Field>,
+    /// The single value a value case (`failed(error-detail)`) carries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Type>,
     pub default: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<String>,
+}
+
+impl Case {
+    /// Whether the case carries nothing (neither fields nor a value).
+    #[must_use]
+    pub fn is_unit(&self) -> bool {
+        self.fields.is_empty() && self.value.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -947,6 +958,7 @@ impl Lowering<'_> {
                         .map(|case| Case {
                             name: case.name.clone(),
                             fields: self.fields(&case.payload),
+                            value: case.value.as_ref().map(|value| self.ty(value)),
                             default: case.is_default,
                             docs: case.docs.clone(),
                         })

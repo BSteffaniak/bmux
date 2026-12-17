@@ -257,7 +257,9 @@ fn non_eq_type_set(schema: &Schema) -> NonEqTypeSet {
                         variant.cases.iter().any(|case| {
                             case.payload
                                 .iter()
-                                .any(|field| type_contains_non_eq(&field.ty, &non_eq))
+                                .map(|field| &field.ty)
+                                .chain(&case.value)
+                                .any(|ty| type_contains_non_eq(ty, &non_eq))
                         }),
                     ),
                     InterfaceItem::Enum(_)
@@ -400,6 +402,14 @@ fn emit_redacted_variant_debug(name: &str, cases: &[VariantCase], out: &mut Stri
     out.push_str("match self {\n");
     for case in cases {
         let case_name = pascal_case(&case.name);
+        if case.value.is_some() {
+            // A value has no fields, so nothing in it is secret.
+            let _ = writeln!(
+                out,
+                "Self::{case_name}(value) => f.debug_tuple({case_name:?}).field(value).finish(),"
+            );
+            continue;
+        }
         if case.payload.is_empty() {
             let _ = writeln!(out, "Self::{case_name} => f.write_str({case_name:?}),");
             continue;
@@ -829,7 +839,18 @@ fn emit_variant_case(
 ) {
     let case_name = pascal_case(&case.name);
     emit_docs(&case.docs, "        ", out);
-    if case.payload.is_empty() {
+    if let Some(value) = &case.value {
+        // A newtype variant: serde writes the value where a struct case
+        // writes its fields, in every tagging.
+        let adapter = serde_bytes_adapter(value)
+            .map(|adapter| format!("#[serde(with = \"{adapter}\")] "))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "        {case_name}({adapter}{}),",
+            rust_type(value, imports, own_types)
+        );
+    } else if case.payload.is_empty() {
         let _ = writeln!(out, "        {case_name},");
     } else {
         let _ = writeln!(out, "        {case_name} {{");

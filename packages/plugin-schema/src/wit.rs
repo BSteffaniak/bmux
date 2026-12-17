@@ -666,6 +666,35 @@ impl<'a> InterfaceLowering<'a> {
         Ok(())
     }
 
+    /// One case of variant `variant`: a value case keeps its type, a case
+    /// with fields names a `<variant>-<case>` payload record.
+    fn variant_case(
+        &mut self,
+        variant: &str,
+        case: &crate::ir::Case,
+        line: &mut String,
+        payloads: &mut String,
+    ) -> Result<(), Error> {
+        if let Some(value) = &case.value {
+            let value = self.ty(value)?;
+            let _ = write!(line, "        {}({value}),", ident(&case.name));
+        } else if case.fields.is_empty() {
+            let _ = write!(line, "        {},", ident(&case.name));
+        } else {
+            let payload = self.payload_name(variant, &case.name);
+            let _ = writeln!(
+                payloads,
+                "    /// Payload of `{variant}.{}`.\n    record {} {{",
+                case.name,
+                ident(&payload)
+            );
+            self.fields(payloads, &case.fields)?;
+            payloads.push_str("    }\n");
+            let _ = write!(line, "        {}({}),", ident(&case.name), ident(&payload));
+        }
+        Ok(())
+    }
+
     fn type_def(&mut self, out: &mut String, def: &TypeDef) -> Result<(), Error> {
         let name = ident(&def.name);
         docs(out, "    ", &def.docs);
@@ -693,21 +722,7 @@ impl<'a> InterfaceLowering<'a> {
                 for case in cases {
                     let mut line = String::new();
                     docs(&mut line, "        ", &case.docs);
-                    if case.fields.is_empty() {
-                        let _ = write!(line, "        {},", ident(&case.name));
-                    } else {
-                        let payload = self.payload_name(&def.name, &case.name);
-                        let _ = writeln!(
-                            payloads,
-                            "    /// Payload of `{}.{}`.\n    record {} {{",
-                            def.name,
-                            case.name,
-                            ident(&payload)
-                        );
-                        self.fields(&mut payloads, &case.fields)?;
-                        payloads.push_str("    }\n");
-                        let _ = write!(line, "        {}({}),", ident(&case.name), ident(&payload));
-                    }
+                    self.variant_case(&def.name, case, &mut line, &mut payloads)?;
                     lines.push(line);
                 }
                 let _ = writeln!(out, "    variant {name} {{\n{}\n    }}", lines.join("\n"));

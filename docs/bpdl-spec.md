@@ -129,7 +129,7 @@ extension_point
 field      := field_attr* member ":" type   // each attribute at most once
 field_attr := "@secret" | "@boxed" | "@default" ( "(" literal ")" )?
 variant_case
-           := ( "@default" )? member ( "{" field_list "}" )?
+           := ( "@default" )? member ( "{" field_list "}" | "(" type ")" )?
 enum_case  := ( "@default" )? member
 member     := ident | keyword        // fields, parameters, cases, flags
 
@@ -504,11 +504,37 @@ make it `T?` (boxed or not).
 
 ### `variant`
 
-Tagged unions. Cases may be unit (`running`) or carry a struct-like
-payload (`exited { code: i32 }`). By default a variant is externally
-tagged (`{"exited": {"exit_code": 1}}`, a unit case as `"running"`), with
-case names in snake_case. A single unit case may be marked `@default` to
-emit an `impl Default`.
+Tagged unions. Cases may be unit (`running`), carry a struct-like
+payload (`exited { code: i32 }`) or carry one value (`failed(error-detail)`).
+By default a variant is externally tagged (`{"exited": {"exit_code": 1}}`,
+a unit case as `"running"`), with case names in snake_case. A single unit
+case may be marked `@default` to emit an `impl Default`.
+
+#### Value cases
+
+A value case carries a single value of any type, written in parentheses:
+`dot(point)`, `many(list<point>)`, `maybe(point?)`, `nested(shape)`,
+`count(u32)`. It generates a newtype variant (`Dot(Point)`, a `bytes` or
+`list<u8>` value through the codec's byte-buffer adapter), and serde writes
+the value where a struct case writes its fields:
+
+| Tagging                   | `dot(point)`                          | `maybe(point?)` with `None`                                 |
+| ------------------------- | ------------------------------------- | ----------------------------------------------------------- |
+| external                  | `{"dot": {"x": 1, "y": 2}}`           | `{"maybe": null}`                                           |
+| `@tag("kind")`            | `{"kind": "dot", "x": 1, "y": 2}`     | not allowed                                                 |
+| `@tag("t") @content("c")` | `{"t": "dot", "c": {"x": 1, "y": 2}}` | `{"t": "maybe", "c": null}` (a missing `c` reads as `None`) |
+
+An internally tagged case puts its tag beside its payload's fields, so in a
+`@tag` variant without `@content` a value case must carry a record (not an
+optional one: serde has no tagged form of `None`), whose fields may not be
+named like the tag; the record's own strictness and defaults apply. Use
+adjacent tagging to carry any other value. A value case takes no
+`@default` and no field attributes (`@secret`, `@boxed`, `@default` belong
+to fields; wrap the value in a record for them), and its type forms a cycle
+edge like a required field (`neg(expr)` in `variant expr` is refused;
+`all(list<expr>)` is fine). WIT lowers it to `case(type)` directly.
+Contract identity hashes a variant with any value case under its own item
+tag, so variants without one keep their identity.
 
 `@tag("name")` tags internally: the case name becomes a field of the case's
 own payload (`{"kind": "exited", "exit_code": 1}`; a unit case is
@@ -894,8 +920,10 @@ handles) use type and item tags no earlier schema could produce, which is
 why they extend v2 instead of requiring v3. So do wire attributes: a
 record or variant declaring `@strict`, `@tag`/`@content` or a field
 `@default` is hashed under its own item tag (attributed record 9,
-attributed variant 10) with the attributes, and `json` is the primitive
-keyword `json`. A type without attributes keeps its exact bytes, so only
+attributed variant 10) with the attributes, a variant with a value case
+under item tag 11 (each case's payload marked as fields or a value), and
+`json` and `u128` are the primitive keywords `json` and `u128`. A type without
+attributes keeps its exact bytes, so only
 interfaces that reach an attributed type change identity, and every
 attribute change (making a record strict, changing a default value or the
 tag name) is a new identity. `@major`, `@access`, field `@secret` and
@@ -917,7 +945,8 @@ interfaces use their version as their major; everything else is major 1.
 `bmux_plugin_schema::wit::emit` lowers a package to WIT
 (`plugin a.b version N` becomes `package a:b@N.0.0`). Records, enums,
 flags and resources map directly; variant case payloads become
-`<variant>-<case>` records; `uuid` and `u128` become `tuple<u64, u64>`
+`<variant>-<case>` records and value cases keep their type (`dot(point)`);
+`uuid` and `u128` become `tuple<u64, u64>`
 (WIT has no 128-bit integer), `bytes`
 `list<u8>`, `map<K, V>` `list<tuple<K, V>>`; streaming operations return
 `tuple<stream<E>, future<R>>`; `events T` becomes `subscribe: func() ->
@@ -1071,7 +1100,8 @@ The macro expands to a module containing:
 - Each submodule contains:
   - Rust structs for each `record` (serde-derived; a `@boxed` field as
     `Box<T>` or `Option<Box<T>>`).
-  - Rust enums for each `variant` (tagged, snake_case serde rename).
+  - Rust enums for each `variant` (tagged, snake_case serde rename; a value
+    case is a newtype variant).
   - Rust enums for each `enum` (tagged, snake_case serde rename).
   - `impl Default` for any `enum` or `variant` with a `@default` case.
   - A `pub const INTERFACE_ID: &str = "<interface-name>"` matching the
@@ -1151,6 +1181,9 @@ Only the single-schema form is supported; imports require `schema!`.
 - Variant case names are unique within their variant.
 - Enum case names are unique within their enum.
 - At most one case per `enum` or `variant` may be annotated `@default`.
+- A value case carries exactly one type; in an internally tagged variant
+  (`@tag` without `@content`) that type must be a record that names no
+  field like the tag.
 - `@default` on a variant case is legal only when the case is unit
   (no payload).
 - `@default` and `@boxed` annotate only record and variant case fields;
