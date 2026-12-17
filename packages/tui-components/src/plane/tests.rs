@@ -125,6 +125,54 @@ fn advance_reports_the_next_frame_until_the_camera_arrives() {
 }
 
 #[test]
+fn a_long_dive_zooms_no_faster_than_the_speed_cap() {
+    let config = PlaneConfig {
+        zoom: ZoomLimits {
+            min: 1e-9,
+            max: 100.0,
+        },
+        motion: PlaneMotion {
+            max_log_zoom_speed: Some(9.0),
+            ..PlaneMotion::DEFAULT
+        },
+        ..PlaneConfig::DEFAULT
+    };
+    let mut capped = PlaneState::new(config);
+    capped.set_viewport(Rect::new(0, 0, 100, 40));
+    let mut free = PlaneState::new(PlaneConfig {
+        motion: PlaneMotion::DEFAULT,
+        ..config
+    });
+    free.set_viewport(Rect::new(0, 0, 100, 40));
+    // A flight through about eighteen log-zoom units (fourteen nested quarter-scale levels).
+    let target = WorldRect::new(10.0, 10.0, 1e-6, 4e-7);
+    capped.focus(&target, Some(1e-8));
+    free.focus(&target, Some(1e-8));
+    let frame = Duration::from_millis(16);
+    let mut now = Instant::now();
+    let mut frames = 0;
+    let mut previous = libm::log(capped.camera().zoom);
+    free.step(now);
+    let first_free = (libm::log(free.camera().zoom) - previous).abs();
+    while capped.step(now) {
+        let zoom = libm::log(capped.camera().zoom);
+        assert!(
+            (zoom - previous).abs() <= 0.9 + 1e-9,
+            "a step never exceeds the cap over the longest step"
+        );
+        previous = zoom;
+        now += frame;
+        frames += 1;
+        assert!(frames < 1_000);
+    }
+    assert_eq!(capped.camera(), capped.target());
+    // Uncapped, the first frame covers a large share of the flight; capped it takes over a
+    // second.
+    assert!(first_free > 1.0, "{first_free}");
+    assert!(frames > 60, "{frames}");
+}
+
+#[test]
 fn late_frames_move_no_further_than_the_longest_step() {
     let mut a = view();
     let mut b = view();

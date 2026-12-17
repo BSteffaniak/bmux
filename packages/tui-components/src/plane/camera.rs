@@ -191,7 +191,10 @@ pub struct FitMargin {
 ///
 /// Each step moves the camera a fraction `1 - exp(-dt · rate)` of the remaining way, in
 /// log-zoom and in position (or, for a zoom around a point, keeps that point fixed), where `dt`
-/// is the time since the previous step in seconds, clamped to `0..=max_step`. The camera snaps
+/// is the time since the previous step in seconds, clamped to `0..=max_step`. The log-zoom step
+/// is at most `max_log_zoom_speed · dt`, so a long dive (many nested levels) moves through the
+/// zooms at a steady, legible pace instead of jumping most of the way in its first frame; short
+/// moves, whose exponential pace is under the cap, are unchanged. The camera snaps
 /// to the target once the log-zoom differs by less than `settle_log_zoom` and the position by
 /// less than `settle_cells` on screen.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -207,6 +210,10 @@ pub struct PlaneMotion {
     pub settle_log_zoom: f64,
     /// On-screen distance, in cells, under which the position has arrived.
     pub settle_cells: f64,
+    /// Fastest log-zoom change per second (`None`: unbounded). `9.0` zooms about 8000-fold per
+    /// second.
+    #[serde(default)]
+    pub max_log_zoom_speed: Option<f64>,
 }
 
 impl PlaneMotion {
@@ -217,6 +224,7 @@ impl PlaneMotion {
         first_step: 1.0 / 60.0,
         settle_log_zoom: 0.002,
         settle_cells: 0.05,
+        max_log_zoom_speed: None,
     };
 }
 
@@ -725,7 +733,12 @@ impl PlaneState {
         }
         let k = 1.0 - libm::exp(-dt * motion.rate);
         let (lz, ltz) = (libm::log(self.camera.zoom), libm::log(self.target.zoom));
-        let zoom = libm::exp((ltz - lz).mul_add(k, lz));
+        let mut dz = (ltz - lz) * k;
+        if let Some(speed) = motion.max_log_zoom_speed.filter(|speed| *speed > 0.0) {
+            let most = speed * dt;
+            dz = dz.clamp(-most, most);
+        }
+        let zoom = libm::exp(lz + dz);
         self.camera.zoom = zoom;
         if let Some(anchor) = self.anchor {
             self.camera.x = anchor.world.0 - anchor.offset.0 / zoom;
