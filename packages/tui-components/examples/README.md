@@ -403,6 +403,31 @@ parent after Esc, and checks that a dive passes down the chain and lands
 exactly, that resizes while locked and while flying land exactly, and that a
 wheel zoom releases the lock.
 
+## A plane studio
+
+`plane_studio` (feature `plane`) edits a small plane in place and snaps panels
+open, the two generic motions an application built on the plane needs:
+
+- editing through `plane::PlaneEditor`: hovering a card lights up its resize
+  handles (its border, minus its ports); dragging a corner or an edge resizes
+  it with a live preview, its middle moves it and a port links it;
+- snapping through `plane::ItemLift` and `PlaneState::lock`: Enter (or a click
+  on the selected item) lifts the item out of its slot, which keeps its place,
+  and eases it to a screen-sized rectangle while the camera flies there and
+  locks; the live notes inside lay out at the drawn size and take clicks
+  mid-flight; resizing the terminal re-derives the rectangle exactly; Esc, or
+  any manual pan or zoom, lands it back in its slot.
+
+```sh
+cargo run -p bmux_tui_components --example plane_studio \
+  --features plane,chart,source-viewer,table,text-view
+```
+
+`tests/plane_studio_frames.rs` snapshots a hovered card's handles, a resize in
+progress, a panel lifted mid-flight, snapped, and snapped after a terminal
+resize, and checks that handles and the lifted panel are hit, and route live
+input, where they are drawn.
+
 ## City racer
 
 `city_racer` is an original arcade racing game in a procedural city, drawn in

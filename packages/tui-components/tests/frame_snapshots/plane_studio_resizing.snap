@@ -1,0 +1,106 @@
+area 0,0 100x30
+[text]
+  0|                                                                                                    |
+  1|                                                                                                    |
+  2|                                                                                                    |
+  3|                                                                                                    |
+  4|                                                                                                    |
+  5|    ╭────────────────────────────╮    ╭──────────────────────╮          ╭──────────────────────╮    |
+  6|    │▎                           │    │▎                     │          │▎                     │    |
+  7|    │▎                           │  ⡤⠗│▎                     │⠒⠒⠒⠒⠒⠒⠒⠒⠒⠗│▎                     │    |
+  8|    ○▎                           ●⠒⠉  │▎                     │          │▎                     │    |
+  9|    │▎                           │    ╰──────────────────────╯          ╰──────────────────────╯    |
+ 10|    │▎                           │                                                                  |
+ 11|    ╰────────────────────────────╯                                                                  |
+ 12|                          ⢠⠃                                                                        |
+ 13|                          ⡎                                                                         |
+ 14|                  ╭ ● notes ─────────────────────────╮                                              |
+ 15|                  │Hover a card to see its resize    │                                              |
+ 16|                  │handles: drag a corner or an      │                                              |
+ 17|                  │edge to resize it, the middle     │                                              |
+ 18|                  │to move it, a port to connect     │                                              |
+ 19|                 ⠗│it. Select a panel and press      │                                              |
+ 20|                  │Enter (or click it again) to      │                                              |
+ 21|                  │snap it open: it lifts out of     │                                              |
+ 22|                  │its slot, which keeps its         │                                              |
+ 23|                  ╰──────────────────────────────────╯                                              |
+ 24|                                                                                                    |
+ 25|                                                                                                    |
+ 26|                                                                                                    |
+ 27|                                                                                                    |
+ 28|                                                                                                    |
+ 29| zoom 100% | selected - | Enter snap  Esc land  f fit  q quit                                       |
+[styles]
+ s0 bg=black
+ s1 fg=bright-white bg=#242426 mod=bold
+ s2 fg=bright-black bg=#18181b
+ s3 fg=#78b4ff bg=#242426
+ s4 bg=#242426
+ s5 fg=#e6b45a bg=#18181b
+ s6 bg=#18181b
+ s7 fg=#f07896 bg=#18181b
+ s8 fg=#6e7387 bg=black
+ s9 fg=bright-white bg=#242426
+ s10 fg=cyan bg=#242426 mod=bold
+ s11 fg=bright-white bg=#18181b
+ s12 fg=#a0a0aa bg=#18181b
+ s13 fg=black bg=cyan mod=bold
+[style-runs]
+  0 s0*100
+  1 s0*100
+  2 s0*100
+  3 s0*100
+  4 s0*100
+  5 s0*4 s1*30 s0*4 s2*24 s0*10 s2*24 s0*4
+  6 s0*4 s1*1 s3*1 s4*27 s1*1 s0*4 s2*1 s5*1 s6*21 s2*1 s0*10 s2*1 s7*1 s6*21 s2*1 s0*4
+  7 s0*4 s1*1 s3*1 s4*27 s1*1 s0*2 s8*2 s2*1 s5*1 s6*21 s2*1 s8*10 s2*1 s7*1 s6*21 s2*1 s0*4
+  8 s0*4 s9*1 s3*1 s4*27 s9*1 s8*2 s0*2 s2*1 s5*1 s6*21 s2*1 s0*10 s2*1 s7*1 s6*21 s2*1 s0*4
+  9 s0*4 s1*1 s3*1 s4*27 s1*1 s0*4 s2*24 s0*10 s2*24 s0*4
+ 10 s0*4 s1*1 s3*1 s4*27 s1*1 s0*66
+ 11 s0*4 s1*29 s10*1 s0*66
+ 12 s0*26 s8*2 s0*72
+ 13 s0*26 s8*1 s0*73
+ 14 s0*18 s2*1 s11*1 s12*1 s11*7 s2*26 s0*46
+ 15 s0*18 s2*1 s6*34 s2*1 s0*46
+ 16 s0*18 s2*1 s6*34 s2*1 s0*46
+ 17 s0*18 s2*1 s6*34 s2*1 s0*46
+ 18 s0*18 s2*1 s6*34 s2*1 s0*46
+ 19 s0*17 s8*1 s2*1 s6*34 s2*1 s0*46
+ 20 s0*18 s2*1 s6*34 s2*1 s0*46
+ 21 s0*18 s2*1 s6*34 s2*1 s0*46
+ 22 s0*18 s2*1 s6*34 s2*1 s0*46
+ 23 s0*18 s2*36 s0*46
+ 24 s0*100
+ 25 s0*100
+ 26 s0*100
+ 27 s0*100
+ 28 s0*100
+ 29 s13*100
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "plane.canvas" 0,0 100x29 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "plane.item.2" 38,5 24x5 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.3" 18,14 36x10 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "studio.notes" 19,15 34x8 layer=0 role=scroll pointer=Text flags=vp-fe tab=0
+ "plane.item.4" 72,5 24x5 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.1" 4,5 30x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.handle.nw.1" 4,5 1x1 layer=1 role=drag-handle pointer=NwseResize flags=vp--e tab=0
+ "plane.handle.n.1" 5,5 28x1 layer=1 role=drag-handle pointer=NsResize flags=vp--e tab=0
+ "plane.handle.ne.1" 33,5 1x1 layer=1 role=drag-handle pointer=NeswResize flags=vp--e tab=0
+ "plane.handle.e.1" 33,6 1x2 layer=1 role=drag-handle pointer=EwResize flags=vp--e tab=0
+ "plane.handle.e.1" 33,9 1x2 layer=1 role=drag-handle pointer=EwResize flags=vp--e tab=0
+ "plane.handle.se.1" 33,11 1x1 layer=1 role=drag-handle pointer=NwseResize flags=vp--e tab=0
+ "plane.handle.s.1" 5,11 28x1 layer=1 role=drag-handle pointer=NsResize flags=vp--e tab=0
+ "plane.handle.sw.1" 4,11 1x1 layer=1 role=drag-handle pointer=NeswResize flags=vp--e tab=0
+ "plane.handle.w.1" 4,6 1x2 layer=1 role=drag-handle pointer=EwResize flags=vp--e tab=0
+ "plane.handle.w.1" 4,9 1x2 layer=1 role=drag-handle pointer=EwResize flags=vp--e tab=0
+ "plane.port.in.1" 4,8 1x1 layer=1 role=drag-handle pointer=Crosshair flags=vp--e tab=0
+ "plane.port.out.1" 33,8 1x1 layer=1 role=drag-handle pointer=Crosshair flags=vp--e tab=0
+[semantics]
+ "studio.notes" 19,15 34x8 role="scroll"
+[damage]
+ 19,15 34x8
