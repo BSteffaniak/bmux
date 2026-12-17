@@ -41,7 +41,6 @@ fn json_spells_the_declared_representation() {
                     "meta": {"tool": "probe", "args": [1, -2, 2.5, true, null, {"deep": ["x"]}]},
                     "labels": ["a"],
                     "priority": 7,
-                    "author": null,
                 }
             }
         })

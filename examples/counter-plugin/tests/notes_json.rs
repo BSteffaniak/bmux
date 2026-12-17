@@ -80,7 +80,6 @@ async fn contract(mode: Mode) -> author::Result<()> {
             "meta": {"tool": "probe", "args": [1, 2.5, null]},
             "labels": ["counter"],
             "priority": 0,
-            "author": null,
         }}})
     );
     let rejected = invoke(&host, &notes, "annotate", &json!({"note": {"text": " "}}))

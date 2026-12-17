@@ -400,9 +400,18 @@ mod wire_tests {
             bytes_len: 2,
             path: None,
         };
+        // The generated body leaves the unset `path` off the wire where the
+        // hand-routed one wrote `None`; each side still decodes the other.
+        let bytes = encode_service_message(&generated).unwrap();
+        assert_ne!(bytes, encode_service_message(&hand).unwrap());
         assert_eq!(
-            encode_service_message(&generated).unwrap(),
-            encode_service_message(&hand).unwrap()
+            decode_service_message::<CoreMaterializedV1>(&bytes).unwrap(),
+            hand
+        );
+        assert_eq!(
+            decode_service_message::<MaterializedV1>(&encode_service_message(&hand).unwrap())
+                .unwrap(),
+            generated
         );
 
         let generated = ClipboardPayload {

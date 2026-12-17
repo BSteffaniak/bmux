@@ -30,9 +30,13 @@ impl bmux_plugin_sdk::EventPayload for RuntimeAppearance {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuntimeAppearancePatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub foreground: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub selection_background: Option<String>,
     pub border: RuntimeBorderAppearancePatch,
     pub status: RuntimeStatusAppearancePatch,
@@ -45,14 +49,18 @@ pub struct RuntimeContentEffect {
     pub enabled: bool,
     pub scope: RuntimeContentEffectScope,
     pub when_bg: RuntimeContentEffectBgPredicate,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub background_blend: Option<RuntimeContentBlend>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuntimeContentEffectPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<RuntimeContentEffectScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub when_bg: Option<RuntimeContentEffectBgPredicate>,
     pub background_blend: RuntimeContentBlendPatch,
 }
@@ -81,7 +89,9 @@ pub struct RuntimeContentBlend {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuntimeContentBlendPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub amount_permille: Option<u16>,
 }
 
@@ -95,7 +105,9 @@ pub struct RuntimeBorderAppearance {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuntimeBorderAppearancePatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub inactive: Option<String>,
 }
 
@@ -111,9 +123,13 @@ pub struct RuntimeStatusAppearance {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuntimeStatusAppearancePatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub foreground: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_window: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mode_indicator: Option<String>,
 }
 

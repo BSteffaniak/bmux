@@ -410,7 +410,6 @@ fn plugin_invoke_converts_json_through_the_dylib_contract() {
             "meta": {"k": [1, null]},
             "labels": ["counter"],
             "priority": 0,
-            "author": null,
         }}})
     );
 
