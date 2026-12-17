@@ -9,7 +9,14 @@
 //!   exponential easing in log-zoom, zooms around a screen point (composing repeated zooms
 //!   mid-animation through the *target* camera), pans, drags, frames bounds, focuses and
 //!   reveals items, scores spatial navigation ([`Heading`]), reports visible items and hit
-//!   tests with a minimum one-cell target for small items.
+//!   tests with a minimum one-cell target for small items. It re-expresses its world through
+//!   a [`WorldTransform`] without anything visibly moving ([`PlaneState::rebase`]), locks onto
+//!   a rectangle that fills the viewport exactly across resizes ([`PlaneState::lock`]), and
+//!   lists what any camera, such as the target, would show ([`PlaneState::visible_from`]).
+//! - [`frames`]: [`FrameStack`], nested worlds of unbounded depth. Caller-supplied
+//!   [`Frame`]s each have their own coordinates; the camera lives in an anchor frame that
+//!   follows it (re-rooting with hysteresis through [`PlaneState::rebase`]), and a bounded
+//!   window of frames is flattened into anchor coordinates for one index.
 //! - [`PlaneIndex`]: a deterministic uniform grid over item rectangles (`BTreeMap` buckets),
 //!   so visibility culling and hit testing examine what is near the viewport rather than every
 //!   item.
@@ -81,6 +88,7 @@ mod camera;
 pub mod clusters;
 pub mod connectors;
 pub mod editing;
+pub mod frames;
 mod geometry;
 mod index;
 mod input;
@@ -112,6 +120,7 @@ pub use connectors::{
 pub use editing::{
     EditOutcome, EditResponse, ItemPorts, PlaneEditor, PlaneEditorConfig, PlaneEditorStyles, Port,
 };
+pub use frames::{Frame, FrameId, FrameStack, FrameStackConfig, FrameView};
 pub use geometry::{Heading, ItemId, WorldBounds, WorldRect, WorldTransform};
 pub use index::{PlaneIndex, PlaneQueryStats};
 pub use input::{
@@ -163,3 +172,5 @@ mod source_tests;
 #[cfg(test)]
 mod rebase_tests;
 
+#[cfg(test)]
+mod frames_tests;
