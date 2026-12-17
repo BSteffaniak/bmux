@@ -1,0 +1,21 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Identifier newtypes of bmux plugin contracts: interface, operation, capability and event-kind ids"
+edition     = { workspace = true }
+keywords    = ["bmux", "plugin", "identifier", "bpdl"]
+license     = { workspace = true }
+name        = "bmux_plugin_ident"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+serde = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []

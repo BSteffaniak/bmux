@@ -6340,6 +6340,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_plugin_ident"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bmux_plugin_runtime"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -6394,6 +6402,7 @@ dependencies = [
  "bmux_codec",
  "bmux_ipc",
  "bmux_perf_telemetry",
+ "bmux_plugin_ident",
  "bmux_plugin_runtime",
  "bmux_plugin_schema",
  "bmux_test_support",

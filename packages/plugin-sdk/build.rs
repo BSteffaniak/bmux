@@ -4,6 +4,22 @@ fn main() {
     generate("bpdl/cli-bridge.bpdl", "cli_bridge.rs");
     generate("bpdl/host.bpdl", "host.rs");
     export("bpdl/host.bpdl", "export_host_schema", "host_export.rs");
+    // Both emissions of one fixture, for `tests/type_emission_identity.rs`.
+    generate_with(
+        "tests/fixtures/identity.bpdl",
+        "identity_full.rs",
+        bmux_plugin_schema::codegen_rust::emit,
+    );
+    generate_with(
+        "tests/fixtures/identity.bpdl",
+        "identity_types.rs",
+        |schema| {
+            bmux_plugin_schema::codegen_rust::emit_types(
+                schema,
+                &bmux_plugin_schema::codegen_rust::ImportMap::new(),
+            )
+        },
+    );
 }
 
 /// Write `OUT_DIR/<output>`: the `#[macro_export]` macro `name` supplying
@@ -30,15 +46,21 @@ fn export(source: &str, name: &str, output_name: &str) {
 
 /// Compile one BPDL contract into `OUT_DIR/<output>`.
 fn generate(source: &str, output_name: &str) {
+    generate_with(source, output_name, bmux_plugin_schema::codegen_rust::emit);
+}
+
+/// Compile one BPDL contract into `OUT_DIR/<output>` with `emit`.
+fn generate_with(
+    source: &str,
+    output_name: &str,
+    emit: impl FnOnce(&bmux_plugin_schema::ast::Schema) -> String,
+) {
     println!("cargo:rerun-if-changed={source}");
     let text =
         std::fs::read_to_string(source).unwrap_or_else(|error| panic!("read {source}: {error}"));
     let schema = bmux_plugin_schema::compile(&text)
         .unwrap_or_else(|error| panic!("validate {source}: {error}"));
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    std::fs::write(
-        output.join(output_name),
-        bmux_plugin_schema::codegen_rust::emit(&schema),
-    )
-    .unwrap_or_else(|error| panic!("write {output_name}: {error}"));
+    std::fs::write(output.join(output_name), emit(&schema))
+        .unwrap_or_else(|error| panic!("write {output_name}: {error}"));
 }

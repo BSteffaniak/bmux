@@ -1134,15 +1134,24 @@ lints a macro expansion hides).
 
 `codegen_rust::emit_types(schema, imports)` emits only the data types
 (records, variants, enums and flags, with their serde, `Default` and redacted
-`Debug` code), in the same per-interface modules, and none of the items
-above. Its output references no plugin SDK or IPC crate (`json` is
-`::serde_json::Value`, `u128` is `::bmux_codec::U128`, `uuid` stays
-`::switchy_uuid::Uuid`), so a crate that
-reads and writes contract values without hosting or calling the plugin's
-services (a browser frontend built for `wasm32-unknown-unknown`, say)
-can `include!` it with only `serde` and `serde_json` (plus `bmux_codec`, which
-builds without the SDK, when the schema uses `bytes` or `u128`, and
-`switchy_uuid` for `uuid`).
+`Debug` code) and the interface identity, in the same per-interface modules,
+and none of the other items above. The identity is every plain constant of
+the full emission: the `capabilities` module, and in each interface module
+`SERVICE_CONTRACT`, `INTERFACE_ID`, the `OP_*` operation ids and, for an
+`events` interface, `EVENT_KIND` or `STATE_KIND` with its `EventPayload` or
+`StatePayload` alias. They have the full emission's paths, values and types:
+the identifier newtypes live in `bmux_plugin_ident`, which `bmux_plugin_sdk`
+re-exports, so code naming `contract::INTERFACE_ID` builds against either
+emission. Service descriptors, `ACCESS`, service traits, clients and
+endpoints need the SDK and stay out. Its output references no plugin SDK or
+IPC crate (`json` is `::serde_json::Value`, `u128` is `::bmux_codec::U128`,
+`uuid` stays `::switchy_uuid::Uuid`, the identifiers are
+`::bmux_plugin_ident::*`), so a crate that reads and writes contract values
+without hosting or calling the plugin's services (a browser frontend built
+for `wasm32-unknown-unknown`, say) can `include!` it with only `serde`,
+`serde_json` and `bmux_plugin_ident` (plus `bmux_codec`, which builds without
+the SDK, when the schema uses `bytes` or `u128`, and `switchy_uuid` for
+`uuid`).
 
 With `manifest:` (or `plugin_manifest!`) the macro also emits `PLUGIN_ID`,
 `PLUGIN_MANIFEST`, `SERVICE_CONTRACTS` and the `provides`/`requires`

@@ -87,7 +87,6 @@ mod event;
 mod event_payload;
 mod host;
 mod host_services;
-mod ident;
 mod plugin_support;
 mod process_runtime;
 pub mod prompt;
@@ -135,6 +134,7 @@ pub use bmux_codec as codec;
 /// decimal string in JSON and in `bmux_codec` frames alike.
 pub use bmux_codec::U128;
 pub use bmux_perf_telemetry as perf_telemetry;
+pub use bmux_plugin_ident::{CapabilityId, InterfaceId, OperationId, PluginEventKind};
 /// plug-rt: spawn, blocking work and timers on the host's single runtime.
 /// Plugin code uses this instead of building or reaching a runtime directly.
 pub use bmux_plugin_runtime::rt;
@@ -184,7 +184,6 @@ pub use host_services::{
     VolatileStateGetResponse, VolatileStateSetRequest, begin_command_outcome_capture,
     finish_command_outcome_capture, record_command_outcome_metadata, storage_key_is_valid,
 };
-pub use ident::{CapabilityId, InterfaceId, OperationId, PluginEventKind};
 /// Any JSON value: the Rust type of the BPDL `json` primitive. It travels
 /// in typed-stable `bmux_codec` frames as a self-describing value and in
 /// JSON as itself.

@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use crate::ident::PluginEventKind;
+use crate::PluginEventKind;
 
 /// Errors returned by [`StatefulPlugin`] snapshot/restore hooks.
 #[derive(Debug, switchy_error_derive::Error)]

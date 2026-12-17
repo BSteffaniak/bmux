@@ -7,7 +7,7 @@
 //! (as producer) and consumers (in other plugins, in core plumbing, or in
 //! the CLI) import from the same plugin-api crate.
 //!
-//! This module provides the string-backed newtype wrappers used for those
+//! This crate provides the string-backed newtype wrappers used for those
 //! identifiers:
 //!
 //! - [`PluginEventKind`] — the kind/name of a published event stream.
@@ -46,7 +46,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// Kind/name of a [`PluginEvent`](crate::PluginEvent) stream.
+/// Kind/name of a plugin event stream (`bmux_plugin_sdk::PluginEvent`).
 ///
 /// Events in bmux are plugin-owned: plugins declare typed event streams
 /// in their BPDL schema, and generated constants give both producer and

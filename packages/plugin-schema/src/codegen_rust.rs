@@ -42,6 +42,12 @@ pub type ImportMap = BTreeMap<String, ImportInfo>;
 type OwnTypeMap = BTreeMap<String, BTreeSet<String>>;
 type NonEqTypeSet = BTreeSet<String>;
 
+/// The crate path the full emission names the identifier newtypes through.
+const SDK: &str = "::bmux_plugin_sdk";
+/// The crate that owns the identifier newtypes (the SDK re-exports them), as
+/// the data-types-only emission names them.
+const IDENT: &str = "::bmux_plugin_ident";
+
 /// Resolution target for a single import alias.
 #[derive(Debug, Clone)]
 pub struct ImportInfo {
@@ -130,7 +136,7 @@ pub fn emit_with_imports(schema: &Schema, imports: &ImportMap) -> String {
     let package = crate::ir::lower(schema);
     let author = author::Author::new(&package, imports, &own_types);
     out.push_str("// AUTO-GENERATED FROM BPDL. DO NOT EDIT BY HAND.\n\n");
-    emit_capabilities(&schema.capabilities, &mut out);
+    emit_capabilities(&schema.capabilities, SDK, &mut out);
     for (iface, ir_iface) in schema.interfaces.iter().zip(&package.interfaces) {
         let mut bindings = String::new();
         author.interface(ir_iface, &mut bindings);
@@ -154,22 +160,33 @@ pub fn emit_with_imports(schema: &Schema, imports: &ImportMap) -> String {
 }
 
 /// Emit only the data types of `schema` (records, variants, enums and flags,
-/// with their serde, `Default` and redacted `Debug` code), one module per
-/// interface as [`emit_with_imports`] lays them out, resolving qualified
-/// type references through `imports`.
+/// with their serde, `Default` and redacted `Debug` code) and its interface
+/// identity, one module per interface as [`emit_with_imports`] lays them out,
+/// resolving qualified type references through `imports`.
+///
+/// The identity is every plain constant the full emission declares: the
+/// `capabilities` module, and in each interface module `SERVICE_CONTRACT`,
+/// `INTERFACE_ID`, the `OP_*` operation identifiers and, for an `events`
+/// interface, `EVENT_KIND`/`STATE_KIND` with the payload alias. They keep the
+/// full emission's paths, values and types (the identifier newtypes come
+/// from `bmux_plugin_ident`, which the SDK re-exports), so code naming them
+/// compiles against either emission.
 ///
 /// For consumers that read and write contract values but never host or call
 /// the plugin's services, such as a browser frontend: the output references
 /// no plugin SDK or IPC crate (BPDL `json` is `::serde_json::Value` and
 /// `u128` is `::bmux_codec::U128`), so it builds wherever `serde`,
-/// `serde_json` and `bmux_codec` do.
+/// `serde_json`, `bmux_codec` and `bmux_plugin_ident` do.
 #[must_use]
 pub fn emit_types(schema: &Schema, imports: &ImportMap) -> String {
     let mut out = String::new();
     let own_types = own_type_map(schema);
     let non_eq_types = non_eq_type_set(schema);
     let module_counts = interface_module_counts(schema);
-    out.push_str("// AUTO-GENERATED FROM BPDL (data types only). DO NOT EDIT BY HAND.\n\n");
+    out.push_str(
+        "// AUTO-GENERATED FROM BPDL (data types and identity only). DO NOT EDIT BY HAND.\n\n",
+    );
+    emit_capabilities(&schema.capabilities, IDENT, &mut out);
     for iface in &schema.interfaces {
         let duplicate = module_counts.get(iface.name.as_str()).copied().unwrap_or(0) > 1;
         let _ = writeln!(
@@ -178,7 +195,22 @@ pub fn emit_types(schema: &Schema, imports: &ImportMap) -> String {
             interface_module_name(iface, duplicate)
         );
         let mut types = String::new();
+        let contract = crate::canonical::interface_contract(schema, iface, imports);
+        let _ = writeln!(
+            types,
+            "    /// SHA-256 of canonical interface wire contract v2.\n    pub const SERVICE_CONTRACT: &[u8] = &{contract:?};\n"
+        );
         emit_interface_types(iface, imports, &own_types, &non_eq_types, &mut types);
+        emit_interface_id(iface, IDENT, &mut types);
+        emit_operation_constants(iface, IDENT, &mut types);
+        emit_event_bindings(
+            &schema.plugin.plugin_id,
+            iface,
+            imports,
+            &own_types,
+            IDENT,
+            &mut types,
+        );
         // `json` resolves to the SDK's re-export of `serde_json::Value`; name
         // the same type without the SDK.
         // `u128` resolves to the SDK's re-export of `bmux_codec::U128`.
@@ -315,7 +347,7 @@ fn own_type_map(schema: &Schema) -> OwnTypeMap {
         .collect()
 }
 
-fn emit_capabilities(capabilities: &[CapabilityDecl], out: &mut String) {
+fn emit_capabilities(capabilities: &[CapabilityDecl], ids: &str, out: &mut String) {
     if capabilities.is_empty() {
         return;
     }
@@ -325,7 +357,7 @@ fn emit_capabilities(capabilities: &[CapabilityDecl], out: &mut String) {
     for capability in capabilities {
         let _ = writeln!(
             out,
-            "    /// Capability id `{}`.\n    pub const {}: ::bmux_plugin_sdk::CapabilityId = ::bmux_plugin_sdk::CapabilityId::from_static(\"{}\");\n",
+            "    /// Capability id `{}`.\n    pub const {}: {ids}::CapabilityId = {ids}::CapabilityId::from_static(\"{}\");\n",
             capability.id, capability.name, capability.id,
         );
     }
@@ -373,7 +405,7 @@ fn emit_interface(
     // If this interface declares `events <type>`, emit a canonical
     // `PluginEventKind` constant plus a `EventPayload` type alias so
     // both producers and subscribers import from the same place.
-    emit_event_bindings(plugin_id, iface, imports, own_types, out);
+    emit_event_bindings(plugin_id, iface, imports, own_types, SDK, out);
     // The caller appends the interface's author bindings and closes the module.
 }
 
@@ -1103,19 +1135,8 @@ fn emit_service_trait(
     out: &mut String,
 ) {
     let trait_name = format!("{}Service", pascal_case(&iface.name));
-    // Canonical interface identifier used to look up a typed service via
-    // the plugin host registry. `@interface-version(N)` appends `/vN` to
-    // the source name. A unique interface keeps the unsuffixed Rust module;
-    // duplicate explicitly versioned service families emit `_vN` modules.
-    let interface_id = iface.interface_version.map_or_else(
-        || iface.name.clone(),
-        |version| format!("{}/v{version}", iface.name),
-    );
-    let _ = writeln!(
-        out,
-        "    /// Canonical identifier for this interface; used to look up a provider via\n    /// the plugin host registry.\n    pub const INTERFACE_ID: ::bmux_plugin_sdk::InterfaceId = ::bmux_plugin_sdk::InterfaceId::from_static(\"{interface_id}\");\n",
-    );
-    emit_operation_constants(iface, out);
+    emit_interface_id(iface, SDK, out);
+    emit_operation_constants(iface, SDK, out);
     out.push_str("    /// Service trait for this interface.\n");
     out.push_str("    ///\n");
     out.push_str("    /// Consumers call through a `&dyn` reference; providers `impl`\n");
@@ -1235,13 +1256,29 @@ fn emit_provider_adapter(
     out.push_str("                }\n            })\n        }\n    }\n\n");
 }
 
-fn emit_operation_constants(iface: &Interface, out: &mut String) {
+/// Emit `INTERFACE_ID`, the canonical identifier used to look up a typed
+/// service via the plugin host registry, naming its type through `ids`.
+/// `@interface-version(N)` appends `/vN` to the source name. A unique
+/// interface keeps the unsuffixed Rust module; duplicate explicitly versioned
+/// service families emit `_vN` modules.
+fn emit_interface_id(iface: &Interface, ids: &str, out: &mut String) {
+    let interface_id = iface.interface_version.map_or_else(
+        || iface.name.clone(),
+        |version| format!("{}/v{version}", iface.name),
+    );
+    let _ = writeln!(
+        out,
+        "    /// Canonical identifier for this interface; used to look up a provider via\n    /// the plugin host registry.\n    pub const INTERFACE_ID: {ids}::InterfaceId = {ids}::InterfaceId::from_static(\"{interface_id}\");\n",
+    );
+}
+
+fn emit_operation_constants(iface: &Interface, ids: &str, out: &mut String) {
     for item in &iface.items {
         if let InterfaceItem::Query(op) | InterfaceItem::Command(op) = item {
             let const_name = operation_const_name(&op.name);
             let _ = writeln!(
                 out,
-                "    /// Canonical operation identifier for `{}`.\n    pub const {}: ::bmux_plugin_sdk::OperationId = ::bmux_plugin_sdk::OperationId::from_static(\"{}\");\n",
+                "    /// Canonical operation identifier for `{}`.\n    pub const {}: {ids}::OperationId = {ids}::OperationId::from_static(\"{}\");\n",
                 op.name, const_name, op.name,
             );
         }
@@ -1264,6 +1301,7 @@ fn emit_event_bindings(
     iface: &Interface,
     imports: &ImportMap,
     own_types: &OwnTypeMap,
+    ids: &str,
     out: &mut String,
 ) {
     let Some(decl) = iface.items.iter().find_map(|item| match item {
@@ -1278,7 +1316,7 @@ fn emit_event_bindings(
         DeliveryMode::Broadcast => {
             let _ = writeln!(
                 out,
-                "    /// Canonical [`bmux_plugin_sdk::PluginEventKind`] for this\n    /// interface's event stream. Publishers and subscribers both\n    /// reference this constant; the underlying wire value is\n    /// `\"{kind_literal}\"`.\n    pub const EVENT_KIND: ::bmux_plugin_sdk::PluginEventKind = ::bmux_plugin_sdk::PluginEventKind::from_static(\"{kind_literal}\");\n"
+                "    /// Canonical `PluginEventKind` for this\n    /// interface's event stream. Publishers and subscribers both\n    /// reference this constant; the underlying wire value is\n    /// `\"{kind_literal}\"`.\n    pub const EVENT_KIND: {ids}::PluginEventKind = {ids}::PluginEventKind::from_static(\"{kind_literal}\");\n"
             );
             let _ = writeln!(
                 out,
@@ -1288,7 +1326,7 @@ fn emit_event_bindings(
         DeliveryMode::State => {
             let _ = writeln!(
                 out,
-                "    /// Canonical [`bmux_plugin_sdk::PluginEventKind`] for this\n    /// interface's state channel. Publishers call\n    /// `EventBus::publish_state`; subscribers call\n    /// `EventBus::subscribe_state` and receive the current value\n    /// synchronously followed by a live-update receiver. The\n    /// underlying wire value is `\"{kind_literal}\"`.\n    pub const STATE_KIND: ::bmux_plugin_sdk::PluginEventKind = ::bmux_plugin_sdk::PluginEventKind::from_static(\"{kind_literal}\");\n"
+                "    /// Canonical `PluginEventKind` for this\n    /// interface's state channel. Publishers call\n    /// `EventBus::publish_state`; subscribers call\n    /// `EventBus::subscribe_state` and receive the current value\n    /// synchronously followed by a live-update receiver. The\n    /// underlying wire value is `\"{kind_literal}\"`.\n    pub const STATE_KIND: {ids}::PluginEventKind = {ids}::PluginEventKind::from_static(\"{kind_literal}\");\n"
             );
             let _ = writeln!(
                 out,
@@ -2216,9 +2254,11 @@ mod tests {
         for absent in [
             "bmux_plugin_sdk",
             "bmux_ipc",
-            "SERVICE_CONTRACT",
-            "INTERFACE_ID",
             "Contract",
+            "SERVICE_DESCRIPTOR",
+            "ACCESS",
+            "Service",
+            "client",
         ] {
             assert!(
                 !types.contains(absent),
@@ -2228,6 +2268,73 @@ mod tests {
         // The full emission declares the same types, with the plugin SDK around them.
         let full = emit(&schema);
         assert!(full.contains("pub struct Tool {") && full.contains("bmux_plugin_sdk"));
+    }
+
+    #[test]
+    fn type_emission_carries_the_interface_identity_through_the_ident_crate() {
+        let schema = compile(
+            "plugin example version 1;\n\
+             capability READ = example.read;\n\
+             interface shapes { record item { id: u32 } }\n\
+             @capability(READ)\n\
+             interface tools { query list-tools() -> list<shapes.item>; }\n\
+             interface tool-events { events shapes.item; }\n\
+             interface tool-focus { @state events string; }\n\
+             @capability(READ) @interface-version(2)\n\
+             interface store { query get() -> u64; }",
+        )
+        .unwrap();
+        let types = emit_types(&schema, &ImportMap::new());
+        let full = emit(&schema);
+        for (identity, in_types) in [
+            (
+                "pub const READ: ::bmux_plugin_sdk::CapabilityId = ::bmux_plugin_sdk::CapabilityId::from_static(\"example.read\");",
+                "pub const READ: ::bmux_plugin_ident::CapabilityId = ::bmux_plugin_ident::CapabilityId::from_static(\"example.read\");",
+            ),
+            (
+                "pub const INTERFACE_ID: ::bmux_plugin_sdk::InterfaceId = ::bmux_plugin_sdk::InterfaceId::from_static(\"tools\");",
+                "pub const INTERFACE_ID: ::bmux_plugin_ident::InterfaceId = ::bmux_plugin_ident::InterfaceId::from_static(\"tools\");",
+            ),
+            (
+                "pub const INTERFACE_ID: ::bmux_plugin_sdk::InterfaceId = ::bmux_plugin_sdk::InterfaceId::from_static(\"store/v2\");",
+                "pub const INTERFACE_ID: ::bmux_plugin_ident::InterfaceId = ::bmux_plugin_ident::InterfaceId::from_static(\"store/v2\");",
+            ),
+            (
+                "pub const OP_LIST_TOOLS: ::bmux_plugin_sdk::OperationId = ::bmux_plugin_sdk::OperationId::from_static(\"list-tools\");",
+                "pub const OP_LIST_TOOLS: ::bmux_plugin_ident::OperationId = ::bmux_plugin_ident::OperationId::from_static(\"list-tools\");",
+            ),
+            (
+                "pub const EVENT_KIND: ::bmux_plugin_sdk::PluginEventKind = ::bmux_plugin_sdk::PluginEventKind::from_static(\"example/tool-events\");",
+                "pub const EVENT_KIND: ::bmux_plugin_ident::PluginEventKind = ::bmux_plugin_ident::PluginEventKind::from_static(\"example/tool-events\");",
+            ),
+            (
+                "pub const STATE_KIND: ::bmux_plugin_sdk::PluginEventKind = ::bmux_plugin_sdk::PluginEventKind::from_static(\"example/tool-focus\");",
+                "pub const STATE_KIND: ::bmux_plugin_ident::PluginEventKind = ::bmux_plugin_ident::PluginEventKind::from_static(\"example/tool-focus\");",
+            ),
+        ] {
+            assert!(full.contains(identity), "missing {identity:?} in:\n{full}");
+            assert!(
+                types.contains(in_types),
+                "missing {in_types:?} in:\n{types}"
+            );
+        }
+        for module in ["shapes", "tools", "tool_events", "tool_focus", "store"] {
+            let contract = |rust: &str| {
+                let start = rust.find(&format!("pub mod {module} {{")).unwrap();
+                let rest = &rust[start..];
+                rest.lines()
+                    .find(|line| line.contains("pub const SERVICE_CONTRACT"))
+                    .unwrap()
+                    .to_owned()
+            };
+            assert_eq!(contract(&types), contract(&full), "{module}");
+        }
+        assert!(
+            types.contains("pub type EventPayload = super::shapes::Item;"),
+            "{types}"
+        );
+        assert!(types.contains("pub type StatePayload = String;"), "{types}");
+        assert!(!types.contains("bmux_plugin_sdk"), "{types}");
     }
 
     #[test]

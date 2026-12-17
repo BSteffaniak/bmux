@@ -1,0 +1,32 @@
+// Fixture for `tests/type_emission_identity.rs`: the identity the
+// data-types-only emission shares with the full one.
+plugin acme.identity version 1;
+capability READ = acme.identity.read;
+capability WRITE = acme.identity.write;
+
+@capability(READ)
+interface catalog {
+    record entry { name: string, total: u128, extra: json? }
+    query list-entries(limit: u32) -> list<entry>;
+}
+
+@capability(WRITE)
+interface catalog-commands {
+    command put-entry(entry: catalog.entry) -> bool;
+}
+
+interface catalog-events {
+    events catalog.entry;
+}
+
+interface catalog-focus {
+    @state events string;
+}
+
+@capability(WRITE)
+@interface-version(1)
+interface store { query get() -> u64; }
+
+@capability(WRITE)
+@interface-version(2)
+interface store { query get() -> u128; }
