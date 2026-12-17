@@ -1268,7 +1268,7 @@ fn emit_interface_id(iface: &Interface, ids: &str, out: &mut String) {
     );
     let _ = writeln!(
         out,
-        "    /// Canonical identifier for this interface; used to look up a provider via\n    /// the plugin host registry.\n    pub const INTERFACE_ID: {ids}::InterfaceId = {ids}::InterfaceId::from_static(\"{interface_id}\");\n",
+        "    /// Canonical identifier for this interface; used to look up a provider via\n    /// the plugin host registry.\n    pub const INTERFACE_ID: {ids}::InterfaceId = {ids}::InterfaceId::from_static(\"{interface_id}\");\n    /// [`INTERFACE_ID`] as a `&'static str`, for call sites that need a\n    /// borrow outliving the expression (`INTERFACE_ID.as_str()` borrows a\n    /// temporary).\n    pub const INTERFACE_ID_STR: &str = \"{interface_id}\";\n",
     );
 }
 
@@ -2779,6 +2779,10 @@ mod tests {
                 "pub const INTERFACE_ID: ::bmux_plugin_sdk::InterfaceId = ::bmux_plugin_sdk::InterfaceId::from_static(\"cluster-query/v1\");"
             ),
             "codegen must append the declared wire version; got: {rust}"
+        );
+        assert!(
+            rust.contains("pub const INTERFACE_ID_STR: &str = \"cluster-query/v1\";"),
+            "codegen must expose the wire id as a &'static str; got: {rust}"
         );
     }
 
