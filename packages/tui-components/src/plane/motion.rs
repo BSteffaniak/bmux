@@ -441,6 +441,20 @@ impl ItemLift {
         )
     }
 
+    /// Re-express the slot and the rectangles the lifted item eases between through `map`,
+    /// with the [`PlaneState::rebase`](super::PlaneState::rebase) of the same transform, so a
+    /// lift under way carries on along the mapped path.
+    pub fn rebase(&mut self, map: &WorldTransform) {
+        if !map.is_valid() {
+            return;
+        }
+        if let Some(lift) = self.lift.as_mut() {
+            lift.slot = map.apply_rect(&lift.slot);
+            lift.from = map.apply_rect(&lift.from);
+            lift.to = map.apply_rect(&lift.to);
+        }
+    }
+
     /// Lift `id` out of its slot `slot` from `now`, easing its drawn rectangle toward `to`.
     /// Lifting the item already lifted (landing or not) eases from where it is drawn; lifting
     /// another item sets the first down in its slot at once.

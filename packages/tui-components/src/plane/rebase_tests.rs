@@ -391,3 +391,24 @@ fn item_transitions_rebase_with_the_camera() {
     assert!((mapped.x - expected.x).abs() < 1e-9 && (mapped.y - expected.y).abs() < 1e-9);
     assert!((mapped.width - expected.width).abs() < 1e-9);
 }
+
+#[test]
+fn a_lift_rebases_with_the_camera() {
+    let mut lift = ItemLift::default();
+    let now = Instant::now();
+    let slot = WorldRect::new(0.0, 0.0, 10.0, 4.0);
+    lift.lift(
+        ItemId(1),
+        slot,
+        WorldRect::new(-10.0, -8.0, 40.0, 20.0),
+        now,
+    );
+    let mid = now + Duration::from_millis(90);
+    let drawn = lift.rect(mid).expect("lifted");
+    lift.rebase(&MAP);
+    let mapped = lift.rect(mid).expect("lifted");
+    let expected = MAP.apply_rect(&drawn);
+    assert!((mapped.x - expected.x).abs() < 1e-9 && (mapped.y - expected.y).abs() < 1e-9);
+    assert!((mapped.height - expected.height).abs() < 1e-9);
+    assert_eq!(lift.slot(), Some(MAP.apply_rect(&slot)));
+}

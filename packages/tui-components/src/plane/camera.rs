@@ -980,6 +980,7 @@ impl PlaneState {
     /// time: a [`PlaneController`](super::PlaneController)'s gesture
     /// ([`PlaneController::rebase`](super::PlaneController::rebase)), an
     /// [`ItemTransitions`](super::ItemTransitions) ([`ItemTransitions::rebase`](super::ItemTransitions::rebase)),
+    /// an [`ItemLift`](super::ItemLift) ([`ItemLift::rebase`](super::ItemLift::rebase)),
     /// and the caller's own world rectangles.
     pub fn rebase(&mut self, map: &WorldTransform) {
         if !map.is_valid() {
