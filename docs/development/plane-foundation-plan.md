@@ -85,6 +85,16 @@ controller, each with bdag parity fixtures. Live items have landed too:
 - **Example**: `examples/plane_showcase` (live tables, charts, code viewers and
   text), with frame snapshots of its key states in
   `tests/plane_showcase_frames.rs`.
+- **Nested worlds and camera lock**: `PlaneState::rebase` re-expresses the
+  world through a `WorldTransform` (scale plus translation) with the target,
+  a zoom's fixed point and the lock, so a motion in flight continues along the
+  mapped path (`PlaneController::rebase` and `ItemTransitions::rebase` follow).
+  `FrameStack` nests caller-supplied frames to any depth: the camera lives in
+  an anchor frame that re-roots with hysteresis, and a bounded window of
+  frames flattens into one index. `PlaneState::lock` flies to the camera at
+  which a rectangle fills the viewport exactly and keeps it there across
+  resizes; `PlaneState::visible_from` lists what any camera (the target) will
+  show. Example: `examples/plane_nested` (fourteen levels).
 - **Rendering showcases** (`packages/tui-components/examples/README.md`):
   `resample_showcase` (a live component drawn through scale, rotation, skew and
   perspective, clicks inverse-mapped through `PictureMapping`), `cache_showcase`

@@ -1932,6 +1932,47 @@ Rows may carry styled labels and right-aligned trailing decorations laid out
 by display width with an explicit narrow-row policy
 (`TreeViewTrailingLayout`); see the `bmux_tui_components` README.
 
+## Nested planes and camera lock
+
+A plane's world is one `f64` coordinate space, which cannot hold unbounded
+nesting: twenty levels that each shrink 8x need positions finer than an `f64`
+holds. `bmux_tui_components::plane` keeps world coordinates relative instead.
+
+- `WorldTransform` is a uniform scale plus a translation between two world
+  coordinate systems. `PlaneState::rebase` maps the drawn camera, the target,
+  a zoom's fixed point and the locked rectangle through one together, so
+  nothing drawn moves and a motion in flight continues along the mapped path:
+  the easing (log-zoom and position each moved a fraction of the remaining
+  way, or a zoom about a fixed point) commutes with the transform up to
+  rounding. `PlaneController::rebase` (a drag's starting camera) and
+  `ItemTransitions::rebase` (items' tracks) map what else holds world
+  coordinates. Zoom limits are not applied by a rebase; they bound manual
+  zooms in the current coordinates.
+- `FrameStack` holds caller-supplied frames (an id, a parent, the transform
+  placing it in the parent, its bounds) and the anchor frame the camera is
+  expressed in. `FrameStack::update` re-roots with hysteresis (into a child
+  drawn at `enter_zoom` cells per unit or more with the camera's centre in it;
+  out below `exit_zoom` or once the centre leaves the anchor) through
+  `rebase`, and returns the transform for the caller's other state.
+  Transforms between frames compose only up to their nearest common ancestor,
+  so frames near the anchor stay precise at any depth. `FrameStack::window`
+  flattens a bounded window (a few ancestors, then the frames in view down to
+  sub-cell ones) into anchor coordinates for one `PlaneIndex`.
+- `PlaneState::lock` flies to the camera at which a rectangle fills the
+  viewport exactly (`PlaneCamera::filling`) and keeps it there:
+  `set_viewport` with a new size re-places an arrived camera exactly, without
+  animating, or re-aims a flight; `set_lock_rect` follows a morphing
+  rectangle; manual pan, zoom and drag release it. `FrameStack::lock` locks
+  onto a rectangle in any frame and re-derives it after every re-root, so a
+  flight many levels deep lands exactly. Lock flights zoom about the point
+  both cameras draw at the same screen point when it is on screen, so the
+  destination stays in view throughout.
+- `PlaneState::visible_from` lists the items, sizes and detail levels any
+  camera (the target of a flight) shows, without changing state, so data for
+  where a flight lands can be prepared before it arrives.
+
+`examples/plane_nested` drives all of it through fourteen levels.
+
 ## Sub-cell drawing
 
 `bmux_tui::subcell::SubcellRaster` is the shared rasterizer for strokes and

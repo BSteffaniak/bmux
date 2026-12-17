@@ -54,6 +54,16 @@ required-features = [
 ]
 
 [[example]]
+name = "plane_nested"
+required-features = [
+    "chart",
+    "plane",
+    "source-viewer",
+    "table",
+    "text-view",
+]
+
+[[example]]
 name = "plane_showcase"
 required-features = [
     "chart",
@@ -139,6 +149,16 @@ name = "plane_large_frames"
 required-features = [
     "chart",
     "plane-arrange",
+    "source-viewer",
+    "table",
+    "text-view",
+]
+
+[[test]]
+name = "plane_nested_frames"
+required-features = [
+    "chart",
+    "plane",
     "source-viewer",
     "table",
     "text-view",

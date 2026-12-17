@@ -371,6 +371,38 @@ a zoomed-in region with cards, pills and points and the overview, a live table
 at zoom 1, and a selection box being drawn, and checks click, box and keyboard
 selection and live focus.
 
+## A nested plane
+
+`plane_nested` (feature `plane`) nests panels fourteen levels deep, each a
+fifth of its parent (the deepest is 1/5^14 of the root), with live content at
+every level: an activity readout and a log that tick on the caller's clock. One
+plane draws it through `plane::FrameStack`, so the camera stays precise at any
+depth. It demonstrates:
+
+- frames: each panel is a frame with its own coordinates, placed in its parent
+  by a `WorldTransform`; every paint flattens the stack's window (two
+  ancestors, then the frames in view down to sub-cell ones) into one index;
+- re-rooting: the camera moves into a child once the child is drawn large
+  enough, and back out when the anchor shrinks, through `PlaneState::rebase`,
+  so nothing visibly moves (the HUD counts re-roots);
+- fly, morph and lock: a click on a panel flies there while the panel morphs
+  to the viewport's shape, then `PlaneState::lock` keeps it filling the
+  viewport exactly, across terminal resizes, without animating; `d` dives to
+  the deepest panel in one flight, Esc flies to the parent, `r` to the root;
+- the wheel, `+` / `-`, dragging and the arrows zoom and pan by hand, which
+  releases the lock.
+
+```sh
+cargo run -p bmux_tui_components --example plane_nested \
+  --features plane,table,chart,source-viewer,text-view
+```
+
+`tests/plane_nested_frames.rs` snapshots the root, a flight into a child
+mid-way and on arrival, the deepest panel, a resize while locked and the
+parent after Esc, and checks that a dive passes down the chain and lands
+exactly, that resizes while locked and while flying land exactly, and that a
+wheel zoom releases the lock.
+
 ## City racer
 
 `city_racer` is an original arcade racing game in a procedural city, drawn in

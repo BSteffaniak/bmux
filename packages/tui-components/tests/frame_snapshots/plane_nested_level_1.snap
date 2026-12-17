@@ -1,0 +1,114 @@
+area 0,0 120x36
+[text]
+  0|╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮|
+  1|│▎                                                                                                                     │|
+  2|│▎                  ╭ ● level 1 ─────────────────────────╮    ╭ ● level 1 ─────────────────────────╮                   │|
+  3|│▎                  │ level 1 /                          │    │     0  fetched                     │                   │|
+  4|│▎                  │ depth 1 of 14, 1/5 of the root     │    │     1  planned                     │                   │|
+  5|│▎                  │ tick 1                             │    │     2  resumed                     │                   │|
+  6|│▎                  │ [#######.........................] │    │     3  settled                     │                   │|
+  7|│▎                  │                                    │    │     4  replayed                    │                   │|
+  8|│▎                  │                                    │    │     5  cached                      │                   │|
+  9|│▎                  │                                    │    │     6  drew                        │                   │|
+ 10|│▎                  │                                    │    │     7  measured                    │                   │|
+ 11|│▎                  │                                    │    │     8  fetched                     │                   │|
+ 12|│▎                  │                                    │    │     9  planned                     │                   │|
+ 13|│▎                  │                                    │    │    10  resumed                     │                   │|
+ 14|│▎                  │                                    │    │    11  settled                     │                   │|
+ 15|│▎                  ╰────────────────────────────────────╯    ╰────────────────────────────────────╯                   │|
+ 16|│▎                                                                                                                     │|
+ 17|│▎                                                                                                                     │|
+ 18|│▎                     ╭───────────────╮          ╭───────────────╮          ╭───────────────╮                         │|
+ 19|│▎                     │▎              │          │▎              │          │▎              │                         │|
+ 20|│▎                     │▎leve…▌ ▎level…▌          │▎leve…▌ ▎level…▌          ▎level…▌ ▎level…▌                         │|
+ 21|│▎                     │▎              │          │▎              │          │▎              │                         │|
+ 22|│▎                     │▎              │          │▎              │          │▎l…▌  ▬▬▬  ▬▬▬ │                         │|
+ 23|│▎                     │▎              │          │▎              │          │▎              │                         │|
+ 24|│▎                     ╰───────────────╯          ╰───────────────╯          ╰───────────────╯                         │|
+ 25|│▎                                                                                                                     │|
+ 26|│▎                                                                                                                     │|
+ 27|│▎                                                                                                                     │|
+ 28|│▎                                                                                                                     │|
+ 29|│▎                                                                                                                     │|
+ 30|│▎                                                                                                                     │|
+ 31|│▎                                                                                                                     │|
+ 32|│▎                                                                                                                     │|
+ 33|╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯|
+ 34| anchor level 1  locked level 1  zoom 71%  frames 11  re-roots 1                                                        |
+ 35| click fly in  Esc parent  d dive  r root  wheel/+/- zoom  drag/arrows pan  q quit                                      |
+[styles]
+ s0 fg=bright-black bg=#18181b
+ s1 fg=#6ed28c bg=#18181b
+ s2 bg=#18181b
+ s3 fg=bright-white bg=#18181b
+ s4 fg=#6ed28c bg=#18181b mod=bold
+ s5 fg=#aaaebe bg=#18181b
+ s6 fg=#dcdee6 bg=#18181b
+ s7 fg=#e6b45a bg=#18181b
+ s8 fg=#18181b bg=#18181b
+ s9 fg=#f07896 bg=#18181b
+ s10 fg=#dcdee6 bg=#222530
+ s11 fg=#8c90a0 bg=#222530
+ s12 fg=#dcdee6 bg=#222530 mod=bold
+ s13 fg=#8c90a0 bg=#101116
+ s14 fg=#6ec8fa bg=#101116 mod=bold
+[style-runs]
+  0 s0*120
+  1 s0*1 s1*1 s2*117 s0*1
+  2 s0*1 s1*1 s2*18 s0*1 s3*1 s1*1 s3*9 s0*26 s2*4 s0*1 s3*1 s1*1 s3*9 s0*26 s2*19 s0*1
+  3 s0*1 s1*1 s2*18 s0*1 s4*10 s2*26 s0*1 s2*4 s0*1 s5*15 s2*21 s0*1 s2*19 s0*1
+  4 s0*1 s1*1 s2*18 s0*1 s6*31 s2*5 s0*1 s2*4 s0*1 s5*15 s2*21 s0*1 s2*19 s0*1
+  5 s0*1 s1*1 s2*18 s0*1 s6*7 s2*29 s0*1 s2*4 s0*1 s5*15 s2*21 s0*1 s2*19 s0*1
+  6 s0*1 s1*1 s2*18 s0*1 s1*35 s2*1 s0*1 s2*4 s0*1 s5*15 s2*21 s0*1 s2*19 s0*1
+  7 s0*1 s1*1 s2*18 s0*1 s2*36 s0*1 s2*4 s0*1 s5*16 s2*20 s0*1 s2*19 s0*1
+  8 s0*1 s1*1 s2*18 s0*1 s2*36 s0*1 s2*4 s0*1 s5*14 s2*22 s0*1 s2*19 s0*1
+  9 s0*1 s1*1 s2*18 s0*1 s2*36 s0*1 s2*4 s0*1 s5*12 s2*24 s0*1 s2*19 s0*1
+ 10 s0*1 s1*1 s2*18 s0*1 s2*36 s0*1 s2*4 s0*1 s5*16 s2*20 s0*1 s2*19 s0*1
+ 11 s0*1 s1*1 s2*18 s0*1 s2*36 s0*1 s2*4 s0*1 s5*15 s2*21 s0*1 s2*19 s0*1
+ 12 s0*1 s1*1 s2*18 s0*1 s2*36 s0*1 s2*4 s0*1 s5*15 s2*21 s0*1 s2*19 s0*1
+ 13 s0*1 s1*1 s2*18 s0*1 s2*36 s0*1 s2*4 s0*1 s5*15 s2*21 s0*1 s2*19 s0*1
+ 14 s0*1 s1*1 s2*18 s0*1 s2*36 s0*1 s2*4 s0*1 s5*15 s2*21 s0*1 s2*19 s0*1
+ 15 s0*1 s1*1 s2*18 s0*38 s2*4 s0*38 s2*19 s0*1
+ 16 s0*1 s1*1 s2*117 s0*1
+ 17 s0*1 s1*1 s2*117 s0*1
+ 18 s0*1 s1*1 s2*21 s0*17 s2*10 s0*17 s2*10 s0*17 s2*25 s0*1
+ 19 s0*1 s1*1 s2*21 s0*1 s7*1 s2*14 s0*1 s2*10 s0*1 s7*1 s2*14 s0*1 s2*10 s0*1 s7*1 s2*14 s0*1 s2*25 s0*1
+ 20 s0*1 s1*1 s2*21 s0*1 s7*1 s3*5 s8*1 s2*1 s7*1 s3*6 s8*1 s2*10 s0*1 s7*1 s3*5 s8*1 s2*1 s7*1 s3*6 s8*1 s2*10 s7*1 s3*6 s8*1 s2*1 s7*1 s3*6 s8*1 s2*25 s0*1
+ 21 s0*1 s1*1 s2*21 s0*1 s7*1 s2*14 s0*1 s2*10 s0*1 s7*1 s2*14 s0*1 s2*10 s0*1 s7*1 s2*14 s0*1 s2*25 s0*1
+ 22 s0*1 s1*1 s2*21 s0*1 s7*1 s2*14 s0*1 s2*10 s0*1 s7*1 s2*14 s0*1 s2*10 s0*1 s9*1 s3*2 s8*1 s2*2 s9*3 s2*2 s9*3 s2*1 s0*1 s2*25 s0*1
+ 23 s0*1 s1*1 s2*21 s0*1 s7*1 s2*14 s0*1 s2*10 s0*1 s7*1 s2*14 s0*1 s2*10 s0*1 s7*1 s2*14 s0*1 s2*25 s0*1
+ 24 s0*1 s1*1 s2*21 s0*17 s2*10 s0*17 s2*10 s0*17 s2*25 s0*1
+ 25 s0*1 s1*1 s2*117 s0*1
+ 26 s0*1 s1*1 s2*117 s0*1
+ 27 s0*1 s1*1 s2*117 s0*1
+ 28 s0*1 s1*1 s2*117 s0*1
+ 29 s0*1 s1*1 s2*117 s0*1
+ 30 s0*1 s1*1 s2*117 s0*1
+ 31 s0*1 s1*1 s2*117 s0*1
+ 32 s0*1 s1*1 s2*117 s0*1
+ 33 s0*120
+ 34 s10*1 s11*7 s12*7 s10*2 s11*7 s12*7 s10*2 s11*5 s12*3 s10*2 s11*7 s12*2 s10*2 s11*9 s12*1 s10*56
+ 35 s13*1 s14*5 s13*9 s14*3 s13*9 s14*1 s13*7 s14*1 s13*7 s14*9 s13*7 s14*11 s13*6 s14*1 s13*43
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "plane.canvas" 0,0 120x34 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "plane.item.0" 0,0 120x34 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.16" 0,0 120x34 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.17" 20,2 38x14 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.18" 62,2 38x14 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.36" 23,18 17x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.37" 24,20 7x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.38" 32,20 8x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.40" 50,18 17x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.41" 51,20 7x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.42" 59,20 8x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.32" 77,18 17x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.33" 77,20 8x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.34" 86,20 8x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.48" 78,22 4x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.52" 84,22 3x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.56" 89,22 3x1 layer=0 role=action pointer=auto flags=vp--e tab=0
