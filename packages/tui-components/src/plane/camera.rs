@@ -1204,6 +1204,17 @@ impl PlaneState {
     /// by half a cell above and below.
     #[must_use]
     pub fn item_at(&self, index: &PlaneIndex, sx: u16, sy: u16) -> Option<ItemId> {
+        self.item_at_except(index, sx, sy, None)
+    }
+
+    /// [`Self::item_at`], passing over `except`.
+    pub(crate) fn item_at_except(
+        &self,
+        index: &PlaneIndex,
+        sx: u16,
+        sy: u16,
+        except: Option<ItemId>,
+    ) -> Option<ItemId> {
         let zoom = self.camera.zoom;
         let (px, py) = (f64::from(sx) + 0.5, f64::from(sy) + 0.5);
         let pad = (0.5 / zoom).max(0.0);
@@ -1219,6 +1230,11 @@ impl PlaneState {
                 && wy >= n.y - pad_y
                 && wy <= n.y + n.height + pad_y
         };
-        index.query_where(area, hit).last().map(|(id, _)| *id)
+        index
+            .query_where(area, hit)
+            .iter()
+            .rev()
+            .map(|(id, _)| *id)
+            .find(|id| Some(*id) != except)
     }
 }

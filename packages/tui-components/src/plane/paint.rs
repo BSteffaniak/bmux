@@ -27,12 +27,27 @@
 //!    important role first (the selection on top).
 //! 4. Zone labels, then point labels, sharing one [`Occupancy`] in which every visible item
 //!    is blocked first (a pill as its one row).
-//! 5. The overview (when [`PlaneOptions::overview`] is set and the plane does not fit) and the
+//! 5. The [lifted item](#lifted-item), when there is one.
+//! 6. The overview (when [`PlaneOptions::overview`] is set and the plane does not fit) and the
 //!    zoom control (when [`PlaneOptions::zoom_control`] is set and fits).
 //!
 //! Only items the index reports in the visible world region are drawn (culling); the overview
 //! draws every indexed item. Connectors draw arrowheads, and snap their ends to ports, when any
 //! connector's target is drawn larger than a point.
+//!
+//! # Lifted item
+//!
+//! [`Plane::lifted`] takes one item out of its arrangement for the frame (see
+//! [`ItemLift`](super::ItemLift), which eases it): its rectangle in the index stays a
+//! reservation, so nothing else moves and nothing is drawn there, and the item is drawn at the
+//! lifted rectangle instead, after the labels (and blocking them like any item), so it covers
+//! connectors, items and labels alike. Its detail level, card, pill or live content follow the
+//! drawn rectangle: live content is laid out at the size it is drawn. Its hit region is
+//! registered after every other item's, its cells come last in [`PlanePaint::expanded`] (a
+//! point's, the cell holding its centre), so the controller hits it where it is drawn (give
+//! its id to [`PlaneInputContext::lifted`](super::PlaneInputContext::lifted) so its slot is
+//! not hit), and it is the last of [`PlanePaint::live`], covering the live items it is drawn
+//! over, so [`LiveInput`](super::live::LiveInput) routes input to it there.
 //!
 //! # Interaction
 //!
@@ -78,12 +93,15 @@ use super::connectors::{
 use super::geometry::{ItemId, WorldBounds, WorldRect};
 use super::index::PlaneIndex;
 use super::input::ExpandedItem;
-use super::items::{ItemHits, ItemPainter, PlaneItem, PlaneItems, ScreenRect, is_card, screen_i32};
+use super::items::{
+    ItemHits, ItemPainter, PlaneItem, PlaneItems, ScreenRect, floor_cell, is_card, screen_i32,
+};
 use super::labels::{LabelFrame, LabelPolicy, LabelScratch, Occupancy};
 use super::live::{
     ClippedBody, ContentFrame, ItemContent, LiveItem, ProjectedPictures, Thumbnail,
     ThumbnailRenderer,
 };
+use super::motion::LiftedItem;
 use super::overview::{
     OverviewConfig, OverviewItem, OverviewLayout, OverviewShading, OverviewZone,
 };
@@ -299,6 +317,7 @@ pub struct Plane<'a, S: PlaneItems + ?Sized> {
     thumbnails: &'a dyn ThumbnailRenderer,
     detail_scale: Option<DetailScale<'a>>,
     overview_shading: OverviewChoice,
+    lifted: Option<LiftedItem>,
 }
 
 /// How a [`Plane`]'s overview is drawn.
@@ -343,7 +362,17 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             thumbnails: &ProjectedPictures,
             detail_scale: None,
             overview_shading: OverviewChoice::Dotted,
+            lifted: None,
         }
+    }
+
+    /// Return this frame drawing `lifted`'s item lifted out of its slot (see
+    /// [Lifted item](self#lifted-item)): at its own rectangle, on top of everything but the
+    /// controls, while its rectangle in the index stays a reservation nothing is drawn in.
+    #[must_use]
+    pub const fn lifted(mut self, lifted: Option<LiftedItem>) -> Self {
+        self.lifted = lifted;
+        self
     }
 
     /// Return this frame choosing each item's detail level at the plane's zoom times
@@ -596,7 +625,12 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             .with_painted(std::mem::take(&mut scratch.painted));
         // Visible items in index order, with their detail levels.
         state.visible_into(self.index, &mut scratch.visible);
+        if let Some(lifted) = &self.lifted {
+            // Its slot is a reservation: nothing is drawn there.
+            scratch.visible.retain(|(id, _)| *id != lifted.id);
+        }
         let (visible, contents) = self.describe_visible(&painter, scratch);
+        let lifted = self.describe_lifted(&painter);
         match self.connectors {
             Connectors::Slice(connectors) => {
                 self.paint_raster(cx, state, viewport, &painter, &visible, connectors, scratch);
@@ -606,8 +640,6 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             }
         }
         self.paint_items(cx, &painter, &mut sink, &visible, &contents, out, scratch);
-        out.expanded = sink.expanded;
-        scratch.painted = sink.painted;
         // Labels never cover items, nor each other.
         let occupancy = match scratch.occupancy.as_mut() {
             Some(occupancy) => {
@@ -616,7 +648,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             }
             None => scratch.occupancy.insert(Occupancy::new(viewport)),
         };
-        for v in &visible {
+        for v in visible.iter().chain(lifted.as_ref().map(|(v, _)| v)) {
             let n = v.item.rect;
             let (sx, sy) = state.to_screen(n.x, n.y);
             let (ex, ey) = state.to_screen(n.x + n.width, n.y + n.height);
@@ -660,7 +692,102 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
                 &mut scratch.labels,
             );
         }
+        if let Some((v, content)) = &lifted {
+            self.paint_lifted(cx, &painter, &mut sink, v, content.as_ref(), out, scratch);
+        }
+        // What was drawn after a live item's content covers it: those cells show the later
+        // item (whose hit region is on top), so input there is not the content's.
+        let drawn = &sink.painted;
+        for &(live, mark) in &scratch.marks {
+            let live = &mut out.live[live];
+            live.covered = drawn[mark..]
+                .iter()
+                .map(|rect| rect.intersection(live.clip))
+                .filter(|rect| !rect.is_empty())
+                .collect();
+        }
+        out.expanded = sink.expanded;
+        scratch.painted = sink.painted;
         self.paint_controls(cx, state, viewport, out);
+    }
+
+    /// The lifted item described at its drawn rectangle, when it is in view, with its
+    /// content.
+    fn describe_lifted(
+        &self,
+        painter: &ItemPainter<'_, PlaneState>,
+    ) -> Option<(Visible<'a>, Option<ItemContent<'a>>)> {
+        let lifted = self.lifted?;
+        let state = painter.projection;
+        if !lifted.rect.intersects(&state.visible_world()) {
+            return None;
+        }
+        let mut item = self.items.item(lifted.id)?;
+        item.rect = lifted.rect;
+        let zoom = self.detail_zoom(&item.rect, state.camera().zoom);
+        let detail = state.config.detail;
+        let content = self.items.content(lifted.id);
+        let level = match &content {
+            None => detail.level(item.rect.width, item.rect.height, zoom),
+            Some(content) => {
+                let mut supported = Vec::new();
+                self.content_level(painter, &item, content, zoom, &mut supported)
+            }
+        };
+        let v = Visible {
+            item,
+            level,
+            content: content.is_some().then_some(0),
+            zoom,
+        };
+        Some((v, content))
+    }
+
+    /// Paint the lifted item over everything drawn so far, and report its cells to the hit
+    /// test ([`PlanePaint::expanded`]) and over every live item ([`LiveItem::covered`]).
+    // Each argument is a distinct input of the frame.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_lifted(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        painter: &ItemPainter<'_, PlaneState>,
+        sink: &mut ItemHits<'_>,
+        v: &Visible<'_>,
+        content: Option<&ItemContent<'_>>,
+        out: &mut PlanePaint,
+        scratch: &mut PlaneScratch,
+    ) {
+        let state = painter.projection;
+        let viewport = painter.viewport;
+        if v.level == DetailLevel::Point {
+            let mut raster = ConnectorLayer::new(state, viewport).raster();
+            painter.point(&mut raster, (viewport.x, viewport.y), &v.item);
+            raster.paint(cx, i32::from(viewport.x), i64::from(viewport.y));
+            // A point is hit at the cell holding its centre.
+            let (x, y) = v.item.rect.center();
+            let (sx, sy) = state.to_screen(x, y);
+            let cell = ScreenRect {
+                x: floor_cell(sx),
+                y: floor_cell(sy),
+                width: 1,
+                height: 1,
+            }
+            .visible(viewport);
+            if !cell.is_empty() {
+                sink.expanded.push(ExpandedItem::new(v.item.id, cell));
+            }
+            return;
+        }
+        let before = sink.painted.len();
+        let live = out.live.len();
+        self.paint_item(cx, painter, sink, v, content, out);
+        if out.live.len() > live {
+            scratch.marks.push((live, sink.painted.len()));
+        }
+        let id = v.item.id;
+        let drawn: Vec<Rect> = sink.painted[before..].to_vec();
+        sink.expanded
+            .extend(drawn.into_iter().map(|rect| ExpandedItem::new(id, rect)));
     }
 
     /// The visible items (`scratch.visible`) described, with their detail levels, and the
@@ -801,31 +928,34 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
         marks.clear();
         for &k in order.iter() {
             let v = &visible[k];
-            let item = &v.item;
-            if let Some(content) = v.content.and_then(|c| contents.get(c)) {
-                let live = out.live.len();
-                self.paint_content(cx, painter, sink, item, v.level, content, out);
-                if out.live.len() > live {
-                    marks.push((live, sink.painted.len()));
-                }
-            } else if is_card(v.level) {
-                painter.card(cx, sink, item, |interior| {
-                    self.items.card_lines(item.id, interior)
-                });
-            } else {
-                painter.pill(cx, sink, item);
+            let live = out.live.len();
+            let content = v.content.and_then(|c| contents.get(c));
+            self.paint_item(cx, painter, sink, v, content, out);
+            if out.live.len() > live {
+                marks.push((live, sink.painted.len()));
             }
         }
-        // What was drawn after a live item's content covers it: those cells show the later
-        // item (whose hit region is on top), so input there is not the content's.
-        let drawn = &sink.painted;
-        for &(live, mark) in marks.iter() {
-            let live = &mut out.live[live];
-            live.covered = drawn[mark..]
-                .iter()
-                .map(|rect| rect.intersection(live.clip))
-                .filter(|rect| !rect.is_empty())
-                .collect();
+    }
+
+    /// Paint one card, pill or item with live content.
+    fn paint_item(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        painter: &ItemPainter<'_, PlaneState>,
+        sink: &mut ItemHits<'_>,
+        v: &Visible<'_>,
+        content: Option<&ItemContent<'_>>,
+        out: &mut PlanePaint,
+    ) {
+        let item = &v.item;
+        if let Some(content) = content {
+            self.paint_content(cx, painter, sink, item, v.level, content, out);
+        } else if is_card(v.level) {
+            painter.card(cx, sink, item, |interior| {
+                self.items.card_lines(item.id, interior)
+            });
+        } else {
+            painter.pill(cx, sink, item);
         }
     }
 

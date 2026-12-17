@@ -20,9 +20,10 @@ use bmux_tui::style::Style;
 use bmux_tui::text::Line;
 
 use super::{
-    ContentThresholds, DetailLevel, DetailThresholds, ItemContent, ItemEmphasis, ItemId, ItemRole,
-    LiveInput, Plane, PlaneCamera, PlaneIndex, PlaneItem, PlaneItems, PlanePaint, PlaneState,
-    PlaneStyles, ProjectedPictures, ScreenSize, ThumbnailRenderer, WorldRect,
+    ContentThresholds, DetailLevel, DetailThresholds, ItemContent, ItemEmphasis, ItemId, ItemLift,
+    ItemRole, LiveInput, Plane, PlaneCamera, PlaneIndex, PlaneItem, PlaneItems, PlanePaint,
+    PlaneState, PlaneStyles, ProjectedPictures, ScreenSize, ThumbnailRenderer, TransitionConfig,
+    WorldRect,
 };
 use crate::theme::ComponentTheme;
 
@@ -713,6 +714,68 @@ fn a_live_item_painted_over_another_takes_its_cells() {
         &painted.paint,
     );
     assert_eq!(routed.item, Some(ItemId(2)));
+}
+
+#[test]
+fn a_lifted_live_item_lays_out_at_its_drawn_size_and_takes_input_there() {
+    let items = Items::new();
+    let mut state = state_at(15.0, 5.0, 1.0);
+    // Item 2 (slot at world x 50, off screen) lifted over item 1, linearly over 200 ms.
+    let mut lift = ItemLift::new(TransitionConfig {
+        duration: std::time::Duration::from_millis(200),
+        easing: bmux_tui::style::Easing::Linear,
+        fade: std::time::Duration::ZERO,
+    });
+    let start = std::time::Instant::now();
+    let slot = WorldRect::new(50.0, 0.0, 30.0, 10.0);
+    lift.lift(ItemId(2), slot, WorldRect::new(5.0, 1.0, 20.0, 8.0), start);
+    // Arrived: world (5, 1) is screen (10, 3); its content is inside the frame.
+    let arrived = start + std::time::Duration::from_millis(200);
+    let painted = paint_with(&items, &mut state, |plane| {
+        plane.lifted(lift.lifted(arrived))
+    });
+    let ids: Vec<ItemId> = painted.paint.live.iter().map(|l| l.id).collect();
+    assert_eq!(ids, [ItemId(1), ItemId(2)], "the lifted item is on top");
+    let top = &painted.paint.live[1];
+    assert_eq!((top.x, top.y, top.size), (11, 4, Size::new(18, 6)));
+    assert!(
+        row(&painted.buffer, 4).contains("18x6"),
+        "laid out at its drawn size"
+    );
+    assert!(
+        painted.paint.live[0]
+            .covered
+            .contains(&Rect::new(10, 3, 20, 8).intersection(painted.paint.live[0].clip))
+    );
+    let mut input = LiveInput::default();
+    let routed = input.route(
+        &mouse(MouseEventKind::Down(MouseButton::Left), 15, 6),
+        &items,
+        &painted.paint,
+    );
+    assert_eq!(routed.item, Some(ItemId(2)));
+    assert_eq!(
+        items.log.borrow().last().map(String::as_str),
+        Some("Down(Left) 4,2")
+    );
+    // Mid-flight it lays out at the size it is drawn at then, and input follows it.
+    let mid = start + std::time::Duration::from_millis(100);
+    assert_eq!(lift.rect(mid), Some(WorldRect::new(27.5, 0.5, 25.0, 9.0)));
+    let painted = paint_with(&items, &mut state, |plane| plane.lifted(lift.lifted(mid)));
+    let top = painted.paint.live.last().unwrap();
+    assert_eq!(top.id, ItemId(2));
+    assert_eq!((top.x, top.y, top.size), (34, 4, Size::new(23, 7)));
+    let mut input = LiveInput::default();
+    let routed = input.route(
+        &mouse(MouseEventKind::Down(MouseButton::Left), 36, 5),
+        &items,
+        &painted.paint,
+    );
+    assert_eq!(routed.item, Some(ItemId(2)));
+    assert_eq!(
+        items.log.borrow().last().map(String::as_str),
+        Some("Down(Left) 2,1")
+    );
 }
 
 /// An opaque live body (it fills every cell it is given) with a declared revision, counting its

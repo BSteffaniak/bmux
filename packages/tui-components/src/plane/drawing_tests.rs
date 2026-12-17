@@ -12,8 +12,9 @@ use bmux_tui::style::{Color, Modifier, Style};
 use bmux_tui::text::{Line, Span};
 
 use super::{
-    CardInterior, Claim, ConnectorFlow, ItemEmphasis, ItemId, ItemRole, Occupancy, Plane,
-    PlaneCamera, PlaneCues, PlaneIndex, PlaneItem, PlaneItems, PlaneOptions, PlaneState,
+    CardInterior, Claim, Connector, ConnectorFlow, ConnectorInk, ExpandedItem, ItemBounds,
+    ItemEmphasis, ItemId, ItemRole, LiftedItem, Occupancy, Plane, PlaneCamera, PlaneController,
+    PlaneCues, PlaneIndex, PlaneInputContext, PlaneItem, PlaneItems, PlaneOptions, PlaneState,
     PlaneStyles, WorldBounds, WorldRect, Zone, blend, tint,
 };
 use crate::theme::ComponentTheme;
@@ -552,4 +553,137 @@ fn zone_bands_are_a_stipple_where_the_canvas_cannot_be_tinted() {
     // A tinted canvas fills bands with colour and draws no dots.
     let (found, _) = dots(ComponentTheme::opaque_dark());
     assert_eq!(found, []);
+}
+
+#[test]
+fn a_lifted_item_is_drawn_over_everything_and_hit_where_it_is_drawn() {
+    let items = grid(2);
+    let index = index_of(&items);
+    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let area = Rect::new(0, 0, 80, 20);
+    let mut state = PlaneState::default();
+    state.set_viewport(area);
+    // World (0, 0) at screen (0, 5): item 0 at columns 0..30, item 1 at 44..74, rows 5..9.
+    state.set_camera(PlaneCamera::new(40.0, 5.0, 1.0));
+    let points = [(30.0, 2.0), (44.0, 2.0)];
+    let bounds = |r: WorldRect| ItemBounds::new(r.x, r.y, r.width, r.height);
+    let connectors = [Connector::new(
+        &points,
+        bounds(items[&ItemId(0)].rect),
+        bounds(items[&ItemId(1)].rect),
+        ConnectorInk::new(1, bmux_color::Rgb::new(200, 200, 200)),
+    )];
+    // Item 1 lifted over item 0's right end and the connector: screen columns 20..40, rows
+    // 6..12.
+    let lifted = LiftedItem::new(ItemId(1), WorldRect::new(20.0, 1.0, 20.0, 6.0));
+    let plane = Plane::new(&items, &index, styles)
+        .connectors(&connectors)
+        .options(PlaneOptions {
+            overview: None,
+            zoom_control: None,
+            ..PlaneOptions::DEFAULT
+        })
+        .lifted(Some(lifted));
+    let mut buffer = Buffer::empty(area);
+    let (hits, painted) = {
+        let mut frame = Frame::new(&mut buffer);
+        let painted = plane.paint(&mut PaintCx::new(&mut frame), &mut state, area);
+        let hits: Vec<(String, Rect)> = frame
+            .hits()
+            .regions()
+            .iter()
+            .map(|r| (r.id.as_str().to_owned(), r.area))
+            .collect();
+        (hits, painted)
+    };
+    let braille = |s: &str| s.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c));
+    // The connector shows between item 0 and the lifted card, not under the card.
+    assert!(braille(&row(&buffer, 7)), "the connector is drawn");
+    let row7: Vec<String> = (20..40)
+        .filter_map(|x| buffer.get(bmux_tui::geometry::Point::new(x, 7)))
+        .map(|c| c.symbol.as_str().to_owned())
+        .collect();
+    assert!(!braille(&row7.concat()), "the lifted card covers it");
+    let card: Vec<String> = (6..12)
+        .map(|y| {
+            (20..40)
+                .filter_map(|x| buffer.get(bmux_tui::geometry::Point::new(x, y)))
+                .map(|c| c.symbol.as_str().to_owned())
+                .collect()
+        })
+        .collect();
+    assert!(
+        card[0].starts_with('╭') && card[5].starts_with('╰'),
+        "{card:#?}"
+    );
+    // Nothing is drawn in its slot.
+    for y in 5..10 {
+        let slot: String = (46..72)
+            .filter_map(|x| buffer.get(bmux_tui::geometry::Point::new(x, y)))
+            .map(|c| c.symbol.as_str().to_owned())
+            .collect();
+        assert_eq!(slot.trim(), "", "row {y} of the slot");
+    }
+    // Its region is registered once, over its drawn cells, after every other item's.
+    let item_hits: Vec<&(String, Rect)> = hits
+        .iter()
+        .filter(|(id, _)| id.starts_with("plane.item."))
+        .collect();
+    assert_eq!(
+        item_hits.last().map(|(id, r)| (id.as_str(), *r)),
+        Some(("plane.item.1", Rect::new(20, 6, 20, 6)))
+    );
+    assert_eq!(
+        item_hits
+            .iter()
+            .filter(|(id, _)| id == "plane.item.1")
+            .count(),
+        1
+    );
+    assert_eq!(
+        painted.expanded.last(),
+        Some(&ExpandedItem::new(ItemId(1), Rect::new(20, 6, 20, 6)))
+    );
+    // The controller agrees: the lifted card over item 0, item 0 beside it, nothing in the
+    // slot.
+    let context = PlaneInputContext::new(&index)
+        .expanded(&painted.expanded)
+        .lifted(Some(ItemId(1)));
+    let controller = PlaneController::default();
+    assert_eq!(controller.item_at(&state, &context, 25, 7), Some(ItemId(1)));
+    assert_eq!(controller.item_at(&state, &context, 10, 7), Some(ItemId(0)));
+    assert_eq!(controller.item_at(&state, &context, 50, 7), None);
+}
+
+#[test]
+fn a_lifted_point_is_hit_at_its_centre_cell() {
+    let items = grid(2);
+    let index = index_of(&items);
+    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let area = Rect::new(0, 0, 80, 20);
+    let mut state = PlaneState::default();
+    state.set_viewport(area);
+    state.set_camera(PlaneCamera::new(40.0, 5.0, 0.05));
+    let lifted = LiftedItem::new(ItemId(1), WorldRect::new(0.0, 0.0, 20.0, 20.0));
+    let plane = Plane::new(&items, &index, styles)
+        .options(PlaneOptions {
+            overview: None,
+            zoom_control: None,
+            ..PlaneOptions::DEFAULT
+        })
+        .lifted(Some(lifted));
+    let mut buffer = Buffer::empty(area);
+    let painted = {
+        let mut frame = Frame::new(&mut buffer);
+        plane.paint(&mut PaintCx::new(&mut frame), &mut state, area)
+    };
+    let (cx, cy) = state.to_screen(10.0, 10.0);
+    // Screen coordinates here are small and positive.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let cell = Rect::new(cx.floor() as u16, cy.floor() as u16, 1, 1);
+    assert_eq!(painted.expanded, vec![ExpandedItem::new(ItemId(1), cell)]);
+    let cell_text = buffer
+        .get(bmux_tui::geometry::Point::new(cell.x, cell.y))
+        .unwrap();
+    assert_ne!(cell_text.symbol.as_str(), " ", "the point is drawn");
 }

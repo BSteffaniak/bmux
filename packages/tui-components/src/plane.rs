@@ -44,7 +44,9 @@
 //!   arrangement (`ArrangedPlane::arrange_with`), maps folds to their members and gives the
 //!   selection's lineage and screen anchor.
 //! - [`motion`]: [`ItemTransitions`] eases items between arrangements and fades them in and
-//!   out; [`ActivityClock`] is a caller-clocked phase (pulse, spinner) for animated status.
+//!   out; [`ItemLift`] lifts one item out of its arrangement (its slot stays reserved) and
+//!   eases where it is drawn ([`Plane::lifted`]); [`ActivityClock`] is a caller-clocked phase
+//!   (pulse, spinner) for animated status.
 //! - [`clusters`]: [`ClusterSummary`] and [`ClusterItems`] draw a folded group as one item with
 //!   its member count and rolled-up status.
 //! - [`Lineage`] (an item's upstream and downstream items as [`ItemRole`]s) and
@@ -135,7 +137,9 @@ pub use live::{
     ContentFrame, ContentPainter, ItemContent, LiveInput, LiveItem, LiveRouting, ProjectedPictures,
     ThumbnailRenderer,
 };
-pub use motion::{ActivityClock, ItemTransitions, MovingItems, TransitionConfig};
+pub use motion::{
+    ActivityClock, ItemLift, ItemTransitions, LiftedItem, MovingItems, TransitionConfig,
+};
 pub use overview::{
     OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout, OverviewShading, OverviewZone,
 };

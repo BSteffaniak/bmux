@@ -99,6 +99,10 @@ pub struct PlaneInputContext<'a> {
     /// ([`PlanePaint::expanded`](super::PlanePaint::expanded)), tested before the others; the
     /// last one containing a cell wins.
     pub expanded: &'a [ExpandedItem],
+    /// The item drawn lifted out of its slot ([`Plane::lifted`](super::Plane::lifted)): its
+    /// rectangle in the index is only a reservation, so the index does not hit it there; it
+    /// is hit where it is drawn, through [`Self::expanded`].
+    pub lifted: Option<ItemId>,
 }
 
 impl<'a> PlaneInputContext<'a> {
@@ -110,6 +114,7 @@ impl<'a> PlaneInputContext<'a> {
             overview: None,
             selected: None,
             expanded: &[],
+            lifted: None,
         }
     }
 
@@ -131,6 +136,13 @@ impl<'a> PlaneInputContext<'a> {
     #[must_use]
     pub const fn expanded(mut self, expanded: &'a [ExpandedItem]) -> Self {
         self.expanded = expanded;
+        self
+    }
+
+    /// With the item drawn lifted out of its slot.
+    #[must_use]
+    pub const fn lifted(mut self, lifted: Option<ItemId>) -> Self {
+        self.lifted = lifted;
         self
     }
 
@@ -415,7 +427,9 @@ impl PlaneController {
     }
 
     /// The item at screen cell `(x, y)`: expanded items first (the last containing it), then
-    /// [`PlaneState::item_at`]. Nothing outside the viewport or on the overview.
+    /// [`PlaneState::item_at`] (never the [lifted](PlaneInputContext::lifted) item, whose
+    /// drawn cells are among the expanded ones). Nothing outside the viewport or on the
+    /// overview.
     #[must_use]
     pub fn item_at(
         &self,
@@ -436,7 +450,7 @@ impl PlaneController {
         {
             return Some(expanded.id);
         }
-        state.item_at(context.index, x, y)
+        state.item_at_except(context.index, x, y, context.lifted)
     }
 
     /// Report a frame `frame_interval` after `now` when the camera is moving and none is

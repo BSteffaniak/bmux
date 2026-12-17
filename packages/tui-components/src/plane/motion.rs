@@ -12,6 +12,19 @@
 //! [`ItemTransitions::items`] (which moves each item's rectangle and fades its tone), and bend
 //! connector routes with [`ItemTransitions::route`].
 //!
+//! # Lifting an item
+//!
+//! [`ItemLift`] takes one item out of its arrangement for a while: its slot (its rectangle in
+//! the caller's index) keeps its place and size, so nothing around it moves, while the item is
+//! drawn at another rectangle that eases from the slot toward a target and, when landed, back.
+//! Each frame, give [`ItemLift::lifted`] to [`Plane::lifted`](super::Plane::lifted), which
+//! draws the item there on top of everything else (connectors, other items and labels), lays
+//! its live content out at that size and reports its cells for hit testing, and give its id
+//! to [`PlaneInputContext::lifted`](super::PlaneInputContext::lifted) so the controller hits
+//! it where it is drawn. [`ItemLift::place`] moves it at once (a target re-derived after a
+//! resize). Drive it with the same instants as the camera
+//! ([`PlaneState::focus`](super::PlaneState::focus)) and both arrive together.
+//!
 //! # Time
 //!
 //! As with [`PlaneState::advance`](super::PlaneState::advance), BMUX never reads a clock here:
@@ -363,6 +376,213 @@ impl ItemTransitions {
     }
 }
 
+/// An item drawn lifted out of its slot for one frame: where [`Plane::lifted`] draws it.
+///
+/// [`Plane::lifted`]: super::Plane::lifted
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiftedItem {
+    /// The item.
+    pub id: ItemId,
+    /// The world rectangle it is drawn at (its slot stays in the index).
+    pub rect: WorldRect,
+}
+
+impl LiftedItem {
+    /// `id` drawn at `rect`.
+    #[must_use]
+    pub const fn new(id: ItemId, rect: WorldRect) -> Self {
+        Self { id, rect }
+    }
+}
+
+/// The lift in progress: the drawn rectangle eases from `from` to `to` from `start`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Lift {
+    id: ItemId,
+    slot: WorldRect,
+    from: WorldRect,
+    to: WorldRect,
+    start: Instant,
+    landing: bool,
+}
+
+/// One item lifted out of its arrangement, its drawn rectangle easing between its slot and
+/// another rectangle on the caller's clock. See the [module docs](self#lifting-an-item).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemLift {
+    /// How long the drawn rectangle takes to reach a new target, and its curve
+    /// ([`TransitionConfig::duration`] and [`TransitionConfig::easing`]; fades do not apply).
+    pub config: TransitionConfig,
+    lift: Option<Lift>,
+}
+
+impl Default for ItemLift {
+    fn default() -> Self {
+        Self::new(TransitionConfig::DEFAULT)
+    }
+}
+
+impl ItemLift {
+    /// Nothing lifted, easing with `config`.
+    #[must_use]
+    pub const fn new(config: TransitionConfig) -> Self {
+        Self { config, lift: None }
+    }
+
+    fn shown(&self, lift: &Lift, now: Instant) -> WorldRect {
+        let elapsed = now.saturating_duration_since(lift.start);
+        let t = self.config.easing.progress(elapsed, self.config.duration);
+        let lerp = |a: f64, b: f64| (b - a).mul_add(t, a);
+        WorldRect::new(
+            lerp(lift.from.x, lift.to.x),
+            lerp(lift.from.y, lift.to.y),
+            lerp(lift.from.width, lift.to.width),
+            lerp(lift.from.height, lift.to.height),
+        )
+    }
+
+    /// Lift `id` out of its slot `slot` from `now`, easing its drawn rectangle toward `to`.
+    /// Lifting the item already lifted (landing or not) eases from where it is drawn; lifting
+    /// another item sets the first down in its slot at once.
+    pub fn lift(&mut self, id: ItemId, slot: WorldRect, to: WorldRect, now: Instant) {
+        let from = match &self.lift {
+            Some(lift) if lift.id == id => self.shown(lift, now),
+            _ => slot,
+        };
+        self.lift = Some(Lift {
+            id,
+            slot,
+            from,
+            to,
+            start: now,
+            landing: false,
+        });
+    }
+
+    /// Ease the lifted item toward `to` from where it is drawn at `now` (it is no longer
+    /// landing). Nothing when no item is lifted.
+    pub fn retarget(&mut self, to: WorldRect, now: Instant) {
+        if let Some(lift) = self.lift {
+            let from = self.shown(&lift, now);
+            self.lift = Some(Lift {
+                from,
+                to,
+                start: now,
+                landing: false,
+                ..lift
+            });
+        }
+    }
+
+    /// Draw the lifted item at `to` at once, with no motion (a target re-derived after the
+    /// viewport changed). Nothing when no item is lifted.
+    pub const fn place(&mut self, to: WorldRect) {
+        if let Some(lift) = &mut self.lift {
+            lift.from = to;
+            lift.to = to;
+        }
+    }
+
+    /// The lifted item's slot moved (its arrangement changed) to `slot`: a landing item eases
+    /// toward it from where it is drawn at `now`.
+    pub fn set_slot(&mut self, slot: WorldRect, now: Instant) {
+        let Some(lift) = self.lift else {
+            return;
+        };
+        if lift.landing {
+            let from = self.shown(&lift, now);
+            self.lift = Some(Lift {
+                slot,
+                from,
+                to: slot,
+                start: now,
+                ..lift
+            });
+        } else if let Some(lift) = &mut self.lift {
+            lift.slot = slot;
+        }
+    }
+
+    /// Ease the lifted item back into its slot from `now`; the lift ends once it is there
+    /// ([`Self::advance`]).
+    pub fn land(&mut self, now: Instant) {
+        if let Some(lift) = self.lift {
+            let from = self.shown(&lift, now);
+            self.lift = Some(Lift {
+                from,
+                to: lift.slot,
+                start: now,
+                landing: true,
+                ..lift
+            });
+        }
+    }
+
+    /// End the lift at once: the item is drawn in its slot again.
+    pub const fn drop_now(&mut self) {
+        self.lift = None;
+    }
+
+    /// The lifted item, if any.
+    #[must_use]
+    pub fn item(&self) -> Option<ItemId> {
+        self.lift.map(|lift| lift.id)
+    }
+
+    /// The lifted item's slot.
+    #[must_use]
+    pub fn slot(&self) -> Option<WorldRect> {
+        self.lift.map(|lift| lift.slot)
+    }
+
+    /// The rectangle the lifted item is heading for (its slot when landing).
+    #[must_use]
+    pub fn target(&self) -> Option<WorldRect> {
+        self.lift.map(|lift| lift.to)
+    }
+
+    /// Whether the lifted item is easing back into its slot.
+    #[must_use]
+    pub fn is_landing(&self) -> bool {
+        self.lift.is_some_and(|lift| lift.landing)
+    }
+
+    /// The lifted item's rectangle as drawn at `now`.
+    #[must_use]
+    pub fn rect(&self, now: Instant) -> Option<WorldRect> {
+        self.lift.as_ref().map(|lift| self.shown(lift, now))
+    }
+
+    /// The lifted item as drawn at `now`, for [`Plane::lifted`](super::Plane::lifted).
+    #[must_use]
+    pub fn lifted(&self, now: Instant) -> Option<LiftedItem> {
+        self.lift
+            .as_ref()
+            .map(|lift| LiftedItem::new(lift.id, self.shown(lift, now)))
+    }
+
+    /// Whether the drawn rectangle still moves after `now`.
+    #[must_use]
+    pub fn is_animating(&self, now: Instant) -> bool {
+        self.lift.is_some_and(|lift| {
+            lift.from != lift.to && now.saturating_duration_since(lift.start) < self.config.duration
+        })
+    }
+
+    /// Advance to `now` (ending a lift that has landed) and return when the next frame is due:
+    /// `frame_interval` later while the drawn rectangle moves, `None` once it has arrived.
+    pub fn advance(&mut self, now: Instant, frame_interval: Duration) -> Option<Instant> {
+        let animating = self.is_animating(now);
+        if !animating && let Some(lift) = &mut self.lift {
+            lift.from = lift.to;
+            if lift.landing {
+                self.lift = None;
+            }
+        }
+        animating.then(|| now.checked_add(frame_interval).unwrap_or(now))
+    }
+}
+
 /// A caller's items drawn as they move ([`ItemTransitions::items`]).
 #[derive(Debug, Clone, Copy)]
 pub struct MovingItems<'a, I: ?Sized> {
@@ -505,7 +725,7 @@ mod tests {
 
     use bmux_tui::style::{Color, Easing};
 
-    use super::{ActivityClock, ItemTransitions, TransitionConfig};
+    use super::{ActivityClock, ItemLift, ItemTransitions, LiftedItem, TransitionConfig};
     use crate::plane::{ItemId, PlaneIndex, PlaneItem, PlaneItems, WorldRect};
 
     const MS: Duration = Duration::from_millis(1);
@@ -655,5 +875,68 @@ mod tests {
         assert!(still.pulse(t0, t0 + 500 * MS).abs() < 1e-12);
         assert_eq!(still.frame(t0, t0 + 500 * MS, 8), 0);
         assert_eq!(still.next_frame(t0, 16 * MS), None);
+    }
+
+    #[test]
+    fn a_lifted_item_eases_out_of_its_slot_and_back() {
+        let linear = TransitionConfig {
+            duration: 100 * MS,
+            easing: Easing::Linear,
+            fade: Duration::ZERO,
+        };
+        let mut lift = ItemLift::new(linear);
+        let t0 = Instant::now();
+        let slot = WorldRect::new(0.0, 0.0, 10.0, 4.0);
+        let to = WorldRect::new(-10.0, -8.0, 40.0, 20.0);
+        assert_eq!(lift.lifted(t0), None);
+        lift.lift(ItemId(7), slot, to, t0);
+        assert_eq!(lift.item(), Some(ItemId(7)));
+        assert_eq!(lift.rect(t0), Some(slot), "it starts in its slot");
+        assert_eq!(
+            lift.lifted(t0 + 50 * MS),
+            Some(LiftedItem::new(
+                ItemId(7),
+                WorldRect::new(-5.0, -4.0, 25.0, 12.0)
+            ))
+        );
+        assert_eq!(lift.advance(t0 + 50 * MS, 16 * MS), Some(t0 + 66 * MS));
+        assert_eq!(lift.advance(t0 + 100 * MS, 16 * MS), None, "arrived");
+        assert_eq!(lift.rect(t0 + 500 * MS), Some(to));
+        // A target re-derived after a resize is placed at once.
+        let resized = WorldRect::new(-12.0, -8.0, 44.0, 20.0);
+        lift.place(resized);
+        assert!(!lift.is_animating(t0 + 500 * MS));
+        assert_eq!(lift.rect(t0 + 500 * MS), Some(resized));
+        // Landing eases back into the slot, and the lift ends there.
+        let t1 = t0 + 1000 * MS;
+        lift.land(t1);
+        assert!(lift.is_landing());
+        assert_eq!(lift.target(), Some(slot));
+        // Lifted again mid-landing: it eases from where it is drawn.
+        let halfway = lift.rect(t1 + 50 * MS).unwrap();
+        lift.lift(ItemId(7), slot, resized, t1 + 50 * MS);
+        assert!(!lift.is_landing());
+        assert_eq!(lift.rect(t1 + 50 * MS), Some(halfway));
+        lift.land(t1 + 60 * MS);
+        // Its slot moves while it lands: it heads for the new slot.
+        let moved = WorldRect::new(5.0, 5.0, 10.0, 4.0);
+        lift.set_slot(moved, t1 + 70 * MS);
+        assert_eq!(lift.target(), Some(moved));
+        assert!(lift.advance(t1 + 100 * MS, 16 * MS).is_some());
+        assert_eq!(lift.advance(t1 + 170 * MS, 16 * MS), None);
+        assert_eq!(lift.item(), None, "landed: the item is back in its slot");
+        // Lifting another item sets the first down at once.
+        lift.lift(ItemId(1), slot, to, t1);
+        lift.lift(ItemId(2), moved, to, t1 + 10 * MS);
+        assert_eq!(lift.item(), Some(ItemId(2)));
+        assert_eq!(lift.rect(t1 + 10 * MS), Some(moved));
+        // Reduced motion: every change applies at once.
+        let mut reduced = ItemLift::new(TransitionConfig::REDUCED);
+        reduced.lift(ItemId(3), slot, to, t0);
+        assert_eq!(reduced.rect(t0), Some(to));
+        assert_eq!(reduced.advance(t0, 16 * MS), None);
+        reduced.land(t0);
+        assert_eq!(reduced.advance(t0, 16 * MS), None);
+        assert_eq!(reduced.item(), None);
     }
 }
