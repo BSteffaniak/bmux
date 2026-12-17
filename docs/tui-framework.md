@@ -2013,6 +2013,17 @@ Feature-gated controls must preserve dependency isolation. Developer-tool
 source and diff views belong in the component crate rather than introducing
 VCS or coding-agent concepts into `bmux_tui`.
 
+Overlay geometry follows the same rule as everything else: what is drawn is
+what is hit. The plane (`bmux_tui_components::plane`) shows two cases. Its
+editor's resize handles are the border cells of the card as painted (minus its
+ports), restyled in place and registered as hit regions from that one list, so
+handles vanish together with the card when an item shrinks to a pill or point.
+A lifted item (`plane::ItemLift`, `Plane::lifted`) keeps its slot reserved in
+the arrangement but is drawn, laid out, hit tested and routed live input at its
+eased rectangle; the slot reserves space only and is never hit. Both move on the
+caller's clock, so a lift and a camera motion started at the same instant arrive
+together.
+
 ## Terminal presentation
 
 `Buffer` and `Frame` are backend-facing staging types. `Frame` exposes only

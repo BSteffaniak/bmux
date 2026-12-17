@@ -53,7 +53,8 @@
 //!   [`PlaneAnchor`] ([`PlaneState::anchor`], [`PlaneState::restore_anchor`]: an item kept at
 //!   the same screen point across a relayout).
 //! - [`editing`]: [`PlaneEditor`], opt-in authoring gestures in front of the controller (move
-//!   an item, connect two items from a port), with their own [`EditOutcome`]s.
+//!   an item, connect two items from a port, resize an item from its corners and edges), with
+//!   their own [`EditOutcome`]s.
 //! - [`zones`]: nested [`Zone`]s drawn as tinted, bridged bands with map-like labels.
 //! - [`paint`]: [`Plane`], the composed paint (zones under connectors under items, labels,
 //!   then the overview and the zoom control), with hit regions and write-back.
@@ -120,7 +121,8 @@ pub use connectors::{
     ConnectorSource, ItemBounds, WorldToScreen,
 };
 pub use editing::{
-    EditOutcome, EditResponse, ItemPorts, PlaneEditor, PlaneEditorConfig, PlaneEditorStyles, Port,
+    EditOutcome, EditResponse, ItemHandles, ItemPorts, PlaneEditor, PlaneEditorConfig,
+    PlaneEditorStyles, Port, ResizeConfig, ResizeHandle,
 };
 pub use frames::{Frame, FrameId, FrameStack, FrameStackConfig, FrameView};
 pub use geometry::{Heading, ItemId, WorldBounds, WorldRect, WorldTransform};

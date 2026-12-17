@@ -950,6 +950,15 @@ each fold as a `plane::ClusterSummary`.
   fading), bend routes with `route(points, from, to, now)`, and schedule
   `advance(now, frame_interval)`'s instant. `TransitionConfig::REDUCED` applies
   every change at once (reduced motion).
+* `plane::ItemLift` lifts one item out of its arrangement: `lift(id, slot,
+  to, now)` eases its drawn rectangle from its slot toward `to` (and
+  `retarget`, `place` at once, `land` back into the slot, `advance` ending the
+  lift once landed), on the caller's clock. Each frame give `lifted(now)` to
+  `Plane::lifted`: the slot stays reserved and empty, and the item is drawn at
+  its lifted rectangle above connectors, items and labels, its live content laid
+  out at that size, its cells last in `PlanePaint::expanded` and
+  `PlanePaint::live`; give its id to `PlaneInputContext::lifted` so the
+  controller hits it where it is drawn, not in its slot.
 * `plane::ActivityClock` is a caller-clocked phase for animated status: per
   item `phase(since, now)`, a smooth `pulse`, a spinner `frame`, or a `tone`
   pulsing toward another colour; `ActivityClock::REDUCED` holds every phase
@@ -965,8 +974,14 @@ each fold as a `plane::ClusterSummary`.
   a hovered item's port (`plane::ItemPorts`, one cell each on the item's port
   line) draws a connector to the pointer and reports `Connected { from, to }`.
   Other events go to the controller, whose `PlaneOutcome`s are unchanged
-  (`EditResponse::Plane`). `PlaneEditor::paint` draws and registers the ports
-  from the same cells the gestures hit.
+  (`EditResponse::Plane`). Dragging a corner or edge of a hovered card
+  (`plane::ItemHandles`, its border cells minus its ports) reports
+  `EditOutcome::Resizing { item, handle, rect }` for a live preview
+  (`PlaneEditor::resizing`) and `Resized { item, rect }` on release, within
+  `plane::ResizeConfig`'s minimum size and optional aspect ratio (corners only
+  with `edges: false`); pills and points have no handles. `PlaneEditor::paint`
+  draws and registers the ports and handles (`{prefix}.handle.{nw..w}.{id}`,
+  with resize pointer shapes) from the same cells the gestures hit.
 
 ## A world of planes
 

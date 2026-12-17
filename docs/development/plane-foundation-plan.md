@@ -74,8 +74,14 @@ controller, each with bdag parity fixtures. Live items have landed too:
   `Lineage` and `PlaneAnchor` keep the selection's roles and screen point.
 - **Clusters and authoring**: `ClusterItems` draws folded groups as summaries
   (count, rolled-up status ink, per-status bar), and the opt-in `PlaneEditor`
-  moves items and connects them from ports in front of the controller, with
-  its own `EditOutcome`s so `PlaneOutcome` is unchanged.
+  moves items, connects them from ports and resizes them from corner and edge
+  handles (minimum size, optional aspect ratio, live preview) in front of the
+  controller, with its own `EditOutcome`s so `PlaneOutcome` is unchanged.
+- **Lifted items**: `ItemLift` and `Plane::lifted` take one item out of its
+  arrangement (its slot stays reserved and empty) and draw it at an eased
+  rectangle above connectors, items and labels; its live content lays out at the
+  drawn size, and hits (`PlanePaint::expanded`, `PlaneInputContext::lifted`)
+  and live input follow the drawn rectangle mid-animation.
 - **Example**: `examples/plane_showcase` (live tables, charts, code viewers and
   text), with frame snapshots of its key states in
   `tests/plane_showcase_frames.rs`.
