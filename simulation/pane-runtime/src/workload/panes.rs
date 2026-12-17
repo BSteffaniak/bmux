@@ -157,9 +157,20 @@ impl Shared {
             return;
         };
         let scripted = state.targets.get(&driver).and_then(|step| step.line);
+        // A program that is not reading gets long lines now and then, so what is typed fills
+        // its terminal and the pane's writes wait on it (drawn only for one: other runs draw
+        // as before). Each stays below the smallest terminal (macOS holds 1024 bytes): a line
+        // longer than its terminal holds can never be read whole.
+        let deaf = state.open.get(&pane).is_some_and(|opened| {
+            crate::programs::kind_of(opened.serial) == Some(crate::programs::Kind::Deaf)
+        });
         let line: String = scripted.map_or_else(
             || {
-                if draw(5) == 0 {
+                if deaf && draw(3) == 0 {
+                    (0..256 + draw(700))
+                        .map(|_| char::from(b'a' + u8::try_from(draw(26)).unwrap_or(0)))
+                        .collect()
+                } else if draw(5) == 0 {
                     "bg".to_owned()
                 } else if draw(20) == 0 {
                     // The shell ends: the pane stays, its program exited.

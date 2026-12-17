@@ -169,8 +169,9 @@ pub struct FaultRates {
 /// A drawn profile draws its fields epoch by epoch: epoch 0 holds the fields profiles began
 /// with, 1 the thread-spawn and wall-clock faults, 2 the bystander. A field added once profiles
 /// are in use belongs to a new epoch, drawn after every earlier one, so every earlier field (and
-/// so every regression seed's profile) draws as before it existed.
-const LAST_EPOCH: u8 = 6;
+/// so every regression seed's profile) draws as before it existed. Programs added later name
+/// theirs (`programs::Kind::epoch`).
+const LAST_EPOCH: u8 = 7;
 
 /// The draw epoch of [`Profile::managed`].
 const MANAGED_EPOCH: u8 = 5;
@@ -331,7 +332,7 @@ impl Default for Profile {
                 pid_reuse: 0.3,
                 ..FaultRates::default()
             },
-            programs: [1, 0, 0, 0, 0, 0, 0, 0, 0],
+            programs: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             sweep: true,
             managed: false,
         }
@@ -390,15 +391,10 @@ impl Profile {
             0
         };
         let mut programs = [0; programs::Kind::ALL.len()];
-        for (index, weight) in programs.iter_mut().enumerate() {
-            // Mostly well-behaved shells; each misbehaving program in one run in three.
-            *weight = if index == 0 {
-                2 + draw(5)
-            } else if draw(3) == 0 {
-                1 + draw(3)
-            } else {
-                0
-            };
+        for (kind, weight) in programs::Kind::ALL.iter().zip(programs.iter_mut()) {
+            if kind.epoch() == 0 {
+                *weight = programs::draw_weight(*kind, &mut draw);
+            }
         }
         let mut profile = Self {
             programs,
@@ -418,6 +414,13 @@ impl Profile {
             for kind in Kind::ALL.into_iter().filter(|kind| kind.epoch() == epoch) {
                 let weight = kind.draw_weight(&mut draw);
                 profile.set_weight(kind, weight);
+            }
+            for (kind, weight) in programs::Kind::ALL
+                .iter()
+                .zip(profile.programs.iter_mut())
+                .filter(|(kind, _)| kind.epoch() == epoch)
+            {
+                *weight = programs::draw_weight(*kind, &mut draw);
             }
             if epoch == MANAGED_EPOCH {
                 profile.managed = draw(2) == 0;
@@ -660,6 +663,11 @@ mod tests {
         }
         for kind in Kind::ALL.into_iter().filter(|kind| kind.epoch() >= epoch) {
             profile.set_weight(kind, 0);
+        }
+        for (kind, weight) in programs::Kind::ALL.iter().zip(profile.programs.iter_mut()) {
+            if kind.epoch() >= epoch {
+                *weight = 0;
+            }
         }
         if epoch <= MANAGED_EPOCH {
             profile.managed = false;

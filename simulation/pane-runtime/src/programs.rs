@@ -11,6 +11,7 @@
 use std::{
     collections::BTreeMap,
     sync::{Mutex, PoisonError},
+    time::Duration,
 };
 
 use switchy_pty::{
@@ -39,11 +40,14 @@ pub enum Kind {
     Querier,
     /// Switches to the alternate screen and back first.
     AltScreen,
+    /// Reads nothing for a while first, as a busy or stuck program does, so what is typed fills
+    /// its terminal and the pane's writes wait (long enough to count as not reading).
+    Deaf,
 }
 
 impl Kind {
     /// Every kind, in the order profiles list them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Shell,
         Self::Stubborn,
         Self::Daemonizer,
@@ -53,6 +57,7 @@ impl Kind {
         Self::Garbage,
         Self::Querier,
         Self::AltScreen,
+        Self::Deaf,
     ];
 
     /// Its name in a profile (`p.<name>`).
@@ -68,7 +73,29 @@ impl Kind {
             Self::Garbage => "garbage",
             Self::Querier => "querier",
             Self::AltScreen => "altscreen",
+            Self::Deaf => "deaf",
         }
+    }
+
+    /// The profile draw epoch its weight belongs to (`profile::LAST_EPOCH`).
+    #[must_use]
+    pub const fn epoch(self) -> u8 {
+        match self {
+            Self::Deaf => 7,
+            _ => 0,
+        }
+    }
+}
+
+/// Draw `kind`'s weight in a profile with `draw(bound)`: mostly well-behaved shells, and each
+/// misbehaving program in one run in three.
+pub fn draw_weight(kind: Kind, draw: &mut impl FnMut(u64) -> u64) -> u64 {
+    if kind == Kind::Shell {
+        2 + draw(5)
+    } else if draw(3) == 0 {
+        1 + draw(3)
+    } else {
+        0
     }
 }
 
@@ -193,6 +220,12 @@ pub fn program(process: &mut Process) -> i32 {
                     return 1;
                 }
             }
+            shell(process, Vec::new())
+        }
+        Kind::Deaf => {
+            // Past the pane runtime's stall threshold (two seconds) half the time, and within
+            // the workload's settling wait (five seconds), so what was typed is still answered.
+            process.sleep(Duration::from_millis(1 + draw(4_000)));
             shell(process, Vec::new())
         }
     }
