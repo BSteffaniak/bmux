@@ -29,7 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use super::{ImportMap, OwnTypeMap, pascal_case, resolve_qualified, snake_case};
+use super::{ImportMap, OMIT_ABSENT, OwnTypeMap, pascal_case, resolve_qualified, snake_case};
 use crate::ast::Primitive;
 use crate::ir::{
     Delivery, ExtensionPoint, Field, Function, Interface, Item, Package, RefScope, Type,
@@ -764,6 +764,9 @@ impl<'a> Author<'a> {
         out.push_str("        #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]\n        pub struct Data {\n");
         for field in &point.data {
             docs(&field.docs, "            ", out);
+            if field.omits_absent() {
+                let _ = writeln!(out, "            {OMIT_ABSENT}");
+            }
             if let Some(adapter) = bytes_adapter(&field.ty) {
                 let _ = writeln!(out, "            #[serde(with = \"{adapter}\")]");
             }
@@ -792,6 +795,9 @@ impl<'a> Author<'a> {
         for function in &point.functions {
             let _ = writeln!(out, "            {} {{", pascal_case(&function.name));
             for field in &function.params {
+                if field.omits_absent() {
+                    let _ = writeln!(out, "                {OMIT_ABSENT}");
+                }
                 if let Some(adapter) = bytes_adapter(&field.ty) {
                     let _ = writeln!(out, "                #[serde(with = \"{adapter}\")]");
                 }

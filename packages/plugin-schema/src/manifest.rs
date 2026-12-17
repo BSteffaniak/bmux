@@ -802,16 +802,25 @@ struct ContributionData<'a> {
 impl serde::Serialize for ContributionData<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut data = serializer.serialize_struct("Data", self.fields.len())?;
+        let literal = |field: &crate::ir::Field| {
+            self.values
+                .iter()
+                .find(|(name, _)| *name == field.name)
+                .map(|(_, literal)| literal)
+        };
+        // The generated `Data` leaves an unset optional field off the wire.
+        let omitted = |field: &crate::ir::Field| field.omits_absent() && literal(field).is_none();
+        let written = self.fields.iter().filter(|field| !omitted(field)).count();
+        let mut data = serializer.serialize_struct("Data", written)?;
         for field in self.fields {
             // The generated field name, which serde writes as the key. Keys
             // must be `'static`; this runs once per field at compile time.
             let key: &'static str = Box::leak(field.name.replace(['-', '.'], "_").into_boxed_str());
-            let literal = self
-                .values
-                .iter()
-                .find(|(name, _)| *name == field.name)
-                .map(|(_, literal)| literal);
+            if omitted(field) {
+                data.skip_field(key)?;
+                continue;
+            }
+            let literal = literal(field);
             data.serialize_field(
                 key,
                 &LiteralValue {
@@ -1404,9 +1413,11 @@ mod tests {
 
     #[test]
     fn contributions_encode_like_the_generated_data_type() {
+        // As generated: an unset optional field is left off the wire.
         #[derive(serde::Serialize)]
         struct Data {
             id: String,
+            #[serde(skip_serializing_if = "Option::is_none")]
             order: Option<u32>,
             tags: Vec<String>,
             enabled: bool,

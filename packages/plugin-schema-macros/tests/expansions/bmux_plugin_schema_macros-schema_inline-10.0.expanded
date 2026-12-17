@@ -5,7 +5,7 @@
 pub mod i {
     # [doc = " SHA-256 of canonical interface wire contract v2."] pub const SERVICE_CONTRACT : & [u8] = & [74 , 25 , 84 , 35 , 130 , 233 , 14 , 68 , 131 , 69 , 184 , 84 , 148 , 220 , 174 , 214 , 235 , 125 , 153 , 27 , 246 , 244 , 235 , 143 , 17 , 160 , 54 , 75 , 23 , 25 , 215 , 128] ;
     # [derive (Debug , Clone , PartialEq , Eq , :: serde :: Serialize , :: serde :: Deserialize)] pub struct R {
-        # [serde (default)] pub id : :: switchy_uuid :: Uuid , # [serde (default)] pub name : Option < String >,
+        # [serde (default)] pub id : :: switchy_uuid :: Uuid , # [serde (default , skip_serializing_if = "::core::option::Option::is_none")] pub name : Option < String >,
     }
     impl :: bmux_plugin_sdk :: EventPayload for R {
         const SCHEMA : & 'static str = "p/i#r@0a0d68a4b4d4882034afbfc0f2b9460fd5b6cf224e71b315c11f4898f8ebe886" ;

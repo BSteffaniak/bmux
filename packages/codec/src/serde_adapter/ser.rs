@@ -35,6 +35,21 @@ impl Serializer {
         matches!(self.mode, EncodingMode::Stable | EncodingMode::TypedStable)
     }
 
+    /// A field `skip_serializing_if` left out. Named encodings omit it (the
+    /// struct's length already excludes it); positional frames have no
+    /// names, so the decoder reads every declared position, and the field
+    /// keeps its position as `None` (the only value generated BPDL code
+    /// skips, `#[serde(skip_serializing_if = "Option::is_none")]`). The
+    /// positional `None` byte also reads as the empty or zero value of the
+    /// other common skip predicates (an empty `Vec` or `String`, `false`,
+    /// `0`).
+    fn skip_positional_field(&mut self) -> Result<(), Error> {
+        if self.mode == EncodingMode::Positional {
+            ser::Serializer::serialize_none(self)?;
+        }
+        Ok(())
+    }
+
     fn write_tag(&mut self, tag: TypeTag) {
         if self.mode == EncodingMode::TypedStable {
             self.output.push(tag as u8);
@@ -418,6 +433,10 @@ impl ser::SerializeStruct for &mut Serializer {
         value.serialize(&mut **self)
     }
 
+    fn skip_field(&mut self, _key: &'static str) -> Result<(), Error> {
+        self.skip_positional_field()
+    }
+
     fn end(self) -> Result<(), Error> {
         Ok(())
     }
@@ -436,6 +455,10 @@ impl ser::SerializeStructVariant for &mut Serializer {
             self.write_str(key);
         }
         value.serialize(&mut **self)
+    }
+
+    fn skip_field(&mut self, _key: &'static str) -> Result<(), Error> {
+        self.skip_positional_field()
     }
 
     fn end(self) -> Result<(), Error> {

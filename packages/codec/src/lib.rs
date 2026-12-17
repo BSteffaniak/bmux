@@ -350,6 +350,74 @@ mod tests {
         assert!(from_bytes::<TestEnum>(&bytes).is_err());
     }
 
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Sparse {
+        Case {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            first: Option<u8>,
+            last: u8,
+        },
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct SparseRecord {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        inner: Sparse,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tags: Vec<String>,
+        n: u32,
+    }
+
+    #[test]
+    fn skipped_fields_keep_their_position_and_leave_named_encodings() {
+        let empty = SparseRecord {
+            note: None,
+            inner: Sparse::Case {
+                first: None,
+                last: 9,
+            },
+            tags: Vec::new(),
+            n: 3,
+        };
+        let full = SparseRecord {
+            note: Some("x".into()),
+            inner: Sparse::Case {
+                first: Some(1),
+                last: 9,
+            },
+            tags: vec!["t".into()],
+            n: 3,
+        };
+        for value in [empty, full] {
+            let positional = to_positional_vec(&value).unwrap();
+            assert_eq!(
+                from_positional_bytes::<SparseRecord>(&positional).unwrap(),
+                value
+            );
+            let stable = to_vec(&value).unwrap();
+            assert_eq!(from_bytes::<SparseRecord>(&stable).unwrap(), value);
+            let typed = to_typed_vec(&value).unwrap();
+            assert_eq!(from_typed_bytes::<SparseRecord>(&typed).unwrap(), value);
+        }
+        // Named encodings leave a skipped field out entirely.
+        #[derive(Serialize)]
+        struct Dense {
+            n: u32,
+        }
+        #[derive(Serialize)]
+        struct WithNone {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            gone: Option<u32>,
+            n: u32,
+        }
+        assert_eq!(
+            to_typed_vec(&WithNone { gone: None, n: 1 }).unwrap(),
+            to_typed_vec(&Dense { n: 1 }).unwrap()
+        );
+    }
+
     // ── Nested / recursive types ─────────────────────────────────────────────
 
     #[derive(Debug, PartialEq, Serialize, Deserialize)]

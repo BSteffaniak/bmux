@@ -585,21 +585,14 @@ fn decoding_refuses_what_the_types_refuse() {
     let bytes = bmux_codec::to_typed_vec(&Partial { n: 1 }).unwrap();
     assert!(bmux_codec::from_typed_bytes::<all::StrictRec>(&bytes).is_err());
     assert!(schema.decode_response("echo-strict", &bytes).is_err());
-    // The absent defaults decode to the declared ones.
-    // `bytes?` decodes through `serde_bytes_vec::option`, so even a strict
-    // record's optional byte buffer must be present (as `None`).
+    // The absent defaults decode to the declared ones, and absent optional
+    // fields (even a strict record's `bytes?`) to `None`.
     #[derive(Serialize)]
     struct Minimal {
         n: u32,
         version: u8,
-        ob: Option<u8>,
     }
-    let bytes = bmux_codec::to_typed_vec(&Minimal {
-        n: 1,
-        version: 2,
-        ob: None,
-    })
-    .unwrap();
+    let bytes = bmux_codec::to_typed_vec(&Minimal { n: 1, version: 2 }).unwrap();
     let typed: all::StrictRec = bmux_codec::from_typed_bytes(&bytes).unwrap();
     assert_eq!(
         schema.decode_response("echo-strict", &bytes).unwrap(),
@@ -609,6 +602,106 @@ fn decoding_refuses_what_the_types_refuse() {
     let mut bytes = bmux_codec::to_typed_vec(&all::Color::Red).unwrap();
     bytes.push(0);
     assert!(schema.decode_response("echo-color", &bytes).is_err());
+}
+
+#[test]
+fn absent_optionals_are_omitted_and_decode_absent_or_null() {
+    let schema = schema();
+    // Generated types write no `None`, in JSON or in frames.
+    let strict: all::StrictRec =
+        serde_json::from_value(json!({"n": 1, "version": 2, "o": null})).unwrap();
+    let written = serde_json::to_value(&strict).unwrap();
+    for key in ["o", "ob", "enum"] {
+        assert!(written.get(key).is_none(), "{key} written: {written}");
+    }
+    // `@default(3) of: u8?` keeps writing its `None`, which would otherwise
+    // decode as `Some(3)`.
+    let explicit = all::StrictRec {
+        of: None,
+        ..strict.clone()
+    };
+    let written = serde_json::to_value(&explicit).unwrap();
+    assert_eq!(written["of"], Value::Null);
+    assert_eq!(
+        serde_json::from_value::<all::StrictRec>(written).unwrap(),
+        explicit
+    );
+    #[derive(Serialize)]
+    struct Dense {
+        n: u32,
+        d: u32,
+    }
+    #[derive(Serialize)]
+    struct Holder {
+        n: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        o: Option<String>,
+        d: u32,
+    }
+    assert_eq!(
+        bmux_codec::to_typed_vec(&Holder {
+            n: 1,
+            o: None,
+            d: 2
+        })
+        .unwrap(),
+        bmux_codec::to_typed_vec(&Dense { n: 1, d: 2 }).unwrap()
+    );
+    // Decoding accepts both an absent field and `null`, for every optional
+    // field position: records, case fields, tagged cases and parameters.
+    for value in [
+        json!({"run": {"pid": 1}}),
+        json!({"run": {"pid": 1, "name": null}}),
+        json!({"run": {"pid": 1, "name": "x"}}),
+    ] {
+        let typed: all::Ext = serde_json::from_value(value.clone()).unwrap();
+        let round_trip = bmux_codec::to_typed_vec(&typed).unwrap();
+        assert_eq!(
+            bmux_codec::from_typed_bytes::<all::Ext>(&round_trip).unwrap(),
+            typed
+        );
+        request::<all::client::EchoExtRequest>(&schema, "echo-ext", &json!({ "value": value }));
+        response::<all::Ext>(&schema, "echo-ext", &value);
+    }
+    for value in [
+        json!({"a": 1, "d": []}),
+        json!({"a": 1, "b": null, "c": null, "d": [], "e": null}),
+        json!({"a": 1, "b": "x", "c": [1], "d": [], "e": [1, "c"]}),
+        json!([1]),
+    ] {
+        request::<all::client::MultiRequest>(&schema, "multi", &value);
+    }
+    let request = all::client::MultiRequest {
+        a: 1,
+        b: None,
+        c: None,
+        d: Vec::new(),
+        e: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&request).unwrap(),
+        json!({"a": 1, "d": []})
+    );
+    // A frame an older writer produced with explicit `None`s still decodes,
+    // and the bridge reads it back to the JSON the generated type writes.
+    #[derive(Serialize)]
+    struct Explicit {
+        n: u32,
+        o: Option<String>,
+        ob: Option<Vec<u8>>,
+        version: u8,
+    }
+    let bytes = bmux_codec::to_typed_vec(&Explicit {
+        n: 1,
+        o: None,
+        ob: None,
+        version: 2,
+    })
+    .unwrap();
+    let typed: all::StrictRec = bmux_codec::from_typed_bytes(&bytes).unwrap();
+    let decoded = schema.decode_response("echo-strict", &bytes).unwrap();
+    assert_eq!(decoded, serde_json::to_value(&typed).unwrap());
+    assert!(decoded.get("o").is_none(), "{decoded}");
 }
 
 #[test]

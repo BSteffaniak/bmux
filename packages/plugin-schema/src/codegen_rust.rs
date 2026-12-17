@@ -459,7 +459,9 @@ fn emit_record(
     for f in &r.fields {
         let field_name = rust_member(&f.name);
         let ty = field_rust_type(f, imports, own_types);
-        if let Some(attribute) = default_attribute(&[&r.name], f) {
+        if omits_absent(f) {
+            let _ = writeln!(out, "        {OMIT_ABSENT}");
+        } else if let Some(attribute) = default_attribute(&[&r.name], f) {
             let _ = writeln!(out, "        {attribute}");
         } else if !r.strict && type_has_default(&f.ty) {
             // Lenient records let a field whose Rust type carries a
@@ -467,7 +469,7 @@ fn emit_record(
             // round-trip old payloads: a missing key parses as the type's
             // default instead of rejecting the whole record. Strict
             // records require every field without an explicit `@default`
-            // (an absent `T?` is still `None`).
+            // (an absent `T?` is still `None`, see [`omits_absent`]).
             out.push_str("        #[serde(default)]\n");
         }
         if let Some(adapter) = serde_bytes_adapter(&f.ty) {
@@ -516,6 +518,21 @@ fn default_function_name(owner: &[&str], field: &str) -> String {
     name.push('_');
     name.push_str(&snake_case(field));
     name
+}
+
+/// The serde attributes of an optional field that [`omits_absent`]: `None`
+/// is left off the wire, and an absent field (or `null`) decodes as `None`.
+pub(crate) const OMIT_ABSENT: &str =
+    "#[serde(default, skip_serializing_if = \"::core::option::Option::is_none\")]";
+
+/// Whether a field is optional (`T?`) and so written only when set: every
+/// optional record field, variant case field, operation parameter and
+/// extension point data field, except one whose `@default(literal)` would
+/// turn an omitted `None` back into `Some(literal)` (that one keeps writing
+/// `null`).
+#[must_use]
+pub fn omits_absent(field: &Field) -> bool {
+    matches!(field.ty, TypeRef::Option(_)) && !matches!(field.default, Some(FieldDefault::Value(_)))
 }
 
 /// `#[serde(default ..)]` for a field that declares `@default`.
@@ -819,7 +836,9 @@ fn emit_variant_case(
         for f in &case.payload {
             let field_name = rust_member(&f.name);
             let ty = field_rust_type(f, imports, own_types);
-            if let Some(attribute) = default_attribute(&[variant, &case.name], f) {
+            if omits_absent(f) {
+                let _ = writeln!(out, "            {OMIT_ABSENT}");
+            } else if let Some(attribute) = default_attribute(&[variant, &case.name], f) {
                 let _ = writeln!(out, "            {attribute}");
             }
             if let Some(adapter) = serde_bytes_adapter(&f.ty) {
@@ -1452,6 +1471,9 @@ fn emit_transport_endpoint(
         for param in &op.params {
             let field_name = rust_member(&param.name);
             let ty = client_rust_type(&param.ty, imports, own_types);
+            if omits_absent(param) {
+                let _ = writeln!(out, "            {OMIT_ABSENT}");
+            }
             if let Some(adapter) = serde_bytes_adapter(&param.ty) {
                 let _ = writeln!(out, "            #[serde(with = \"{adapter}\")]");
             }

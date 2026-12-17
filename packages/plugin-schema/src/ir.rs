@@ -271,6 +271,16 @@ impl Field {
     pub const fn has_wire_attributes(&self) -> bool {
         self.default.is_some()
     }
+
+    /// Whether the field is optional (`T?`) and so written only when set:
+    /// generated serde leaves `None` off the wire and decodes an absent
+    /// field (or `null`) as `None`. A `@default(literal)` would turn an
+    /// omitted `None` back into `Some(literal)`, so that field keeps
+    /// writing `null`.
+    #[must_use]
+    pub const fn omits_absent(&self) -> bool {
+        matches!(self.ty, Type::Option(_)) && !matches!(self.default, Some(FieldDefault::Value(_)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

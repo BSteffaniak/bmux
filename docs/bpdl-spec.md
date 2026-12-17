@@ -384,6 +384,24 @@ record pane-state {
 A record whose every field declares a `@default` also gets an
 `impl Default`.
 
+#### Optional fields
+
+An optional field (`T?`) is written only when set: every generated struct
+(records, variant case payloads, operation request types and extension
+point data and requests) gives it
+`#[serde(default, skip_serializing_if = "::core::option::Option::is_none")]`,
+so `None` leaves the field off the wire, in JSON and in `bmux_codec` frames
+alike (named frames leave it out and count one field fewer; positional
+frames, which cannot leave a position out, write it as `None`). Decoding
+accepts both an absent field and `null` as `None`, in lenient and `@strict`
+records, so frames from a writer that still spells `None` out keep
+decoding. Omission is how every optional field is written, not an
+attribute, so it does not enter contract identity.
+
+The one exception is an optional field with a `@default(literal)`: an
+omitted `None` would decode as `Some(literal)`, so that field keeps writing
+`null` for `None` (and an absent field still decodes as the literal).
+
 #### `@strict` records
 
 ```bpdl
@@ -402,7 +420,8 @@ newer writer can add fields, and lets any field of a primitive or container
 type be absent (it decodes to that type's default). A `@strict` record fails
 closed: decoding refuses an unknown field (`#[serde(deny_unknown_fields)]`)
 and requires every field that has no `@default`. An absent `T?` field is
-still `None` in both. The refusal holds in JSON and in typed-stable
+still `None` in both (see Optional fields above). The refusal holds in JSON and
+in typed-stable
 `bmux_codec` frames, which name their fields, so a provider never sees a
 strict request carrying anything it did not declare.
 
@@ -976,9 +995,10 @@ the manifest's `modeled_service_contracts` evidence when present), and
 converts JSON requests to the exact typed-stable payload the operation's
 generated request type encodes, and responses back. The conversion follows
 the generated serde attributes: `@strict` refuses unknown fields and
-requires undefaulted ones, `@default` fills absent fields, `@tag`/`@content`
-pick the tagging and `json` crosses as itself; whatever the generated type
-refuses, the bridge refuses. `bmux plugin invoke <plugin> <interface>
+requires undefaulted ones, `@default` fills absent fields, unset optional
+fields are left out (and read absent or `null`), `@tag`/`@content` pick the
+tagging and `json` crosses as itself; whatever the generated type refuses,
+the bridge refuses. `bmux plugin invoke <plugin> <interface>
 <operation> [JSON]` is built on it.
 
 Installation-local keys — `entry`, `runtime` and the optional

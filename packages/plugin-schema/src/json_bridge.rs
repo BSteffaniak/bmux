@@ -14,7 +14,8 @@
 //! `@strict` records and variants refuse fields they do not declare and
 //! require every field without a `@default`; lenient records ignore unknown
 //! fields and let primitive and container fields be absent; `@default`
-//! fields take their declared default; `@tag`/`@content` variants use their
+//! fields take their declared default; unset optional fields are left out
+//! (and read absent or `null`); `@tag`/`@content` variants use their
 //! internal or adjacent representation; `json` values cross as themselves;
 //! `@boxed` fields cross as their value (a `Box` is transparent to serde),
 //! so a schema never carries the flag. Whatever the generated type refuses,
@@ -733,7 +734,8 @@ impl<'a> Bridge<'a> {
                         })?;
                         unit_case(tagging.as_ref(), &case.name)
                     }
-                    TypeDefKind::Record { fields, .. } => Wire::Struct(
+                    TypeDefKind::Record { fields, .. } => Wire::Struct(omit_absent(
+                        fields,
                         fields
                             .iter()
                             .map(|field| {
@@ -753,7 +755,7 @@ impl<'a> Bridge<'a> {
                                 Ok((intern(&field_key(&field.name)), value))
                             })
                             .collect::<Result<_>>()?,
-                    ),
+                    )),
                     TypeDefKind::Flags { .. } => Wire::U64(0),
                     TypeDefKind::Resource { .. } => {
                         return Err(BridgeError::new("resources have no default"));
@@ -881,7 +883,7 @@ impl<'a> Bridge<'a> {
                     ))
                     .at(path));
                 }
-                fields
+                let values = fields
                     .iter()
                     .enumerate()
                     .map(|(index, field)| {
@@ -894,7 +896,9 @@ impl<'a> Bridge<'a> {
                                 item,
                                 &join(path, key),
                             )?,
-                            None if shape.defaulted(field) => self.field_default(scope, field)?,
+                            None if shape.defaulted(field) || field.omits_absent() => {
+                                self.field_default(scope, field)?
+                            }
                             None => {
                                 return Err(BridgeError::new(format!(
                                     "expected {} fields, found {}",
@@ -906,7 +910,8 @@ impl<'a> Bridge<'a> {
                         };
                         Ok((key, value))
                     })
-                    .collect()
+                    .collect::<Result<_>>()?;
+                Ok(omit_absent(fields, values))
             }
             other => {
                 Err(BridgeError::new(format!("expected an object, found {}", kind(other))).at(path))
@@ -933,7 +938,7 @@ impl<'a> Bridge<'a> {
                 }
             }
         }
-        fields
+        let values = fields
             .iter()
             .map(|field| {
                 let key = intern(&field_key(&field.name));
@@ -946,9 +951,8 @@ impl<'a> Bridge<'a> {
                         value,
                         &field_path,
                     )?,
-                    None if shape.defaulted(field) => self.field_default(scope, field)?,
-                    None if matches!(field.ty, Type::Option(_)) && !bytes_adapter(&field.ty) => {
-                        Wire::None
+                    None if shape.defaulted(field) || field.omits_absent() => {
+                        self.field_default(scope, field)?
                     }
                     None => {
                         return Err(BridgeError::new(format!("missing field `{key}`")).at(path));
@@ -956,7 +960,8 @@ impl<'a> Bridge<'a> {
                 };
                 Ok((key, value))
             })
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok(omit_absent(fields, values))
     }
 
     #[allow(clippy::too_many_lines)] // one arm per contract type
@@ -1363,6 +1368,18 @@ impl StructShape {
             }
         }
     }
+}
+
+/// `values` (one per field of `fields`, in order) without the optional
+/// fields that are `None`: the generated type leaves them off the wire
+/// (`ir::Field::omits_absent`).
+fn omit_absent(fields: &[Field], values: Vec<(&'static str, Wire)>) -> Vec<(&'static str, Wire)> {
+    fields
+        .iter()
+        .zip(values)
+        .filter(|(field, (_, value))| !(field.omits_absent() && matches!(value, Wire::None)))
+        .map(|(_, value)| value)
+        .collect()
 }
 
 /// A unit case of a variant, in its tagging.
@@ -1956,12 +1973,20 @@ impl StructVisitor<'_, '_> {
                     if !seen.insert(key.clone()) {
                         return Err(de::Error::custom(format!("duplicate field `{key}`")));
                     }
-                    let value = access.next_value_seed(self.decode.with(
-                        self.scope,
-                        &field.ty,
-                        bytes_adapter(&field.ty),
-                    ))?;
-                    out.insert(key, value);
+                    let adapter = bytes_adapter(&field.ty);
+                    match &field.ty {
+                        // The generated type writes no `None` back.
+                        Type::Option(inner) if field.omits_absent() => {
+                            let present = Present(self.decode.with(self.scope, inner, adapter));
+                            if let Some(value) = access.next_value_seed(present)? {
+                                out.insert(key, value);
+                            }
+                        }
+                        ty => {
+                            let decode = self.decode.with(self.scope, ty, adapter);
+                            out.insert(key, access.next_value_seed(decode)?);
+                        }
+                    }
                 }
                 None if self.shape.strict => {
                     return Err(de::Error::custom(format!("unknown field `{key}`")));
@@ -1973,7 +1998,8 @@ impl StructVisitor<'_, '_> {
         }
         for field in self.fields {
             let key = field_key(&field.name);
-            if seen.contains(&key) {
+            // An absent optional field is `None`, which stays absent.
+            if seen.contains(&key) || field.omits_absent() {
                 continue;
             }
             let value = if self.shape.defaulted(field) {
@@ -1981,8 +2007,6 @@ impl StructVisitor<'_, '_> {
                     .bridge
                     .default_json(self.scope, field)
                     .map_err(custom)?
-            } else if matches!(field.ty, Type::Option(_)) && !bytes_adapter(&field.ty) {
-                Value::Null
             } else {
                 return Err(de::Error::custom(format!("missing field `{key}`")));
             };
@@ -1999,6 +2023,36 @@ impl<'de> Visitor<'de> for StructVisitor<'_, '_> {
     }
     fn visit_map<A: MapAccess<'de>>(self, access: A) -> std::result::Result<Value, A::Error> {
         self.read(access, None)
+    }
+}
+
+/// An optional field's value, or `None` for a `None` (decoded through the
+/// option's inner type).
+struct Present<'b, 'a>(Decode<'b, 'a>);
+
+impl<'de> DeserializeSeed<'de> for Present<'_, '_> {
+    type Value = Option<Value>;
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Option<Value>, D::Error> {
+        struct PresentVisitor<'b, 'a>(Decode<'b, 'a>);
+        impl<'de> Visitor<'de> for PresentVisitor<'_, '_> {
+            type Value = Option<Value>;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an option")
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Option<Value>, E> {
+                Ok(None)
+            }
+            fn visit_some<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> std::result::Result<Option<Value>, D::Error> {
+                self.0.deserialize(deserializer).map(Some)
+            }
+        }
+        deserializer.deserialize_option(PresentVisitor(self.0))
     }
 }
 
