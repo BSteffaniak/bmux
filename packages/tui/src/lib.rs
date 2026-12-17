@@ -18,6 +18,7 @@ pub mod capabilities;
 #[cfg(test)]
 mod cell_bench;
 pub mod chrome;
+pub mod clipboard;
 pub mod clock;
 pub mod component;
 pub mod composition;
