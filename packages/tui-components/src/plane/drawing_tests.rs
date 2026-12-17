@@ -687,3 +687,49 @@ fn a_lifted_point_is_hit_at_its_centre_cell() {
         .unwrap();
     assert_ne!(cell_text.symbol.as_str(), " ", "the point is drawn");
 }
+
+/// An item sink that keeps nothing.
+struct Ignore;
+
+impl super::ItemSink for Ignore {
+    fn drawn(&mut self, _cx: &mut PaintCx<'_, '_>, _id: ItemId, _rect: Rect) {}
+    fn expanded(&mut self, _item: ExpandedItem) {}
+}
+
+/// Paint operations recorded while drawing `item` as a card and as a framed item through a
+/// projection magnifying the world `zoom` times, into an 80 x 24 viewport.
+fn operations_at(zoom: f64) -> (usize, usize) {
+    let viewport = Rect::new(0, 0, 80, 24);
+    let styles = PlaneStyles::default();
+    let projection = move |x: f64, y: f64| ((x - 10.0) * zoom, (y - 2.0) * zoom);
+    let painter = super::ItemPainter::new(&projection, &styles.palette, viewport);
+    let item = PlaneItem::new(ItemId(1), WorldRect::new(0.0, 0.0, 30.0, 8.0), "huge");
+    let record = |paint: &dyn Fn(&mut PaintCx<'_, '_>)| {
+        bmux_tui::picture::PictureRecording::new(viewport)
+            .record(|cx| paint(cx))
+            .expect("fits the budget")
+            .operations()
+    };
+    let card = record(&|cx| painter.card(cx, &mut Ignore, &item, |_| Vec::new()));
+    let framed = record(&|cx| {
+        let _ = painter.frame(cx, &mut Ignore, &item, true, false);
+    });
+    (card, framed)
+}
+
+/// An item magnified far past the viewport costs what is visible of it: the paint operations
+/// drawing it stay bounded by the viewport, however large it is on screen.
+#[test]
+fn magnified_items_cost_their_visible_cells() {
+    let visible_cells = 80 * 24;
+    let (card, framed) = operations_at(4.0);
+    assert!(card > 0 && framed > 0);
+    for zoom in [1e3, 1e5, 1e7] {
+        let (card, framed) = operations_at(zoom);
+        assert!(card <= visible_cells, "card at {zoom}x: {card} operations");
+        assert!(
+            framed <= visible_cells,
+            "frame at {zoom}x: {framed} operations"
+        );
+    }
+}

@@ -450,6 +450,23 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         (bg, border, border_cue)
     }
 
+    /// The columns and rows of screen cells `[x0, x1) x [y0, y1)` inside the viewport (either
+    /// range empty when they do not meet it).
+    fn visible(
+        &self,
+        x0: i64,
+        y0: i64,
+        x1: i64,
+        y1: i64,
+    ) -> (std::ops::Range<i64>, std::ops::Range<i64>) {
+        let v = self.viewport;
+        let span = |from: i64, to: i64, lo: u16, hi: u16| {
+            let start = from.max(i64::from(lo));
+            start..to.min(i64::from(hi)).max(start)
+        };
+        (span(x0, x1, v.x, v.right()), span(y0, y1, v.y, v.bottom()))
+    }
+
     /// The cells `item`'s world rectangle covers on screen (edges rounded to cell boundaries).
     pub(crate) fn screen_rect(&self, item: &PlaneItem<'_>) -> ScreenRect {
         card_cells(self.projection, &item.rect)
@@ -509,8 +526,15 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         let w = x1 - x0;
         let style_bg = self.fade(Style::new().bg(bg), e);
         let bg = style_bg.bg.unwrap_or(bg);
-        for y in y0..y1 {
-            cx.replace_blanks(x0, y, u16::try_from(w).unwrap_or(u16::MAX), style_bg);
+        // Only the cells in the viewport are touched, so an item magnified far past the screen
+        // costs what is visible of it.
+        let (columns, rows) = self.visible(i64::from(x0), y0, i64::from(x1), y1);
+        if !columns.is_empty() {
+            let left = screen_i32(columns.start);
+            let width = u16::try_from(columns.end - columns.start).unwrap_or(u16::MAX);
+            for y in rows {
+                cx.replace_blanks(left, y, width, style_bg);
+            }
         }
         let border = if focused { p.selected } else { border };
         let line = self
@@ -524,11 +548,13 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         } else {
             ("─", "│", "╭", "╮", "╰", "╯")
         };
-        for x in (x0 + 1)..(x1 - 1) {
+        let (edge_columns, edge_rows) =
+            self.visible(i64::from(x0) + 1, y0 + 1, i64::from(x1) - 1, y1 - 1);
+        for x in edge_columns.map(screen_i32) {
             cx.set_cell(x, y0, h_, line);
             cx.set_cell(x, y1 - 1, h_, line);
         }
-        for y in (y0 + 1)..(y1 - 1) {
+        for y in edge_rows {
             cx.set_cell(x0, y, v_, line);
             cx.set_cell(x1 - 1, y, v_, line);
         }
@@ -602,9 +628,14 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         let (x0i, x1i) = (screen_i32(x0), screen_i32(x1));
         let style_bg = self.fade(Style::new().bg(bg), e);
         let bg = style_bg.bg.unwrap_or(bg);
-        for y in y0..y1 {
-            for x in x0i..x1i {
-                cx.replace_cell(x, y, " ", style_bg);
+        // Only the cells in the viewport are touched, so a card magnified far past the screen
+        // costs what is visible of it.
+        let (columns, rows) = self.visible(x0, y0, x1, y1);
+        if !columns.is_empty() {
+            let left = screen_i32(columns.start);
+            let width = u16::try_from(columns.end - columns.start).unwrap_or(u16::MAX);
+            for y in rows {
+                cx.fill(LocalRect::new(left, y, width, 1), " ", style_bg);
             }
         }
         let line = self
@@ -619,11 +650,12 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         } else {
             ("─", "│", "╭", "╮", "╰", "╯")
         };
-        for x in (x0i + 1)..(x1i - 1) {
+        let (edge_columns, edge_rows) = self.visible(x0 + 1, y0 + 1, x1 - 1, y1 - 1);
+        for x in edge_columns.map(screen_i32) {
             cx.set_cell(x, y0, h_, line);
             cx.set_cell(x, y1 - 1, h_, line);
         }
-        for y in (y0 + 1)..(y1 - 1) {
+        for y in edge_rows.clone() {
             cx.set_cell(x0i, y, v_, line);
             cx.set_cell(x1i - 1, y, v_, line);
         }
@@ -633,7 +665,7 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         cx.set_cell(x1i - 1, y1 - 1, br, line);
         // A status stripe down the left edge inside the border.
         let stripe = self.fade(Style::new().fg(item.tone), e).bg(bg);
-        for y in (y0 + 1)..(y1 - 1) {
+        for y in edge_rows {
             cx.set_cell(x0i + 1, y, "▎", stripe);
         }
         let inner_w = u16::try_from((w - 5).max(1)).unwrap_or(u16::MAX);
