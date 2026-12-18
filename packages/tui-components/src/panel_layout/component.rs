@@ -464,6 +464,18 @@ impl<K: Ord + Clone> PanelLayout<K> {
         self.ui.drag.as_ref().and_then(|drag| drag.preview)
     }
 
+    /// The divider (an index into [`Arrangement::dividers`]) being dragged, if any.
+    #[must_use]
+    pub fn divider_dragging(&self) -> Option<usize> {
+        self.ui.divider_drag.map(|(divider, _)| divider)
+    }
+
+    /// The divider under the pointer, if any.
+    #[must_use]
+    pub const fn hovered_divider(&self) -> Option<usize> {
+        self.ui.hovered_divider
+    }
+
     /// Whether a key sequence of the keymap is waiting for its next key.
     #[must_use]
     pub const fn key_pending(&self) -> bool {
@@ -683,6 +695,30 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         (controls.apply(pane), controls)
     }
 
+    /// Whether `point` is on `placed`'s title component (not on a control or action).
+    fn title_content_at(
+        &self,
+        layout: &PanelLayout<K>,
+        placed: &PlacedPanel<K>,
+        point: Point,
+    ) -> bool {
+        if point.y != placed.rect.y
+            || placed.shape == PanelShape::Strip
+            || placed.tabs.len() > 1
+            || !self
+                .contents
+                .get(&placed.key)
+                .is_some_and(|content| content.title_content.is_some() && !content.bare)
+        {
+            return false;
+        }
+        let (pane, controls) = self.pane(layout, placed);
+        matches!(
+            controls.target(&pane, placed.rect, point),
+            Some(TitleTarget::Title) | None
+        )
+    }
+
     /// Whether `key`'s content is [`PanelContent::bare`].
     fn is_bare(&self, key: &K) -> bool {
         self.contents.get(key).is_some_and(|content| content.bare)
@@ -730,15 +766,16 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
             }
         };
         let mut component = PaneComponent::detached(id, pane, state, body);
-        if !placed.shape.minimized()
-            && let Some(content) = self.contents.get(&placed.key)
-        {
+        if let Some(content) = self.contents.get(&placed.key) {
             if placed.tabs.len() < 2
+                && placed.shape != PanelShape::Strip
                 && let Some(title) = &content.title_content
             {
                 component = component.title_content(BodyRef(title));
             }
-            if let Some((viewport, source)) = &content.scrollbar {
+            if !placed.shape.minimized()
+                && let Some((viewport, source)) = &content.scrollbar
+            {
                 component = component.border_scrollbar(viewport.clone(), *source);
             }
         }
@@ -996,10 +1033,17 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
                 };
                 let placed = arrangement.panels[index].clone();
                 let key = placed.key.clone();
+                // A title component of the panel's own sees presses on it too (after the
+                // layout focuses, restores or arms a drag), so its own regions work.
+                let forward = self.title_content_at(&layout, &placed, point);
                 if (point.y == placed.rect.y || placed.shape == PanelShape::Strip)
                     && (!self.is_bare(&key) || placed.shape.minimized())
                     && let Some(outcome) = self.press_title(&mut layout, &placed, point)
                 {
+                    if forward {
+                        drop(layout);
+                        return outcome.merge(self.route_to(layout_node, index, event, cx));
+                    }
                     return outcome;
                 }
                 let refocus = self.features.click_to_focus && layout.focus.as_ref() != Some(&key);

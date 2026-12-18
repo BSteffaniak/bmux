@@ -814,6 +814,82 @@ fn bare_panels_fill_their_place_and_title_content_replaces_the_title() {
     assert_eq!(harness.layout.borrow().dragging(), None);
 }
 
+thread_local! {
+    static TITLE_PRESSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A title that counts the presses it receives.
+struct PressedTitle(TextBlock);
+
+impl Component for PressedTitle {
+    fn revision(&self) -> bmux_tui::component::ComponentRevision {
+        self.0.revision()
+    }
+
+    fn layout(&self, constraints: Constraints, cx: &mut LayoutCx) -> LayoutNode {
+        self.0.layout(constraints, cx)
+    }
+
+    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        self.0.paint(layout, cx);
+    }
+
+    fn event(
+        &self,
+        event: &Event,
+        _: &LayoutNode,
+        _: &mut EventCx<'_>,
+    ) -> bmux_tui::event::EventOutcome {
+        if matches!(
+            event,
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(_),
+                ..
+            })
+        ) {
+            TITLE_PRESSES.with(|presses| presses.set(presses.get() + 1));
+            bmux_tui::event::EventOutcome::Redraw
+        } else {
+            bmux_tui::event::EventOutcome::Ignored
+        }
+    }
+}
+
+#[test]
+fn title_content_receives_presses_even_on_a_minimized_row() {
+    let mut harness = Harness::new(
+        PanelLayout::new(column([panel("top"), panel("bottom")])),
+        40,
+        10,
+    );
+    harness.content = |key| {
+        PanelContent::new(key, TextBlock::new("body"))
+            .title_content(PressedTitle(TextBlock::new(format!("{key} tabs"))))
+    };
+    let (rows, _) = harness.render();
+    assert!(rows[0].contains("top tabs"), "{rows:?}");
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 3, 0);
+    harness.mouse(MouseEventKind::Up(MouseButton::Left), 3, 0);
+    assert_eq!(TITLE_PRESSES.with(std::cell::Cell::get), 1);
+    harness
+        .layout
+        .borrow_mut()
+        .set_minimized(&"bottom", true)
+        .expect("minimizable");
+    let (rows, _) = harness.render();
+    let row = rows
+        .iter()
+        .position(|row| row.contains("bottom tabs"))
+        .expect("a title row");
+    harness.mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        3,
+        u16::try_from(row).expect("short"),
+    );
+    assert_eq!(TITLE_PRESSES.with(std::cell::Cell::get), 2);
+    assert!(!harness.layout.borrow().is_minimized(&"bottom"));
+}
+
 #[test]
 fn chrome_sets_borders_and_the_tab_separator() {
     let mut harness = Harness::new(PanelLayout::new(row([stack(["one", "two"]).fill()])), 40, 5);
