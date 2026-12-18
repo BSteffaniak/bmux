@@ -876,7 +876,11 @@ impl Component for PanelGroupComponent<'_> {
         ComponentRevision::new(layout.finish(), paint.finish())
     }
 
-    fn layout(&self, constraints: Constraints, cx: &mut LayoutCx) -> LayoutNode {
+    fn layout(
+        &self,
+        constraints: Constraints,
+        cx: &mut LayoutCx,
+    ) -> bmux_tui::component::LayoutNode {
         cx.record_measurement();
         let state = self.state.borrow();
         let count = self.children.len().min(state.sizes.len());
@@ -973,7 +977,7 @@ impl Component for PanelGroupComponent<'_> {
         LayoutNode::with_children(self.id.clone(), constraints.constrain(proposed), children)
     }
 
-    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+    fn paint(&self, layout: &bmux_tui::component::LayoutNode, cx: &mut PaintCx<'_, '_>) {
         for (_, child, component) in self.laid_out(layout) {
             cx.paint_retained(component, child);
         }
@@ -990,17 +994,36 @@ impl Component for PanelGroupComponent<'_> {
             state.record(outcome);
             outcome
         };
-        if outcome != PanelGroupOutcome::Ignored {
+        // A press that focuses (or lands in) a panel still reaches the panel's content.
+        let focus_press = matches!(
+            event,
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                ..
+            })
+        ) && matches!(
+            outcome,
+            PanelGroupOutcome::Focused { .. } | PanelGroupOutcome::Handled
+        );
+        if outcome != PanelGroupOutcome::Ignored && !focus_press {
             return EventOutcome::Handled;
         }
         // Children are offset from this group, wherever the group itself is placed.
         for (_, child, component) in self.laid_out(layout).into_iter().rev() {
-            let outcome = cx.with_child(child, |cx| component.event(event, &child.node, cx));
-            if outcome != EventOutcome::Ignored {
-                return outcome;
+            let routed = cx.with_child(child, |cx| component.event(event, &child.node, cx));
+            if routed != EventOutcome::Ignored {
+                return if focus_press {
+                    routed.merge(EventOutcome::Handled)
+                } else {
+                    routed
+                };
             }
         }
-        EventOutcome::Ignored
+        if focus_press {
+            EventOutcome::Handled
+        } else {
+            EventOutcome::Ignored
+        }
     }
 }
 
@@ -1820,6 +1843,80 @@ mod tests {
             ]
         );
         assert_eq!(state.borrow_mut().drain_outcomes(), Vec::new());
+    }
+
+    /// Text that counts the presses it receives.
+    struct Pressed<'a>(TextBlock, &'a std::cell::Cell<u32>);
+
+    impl Component for Pressed<'_> {
+        fn revision(&self) -> bmux_tui::component::ComponentRevision {
+            self.0.revision()
+        }
+
+        fn layout(
+            &self,
+            constraints: Constraints,
+            cx: &mut LayoutCx,
+        ) -> bmux_tui::component::LayoutNode {
+            self.0.layout(constraints, cx)
+        }
+
+        fn paint(&self, layout: &bmux_tui::component::LayoutNode, cx: &mut PaintCx<'_, '_>) {
+            self.0.paint(layout, cx);
+        }
+
+        fn event(
+            &self,
+            event: &Event,
+            _: &bmux_tui::component::LayoutNode,
+            _: &mut EventCx<'_>,
+        ) -> EventOutcome {
+            if matches!(
+                event,
+                Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(_),
+                    ..
+                })
+            ) {
+                self.1.set(self.1.get() + 1);
+                EventOutcome::Redraw
+            } else {
+                EventOutcome::Ignored
+            }
+        }
+    }
+
+    #[test]
+    fn click_to_focus_still_delivers_the_press_to_the_panel() {
+        let state = RefCell::new(PanelGroupState::new([
+            PanelSize::fixed(10),
+            PanelSize::fixed(10),
+        ]));
+        let presses = std::cell::Cell::new(0);
+        let component = PanelGroupComponent::new(
+            "group",
+            PanelGroup::new(PanelGroupAxis::Horizontal).policy(PanelGroupPolicy::interactive()),
+            &state,
+        )
+        .child(TextBlock::new("a").id("a"))
+        .child(Pressed(TextBlock::new("b").id("b"), &presses));
+        let layout = component.layout(
+            Constraints::tight(bmux_tui::geometry::Size::new(21, 3)),
+            &mut LayoutCx::new(),
+        );
+        let mut cx = EventCx::new(&layout);
+        let outcome = component.event(
+            &mouse_event(MouseEventKind::Down(MouseButton::Left), 15, 1),
+            &layout,
+            &mut cx,
+        );
+        assert_eq!(outcome, EventOutcome::Redraw);
+        assert_eq!(presses.get(), 1);
+        assert_eq!(state.borrow().focused_panel(), Some(1));
+        assert_eq!(
+            state.borrow_mut().drain_outcomes(),
+            vec![PanelGroupOutcome::Focused { panel: 1 }]
+        );
     }
 
     #[test]
