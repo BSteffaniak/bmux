@@ -295,7 +295,8 @@ menu = ["selectable-list"]
 modal-frame = []
 pane = ["scroll-view"]
 panel-group = ["keyboard-input"]
-panel-window = ["pane", "panel-group", "dep:bmux_unicode_segmentation"]
+panel-chrome = ["pane", "panel-group", "dep:bmux_unicode_segmentation"]
+panel-window = ["panel-chrome"]
 picker-frame = []
 plane = ["dep:libm"]
 # Planes built from `bmux_arrange` arrangements in one call.
@@ -362,6 +363,7 @@ all = [
     "menu",
     "modal-frame",
     "pane",
+    "panel-chrome",
     "panel-group",
     "panel-window",
     "picker-frame",

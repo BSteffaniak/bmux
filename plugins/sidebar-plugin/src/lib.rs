@@ -38,7 +38,7 @@ use bmux_presentation_state::visibility::{
 };
 use bmux_presentation_state::{PresentationEntityRef, PresentationFact, PresentationFactRole};
 use bmux_tabs_plugin_api::{personal_view, tabs_list, tabs_status};
-use bmux_tui_components::panel_window::{PanelShape, WindowControl, WindowControls};
+use bmux_tui_components::panel_chrome::{PanelShape, WindowControl, WindowControls};
 use bmux_tui_components::virtual_list::ItemCursor;
 use switchy_uuid::Uuid;
 

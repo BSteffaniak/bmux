@@ -22,7 +22,7 @@ use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::pointer::PointerIntent;
 use bmux_tui::style::Style;
 use bmux_tui::text::{Line, Span, Text, TextWrap, TrailingAlign, TrailingPlacement};
-use bmux_tui_components::panel_window::WindowControls;
+use bmux_tui_components::panel_chrome::WindowControls;
 use bmux_tui_components::virtual_list::{VirtualList, VirtualListState};
 
 /// The list's id; its rows' hit regions are named under it.

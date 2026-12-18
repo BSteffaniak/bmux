@@ -280,7 +280,11 @@ Applications that route pointer input themselves can call
 
 `panel_window` (feature `panel-window`) adds window controls to panes in panel
 groups: minimize, maximize, restore and close. It is opt-in; panes and groups
-that do not use it are unaffected.
+that do not use it are unaffected. The controls themselves (`WindowControls`,
+`WindowControl`, `WindowGlyphs`, `PanelShape`, `TitleTarget` and
+`minimized_content`) live in `panel_chrome` (feature `panel-chrome`) and are
+re-exported here, so panels drawn outside a panel group, such as a sidebar a
+host docks, can use them on their own.
 
 * **Title-row controls.** `WindowControls::new(shape)` describes a panel's
   controls: `closable`, `glyphs` (`WindowGlyphs::UNICODE`, the default:

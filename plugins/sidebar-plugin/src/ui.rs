@@ -14,7 +14,7 @@ use bmux_plugin::surface::PluginSurfaceCursor;
 use bmux_plugin::{AttachPointerButton, AttachPointerPhase, ExtensionRect};
 use bmux_plugin_ui::{Effects, Element, PluginUi, Pointer, ViewCx};
 use bmux_presentation_state::visibility::VisibilityCommand;
-use bmux_tui_components::panel_window::WindowControl;
+use bmux_tui_components::panel_chrome::WindowControl;
 use bmux_tui_components::virtual_list::{CursorInput, CursorOutcome};
 
 use super::{

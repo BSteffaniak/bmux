@@ -72,6 +72,8 @@ pub mod menu;
 pub mod modal_frame;
 #[cfg(feature = "pane")]
 pub mod pane;
+#[cfg(feature = "panel-chrome")]
+pub mod panel_chrome;
 #[cfg(feature = "panel-group")]
 pub mod panel_group;
 #[cfg(feature = "panel-window")]
