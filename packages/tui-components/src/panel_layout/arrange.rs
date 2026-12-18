@@ -619,7 +619,17 @@ impl<K: Ord + Clone> Arranger<'_, K> {
         end: u16,
         rect: Rect,
     ) -> Rect {
-        let (offset, length) = match self.layout.options.divider_mode {
+        let mode = match (self.layout.options.divider_mode, axis) {
+            (PanelDividerMode::Overlay { .. }, PanelGroupAxis::Horizontal) => self
+                .layout
+                .options
+                .side_by_side_overlay
+                .map_or(self.layout.options.divider_mode, |(before, after)| {
+                    PanelDividerMode::Overlay { before, after }
+                }),
+            (mode, _) => mode,
+        };
+        let (offset, length) = match mode {
             PanelDividerMode::Gap => (boundary, 1),
             PanelDividerMode::Overlay { before, after } => {
                 let first = boundary.saturating_sub(before).max(start);

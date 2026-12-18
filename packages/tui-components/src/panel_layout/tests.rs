@@ -224,6 +224,26 @@ fn dragging_a_share_lands_on_the_exact_cell() {
 }
 
 #[test]
+fn side_by_side_dividers_can_overlay_the_other_border() {
+    let layout = PanelLayout::new(row([
+        panel("a").size(Size::cells(10)),
+        column([panel("b"), panel("c")]).fill(),
+    ]))
+    .with_options(PanelLayoutOptions {
+        side_by_side_overlay: Some((0, 1)),
+        ..PanelLayoutOptions::default()
+    });
+    let arrangement = layout.arrange(Rect::new(0, 0, 30, 10));
+    let rects: Vec<Rect> = arrangement
+        .dividers
+        .iter()
+        .map(|divider| divider.rect)
+        .collect();
+    // Side by side: the right panel's first column. Stacked: the upper panel's last row.
+    assert_eq!(rects, [Rect::new(10, 0, 1, 10), Rect::new(10, 4, 20, 1)]);
+}
+
+#[test]
 fn set_size_changes_a_members_size() {
     let mut layout = three();
     layout.drain_events();

@@ -20,6 +20,11 @@ pub struct PanelLayoutOptions {
     /// How dividers sit between members (see [`PanelDividerMode`]). Bordered panes usually
     /// overlay their borders: `Overlay { before: 1, after: 0 }`.
     pub divider_mode: PanelDividerMode,
+    /// With an overlay `divider_mode`, the `(before, after)` cells a divider between
+    /// members side by side covers instead, when they differ from the vertical ones. For
+    /// example `Some((0, 1))` covers the right panel's left border, leaving the left
+    /// panel's right border (where border scrollbars are) to the panel.
+    pub side_by_side_overlay: Option<(u16, u16)>,
     /// Columns of a panel minimized side by side.
     pub strip_width: u16,
     /// Below this many columns, only the focused panel is shown.
@@ -33,6 +38,7 @@ impl Default for PanelLayoutOptions {
                 before: 1,
                 after: 0,
             },
+            side_by_side_overlay: None,
             strip_width: WindowControls::new(crate::panel_chrome::PanelShape::Strip).strip_width(),
             focus_only_below: None,
         }
