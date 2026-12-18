@@ -59,6 +59,19 @@ impl Entry {
     }
 }
 
+/// An entry of a layout menu ([`PanelLayout::menu_entries`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum LayoutMenuEntry<K> {
+    /// Reopen a closed panel.
+    Reopen(K),
+    /// Restore a minimized panel.
+    Restore(K),
+    /// Restore the layout around a maximized panel.
+    Unmaximize(K),
+    /// Restore the default layout.
+    Reset,
+}
+
 /// A saved layout: the tree with its sizes, and which panels are minimized, closed,
 /// maximized and focused. Serializable when `K` is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,6 +315,45 @@ impl<K: Ord + Clone> PanelLayout<K> {
             .into_iter()
             .filter(|key| self.is_closed(key) && self.is_present(key))
             .collect()
+    }
+
+    /// What a layout menu offers: reopening each closed panel, restoring each minimized
+    /// panel and a maximized one, and resetting the layout, in that order.
+    #[must_use]
+    pub fn menu_entries(&self) -> Vec<LayoutMenuEntry<K>> {
+        let mut entries: Vec<LayoutMenuEntry<K>> = self
+            .closed_panels()
+            .into_iter()
+            .map(LayoutMenuEntry::Reopen)
+            .collect();
+        entries.extend(
+            self.minimized_panels()
+                .into_iter()
+                .filter(|key| self.is_open(key))
+                .map(LayoutMenuEntry::Restore),
+        );
+        if let Some(maximized) = self.maximized() {
+            entries.push(LayoutMenuEntry::Unmaximize(maximized.clone()));
+        }
+        entries.push(LayoutMenuEntry::Reset);
+        entries
+    }
+
+    /// Run a layout menu entry.
+    ///
+    /// # Errors
+    ///
+    /// The operation's refusal.
+    pub fn run_menu_entry(&mut self, entry: &LayoutMenuEntry<K>) -> Result<(), PanelRefusal> {
+        match entry {
+            LayoutMenuEntry::Reopen(key) => self.reveal(key),
+            LayoutMenuEntry::Restore(key) => self.set_minimized(key, false),
+            LayoutMenuEntry::Unmaximize(_) => self.set_maximized(None),
+            LayoutMenuEntry::Reset => {
+                self.reset();
+                Ok(())
+            }
+        }
     }
 
     /// Minimized panels, in tree order.

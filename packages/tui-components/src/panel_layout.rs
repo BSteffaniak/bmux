@@ -45,6 +45,6 @@ pub use command::{KeymapOutcome, PanelCommand, PanelKeymap};
 pub use component::{
     ControlsShown, PanelChrome, PanelContent, PanelFeatures, PanelLayoutComponent,
 };
-pub use layout::{PanelLayout, PanelLayoutOptions, PanelSnapshot};
+pub use layout::{LayoutMenuEntry, PanelLayout, PanelLayoutOptions, PanelSnapshot};
 pub use spec::{CloseBehavior, Direction, Fallback, PanelEvent, PanelRefusal, PanelSpec, Target};
 pub use tree::{Group, Member, Node, SHARE_SCALE, Size, Stack, column, group, panel, row, stack};

@@ -11,3 +11,10 @@ Run interactively:
 ```sh
 cargo run -p bmux_tui_components_layout_playground
 ```
+
+An interactive `PanelLayout` (resize, minimize, maximize, close, drag titles to
+swap, dock or stack panels, `ctrl+w` keys):
+
+```sh
+cargo run -p bmux_tui_components_layout_playground --bin panels
+```

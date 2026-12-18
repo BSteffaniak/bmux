@@ -422,6 +422,25 @@ fn snapshots_restore_and_reconcile_keys() {
 }
 
 #[test]
+fn menu_entries_offer_what_hides_panels() {
+    let mut layout = three();
+    layout.close(&"a").expect("close");
+    layout.set_minimized(&"c", true).expect("minimize");
+    assert_eq!(
+        layout.menu_entries(),
+        [
+            LayoutMenuEntry::Reopen("a"),
+            LayoutMenuEntry::Restore("c"),
+            LayoutMenuEntry::Reset,
+        ]
+    );
+    layout
+        .run_menu_entry(&LayoutMenuEntry::Reopen("a"))
+        .expect("reopen");
+    assert!(layout.is_open(&"a"));
+}
+
+#[test]
 fn reset_restores_the_default_layout() {
     let mut layout = three();
     layout.move_panel(&"a", &Target::Swap("c")).expect("swap");

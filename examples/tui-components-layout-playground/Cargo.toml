@@ -19,6 +19,7 @@ bmux_tui_components = { workspace = true, features = [
     "modal-frame",
     "pane",
     "panel-group",
+    "panel-layout",
 ] }
 
 [features]
