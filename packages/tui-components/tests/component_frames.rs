@@ -392,36 +392,25 @@ fn panel_group() {
 }
 
 #[test]
-fn panel_window() {
+fn panel_chrome() {
     use bmux_tui_components::pane::{Pane, PaneComponent, PaneState};
+    use bmux_tui_components::panel_chrome::{PanelShape, WindowControls};
     use bmux_tui_components::panel_group::{
-        PanelGroup, PanelGroupAxis, PanelGroupComponent, PanelGroupConstraints,
+        PanelGroup, PanelGroupAxis, PanelGroupComponent, PanelGroupState, PanelSize,
     };
-    use bmux_tui_components::panel_window::{PanelMember, PanelTree, PanelTreeGroup, PanelWindows};
-    let mut windows = PanelWindows::new();
-    windows.set_tree(PanelTree::new(vec![
-        PanelTreeGroup::new(
-            PanelGroupAxis::Horizontal,
-            vec![PanelMember::Panel(0_u8), PanelMember::Panel(1)],
-        )
-        .fill(1),
+    let group = RefCell::new(PanelGroupState::new([
+        PanelSize::fixed(10),
+        PanelSize::flex(1),
     ]));
-    let group = RefCell::new(windows.group_state(
-        0,
-        vec![10, 20],
-        vec![PanelGroupConstraints::new(3, None); 2],
-    ));
     let panes = [
         Cell::new(PaneState::new(Rect::default())),
         Cell::new(PaneState::new(Rect::default())),
     ];
-    let pane = |panel: u8, title: &str| {
+    let pane = |panel: usize, title: &str| {
         PaneComponent::new(
             format!("panel.{panel}"),
-            windows
-                .controls(panel)
-                .apply(Pane::new().title(title.to_owned())),
-            &panes[usize::from(panel)],
+            WindowControls::new(PanelShape::Normal).apply(Pane::new().title(title.to_owned())),
+            &panes[panel],
             TextBlock::new("content"),
         )
     };
@@ -432,7 +421,7 @@ fn panel_window() {
     )
     .child(pane(0, "Files"))
     .child(pane(1, "文書"));
-    component_scene("panel_window", 30, 5, &component);
+    component_scene("panel_chrome", 30, 5, &component);
 }
 
 #[test]

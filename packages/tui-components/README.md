@@ -357,15 +357,13 @@ let component = PanelLayoutComponent::new("workspace", &layout)
     .contents(|key| PanelContent::new(*key, TextBlock::new(format!("{key} body"))));
 ```
 
-## Panel windows
+## Panel chrome
 
-`panel_window` (feature `panel-window`) adds window controls to panes in panel
-groups: minimize, maximize, restore and close. It is opt-in; panes and groups
-that do not use it are unaffected. The controls themselves (`WindowControls`,
-`WindowControl`, `WindowGlyphs`, `PanelShape`, `TitleTarget` and
-`minimized_content`) live in `panel_chrome` (feature `panel-chrome`) and are
-re-exported here, so panels drawn outside a panel group, such as a sidebar a
-host docks, can use them on their own.
+`panel_chrome` (feature `panel-chrome`) draws window controls on panes:
+minimize, maximize, restore and close. `PanelLayoutComponent` uses it for every
+panel; panes drawn on their own, such as a sidebar a host docks, can use it
+directly. Window state (which panels are minimized, maximized or closed) lives
+in `PanelLayout`.
 
 * **Title-row controls.** `WindowControls::new(shape)` describes a panel's
   controls: `closable`, `glyphs` (`WindowGlyphs::UNICODE`, the default:
@@ -394,50 +392,6 @@ host docks, can use them on their own.
   shape, name, style)` is a minimized pane's content: the name down a strip, a
   grapheme a row, or nothing for a row. `WindowControls::strip_width` is a
   strip's width: its padded restore control between the corners.
-* **Window state.** `PanelWindows<K>` keeps, for panels keyed by `K`, which are
-  minimized and which is maximized, over a `PanelTree` of nested groups
-  (`PanelTreeGroup::new(axis, members)` with `PanelMember::Panel(key)` or
-  `PanelMember::Group(index)`, the first group being the root).
-  `PanelTreeGroup::fill(index)` names the member that takes the cells
-  minimized members free; `keep_one_expanded(true)` lets it minimize only
-  while another member stays expanded. A minimized panel collapses along its
-  group's axis (one row stacked, a strip side by side); a nested group whose
-  panels are all minimized collapses in its parent instead. The maximized
-  panel is the only one laid out: `group_state(group, lengths, constraints)`
-  builds each group's `PanelGroupState` from the application's lengths with
-  its collapses and its maximized branch applied, so restoring brings back the
-  same sizes. `shape(key)`, `shown(key)`, `maximized()` and `controls(key)`
-  read the resolved state.
-* **Commands.** `WindowCommand` (`Maximize`, `Minimize`, `Close`, `Grow`,
-  `Shrink`, `ResetSize`) acts on one panel, for example the focused one, from
-  a control (`WindowControl::command`), a key or a menu.
-  `PanelWindows::command` toggles maximize and minimize itself and returns a
-  `WindowCommandOutcome`: `Refused(WindowRefusal)` when the panel is not shown,
-  must stay expanded, does not close, or cannot resize; `CloseRequested`;
-  `Resize(PanelResize)` (a divider move toward the tree's fill panel, for
-  `PanelGroup::resize_divider`); or `ResetSizeRequested`. Sizes and visibility
-  stay with the application.
-* **Double clicks.** `TitleClicks<K>` reports two presses on the same panel's
-  title row within `DOUBLE_CLICK`, which conventionally toggle maximize.
-
-```rust
-use bmux_tui_components::panel_group::PanelGroupAxis;
-use bmux_tui_components::panel_window::{
-    PanelMember, PanelTree, PanelTreeGroup, PanelWindows,
-};
-
-let mut windows = PanelWindows::new().with_closable("doc", false);
-windows.set_tree(PanelTree::new(vec![
-    PanelTreeGroup::new(
-        PanelGroupAxis::Horizontal,
-        vec![PanelMember::Panel("files"), PanelMember::Panel("doc")],
-    )
-    .fill(1)
-    .keep_one_expanded(true),
-]));
-windows.toggle_minimize("files").expect("shown");
-let state = windows.group_state(0, vec![20, 60], Vec::new());
-```
 
 ## Canonical composition
 

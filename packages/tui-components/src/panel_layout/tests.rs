@@ -820,7 +820,10 @@ fn bare_panels_fill_their_place_and_title_content_replaces_the_title() {
         .expect("minimizable");
     let (rows, hits) = harness.render();
     assert!(rows[0].starts_with("lef"), "{rows:?}");
-    assert!(!hits.iter().any(|id| id.starts_with("work.left.")), "{hits:?}");
+    assert!(
+        !hits.iter().any(|id| id.starts_with("work.left.")),
+        "{hits:?}"
+    );
 }
 
 thread_local! {

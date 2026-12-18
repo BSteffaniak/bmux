@@ -299,7 +299,6 @@ pane = ["scroll-view"]
 panel-group = ["keyboard-input"]
 panel-chrome = ["pane", "panel-group", "dep:bmux_unicode_segmentation"]
 panel-layout = ["panel-chrome", "keyboard-input"]
-panel-window = ["panel-chrome"]
 picker-frame = []
 plane = ["dep:libm"]
 # Planes built from `bmux_arrange` arrangements in one call.
@@ -369,7 +368,6 @@ all = [
     "panel-chrome",
     "panel-group",
     "panel-layout",
-    "panel-window",
     "picker-frame",
     "plane",
     "plane-arrange",
