@@ -950,6 +950,46 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         cx.with_child(child, |cx| pane.event(event, &child.node, cx))
     }
 
+    /// A left press on the panel `placed` (number `index`): its title row, else its body
+    /// (focusing it first with click-to-focus).
+    #[allow(clippy::too_many_arguments)] // The event's context, passed on to the panel.
+    fn press_panel(
+        &self,
+        mut layout: std::cell::RefMut<'_, PanelLayout<K>>,
+        placed: &PlacedPanel<K>,
+        index: usize,
+        point: Point,
+        event: &Event,
+        layout_node: &LayoutNode,
+        cx: &mut EventCx<'_>,
+    ) -> EventOutcome {
+        let key = placed.key.clone();
+        // A title component of the panel's own sees presses on it too (after the
+        // layout focuses, restores or arms a drag), so its own regions work.
+        let forward = self.title_content_at(&layout, placed, point);
+        if (point.y == placed.rect.y || placed.shape == PanelShape::Strip)
+            && (!self.is_bare(&key) || placed.shape.minimized())
+            && let Some(outcome) = self.press_title(&mut layout, placed, point)
+        {
+            if forward {
+                drop(layout);
+                return outcome.merge(self.route_to(layout_node, index, event, cx));
+            }
+            return outcome;
+        }
+        let refocus = self.features.click_to_focus && layout.focus.as_ref() != Some(&key);
+        if refocus {
+            let _ = layout.focus(&key);
+        }
+        drop(layout);
+        let routed = self.route_to(layout_node, index, event, cx);
+        if refocus {
+            EventOutcome::Redraw
+        } else {
+            routed
+        }
+    }
+
     fn handle_mouse(
         &self,
         mouse: MouseEvent,
@@ -1032,31 +1072,7 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
                     return EventOutcome::Ignored;
                 };
                 let placed = arrangement.panels[index].clone();
-                let key = placed.key.clone();
-                // A title component of the panel's own sees presses on it too (after the
-                // layout focuses, restores or arms a drag), so its own regions work.
-                let forward = self.title_content_at(&layout, &placed, point);
-                if (point.y == placed.rect.y || placed.shape == PanelShape::Strip)
-                    && (!self.is_bare(&key) || placed.shape.minimized())
-                    && let Some(outcome) = self.press_title(&mut layout, &placed, point)
-                {
-                    if forward {
-                        drop(layout);
-                        return outcome.merge(self.route_to(layout_node, index, event, cx));
-                    }
-                    return outcome;
-                }
-                let refocus = self.features.click_to_focus && layout.focus.as_ref() != Some(&key);
-                if refocus {
-                    let _ = layout.focus(&key);
-                }
-                drop(layout);
-                let routed = self.route_to(layout_node, index, event, cx);
-                if refocus {
-                    EventOutcome::Redraw
-                } else {
-                    routed
-                }
+                self.press_panel(layout, &placed, index, point, event, layout_node, cx)
             }
             _ => {
                 drop(layout);
