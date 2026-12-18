@@ -60,9 +60,10 @@ dynamic-frontend = []
 # Host Bcode inside the bmux server, so feedback works without an installed Bcode. Its
 # in-process bridge is reached through Bcode's Tokio-based client, which needs the host to run
 # switchy_async's Tokio backend (it takes precedence over the native one in any build that
-# links this feature); it is never part of a dynamic library.
+# links this feature); it is never part of a dynamic library. Bcode's Lua workflow runtime is
+# left out: it links Lua 5.4, and the decoration plugin links Luau (one Lua per build).
 embedded-bcode = [
-    "bcode_bundled_plugins/static-bundled-plugins",
+    "bcode_bundled_plugins/static-bundled-plugins-without-lua",
     "dep:bcode_session_bridge_embedded",
     "switchy_async/tokio",
 ]

@@ -654,6 +654,7 @@ opt-level = 1
 # workspace so one copy of each is built. Bcode also needs sshenv_vault from
 # its master (Bcode's own patches do not apply here).
 [patch.crates-io]
+bmux_arrange               = { path = "packages/arrange" }
 bmux_attach_image_protocol = { path = "packages/attach-image-protocol" }
 bmux_cell_geometry         = { path = "packages/cell-geometry" }
 bmux_codec                 = { path = "packages/codec" }
@@ -681,6 +682,7 @@ bmux_tui                   = { path = "packages/tui" }
 bmux_tui_components        = { path = "packages/tui-components" }
 bmux_tui_runtime           = { path = "packages/tui-runtime" }
 bmux_unicode_segmentation  = { path = "packages/unicode-segmentation" }
+hyperchad_docs_config_derive = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
 sshenv_vault               = { git = "https://github.com/BSteffaniak/sshenv", branch = "master" }
 
 # To develop against a local MoosicBox checkout:
