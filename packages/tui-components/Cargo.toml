@@ -233,6 +233,8 @@ bmux_bench    = { workspace = true }
 bmux_keyboard = { workspace = true }
 # Deterministic transcendentals in the `city_racer` example's game core.
 libm = { workspace = true }
+# Random operation sequences over panel layouts.
+proptest = { workspace = true }
 # Frame snapshots of component scenes (`tests/frame_snapshots/`).
 bmux_tui = { workspace = true, features = ["testing"] }
 switchy_async = { workspace = true, features = [
@@ -296,6 +298,7 @@ modal-frame = []
 pane = ["scroll-view"]
 panel-group = ["keyboard-input"]
 panel-chrome = ["pane", "panel-group", "dep:bmux_unicode_segmentation"]
+panel-layout = ["panel-chrome", "keyboard-input"]
 panel-window = ["panel-chrome"]
 picker-frame = []
 plane = ["dep:libm"]
@@ -365,6 +368,7 @@ all = [
     "pane",
     "panel-chrome",
     "panel-group",
+    "panel-layout",
     "panel-window",
     "picker-frame",
     "plane",

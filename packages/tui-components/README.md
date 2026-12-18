@@ -276,6 +276,82 @@ Applications that route pointer input themselves can call
 `PanelGroup::handle_event` with the group's area from the presented layout
 (`EventCx::find_visible_rect` on the group's layout id).
 
+## Panel layouts
+
+`panel_layout` (feature `panel-layout`) gives applications panels that resize,
+minimize, maximize, close, reorder, dock and stack out of the box, each
+behaviour optional. It replaces hand-written glue between panel groups, window
+controls and saved layouts.
+
+* **Model.** `PanelLayout<K>` is a keyed tree built with `row`, `column`,
+  `stack` (panels sharing a place behind tabs) and `panel`. Member sizes are
+  cells, shares or weights (`Size::cells`, `Size::percent`, `Size::weight`);
+  `fill()` names the member that takes leftover room, `keep_one_expanded()`
+  keeps a group from minimizing everything. `PanelSpec` sets each panel's
+  limits (minimum and maximum width and height) and what it allows (closable,
+  minimizable, maximizable, movable, and whether closing hides it or only
+  reports `CloseRequested`).
+* **Window state.** Minimized panels collapse along their group's axis (a
+  strip side by side, a title row stacked); the maximized panel is laid out
+  alone; closed panels are hidden where they are and `reopen` brings them back
+  with the same place and size. `set_present` / `retain_present` hide panels
+  the application does not have right now without closing them. `reveal(k)`
+  undoes whatever hides a panel and focuses it.
+* **Width rules.** `PanelSpec::hide_below(cols)` and `priority` hide panels
+  when the area is narrow (lowest priority first, until the rest fit their
+  minimums), `fallback(Fallback::Overlay)` lists such panels in
+  `Arrangement::overlays` for the application to show as a modal or drawer,
+  `Member::stack_below(cols)` stacks a side-by-side group when narrow (sized by
+  `stacked_size`), and `PanelLayoutOptions::focus_only_below` shows only the
+  focused panel.
+* **Moves.** `move_panel(k, target)` swaps panels (`Target::Swap`), docks one
+  beside another (`Target::Edge`, joining its group or splitting its place),
+  stacks it behind tabs (`Target::Stack`) or docks it along a side of the whole
+  layout (`Target::Root`). Empty groups disappear and one-member groups merge
+  into their parent, keeping proportions.
+* **Commands and keys.** `PanelCommand` (focus or move in a direction, next
+  and previous panel, grow, shrink, reset size or layout, maximize, minimize,
+  close, next and previous tab) runs on the focused panel through
+  `PanelLayout::command`. `PanelKeymap::default()` binds them after `ctrl+w`
+  (vim-style: `h` `j` `k` `l`, `H` `J` `K` `L`, `<` `>` `-` `+`, `=`, `z`, `m`,
+  `c`, `t`), plus `esc` to restore a maximized panel; bind or unbind freely.
+* **Events and saving.** Every change is recorded as a `PanelEvent`;
+  `drain_events()` takes them and `has_layout_changes()` says whether any is
+  worth saving. `snapshot()` / `restore(snapshot)` save and load the layout
+  (serde); restoring drops panels the layout no longer has and places new ones
+  where the default layout puts them. `reset()` and `reset_size(k)` restore
+  the defaults.
+* **Component.** `PanelLayoutComponent::new(id, &layout)` draws the layout as
+  bordered panes. Each panel's `PanelContent` gives its title (or tab label),
+  right title, footer, own title actions (reported as `PanelEvent::Action`) and
+  body. Pointer input drags dividers, runs window controls (shown on the
+  focused and hovered panels by default), restores minimized panels on click,
+  maximizes on a title double click, switches tabs, and moves panels by
+  dragging their title with a preview of where they will go: onto a title row
+  to stack, near an edge to dock, in the middle to swap, along the layout's
+  outer edge to dock beside everything. Keys go to the keymap first and then to
+  the focused panel's body. `PanelFeatures` turns any of this off
+  (`PanelFeatures::layout_only()` keeps only drawing), `can_drop` limits where
+  panels may go, and `PanelChrome` (or a `ComponentTheme`) styles it.
+
+```rust
+use std::cell::RefCell;
+use bmux_tui::composition::TextBlock;
+use bmux_tui_components::panel_layout::{
+    PanelContent, PanelLayout, PanelLayoutComponent, PanelSpec, Size, column, panel, row, stack,
+};
+
+let layout = RefCell::new(
+    PanelLayout::new(row([
+        panel("files").size(Size::cells(30)),
+        column([panel("editor").fill(), stack(["terminal", "log"])]).fill(),
+    ]))
+    .with_spec(&"editor", PanelSpec::new().closable(false)),
+);
+let component = PanelLayoutComponent::new("workspace", &layout)
+    .contents(|key| PanelContent::new(*key, TextBlock::new(format!("{key} body"))));
+```
+
 ## Panel windows
 
 `panel_window` (feature `panel-window`) adds window controls to panes in panel

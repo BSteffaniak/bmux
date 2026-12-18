@@ -25,7 +25,7 @@ use crate::selection::{
 const MAXIMIZED_SEMANTIC: &str = "panel-group.maximized=";
 
 /// Direction panels are laid out in a [`PanelGroup`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PanelGroupAxis {
     /// Panels are laid left-to-right with vertical dividers.
     Horizontal,
@@ -785,9 +785,9 @@ impl<'a> PanelGroupComponent<'a> {
                         format!("{}.panel.{}", self.id.as_str(), self.child_name(index)),
                         panel,
                     )
-                        .role(HitRole::Background)
-                        .pointer_intent(self.pointer_intent)
-                        .focusable(false),
+                    .role(HitRole::Background)
+                    .pointer_intent(self.pointer_intent)
+                    .focusable(false),
                 );
             }
         }
@@ -1884,7 +1884,10 @@ mod tests {
 
     #[test]
     fn keyed_children_name_their_focus_regions_by_key() {
-        let state = RefCell::new(PanelGroupState::new([PanelSize::flex(1), PanelSize::flex(1)]));
+        let state = RefCell::new(PanelGroupState::new([
+            PanelSize::flex(1),
+            PanelSize::flex(1),
+        ]));
         let component = PanelGroupComponent::new(
             "group",
             PanelGroup::new(PanelGroupAxis::Horizontal).policy(PanelGroupPolicy::interactive()),

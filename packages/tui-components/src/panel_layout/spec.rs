@@ -1,0 +1,291 @@
+//! Per-panel behaviour, refusals and events.
+
+/// What closing a panel does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CloseBehavior {
+    /// The layout hides the panel where it is, remembering its place and size for
+    /// [`super::PanelLayout::reopen`], and reports [`PanelEvent::Closed`].
+    #[default]
+    Hide,
+    /// The layout only reports [`PanelEvent::CloseRequested`]; the application decides (for
+    /// example by changing its own state and calling [`super::PanelLayout::set_present`]).
+    Request,
+}
+
+/// How a panel pushed out of the layout by its width rules is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Fallback {
+    /// Not at all.
+    #[default]
+    Hide,
+    /// By the application, over the layout (a modal or a drawer): the panel is listed in
+    /// [`super::Arrangement::overlays`].
+    Overlay,
+}
+
+/// Behaviour and limits of one panel.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct PanelSpec {
+    /// Whether the panel can be closed.
+    pub closable: bool,
+    /// What closing does.
+    pub close: CloseBehavior,
+    /// Whether the panel can be minimized.
+    pub minimizable: bool,
+    /// Whether the panel can be maximized.
+    pub maximizable: bool,
+    /// Whether the panel can be moved, docked or stacked elsewhere.
+    pub movable: bool,
+    /// Fewest columns it takes (chrome included).
+    pub min_width: u16,
+    /// Fewest rows it takes (chrome included).
+    pub min_height: u16,
+    /// Most columns it takes, if limited.
+    pub max_width: Option<u16>,
+    /// Most rows it takes, if limited.
+    pub max_height: Option<u16>,
+    /// Hidden while the whole layout is narrower than this many columns.
+    pub hide_below: Option<u16>,
+    /// When panels do not fit their minimum sizes, panels with a priority are hidden, lowest
+    /// first, until the rest fit. Panels without one are never hidden for room.
+    pub priority: Option<u8>,
+    /// How the panel shows while width rules push it out.
+    pub fallback: Fallback,
+}
+
+impl Default for PanelSpec {
+    fn default() -> Self {
+        Self {
+            closable: true,
+            close: CloseBehavior::Hide,
+            minimizable: true,
+            maximizable: true,
+            movable: true,
+            min_width: 3,
+            min_height: 1,
+            max_width: None,
+            max_height: None,
+            hide_below: None,
+            priority: None,
+            fallback: Fallback::Hide,
+        }
+    }
+}
+
+impl PanelSpec {
+    /// Closable, minimizable, maximizable and movable, at least 3 columns and 1 row.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set whether the panel can be closed.
+    #[must_use]
+    pub const fn closable(mut self, closable: bool) -> Self {
+        self.closable = closable;
+        self
+    }
+
+    /// Set what closing does.
+    #[must_use]
+    pub const fn on_close(mut self, close: CloseBehavior) -> Self {
+        self.close = close;
+        self
+    }
+
+    /// Set whether the panel can be minimized.
+    #[must_use]
+    pub const fn minimizable(mut self, minimizable: bool) -> Self {
+        self.minimizable = minimizable;
+        self
+    }
+
+    /// Set whether the panel can be maximized.
+    #[must_use]
+    pub const fn maximizable(mut self, maximizable: bool) -> Self {
+        self.maximizable = maximizable;
+        self
+    }
+
+    /// Set whether the panel can be moved.
+    #[must_use]
+    pub const fn movable(mut self, movable: bool) -> Self {
+        self.movable = movable;
+        self
+    }
+
+    /// Set the fewest columns and rows it takes.
+    #[must_use]
+    pub const fn min(mut self, width: u16, height: u16) -> Self {
+        self.min_width = width;
+        self.min_height = height;
+        self
+    }
+
+    /// Set the fewest columns it takes.
+    #[must_use]
+    pub const fn min_width(mut self, width: u16) -> Self {
+        self.min_width = width;
+        self
+    }
+
+    /// Set the fewest rows it takes.
+    #[must_use]
+    pub const fn min_height(mut self, height: u16) -> Self {
+        self.min_height = height;
+        self
+    }
+
+    /// Set the most columns it takes.
+    #[must_use]
+    pub const fn max_width(mut self, width: u16) -> Self {
+        self.max_width = Some(width);
+        self
+    }
+
+    /// Set the most rows it takes.
+    #[must_use]
+    pub const fn max_height(mut self, height: u16) -> Self {
+        self.max_height = Some(height);
+        self
+    }
+
+    /// Hide the panel while the layout is narrower than `width` columns.
+    #[must_use]
+    pub const fn hide_below(mut self, width: u16) -> Self {
+        self.hide_below = Some(width);
+        self
+    }
+
+    /// Let the panel be hidden for room, lower priorities first.
+    #[must_use]
+    pub const fn priority(mut self, priority: u8) -> Self {
+        self.priority = Some(priority);
+        self
+    }
+
+    /// Set how the panel shows while width rules push it out.
+    #[must_use]
+    pub const fn fallback(mut self, fallback: Fallback) -> Self {
+        self.fallback = fallback;
+        self
+    }
+}
+
+/// Why a layout operation did nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PanelRefusal {
+    /// No such panel.
+    Unknown,
+    /// The panel is not shown (absent, closed or pushed out).
+    Hidden,
+    /// The panel cannot be closed.
+    NotClosable,
+    /// The panel cannot be minimized.
+    NotMinimizable,
+    /// The panel cannot be maximized.
+    NotMaximizable,
+    /// The panel cannot be moved.
+    NotMovable,
+    /// Its group keeps one member expanded and this is the last.
+    KeepOneExpanded,
+    /// Nothing to resize against, or no room.
+    NotResizable,
+    /// No panel in that direction.
+    NoNeighbor,
+    /// The target is the panel itself, or not allowed.
+    InvalidTarget,
+    /// Already as requested.
+    Unchanged,
+}
+
+impl PanelRefusal {
+    /// A short message for a status line.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Unknown => "No such panel",
+            Self::Hidden => "Panel is hidden",
+            Self::NotClosable => "This panel stays open",
+            Self::NotMinimizable => "This panel cannot be minimized",
+            Self::NotMaximizable => "This panel cannot be maximized",
+            Self::NotMovable => "This panel cannot be moved",
+            Self::KeepOneExpanded => "One panel here stays expanded",
+            Self::NotResizable => "Nothing to resize here",
+            Self::NoNeighbor => "No panel there",
+            Self::InvalidTarget => "Cannot move there",
+            Self::Unchanged => "Already so",
+        }
+    }
+}
+
+/// Something a layout changed, for the application to react to (save the layout, update a
+/// status line). Taken with [`super::PanelLayout::drain_events`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PanelEvent<K> {
+    /// Sizes changed (a divider moved, a panel grew or shrank, a size was reset).
+    Resized,
+    /// A panel was minimized (`true`) or restored (`false`).
+    Minimized(K, bool),
+    /// The maximized panel changed.
+    Maximized(Option<K>),
+    /// A panel was closed (hidden where it was).
+    Closed(K),
+    /// Closing a panel with [`CloseBehavior::Request`] was asked for.
+    CloseRequested(K),
+    /// A closed panel was reopened.
+    Reopened(K),
+    /// A panel moved, docked or stacked elsewhere, or two panels swapped.
+    Moved(K),
+    /// A stack shows another tab.
+    Activated(K),
+    /// Focus moved.
+    Focused(Option<K>),
+    /// Panels were added, removed, or the layout was reset or restored.
+    Rebuilt,
+    /// One of the panel's own title-row actions was clicked (its id).
+    Action(K, String),
+}
+
+impl<K> PanelEvent<K> {
+    /// Whether the event changed something worth saving (not focus or a request).
+    #[must_use]
+    pub const fn changes_layout(&self) -> bool {
+        !matches!(
+            self,
+            Self::Focused(_) | Self::CloseRequested(_) | Self::Action(..)
+        )
+    }
+}
+
+/// A direction on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Direction {
+    /// Toward the left.
+    Left,
+    /// Toward the right.
+    Right,
+    /// Upward.
+    Up,
+    /// Downward.
+    Down,
+}
+
+/// Where a moved panel goes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Target<K> {
+    /// Beside panel `of` on `side`, splitting its place when its group runs the other way.
+    Edge {
+        /// The panel docked beside.
+        of: K,
+        /// Which side of it.
+        side: Direction,
+    },
+    /// In `of`'s place, `of` going to the moved panel's place.
+    Swap(K),
+    /// Behind a tab in `of`'s place.
+    Stack(K),
+    /// Along one side of the whole layout.
+    Root(Direction),
+}

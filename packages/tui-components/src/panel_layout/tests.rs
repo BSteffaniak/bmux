@@ -1,0 +1,849 @@
+use std::cell::RefCell;
+
+use bmux_keyboard::{KeyCode, KeyStroke, Modifiers};
+use bmux_tui::buffer::Buffer;
+use bmux_tui::component::{Component, Constraints, EventCx, LayoutCx, LayoutNode};
+use bmux_tui::composition::TextBlock;
+use bmux_tui::event::{Event, MouseButton, MouseEvent, MouseEventKind};
+use bmux_tui::frame::Frame;
+use bmux_tui::geometry::{Point, Rect, Size as CellSize};
+use bmux_tui::paint::PaintCx;
+
+use super::*;
+use crate::panel_chrome::PanelShape;
+use crate::panel_group::{PanelDividerMode, PanelGroupAxis};
+
+fn rects(arrangement: &Arrangement<&'static str>) -> Vec<(&'static str, Rect)> {
+    arrangement
+        .panels
+        .iter()
+        .map(|panel| (panel.key, panel.rect))
+        .collect()
+}
+
+fn gap() -> PanelLayoutOptions {
+    PanelLayoutOptions {
+        divider_mode: PanelDividerMode::Gap,
+        ..PanelLayoutOptions::default()
+    }
+}
+
+fn three() -> PanelLayout<&'static str> {
+    PanelLayout::new(row([
+        panel("a").size(Size::cells(10)),
+        panel("b").fill(),
+        panel("c").size(Size::cells(10)),
+    ]))
+    .with_options(gap())
+}
+
+#[test]
+fn rows_split_cells_shares_and_weights() {
+    let layout = PanelLayout::new(row([
+        panel("a").size(Size::cells(10)),
+        column([panel("b"), panel("c").size(Size::weight(3))]).size(Size::percent(50)),
+        panel("d"),
+    ]))
+    .with_options(gap());
+    let arrangement = layout.arrange(Rect::new(0, 0, 42, 9));
+    assert_eq!(
+        rects(&arrangement),
+        [
+            ("a", Rect::new(0, 0, 10, 9)),
+            ("b", Rect::new(11, 0, 20, 2)),
+            ("c", Rect::new(11, 3, 20, 6)),
+            ("d", Rect::new(32, 0, 10, 9)),
+        ]
+    );
+    assert_eq!(arrangement.dividers.len(), 3);
+}
+
+#[test]
+fn closing_hides_in_place_and_reopening_restores() {
+    let mut layout = three();
+    let area = Rect::new(0, 0, 32, 5);
+    layout.close(&"a").expect("closable");
+    assert_eq!(
+        rects(&layout.arrange(area)),
+        [
+            ("b", Rect::new(0, 0, 21, 5)),
+            ("c", Rect::new(22, 0, 10, 5))
+        ]
+    );
+    assert_eq!(layout.closed_panels(), ["a"]);
+    layout.reopen(&"a").expect("closed");
+    assert_eq!(
+        rects(&layout.arrange(area)),
+        [
+            ("a", Rect::new(0, 0, 10, 5)),
+            ("b", Rect::new(11, 0, 10, 5)),
+            ("c", Rect::new(22, 0, 10, 5)),
+        ]
+    );
+    assert_eq!(
+        layout.drain_events(),
+        [
+            PanelEvent::Closed("a"),
+            PanelEvent::Focused(Some("b")),
+            PanelEvent::Reopened("a"),
+        ]
+    );
+}
+
+#[test]
+fn unclosable_and_requested_closes() {
+    let mut layout = three()
+        .with_spec(&"a", PanelSpec::new().closable(false))
+        .with_spec(&"c", PanelSpec::new().on_close(CloseBehavior::Request));
+    assert_eq!(layout.close(&"a"), Err(PanelRefusal::NotClosable));
+    layout.close(&"c").expect("requested");
+    assert!(layout.is_open(&"c"));
+    assert_eq!(layout.drain_events(), [PanelEvent::CloseRequested("c")]);
+}
+
+#[test]
+fn absent_panels_keep_their_place_but_are_not_closed() {
+    let mut layout = three();
+    layout.retain_present([&"a", &"c"]);
+    let area = Rect::new(0, 0, 32, 5);
+    assert_eq!(
+        rects(&layout.arrange(area)),
+        [
+            ("a", Rect::new(0, 0, 10, 5)),
+            ("c", Rect::new(11, 0, 21, 5))
+        ]
+    );
+    assert_eq!(layout.closed_panels(), Vec::<&str>::new());
+    layout.set_present(&"b", true);
+    assert_eq!(layout.arrange(area).panels.len(), 3);
+}
+
+#[test]
+fn minimized_panels_collapse_and_free_room_for_the_fill() {
+    let mut layout = three();
+    layout.set_minimized(&"a", true).expect("minimizable");
+    let arrangement = layout.arrange(Rect::new(0, 0, 32, 5));
+    let strip = layout.options().strip_width;
+    assert_eq!(arrangement.panels[0].shape, PanelShape::Strip);
+    assert_eq!(arrangement.panels[0].rect.width, strip);
+    assert_eq!(arrangement.panels[1].rect.width, 32 - strip - 2 - 10);
+    assert!(!arrangement.dividers[0].resizable);
+    assert!(arrangement.dividers[1].resizable);
+}
+
+#[test]
+fn keep_one_expanded_refuses_minimizing_the_last() {
+    let mut layout =
+        PanelLayout::new(column([panel("a"), panel("b")]).keep_one_expanded()).with_options(gap());
+    layout
+        .set_minimized(&"a", true)
+        .expect("another is expanded");
+    assert_eq!(
+        layout.set_minimized(&"b", true),
+        Err(PanelRefusal::KeepOneExpanded)
+    );
+    let arrangement = layout.arrange(Rect::new(0, 0, 20, 10));
+    assert_eq!(arrangement.panels[0].shape, PanelShape::Row);
+    assert_eq!(arrangement.panels[0].rect.height, 1);
+}
+
+#[test]
+fn a_nested_group_with_every_panel_minimized_collapses_in_its_parent() {
+    let mut layout = PanelLayout::new(row([column([panel("a"), panel("b")]), panel("c").fill()]))
+        .with_options(gap());
+    layout.set_minimized(&"a", true).expect("minimize a");
+    layout.set_minimized(&"b", true).expect("minimize b");
+    let arrangement = layout.arrange(Rect::new(0, 0, 40, 10));
+    let strip = layout.options().strip_width;
+    assert_eq!(arrangement.panels[0].shape, PanelShape::Strip);
+    assert_eq!(arrangement.panels[0].rect.width, strip);
+    assert_eq!(arrangement.panels[1].shape, PanelShape::Strip);
+    assert_eq!(arrangement.panels[2].rect.width, 40 - strip - 1);
+}
+
+#[test]
+fn maximized_panels_are_laid_out_alone() {
+    let mut layout = three();
+    layout.set_minimized(&"c", true).expect("minimize");
+    layout.toggle_maximize(&"c").expect("maximize");
+    assert!(!layout.is_minimized(&"c"));
+    assert_eq!(layout.focused(), Some(&"c"));
+    let arrangement = layout.arrange(Rect::new(0, 0, 32, 5));
+    assert_eq!(rects(&arrangement), [("c", Rect::new(0, 0, 32, 5))]);
+    assert_eq!(arrangement.maximized, Some("c"));
+    assert_eq!(arrangement.panels[0].shape, PanelShape::Maximized);
+    assert_eq!(layout.toggle_maximize(&"c"), Ok(false));
+}
+
+#[test]
+fn reveal_undoes_whatever_hides_a_panel() {
+    let mut layout = three();
+    layout.close(&"a").expect("close");
+    layout.set_minimized(&"c", true).expect("minimize");
+    layout.toggle_maximize(&"b").expect("maximize");
+    layout.reveal(&"a").expect("present");
+    assert!(layout.is_open(&"a"));
+    assert_eq!(layout.maximized(), None);
+    assert_eq!(layout.focused(), Some(&"a"));
+    layout.reveal(&"c").expect("present");
+    assert!(!layout.is_minimized(&"c"));
+}
+
+#[test]
+fn width_rules_hide_panels_and_report_overlays() {
+    let mut layout = three()
+        .with_spec(&"a", PanelSpec::new().hide_below(30))
+        .with_spec(
+            &"c",
+            PanelSpec::new()
+                .priority(1)
+                .min_width(10)
+                .fallback(Fallback::Overlay),
+        )
+        .with_spec(&"b", PanelSpec::new().min_width(10));
+    let arrangement = layout.arrange(Rect::new(0, 0, 20, 5));
+    assert_eq!(rects(&arrangement), [("b", Rect::new(0, 0, 20, 5))]);
+    assert_eq!(arrangement.pushed_out, ["a", "c"]);
+    assert_eq!(arrangement.overlays, ["c"]);
+    layout.set_options(PanelLayoutOptions {
+        focus_only_below: Some(40),
+        ..gap()
+    });
+    layout.focus(&"c").expect("open");
+    let arrangement = layout.arrange(Rect::new(0, 0, 35, 5));
+    assert!(arrangement.focus_only);
+    assert_eq!(rects(&arrangement), [("c", Rect::new(0, 0, 35, 5))]);
+}
+
+#[test]
+fn narrow_groups_stack_with_their_stacked_sizes() {
+    let layout = PanelLayout::new(
+        row([
+            panel("a").size(Size::cells(30)),
+            panel("b").stacked_size(Size::weight(2)),
+        ])
+        .stack_below(50),
+    )
+    .with_options(gap());
+    assert_eq!(
+        rects(&layout.arrange(Rect::new(0, 0, 40, 10))),
+        [("a", Rect::new(0, 0, 40, 3)), ("b", Rect::new(0, 4, 40, 6))]
+    );
+    assert_eq!(
+        rects(&layout.arrange(Rect::new(0, 0, 60, 10))),
+        [
+            ("a", Rect::new(0, 0, 30, 10)),
+            ("b", Rect::new(31, 0, 29, 10))
+        ]
+    );
+}
+
+#[test]
+fn dividers_resize_neighbours_in_their_own_units() {
+    let mut layout = three();
+    layout.arrange_in(Rect::new(0, 0, 32, 5));
+    layout.resize_divider(0, 3).expect("resizable");
+    assert_eq!(
+        rects(&layout.arrange(Rect::new(0, 0, 32, 5))),
+        [
+            ("a", Rect::new(0, 0, 13, 5)),
+            ("b", Rect::new(14, 0, 7, 5)),
+            ("c", Rect::new(22, 0, 10, 5)),
+        ]
+    );
+    let Node::Group(group) = layout.root() else {
+        panic!("a group");
+    };
+    assert_eq!(group.members()[0].requested(), Size::Cells(13));
+    assert_eq!(layout.drain_events(), [PanelEvent::Resized]);
+}
+
+#[test]
+fn resizing_by_key_moves_the_edge_toward_the_neighbour() {
+    let mut layout = three();
+    layout.arrange_in(Rect::new(0, 0, 32, 5));
+    layout
+        .resize(&"c", None, 2)
+        .expect("the last panel moves the edge before it");
+    assert_eq!(
+        layout.arrange(Rect::new(0, 0, 32, 5)).panels[2].rect,
+        Rect::new(20, 0, 12, 5)
+    );
+    layout.reset_size(&"c").expect("default");
+    assert_eq!(
+        layout.arrange(Rect::new(0, 0, 32, 5)).panels[2].rect.width,
+        10
+    );
+}
+
+#[test]
+fn swapping_exchanges_places_and_sizes() {
+    let mut layout = three();
+    layout
+        .move_panel(&"a", &Target::Swap("c"))
+        .expect("movable");
+    let arrangement = layout.arrange(Rect::new(0, 0, 32, 5));
+    assert_eq!(
+        rects(&arrangement),
+        [
+            ("c", Rect::new(0, 0, 10, 5)),
+            ("b", Rect::new(11, 0, 10, 5)),
+            ("a", Rect::new(22, 0, 10, 5)),
+        ]
+    );
+}
+
+#[test]
+fn docking_beside_splits_a_place_or_joins_a_group() {
+    let mut layout = three();
+    layout
+        .move_panel(
+            &"c",
+            &Target::Edge {
+                of: "b",
+                side: Direction::Down,
+            },
+        )
+        .expect("dock");
+    let Node::Group(root) = layout.root() else {
+        panic!("a row");
+    };
+    assert_eq!(root.members().len(), 2);
+    let Node::Group(split) = root.members()[1].node() else {
+        panic!("b split");
+    };
+    assert_eq!(split.axis(), PanelGroupAxis::Vertical);
+    let arrangement = layout.arrange(Rect::new(0, 0, 32, 11));
+    assert_eq!(
+        rects(&arrangement),
+        [
+            ("a", Rect::new(0, 0, 10, 11)),
+            ("b", Rect::new(11, 0, 21, 5)),
+            ("c", Rect::new(11, 6, 21, 5)),
+        ]
+    );
+    // Docking left of `a` joins the row; `b` and `c`'s column survives.
+    layout
+        .move_panel(
+            &"c",
+            &Target::Edge {
+                of: "a",
+                side: Direction::Left,
+            },
+        )
+        .expect("dock");
+    assert_eq!(layout.keys(), ["c", "a", "b"]);
+    assert!(matches!(layout.root(), Node::Group(group) if group.members().len() == 3));
+}
+
+#[test]
+fn stacking_builds_tabs_and_unstacking_splits() {
+    let mut layout = three();
+    layout.move_panel(&"c", &Target::Stack("b")).expect("stack");
+    let arrangement = layout.arrange(Rect::new(0, 0, 32, 5));
+    assert_eq!(arrangement.panels.len(), 2);
+    assert_eq!(arrangement.panels[1].key, "c");
+    assert_eq!(arrangement.panels[1].tabs, ["b", "c"]);
+    layout.cycle_tab(&"c", true).expect("two tabs");
+    assert_eq!(layout.arrange(Rect::new(0, 0, 32, 5)).panels[1].key, "b");
+    layout
+        .move_panel(
+            &"c",
+            &Target::Edge {
+                of: "b",
+                side: Direction::Right,
+            },
+        )
+        .expect("out of the stack");
+    assert_eq!(layout.arrange(Rect::new(0, 0, 32, 5)).panels.len(), 3);
+    // Closing the shown tab shows the next.
+    layout.move_panel(&"a", &Target::Stack("b")).expect("stack");
+    layout.close(&"a").expect("close");
+    let arrangement = layout.arrange(Rect::new(0, 0, 32, 5));
+    assert_eq!(arrangement.panels[0].key, "b");
+    assert_eq!(arrangement.panels[0].tabs, ["b"]);
+}
+
+#[test]
+fn docking_along_the_root() {
+    let mut layout = three();
+    layout
+        .move_panel(&"b", &Target::Root(Direction::Down))
+        .expect("dock");
+    let arrangement = layout.arrange(Rect::new(0, 0, 32, 9));
+    assert_eq!(arrangement.panels[2].key, "b");
+    assert_eq!(
+        arrangement.panels[2].rect.y,
+        arrangement.panels[0].rect.bottom() + 1
+    );
+}
+
+#[test]
+fn directional_focus_and_moves_follow_the_geometry() {
+    let mut layout =
+        PanelLayout::new(row([panel("a"), column([panel("b"), panel("c")])])).with_options(gap());
+    layout.arrange_in(Rect::new(0, 0, 40, 20));
+    // `c` is the nearest panel right of `a`'s middle.
+    layout
+        .command(PanelCommand::Focus(Direction::Right))
+        .expect("right of a");
+    assert_eq!(layout.focused(), Some(&"c"));
+    layout
+        .command(PanelCommand::Focus(Direction::Up))
+        .expect("b is above c");
+    assert_eq!(layout.focused(), Some(&"b"));
+    assert_eq!(
+        layout.command(PanelCommand::Focus(Direction::Right)),
+        Err(PanelRefusal::NoNeighbor)
+    );
+    layout
+        .command(PanelCommand::Move(Direction::Left))
+        .expect("swap with a");
+    assert_eq!(layout.keys(), ["b", "a", "c"]);
+}
+
+#[test]
+fn snapshots_restore_and_reconcile_keys() {
+    let mut layout = three();
+    layout.close(&"a").expect("close");
+    layout.move_panel(&"c", &Target::Swap("b")).expect("swap");
+    let json = serde_json::to_string(&layout.snapshot()).expect("serialize");
+    let snapshot: PanelSnapshot<String> = serde_json::from_str(&json).expect("deserialize");
+    let mut restored = PanelLayout::new(row([
+        panel("a".to_owned()).size(Size::cells(10)),
+        panel("b".to_owned()).fill(),
+        panel("c".to_owned()).size(Size::cells(10)),
+        panel("d".to_owned()),
+    ]));
+    restored.restore(snapshot);
+    // `d` follows `c`, its neighbour in the default layout.
+    assert_eq!(restored.keys(), ["a", "c", "d", "b"]);
+    assert!(restored.is_closed(&"a".to_owned()));
+}
+
+#[test]
+fn reset_restores_the_default_layout() {
+    let mut layout = three();
+    layout.move_panel(&"a", &Target::Swap("c")).expect("swap");
+    layout.set_minimized(&"b", true).expect("minimize");
+    layout.reset();
+    assert_eq!(layout.keys(), ["a", "b", "c"]);
+    assert!(!layout.is_minimized(&"b"));
+}
+
+#[test]
+fn removing_and_inserting_panels() {
+    let mut layout = three();
+    layout.remove(&"b");
+    assert_eq!(layout.keys(), ["a", "c"]);
+    layout.insert(
+        "d",
+        PanelSpec::new(),
+        Some(Target::Edge {
+            of: "a",
+            side: Direction::Down,
+        }),
+    );
+    assert_eq!(layout.keys(), ["a", "d", "c"]);
+}
+
+#[test]
+fn keymap_sequences_run_commands() {
+    let keymap = PanelKeymap::default();
+    let mut pending = Vec::new();
+    let ctrl_w = KeyStroke::with_modifiers(
+        KeyCode::Char('w'),
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        },
+    );
+    assert_eq!(keymap.feed(&mut pending, ctrl_w), KeymapOutcome::Pending);
+    assert_eq!(
+        keymap.feed(&mut pending, KeyStroke::simple(KeyCode::Char('z'))),
+        KeymapOutcome::Command(PanelCommand::ToggleMaximize)
+    );
+    assert_eq!(pending, Vec::new());
+    assert_eq!(
+        keymap.feed(&mut pending, KeyStroke::simple(KeyCode::Char('x'))),
+        KeymapOutcome::Ignored
+    );
+    let shift_l = KeyStroke::with_modifiers(
+        KeyCode::Char('L'),
+        Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        },
+    );
+    keymap.feed(&mut pending, ctrl_w);
+    assert_eq!(
+        keymap.feed(&mut pending, shift_l),
+        KeymapOutcome::Command(PanelCommand::Move(Direction::Right))
+    );
+}
+
+// --- Component ------------------------------------------------------------------------------
+
+struct Harness {
+    layout: RefCell<PanelLayout<&'static str>>,
+    area: Rect,
+}
+
+impl Harness {
+    fn new(layout: PanelLayout<&'static str>, width: u16, height: u16) -> Self {
+        Self {
+            layout: RefCell::new(layout),
+            area: Rect::new(0, 0, width, height),
+        }
+    }
+
+    fn component(&self) -> PanelLayoutComponent<'_, &'static str> {
+        PanelLayoutComponent::new("work", &self.layout)
+            .contents(|key| PanelContent::new(*key, TextBlock::new(format!("{key} body"))))
+    }
+
+    fn layout_node(&self, component: &PanelLayoutComponent<'_, &'static str>) -> LayoutNode {
+        component.layout(
+            Constraints::tight(CellSize::new(self.area.width, self.area.height)),
+            &mut LayoutCx::new(),
+        )
+    }
+
+    fn render(&self) -> (Vec<String>, Vec<String>) {
+        let component = self.component();
+        let node = self.layout_node(&component);
+        let mut buffer = Buffer::empty(self.area);
+        let mut frame = Frame::new(&mut buffer);
+        {
+            let mut cx = PaintCx::new(&mut frame);
+            component.paint(&node, &mut cx);
+        }
+        let hits = frame
+            .hits()
+            .regions()
+            .iter()
+            .map(|region| region.id.as_str().to_owned())
+            .collect();
+        let rows = (0..self.area.height)
+            .map(|y| {
+                (0..self.area.width)
+                    .map(|x| {
+                        buffer
+                            .get(Point::new(x, y))
+                            .map_or_else(|| " ".to_owned(), |cell| cell.symbol.to_string())
+                    })
+                    .collect::<String>()
+            })
+            .collect();
+        (rows, hits)
+    }
+
+    fn send(&self, event: &Event) -> bmux_tui::event::EventOutcome {
+        let component = self.component();
+        let node = self.layout_node(&component);
+        let mut cx = EventCx::new(&node);
+        component.event(event, &node, &mut cx)
+    }
+
+    fn mouse(&self, kind: MouseEventKind, x: u16, y: u16) -> bmux_tui::event::EventOutcome {
+        self.send(&Event::Mouse(MouseEvent::new(kind, Point::new(x, y))))
+    }
+
+    fn key(&self, stroke: KeyStroke) -> bmux_tui::event::EventOutcome {
+        self.send(&Event::Key(stroke))
+    }
+}
+
+fn ctrl_w() -> KeyStroke {
+    KeyStroke::with_modifiers(
+        KeyCode::Char('w'),
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        },
+    )
+}
+
+fn two() -> PanelLayout<&'static str> {
+    PanelLayout::new(row([
+        panel("left").size(Size::cells(20)),
+        panel("right").fill(),
+    ]))
+}
+
+#[test]
+fn panes_draw_titles_and_controls_on_the_focused_panel() {
+    let harness = Harness::new(two(), 50, 6);
+    let (rows, hits) = harness.render();
+    assert!(rows[0].starts_with("┌left"), "{rows:?}");
+    assert!(rows[0].contains("┤ ▾ ⤢ × ├"), "{rows:?}");
+    assert!(rows[1].contains("left body"));
+    assert!(rows[1].contains("right body"));
+    // Only the focused panel shows its controls.
+    assert_eq!(rows[0].matches('×').count(), 1, "{rows:?}");
+    assert!(hits.iter().any(|id| id == "work.divider.0"), "{hits:?}");
+    assert!(
+        hits.iter().any(|id| id == "work.left.action.close"),
+        "{hits:?}"
+    );
+    assert!(hits.iter().any(|id| id == "work.right.title"), "{hits:?}");
+}
+
+#[test]
+fn clicking_controls_minimizes_maximizes_and_closes() {
+    let harness = Harness::new(two(), 50, 6);
+    let (rows, _) = harness.render();
+    let close = u16::try_from(rows[0].chars().position(|ch| ch == '×').expect("close")).expect("x");
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), close, 0);
+    assert!(harness.layout.borrow().is_closed(&"left"));
+    harness.layout.borrow_mut().reopen(&"left").expect("closed");
+    harness.layout.borrow_mut().focus(&"left").expect("open");
+    let (rows, _) = harness.render();
+    let minimize =
+        u16::try_from(rows[0].chars().position(|ch| ch == '▾').expect("minimize")).expect("x");
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), minimize, 0);
+    assert!(harness.layout.borrow().is_minimized(&"left"));
+    // A click anywhere on the strip restores it.
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 1, 3);
+    assert!(!harness.layout.borrow().is_minimized(&"left"));
+}
+
+#[test]
+fn double_clicking_a_title_maximizes() {
+    let harness = Harness::new(two(), 50, 6);
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 30, 0);
+    harness.mouse(MouseEventKind::Up(MouseButton::Left), 30, 0);
+    assert_eq!(harness.layout.borrow().focused(), Some(&"right"));
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 30, 0);
+    assert_eq!(harness.layout.borrow().maximized(), Some(&"right"));
+}
+
+#[test]
+fn dragging_a_divider_resizes() {
+    let harness = Harness::new(two(), 50, 6);
+    // Overlay dividers cover the left pane's right border, column 19.
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 19, 2);
+    harness.mouse(MouseEventKind::Drag(MouseButton::Left), 24, 2);
+    harness.mouse(MouseEventKind::Up(MouseButton::Left), 24, 2);
+    let arrangement = harness.layout.borrow().arrange(Rect::new(0, 0, 50, 6));
+    assert_eq!(arrangement.panels[0].rect.width, 25);
+    assert!(harness.layout.borrow().has_layout_changes());
+}
+
+#[test]
+fn dragging_a_title_docks_the_panel() {
+    let harness = Harness::new(
+        PanelLayout::new(row([panel("a"), panel("b"), panel("c")])),
+        60,
+        12,
+    );
+    // Drag `a`'s title onto the lower part of `c`.
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 5, 0);
+    harness.mouse(MouseEventKind::Drag(MouseButton::Left), 10, 2);
+    assert_eq!(harness.layout.borrow().dragging(), Some(&"a"));
+    harness.mouse(MouseEventKind::Drag(MouseButton::Left), 50, 10);
+    let (_, _) = harness.render();
+    harness.mouse(MouseEventKind::Up(MouseButton::Left), 50, 10);
+    assert_eq!(harness.layout.borrow().dragging(), None);
+    let arrangement = harness.layout.borrow().arrange(Rect::new(0, 0, 60, 12));
+    let a = arrangement.panel(&"a").expect("shown").rect;
+    let c = arrangement.panel(&"c").expect("shown").rect;
+    assert_eq!(a.x, c.x);
+    assert!(a.y > c.y, "{a:?} below {c:?}");
+}
+
+#[test]
+fn dropping_on_a_title_stacks_and_tabs_switch() {
+    let harness = Harness::new(PanelLayout::new(row([panel("a"), panel("b")])), 60, 8);
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 5, 0);
+    harness.mouse(MouseEventKind::Drag(MouseButton::Left), 40, 0);
+    harness.mouse(MouseEventKind::Up(MouseButton::Left), 40, 0);
+    let (rows, _) = harness.render();
+    assert!(rows[0].contains(" b │ a "), "{rows:?}");
+    // Click the `b` tab.
+    let tab = rows[0].find(" b ").expect("tab");
+    let b = u16::try_from(rows[0][..tab].chars().count()).expect("x") + 1;
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), b, 0);
+    harness.mouse(MouseEventKind::Up(MouseButton::Left), b, 0);
+    let arrangement = harness.layout.borrow().arrange(Rect::new(0, 0, 60, 8));
+    assert_eq!(arrangement.panels[0].key, "b");
+}
+
+#[test]
+fn keys_run_panel_commands_before_the_focused_body() {
+    let harness = Harness::new(two(), 50, 6);
+    harness.key(ctrl_w());
+    harness.key(KeyStroke::simple(KeyCode::Char('l')));
+    assert_eq!(harness.layout.borrow().focused(), Some(&"right"));
+    harness.key(ctrl_w());
+    harness.key(KeyStroke::simple(KeyCode::Char('z')));
+    assert_eq!(harness.layout.borrow().maximized(), Some(&"right"));
+    harness.key(KeyStroke::simple(KeyCode::Escape));
+    assert_eq!(harness.layout.borrow().maximized(), None);
+}
+
+#[test]
+fn layout_only_features_ignore_the_pointer_controls() {
+    let harness = Harness::new(two(), 50, 6);
+    let component = PanelLayoutComponent::new("work", &harness.layout)
+        .features(PanelFeatures::layout_only())
+        .contents(|key| PanelContent::new(*key, TextBlock::new(*key)));
+    let node = component.layout(
+        Constraints::tight(CellSize::new(50, 6)),
+        &mut LayoutCx::new(),
+    );
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 50, 6));
+    let mut frame = Frame::new(&mut buffer);
+    {
+        let mut cx = PaintCx::new(&mut frame);
+        component.paint(&node, &mut cx);
+    }
+    assert!(
+        frame
+            .hits()
+            .regions()
+            .iter()
+            .all(|region| !region.id.as_str().contains("divider")
+                && !region.id.as_str().contains(".title")
+                && !region.id.as_str().contains(".action."))
+    );
+}
+
+// --- Properties -----------------------------------------------------------------------------
+
+mod properties {
+    use proptest::prelude::*;
+
+    use super::super::tree::{Node, keys};
+    use super::*;
+
+    const KEYS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        Close(usize),
+        Reopen(usize),
+        Minimize(usize, bool),
+        Maximize(usize),
+        Present(usize, bool),
+        Move(usize, usize, u8),
+        Resize(usize, i8),
+        Divider(usize, i8),
+        Focus(u8),
+        Reset,
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        let key = 0..KEYS.len();
+        prop_oneof![
+            key.clone().prop_map(Op::Close),
+            key.clone().prop_map(Op::Reopen),
+            (key.clone(), any::<bool>()).prop_map(|(k, on)| Op::Minimize(k, on)),
+            key.clone().prop_map(Op::Maximize),
+            (key.clone(), any::<bool>()).prop_map(|(k, on)| Op::Present(k, on)),
+            (key.clone(), key.clone(), 0u8..7).prop_map(|(a, b, how)| Op::Move(a, b, how)),
+            (key.clone(), any::<i8>()).prop_map(|(k, d)| Op::Resize(k, d)),
+            (0usize..8, any::<i8>()).prop_map(|(i, d)| Op::Divider(i, d)),
+            (0u8..4).prop_map(Op::Focus),
+            Just(Op::Reset),
+        ]
+    }
+
+    fn check_tree(node: &Node<&'static str>, parent_axis: Option<PanelGroupAxis>, root: bool) {
+        match node {
+            Node::Panel(_) => {}
+            Node::Stack(stack) => {
+                assert!(stack.tabs().len() >= 2, "a stack of {}", stack.tabs().len());
+                assert!(stack.active() < stack.tabs().len());
+            }
+            Node::Group(group) => {
+                assert!(
+                    group.members().len() >= 2 || root,
+                    "a group of {}",
+                    group.members().len()
+                );
+                assert_ne!(Some(group.axis()), parent_axis, "nested same-axis group");
+                for member in group.members() {
+                    check_tree(member.node(), Some(group.axis()), false);
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn operations_keep_the_tree_whole(ops in proptest::collection::vec(op(), 1..40)) {
+            let mut layout = PanelLayout::new(row([
+                panel("a").size(Size::cells(12)),
+                column([panel("b"), stack(["c", "d"])]).fill(),
+                column([panel("e"), panel("f").size(Size::percent(30))]),
+            ]));
+            let area = Rect::new(0, 0, 90, 30);
+            for op in ops {
+                layout.arrange_in(area);
+                let _ = match op {
+                    Op::Close(k) => layout.close(&KEYS[k]),
+                    Op::Reopen(k) => layout.reopen(&KEYS[k]),
+                    Op::Minimize(k, on) => layout.set_minimized(&KEYS[k], on),
+                    Op::Maximize(k) => layout.toggle_maximize(&KEYS[k]).map(|_| ()),
+                    Op::Present(k, on) => {
+                        layout.set_present(&KEYS[k], on);
+                        Ok(())
+                    }
+                    Op::Move(a, b, how) => {
+                        let of = KEYS[b];
+                        let target = match how {
+                            0 => Target::Swap(of),
+                            1 => Target::Stack(of),
+                            2 => Target::Edge { of, side: Direction::Left },
+                            3 => Target::Edge { of, side: Direction::Down },
+                            4 => Target::Edge { of, side: Direction::Right },
+                            5 => Target::Root(Direction::Up),
+                            _ => Target::Root(Direction::Right),
+                        };
+                        layout.move_panel(&KEYS[a], &target)
+                    }
+                    Op::Resize(k, d) => layout.resize(&KEYS[k], None, i32::from(d)),
+                    Op::Divider(i, d) => layout.resize_divider(i, i32::from(d)),
+                    Op::Focus(direction) => layout.focus_direction(match direction {
+                        0 => Direction::Left,
+                        1 => Direction::Right,
+                        2 => Direction::Up,
+                        _ => Direction::Down,
+                    }),
+                    Op::Reset => {
+                        layout.reset();
+                        Ok(())
+                    }
+                };
+                // Every panel is in the tree exactly once.
+                let mut found = Vec::new();
+                keys(layout.root(), &mut found);
+                found.sort_unstable();
+                prop_assert_eq!(found, KEYS.to_vec());
+                check_tree(layout.root(), None, true);
+                // Shown panels lie inside the area without overlapping.
+                let arrangement = layout.arrange(area);
+                for (index, placed) in arrangement.panels.iter().enumerate() {
+                    prop_assert!(placed.rect.right() <= area.right());
+                    prop_assert!(placed.rect.bottom() <= area.bottom());
+                    prop_assert!(layout.is_open(&placed.key));
+                    for other in &arrangement.panels[index + 1..] {
+                        prop_assert!(
+                            placed.rect.intersection(other.rect).is_empty(),
+                            "{:?} overlaps {:?}",
+                            placed,
+                            other
+                        );
+                    }
+                }
+                // Focus is on an open panel whenever one is open.
+                if KEYS.iter().any(|key| layout.is_open(key)) {
+                    prop_assert!(layout.focused().is_some_and(|key| layout.is_open(key)));
+                }
+            }
+        }
+    }
+}

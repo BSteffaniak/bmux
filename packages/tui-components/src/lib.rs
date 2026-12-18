@@ -76,6 +76,8 @@ pub mod pane;
 pub mod panel_chrome;
 #[cfg(feature = "panel-group")]
 pub mod panel_group;
+#[cfg(feature = "panel-layout")]
+pub mod panel_layout;
 #[cfg(feature = "panel-window")]
 pub mod panel_window;
 #[cfg(feature = "picker-frame")]

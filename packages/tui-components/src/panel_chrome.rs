@@ -97,7 +97,6 @@ impl WindowControl {
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|control| control.id() == id)
     }
-
 }
 
 /// Glyphs of the window controls, and the caps that join their cluster to the border.
@@ -172,6 +171,7 @@ pub struct WindowControls {
 struct WindowControlOptions {
     closable: bool,
     maximizable: bool,
+    minimizable: bool,
 }
 
 impl WindowControls {
@@ -185,6 +185,7 @@ impl WindowControls {
             options: WindowControlOptions {
                 closable: true,
                 maximizable: true,
+                minimizable: true,
             },
             shown: true,
             glyphs: WindowGlyphs::UNICODE,
@@ -200,6 +201,14 @@ impl WindowControls {
     #[must_use]
     pub const fn closable(mut self, closable: bool) -> Self {
         self.options.closable = closable;
+        self
+    }
+
+    /// Whether the expanded panel offers a minimize control (a minimized panel always offers
+    /// its restore control).
+    #[must_use]
+    pub const fn minimizable(mut self, minimizable: bool) -> Self {
+        self.options.minimizable = minimizable;
         self
     }
 
@@ -278,7 +287,10 @@ impl WindowControls {
         if self.shape.minimized() {
             return vec![WindowControl::Minimize];
         }
-        let mut list = vec![WindowControl::Minimize];
+        let mut list = Vec::with_capacity(3);
+        if self.options.minimizable {
+            list.push(WindowControl::Minimize);
+        }
         if self.options.maximizable {
             list.push(WindowControl::Maximize);
         }

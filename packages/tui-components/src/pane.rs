@@ -1002,10 +1002,32 @@ pub struct PaneComponent<'a, 'state> {
     pointer_intent: bmux_tui::pointer::PointerIntent,
     id: LayoutId,
     pane: Pane<'a>,
-    state: &'state Cell<PaneState>,
+    state: StateSlot<'state>,
     child: Element<'a>,
     title: Option<Element<'a>>,
     scrollbar: Option<BorderScrollbar<'state>>,
+}
+
+/// Where a pane component keeps its state: the caller's cell, or its own.
+enum StateSlot<'state> {
+    Shared(&'state Cell<PaneState>),
+    Owned(Cell<PaneState>),
+}
+
+impl StateSlot<'_> {
+    const fn get(&self) -> PaneState {
+        match self {
+            Self::Shared(cell) => cell.get(),
+            Self::Owned(cell) => cell.get(),
+        }
+    }
+
+    fn set(&self, state: PaneState) {
+        match self {
+            Self::Shared(cell) => cell.set(state),
+            Self::Owned(cell) => cell.set(state),
+        }
+    }
 }
 
 /// A scrollbar drawn on a pane's right border for a viewport inside its content.
@@ -1077,7 +1099,27 @@ impl<'a, 'state> PaneComponent<'a, 'state> {
             id: id.into(),
             pointer_intent: bmux_tui::pointer::PointerIntent::Auto,
             pane,
-            state,
+            state: StateSlot::Shared(state),
+            child: Element::new(child),
+            title: None,
+            scrollbar: None,
+        }
+    }
+
+    /// Create a pane component holding its own `state`, for panes rebuilt from the caller's
+    /// model each time (the state's focus and area are what matter; nothing is kept).
+    #[must_use]
+    pub fn detached(
+        id: impl Into<LayoutId>,
+        pane: Pane<'a>,
+        state: PaneState,
+        child: impl Component + 'a,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            pointer_intent: bmux_tui::pointer::PointerIntent::Auto,
+            pane,
+            state: StateSlot::Owned(Cell::new(state)),
             child: Element::new(child),
             title: None,
             scrollbar: None,
