@@ -152,11 +152,12 @@ pub(super) fn arrange<K: Ord + Clone>(layout: &PanelLayout<K>, area: Rect) -> Ar
         .collect();
     let mut pushed = BTreeSet::new();
     for key in &order {
+        let spec = layout.spec(key);
         if shown.contains(key)
-            && layout
-                .spec(key)
-                .hide_below
-                .is_some_and(|width| area.width < width)
+            && (spec.hide_below.is_some_and(|width| area.width < width)
+                || spec
+                    .hide_below_height
+                    .is_some_and(|height| area.height < height))
         {
             shown.remove(key);
             pushed.insert(key.clone());

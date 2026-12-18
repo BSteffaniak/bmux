@@ -297,8 +297,9 @@ controls and saved layouts.
   with the same place and size. `set_present` / `retain_present` hide panels
   the application does not have right now without closing them. `reveal(k)`
   undoes whatever hides a panel and focuses it.
-* **Width rules.** `PanelSpec::hide_below(cols)` and `priority` hide panels
-  when the area is narrow (lowest priority first, until the rest fit their
+* **Width and height rules.** `PanelSpec::hide_below(cols)`,
+  `hide_below_height(rows)` and `priority` hide panels when the area is
+  narrow or short (lowest priority first, until the rest fit their
   minimums), `fallback(Fallback::Overlay)` lists such panels in
   `Arrangement::overlays` for the application to show as a modal or drawer,
   `Member::stack_below(cols)` stacks a side-by-side group when narrow (sized by
@@ -320,11 +321,14 @@ controls and saved layouts.
   worth saving. `snapshot()` / `restore(snapshot)` save and load the layout
   (serde); restoring drops panels the layout no longer has and places new ones
   where the default layout puts them. `reset()` and `reset_size(k)` restore
-  the defaults.
+  the defaults; `set_size(k, size)` sets a size the application decides.
 * **Component.** `PanelLayoutComponent::new(id, &layout)` draws the layout as
   bordered panes. Each panel's `PanelContent` gives its title (or tab label),
   right title, footer, own title actions (reported as `PanelEvent::Action`) and
-  body. Pointer input drags dividers, runs window controls (shown on the
+  body, plus optionally a component drawn as its title (`title_content`, e.g.
+  its own view tabs), a border scrollbar (`border_scrollbar`), or no pane
+  chrome at all (`PanelContent::bare`, for a panel the application frames
+  itself). Pointer input drags dividers, runs window controls (shown on the
   focused and hovered panels by default), restores minimized panels on click,
   maximizes on a title double click, switches tabs, and moves panels by
   dragging their title with a preview of where they will go: onto a title row
@@ -332,7 +336,8 @@ controls and saved layouts.
   outer edge to dock beside everything. Keys go to the keymap first and then to
   the focused panel's body. `PanelFeatures` turns any of this off
   (`PanelFeatures::layout_only()` keeps only drawing), `can_drop` limits where
-  panels may go, and `PanelChrome` (or a `ComponentTheme`) styles it.
+  panels may go, and `PanelChrome` (or a `ComponentTheme`) styles it, border glyphs
+  (`borders`) and the text between tabs (`tab_separator`) included.
 
 ```rust
 use std::cell::RefCell;

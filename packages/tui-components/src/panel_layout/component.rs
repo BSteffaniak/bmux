@@ -33,6 +33,7 @@ use crate::panel_chrome::{
     minimized_content,
 };
 use crate::panel_group::PanelGroupAxis;
+use crate::scroll_view::ScrollSource;
 
 /// Which panel behaviours the component offers. Everything is on by default; turn off what an
 /// application does not want ([`Self::layout_only`] turns everything off).
@@ -231,6 +232,12 @@ pub struct PanelChrome {
     pub minimized_name: Style,
     /// Cells of title the controls leave.
     pub min_title_width: u16,
+    /// Pane border glyphs and focus effects (the theme's own, from a [`ComponentTheme`]).
+    ///
+    /// [`ComponentTheme`]: crate::theme::ComponentTheme
+    pub borders: crate::theme::ComponentChrome,
+    /// Text between a stack's tabs.
+    pub tab_separator: &'static str,
 }
 
 impl Default for PanelChrome {
@@ -250,6 +257,8 @@ impl Default for PanelChrome {
             drop: Style::new().bg(Color::Blue),
             minimized_name: Style::new(),
             min_title_width: crate::panel_chrome::DEFAULT_MIN_TITLE,
+            borders: crate::theme::ComponentChrome::DEFAULT,
+            tab_separator: "│",
         }
     }
 }
@@ -269,6 +278,7 @@ impl From<crate::theme::ComponentTheme> for PanelChrome {
             divider_active: normal.border_focused.add_modifier(Modifier::BOLD),
             drop: normal.selected,
             minimized_name: normal.muted,
+            borders: theme.chrome,
             ..Self::default()
         }
     }
@@ -293,6 +303,8 @@ impl PanelChrome {
         self.drop.hash(state);
         self.minimized_name.hash(state);
         self.min_title_width.hash(state);
+        self.borders.hash(state);
+        self.tab_separator.hash(state);
     }
 }
 
@@ -304,6 +316,9 @@ pub struct PanelContent<'a> {
     footer: Option<Line>,
     actions: Vec<PaneTitleAction>,
     body: Element<'a>,
+    title_content: Option<Element<'a>>,
+    scrollbar: Option<(LayoutId, &'a dyn ScrollSource)>,
+    bare: bool,
 }
 
 impl<'a> PanelContent<'a> {
@@ -317,7 +332,43 @@ impl<'a> PanelContent<'a> {
             footer: None,
             actions: Vec::new(),
             body: Element::new(body),
+            title_content: None,
+            scrollbar: None,
+            bare: false,
         }
+    }
+
+    /// A panel without pane chrome: `body` fills its whole area, with no border, title row
+    /// or window controls (commands and the keymap still apply to it). For a panel the app
+    /// frames itself, such as a full-screen view docked beside other panels.
+    #[must_use]
+    pub fn bare(body: impl Component + 'a) -> Self {
+        Self {
+            bare: true,
+            ..Self::new(Line::default(), body)
+        }
+    }
+
+    /// Draw `title` as the title instead of the text title (see
+    /// [`PaneComponent::title_content`]), for example a row of the panel's own views with
+    /// hit regions of their own. The text title still names the panel (as a stack tab, on a
+    /// minimized strip). A stack of two or more panels shows its tabs instead.
+    #[must_use]
+    pub fn title_content(mut self, title: impl Component + 'a) -> Self {
+        self.title_content = Some(Element::new(title));
+        self
+    }
+
+    /// A scrollbar on the right border for the scroll viewport laid out as `viewport` in the
+    /// body (see [`PaneComponent::border_scrollbar`]).
+    #[must_use]
+    pub fn border_scrollbar(
+        mut self,
+        viewport: impl Into<LayoutId>,
+        source: &'a dyn ScrollSource,
+    ) -> Self {
+        self.scrollbar = Some((viewport.into(), source));
+        self
     }
 
     /// Its label as a tab of a stack (its title unless set).
@@ -403,6 +454,14 @@ impl<K: Ord + Clone> PanelLayout<K> {
     #[must_use]
     pub fn dragging(&self) -> Option<&K> {
         self.ui.drag.as_ref().map(|drag| &drag.key)
+    }
+
+    /// Where the dragged panel would go, in the component's coordinates: the area the
+    /// component highlights. For an application that paints panel bodies itself after the
+    /// component, to highlight it again over them.
+    #[must_use]
+    pub fn drop_preview(&self) -> Option<Rect> {
+        self.ui.drag.as_ref().and_then(|drag| drag.preview)
     }
 
     /// Whether a key sequence of the keymap is waiting for its next key.
@@ -575,15 +634,18 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         let mut spans = Vec::new();
         for (index, tab) in placed.tabs.iter().enumerate() {
             if index > 0 {
-                spans.push(Span::styled("│", self.chrome.tab));
+                spans.push(Span::styled(self.chrome.tab_separator, self.chrome.tab));
             }
-            let label = self.tab_label(tab);
             let style = if *tab == placed.key {
                 self.chrome.active_tab
             } else {
                 self.chrome.tab
             };
-            spans.push(Span::styled(format!(" {} ", label.plain_text()), style));
+            spans.push(Span::styled(" ", style));
+            for span in self.tab_label(tab).spans {
+                spans.push(Span::styled(span.content, style.patch(span.style)));
+            }
+            spans.push(Span::styled(" ", style));
         }
         Line::from_spans(spans)
     }
@@ -605,6 +667,7 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         let mut pane = Pane::new()
             .title(self.title_line(placed))
             .styles(self.chrome.pane)
+            .chrome(self.chrome.borders)
             .title_hit(false);
         if let Some(content) = self.contents.get(&placed.key) {
             if let Some(right) = &content.right_title {
@@ -620,12 +683,24 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         (controls.apply(pane), controls)
     }
 
-    /// The pane component of a placed panel, over its body (or its minimized content).
+    /// Whether `key`'s content is [`PanelContent::bare`].
+    fn is_bare(&self, key: &K) -> bool {
+        self.contents.get(key).is_some_and(|content| content.bare)
+    }
+
+    /// The component of a placed panel: its pane over its body (or its minimized content),
+    /// or the body alone for a bare panel.
     fn pane_component<'s>(
         &'s self,
         layout: &PanelLayout<K>,
         placed: &PlacedPanel<K>,
-    ) -> PaneComponent<'s, 's> {
+    ) -> Element<'s> {
+        if let Some(content) = self.contents.get(&placed.key)
+            && content.bare
+            && !placed.shape.minimized()
+        {
+            return Element::new(BodyRef(&content.body));
+        }
         let (pane, _) = self.pane(layout, placed);
         let mut state = PaneState::new(placed.rect);
         state.interaction.focused = layout.focus.as_ref() == Some(&placed.key);
@@ -654,7 +729,20 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
                 )
             }
         };
-        PaneComponent::detached(id, pane, state, body)
+        let mut component = PaneComponent::detached(id, pane, state, body);
+        if !placed.shape.minimized()
+            && let Some(content) = self.contents.get(&placed.key)
+        {
+            if placed.tabs.len() < 2
+                && let Some(title) = &content.title_content
+            {
+                component = component.title_content(BodyRef(title));
+            }
+            if let Some((viewport, source)) = &content.scrollbar {
+                component = component.border_scrollbar(viewport.clone(), *source);
+            }
+        }
+        Element::new(component)
     }
 
     /// Where the dragged `key` would go with the pointer at `point`, and its preview area.
@@ -675,9 +763,9 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         if self.features.dock {
             let side = if point.x == area.x {
                 Some(Direction::Left)
-            } else if point.x + 1 == area.right() {
+            } else if point.x.saturating_add(1) == area.right() {
                 Some(Direction::Right)
-            } else if point.y + 1 == area.bottom() {
+            } else if point.y.saturating_add(1) == area.bottom() {
                 Some(Direction::Down)
             } else {
                 None
@@ -763,7 +851,9 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         let mut cursor = title.x;
         for (index, tab) in placed.tabs.iter().enumerate() {
             if index > 0 {
-                cursor = cursor.saturating_add(1);
+                cursor = cursor.saturating_add(
+                    u16::try_from(self.chrome.tab_separator.chars().count()).unwrap_or(u16::MAX),
+                );
             }
             let width = u16::try_from(self.tab_label(tab).plain_text().chars().count() + 2)
                 .unwrap_or(u16::MAX);
@@ -842,20 +932,24 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         if let Some(outcome) = self.continue_gesture(&mut layout, &arrangement, mouse, point) {
             return outcome;
         }
+        // Outside the component only a gesture in progress continues; elsewhere the pointer
+        // is over no panel or divider.
+        let inside = mouse.position.x >= origin.x
+            && mouse.position.y >= origin.y
+            && arrangement.area.contains(point);
         let panel_index = arrangement
             .panels
             .iter()
-            .position(|placed| placed.rect.contains(point));
-        let divider = self
-            .features
-            .resize
-            .then(|| {
-                arrangement
-                    .dividers
-                    .iter()
-                    .position(|divider| divider.resizable && divider.rect.contains(point))
-            })
-            .flatten();
+            .position(|placed| inside && placed.rect.contains(point));
+        let divider =
+            self.features
+                .resize
+                .then(|| {
+                    arrangement.dividers.iter().position(|divider| {
+                        inside && divider.resizable && divider.rect.contains(point)
+                    })
+                })
+                .flatten();
         match mouse.kind {
             MouseEventKind::Move => {
                 let hovered_panel = panel_index.map(|index| arrangement.panels[index].key.clone());
@@ -864,6 +958,9 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
                     std::mem::replace(&mut layout.ui.hovered_panel, hovered_panel.clone());
                 let hovered_control = panel_index.and_then(|index| {
                     let placed = &arrangement.panels[index];
+                    if self.is_bare(&placed.key) {
+                        return None;
+                    }
                     let (pane, controls) = self.pane(&layout, placed);
                     match controls.target(&pane, placed.rect, point) {
                         Some(TitleTarget::Control(control)) => Some((placed.key.clone(), control)),
@@ -900,6 +997,7 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
                 let placed = arrangement.panels[index].clone();
                 let key = placed.key.clone();
                 if (point.y == placed.rect.y || placed.shape == PanelShape::Strip)
+                    && (!self.is_bare(&key) || placed.shape.minimized())
                     && let Some(outcome) = self.press_title(&mut layout, &placed, point)
                 {
                     return outcome;
@@ -1214,9 +1312,15 @@ impl<K: Ord + Clone + Hash + Debug> Component for PanelLayoutComponent<'_, K> {
         self.chrome.hash_into(&mut paint);
         for (key, content) in &self.contents {
             key.hash(&mut shape);
-            let revision = content.body.revision();
-            revision.layout.hash(&mut shape);
-            revision.paint.hash(&mut paint);
+            content.bare.hash(&mut shape);
+            for element in std::iter::once(&content.body).chain(content.title_content.iter()) {
+                let revision = element.revision();
+                revision.layout.hash(&mut shape);
+                revision.paint.hash(&mut paint);
+            }
+            if let Some((viewport, _)) = &content.scrollbar {
+                viewport.as_str().hash(&mut shape);
+            }
             for line in std::iter::once(&content.title)
                 .chain(content.tab.iter())
                 .chain(content.right_title.iter())
@@ -1275,6 +1379,7 @@ impl<K: Ord + Clone + Hash + Debug> Component for PanelLayoutComponent<'_, K> {
             if moves
                 && layout.spec(&placed.key).movable
                 && !placed.shape.minimized()
+                && !self.is_bare(&placed.key)
                 && placed.rect.width > 2
             {
                 cx.push_hit(

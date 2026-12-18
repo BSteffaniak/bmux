@@ -47,6 +47,8 @@ pub struct PanelSpec {
     pub max_height: Option<u16>,
     /// Hidden while the whole layout is narrower than this many columns.
     pub hide_below: Option<u16>,
+    /// Hidden while the whole layout is shorter than this many rows.
+    pub hide_below_height: Option<u16>,
     /// When panels do not fit their minimum sizes, panels with a priority are hidden, lowest
     /// first, until the rest fit. Panels without one are never hidden for room.
     pub priority: Option<u8>,
@@ -67,6 +69,7 @@ impl Default for PanelSpec {
             max_width: None,
             max_height: None,
             hide_below: None,
+            hide_below_height: None,
             priority: None,
             fallback: Fallback::Hide,
         }
@@ -155,6 +158,14 @@ impl PanelSpec {
     #[must_use]
     pub const fn hide_below(mut self, width: u16) -> Self {
         self.hide_below = Some(width);
+        self
+    }
+
+    /// Hide the panel while the layout is shorter than `height` rows. With
+    /// [`Fallback::Overlay`] it is offered as an overlay meanwhile.
+    #[must_use]
+    pub const fn hide_below_height(mut self, height: u16) -> Self {
+        self.hide_below_height = Some(height);
         self
     }
 

@@ -79,7 +79,7 @@ impl ComponentStateSurfaces {
 /// Bordered components (panes, picker frames, modal frames, text input boxes)
 /// accept chrome through their `chrome` builder. Empty chrome keeps every
 /// component's own default glyphs and focus styling.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct ComponentChrome {
     /// Border glyphs; `None` keeps each component's default set.
     pub border_set: Option<BorderSet>,

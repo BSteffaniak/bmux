@@ -190,6 +190,60 @@ fn reveal_undoes_whatever_hides_a_panel() {
 }
 
 #[test]
+fn height_rules_hide_panels_in_short_layouts() {
+    let layout = PanelLayout::new(column([panel("main").fill(), panel("dock")]))
+        .with_spec(
+            &"dock",
+            PanelSpec::new()
+                .hide_below_height(20)
+                .fallback(Fallback::Overlay),
+        )
+        .with_options(gap());
+    let short = layout.arrange(Rect::new(0, 0, 40, 10));
+    assert_eq!(rects(&short), [("main", Rect::new(0, 0, 40, 10))]);
+    assert_eq!(short.overlays, ["dock"]);
+    let tall = layout.arrange(Rect::new(0, 0, 40, 30));
+    assert_eq!(tall.panels.len(), 2);
+}
+
+#[test]
+fn dragging_a_share_lands_on_the_exact_cell() {
+    let mut layout = PanelLayout::new(row([
+        panel("list").fill(),
+        panel("explain").size(Size::percent(40)),
+    ]))
+    .with_options(gap());
+    let area = Rect::new(0, 0, 141, 5);
+    for target in 30..110_u16 {
+        let before = layout.arrange_in(area).panels[1].rect.width;
+        layout
+            .resize_divider(0, i32::from(before) - i32::from(target))
+            .expect("resizable");
+        assert_eq!(layout.arrange_in(area).panels[1].rect.width, target);
+    }
+}
+
+#[test]
+fn set_size_changes_a_members_size() {
+    let mut layout = three();
+    layout.drain_events();
+    layout
+        .set_size(&"a", Size::cells(14))
+        .expect("in the layout");
+    assert_eq!(layout.drain_events(), [PanelEvent::Resized]);
+    layout
+        .set_size(&"a", Size::cells(14))
+        .expect("in the layout");
+    assert_eq!(layout.drain_events(), []);
+    let arrangement = layout.arrange(Rect::new(0, 0, 42, 5));
+    assert_eq!(arrangement.panels[0].rect, Rect::new(0, 0, 14, 5));
+    assert_eq!(
+        layout.set_size(&"zzz", Size::cells(1)),
+        Err(PanelRefusal::Unknown)
+    );
+}
+
+#[test]
 fn width_rules_hide_panels_and_report_overlays() {
     let mut layout = three()
         .with_spec(&"a", PanelSpec::new().hide_below(30))
@@ -506,6 +560,12 @@ fn keymap_sequences_run_commands() {
 struct Harness {
     layout: RefCell<PanelLayout<&'static str>>,
     area: Rect,
+    content: fn(&'static str) -> PanelContent<'static>,
+    chrome: PanelChrome,
+}
+
+fn plain(key: &'static str) -> PanelContent<'static> {
+    PanelContent::new(key, TextBlock::new(format!("{key} body")))
 }
 
 impl Harness {
@@ -513,12 +573,15 @@ impl Harness {
         Self {
             layout: RefCell::new(layout),
             area: Rect::new(0, 0, width, height),
+            content: plain,
+            chrome: PanelChrome::default(),
         }
     }
 
     fn component(&self) -> PanelLayoutComponent<'_, &'static str> {
         PanelLayoutComponent::new("work", &self.layout)
-            .contents(|key| PanelContent::new(*key, TextBlock::new(format!("{key} body"))))
+            .chrome(self.chrome)
+            .contents(|key| (self.content)(key))
     }
 
     fn layout_node(&self, component: &PanelLayoutComponent<'_, &'static str>) -> LayoutNode {
@@ -661,8 +724,15 @@ fn dragging_a_title_docks_the_panel() {
     harness.mouse(MouseEventKind::Drag(MouseButton::Left), 10, 2);
     assert_eq!(harness.layout.borrow().dragging(), Some(&"a"));
     harness.mouse(MouseEventKind::Drag(MouseButton::Left), 50, 10);
+    let preview = harness
+        .layout
+        .borrow()
+        .drop_preview()
+        .expect("a drop target");
+    assert!(preview.contains(Point::new(50, 10)), "{preview:?}");
     let (_, _) = harness.render();
     harness.mouse(MouseEventKind::Up(MouseButton::Left), 50, 10);
+    assert_eq!(harness.layout.borrow().drop_preview(), None);
     assert_eq!(harness.layout.borrow().dragging(), None);
     let arrangement = harness.layout.borrow().arrange(Rect::new(0, 0, 60, 12));
     let a = arrangement.panel(&"a").expect("shown").rect;
@@ -699,6 +769,51 @@ fn keys_run_panel_commands_before_the_focused_body() {
     assert_eq!(harness.layout.borrow().maximized(), Some(&"right"));
     harness.key(KeyStroke::simple(KeyCode::Escape));
     assert_eq!(harness.layout.borrow().maximized(), None);
+}
+
+#[test]
+fn bare_panels_fill_their_place_and_title_content_replaces_the_title() {
+    let mut harness = Harness::new(two(), 50, 6);
+    harness.content = |key| match key {
+        "left" => PanelContent::bare(TextBlock::new("left bare")),
+        _ => PanelContent::new(key, TextBlock::new("right body"))
+            .title_content(TextBlock::new("custom title")),
+    };
+    let (rows, hits) = harness.render();
+    assert!(rows[0].starts_with("left bare"), "{rows:?}");
+    assert!(rows[0].contains("custom title"), "{rows:?}");
+    assert!(!rows[0].contains("right"), "{rows:?}");
+    assert!(
+        !hits.iter().any(|id| id.starts_with("work.left.")),
+        "{hits:?}"
+    );
+    // A press on a bare panel's first row reaches its body, not window chrome.
+    harness.layout.borrow_mut().focus(&"right").expect("open");
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 2, 0);
+    assert_eq!(harness.layout.borrow().focused(), Some(&"left"));
+    assert_eq!(harness.layout.borrow().dragging(), None);
+}
+
+#[test]
+fn chrome_sets_borders_and_the_tab_separator() {
+    let mut harness = Harness::new(PanelLayout::new(row([stack(["one", "two"]).fill()])), 40, 5);
+    harness.chrome = PanelChrome {
+        borders: crate::theme::ComponentChrome {
+            border_set: Some(bmux_tui::chrome::BorderSet::DOUBLE),
+            focus_gradient: None,
+        },
+        tab_separator: " · ",
+        ..PanelChrome::default()
+    };
+    let (rows, _) = harness.render();
+    assert!(rows[0].starts_with("╔ one  ·  two "), "{rows:?}");
+    // The second tab starts after the wider separator.
+    let column =
+        u16::try_from(rows[0].chars().position(|c| c == 't').expect("tab")).expect("narrow");
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), column, 0);
+    harness.mouse(MouseEventKind::Up(MouseButton::Left), column, 0);
+    let (rows, _) = harness.render();
+    assert!(rows[1].contains("two body"), "{rows:?}");
 }
 
 #[test]

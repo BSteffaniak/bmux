@@ -75,6 +75,7 @@ pub enum LayoutMenuEntry<K> {
 /// A saved layout: the tree with its sizes, and which panels are minimized, closed,
 /// maximized and focused. Serializable when `K` is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(bound(serialize = "K: Serialize", deserialize = "K: Deserialize<'de>"))]
 pub struct PanelSnapshot<K> {
     /// The tree.
     pub root: Node<K>,
@@ -1236,12 +1237,15 @@ impl<K: Ord + Clone> PanelLayout<K> {
             let member = &mut tree_group.members[index];
             let size = match size_of(member) {
                 Size::Cells(_) => Size::Cells(length),
+                // Arranging rounds a share's cells down, so round the share up: it lays
+                // out at exactly `length` again.
                 Size::Share(_) => Size::Share(
                     u16::try_from(
-                        u32::from(length) * u32::from(super::tree::SHARE_SCALE)
-                            / u32::from(available),
+                        (u32::from(length) * u32::from(super::tree::SHARE_SCALE))
+                            .div_ceil(u32::from(available.max(1))),
                     )
-                    .unwrap_or(super::tree::SHARE_SCALE),
+                    .unwrap_or(super::tree::SHARE_SCALE)
+                    .min(super::tree::SHARE_SCALE),
                 ),
                 Size::Weight(_) => Size::Weight(u32::from(length.max(1))),
             };
@@ -1269,6 +1273,24 @@ impl<K: Ord + Clone> PanelLayout<K> {
         }
         (member.size, member.stacked) = default;
         self.emit(PanelEvent::Resized);
+        Ok(())
+    }
+
+    /// Set the size `key` (or the stack holding it) takes in its group, for a size the app
+    /// decides (a focused panel's weight, a size from its own settings). Changes nothing and
+    /// reports nothing when it already has that size.
+    ///
+    /// # Errors
+    ///
+    /// When `key` is not in the layout, or is the whole layout.
+    pub fn set_size(&mut self, key: &K, size: Size) -> Result<(), PanelRefusal> {
+        let location = locate(&self.root, key).ok_or(PanelRefusal::Unknown)?;
+        let member =
+            member_at_mut(&mut self.root, &location.path).ok_or(PanelRefusal::NotResizable)?;
+        if member.size != size {
+            member.size = size;
+            self.emit(PanelEvent::Resized);
+        }
         Ok(())
     }
 

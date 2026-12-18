@@ -5,7 +5,7 @@ use crate::gradient::ColorGradient;
 use crate::style::Style;
 
 /// Border glyph set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BorderSet {
     /// Top-left corner.
     pub top_left: char,
