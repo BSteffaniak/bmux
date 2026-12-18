@@ -16,7 +16,7 @@ pub const POINTER_SHAPE_STATE_VERSION: u8 = 1;
 pub const MAX_POINTER_SHAPE_PAYLOAD_BYTES: usize = 1022;
 
 /// The complete CSS vocabulary published by the kitty OSC 22 specification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PointerShape {
     Alias,

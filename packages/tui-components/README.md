@@ -263,6 +263,15 @@ keep it across frames and persist `sizes()` if layouts should be remembered.
   rectangles. For nested groups, maximize the branch holding the panel in each
   group along the way.
 
+* **Outcomes.** `PanelGroupComponent` records what each event did (divider drags
+  starting and ending, resizes, focus) in its state: `drain_outcomes()` returns
+  them, for example to save sizes when a drag ends.
+* **Keyboard resizing.** `PanelGroupPolicy::interactive().with_keyboard_resize(step)`
+  lets `ctrl+←`/`ctrl+→` (or `ctrl+↑`/`ctrl+↓` stacked) move the focused panel's
+  divider by `step` cells. `PanelGroupState::set_focused_panel` focuses a panel.
+* **Keyed children.** `keyed_child(key, child)` names a child's hit region
+  `<id>.panel.<key>` instead of by its position.
+
 Applications that route pointer input themselves can call
 `PanelGroup::handle_event` with the group's area from the presented layout
 (`EventCx::find_visible_rect` on the group's layout id).

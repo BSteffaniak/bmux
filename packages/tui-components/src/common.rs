@@ -235,7 +235,7 @@ impl Default for ComponentMousePolicy {
 }
 
 /// Runtime pointer drag state for controls that opt into dragging.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DragState {
     /// Initial pointer position where dragging started.
     pub origin: Point,

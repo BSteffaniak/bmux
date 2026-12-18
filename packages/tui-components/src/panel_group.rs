@@ -103,7 +103,7 @@ impl Default for PanelGroupConstraints {
 }
 
 /// Mouse behavior policy for [`PanelGroup`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct PanelGroupMousePolicy {
     /// Whether mouse events are accepted.
@@ -158,17 +158,35 @@ impl Default for PanelGroupMousePolicy {
 }
 
 /// Keyboard behavior policy for [`PanelGroup`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// When enabled (with focus tracking), `ctrl+←`/`ctrl+→` in a horizontal group, or
+/// `ctrl+↑`/`ctrl+↓` in a vertical one, move the focused panel's divider (the one after it, or
+/// before it for the last panel) by [`Self::step`] cells, within the panels' constraints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PanelGroupKeyboardPolicy {
     /// Whether keyboard events are accepted.
     pub enabled: bool,
+    /// Cells a divider moves per key press.
+    pub step: u16,
 }
 
 impl PanelGroupKeyboardPolicy {
     /// Keyboard behavior disabled.
     #[must_use]
     pub const fn disabled() -> Self {
-        Self { enabled: false }
+        Self {
+            enabled: false,
+            step: 1,
+        }
+    }
+
+    /// Keyboard resizing of the focused panel, `step` cells per key press.
+    #[must_use]
+    pub const fn resizing(step: u16) -> Self {
+        Self {
+            enabled: true,
+            step: if step == 0 { 1 } else { step },
+        }
     }
 }
 
@@ -179,7 +197,7 @@ impl Default for PanelGroupKeyboardPolicy {
 }
 
 /// Focus behavior policy for [`PanelGroup`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PanelGroupFocusPolicy {
     /// Whether panel focus can be tracked.
     pub enabled: bool,
@@ -206,7 +224,7 @@ impl Default for PanelGroupFocusPolicy {
 }
 
 /// Resize behavior policy for [`PanelGroup`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PanelGroupResizePolicy {
     /// Whether resizing is allowed.
     pub enabled: bool,
@@ -254,7 +272,7 @@ impl Default for PanelGroupResizePolicy {
 }
 
 /// Behavior policy for [`PanelGroup`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PanelGroupPolicy {
     /// Mouse policy.
     pub mouse: PanelGroupMousePolicy,
@@ -299,10 +317,19 @@ impl PanelGroupPolicy {
             resize: PanelGroupResizePolicy::live(),
         }
     }
+
+    /// Return this policy with keyboard resizing of the focused panel, `step` cells per key
+    /// press (see [`PanelGroupKeyboardPolicy`]). Focus tracking is enabled with it.
+    #[must_use]
+    pub const fn with_keyboard_resize(mut self, step: u16) -> Self {
+        self.keyboard = PanelGroupKeyboardPolicy::resizing(step);
+        self.focus = PanelGroupFocusPolicy::enabled();
+        self
+    }
 }
 
 /// Visual styles for [`PanelGroup`] divider rendering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PanelGroupStyles {
     /// Default divider style.
     pub divider: Style,
@@ -334,6 +361,8 @@ pub struct PanelGroupState {
     focused_panel: Option<usize>,
     hovered_divider: Option<usize>,
     active_drag: Option<PanelDividerDrag>,
+    /// Outcomes of events routed through [`PanelGroupComponent`], oldest first.
+    outcomes: Vec<PanelGroupOutcome>,
 }
 
 impl PanelGroupState {
@@ -349,7 +378,35 @@ impl PanelGroupState {
             focused_panel: None,
             hovered_divider: None,
             active_drag: None,
+            outcomes: Vec::new(),
         }
+    }
+
+    /// Take the outcomes of the events [`PanelGroupComponent`] handled since the last call,
+    /// oldest first, for example to save sizes when a divider drag ends. Outcomes without
+    /// news ([`PanelGroupOutcome::Ignored`], `Handled` and `Redraw`) are not kept.
+    pub fn drain_outcomes(&mut self) -> Vec<PanelGroupOutcome> {
+        std::mem::take(&mut self.outcomes)
+    }
+
+    /// Record an outcome for [`Self::drain_outcomes`].
+    fn record(&mut self, outcome: PanelGroupOutcome) {
+        if !matches!(
+            outcome,
+            PanelGroupOutcome::Ignored | PanelGroupOutcome::Handled | PanelGroupOutcome::Redraw
+        ) {
+            self.outcomes.push(outcome);
+        }
+    }
+
+    /// Focus panel `index`, or none. Returns whether focus changed.
+    pub fn set_focused_panel(&mut self, index: Option<usize>) -> bool {
+        let index = index.filter(|index| *index < self.sizes.len());
+        if self.focused_panel == index {
+            return false;
+        }
+        self.focused_panel = index;
+        true
     }
 
     /// Return panel sizes.
@@ -507,7 +564,7 @@ impl PanelGroupState {
 }
 
 /// Active divider drag state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PanelDividerDrag {
     /// Divider being dragged.
     pub divider: usize,
@@ -567,6 +624,8 @@ pub struct PanelGroupComponent<'a> {
     group: PanelGroup,
     state: &'a RefCell<PanelGroupState>,
     children: Vec<Element<'a>>,
+    /// Stable key of each child, when added with [`Self::keyed_child`].
+    keys: Vec<Option<String>>,
 }
 
 impl<'a> PanelGroupComponent<'a> {
@@ -590,6 +649,7 @@ impl<'a> PanelGroupComponent<'a> {
             group,
             state,
             children: Vec::new(),
+            keys: Vec::new(),
         }
     }
 
@@ -597,7 +657,26 @@ impl<'a> PanelGroupComponent<'a> {
     #[must_use]
     pub fn child(mut self, child: impl Component + 'a) -> Self {
         self.children.push(Element::new(child));
+        self.keys.push(None);
         self
+    }
+
+    /// Append one panel child identified by a stable `key` rather than its position: its
+    /// focus hit region is `<id>.panel.<key>`, so hit targets follow the panel when the
+    /// application reorders the children (sizes in [`PanelGroupState`] stay positional).
+    #[must_use]
+    pub fn keyed_child(mut self, key: impl Into<String>, child: impl Component + 'a) -> Self {
+        self.children.push(Element::new(child));
+        self.keys.push(Some(key.into()));
+        self
+    }
+
+    /// The hit id suffix of child `index`: its key, or its index.
+    fn child_name(&self, index: usize) -> String {
+        self.keys
+            .get(index)
+            .and_then(Option::as_deref)
+            .map_or_else(|| index.to_string(), str::to_owned)
     }
 
     fn local_area(layout: &LayoutNode) -> Rect {
@@ -702,7 +781,10 @@ impl<'a> PanelGroupComponent<'a> {
             for (slot, panel) in resolved.panels.iter().copied().enumerate() {
                 let index = maximized.unwrap_or(slot);
                 cx.push_hit(
-                    SceneRegion::new(format!("{}.panel.{index}", self.id.as_str()), panel)
+                    SceneRegion::new(
+                        format!("{}.panel.{}", self.id.as_str(), self.child_name(index)),
+                        panel,
+                    )
                         .role(HitRole::Background)
                         .pointer_intent(self.pointer_intent)
                         .focusable(false),
@@ -781,12 +863,13 @@ impl Component for PanelGroupComponent<'_> {
             child.revision().layout.hash(&mut layout);
         }
         let mut paint = std::collections::hash_map::DefaultHasher::new();
-        format!("{:?}", self.pointer_intent).hash(&mut paint);
-        format!("{:?}", self.group.policy).hash(&mut paint);
-        format!("{:?}", self.group.styles).hash(&mut paint);
+        self.pointer_intent.hash(&mut paint);
+        self.group.policy.hash(&mut paint);
+        self.group.styles.hash(&mut paint);
+        self.keys.hash(&mut paint);
         state.focused_panel.hash(&mut paint);
         state.hovered_divider.hash(&mut paint);
-        format!("{:?}", state.active_drag).hash(&mut paint);
+        state.active_drag.hash(&mut paint);
         for child in &self.children {
             child.revision().paint.hash(&mut paint);
         }
@@ -901,9 +984,12 @@ impl Component for PanelGroupComponent<'_> {
         let area = cx
             .find_visible_rect(&self.id)
             .unwrap_or_else(|| Self::local_area(layout));
-        let outcome = self
-            .group
-            .handle_event(area, &mut self.state.borrow_mut(), event);
+        let outcome = {
+            let mut state = self.state.borrow_mut();
+            let outcome = self.group.handle_event(area, &mut state, event);
+            state.record(outcome);
+            outcome
+        };
         if outcome != PanelGroupOutcome::Ignored {
             return EventOutcome::Handled;
         }
@@ -1070,7 +1156,7 @@ impl PanelGroup {
             Event::Mouse(mouse) if self.policy.mouse.enabled => {
                 self.handle_mouse(area, state, *mouse)
             }
-            Event::Key(_) if self.policy.keyboard.enabled => PanelGroupOutcome::Ignored,
+            Event::Key(key) if self.policy.keyboard.enabled => self.handle_key(area, state, *key),
             Event::Mouse(_)
             | Event::Key(_)
             | Event::Resize(_)
@@ -1138,6 +1224,44 @@ impl PanelGroup {
             | MouseEventKind::ScrollLeft
             | MouseEventKind::ScrollRight
             | MouseEventKind::Move => PanelGroupOutcome::Ignored,
+        }
+    }
+
+    fn handle_key(
+        &self,
+        area: Rect,
+        state: &mut PanelGroupState,
+        key: bmux_keyboard::KeyStroke,
+    ) -> PanelGroupOutcome {
+        use bmux_keyboard::KeyCode;
+        if !self.policy.focus.enabled || !self.policy.resize.enabled || !key.modifiers.ctrl {
+            return PanelGroupOutcome::Ignored;
+        }
+        let Some(panel) = state.focused_panel else {
+            return PanelGroupOutcome::Ignored;
+        };
+        let grow = match (self.axis, key.key) {
+            (PanelGroupAxis::Horizontal, KeyCode::Right)
+            | (PanelGroupAxis::Vertical, KeyCode::Down) => true,
+            (PanelGroupAxis::Horizontal, KeyCode::Left)
+            | (PanelGroupAxis::Vertical, KeyCode::Up) => false,
+            _ => return PanelGroupOutcome::Ignored,
+        };
+        // The divider after the focused panel moves with the arrow; the last panel moves
+        // the divider before it.
+        let divider = if panel + 1 < state.sizes.len() {
+            panel
+        } else if panel > 0 {
+            panel - 1
+        } else {
+            return PanelGroupOutcome::Ignored;
+        };
+        let step = i32::from(self.policy.keyboard.step.max(1));
+        let delta = if grow { step } else { -step };
+        match self.apply_divider_delta(area, state, divider, delta) {
+            // A key press that cannot move the divider is still the group's key.
+            PanelGroupOutcome::Ignored => PanelGroupOutcome::Handled,
+            outcome => outcome,
         }
     }
 
@@ -1655,6 +1779,135 @@ mod tests {
             }
         );
         assert_eq!(state.sizes(), &[PanelSize::fixed(13), PanelSize::fixed(7)]);
+    }
+
+    #[test]
+    fn component_events_are_recorded_for_drain_outcomes() {
+        let state = RefCell::new(PanelGroupState::new([
+            PanelSize::fixed(10),
+            PanelSize::fixed(10),
+        ]));
+        let component = PanelGroupComponent::new(
+            "group",
+            PanelGroup::new(PanelGroupAxis::Horizontal).policy(PanelGroupPolicy::resize_only()),
+            &state,
+        )
+        .child(TextBlock::new("a").id("a"))
+        .child(TextBlock::new("b").id("b"));
+        let layout = component.layout(
+            Constraints::tight(bmux_tui::geometry::Size::new(21, 3)),
+            &mut LayoutCx::new(),
+        );
+        for (kind, x) in [
+            (MouseEventKind::Move, 10),
+            (MouseEventKind::Down(MouseButton::Left), 10),
+            (MouseEventKind::Drag(MouseButton::Left), 12),
+            (MouseEventKind::Up(MouseButton::Left), 12),
+        ] {
+            let mut cx = EventCx::new(&layout);
+            component.event(&mouse_event(kind, x, 0), &layout, &mut cx);
+        }
+        assert_eq!(
+            state.borrow_mut().drain_outcomes(),
+            vec![
+                PanelGroupOutcome::DividerDragStarted { divider: 0 },
+                PanelGroupOutcome::Resized {
+                    divider: 0,
+                    before: 12,
+                    after: 8,
+                },
+                PanelGroupOutcome::DividerDragEnded { divider: 0 },
+            ]
+        );
+        assert_eq!(state.borrow_mut().drain_outcomes(), Vec::new());
+    }
+
+    #[test]
+    fn keyboard_moves_the_focused_panels_divider() {
+        use bmux_keyboard::{KeyCode, KeyStroke, Modifiers};
+
+        let group = PanelGroup::new(PanelGroupAxis::Horizontal)
+            .policy(PanelGroupPolicy::interactive().with_keyboard_resize(2));
+        let mut state = PanelGroupState::new([
+            PanelSize::fixed(10),
+            PanelSize::fixed(10),
+            PanelSize::fixed(10),
+        ]);
+        let area = Rect::new(0, 0, 32, 5);
+        let ctrl = |key| {
+            Event::Key(KeyStroke::with_modifiers(
+                key,
+                Modifiers {
+                    ctrl: true,
+                    ..Modifiers::NONE
+                },
+            ))
+        };
+        // Without a focused panel, keys are not the group's.
+        assert_eq!(
+            group.handle_event(area, &mut state, &ctrl(KeyCode::Right)),
+            PanelGroupOutcome::Ignored
+        );
+        state.set_focused_panel(Some(0));
+        assert_eq!(
+            group.handle_event(area, &mut state, &ctrl(KeyCode::Right)),
+            PanelGroupOutcome::Resized {
+                divider: 0,
+                before: 12,
+                after: 8,
+            }
+        );
+        // The last panel moves the divider before it.
+        state.set_focused_panel(Some(2));
+        assert_eq!(
+            group.handle_event(area, &mut state, &ctrl(KeyCode::Left)),
+            PanelGroupOutcome::Resized {
+                divider: 1,
+                before: 6,
+                after: 12,
+            }
+        );
+        // Plain arrows and the other axis are not resizing keys.
+        assert_eq!(
+            group.handle_event(
+                area,
+                &mut state,
+                &Event::Key(KeyStroke::simple(KeyCode::Left))
+            ),
+            PanelGroupOutcome::Ignored
+        );
+        assert_eq!(
+            group.handle_event(area, &mut state, &ctrl(KeyCode::Up)),
+            PanelGroupOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn keyed_children_name_their_focus_regions_by_key() {
+        let state = RefCell::new(PanelGroupState::new([PanelSize::flex(1), PanelSize::flex(1)]));
+        let component = PanelGroupComponent::new(
+            "group",
+            PanelGroup::new(PanelGroupAxis::Horizontal).policy(PanelGroupPolicy::interactive()),
+            &state,
+        )
+        .keyed_child("files", TextBlock::new("a").id("a"))
+        .child(TextBlock::new("b").id("b"));
+        let size = bmux_tui::geometry::Size::new(21, 3);
+        let layout = component.layout(Constraints::tight(size), &mut LayoutCx::new());
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 21, 3));
+        let mut frame = Frame::new(&mut buffer);
+        {
+            let mut cx = PaintCx::new(&mut frame);
+            component.paint(&layout, &mut cx);
+        }
+        let ids: Vec<String> = frame
+            .hits()
+            .regions()
+            .iter()
+            .map(|region| region.id.as_str().to_owned())
+            .filter(|id| id.contains(".panel."))
+            .collect();
+        assert_eq!(ids, ["group.panel.files", "group.panel.1"]);
     }
 
     #[test]

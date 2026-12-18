@@ -10,7 +10,7 @@ use crate::geometry::Point;
 use crate::hit::{HitId, HitMap, HitRegion, HitRole};
 
 /// Caller-owned pointer presentation for a hit region.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PointerIntent {
     /// Derive presentation from the region's role and capture state.
