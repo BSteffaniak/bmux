@@ -436,6 +436,20 @@ fn panel_window() {
 }
 
 #[test]
+fn panel_layout() {
+    use bmux_tui_components::panel_layout::{
+        PanelContent, PanelLayout, PanelLayoutComponent, Size, column, panel, row, stack,
+    };
+    let layout = RefCell::new(PanelLayout::new(row([
+        panel("files").size(Size::cells(12)),
+        column([panel("文書"), stack(["log", "out"])]),
+    ])));
+    let component = PanelLayoutComponent::new("windows", &layout)
+        .contents(|key| PanelContent::new(*key, TextBlock::new("content")));
+    component_scene("panel_layout", 40, 9, &component);
+}
+
+#[test]
 fn picker_frame() {
     use bmux_tui_components::picker_frame::{PickerFrame, PickerFrameComponent, PickerFramePolicy};
     let component = PickerFrameComponent::new(

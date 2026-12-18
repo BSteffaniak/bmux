@@ -761,7 +761,7 @@ mod properties {
             key.clone().prop_map(Op::Maximize),
             (key.clone(), any::<bool>()).prop_map(|(k, on)| Op::Present(k, on)),
             (key.clone(), key.clone(), 0u8..7).prop_map(|(a, b, how)| Op::Move(a, b, how)),
-            (key.clone(), any::<i8>()).prop_map(|(k, d)| Op::Resize(k, d)),
+            (key, any::<i8>()).prop_map(|(k, d)| Op::Resize(k, d)),
             (0usize..8, any::<i8>()).prop_map(|(i, d)| Op::Divider(i, d)),
             (0u8..4).prop_map(Op::Focus),
             Just(Op::Reset),
