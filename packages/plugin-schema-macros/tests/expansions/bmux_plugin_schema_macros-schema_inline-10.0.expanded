@@ -21,6 +21,7 @@ pub mod i {
         SERVICE_DESCRIPTOR . to_plugin_service ()
     }
     # [doc = " Canonical identifier for this interface; used to look up a provider via"] # [doc = " the plugin host registry."] pub const INTERFACE_ID : :: bmux_plugin_sdk :: InterfaceId = :: bmux_plugin_sdk :: InterfaceId :: from_static ("i") ;
+    # [doc = " [`INTERFACE_ID`] as a `&\'static str`, for call sites that need a"] # [doc = " borrow outliving the expression (`INTERFACE_ID.as_str()` borrows a"] # [doc = " temporary)."] pub const INTERFACE_ID_STR : & str = "i" ;
     # [doc = " Canonical operation identifier for `get`."] pub const OP_GET : :: bmux_plugin_sdk :: OperationId = :: bmux_plugin_sdk :: OperationId :: from_static ("get") ;
     # [doc = " Canonical operation identifier for `mirror`."] pub const OP_MIRROR : :: bmux_plugin_sdk :: OperationId = :: bmux_plugin_sdk :: OperationId :: from_static ("mirror") ;
     # [doc = " Service trait for this interface."] # [doc = ""] # [doc = " Consumers call through a `&dyn` reference; providers `impl`"] # [doc = " this trait on their plugin type. Returned futures are"] # [doc = " `Pin<Box<dyn Future + Send>>` to keep the trait object-safe."] pub trait IService : Send + Sync {
@@ -411,6 +412,7 @@ pub mod i_commands {
         SERVICE_DESCRIPTOR . to_plugin_service ()
     }
     # [doc = " Canonical identifier for this interface; used to look up a provider via"] # [doc = " the plugin host registry."] pub const INTERFACE_ID : :: bmux_plugin_sdk :: InterfaceId = :: bmux_plugin_sdk :: InterfaceId :: from_static ("i-commands") ;
+    # [doc = " [`INTERFACE_ID`] as a `&\'static str`, for call sites that need a"] # [doc = " borrow outliving the expression (`INTERFACE_ID.as_str()` borrows a"] # [doc = " temporary)."] pub const INTERFACE_ID_STR : & str = "i-commands" ;
     # [doc = " Canonical operation identifier for `rename`."] pub const OP_RENAME : :: bmux_plugin_sdk :: OperationId = :: bmux_plugin_sdk :: OperationId :: from_static ("rename") ;
     # [doc = " Canonical operation identifier for `mirror`."] pub const OP_MIRROR : :: bmux_plugin_sdk :: OperationId = :: bmux_plugin_sdk :: OperationId :: from_static ("mirror") ;
     # [doc = " Service trait for this interface."] # [doc = ""] # [doc = " Consumers call through a `&dyn` reference; providers `impl`"] # [doc = " this trait on their plugin type. Returned futures are"] # [doc = " `Pin<Box<dyn Future + Send>>` to keep the trait object-safe."] pub trait ICommandsService : Send + Sync {

@@ -14,9 +14,10 @@ pub mod i {
         SERVICE_DESCRIPTOR . to_plugin_service ()
     }
     # [doc = " Canonical identifier for this interface; used to look up a provider via"] # [doc = " the plugin host registry."] pub const INTERFACE_ID : :: bmux_plugin_sdk :: InterfaceId = :: bmux_plugin_sdk :: InterfaceId :: from_static ("i") ;
+    # [doc = " [`INTERFACE_ID`] as a `&\'static str`, for call sites that need a"] # [doc = " borrow outliving the expression (`INTERFACE_ID.as_str()` borrows a"] # [doc = " temporary)."] pub const INTERFACE_ID_STR : & str = "i" ;
     # [doc = " Canonical operation identifier for `lines`."] pub const OP_LINES : :: bmux_plugin_sdk :: OperationId = :: bmux_plugin_sdk :: OperationId :: from_static ("lines") ;
     # [doc = " Service trait for this interface."] # [doc = ""] # [doc = " Consumers call through a `&dyn` reference; providers `impl`"] # [doc = " this trait on their plugin type. Returned futures are"] # [doc = " `Pin<Box<dyn Future + Send>>` to keep the trait object-safe."] pub trait IService : Send + Sync {
-        fn lines <'a > (&'a self) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: core :: compile_error ! ("BPDL `stream<T>` has no Rust binding yet; it lowers to WIT only") > + Send + 'a >>;
+        fn lines < 'a > (& 'a self) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: core :: compile_error ! ("BPDL `stream<T>` has no Rust binding yet; it lowers to WIT only") > + Send + 'a >>;
     }
     # [doc = " Typed client for this interface."] # [doc = ""] # [doc = " Holds an `Arc<dyn ...Service + Send + Sync>` and forwards every"] # [doc = " method to the underlying provider. Construct via"] # [doc = " [`Client::from_handle`] against a resolved typed service handle."] # [derive (Clone)] pub struct IClient {
         inner : :: std :: sync :: Arc < dyn IService + Send + Sync >,
@@ -33,7 +34,7 @@ pub mod i {
         # [doc = " Borrow the inner provider as a trait reference."] # [must_use] pub fn as_service (& self) -> & (dyn IService + Send + Sync) {
             &* self . inner
         }
-        # [doc = " Forward to the provider's trait method."] # [must_use = "futures do nothing unless awaited or polled"] pub fn lines <'a > (&'a self) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: core :: compile_error ! ("BPDL `stream<T>` has no Rust binding yet; it lowers to WIT only") > + Send + 'a >> {
+        # [doc = " Forward to the provider\'s trait method."] # [must_use = "futures do nothing unless awaited or polled"] pub fn lines < 'a > (& 'a self) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: core :: compile_error ! ("BPDL `stream<T>` has no Rust binding yet; it lowers to WIT only") > + Send + 'a >> {
             self . inner . lines ()
         }
     }
@@ -51,7 +52,7 @@ pub mod i {
         fn descriptor (& self) -> :: bmux_plugin_sdk :: ServiceInterfaceDescriptor {
             SERVICE_DESCRIPTOR
         }
-        fn dispatch_checked <'a > (&'a self , operation : &'a str , payload : &'a [u8] , stream : Option <:: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext >) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: bmux_plugin_sdk :: Result < Vec < u8 >>> + Send + 'a >> {
+        fn dispatch_checked < 'a > (& 'a self , operation : & 'a str , payload : & 'a [u8] , stream : Option <:: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext >) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: bmux_plugin_sdk :: Result < Vec < u8 >>> + Send + 'a >> {
             Box :: pin (async move {
                 let payload = :: bmux_plugin_sdk :: service_contract :: decode_for (INTERFACE_ID . as_str () , SERVICE_CONTRACT , payload) ?;
                 match operation {
@@ -83,14 +84,14 @@ pub mod i {
             const CAPABILITY : :: bmux_plugin_sdk :: CapabilityId = super :: super :: capabilities :: I_READ ;
             const KIND : :: bmux_ipc :: InvokeServiceKind = :: bmux_ipc :: InvokeServiceKind :: Query ;
             const INTERFACE_ID : :: bmux_plugin_sdk :: InterfaceId = super :: INTERFACE_ID ;
-            const SERVICE_CONTRACT : &'static [u8] = super :: SERVICE_CONTRACT ;
+            const SERVICE_CONTRACT : & 'static [u8] = super :: SERVICE_CONTRACT ;
             const OPERATION : :: bmux_plugin_sdk :: OperationId = super :: OP_LINES ;
         }
         # [doc = " Invoke `lines` through a typed dispatch client."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns encoding, transport, compatibility, or response-decoding failures."] pub async fn lines < C : :: bmux_plugin_sdk :: TypedDispatchClient > (client : & mut C) -> :: bmux_plugin_sdk :: TypedServiceClientResult <:: core :: compile_error ! ("BPDL `stream<T>` has no Rust binding yet; it lowers to WIT only") > {
             let request = () ;
             :: bmux_plugin_sdk :: invoke_typed_service ::< C , LinesEndpoint > (client , & request) . await
         }
-        # [doc = " Dispatch an admitted operation through native typed or checked portable transport."] # [doc = ""] # [doc = " The caller must apply the same authorization, provenance and deadlines on either target."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns contract mismatch, unavailable provider, stream negotiation, cancellation, event delivery or codec failures."] pub async fn lines_dispatch (target : :: bmux_plugin_sdk :: typed_dispatch :: ServiceDispatchTarget <'_ >, request : ()) -> :: bmux_plugin_sdk :: Result << LinesEndpoint as :: bmux_plugin_sdk :: TypedServiceEndpoint >:: Response > {
+        # [doc = " Dispatch an admitted operation through native typed or checked portable transport."] # [doc = ""] # [doc = " The caller must apply the same authorization, provenance and deadlines on either target."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns contract mismatch, unavailable provider, stream negotiation, cancellation, event delivery or codec failures."] pub async fn lines_dispatch (target : :: bmux_plugin_sdk :: typed_dispatch :: ServiceDispatchTarget < '_ >, request : ()) -> :: bmux_plugin_sdk :: Result << LinesEndpoint as :: bmux_plugin_sdk :: TypedServiceEndpoint >:: Response > {
             :: bmux_plugin_sdk :: typed_dispatch :: dispatch_service ::< LinesEndpoint , dyn super :: IService + Send + Sync , _ , _ > (target , request , None , | provider , request , stream | async move {
                 let _ = request ;
                 let _ = stream ;
@@ -102,7 +103,7 @@ pub mod i {
 }
 # [doc = " Type-level BPDL contract for this plugin API crate."] pub struct Contract ;
 impl Contract {
-    # [doc = " Exact modeled service evidence for static and negotiated native declarations."] # [must_use] pub const fn service_contract_descriptors () -> &'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
+    # [doc = " Exact modeled service evidence for static and negotiated native declarations."] # [must_use] pub const fn service_contract_descriptors () -> & 'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
         & [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor {
             capability : "p.i.read" , kind : :: bmux_plugin_sdk :: ServiceKind :: Query , interface_id : "i" , contract : i :: SERVICE_CONTRACT
         }
@@ -110,10 +111,10 @@ impl Contract {
     }
 }
 impl :: bmux_plugin_sdk :: PluginContract for Contract {
-    fn service_contract_descriptors () -> &'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
+    fn service_contract_descriptors () -> & 'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
         Self :: service_contract_descriptors ()
     }
-    fn service_contract_for (interface_id : & str) -> Option <&'static [u8] > {
+    fn service_contract_for (interface_id : & str) -> Option <& 'static [u8] > {
         if interface_id == i :: INTERFACE_ID . as_str () && ! i :: SERVICE_CONTRACT . is_empty () {
             return Some (i :: SERVICE_CONTRACT) ;
         }

@@ -14,11 +14,12 @@ pub mod stream {
         SERVICE_DESCRIPTOR . to_plugin_service ()
     }
     # [doc = " Canonical identifier for this interface; used to look up a provider via"] # [doc = " the plugin host registry."] pub const INTERFACE_ID : :: bmux_plugin_sdk :: InterfaceId = :: bmux_plugin_sdk :: InterfaceId :: from_static ("stream/v2") ;
+    # [doc = " [`INTERFACE_ID`] as a `&\'static str`, for call sites that need a"] # [doc = " borrow outliving the expression (`INTERFACE_ID.as_str()` borrows a"] # [doc = " temporary)."] pub const INTERFACE_ID_STR : & str = "stream/v2" ;
     # [doc = " Canonical operation identifier for `run`."] pub const OP_RUN : :: bmux_plugin_sdk :: OperationId = :: bmux_plugin_sdk :: OperationId :: from_static ("run") ;
     # [doc = " Canonical operation identifier for `empty`."] pub const OP_EMPTY : :: bmux_plugin_sdk :: OperationId = :: bmux_plugin_sdk :: OperationId :: from_static ("empty") ;
     # [doc = " Service trait for this interface."] # [doc = ""] # [doc = " Consumers call through a `&dyn` reference; providers `impl`"] # [doc = " this trait on their plugin type. Returned futures are"] # [doc = " `Pin<Box<dyn Future + Send>>` to keep the trait object-safe."] pub trait StreamService : Send + Sync {
-        fn run <'a > (&'a self , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = u32 > + Send + 'a >>;
-        fn empty <'a > (&'a self , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = () > + Send + 'a >>;
+        fn run < 'a > (& 'a self , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = u32 > + Send + 'a >>;
+        fn empty < 'a > (& 'a self , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = () > + Send + 'a >>;
     }
     # [doc = " Typed client for this interface."] # [doc = ""] # [doc = " Holds an `Arc<dyn ...Service + Send + Sync>` and forwards every"] # [doc = " method to the underlying provider. Construct via"] # [doc = " [`Client::from_handle`] against a resolved typed service handle."] # [derive (Clone)] pub struct StreamClient {
         inner : :: std :: sync :: Arc < dyn StreamService + Send + Sync >,
@@ -35,10 +36,10 @@ pub mod stream {
         # [doc = " Borrow the inner provider as a trait reference."] # [must_use] pub fn as_service (& self) -> & (dyn StreamService + Send + Sync) {
             &* self . inner
         }
-        # [doc = " Forward to the provider's trait method."] # [must_use = "futures do nothing unless awaited or polled"] pub fn run <'a > (&'a self , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = u32 > + Send + 'a >> {
+        # [doc = " Forward to the provider\'s trait method."] # [must_use = "futures do nothing unless awaited or polled"] pub fn run < 'a > (& 'a self , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = u32 > + Send + 'a >> {
             self . inner . run (value , events , cancellation)
         }
-        # [doc = " Forward to the provider's trait method."] # [must_use = "futures do nothing unless awaited or polled"] pub fn empty <'a > (&'a self , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = () > + Send + 'a >> {
+        # [doc = " Forward to the provider\'s trait method."] # [must_use = "futures do nothing unless awaited or polled"] pub fn empty < 'a > (& 'a self , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = () > + Send + 'a >> {
             self . inner . empty (events , cancellation)
         }
     }
@@ -59,7 +60,7 @@ pub mod stream {
         fn supports_streaming (& self , operation : & str) -> bool {
             matches ! (operation , "run" | "empty")
         }
-        fn dispatch_checked <'a > (&'a self , operation : &'a str , payload : &'a [u8] , stream : Option <:: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext >) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: bmux_plugin_sdk :: Result < Vec < u8 >>> + Send + 'a >> {
+        fn dispatch_checked < 'a > (& 'a self , operation : & 'a str , payload : & 'a [u8] , stream : Option <:: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext >) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: bmux_plugin_sdk :: Result < Vec < u8 >>> + Send + 'a >> {
             Box :: pin (async move {
                 let payload = :: bmux_plugin_sdk :: service_contract :: decode_for (INTERFACE_ID . as_str () , SERVICE_CONTRACT , payload) ?;
                 match operation {
@@ -131,7 +132,7 @@ pub mod stream {
             const CAPABILITY : :: bmux_plugin_sdk :: CapabilityId = super :: super :: capabilities :: WRITE ;
             const KIND : :: bmux_ipc :: InvokeServiceKind = :: bmux_ipc :: InvokeServiceKind :: Command ;
             const INTERFACE_ID : :: bmux_plugin_sdk :: InterfaceId = super :: INTERFACE_ID ;
-            const SERVICE_CONTRACT : &'static [u8] = super :: SERVICE_CONTRACT ;
+            const SERVICE_CONTRACT : & 'static [u8] = super :: SERVICE_CONTRACT ;
             const OPERATION : :: bmux_plugin_sdk :: OperationId = super :: OP_RUN ;
             const STREAMING : bool = true ;
         }
@@ -145,7 +146,7 @@ pub mod stream {
             ;
             :: bmux_plugin_sdk :: invoke_typed_streaming_service ::< C , RunEndpoint > (client , & request , events , cancellation) . await
         }
-        # [doc = " Dispatch an admitted operation through native typed or checked portable transport."] # [doc = ""] # [doc = " The caller must apply the same authorization, provenance and deadlines on either target."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns contract mismatch, unavailable provider, stream negotiation, cancellation, event delivery or codec failures."] pub async fn run_dispatch (target : :: bmux_plugin_sdk :: typed_dispatch :: ServiceDispatchTarget <'_ >, request : RunRequest , stream : :: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext) -> :: bmux_plugin_sdk :: Result << RunEndpoint as :: bmux_plugin_sdk :: TypedServiceEndpoint >:: Response > {
+        # [doc = " Dispatch an admitted operation through native typed or checked portable transport."] # [doc = ""] # [doc = " The caller must apply the same authorization, provenance and deadlines on either target."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns contract mismatch, unavailable provider, stream negotiation, cancellation, event delivery or codec failures."] pub async fn run_dispatch (target : :: bmux_plugin_sdk :: typed_dispatch :: ServiceDispatchTarget < '_ >, request : RunRequest , stream : :: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext) -> :: bmux_plugin_sdk :: Result << RunEndpoint as :: bmux_plugin_sdk :: TypedServiceEndpoint >:: Response > {
             :: bmux_plugin_sdk :: typed_dispatch :: dispatch_service ::< RunEndpoint , dyn super :: StreamService + Send + Sync , _ , _ > (target , request , Some (stream) , | provider , request , stream | async move {
                 let stream = stream . ok_or_else (|| :: bmux_plugin_sdk :: PluginError :: ServiceProtocol {
                     details : "streaming operation requires an event sink" . to_string ()
@@ -164,7 +165,7 @@ pub mod stream {
             const CAPABILITY : :: bmux_plugin_sdk :: CapabilityId = super :: super :: capabilities :: WRITE ;
             const KIND : :: bmux_ipc :: InvokeServiceKind = :: bmux_ipc :: InvokeServiceKind :: Command ;
             const INTERFACE_ID : :: bmux_plugin_sdk :: InterfaceId = super :: INTERFACE_ID ;
-            const SERVICE_CONTRACT : &'static [u8] = super :: SERVICE_CONTRACT ;
+            const SERVICE_CONTRACT : & 'static [u8] = super :: SERVICE_CONTRACT ;
             const OPERATION : :: bmux_plugin_sdk :: OperationId = super :: OP_EMPTY ;
             const STREAMING : bool = true ;
         }
@@ -175,7 +176,7 @@ pub mod stream {
             let request = () ;
             :: bmux_plugin_sdk :: invoke_typed_streaming_service ::< C , EmptyEndpoint > (client , & request , events , cancellation) . await
         }
-        # [doc = " Dispatch an admitted operation through native typed or checked portable transport."] # [doc = ""] # [doc = " The caller must apply the same authorization, provenance and deadlines on either target."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns contract mismatch, unavailable provider, stream negotiation, cancellation, event delivery or codec failures."] pub async fn empty_dispatch (target : :: bmux_plugin_sdk :: typed_dispatch :: ServiceDispatchTarget <'_ >, request : () , stream : :: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext) -> :: bmux_plugin_sdk :: Result << EmptyEndpoint as :: bmux_plugin_sdk :: TypedServiceEndpoint >:: Response > {
+        # [doc = " Dispatch an admitted operation through native typed or checked portable transport."] # [doc = ""] # [doc = " The caller must apply the same authorization, provenance and deadlines on either target."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns contract mismatch, unavailable provider, stream negotiation, cancellation, event delivery or codec failures."] pub async fn empty_dispatch (target : :: bmux_plugin_sdk :: typed_dispatch :: ServiceDispatchTarget < '_ >, request : () , stream : :: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext) -> :: bmux_plugin_sdk :: Result << EmptyEndpoint as :: bmux_plugin_sdk :: TypedServiceEndpoint >:: Response > {
             :: bmux_plugin_sdk :: typed_dispatch :: dispatch_service ::< EmptyEndpoint , dyn super :: StreamService + Send + Sync , _ , _ > (target , request , Some (stream) , | provider , request , stream | async move {
                 let _ = request ;
                 let stream = stream . ok_or_else (|| :: bmux_plugin_sdk :: PluginError :: ServiceProtocol {
@@ -197,14 +198,14 @@ pub mod stream {
             fn empty (& self , cx : &:: bmux_plugin_sdk :: author :: Call , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> impl :: std :: future :: Future < Output = :: bmux_plugin_sdk :: author :: Result < () >> + Send where Self : Sized ;
         }
         # [doc = " Object-safe form of the provider trait, used for direct bundled calls."] # [doc (hidden)] pub trait Erased : Send + Sync {
-            fn run <'a > (&'a self , cx : &'a :: bmux_plugin_sdk :: author :: Call , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: BoxFuture <'a , :: bmux_plugin_sdk :: author :: Result < u32 >>;
-            fn empty <'a > (&'a self , cx : &'a :: bmux_plugin_sdk :: author :: Call , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: BoxFuture <'a , :: bmux_plugin_sdk :: author :: Result < () >>;
+            fn run < 'a > (& 'a self , cx : & 'a :: bmux_plugin_sdk :: author :: Call , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: BoxFuture < 'a , :: bmux_plugin_sdk :: author :: Result < u32 >>;
+            fn empty < 'a > (& 'a self , cx : & 'a :: bmux_plugin_sdk :: author :: Call , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: BoxFuture < 'a , :: bmux_plugin_sdk :: author :: Result < () >>;
         }
         impl < P : Stream > Erased for P {
-            fn run <'a > (&'a self , cx : &'a :: bmux_plugin_sdk :: author :: Call , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: BoxFuture <'a , :: bmux_plugin_sdk :: author :: Result < u32 >> {
+            fn run < 'a > (& 'a self , cx : & 'a :: bmux_plugin_sdk :: author :: Call , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: BoxFuture < 'a , :: bmux_plugin_sdk :: author :: Result < u32 >> {
                 Box :: pin (< P as Stream >:: run (self , cx , value , events , cancellation))
             }
-            fn empty <'a > (&'a self , cx : &'a :: bmux_plugin_sdk :: author :: Call , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: BoxFuture <'a , :: bmux_plugin_sdk :: author :: Result < () >> {
+            fn empty < 'a > (& 'a self , cx : & 'a :: bmux_plugin_sdk :: author :: Call , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: BoxFuture < 'a , :: bmux_plugin_sdk :: author :: Result < () >> {
                 Box :: pin (< P as Stream >:: empty (self , cx , events , cancellation))
             }
         }
@@ -212,10 +213,10 @@ pub mod stream {
             provider : :: std :: sync :: Arc < P >, base : :: bmux_plugin_sdk :: author :: Call
         }
         impl < P : Stream > Erased for Bound < P > {
-            fn run <'a > (&'a self , _cx : &'a :: bmux_plugin_sdk :: author :: Call , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: BoxFuture <'a , :: bmux_plugin_sdk :: author :: Result < u32 >> {
+            fn run < 'a > (& 'a self , _cx : & 'a :: bmux_plugin_sdk :: author :: Call , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: BoxFuture < 'a , :: bmux_plugin_sdk :: author :: Result < u32 >> {
                 Box :: pin (< P as Stream >:: run (& self . provider , & self . base , value , events , cancellation))
             }
-            fn empty <'a > (&'a self , _cx : &'a :: bmux_plugin_sdk :: author :: Call , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: BoxFuture <'a , :: bmux_plugin_sdk :: author :: Result < () >> {
+            fn empty < 'a > (& 'a self , _cx : & 'a :: bmux_plugin_sdk :: author :: Call , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: BoxFuture < 'a , :: bmux_plugin_sdk :: author :: Result < () >> {
                 Box :: pin (< P as Stream >:: empty (& self . provider , & self . base , events , cancellation))
             }
         }
@@ -241,7 +242,7 @@ pub mod stream {
             }
         }
         impl < T : :: bmux_plugin_sdk :: TypedDispatchClient + Clone + Sync > Client < T > {
-            # [doc = " # Errors"] # [doc = " Returns the provider's failure or a transport failure."] pub async fn run (& self , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: Result < u32 > {
+            # [doc = " # Errors"] # [doc = " Returns the provider\'s failure or a transport failure."] pub async fn run (& self , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: Result < u32 > {
                 match & self . inner {
                     ClientInner :: Direct (__direct) => __direct . run (&:: bmux_plugin_sdk :: author :: Call :: detached () , value , events , cancellation) . await , ClientInner :: Remote (__transport) => {
                         let mut __transport = __transport . clone () ;
@@ -249,7 +250,7 @@ pub mod stream {
                     }
                 }
             }
-            # [doc = " # Errors"] # [doc = " Returns the provider's failure or a transport failure."] pub async fn empty (& self , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: Result < () > {
+            # [doc = " # Errors"] # [doc = " Returns the provider\'s failure or a transport failure."] pub async fn empty (& self , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: author :: Result < () > {
                 match & self . inner {
                     ClientInner :: Direct (__direct) => __direct . empty (&:: bmux_plugin_sdk :: author :: Call :: detached () , events , cancellation) . await , ClientInner :: Remote (__transport) => {
                         let mut __transport = __transport . clone () ;
@@ -287,7 +288,7 @@ pub mod stream {
             }
             Ok (response)
         }
-        # [doc = " Serve one streaming host invocation (`PluginInstance::invoke_streaming`)."] # [doc = ""] # [doc = " Event frames go to the invocation's sink in order before the single"] # [doc = " terminal response; cancellation stops the provider's sink."] # [doc = ""] # [doc = " # Errors"] # [doc = " Returns when a checked frame does not match this contract or event"] # [doc = " delivery failed."] pub async fn dispatch_streaming < P : Stream > (provider : & P , call : :: bmux_plugin_sdk :: author :: Call , context : :: bmux_plugin_sdk :: NativeStreamingServiceContext) -> :: bmux_plugin_sdk :: author :: Result <:: bmux_plugin_sdk :: ServiceResponse > {
+        # [doc = " Serve one streaming host invocation (`PluginInstance::invoke_streaming`)."] # [doc = ""] # [doc = " Event frames go to the invocation\'s sink in order before the single"] # [doc = " terminal response; cancellation stops the provider\'s sink."] # [doc = ""] # [doc = " # Errors"] # [doc = " Returns when a checked frame does not match this contract or event"] # [doc = " delivery failed."] pub async fn dispatch_streaming < P : Stream > (provider : & P , call : :: bmux_plugin_sdk :: author :: Call , context : :: bmux_plugin_sdk :: NativeStreamingServiceContext) -> :: bmux_plugin_sdk :: author :: Result <:: bmux_plugin_sdk :: ServiceResponse > {
             let :: bmux_plugin_sdk :: NativeStreamingServiceContext {
                 service : context , events
             }
@@ -374,7 +375,7 @@ pub mod stream {
             fn supports_streaming (& self , operation : & str) -> bool {
                 matches ! (operation , "run" | "empty")
             }
-            fn dispatch_checked <'a > (&'a self , operation : &'a str , payload : &'a [u8] , stream : Option <:: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext >) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: bmux_plugin_sdk :: Result < Vec < u8 >>> + Send + 'a >> {
+            fn dispatch_checked < 'a > (& 'a self , operation : & 'a str , payload : & 'a [u8] , stream : Option <:: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext >) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: bmux_plugin_sdk :: Result < Vec < u8 >>> + Send + 'a >> {
                 Box :: pin (async move {
                     let payload = :: bmux_plugin_sdk :: service_contract :: decode_for (INTERFACE_ID . as_str () , SERVICE_CONTRACT , payload) ?;
                     let call = self . base . clone () ;
@@ -464,10 +465,10 @@ pub mod stream {
             fn register (provider : :: std :: sync :: Arc < P >, base : :: bmux_plugin_sdk :: author :: Call , registry : & mut :: bmux_plugin_sdk :: TypedServiceRegistry) -> :: bmux_plugin_sdk :: Result < () > {
                 register (provider , base , registry)
             }
-            fn dispatch (provider : & P , call : :: bmux_plugin_sdk :: author :: Call , context : :: bmux_plugin_sdk :: NativeServiceContext) -> :: bmux_plugin_sdk :: author :: BoxFuture <'_ , :: bmux_plugin_sdk :: author :: Result <:: bmux_plugin_sdk :: ServiceResponse >> {
+            fn dispatch (provider : & P , call : :: bmux_plugin_sdk :: author :: Call , context : :: bmux_plugin_sdk :: NativeServiceContext) -> :: bmux_plugin_sdk :: author :: BoxFuture < '_ , :: bmux_plugin_sdk :: author :: Result <:: bmux_plugin_sdk :: ServiceResponse >> {
                 Box :: pin (dispatch (provider , call , context))
             }
-            fn dispatch_streaming (provider : & P , call : :: bmux_plugin_sdk :: author :: Call , context : :: bmux_plugin_sdk :: NativeStreamingServiceContext) -> :: bmux_plugin_sdk :: author :: BoxFuture <'_ , :: bmux_plugin_sdk :: author :: Result <:: bmux_plugin_sdk :: ServiceResponse >> {
+            fn dispatch_streaming (provider : & P , call : :: bmux_plugin_sdk :: author :: Call , context : :: bmux_plugin_sdk :: NativeStreamingServiceContext) -> :: bmux_plugin_sdk :: author :: BoxFuture < '_ , :: bmux_plugin_sdk :: author :: Result <:: bmux_plugin_sdk :: ServiceResponse >> {
                 Box :: pin (dispatch_streaming (provider , call , context))
             }
         }
@@ -486,7 +487,7 @@ pub mod stream {
 }
 # [doc = " Type-level BPDL contract for this plugin API crate."] pub struct Contract ;
 impl Contract {
-    # [doc = " Exact modeled service evidence for static and negotiated native declarations."] # [must_use] pub const fn service_contract_descriptors () -> &'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
+    # [doc = " Exact modeled service evidence for static and negotiated native declarations."] # [must_use] pub const fn service_contract_descriptors () -> & 'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
         & [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor {
             capability : "example.write" , kind : :: bmux_plugin_sdk :: ServiceKind :: Command , interface_id : "stream/v2" , contract : stream :: SERVICE_CONTRACT
         }
@@ -494,10 +495,10 @@ impl Contract {
     }
 }
 impl :: bmux_plugin_sdk :: PluginContract for Contract {
-    fn service_contract_descriptors () -> &'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
+    fn service_contract_descriptors () -> & 'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
         Self :: service_contract_descriptors ()
     }
-    fn service_contract_for (interface_id : & str) -> Option <&'static [u8] > {
+    fn service_contract_for (interface_id : & str) -> Option <& 'static [u8] > {
         if interface_id == stream :: INTERFACE_ID . as_str () && ! stream :: SERVICE_CONTRACT . is_empty () {
             return Some (stream :: SERVICE_CONTRACT) ;
         }
