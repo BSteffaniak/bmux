@@ -339,7 +339,8 @@ impl<'a> PanelContent<'a> {
     }
 
     /// A panel without pane chrome: `body` fills its whole area, with no border, title row
-    /// or window controls (commands and the keymap still apply to it). For a panel the app
+    /// or window controls (commands and the keymap still apply to it), even while minimized
+    /// (it then gets a strip's or a row's room, which its body fills). For a panel the app
     /// frames itself, such as a full-screen view docked beside other panels.
     #[must_use]
     pub fn bare(body: impl Component + 'a) -> Self {
@@ -733,7 +734,6 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
     ) -> Element<'s> {
         if let Some(content) = self.contents.get(&placed.key)
             && content.bare
-            && !placed.shape.minimized()
         {
             return Element::new(BodyRef(&content.body));
         }
@@ -968,7 +968,7 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         // layout focuses, restores or arms a drag), so its own regions work.
         let forward = self.title_content_at(&layout, placed, point);
         if (point.y == placed.rect.y || placed.shape == PanelShape::Strip)
-            && (!self.is_bare(&key) || placed.shape.minimized())
+            && !self.is_bare(&key)
             && let Some(outcome) = self.press_title(&mut layout, placed, point)
         {
             if forward {

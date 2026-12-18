@@ -812,6 +812,15 @@ fn bare_panels_fill_their_place_and_title_content_replaces_the_title() {
     harness.mouse(MouseEventKind::Down(MouseButton::Left), 2, 0);
     assert_eq!(harness.layout.borrow().focused(), Some(&"left"));
     assert_eq!(harness.layout.borrow().dragging(), None);
+    // Minimized, it still draws only its body: no strip chrome or restore control.
+    harness
+        .layout
+        .borrow_mut()
+        .set_minimized(&"left", true)
+        .expect("minimizable");
+    let (rows, hits) = harness.render();
+    assert!(rows[0].starts_with("lef"), "{rows:?}");
+    assert!(!hits.iter().any(|id| id.starts_with("work.left.")), "{hits:?}");
 }
 
 thread_local! {
