@@ -182,6 +182,9 @@ pub enum InterfaceItem {
     Flags(FlagsDef),
     /// `resource <name> { ... }`: a handle type with methods.
     Resource(ResourceDef),
+    /// `newtype <name> = <primitive>;`: a distinct named wrapper whose wire
+    /// form is exactly its inner type's.
+    Newtype(NewtypeDef),
     Query(Operation),
     Command(Operation),
     /// Declares the event type emitted by this interface's event stream.
@@ -496,6 +499,19 @@ impl Primitive {
                 | Self::Uuid
         )
     }
+}
+
+/// A `newtype <name> = <type>;` definition: a distinct named type whose
+/// wire form is exactly its inner type's (Rust: a `#[serde(transparent)]`
+/// tuple struct). Validation admits only primitive inner types other than
+/// `bytes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewtypeDef {
+    pub docs: Docs,
+    pub stability: Stability,
+    pub name: String,
+    pub inner: TypeRef,
+    pub span: Span,
 }
 
 /// A `flags <name> { a, b, c }` definition: a set of independent booleans.

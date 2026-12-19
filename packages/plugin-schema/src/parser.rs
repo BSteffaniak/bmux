@@ -11,7 +11,8 @@
 //!                            | component | cli-command | cli-help | cli-shared-namespace
 //!                            | keybinding )
 //! interface   := 'interface' NAME '{' (annotation* iface-item)* '}'
-//! iface-item  := record | variant | enum | flags | resource | query | command | events
+//! iface-item  := record | variant | enum | flags | resource | newtype | query | command | events
+//! newtype     := 'newtype' NAME '=' type ';'
 //! world       := 'world' NAME '{' world-item* '}'
 //! world-item  := 'provide' iface-ref ['capability' dotted] ';'
 //!              | 'provide' 'opaque' NAME ['@' INT] ':' kind 'capability' dotted ';'
@@ -43,7 +44,7 @@ use crate::{
     ast::{
         Access, CapabilityDecl, Contribution, DeliveryMode, Docs, EnumCase, EnumDef, EventsDecl,
         ExtensionOperation, ExtensionPoint, ExtensionPointRef, Field, FieldDefault, FlagDef,
-        FlagsDef, Import, Interface, InterfaceItem, InterfaceRef, Literal, Operation,
+        FlagsDef, Import, Interface, InterfaceItem, InterfaceRef, Literal, NewtypeDef, Operation,
         PluginCommand, PluginHeader, Primitive, RecordDef, ResourceDef, ResourceMethod,
         ResourceMethodKind, Schema, ServiceKindDecl, Stability, TypeRef, VariantCase, VariantDef,
         VariantTagging, World, WorldItem,
@@ -617,6 +618,10 @@ impl Parser<'_> {
                 item_annotations(&[], "a flags type")?;
                 Ok(InterfaceItem::Flags(self.parse_flags(docs, stability)?))
             }
+            TokenKind::Identifier(name) if name == "newtype" => {
+                item_annotations(&[], "a newtype")?;
+                Ok(InterfaceItem::Newtype(self.parse_newtype(docs, stability)?))
+            }
             TokenKind::Identifier(name) if name == "resource" => {
                 item_annotations(&[], "a resource")?;
                 Ok(InterfaceItem::Resource(
@@ -826,6 +831,21 @@ impl Parser<'_> {
             stability,
             name,
             flags,
+            span,
+        })
+    }
+
+    fn parse_newtype(&mut self, docs: Docs, stability: Stability) -> Result<NewtypeDef, Error> {
+        let span = self.expect_contextual_keyword("newtype", "expected `newtype`")?;
+        let name = self.expect_identifier("expected newtype name")?;
+        self.expect(&TokenKind::Equals, "expected `=` after newtype name")?;
+        let inner = self.parse_type()?;
+        self.expect(&TokenKind::Semicolon, "expected `;` ending newtype")?;
+        Ok(NewtypeDef {
+            docs,
+            stability,
+            name,
+            inner,
             span,
         })
     }

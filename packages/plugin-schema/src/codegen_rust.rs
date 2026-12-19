@@ -6,6 +6,8 @@
 //! - Structs for each `record` (with `Clone`, `Debug`, `PartialEq`,
 //!   and serde derives).
 //! - Enums for each `variant` (tagged union) and `enum` (pure tag).
+//! - A `#[serde(transparent)]` tuple struct for each `newtype`, with the
+//!   derives, conversions, accessors and `Display` its inner type supports.
 //! - `impl Default` for any `enum`/`variant` with a `@default` case, and
 //!   for any record whose every field declares a `@default`.
 //! - `#[serde(deny_unknown_fields)]` for `@strict` records and variants,
@@ -41,6 +43,81 @@ pub type ImportMap = BTreeMap<String, ImportInfo>;
 
 type OwnTypeMap = BTreeMap<String, BTreeSet<String>>;
 type NonEqTypeSet = BTreeSet<String>;
+
+/// The primitive each visible `newtype` wraps: this schema's by interface
+/// name, and each import's by alias (an imported type name resolves to the
+/// first interface defining it, as [`resolve_qualified`] does).
+struct Newtypes {
+    own: BTreeMap<String, BTreeMap<String, Primitive>>,
+    imported: BTreeMap<String, BTreeMap<String, Primitive>>,
+}
+
+fn schema_newtypes(schema: &Schema) -> BTreeMap<String, BTreeMap<String, Primitive>> {
+    schema
+        .interfaces
+        .iter()
+        .map(|iface| {
+            let newtypes = iface
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    InterfaceItem::Newtype(newtype) => match newtype.inner {
+                        TypeRef::Primitive(inner) => Some((newtype.name.clone(), inner)),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            (iface.name.clone(), newtypes)
+        })
+        .collect()
+}
+
+impl Newtypes {
+    fn new(schema: &Schema, imports: &ImportMap) -> Self {
+        let imported = imports
+            .iter()
+            .map(|(alias, info)| {
+                let mut merged = BTreeMap::new();
+                for newtypes in schema_newtypes(&info.schema).into_values() {
+                    for (name, inner) in newtypes {
+                        merged.entry(name).or_insert(inner);
+                    }
+                }
+                (alias.clone(), merged)
+            })
+            .collect();
+        Self {
+            own: schema_newtypes(schema),
+            imported,
+        }
+    }
+}
+
+/// [`Newtypes`] seen from one interface, whose unqualified names are local.
+#[derive(Clone, Copy)]
+struct NewtypeScope<'a> {
+    newtypes: &'a Newtypes,
+    iface: &'a str,
+}
+
+impl NewtypeScope<'_> {
+    /// The primitive `ty` wraps when it names a newtype.
+    fn inner(self, ty: &TypeRef) -> Option<Primitive> {
+        let (table, name) = match ty {
+            TypeRef::Named(name) => (self.newtypes.own.get(self.iface), name),
+            TypeRef::Qualified { alias, name } => (
+                self.newtypes
+                    .imported
+                    .get(alias)
+                    .or_else(|| self.newtypes.own.get(alias)),
+                name,
+            ),
+            _ => return None,
+        };
+        table?.get(name).copied()
+    }
+}
 
 /// The crate path the full emission names the identifier newtypes through.
 const SDK: &str = "::bmux_plugin_sdk";
@@ -159,7 +236,7 @@ pub fn emit_with_imports(schema: &Schema, imports: &ImportMap) -> String {
     out
 }
 
-/// Emit only the data types of `schema` (records, variants, enums and flags,
+/// Emit only the data types of `schema` (records, variants, enums, flags and newtypes,
 /// with their serde, `Default` and redacted `Debug` code) and its interface
 /// identity, one module per interface as [`emit_with_imports`] lays them out,
 /// resolving qualified type references through `imports`.
@@ -183,6 +260,7 @@ pub fn emit_types(schema: &Schema, imports: &ImportMap) -> String {
     let own_types = own_type_map(schema);
     let non_eq_types = non_eq_type_set(schema);
     let module_counts = interface_module_counts(schema);
+    let newtypes = Newtypes::new(schema, imports);
     out.push_str(
         "// AUTO-GENERATED FROM BPDL (data types and identity only). DO NOT EDIT BY HAND.\n\n",
     );
@@ -200,7 +278,14 @@ pub fn emit_types(schema: &Schema, imports: &ImportMap) -> String {
             types,
             "    /// SHA-256 of canonical interface wire contract v2.\n    pub const SERVICE_CONTRACT: &[u8] = &{contract:?};\n"
         );
-        emit_interface_types(iface, imports, &own_types, &non_eq_types, &mut types);
+        emit_interface_types(
+            iface,
+            imports,
+            &own_types,
+            &non_eq_types,
+            &newtypes,
+            &mut types,
+        );
         emit_interface_id(iface, IDENT, &mut types);
         emit_operation_constants(iface, IDENT, &mut types);
         emit_event_bindings(
@@ -230,14 +315,25 @@ fn emit_interface_types(
     imports: &ImportMap,
     own_types: &OwnTypeMap,
     non_eq_types: &NonEqTypeSet,
+    newtypes: &Newtypes,
     out: &mut String,
 ) {
+    let newtypes = NewtypeScope {
+        newtypes,
+        iface: &iface.name,
+    };
+    let types = TypeScope {
+        imports,
+        own_types,
+        newtypes,
+    };
     for item in &iface.items {
         match item {
-            InterfaceItem::Record(r) => emit_record(r, imports, own_types, non_eq_types, out),
-            InterfaceItem::Variant(v) => emit_variant(v, imports, own_types, non_eq_types, out),
+            InterfaceItem::Record(r) => emit_record(r, types, non_eq_types, out),
+            InterfaceItem::Variant(v) => emit_variant(v, types, non_eq_types, out),
             InterfaceItem::Enum(e) => emit_enum(e, out),
             InterfaceItem::Flags(f) => emit_flags(f, out),
+            InterfaceItem::Newtype(n) => emit_newtype(n, types, out),
             InterfaceItem::Resource(r) => {
                 let message = format!(
                     "BPDL resource `{}` has no Rust binding yet: resource handles need the host handle table",
@@ -294,6 +390,9 @@ fn non_eq_type_set(schema: &Schema) -> NonEqTypeSet {
                                 .any(|ty| type_contains_non_eq(ty, &non_eq))
                         }),
                     ),
+                    InterfaceItem::Newtype(newtype) => {
+                        (&newtype.name, type_contains_non_eq(&newtype.inner, &non_eq))
+                    }
                     InterfaceItem::Enum(_)
                     | InterfaceItem::Flags(_)
                     | InterfaceItem::Resource(_)
@@ -382,7 +481,8 @@ fn emit_interface(
         "    /// SHA-256 of canonical interface wire contract v2.\n    pub const SERVICE_CONTRACT: &[u8] = &{contract:?};\n"
     );
 
-    emit_interface_types(iface, imports, own_types, non_eq_types, out);
+    let newtypes = Newtypes::new(schema, imports);
+    emit_interface_types(iface, imports, own_types, non_eq_types, &newtypes, out);
     // Every declared type can travel on the host event bus; its schema
     // identity lets a serialized boundary check it exactly.
     for (name, payload_schema) in
@@ -472,13 +572,19 @@ fn emit_redacted_variant_debug(name: &str, cases: &[VariantCase], out: &mut Stri
     out.push_str("}\n}\n}\n");
 }
 
-fn emit_record(
-    r: &RecordDef,
-    imports: &ImportMap,
-    own_types: &OwnTypeMap,
-    non_eq_types: &NonEqTypeSet,
-    out: &mut String,
-) {
+/// What type rendering needs: imports, this schema's types and the
+/// newtypes visible from the interface being emitted.
+#[derive(Clone, Copy)]
+struct TypeScope<'a> {
+    imports: &'a ImportMap,
+    own_types: &'a OwnTypeMap,
+    newtypes: NewtypeScope<'a>,
+}
+
+fn emit_record(r: &RecordDef, types: TypeScope<'_>, non_eq_types: &NonEqTypeSet, out: &mut String) {
+    let TypeScope {
+        imports, own_types, ..
+    } = types;
     let name = pascal_case(&r.name);
     let secret = r.fields.iter().any(|field| field.secret);
     let debug = if secret { "" } else { "Debug, " };
@@ -505,13 +611,15 @@ fn emit_record(
             let _ = writeln!(out, "        {OMIT_ABSENT}");
         } else if let Some(attribute) = default_attribute(&[&r.name], f) {
             let _ = writeln!(out, "        {attribute}");
-        } else if !r.strict && type_has_default(&f.ty) {
+        } else if !r.strict && (type_has_default(&f.ty) || types.newtypes.inner(&f.ty).is_some()) {
             // Lenient records let a field whose Rust type carries a
             // sensible Default be absent, so additively-added fields
             // round-trip old payloads: a missing key parses as the type's
             // default instead of rejecting the whole record. Strict
             // records require every field without an explicit `@default`
-            // (an absent `T?` is still `None`, see [`omits_absent`]).
+            // (an absent `T?` is still `None`, see [`omits_absent`]). A
+            // newtype decodes exactly as the primitive it wraps, absent
+            // included.
             out.push_str("        #[serde(default)]\n");
         }
         if let Some(adapter) = serde_bytes_adapter(&f.ty) {
@@ -524,7 +632,7 @@ fn emit_record(
     if secret {
         emit_redacted_debug(&name, &r.fields, out);
     }
-    emit_default_functions(&[&r.name], &r.fields, imports, own_types, "    ", out);
+    emit_default_functions(&[&r.name], &r.fields, types, "    ", out);
     if record_has_default(r) {
         let _ = writeln!(
             out,
@@ -592,11 +700,13 @@ fn default_attribute(owner: &[&str], field: &Field) -> Option<String> {
 fn emit_default_functions(
     owner: &[&str],
     fields: &[Field],
-    imports: &ImportMap,
-    own_types: &OwnTypeMap,
+    types: TypeScope<'_>,
     indent: &str,
     out: &mut String,
 ) {
+    let TypeScope {
+        imports, own_types, ..
+    } = types;
     for field in fields {
         if let Some(FieldDefault::Value(value)) = &field.default {
             let _ = writeln!(
@@ -604,7 +714,7 @@ fn emit_default_functions(
                 "{indent}#[doc(hidden)]\n{indent}fn {}() -> {} {{\n{indent}    {}\n{indent}}}\n",
                 default_function_name(owner, &field.name),
                 field_rust_type(field, imports, own_types),
-                field_literal_expression(value, field, imports, own_types)
+                field_literal_expression(value, field, types)
             );
         }
     }
@@ -628,37 +738,37 @@ fn field_rust_type(field: &Field, imports: &ImportMap, own_types: &OwnTypeMap) -
 }
 
 /// A Rust expression of [`field_rust_type`] for a validated default literal.
-fn field_literal_expression(
-    value: &Literal,
-    field: &Field,
-    imports: &ImportMap,
-    own_types: &OwnTypeMap,
-) -> String {
+fn field_literal_expression(value: &Literal, field: &Field, types: TypeScope<'_>) -> String {
     match (&field.ty, field.boxed) {
-        (ty, false) => literal_expression(value, ty, imports, own_types),
+        (ty, false) => literal_expression(value, ty, types),
         (TypeRef::Option(inner), true) => format!(
             "::core::option::Option::Some(::std::boxed::Box::new({}))",
-            literal_expression(value, inner, imports, own_types)
+            literal_expression(value, inner, types)
         ),
         (ty, true) => format!(
             "::std::boxed::Box::new({})",
-            literal_expression(value, ty, imports, own_types)
+            literal_expression(value, ty, types)
         ),
     }
 }
 
 /// A Rust expression of type `ty` for a validated default literal.
-fn literal_expression(
-    value: &Literal,
-    ty: &TypeRef,
-    imports: &ImportMap,
-    own_types: &OwnTypeMap,
-) -> String {
+fn literal_expression(value: &Literal, ty: &TypeRef, types: TypeScope<'_>) -> String {
+    let TypeScope {
+        imports, own_types, ..
+    } = types;
+    if let Some(inner) = types.newtypes.inner(ty) {
+        return format!(
+            "{}({})",
+            rust_type(ty, imports, own_types),
+            literal_expression(value, &TypeRef::Primitive(inner), types)
+        );
+    }
     match (value, ty) {
         (_, TypeRef::Option(inner)) => {
             format!(
                 "::core::option::Option::Some({})",
-                literal_expression(value, inner, imports, own_types)
+                literal_expression(value, inner, types)
             )
         }
         (Literal::String(text), TypeRef::Primitive(Primitive::Char)) => {
@@ -684,7 +794,7 @@ fn literal_expression(
             "::std::vec![{}]",
             items
                 .iter()
-                .map(|item| literal_expression(item, inner, imports, own_types))
+                .map(|item| literal_expression(item, inner, types))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -780,6 +890,113 @@ fn emit_flags(flags: &crate::ast::FlagsDef, out: &mut String) {
     );
 }
 
+/// Emit a `newtype` as a `#[serde(transparent)]` tuple struct: its wire
+/// form is exactly its inner type's. It derives what the inner type
+/// supports (`Copy` for scalars; `Eq`, `Ord` and `Hash` unless it is a
+/// float; no `Ord`/`Hash` for `json`), converts to and from the inner type,
+/// and displays as it.
+fn emit_newtype(newtype: &crate::ast::NewtypeDef, types: TypeScope<'_>, out: &mut String) {
+    let name = pascal_case(&newtype.name);
+    let inner = rust_type(&newtype.inner, types.imports, types.own_types);
+    let TypeRef::Primitive(primitive) = newtype.inner else {
+        // Validation admits primitives only.
+        let _ = writeln!(
+            out,
+            "    ::core::compile_error!(\"BPDL newtype `{}` must wrap a primitive\");",
+            newtype.name
+        );
+        return;
+    };
+    let copy = !matches!(
+        primitive,
+        Primitive::String | Primitive::Json | Primitive::Bytes
+    );
+    let float = matches!(primitive, Primitive::F32 | Primitive::F64);
+    let mut derives = vec!["Debug", "Clone"];
+    if copy {
+        derives.push("Copy");
+    }
+    derives.extend(["Default", "PartialEq"]);
+    if !float {
+        derives.push("Eq");
+    }
+    if primitive != Primitive::Json {
+        derives.push("PartialOrd");
+        if !float {
+            derives.extend(["Ord", "Hash"]);
+        }
+    }
+    derives.extend(["::serde::Serialize", "::serde::Deserialize"]);
+    emit_docs(&newtype.docs, "    ", out);
+    let _ = writeln!(
+        out,
+        "    #[derive({})]\n    #[serde(transparent)]\n    pub struct {name}(pub {inner});\n",
+        derives.join(", ")
+    );
+    let _ = writeln!(out, "    impl {name} {{");
+    if primitive == Primitive::String {
+        out.push_str(
+            "        /// Wrap a value.\n        #[must_use]\n        pub fn new(value: impl ::core::convert::Into<String>) -> Self { Self(value.into()) }\n",
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "        /// Wrap a value.\n        #[must_use]\n        pub const fn new(value: {inner}) -> Self {{ Self(value) }}"
+        );
+    }
+    if copy {
+        let _ = writeln!(
+            out,
+            "        /// The wrapped value.\n        #[must_use]\n        pub const fn get(self) -> {inner} {{ self.0 }}"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "        /// The wrapped value.\n        #[must_use]\n        pub const fn get(&self) -> &{inner} {{ &self.0 }}"
+        );
+        let _ = writeln!(
+            out,
+            "        /// Unwrap the value.\n        #[must_use]\n        pub fn into_inner(self) -> {inner} {{ self.0 }}"
+        );
+    }
+    if primitive == Primitive::String {
+        out.push_str(
+            "        /// The wrapped string.\n        #[must_use]\n        pub fn as_str(&self) -> &str { &self.0 }\n",
+        );
+    }
+    out.push_str("    }\n\n");
+    let _ = writeln!(
+        out,
+        "    impl ::core::convert::From<{inner}> for {name} {{\n        fn from(value: {inner}) -> Self {{ Self(value) }}\n    }}\n"
+    );
+    let _ = writeln!(
+        out,
+        "    impl ::core::convert::From<{name}> for {inner} {{\n        fn from(value: {name}) -> Self {{ value.0 }}\n    }}\n"
+    );
+    if primitive == Primitive::String {
+        let _ = writeln!(
+            out,
+            "    impl ::core::convert::From<&str> for {name} {{\n        fn from(value: &str) -> Self {{ Self(::std::string::String::from(value)) }}\n    }}\n"
+        );
+        let _ = writeln!(
+            out,
+            "    impl ::core::convert::AsRef<str> for {name} {{\n        fn as_ref(&self) -> &str {{ &self.0 }}\n    }}\n"
+        );
+        // `Eq`, `Ord` and `Hash` agree with `str`'s, so maps keyed by the
+        // newtype can be read with a `&str`.
+        let _ = writeln!(
+            out,
+            "    impl ::core::borrow::Borrow<str> for {name} {{\n        fn borrow(&self) -> &str {{ &self.0 }}\n    }}\n"
+        );
+    }
+    if primitive != Primitive::Bytes {
+        let _ = writeln!(
+            out,
+            "    impl ::core::fmt::Display for {name} {{\n        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {{ ::core::fmt::Display::fmt(&self.0, f) }}\n    }}\n"
+        );
+    }
+}
+
 /// Emit `///` documentation lines at `indent`.
 fn emit_docs(docs: &[String], indent: &str, out: &mut String) {
     for line in docs {
@@ -793,11 +1010,13 @@ fn emit_docs(docs: &[String], indent: &str, out: &mut String) {
 
 fn emit_variant(
     v: &VariantDef,
-    imports: &ImportMap,
-    own_types: &OwnTypeMap,
+    types: TypeScope<'_>,
     non_eq_types: &NonEqTypeSet,
     out: &mut String,
 ) {
+    let TypeScope {
+        imports, own_types, ..
+    } = types;
     let name = pascal_case(&v.name);
     let secret = v
         .cases
@@ -843,14 +1062,7 @@ fn emit_variant(
         emit_redacted_variant_debug(&name, &v.cases, out);
     }
     for c in &v.cases {
-        emit_default_functions(
-            &[&v.name, &c.name],
-            &c.payload,
-            imports,
-            own_types,
-            "    ",
-            out,
-        );
+        emit_default_functions(&[&v.name, &c.name], &c.payload, types, "    ", out);
     }
 
     if let Some(default_case) = v.cases.iter().find(|c| c.is_default) {
@@ -1122,6 +1334,7 @@ fn interface_service_kind(iface: &Interface) -> Option<&'static str> {
             | InterfaceItem::Variant(_)
             | InterfaceItem::Enum(_)
             | InterfaceItem::Flags(_)
+            | InterfaceItem::Newtype(_)
             | InterfaceItem::Resource(_) => {}
         }
     }
@@ -1416,6 +1629,7 @@ fn emit_transport_client(
             | InterfaceItem::Variant(_)
             | InterfaceItem::Enum(_)
             | InterfaceItem::Flags(_)
+            | InterfaceItem::Newtype(_)
             | InterfaceItem::Resource(_)
             | InterfaceItem::Events(_) => None,
         })

@@ -5,7 +5,7 @@
 //! `query`, `command`, `emits`, `events`, `list`, `map`, `result`, `unit`), identifiers, integer
 //! and string literals, `///` documentation lines, and punctuation
 //! (`{ } [ ] ( ) , ; : ? < > . = @ ->`). Newer constructs (`world`, `resource`,
-//! `flags`, `tuple`, `stream`, `future`, ...) are contextual identifiers so
+//! `flags`, `newtype`, `tuple`, `stream`, `future`, ...) are contextual identifiers so
 //! existing schemas may keep using those words as names.
 
 use crate::{Error, Span};

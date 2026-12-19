@@ -10,7 +10,10 @@
 //!   declared imports or same-schema interface names.
 //! - `own<R>` / `borrow<R>` name a resource, and `borrow<R>` appears only in
 //!   parameters (a borrow never outlives the call that lends it).
-//! - `map<K, V>` keys are one of the allowed primitives.
+//! - `map<K, V>` keys are one of the allowed primitives, or a newtype of
+//!   one.
+//! - A `newtype` wraps a primitive other than `bytes`. Its inner type can
+//!   never name another type, so newtypes form no cycles.
 //! - `@default` is used at most once per enum or variant.
 //! - An interface declares at most one `events <type>`.
 //! - Records/variants contain no direct structural cycles (cycles
@@ -138,6 +141,7 @@ pub fn validate_with_imports(
         imports,
         schema_type_names: schema_type_names(schema),
         schema_resources: schema_resource_names(schema),
+        schema_newtypes: schema_newtypes(schema),
     };
     for iface in &schema.interfaces {
         validate_interface(iface, &scope, &declared_capabilities)?;
@@ -195,8 +199,29 @@ pub(crate) const fn defined_type_name(item: &InterfaceItem) -> Option<&String> {
         InterfaceItem::Enum(e) => Some(&e.name),
         InterfaceItem::Flags(f) => Some(&f.name),
         InterfaceItem::Resource(r) => Some(&r.name),
+        InterfaceItem::Newtype(n) => Some(&n.name),
         InterfaceItem::Query(_) | InterfaceItem::Command(_) | InterfaceItem::Events(_) => None,
     }
+}
+
+/// Newtypes of `schema` by interface name, then type name.
+fn schema_newtypes(schema: &Schema) -> BTreeMap<String, BTreeMap<String, TypeRef>> {
+    schema
+        .interfaces
+        .iter()
+        .map(|iface| (iface.name.clone(), interface_newtypes(iface)))
+        .collect()
+}
+
+fn interface_newtypes(iface: &Interface) -> BTreeMap<String, TypeRef> {
+    iface
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            InterfaceItem::Newtype(n) => Some((n.name.clone(), n.inner.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 fn schema_type_names(schema: &Schema) -> BTreeMap<String, BTreeSet<String>> {
@@ -250,6 +275,7 @@ struct Scope<'a> {
     imports: &'a BTreeMap<String, Schema>,
     schema_type_names: BTreeMap<String, BTreeSet<String>>,
     schema_resources: BTreeMap<String, BTreeSet<String>>,
+    schema_newtypes: BTreeMap<String, BTreeMap<String, TypeRef>>,
 }
 
 /// Per-position type checking context.
@@ -391,6 +417,23 @@ fn collect_and_validate_names(iface: &Interface) -> Result<BTreeSet<String>, Err
         }
         match item {
             InterfaceItem::Record(_) => {}
+            InterfaceItem::Newtype(newtype) => match &newtype.inner {
+                TypeRef::Primitive(Primitive::Bytes) => {
+                    return Err(invalid(format!(
+                        "newtype `{}` wraps `bytes`; a byte buffer newtype has no transparent \
+                         byte-buffer encoding, so wrap `bytes` in a record instead",
+                        newtype.name
+                    )));
+                }
+                TypeRef::Primitive(_) => {}
+                _ => {
+                    return Err(invalid(format!(
+                        "newtype `{}` must wrap a primitive type (bool, integers, floats, \
+                         string, uuid, char, json)",
+                        newtype.name
+                    )));
+                }
+            },
             InterfaceItem::Variant(v) => validate_variant_cases(v)?,
             InterfaceItem::Enum(e) => validate_enum_cases(e)?,
             InterfaceItem::Flags(flags) => {
@@ -536,6 +579,7 @@ fn resolve_type_references(iface: &Interface, cx: TypeContext<'_>) -> Result<(),
                 }
             }
             InterfaceItem::Enum(_) | InterfaceItem::Flags(_) => {}
+            InterfaceItem::Newtype(newtype) => check_type(&newtype.inner, cx)?,
             InterfaceItem::Resource(resource) => {
                 for method in &resource.methods {
                     check_fields(&method.params, params)?;
@@ -610,7 +654,7 @@ fn check_type(ty: &TypeRef, cx: TypeContext<'_>) -> Result<(), Error> {
             },
         ),
         TypeRef::Map(key, value) => {
-            check_map_key(key, iface_name)?;
+            check_map_key(key, cx)?;
             check_type(key, cx)?;
             check_type(value, cx)
         }
@@ -668,9 +712,60 @@ fn names_resource(ty: &TypeRef, cx: TypeContext<'_>) -> bool {
     }
 }
 
+/// The inner type of the newtype `ty` names, if it names one. `Err(())`
+/// when `ty` names a type of an import whose schema was not supplied, so
+/// its shape is unknown here.
+fn resolve_newtype<'a>(ty: &TypeRef, cx: TypeContext<'a>) -> Result<Option<&'a TypeRef>, ()> {
+    match ty {
+        TypeRef::Named(name) => Ok(cx
+            .scope
+            .schema_newtypes
+            .get(cx.owner)
+            .and_then(|newtypes| newtypes.get(name))),
+        TypeRef::Qualified { alias, name } => {
+            if cx.scope.declared_aliases.contains(alias.as_str()) {
+                let imported = cx.scope.imports.get(alias).ok_or(())?;
+                Ok(imported.interfaces.iter().find_map(|iface| {
+                    iface.items.iter().find_map(|item| match item {
+                        InterfaceItem::Newtype(n) if n.name == *name => Some(&n.inner),
+                        _ => None,
+                    })
+                }))
+            } else {
+                Ok(cx
+                    .scope
+                    .schema_newtypes
+                    .get(alias)
+                    .and_then(|newtypes| newtypes.get(name)))
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Map keys must be one of the `Ord`-able primitives in
-/// [`crate::ast::Primitive::is_valid_map_key`].
-fn check_map_key(key: &TypeRef, iface_name: &str) -> Result<(), Error> {
+/// [`crate::ast::Primitive::is_valid_map_key`], or a newtype of one (its
+/// generated Rust type derives `Ord`).
+fn check_map_key(key: &TypeRef, cx: TypeContext<'_>) -> Result<(), Error> {
+    let iface_name = cx.owner;
+    if matches!(key, TypeRef::Named(_) | TypeRef::Qualified { .. }) {
+        return match resolve_newtype(key, cx) {
+            // An import compiled without its schema: the consuming build,
+            // which has it, decides.
+            Err(()) => Ok(()),
+            Ok(Some(inner)) => check_map_key(inner, cx).map_err(|_| {
+                invalid(format!(
+                    "map key newtype in interface `{iface_name}` wraps a type that is not a \
+                     valid map key; map keys must be one of: string, uuid, integer primitives, \
+                     or a newtype of one"
+                ))
+            }),
+            Ok(None) => Err(invalid(format!(
+                "map key must be a primitive type or a newtype of one in interface \
+                 `{iface_name}`; map keys must be one of: string, uuid, integer primitives"
+            ))),
+        };
+    }
     match key {
         TypeRef::Primitive(p) if p.is_valid_map_key() => Ok(()),
         TypeRef::Primitive(p) => Err(invalid(format!(
@@ -737,6 +832,7 @@ fn validate_stability_everywhere(schema: &Schema) -> Result<(), Error> {
                 InterfaceItem::Variant(v) => (&v.stability, &v.name),
                 InterfaceItem::Enum(e) => (&e.stability, &e.name),
                 InterfaceItem::Flags(f) => (&f.stability, &f.name),
+                InterfaceItem::Newtype(n) => (&n.stability, &n.name),
                 InterfaceItem::Resource(r) => {
                     for method in &r.methods {
                         check_stability(
@@ -1602,7 +1698,10 @@ fn validate_wire_attributes(
                 InterfaceItem::Query(op) | InterfaceItem::Command(op) => {
                     reject_field_attributes(&op.params, "operation parameters")?;
                 }
-                InterfaceItem::Enum(_) | InterfaceItem::Flags(_) | InterfaceItem::Events(_) => {}
+                InterfaceItem::Enum(_)
+                | InterfaceItem::Flags(_)
+                | InterfaceItem::Newtype(_)
+                | InterfaceItem::Events(_) => {}
             }
         }
     }
@@ -1721,7 +1820,8 @@ fn type_has_default(ty: &TypeRef, resolution: Resolution<'_>, iface: &Interface)
                     enumeration.cases.iter().any(|case| case.is_default)
                 }
                 InterfaceItem::Variant(variant) => variant.cases.iter().any(|case| case.is_default),
-                InterfaceItem::Flags(_) => true,
+                // Every primitive a newtype may wrap has a default.
+                InterfaceItem::Flags(_) | InterfaceItem::Newtype(_) => true,
                 _ => false,
             },
         },
@@ -1752,6 +1852,12 @@ fn literal_fits(
         };
         number <= max
     };
+    if matches!(ty, TypeRef::Named(_) | TypeRef::Qualified { .. })
+        && let Some((target, owner, InterfaceItem::Newtype(newtype))) =
+            resolution.resolve(iface, ty)
+    {
+        return literal_fits(value, &newtype.inner, target, owner);
+    }
     match (value, ty) {
         (_, TypeRef::Option(inner)) => literal_fits(value, inner, resolution, iface),
         (_, TypeRef::Primitive(Primitive::Json)) => {

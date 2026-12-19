@@ -224,6 +224,11 @@ pub enum TypeDefKind {
     Resource {
         methods: Vec<Method>,
     },
+    /// `newtype <name> = <inner>;`: a distinct named type carried on every
+    /// wire exactly as `inner`.
+    Newtype {
+        inner: Type,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1002,25 +1007,14 @@ impl Lowering<'_> {
                 name: resource.name.clone(),
                 docs: resource.docs.clone(),
                 stability: stability(&resource.stability),
-                kind: TypeDefKind::Resource {
-                    methods: resource
-                        .methods
-                        .iter()
-                        .map(|method| Method {
-                            name: method.name.clone(),
-                            kind: match method.kind {
-                                ResourceMethodKind::Constructor => MethodKind::Constructor,
-                                ResourceMethodKind::Query => MethodKind::Query,
-                                ResourceMethodKind::Command => MethodKind::Command,
-                                ResourceMethodKind::StaticQuery => MethodKind::StaticQuery,
-                                ResourceMethodKind::StaticCommand => MethodKind::StaticCommand,
-                            },
-                            params: self.fields(&method.params),
-                            result: method.returns.as_ref().map(|ty| self.ty(ty)),
-                            docs: method.docs.clone(),
-                            stability: stability(&method.stability),
-                        })
-                        .collect(),
+                kind: self.resource(resource),
+            }),
+            InterfaceItem::Newtype(newtype) => Item::Type(TypeDef {
+                name: newtype.name.clone(),
+                docs: newtype.docs.clone(),
+                stability: stability(&newtype.stability),
+                kind: TypeDefKind::Newtype {
+                    inner: self.ty(&newtype.inner),
                 },
             }),
             InterfaceItem::Query(op) => Item::Function(self.function(op, FunctionKind::Query)),
@@ -1034,6 +1028,29 @@ impl Lowering<'_> {
                 docs: events.docs.clone(),
                 stability: stability(&events.stability),
             }),
+        }
+    }
+
+    fn resource(&self, resource: &ast::ResourceDef) -> TypeDefKind {
+        TypeDefKind::Resource {
+            methods: resource
+                .methods
+                .iter()
+                .map(|method| Method {
+                    name: method.name.clone(),
+                    kind: match method.kind {
+                        ResourceMethodKind::Constructor => MethodKind::Constructor,
+                        ResourceMethodKind::Query => MethodKind::Query,
+                        ResourceMethodKind::Command => MethodKind::Command,
+                        ResourceMethodKind::StaticQuery => MethodKind::StaticQuery,
+                        ResourceMethodKind::StaticCommand => MethodKind::StaticCommand,
+                    },
+                    params: self.fields(&method.params),
+                    result: method.returns.as_ref().map(|ty| self.ty(ty)),
+                    docs: method.docs.clone(),
+                    stability: stability(&method.stability),
+                })
+                .collect(),
         }
     }
 

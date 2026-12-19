@@ -744,6 +744,16 @@ impl<'a> InterfaceLowering<'a> {
                 }
                 out.push_str("    }\n");
             }
+            TypeDefKind::Newtype { inner } => {
+                // WIT has no nominal wrapper: a type alias keeps the name
+                // and lowers to exactly the inner type, as the wire does.
+                out.push_str("    /// Newtype: a distinct named type in BPDL bindings.\n");
+                if mentions_json(inner) {
+                    out.push_str("    /// `json` values are carried as JSON text.\n");
+                }
+                let inner = self.ty(inner)?;
+                let _ = writeln!(out, "    type {name} = {inner};");
+            }
             TypeDefKind::Resource { methods } => {
                 if methods.is_empty() {
                     let _ = writeln!(out, "    resource {name};");

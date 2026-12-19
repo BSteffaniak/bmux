@@ -18,7 +18,8 @@
 //! (and read absent or `null`); `@tag`/`@content` variants use their
 //! internal or adjacent representation; `json` values cross as themselves;
 //! `@boxed` fields cross as their value (a `Box` is transparent to serde),
-//! so a schema never carries the flag. Whatever the generated type refuses,
+//! so a schema never carries the flag; a `newtype` crosses exactly as the
+//! primitive it wraps (the generated struct is `#[serde(transparent)]`). Whatever the generated type refuses,
 //! the bridge refuses.
 //!
 //! A schema is only trusted for an interface whose contract identity it
@@ -336,6 +337,10 @@ pub fn contract_closure<'a>(
                             .collect()
                     }
                     TypeDefKind::Enum { .. } | TypeDefKind::Flags { .. } => Vec::new(),
+                    TypeDefKind::Newtype { inner } => {
+                        pending.push((owner, target, inner));
+                        Vec::new()
+                    }
                 };
                 pending.extend(fields.into_iter().map(|field| (owner, target, &field.ty)));
             }
@@ -415,6 +420,9 @@ fn wire_kind(kind: &TypeDefKind) -> TypeDefKind {
                     ..flag.clone()
                 })
                 .collect(),
+        },
+        TypeDefKind::Newtype { inner } => TypeDefKind::Newtype {
+            inner: inner.clone(),
         },
         TypeDefKind::Resource { methods } => TypeDefKind::Resource {
             methods: methods
@@ -687,6 +695,34 @@ impl<'a> Bridge<'a> {
         Ok((Scope { package, iface }, def))
     }
 
+    /// `ty`, or the type it wraps when it names a newtype: a newtype crosses
+    /// every wire exactly as its inner type.
+    fn through_newtype<'t>(&self, scope: Scope<'a>, ty: &'t Type) -> Result<&'t Type>
+    where
+        'a: 't,
+    {
+        if let Type::Ref(reference) = ty {
+            let (_, def) = self.named(scope, reference)?;
+            if let TypeDefKind::Newtype { inner } = &def.kind {
+                return Ok(inner);
+            }
+        }
+        Ok(ty)
+    }
+
+    /// Whether `field` may be absent from a struct of `shape`: a lenient
+    /// record also fills a newtype field, as it does the primitive inside.
+    fn defaulted(&self, scope: Scope<'a>, shape: StructShape, field: &Field) -> bool {
+        shape.defaulted(field)
+            || (shape.fill == Fill::Lenient && self.names_newtype(scope, &field.ty))
+    }
+
+    fn names_newtype(&self, scope: Scope<'a>, ty: &Type) -> bool {
+        matches!(ty, Type::Ref(reference) if self
+            .named(scope, reference)
+            .is_ok_and(|(_, def)| matches!(def.kind, TypeDefKind::Newtype { .. })))
+    }
+
     // ── Defaults ──
 
     /// The value an absent field takes: the type's default.
@@ -761,6 +797,9 @@ impl<'a> Bridge<'a> {
                             .collect::<Result<_>>()?,
                     )),
                     TypeDefKind::Flags { .. } => Wire::U64(0),
+                    TypeDefKind::Newtype { inner: wrapped } => {
+                        self.type_default(inner, wrapped, false)?
+                    }
                     TypeDefKind::Resource { .. } => {
                         return Err(BridgeError::new("resources have no default"));
                     }
@@ -812,11 +851,18 @@ impl<'a> Bridge<'a> {
                 Wire::String(text.clone())
             }
             (Type::Primitive(Primitive::Bool), Literal::Bool(value)) => Wire::Bool(*value),
-            (Type::Ref(reference), Literal::Case(case)) => {
-                let (_, def) = self.named(scope, reference)?;
-                match &def.kind {
-                    TypeDefKind::Enum { .. } => Wire::UnitVariant(intern(&case_name(case))),
-                    TypeDefKind::Variant { tagging, .. } => unit_case(tagging.as_ref(), case),
+            (Type::Ref(reference), _) => {
+                let (inner, def) = self.named(scope, reference)?;
+                match (&def.kind, literal) {
+                    (TypeDefKind::Newtype { inner: wrapped }, _) => {
+                        self.literal(inner, wrapped, literal, false)?
+                    }
+                    (TypeDefKind::Enum { .. }, Literal::Case(case)) => {
+                        Wire::UnitVariant(intern(&case_name(case)))
+                    }
+                    (TypeDefKind::Variant { tagging, .. }, Literal::Case(case)) => {
+                        unit_case(tagging.as_ref(), case)
+                    }
                     _ => return Err(BridgeError::new("case default on a non-enum field")),
                 }
             }
@@ -900,7 +946,7 @@ impl<'a> Bridge<'a> {
                                 item,
                                 &join(path, key),
                             )?,
-                            None if shape.defaulted(field) || field.omits_absent() => {
+                            None if self.defaulted(scope, shape, field) || field.omits_absent() => {
                                 self.field_default(scope, field)?
                             }
                             None => {
@@ -955,7 +1001,7 @@ impl<'a> Bridge<'a> {
                         value,
                         &field_path,
                     )?,
-                    None if shape.defaulted(field) || field.omits_absent() => {
+                    None if self.defaulted(scope, shape, field) || field.omits_absent() => {
                         self.field_default(scope, field)?
                     }
                     None => {
@@ -1056,7 +1102,8 @@ impl<'a> Bridge<'a> {
                         .map(|(name, item)| {
                             let item_path = join(path, name);
                             Ok((
-                                map_key(key, name).map_err(|error| error.at(&item_path))?,
+                                map_key(self.through_newtype(scope, key)?, name)
+                                    .map_err(|error| error.at(&item_path))?,
                                 self.encode(scope, inner, false, item, &item_path)?,
                             ))
                         })
@@ -1163,6 +1210,7 @@ impl<'a> Bridge<'a> {
                 let _ = flags;
                 Ok(Wire::U64(unsigned(value, path)?))
             }
+            TypeDefKind::Newtype { inner } => self.encode(scope, inner, false, value, path),
             TypeDefKind::Variant {
                 cases,
                 strict,
@@ -1953,6 +2001,10 @@ impl<'de> DeserializeSeed<'de> for Named<'_, '_> {
             TypeDefKind::Flags { .. } => {
                 deserializer.deserialize_u64(PrimitiveVisitor(Primitive::U64))
             }
+            TypeDefKind::Newtype { inner } => self
+                .decode
+                .with(self.scope, inner, false)
+                .deserialize(deserializer),
             TypeDefKind::Variant {
                 cases,
                 strict,
@@ -2062,7 +2114,7 @@ impl StructVisitor<'_, '_> {
             if seen.contains(&key) || field.omits_absent() {
                 continue;
             }
-            let value = if self.shape.defaulted(field) {
+            let value = if self.decode.bridge.defaulted(self.scope, self.shape, field) {
                 self.decode
                     .bridge
                     .default_json(self.scope, field)

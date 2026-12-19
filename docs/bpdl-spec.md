@@ -52,13 +52,14 @@ annotation := "@" ident ( "(" ( ident | integer ) ")" )?
 
 interface  := "interface" ident "{" ( annotation* interface_item )* "}"
 interface_item
-           := record | variant | enum | flags | resource
+           := record | variant | enum | flags | resource | newtype
             | query | command | events
 
 record     := "record" ident "{" field_list? "}"
 variant    := "variant" ident "{" variant_case_list? "}"
 enum       := "enum" ident "{" enum_case_list? "}"
 flags      := "flags" ident "{" ident ( "," ident )* ","? "}"
+newtype    := "newtype" ident "=" type ";"
 resource   := "resource" ident "{" resource_method* "}"
 resource_method
            := "constructor" "(" param_list? ")" ";"
@@ -663,6 +664,45 @@ transparent `u64` bit set (flag *i* is bit *i* in declaration order, so at
 most 64 flags), with `empty`, `all`, `contains`, `union` and
 `from_bits_truncate`.
 
+### `newtype`
+
+A distinct named type around a primitive, so the compiler keeps one kind
+of id from being passed where another is expected:
+
+```bpdl
+/// Identifies one workflow run.
+newtype run-id = string;
+newtype task-id = u64;
+
+record run {
+    id: run-id,
+    by-task: map<task-id, run-id>,
+}
+```
+
+The inner type is any primitive except `bytes` (a byte buffer has no
+transparent byte-buffer encoding). Every wire carries a newtype exactly as
+its inner type, so replacing a `string` field with a `string` newtype keeps
+the bytes, JSON and stored data identical; a lenient record still lets the
+field be absent, and `@default`/`@default(literal)` take the inner type's
+default and literals. A newtype of a valid map key primitive is a valid
+map key. `newtype` is a contextual keyword, still usable as a name.
+
+Rust lowers it to a `#[serde(transparent)]` tuple struct with a public
+field (`pub struct RunId(pub String)`) deriving `Debug`, `Clone`,
+`Default`, `PartialEq`, serde, and, by inner type: `Copy` for everything
+but `string` and `json`; `Eq`, `Ord` and `Hash` except for floats (and no
+`Ord`/`Hash` for `json`). It has `new`, `get` (by value for `Copy`
+types, by reference otherwise), `into_inner` for non-`Copy` types,
+`From` both ways and `Display`; a `string` newtype's `new` takes any
+`impl Into<String>`, and it also has `as_str`,
+`From<&str>`, `AsRef<str>` and `Borrow<str>` (a map keyed by it reads with
+a `&str`). WIT lowers it to a type alias (`type run-id = string;`).
+
+A newtype is its own named type in contract identity (see below), so
+introducing one changes the interface's identity even though the wire does
+not change.
+
 ### `resource`
 
 A handle type with methods. Values of a resource type are handles:
@@ -921,7 +961,8 @@ why they extend v2 instead of requiring v3. So do wire attributes: a
 record or variant declaring `@strict`, `@tag`/`@content` or a field
 `@default` is hashed under its own item tag (attributed record 9,
 attributed variant 10) with the attributes, a variant with a value case
-under item tag 11 (each case's payload marked as fields or a value), and
+under item tag 11 (each case's payload marked as fields or a value), a
+`newtype` under item tag 12 (its name, then its inner type), and
 `json` and `u128` are the primitive keywords `json` and `u128`. A type without
 attributes keeps its exact bytes, so only
 interfaces that reach an attributed type change identity, and every
@@ -931,6 +972,15 @@ tag name) is a new identity. `@major`, `@access`, field `@secret` and
 documentation and stability gates are not identity-bearing. Ambiguous or
 unresolved imported
 names produce empty evidence, never a guess.
+
+A newtype hashes as a named definition reached through a reference, not
+as its inner type. Identity names a contract's types, not only its bytes
+(record names are not on the wire either, yet renaming a record is a new
+identity), and the generated Rust of `id: run-id` differs from `id:
+string`: a caller compiled against one does not type-check against the
+other. So introducing a newtype, renaming one or changing its inner type
+is a new identity, while existing contracts, which contain no newtypes,
+keep theirs.
 
 Contract evolution is exact identity plus multi-version adapters: a wire
 change is a new `@interface-version`, and providers serve each version
@@ -944,7 +994,8 @@ interfaces use their version as their major; everything else is major 1.
 
 `bmux_plugin_schema::wit::emit` lowers a package to WIT
 (`plugin a.b version N` becomes `package a:b@N.0.0`). Records, enums,
-flags and resources map directly; variant case payloads become
+flags and resources map directly; a `newtype` becomes a type alias of its
+inner type; variant case payloads become
 `<variant>-<case>` records and value cases keep their type (`dot(point)`);
 `uuid` and `u128` become `tuple<u64, u64>`
 (WIT has no 128-bit integer), `bytes`
@@ -1133,7 +1184,8 @@ writes `codegen_rust::emit`'s text and `include!`s it (where rustc reports
 lints a macro expansion hides).
 
 `codegen_rust::emit_types(schema, imports)` emits only the data types
-(records, variants, enums and flags, with their serde, `Default` and redacted
+(records, variants, enums, flags and newtypes, with their serde, `Default` and
+redacted
 `Debug` code) and the interface identity, in the same per-interface modules,
 and none of the other items above. The identity is every plain constant of
 the full emission: the `capabilities` module, and in each interface module
@@ -1209,7 +1261,10 @@ Only the single-schema form is supported; imports require `schema!`.
   `@capability`, at least one query or command, and no streaming operation.
   A world providing it names the capability; no world may `require` it.
 - `map<K, _>` keys must be one of `string`, `uuid`, or an integer
-  primitive (`u8`…`u64`, `u128`, `i8`…`i64`).
+  primitive (`u8`…`u64`, `u128`, `i8`…`i64`), or a newtype of one.
+- A `newtype` wraps a primitive other than `bytes`, and takes no
+  annotations but documentation and stability gates. Its inner type
+  names no other type, so newtypes form no cycles.
 - `record`/`variant` types must be acyclic in their required fields.
   Cycles through `T?`, `list<T>`, or `map<_, T>` *value* position are
   allowed because the generated Rust compiles; direct `T` fields

@@ -23,7 +23,7 @@
 //!   reachable definition is hashed as its own one-item package record.
 //! - item tags: record 0, variant 1, enum 2, query 3 (`@reentrant` query
 //!   6), command 4, events 5, flags 7, resource 8, attributed record 9,
-//!   attributed variant 10, variant with value cases 11.
+//!   attributed variant 10, variant with value cases 11, newtype 12.
 //! - a record or variant with no wire attributes (no `@strict`, no variant
 //!   `@tag`, no field `@default`) keeps tag 0 or 1 and its exact earlier
 //!   bytes. Otherwise it is hashed as tag 9 (`name`, strict flag, attributed
@@ -37,6 +37,14 @@
 //!   tag 11: `name`, strict flag, tagging, then each case as `name`, default
 //!   flag and its payload: attributed fields 0 + fields (empty for a unit
 //!   case), or value 1 + type.
+//! - a newtype is hashed as tag 12: `name`, then its inner type. It is a
+//!   named definition like any other, reached through a reference, so a
+//!   field typed `run-id` hashes differently from one typed `string` even
+//!   though both carry the same wire bytes: renaming a newtype, or replacing
+//!   a primitive with one, changes contract identity exactly as renaming a
+//!   record does. The identity names the contract's types, not only its
+//!   bytes, so two contracts whose generated Rust types differ never share
+//!   one.
 //! - the `json` primitive is primitive 0 + keyword `json`, a keyword no
 //!   earlier schema could spell.
 //! - type tags: primitive 0 + keyword, local reference 1 + name, scoped
@@ -349,6 +357,11 @@ fn type_def(out: &mut Vec<u8>, def: &TypeDef) {
                 text(out, &flag.name);
             }
         }
+        TypeDefKind::Newtype { inner } => {
+            out.push(12);
+            text(out, &def.name);
+            ty(out, inner);
+        }
         TypeDefKind::Resource { methods } => {
             out.push(8);
             text(out, &def.name);
@@ -490,6 +503,7 @@ impl<'a> WireClosure<'a> {
                     Some(())
                 }
                 TypeDefKind::Enum { .. } | TypeDefKind::Flags { .. } => Some(()),
+                TypeDefKind::Newtype { inner } => self.types(package, iface, inner),
                 TypeDefKind::Resource { methods } => {
                     for method in methods {
                         self.fields(package, iface, &method.params)?;
