@@ -4,6 +4,13 @@
 //! * [`bidi`]: the Unicode Bidirectional Algorithm (UAX #9).
 //! * [`word`] and [`dictionary`]: word boundaries (UAX #29) with dictionary-based segmentation
 //!   for Thai, Lao, Khmer and Myanmar.
+//! * [`linebreak`]: line breaking (UAX #14) with CSS `line-break`, `word-break` and `hyphens`.
+//! * [`case`] and [`whitespace`]: CSS `text-transform` (full case mapping) and white space
+//!   processing; [`mapped`] keeps output offsets mapped to the source text.
+//! * [`font`], [`shape`] and [`itemize`]: the font boundary ([`font::ShapingFont`],
+//!   [`font::FontProvider`]), a basic shaper and run itemization.
+//! * [`layout`]: CSS inline layout of a paragraph into line boxes, in CSS px or snapped to
+//!   terminal cells.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -16,4 +23,5 @@ pub mod linebreak;
 pub mod mapped;
 pub mod props;
 mod tables;
+pub mod whitespace;
 pub mod word;
