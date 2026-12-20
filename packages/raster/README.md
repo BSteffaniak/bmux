@@ -40,6 +40,9 @@ against ImageMagick and giflib.
 - `composite`: premultiplied RGBA8 `Pixmap`, solid or shader `Paint`, clip
   masks, the Porter-Duff operators and the separable and non-separable blend
   modes of Compositing and Blending Level 1 (`fill_path`, `fill_mask`).
+- `gradient`: linear and two-point conical (radial) gradient shaders with pad /
+  reflect / repeat spread, interpolated in straight sRGB through a colour
+  table, for `Paint::Shader` (used by `bmux_svg`).
 
-Gradients as paints and hinting are left to the callers (`bmux_canvas`
-evaluates gradients and patterns as shaders).
+Hinting is left to the callers (`bmux_canvas` evaluates its own gradients and
+patterns as shaders).

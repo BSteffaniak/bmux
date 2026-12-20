@@ -7,6 +7,7 @@
 //! - [`stroke`]: a path to path stroker (joins, caps, miter limit, dashes).
 //! - [`composite`]: premultiplied RGBA8 pixmaps, solid and shader paints, clip masks and the
 //!   Porter-Duff operators.
+//! - [`gradient`]: linear and two-point conical gradient shaders with spread methods.
 
 /// A point in font units or pixels.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -369,8 +370,10 @@ impl PathSink for Path {
 
 pub mod composite;
 pub mod fill;
+pub mod gradient;
 pub mod stroke;
 
 pub use composite::{BlendMode, Paint, Pixmap};
 pub use fill::{FillRule, Mask, rasterize, rasterize_in};
+pub use gradient::{Gradient, GradientShape, GradientStop, Spread};
 pub use stroke::{LineCap, LineJoin, Stroke, stroke};
