@@ -12,6 +12,7 @@ bmux_attach_image_protocol = { path = "../packages/attach-image-protocol" }
 bmux_attach_layout_protocol = { path = "../packages/attach-layout-protocol" }
 bmux_codec = { path = "../packages/codec" }
 bmux_gif = { path = "../packages/gif" }
+bmux_html_parser = { path = "../packages/html-parser" }
 bmux_image = { path = "../packages/image" }
 bmux_ipc = { path = "../packages/ipc" }
 bmux_keyboard = { path = "../packages/keyboard" }
@@ -37,6 +38,7 @@ bmux_attach_image_protocol = { workspace = true }
 bmux_attach_layout_protocol = { workspace = true }
 bmux_codec = { workspace = true }
 bmux_gif = { workspace = true }
+bmux_html_parser = { workspace = true }
 bmux_image = { workspace = true, features = ["sixel", "kitty", "iterm2"] }
 bmux_ipc = { workspace = true }
 bmux_keyboard = { workspace = true, features = ["csi-u"] }
@@ -107,6 +109,13 @@ bench = false
 [[bin]]
 name = "gif_round_trip"
 path = "fuzz_targets/gif_round_trip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html_parser"
+path = "fuzz_targets/html_parser.rs"
 test = false
 doc = false
 bench = false

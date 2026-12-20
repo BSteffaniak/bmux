@@ -159,6 +159,8 @@ fn prescan_meta(bytes: &[u8]) -> Prescan {
 
 /// The attributes of a `<meta>` tag. `None` when the bytes ran out, `Some(None)` when the tag
 /// declared no usable encoding.
+// `None`: the bytes ran out; `Some(None)`: the tag declared no usable encoding.
+#[allow(clippy::option_option)]
 fn meta_attributes(cursor: &mut Cursor<'_>) -> Option<Option<Encoding>> {
     let mut seen: Vec<Vec<u8>> = Vec::new();
     let mut got_pragma = false;
@@ -203,7 +205,8 @@ fn meta_attributes(cursor: &mut Cursor<'_>) -> Option<Option<Encoding>> {
 }
 
 /// *Get an attribute*. `None` when the bytes ran out, `Some(None)` when there is no attribute.
-#[allow(clippy::type_complexity)] // (name, value) pairs nested in the two failure modes.
+// `None`: the bytes ran out (the prescan aborts); `Some(None)`: no attribute.
+#[allow(clippy::type_complexity, clippy::option_option)]
 fn get_attribute(cursor: &mut Cursor<'_>) -> Option<Option<(Vec<u8>, Vec<u8>)>> {
     loop {
         let byte = cursor.byte()?;
@@ -217,7 +220,7 @@ fn get_attribute(cursor: &mut Cursor<'_>) -> Option<Option<(Vec<u8>, Vec<u8>)>> 
         return Some(None);
     }
     let mut name = Vec::new();
-    let mut value = Vec::new();
+    let value = Vec::new();
     loop {
         let byte = cursor.byte()?;
         match byte {
@@ -244,11 +247,10 @@ fn get_attribute(cursor: &mut Cursor<'_>) -> Option<Option<(Vec<u8>, Vec<u8>)>> 
         return Some(Some((name, value)));
     }
     cursor.position += 1;
-    let _ = &mut value;
     attribute_value(cursor, name, Vec::new())
 }
 
-#[allow(clippy::type_complexity)] // See `get_attribute`.
+#[allow(clippy::type_complexity, clippy::option_option)] // See `get_attribute`.
 fn attribute_value(
     cursor: &mut Cursor<'_>,
     name: Vec<u8>,

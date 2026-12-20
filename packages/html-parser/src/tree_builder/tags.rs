@@ -245,7 +245,7 @@ pub fn adjust_svg_attributes(attrs: &mut [Attribute]) {
     }
 }
 
-/// *Adjust MathML attributes*.
+/// *Adjust `MathML` attributes*.
 pub fn adjust_mathml_attributes(attrs: &mut [Attribute]) {
     for attr in attrs {
         if attr.name.prefix.is_none() && attr.name.local == "definitionurl" {

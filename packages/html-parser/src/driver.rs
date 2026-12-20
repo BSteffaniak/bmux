@@ -42,6 +42,14 @@ impl Default for ParseOpts {
     }
 }
 
+/// The encoding sniffing inputs from [`ParseOpts`].
+#[derive(Debug, Clone, Copy)]
+struct Sniffing {
+    transport: Option<Encoding>,
+    default: Encoding,
+    prescan_bytes: usize,
+}
+
 /// Where parsing stands after feeding input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseStatus<H> {
@@ -74,8 +82,20 @@ impl<S: TreeSink> Parser<S> {
     /// A parser for a whole document.
     #[must_use]
     pub fn new(sink: S, opts: ParseOpts) -> Self {
-        let builder = TreeBuilder::new(sink, opts.tree_builder.clone());
-        Self::with_builder(builder, opts.tokenizer.clone(), &opts)
+        let ParseOpts {
+            tokenizer,
+            tree_builder,
+            transport_encoding,
+            default_encoding,
+            prescan_bytes,
+        } = opts;
+        let builder = TreeBuilder::new(sink, tree_builder);
+        let sniffing = Sniffing {
+            transport: transport_encoding,
+            default: default_encoding,
+            prescan_bytes,
+        };
+        Self::with_builder(builder, tokenizer, sniffing)
     }
 
     /// A parser for the HTML fragment parsing algorithm (`innerHTML`), with `context` as the
@@ -89,31 +109,42 @@ impl<S: TreeSink> Parser<S> {
         form: Option<S::Handle>,
         opts: ParseOpts,
     ) -> Self {
-        let (builder, state) = TreeBuilder::new_for_fragment(
-            sink,
-            context,
-            context_attrs,
-            form,
-            opts.tree_builder.clone(),
-        );
-        let mut tokenizer_opts = opts.tokenizer.clone();
-        tokenizer_opts.initial_state = state;
-        Self::with_builder(builder, tokenizer_opts, &opts)
+        let ParseOpts {
+            mut tokenizer,
+            tree_builder,
+            transport_encoding,
+            default_encoding,
+            prescan_bytes,
+        } = opts;
+        let (builder, state) =
+            TreeBuilder::new_for_fragment(sink, context, context_attrs, form, tree_builder);
+        tokenizer.initial_state = state;
+        let sniffing = Sniffing {
+            transport: transport_encoding,
+            default: default_encoding,
+            prescan_bytes,
+        };
+        Self::with_builder(builder, tokenizer, sniffing)
     }
 
-    fn with_builder(builder: TreeBuilder<S>, tokenizer: TokenizerOpts, opts: &ParseOpts) -> Self {
+    fn with_builder(builder: TreeBuilder<S>, tokenizer: TokenizerOpts, sniffing: Sniffing) -> Self {
+        let Sniffing {
+            transport: transport_encoding,
+            default: default_encoding,
+            prescan_bytes,
+        } = sniffing;
         Self {
             tokenizer: Tokenizer::new(builder, tokenizer),
             decoder: None,
-            encoding: opts.default_encoding,
+            encoding: default_encoding,
             confidence: Confidence::Tentative,
             reparse: None,
             bytes: Vec::new(),
             bytes_start: 0,
             finished: false,
-            transport: opts.transport_encoding,
-            default_encoding: opts.default_encoding,
-            prescan_bytes: opts.prescan_bytes,
+            transport: transport_encoding,
+            default_encoding,
+            prescan_bytes,
             decoded: String::new(),
         }
     }
@@ -247,7 +278,20 @@ impl<S: TreeSink> Parser<S> {
             };
             let available = self.bytes.len() - self.bytes_start;
             if available > 0 {
-                let take = available.min(DECODE_SLICE);
+                let mut take = available.min(DECODE_SLICE);
+                if self.confidence == Confidence::Tentative
+                    && decoder.ascii_only()
+                    && self.encoding.is_ascii_compatible()
+                {
+                    // Tokenize the ASCII prefix before decoding any other byte, so a `<meta>`
+                    // in it can still switch decoders without a reparse.
+                    let window = &self.bytes[self.bytes_start..self.bytes_start + take];
+                    if let Some(ascii) = window.iter().position(|b| !b.is_ascii())
+                        && ascii > 0
+                    {
+                        take = ascii;
+                    }
+                }
                 let slice = &self.bytes[self.bytes_start..self.bytes_start + take];
                 self.decoded.clear();
                 let last = self.finished && take == available;
@@ -325,6 +369,10 @@ pub fn parse_document_str<S: TreeSink>(sink: S, html: &str, opts: ParseOpts) -> 
 
 /// Parse a fragment in the context of `context`. Returns the sink and the `html` element
 /// whose children are the fragment.
+///
+/// # Panics
+///
+/// Never: a fragment parser always has a root element.
 #[must_use]
 pub fn parse_fragment<S: TreeSink>(
     sink: S,

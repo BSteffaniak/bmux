@@ -63,7 +63,7 @@ pub struct TreeBuilderOpts {
 #[derive(Debug, Clone)]
 struct NodeInfo {
     name: QualName,
-    /// An HTML integration point (SVG `foreignObject` / `desc` / `title`, or MathML
+    /// An HTML integration point (SVG `foreignObject` / `desc` / `title`, or `MathML`
     /// `annotation-xml` with an HTML `encoding`).
     html_integration_point: bool,
 }
@@ -168,6 +168,8 @@ fn empty_tag(name: &str) -> Tag {
 }
 
 /// The HTML tree builder.
+// The flags are the standard's parser state flags (frameset-ok, foster parenting, ...).
+#[allow(clippy::struct_excessive_bools)]
 pub struct TreeBuilder<S: TreeSink> {
     /// The tree sink.
     pub sink: S,
@@ -855,10 +857,10 @@ impl<S: TreeSink> TreeBuilder<S> {
             _ => None,
         };
         let chars = matches!(tok, Tok::Chars(_) | Tok::Null);
-        if node.is_mathml_text_integration_point() {
-            if start_tag.is_some_and(|name| name != "mglyph" && name != "malignmark") || chars {
-                return true;
-            }
+        if node.is_mathml_text_integration_point()
+            && (start_tag.is_some_and(|name| name != "mglyph" && name != "malignmark") || chars)
+        {
+            return true;
         }
         if node.name.ns == Namespace::MathMl
             && node.name.local == "annotation-xml"
@@ -1836,6 +1838,7 @@ impl<S: TreeSink> TreeBuilder<S> {
     }
 
     /// The adoption agency algorithm.
+    #[allow(clippy::too_many_lines)] // Follows the standard's numbered steps in one place.
     fn adoption_agency(&mut self, subject: &str) {
         if self.current_is(subject) {
             let current = self.current_handle();
@@ -1873,7 +1876,7 @@ impl<S: TreeSink> TreeBuilder<S> {
             if fe_open != self.open.len() - 1 {
                 self.err("adoption-agency-not-current");
             }
-            let Some(fb_open) =
+            let Some(furthest_index) =
                 (fe_open + 1..self.open.len()).find(|&index| self.open[index].info.is_special())
             else {
                 while self.open.len() > fe_open {
@@ -1882,11 +1885,11 @@ impl<S: TreeSink> TreeBuilder<S> {
                 self.active.remove(fe_active);
                 return;
             };
-            let furthest_block = self.open[fb_open].handle.clone();
+            let furthest_block = self.open[furthest_index].handle.clone();
             let common_ancestor = fe_open - 1;
             let mut bookmark = fe_active;
             let mut bookmark_moved = false;
-            let mut node_index = fb_open;
+            let mut node_index = furthest_index;
             let mut last_node = furthest_block.clone();
             let mut inner = 0;
             loop {
@@ -2004,6 +2007,7 @@ impl<S: TreeSink> TreeBuilder<S> {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One arm per token rule in the standard.
     fn in_table<'a>(&mut self, tok: Tok<'a>) -> Res<'a> {
         match tok {
             Tok::Chars(_) | Tok::Null
@@ -2798,6 +2802,7 @@ impl<S: TreeSink> TreeBuilder<S> {
     }
 
     /// The rules for parsing tokens in foreign content.
+    #[allow(clippy::too_many_lines)] // One arm per token rule in the standard.
     fn foreign<'a>(&mut self, tok: Tok<'a>) -> Res<'a> {
         match tok {
             Tok::Null => {
@@ -2998,14 +3003,9 @@ impl<S: TreeSink> TokenSink for TreeBuilder<S> {
             Token::Eof => Tok::Eof,
         };
         self.process(tok);
-        if matches!(self.mode, InsertionMode::InTableText) {
-            // Keep coalescing table text across tokens.
-        }
         if self.pause {
+            // A script end tag never also switches the tokenizer state.
             self.pause = false;
-            if let Some(state) = self.next_state.take() {
-                return SinkResult::SwitchTo(state);
-            }
             return SinkResult::Pause;
         }
         self.next_state

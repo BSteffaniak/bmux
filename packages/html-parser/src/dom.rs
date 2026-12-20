@@ -2,6 +2,7 @@
 //! serialization.
 
 use std::fmt::Write as _;
+use std::num::NonZeroU32;
 
 use crate::serialize::{SerializeNode, SerializeTree};
 use crate::sink::{ElementFlags, TreeSink};
@@ -9,11 +10,18 @@ use crate::types::{Attribute, Namespace, ParseError, QualName, QuirksMode};
 
 /// A node index in a [`Dom`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NodeId(pub u32);
+pub struct NodeId(NonZeroU32);
 
 impl NodeId {
-    const fn index(self) -> usize {
-        self.0 as usize
+    /// The node's index in the arena (the document is 0).
+    #[must_use]
+    pub const fn index(self) -> usize {
+        (self.0.get() - 1) as usize
+    }
+
+    fn from_index(index: usize) -> Self {
+        let raw = u32::try_from(index + 1).expect("fewer than 2^32 nodes");
+        Self(NonZeroU32::new(raw).expect("index + 1 is nonzero"))
     }
 }
 
@@ -117,8 +125,8 @@ impl Dom {
 
     /// The document node.
     #[must_use]
-    pub const fn root(&self) -> NodeId {
-        NodeId(0)
+    pub fn root(&self) -> NodeId {
+        NodeId::from_index(0)
     }
 
     /// A node.
@@ -150,7 +158,7 @@ impl Dom {
     }
 
     fn push(&mut self, data: NodeData) -> NodeId {
-        let id = NodeId(u32::try_from(self.nodes.len()).expect("fewer than 2^32 nodes"));
+        let id = NodeId::from_index(self.nodes.len());
         self.nodes.push(Node {
             data,
             parent: None,
@@ -184,9 +192,10 @@ impl Dom {
 
     fn attach(&mut self, parent: NodeId, before: Option<NodeId>, child: NodeId) {
         self.detach(child);
-        let prev = before.map_or(self.nodes[parent.index()].last_child, |before| {
-            self.nodes[before.index()].prev_sibling
-        });
+        let prev = before.map_or_else(
+            || self.nodes[parent.index()].last_child,
+            |before| self.nodes[before.index()].prev_sibling,
+        );
         {
             let node = &mut self.nodes[child.index()];
             node.parent = Some(parent);
@@ -329,9 +338,10 @@ impl TreeSink for Dom {
     }
 
     fn insert_text(&mut self, parent: &NodeId, before: Option<&NodeId>, text: &str) {
-        let prev = before.map_or(self.node(*parent).last_child, |before| {
-            self.node(*before).prev_sibling
-        });
+        let prev = before.map_or_else(
+            || self.node(*parent).last_child,
+            |before| self.node(*before).prev_sibling,
+        );
         if let Some(prev) = prev
             && let NodeData::Text(existing) = &mut self.nodes[prev.index()].data
         {
@@ -440,7 +450,7 @@ impl Dom {
     }
 
     fn descendants(&self, id: NodeId, out: &mut Vec<NodeId>) {
-        for child in self.children(id).collect::<Vec<_>>() {
+        for child in self.children(id) {
             out.push(child);
             self.descendants(child, out);
         }
@@ -505,7 +515,9 @@ impl Dom {
             self.detach(child);
         }
         for &source in sources {
-            for child in self.children(source).collect::<Vec<_>>() {
+            let mut next = self.node(source).first_child;
+            while let Some(child) = next {
+                next = self.node(child).next_sibling;
                 let copy = self.clone_subtree(child);
                 self.attach(target, None, copy);
             }
@@ -526,7 +538,9 @@ impl Dom {
                             ..ElementFlags::default()
                         },
                     );
-                    for child in self.children(id).collect::<Vec<_>>() {
+                    let mut next = self.node(id).first_child;
+                    while let Some(child) = next {
+                        next = self.node(child).next_sibling;
                         let child_copy = self.clone_subtree(child);
                         self.attach(copy, None, child_copy);
                     }
@@ -563,7 +577,7 @@ impl SerializeTree for Dom {
             } => *contents,
             _ => node,
         };
-        Dom::children(self, node).collect()
+        Self::children(self, node).collect()
     }
 
     fn parent(&self, node: NodeId) -> Option<NodeId> {

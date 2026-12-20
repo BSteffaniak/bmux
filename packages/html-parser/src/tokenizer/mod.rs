@@ -303,6 +303,9 @@ const fn needs_input_check(byte: u8) -> bool {
 }
 
 /// The HTML tokenizer.
+// The flags mirror the standard's tokenizer state (EOF, reconsume, ...); folding them into an
+// enum would obscure that correspondence.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Tokenizer<S> {
     /// The token sink.
     pub sink: S,
@@ -546,7 +549,7 @@ impl<S: TokenSink> Tokenizer<S> {
             self.pos += ch.len_utf8();
             self.cur_char = Some(ch);
             if self.exact_errors
-                && (byte < 0x20 || byte >= 0x7F)
+                && !(0x20..0x7F).contains(&byte)
                 && self.cur_start >= self.checked_until
             {
                 self.check_input_char(ch);
@@ -624,7 +627,7 @@ impl<S: TokenSink> Tokenizer<S> {
         self.text.clear();
     }
 
-    fn apply(&mut self, result: SinkResult) -> Step {
+    const fn apply(&mut self, result: SinkResult) -> Step {
         match result {
             SinkResult::Continue => Step::Continue,
             SinkResult::SwitchTo(state) => {
@@ -836,6 +839,8 @@ impl<S: TokenSink> Tokenizer<S> {
 
     #[allow(clippy::too_many_lines)] // One arm per tokenizer state, as in the standard.
     #[allow(clippy::cognitive_complexity)]
+    // States with one interesting character keep the standard's "consume, then switch" shape.
+    #[allow(clippy::single_match_else)]
     fn step(&mut self) -> Step {
         macro_rules! get {
             () => {

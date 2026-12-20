@@ -1,6 +1,7 @@
 //! Names, attributes, document modes and parse errors shared by the tokenizer, the tree
 //! builder and tree sinks.
 
+use std::borrow::Cow;
 use std::fmt;
 
 /// A namespace an element or attribute can be in.
@@ -38,19 +39,290 @@ impl Namespace {
     }
 }
 
+/// An element's local name. Names the parser knows (the HTML, SVG and `MathML` elements the
+/// standard mentions, and other common ones) are static strings, so creating those elements
+/// allocates no name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LocalName(Cow<'static, str>);
+
+impl LocalName {
+    /// The name as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for LocalName {
+    fn from(name: &str) -> Self {
+        static_name(name).map_or_else(
+            || Self(Cow::Owned(name.to_string())),
+            |known| Self(Cow::Borrowed(known)),
+        )
+    }
+}
+
+impl From<String> for LocalName {
+    fn from(name: String) -> Self {
+        static_name(&name).map_or(Self(Cow::Owned(name)), |known| Self(Cow::Borrowed(known)))
+    }
+}
+
+impl std::ops::Deref for LocalName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<str> for LocalName {
+    fn eq(&self, other: &str) -> bool {
+        *self.0 == *other
+    }
+}
+
+impl PartialEq<&str> for LocalName {
+    fn eq(&self, other: &&str) -> bool {
+        *self.0 == **other
+    }
+}
+
+impl fmt::Display for LocalName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Well-known element names, sorted bytewise.
+const NAMES: &[&str] = &[
+    "a",
+    "abbr",
+    "address",
+    "altGlyph",
+    "altGlyphDef",
+    "altGlyphItem",
+    "animate",
+    "animateColor",
+    "animateMotion",
+    "animateTransform",
+    "annotation-xml",
+    "applet",
+    "area",
+    "article",
+    "aside",
+    "audio",
+    "b",
+    "base",
+    "basefont",
+    "bdi",
+    "bdo",
+    "bgsound",
+    "big",
+    "blockquote",
+    "body",
+    "br",
+    "button",
+    "canvas",
+    "caption",
+    "center",
+    "circle",
+    "cite",
+    "clipPath",
+    "code",
+    "col",
+    "colgroup",
+    "data",
+    "datalist",
+    "dd",
+    "defs",
+    "del",
+    "desc",
+    "details",
+    "dfn",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "ellipse",
+    "em",
+    "embed",
+    "feBlend",
+    "feColorMatrix",
+    "feComponentTransfer",
+    "feComposite",
+    "feConvolveMatrix",
+    "feDiffuseLighting",
+    "feDisplacementMap",
+    "feDistantLight",
+    "feDropShadow",
+    "feFlood",
+    "feFuncA",
+    "feFuncB",
+    "feFuncG",
+    "feFuncR",
+    "feGaussianBlur",
+    "feImage",
+    "feMerge",
+    "feMergeNode",
+    "feMorphology",
+    "feOffset",
+    "fePointLight",
+    "feSpecularLighting",
+    "feSpotLight",
+    "feTile",
+    "feTurbulence",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "filter",
+    "font",
+    "footer",
+    "foreignObject",
+    "form",
+    "frame",
+    "frameset",
+    "g",
+    "glyphRef",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hgroup",
+    "hr",
+    "html",
+    "i",
+    "iframe",
+    "image",
+    "img",
+    "input",
+    "ins",
+    "kbd",
+    "keygen",
+    "label",
+    "legend",
+    "li",
+    "line",
+    "linearGradient",
+    "link",
+    "listing",
+    "main",
+    "malignmark",
+    "map",
+    "mark",
+    "marker",
+    "marquee",
+    "mask",
+    "math",
+    "menu",
+    "meta",
+    "meter",
+    "mfenced",
+    "mglyph",
+    "mi",
+    "mn",
+    "mo",
+    "ms",
+    "mtext",
+    "nav",
+    "nobr",
+    "noembed",
+    "noframes",
+    "noscript",
+    "object",
+    "ol",
+    "optgroup",
+    "option",
+    "output",
+    "p",
+    "param",
+    "path",
+    "pattern",
+    "picture",
+    "plaintext",
+    "polygon",
+    "polyline",
+    "pre",
+    "progress",
+    "q",
+    "radialGradient",
+    "rb",
+    "rect",
+    "rp",
+    "rt",
+    "rtc",
+    "ruby",
+    "s",
+    "samp",
+    "script",
+    "search",
+    "section",
+    "select",
+    "selectedcontent",
+    "slot",
+    "small",
+    "source",
+    "span",
+    "stop",
+    "strike",
+    "strong",
+    "style",
+    "sub",
+    "summary",
+    "sup",
+    "svg",
+    "symbol",
+    "table",
+    "tbody",
+    "td",
+    "template",
+    "text",
+    "textPath",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "time",
+    "title",
+    "tr",
+    "track",
+    "tspan",
+    "tt",
+    "u",
+    "ul",
+    "use",
+    "var",
+    "video",
+    "wbr",
+    "xmp",
+];
+
+/// The static copy of a well-known element name.
+fn static_name(name: &str) -> Option<&'static str> {
+    NAMES
+        .binary_search_by(|candidate| candidate.cmp(&name))
+        .ok()
+        .map(|index| NAMES[index])
+}
+
 /// An element name: namespace and local name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct QualName {
     /// The namespace.
     pub ns: Namespace,
     /// The local name (lowercase for HTML elements; SVG names are case-adjusted).
-    pub local: String,
+    pub local: LocalName,
 }
 
 impl QualName {
     /// A name in `ns`.
     #[must_use]
-    pub fn new(ns: Namespace, local: impl Into<String>) -> Self {
+    pub fn new(ns: Namespace, local: impl Into<LocalName>) -> Self {
         Self {
             ns,
             local: local.into(),
@@ -59,7 +331,7 @@ impl QualName {
 
     /// An HTML element name.
     #[must_use]
-    pub fn html(local: impl Into<String>) -> Self {
+    pub fn html(local: impl Into<LocalName>) -> Self {
         Self::new(Namespace::Html, local)
     }
 
@@ -151,8 +423,10 @@ impl fmt::Display for Position {
     }
 }
 
-/// A parse error. Tokenizer errors use the codes the HTML standard defines (for example
-/// `eof-in-tag`); tree construction errors use descriptive codes such as
+/// A parse error.
+///
+/// Tokenizer errors use the codes the HTML standard defines (for example `eof-in-tag`);
+/// tree construction errors use descriptive codes such as
 /// `unexpected-start-tag`. Positions are reported when position tracking is enabled
 /// ([`crate::TokenizerOpts::exact_errors`]); otherwise they are the default.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,3 +444,19 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_names_are_sorted_and_found() {
+        assert!(NAMES.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(static_name("div"), Some("div"));
+        assert_eq!(static_name("foreignObject"), Some("foreignObject"));
+        assert_eq!(static_name("my-element"), None);
+        let name = LocalName::from("td");
+        assert!(matches!(name.0, Cow::Borrowed(_)));
+        assert_eq!(name, "td");
+    }
+}

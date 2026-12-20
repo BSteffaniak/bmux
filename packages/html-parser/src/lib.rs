@@ -42,7 +42,9 @@ pub use tokenizer::{
     Doctype, RunResult, SinkResult, State, Tag, TagKind, Token, TokenSink, Tokenizer, TokenizerOpts,
 };
 pub use tree_builder::{InsertionMode, TreeBuilder, TreeBuilderOpts};
-pub use types::{AttrName, Attribute, Namespace, ParseError, Position, QualName, QuirksMode};
+pub use types::{
+    AttrName, Attribute, LocalName, Namespace, ParseError, Position, QualName, QuirksMode,
+};
 
 /// Parse `input` as a whole document and as a `<div>` fragment, and serialize both; a
 /// fuzzing and smoke-test entry point that must never panic.

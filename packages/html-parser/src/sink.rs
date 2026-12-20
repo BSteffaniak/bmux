@@ -8,7 +8,7 @@ pub struct ElementFlags {
     /// The element is an HTML `template`; the sink must give it a template contents
     /// fragment ([`TreeSink::template_contents`]).
     pub template: bool,
-    /// The element is a MathML `annotation-xml` whose `encoding` makes it an HTML
+    /// The element is a `MathML` `annotation-xml` whose `encoding` makes it an HTML
     /// integration point.
     pub mathml_annotation_xml_integration_point: bool,
 }
