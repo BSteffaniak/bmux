@@ -1,4 +1,5 @@
-//! Premultiplied RGBA8 pixmaps, paints, clip masks and Porter-Duff compositing.
+//! Premultiplied RGBA8 pixmaps, paints, clip masks, Porter-Duff compositing and the
+//! separable and non-separable blend modes of Compositing and Blending Level 1.
 
 use super::{FillRule, Mask, Path, Transform, rasterize_in};
 
@@ -70,7 +71,7 @@ pub fn unpremultiply(c: [u8; 4]) -> [u8; 4] {
     [m(c[0]), m(c[1]), m(c[2]), c[3]]
 }
 
-/// Porter-Duff operators.
+/// Porter-Duff operators, and blend modes (which composite with source-over).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BlendMode {
     /// Clear.
@@ -100,6 +101,62 @@ pub enum BlendMode {
     Xor,
     /// Saturating addition.
     Plus,
+    /// Multiply blend.
+    Multiply,
+    /// Screen blend.
+    Screen,
+    /// Overlay blend.
+    Overlay,
+    /// Darken blend.
+    Darken,
+    /// Lighten blend.
+    Lighten,
+    /// Colour dodge blend.
+    ColorDodge,
+    /// Colour burn blend.
+    ColorBurn,
+    /// Hard light blend.
+    HardLight,
+    /// Soft light blend.
+    SoftLight,
+    /// Difference blend.
+    Difference,
+    /// Exclusion blend.
+    Exclusion,
+    /// Hue blend (non-separable).
+    Hue,
+    /// Saturation blend (non-separable).
+    Saturation,
+    /// Colour blend (non-separable).
+    Color,
+    /// Luminosity blend (non-separable).
+    Luminosity,
+}
+
+impl BlendMode {
+    /// Whether this is a blend mode (composited with source-over) rather than a
+    /// Porter-Duff operator.
+    #[must_use]
+    pub const fn is_blend(self) -> bool {
+        matches!(
+            self,
+            Self::Multiply
+                | Self::Screen
+                | Self::Overlay
+                | Self::Darken
+                | Self::Lighten
+                | Self::ColorDodge
+                | Self::ColorBurn
+                | Self::HardLight
+                | Self::SoftLight
+                | Self::Difference
+                | Self::Exclusion
+                | Self::Hue
+                | Self::Saturation
+                | Self::Color
+                | Self::Luminosity
+        )
+    }
 }
 
 /// What a fill paints.
@@ -147,7 +204,144 @@ pub fn composite(dst: [u8; 4], src: [u8; 4], mode: BlendMode) -> [u8; 4] {
         BlendMode::DestinationAtop => pd(255 - da, sa),
         BlendMode::Xor => pd(255 - da, 255 - sa),
         BlendMode::Plus => std::array::from_fn(|i| src[i].saturating_add(dst[i])),
+        _ => blend(dst, src, mode),
     }
+}
+
+fn separable(mode: BlendMode, cb: f32, cs: f32) -> f32 {
+    match mode {
+        BlendMode::Multiply => cb * cs,
+        BlendMode::Screen => cs.mul_add(-cb, cb + cs),
+        BlendMode::Overlay => separable(BlendMode::HardLight, cs, cb),
+        BlendMode::Darken => cb.min(cs),
+        BlendMode::Lighten => cb.max(cs),
+        BlendMode::ColorDodge => {
+            if cb <= 0.0 {
+                0.0
+            } else if cs >= 1.0 {
+                1.0
+            } else {
+                (cb / (1.0 - cs)).min(1.0)
+            }
+        }
+        BlendMode::ColorBurn => {
+            if cb >= 1.0 {
+                1.0
+            } else if cs <= 0.0 {
+                0.0
+            } else {
+                1.0 - ((1.0 - cb) / cs).min(1.0)
+            }
+        }
+        BlendMode::HardLight => {
+            if cs <= 0.5 {
+                cb * 2.0 * cs
+            } else {
+                separable(BlendMode::Screen, cb, 2.0f32.mul_add(cs, -1.0))
+            }
+        }
+        BlendMode::SoftLight => {
+            if cs <= 0.5 {
+                (2.0f32.mul_add(-cs, 1.0) * cb).mul_add(-(1.0 - cb), cb)
+            } else {
+                let d = if cb <= 0.25 {
+                    (16.0f32.mul_add(cb, -12.0) * cb + 4.0) * cb
+                } else {
+                    cb.sqrt()
+                };
+                2.0f32.mul_add(cs, -1.0).mul_add(d - cb, cb)
+            }
+        }
+        BlendMode::Difference => (cb - cs).abs(),
+        BlendMode::Exclusion => (2.0 * cb).mul_add(-cs, cb + cs),
+        _ => cs,
+    }
+}
+
+fn lum(c: [f32; 3]) -> f32 {
+    0.3f32.mul_add(c[0], 0.59f32.mul_add(c[1], 0.11 * c[2]))
+}
+
+fn clip_color(c: [f32; 3]) -> [f32; 3] {
+    let l = lum(c);
+    let n = c[0].min(c[1]).min(c[2]);
+    let x = c[0].max(c[1]).max(c[2]);
+    let mut out = c;
+    if n < 0.0 && l - n > f32::EPSILON {
+        out = out.map(|v| l + (v - l) * l / (l - n));
+    }
+    if x > 1.0 && x - l > f32::EPSILON {
+        out = out.map(|v| l + (v - l) * (1.0 - l) / (x - l));
+    }
+    out
+}
+
+fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
+    let d = l - lum(c);
+    clip_color(c.map(|v| v + d))
+}
+
+fn sat(c: [f32; 3]) -> f32 {
+    c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
+}
+
+fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
+    let max = c[0].max(c[1]).max(c[2]);
+    let min = c[0].min(c[1]).min(c[2]);
+    if max - min <= f32::EPSILON {
+        return [0.0; 3];
+    }
+    c.map(|v| (v - min) * s / (max - min))
+}
+
+fn non_separable(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
+    match mode {
+        BlendMode::Hue => set_lum(set_sat(cs, sat(cb)), lum(cb)),
+        BlendMode::Saturation => set_lum(set_sat(cb, sat(cs)), lum(cb)),
+        BlendMode::Color => set_lum(cs, lum(cb)),
+        _ => set_lum(cb, lum(cs)),
+    }
+}
+
+/// A blend mode: `co = (1 - ab) cs + (1 - as) cb + as ab B(Cb, Cs)` on premultiplied
+/// colours, `ao = as + ab - as ab`.
+fn blend(dst: [u8; 4], src: [u8; 4], mode: BlendMode) -> [u8; 4] {
+    let f = |v: u8| f32::from(v) / 255.0;
+    let (sa, da) = (f(src[3]), f(dst[3]));
+    if sa <= 0.0 {
+        return dst;
+    }
+    let s = [f(src[0]), f(src[1]), f(src[2])];
+    let d = [f(dst[0]), f(dst[1]), f(dst[2])];
+    let unpre = |c: [f32; 3], a: f32| {
+        if a > 0.0 {
+            c.map(|v| (v / a).min(1.0))
+        } else {
+            [0.0; 3]
+        }
+    };
+    let (cs, cb) = (unpre(s, sa), unpre(d, da));
+    let mixed = if matches!(
+        mode,
+        BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity
+    ) {
+        non_separable(mode, cb, cs)
+    } else {
+        std::array::from_fn(|i| separable(mode, cb[i], cs[i]))
+    };
+    let to_byte = |v: f32| {
+        // Clamped to 0..=255 first.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let byte = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        byte
+    };
+    let mut out = [0u8; 4];
+    for i in 0..3 {
+        let v = (1.0 - da).mul_add(s[i], (1.0 - sa).mul_add(d[i], sa * da * mixed[i]));
+        out[i] = to_byte(v);
+    }
+    out[3] = to_byte(sa.mul_add(1.0 - da, da));
+    out
 }
 
 fn lerp(a: u8, b: u8, t: u16) -> u8 {
@@ -251,6 +445,28 @@ mod tests {
         assert_eq!(
             composite(red, half_blue, BlendMode::Plus),
             [255, 0, 128, 255]
+        );
+        // Multiply of opaque colours multiplies channels; screen inverts that.
+        assert_eq!(
+            composite(
+                [255, 128, 0, 255],
+                [128, 255, 255, 255],
+                BlendMode::Multiply
+            ),
+            [128, 128, 0, 255]
+        );
+        assert_eq!(
+            composite([0, 0, 0, 255], [255, 0, 0, 255], BlendMode::Screen),
+            [255, 0, 0, 255]
+        );
+        // Blending over transparency is source-over.
+        assert_eq!(
+            composite([0; 4], [0, 0, 128, 128], BlendMode::Difference),
+            [0, 0, 128, 128]
+        );
+        assert_eq!(
+            composite([255, 0, 0, 255], [0, 255, 0, 255], BlendMode::Luminosity)[3],
+            255
         );
         let back = unpremultiply(premultiply([200, 100, 50, 128]));
         assert!(
