@@ -817,6 +817,7 @@ fn class_box(class: &Class, style: &Style, metrics: &Metrics<'_>) -> ((f64, f64)
             style: text_style.clone(),
             scale: 1.0,
             bold: false,
+            rotate: 0.0,
         }));
     }
     y += header_h + metrics.pick(4.0, 0.0);
@@ -842,6 +843,7 @@ fn class_box(class: &Class, style: &Style, metrics: &Metrics<'_>) -> ((f64, f64)
                 style: text_style.clone(),
                 scale: 1.0,
                 bold: false,
+                rotate: 0.0,
             }));
             y += line_h;
         }
@@ -911,6 +913,7 @@ pub fn to_graph(diagram: &ClassDiagram, config: &Config, metrics: &Metrics<'_>) 
             cluster: class.namespace,
             extra,
             show_label: false,
+            beside: None,
         });
     }
     for (index, note) in diagram.notes.iter().enumerate() {

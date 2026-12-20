@@ -41,7 +41,9 @@ source ─▶ source::preprocess ─▶ diagrams::<type>::parse ─▶ AST (Diag
     - Brandes–Köpf coordinate assignment: four alignments, type-1 conflicts,
       block-graph compaction, and median balancing.
     - Cluster border dummies, aligned so cluster boxes never overlap other nodes.
-    - Edge routing through dummies, and self loops.
+    - Edge routing through dummies, and self loops. In pixels, an edge whose last
+      segment would cross a node's side enters through the face toward the
+      neighbouring rank instead, so it cannot cut a wide neighbour's corner.
     - All four directions: TB / TD, BT, LR, RL.
     - Subgraphs with their own `direction` are laid out recursively when no edge
       crosses their boundary, as Mermaid specifies.
@@ -111,7 +113,7 @@ architecture, radar, treemap and ZenUML. They return a clear "not supported yet"
   - Participants and actors, aliases, v11 participant types, create / destroy, and
     `box` groups.
   - Every arrow, including half arrows, activations (`+` / `-`,
-    `activate` / `deactivate`), and notes.
+    `activate` / `deactivate`, drawn as bars in SVG and cells), and notes.
   - `loop` / `alt` / `else` / `opt` / `par` / `and` / `critical` / `option` / `break`
     / `rect`, nested.
   - `autonumber` and `title`. `link` / `links` are parsed but render no menu.
@@ -121,8 +123,8 @@ architecture, radar, treemap and ZenUML. They return a clear "not supported yet"
     cardinalities.
   - Namespaces, notes, `direction`, labels, styling, `click`, `link` and `callback`.
 - **State:** descriptions, `[*]` scoped per composite, nested composites,
-  `<<choice>>` / `<<fork>>` / `<<join>>`, notes (single- and multi-line), concurrency
-  (`--`), per-composite `direction`, and styling.
+  `<<choice>>` / `<<fork>>` / `<<join>>`, notes (single- and multi-line, placed
+  beside their state), concurrency (`--`), per-composite `direction`, and styling.
 - **ER:** every cardinality marker and its word aliases, identifying and
   non-identifying relationships, attributes with types, keys (PK / FK / UK lists) and
   comments, aliases, `direction`, and styling.
@@ -133,15 +135,19 @@ architecture, radar, treemap and ZenUML. They return a clear "not supported yet"
   - Tasks with ids, `after` (several ids), `until`, durations (ms to years), end
     dates, milestones, and `crit` / `active` / `done`.
   - Vertical markers, compact mode, and `inclusiveEndDates`.
+  - The `todayMarker` line (styled, or `off`) and undated first tasks, with "today"
+    taken from `ParseOptions::today` or the `gantt.today` config value; nothing
+    reads a clock.
   - All dates are UTC and computed with owned civil-date math.
 - **Pie:** `title`, `showData`, ordering and decimals.
 - **Quadrant:** axes, quadrant labels, and points with radius / colour / stroke
   styling and `classDef`.
 - **XY chart:** vertical and horizontal orientation, category or numeric x axes, y
-  ranges, and several bar and line series.
+  ranges, several bar and line series, and a rotated y-axis title in SVG.
 - **Mindmap:** indentation trees with every node shape, `::icon(...)`, `:::classes`,
   and multi-line markdown labels.
-- **Timeline:** sections and periods with several events.
+- **Timeline:** sections and periods with several events, left to right (`LR`) or top
+  to bottom (`TD`).
 - **Journey:** sections, and tasks with scores and actors.
 - **gitGraph:**
   - `commit` with `id` / `tag` / `type`, `branch` with `order`, `checkout` /
@@ -152,19 +158,19 @@ architecture, radar, treemap and ZenUML. They return a clear "not supported yet"
 
 ### Known gaps
 
-- Sequence: activation bars render as a heavy `┃` lifeline in cells. `wrap` is a
-  fixed-width word wrap, and reverse half arrows are not supported.
+- Sequence: `wrap` is a fixed-width word wrap, and reverse half arrows are not
+  supported. In cells, nested activation bars overlap their parent's wall.
 - Class: static members render bold rather than underlined. Concurrent state regions
   are drawn as side-by-side dashed boxes rather than separator lines.
-- State: notes sit on the next rank, with a dotted connector, instead of beside their
-  state. Composite-state descriptions and floating notes are not drawn.
-- Gantt: `todayMarker` is never drawn (the renderer reads no clock), and a first
-  task with no start date is an error (Mermaid uses today's date).
-- Timeline: `timeline TD` is laid out left to right.
-- XY chart: the y-axis title is drawn as stacked words (there is no rotated text).
-  Chart width and height config is ignored.
-- Graph layout: in SVG, an edge can clip the corner of a wide neighbouring node. In
-  cells, nodes narrower than their port count share ports.
+- State: composite-state descriptions and floating notes are not drawn. A second note
+  on the same side of a state, or a note on a composite, is ranked below it with a
+  dotted connector.
+- Gantt: without a caller-supplied today (`ParseOptions::today`) or a `gantt.today`
+  config value there is no today line, and a first task with no start date is an
+  error.
+- XY chart: chart width and height config is ignored. In cells the y-axis title is
+  stacked words.
+- Graph layout: in cells, nodes narrower than their port count share ports.
 - `themeCSS`, `securityLevel: loose` callbacks and other script- or CSS-injecting
   options are intentionally ignored.
 
@@ -238,6 +244,8 @@ Safety for untrusted input:
     type, and its cell rendering (`.txt`) and SVG (`.svg`) must match
     `tests/snapshots/<type>/`. Every `tests/fixtures/invalid/*.mmd` must fail, with
     the error text matching `tests/snapshots/invalid/`.
+  - `tests/edge_clearance.rs`: in every flowchart, class, state and ER fixture laid out
+    in pixels, no edge route crosses a node other than its two ends.
   - `tests/properties.rs` (proptest, fixed seed): the layered layout never panics,
     coordinates stay finite and in bounds, and nodes never overlap (in particular
     within a layer). Real nodes sit on even layers. Cluster boxes contain exactly

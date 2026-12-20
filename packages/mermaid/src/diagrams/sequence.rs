@@ -821,7 +821,7 @@ impl Spacing {
                 frame_pad: 2.0,
                 frame_label_h: 1.0,
                 frame_after: 1.0,
-                activation_w: 0.0,
+                activation_w: 2.0,
                 box_pad: 2.0,
             }
         } else {
@@ -1119,30 +1119,53 @@ pub fn layout(diagram: &SequenceDiagram, config: &Config, metrics: &Metrics<'_>)
     let mut pending_destroy: Vec<bool> = vec![false; count];
     let mut number: Option<(u64, u64)> = config.show_sequence_numbers.then_some((1, 1));
     let half_act = space.activation_w / 2.0;
-    let edge_x = |index: usize, toward_right: bool, activations: &Vec<Vec<f64>>| -> f64 {
-        let depth = activations[index].len();
-        if depth == 0 || cells {
+    // Where a message leaves (or, with `arrival`, reaches) a lifeline: the edge of its
+    // innermost activation bar. In cells an arrowhead stops one column short of the bar's
+    // border so the border stays drawn.
+    let edge_at_depth = |index: usize, toward_right: bool, arrival: bool, depth: usize| {
+        if depth == 0 {
             centers[index]
         } else {
             #[allow(clippy::cast_precision_loss)] // Nesting depth is small.
             let offset = (depth - 1) as f64 * half_act;
-            centers[index] + offset + if toward_right { half_act } else { -half_act }
+            let reach = if cells && arrival {
+                half_act + 1.0
+            } else {
+                half_act
+            };
+            centers[index] + offset + if toward_right { reach } else { -reach }
         }
     };
-    for event in &diagram.events {
+    let edge_x = |index: usize, toward_right: bool, arrival: bool, activations: &Vec<Vec<f64>>| {
+        let depth = activations[index].len();
+        edge_at_depth(index, toward_right, arrival, depth)
+    };
+    // In cells, `activate` / `deactivate` right after a message start or end the bar at that
+    // message's row, as the `+` / `-` shorthands do.
+    let mut last_line: Option<f64> = None;
+    for (event_index, event) in diagram.events.iter().enumerate() {
+        let previous_line = last_line.take().filter(|_| cells);
         match event {
             Event::Autonumber { on, start, step } => {
                 number = on.then(|| (start.unwrap_or(1), step.unwrap_or(1)));
             }
             Event::Create(i) => pending_create[*i] = true,
             Event::Destroy(i) => pending_destroy[*i] = true,
-            Event::Activate(i) => activations[*i].push(y),
+            Event::Activate(i) => {
+                activations[*i].push(previous_line.unwrap_or(y));
+                last_line = previous_line;
+            }
             Event::Deactivate(i) => {
                 if let Some(start) = activations[*i].pop() {
-                    bars.push((*i, start, y, activations[*i].len()));
+                    bars.push((*i, start, previous_line.unwrap_or(y), activations[*i].len()));
                 }
+                last_line = previous_line;
             }
             Event::Message(m) => {
+                let activated_next = matches!(
+                    diagram.events.get(event_index + 1),
+                    Some(Event::Activate(target)) if *target == m.to
+                ) && cells;
                 let mut label = wrap_label(&m.text, config, metrics);
                 let number_text = number.map(|(value, step)| {
                     number = Some((value + step, step));
@@ -1166,7 +1189,7 @@ pub fn layout(diagram: &SequenceDiagram, config: &Config, metrics: &Metrics<'_>)
                 let line_y = y + space.label_gap;
                 let creating = pending_create[m.to] && m.to != m.from;
                 if m.from == m.to {
-                    let x = edge_x(m.from, true, &activations);
+                    let x = edge_x(m.from, true, false, &activations);
                     let w = space.self_w;
                     let points = vec![
                         Point::new(x, line_y),
@@ -1189,7 +1212,7 @@ pub fn layout(diagram: &SequenceDiagram, config: &Config, metrics: &Metrics<'_>)
                     y = line_y + space.self_h + space.msg_after;
                 } else {
                     let toward_right = centers[m.to] > centers[m.from];
-                    let x1 = edge_x(m.from, toward_right, &activations);
+                    let x1 = edge_x(m.from, toward_right, false, &activations);
                     let created_rect = creating.then(|| {
                         Rect::new(
                             snap(centers[m.to] - widths[m.to] / 2.0),
@@ -1199,7 +1222,14 @@ pub fn layout(diagram: &SequenceDiagram, config: &Config, metrics: &Metrics<'_>)
                         )
                     });
                     let x2 = created_rect.map_or_else(
-                        || edge_x(m.to, !toward_right, &activations),
+                        || {
+                            edge_at_depth(
+                                m.to,
+                                !toward_right,
+                                true,
+                                activations[m.to].len() + usize::from(m.activate || activated_next),
+                            )
+                        },
                         |rect| match (cells, toward_right) {
                             (_, true) => rect.x,
                             (true, false) => rect.right() - 1.0,
@@ -1248,6 +1278,7 @@ pub fn layout(diagram: &SequenceDiagram, config: &Config, metrics: &Metrics<'_>)
                 if m.activate {
                     activations[m.to].push(line_y);
                 }
+                last_line = Some(line_y);
                 for who in [m.from, m.to] {
                     if pending_destroy[who] {
                         pending_destroy[who] = false;
@@ -1393,10 +1424,15 @@ pub fn layout(diagram: &SequenceDiagram, config: &Config, metrics: &Metrics<'_>)
             }
         }
     }
-    let bottom_y = y + metrics.pick(8.0, 0.0);
+    // In cells a bar's bottom border takes the row below its last message, so leave a row
+    // above the mirrored actors when a bar reaches the end.
+    let bar_at_end =
+        cells && (bars.iter().any(|b| b.2 + 1.0 >= y) || activations.iter().any(|s| !s.is_empty()));
+    let bottom_y = y + metrics.pick(8.0, if bar_at_end { 1.0 } else { 0.0 });
     for (i, stack) in activations.iter().enumerate() {
         for (depth, &start) in stack.iter().enumerate() {
-            bars.push((i, start, bottom_y, depth));
+            let end = if cells { bottom_y - 2.0 } else { bottom_y };
+            bars.push((i, start, end, depth));
         }
     }
     let mirror = config.mirror_actors.unwrap_or(true);
@@ -1416,7 +1452,7 @@ pub fn layout(diagram: &SequenceDiagram, config: &Config, metrics: &Metrics<'_>)
         bottom_y
     };
 
-    // Lifelines (split around activations in cells so bars draw heavy).
+    // Lifelines (split around activation bars in cells, which draw as boxes).
     for i in 0..count {
         let start = lifeline_start[i];
         let end = lifeline_end[i].unwrap_or(bottom_y);
@@ -1426,7 +1462,7 @@ pub fn layout(diagram: &SequenceDiagram, config: &Config, metrics: &Metrics<'_>)
             let mut intervals: Vec<(f64, f64)> = bars
                 .iter()
                 .filter(|b| b.0 == i)
-                .map(|b| (b.1, b.2))
+                .map(|b| (b.1 - 1.0, b.2 + 1.0))
                 .collect();
             intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut merged: Vec<(f64, f64)> = Vec::new();
@@ -1465,23 +1501,25 @@ pub fn layout(diagram: &SequenceDiagram, config: &Config, metrics: &Metrics<'_>)
         }
     }
     for &(i, start, end, depth) in &bars {
-        if cells {
-            lay.lines.push(Item::Line(LineItem {
-                from: Point::new(centers[i], start),
-                to: Point::new(centers[i], end),
-                line: LineKind::Thick,
-                role: Role::Activation,
-                style: Style::default(),
-            }));
+        #[allow(clippy::cast_precision_loss)] // Nesting depth is small.
+        let x = (depth as f64).mul_add(half_act, centers[i] - half_act);
+        // In cells the bar is a box three columns wide around the lifeline. It starts a row
+        // above its first message and ends a row below its last, so messages meet its walls.
+        let rect = if cells {
+            Rect::new(
+                x,
+                start - 1.0,
+                half_act.mul_add(2.0, 1.0),
+                end - start + 3.0,
+            )
         } else {
-            #[allow(clippy::cast_precision_loss)] // Nesting depth is small.
-            let x = (depth as f64).mul_add(half_act, centers[i] - half_act);
-            lay.frames.push(Item::Rect(RectItem {
-                rect: Rect::new(x, start, space.activation_w, (end - start).max(2.0)),
-                role: Role::Activation,
-                ..RectItem::default()
-            }));
-        }
+            Rect::new(x, start, space.activation_w, (end - start).max(2.0))
+        };
+        lay.frames.push(Item::Rect(RectItem {
+            rect,
+            role: Role::Activation,
+            ..RectItem::default()
+        }));
     }
 
     // Participant boxes.

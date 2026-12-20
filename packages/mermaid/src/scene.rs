@@ -522,6 +522,9 @@ pub struct TextItem {
     pub scale: f64,
     /// Bold.
     pub bold: bool,
+    /// Clockwise rotation about `pos`, in degrees (`-90.0` reads bottom to top). Cell
+    /// renderers ignore it; layouts stack words instead when targeting cells.
+    pub rotate: f64,
 }
 
 /// A plain rectangle (activations, gantt bars, frames, backgrounds).

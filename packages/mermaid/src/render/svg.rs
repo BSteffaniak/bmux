@@ -561,6 +561,16 @@ impl Writer<'_> {
         let colors = self.theme.role(text.role);
         let color = text.style.color().unwrap_or(colors.text);
         let scale = if text.scale > 0.0 { text.scale } else { 1.0 };
+        let rotated = text.rotate.is_finite() && text.rotate.abs() > 1e-9;
+        if rotated {
+            let _ = write!(
+                self.out,
+                r#"<g transform="rotate({} {} {})">"#,
+                fmt(text.rotate),
+                fmt(text.pos.x),
+                fmt(text.pos.y)
+            );
+        }
         self.label(
             &text.label,
             text.pos,
@@ -569,6 +579,9 @@ impl Writer<'_> {
             scale,
             text.bold || text.role == Role::Title,
         );
+        if rotated {
+            self.out.push_str("</g>");
+        }
     }
 }
 

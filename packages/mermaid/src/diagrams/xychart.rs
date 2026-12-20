@@ -413,11 +413,12 @@ fn layout_pixels(chart: &XyChart, metrics: &Metrics<'_>) -> Scene {
     } else {
         &chart.y_title
     };
-    let left_title_w = left_title_text
-        .iter()
-        .flat_map(|t| t.split_whitespace())
-        .map(|w| metrics.text_width(w) * scale)
-        .fold(0.0, f64::max);
+    // The left title is drawn rotated, so it takes one line of width.
+    let left_title_w = if left_title_text.is_some() {
+        metrics.line_height() * scale
+    } else {
+        0.0
+    };
     let left = pad + left_labels + 10.0 + if left_title { left_title_w + 10.0 } else { 0.0 };
     let top = pad + title_h + 10.0;
     let bottom = height - pad - bottom_labels - if bottom_title { axis_title_h } else { 0.0 };
@@ -568,18 +569,16 @@ fn layout_pixels(chart: &XyChart, metrics: &Metrics<'_>) -> Scene {
         ));
     }
     if let Some(text) = left_text {
-        // No rotated text: stack the title's words vertically.
-        let words: Vec<&str> = text.split_whitespace().collect();
-        let line_h = metrics.line_height() * scale;
-        let start = (words.len() as f64 - 1.0).mul_add(-line_h / 2.0, r.y + r.height / 2.0);
-        for (i, word) in words.iter().enumerate() {
-            scene.items.push(label(
-                word,
-                Point::new(pad + left_title_w / 2.0, (i as f64).mul_add(line_h, start)),
-                Anchor::Middle,
-                Role::Text,
-            ));
-        }
+        // Rotated to read bottom to top, centred on the plot, as Mermaid draws it.
+        scene.items.push(Item::Text(TextItem {
+            pos: Point::new(pad + left_title_w / 2.0, r.y + r.height / 2.0),
+            anchor: Anchor::Middle,
+            label: Label::plain(text),
+            role: Role::Text,
+            scale,
+            rotate: -90.0,
+            ..TextItem::default()
+        }));
     }
     let legend: Vec<(usize, &String)> = chart
         .series

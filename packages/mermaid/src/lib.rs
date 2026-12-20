@@ -147,12 +147,32 @@ pub struct ParsedDiagram {
     pub accessibility: Accessibility,
 }
 
+/// Caller-supplied inputs to parsing that a deterministic parser cannot discover itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ParseOptions {
+    /// Today, in milliseconds since 1970-01-01 UTC. Gantt charts draw their today line here
+    /// and start an undated first task on this day. When `None`, the `gantt.today`
+    /// configuration value is used if present; no clock is ever read.
+    pub today: Option<i64>,
+}
+
 /// Parse Mermaid source.
 ///
 /// # Errors
 /// Returns a [`ParseError`] with line, column, a snippet and usually a hint.
 pub fn parse(source: &str) -> Result<ParsedDiagram, ParseError> {
-    let pre = source::preprocess(source)?;
+    parse_with(source, &ParseOptions::default())
+}
+
+/// Parse Mermaid source with caller-supplied [`ParseOptions`].
+///
+/// # Errors
+/// Returns a [`ParseError`] with line, column, a snippet and usually a hint.
+pub fn parse_with(source: &str, options: &ParseOptions) -> Result<ParsedDiagram, ParseError> {
+    let mut pre = source::preprocess(source)?;
+    if options.today.is_some() {
+        pre.config.today_ms = options.today;
+    }
     let locate = |error: ParseError| error.locate(source);
     let diagram = match pre.kind {
         DiagramKind::Flowchart => {

@@ -166,6 +166,12 @@ pub struct Config {
     pub wrap: bool,
     /// `look` (`classic` / `handDrawn`); recorded, not rendered differently.
     pub look: Option<String>,
+    /// `gantt.today` / `today`: the date gantt charts treat as today, in the chart's
+    /// `dateFormat` or ISO `YYYY-MM-DD`. Nothing reads a clock.
+    pub today: Option<String>,
+    /// Today in milliseconds since 1970-01-01 UTC, supplied by the caller through
+    /// [`crate::ParseOptions::today`]. Takes precedence over [`Self::today`].
+    pub today_ms: Option<i64>,
     /// Every configuration value, merged.
     pub raw: ConfigValue,
 }
@@ -197,6 +203,14 @@ impl Config {
         }
         if let Some(look) = raw.get("look").and_then(ConfigValue::as_string) {
             self.look = Some(look);
+        }
+        if let Some(today) = raw
+            .get("gantt")
+            .and_then(|gantt| gantt.get("today"))
+            .or_else(|| raw.get("today"))
+            .and_then(ConfigValue::as_string)
+        {
+            self.today = Some(today);
         }
         for section in ["flowchart", "graph", "state", "class", "er"] {
             let Some(section) = raw.get(section) else {

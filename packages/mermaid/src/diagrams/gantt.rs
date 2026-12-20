@@ -1,7 +1,9 @@
 //! Gantt charts (`gantt`): AST, parser, calendar math, and a time-axis layout.
 //!
-//! Times are milliseconds since 1970-01-01 in a timezone-free (UTC) calendar. There is no
-//! clock, so `todayMarker` is parsed but the "today" line is never drawn.
+//! Times are milliseconds since 1970-01-01 in a timezone-free (UTC) calendar. Nothing reads a
+//! clock: "today" (the `todayMarker` line, and the start of a first task with no start date)
+//! comes from [`crate::ParseOptions::today`] or the `gantt.today` configuration value, and is
+//! absent otherwise.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -164,8 +166,10 @@ pub struct Gantt {
     pub weekend_start: u8,
     /// `weekday` that week ticks align to (0 = Sunday).
     pub week_start: u8,
-    /// `todayMarker` value (never drawn: there is no clock).
+    /// `todayMarker` value: `off`, or a style for the today line.
     pub today_marker: Option<String>,
+    /// Today (milliseconds since 1970-01-01 UTC), from the caller or configuration.
+    pub today: Option<i64>,
     /// `inclusiveEndDates`.
     pub inclusive_end_dates: bool,
     /// `topAxis`.
@@ -739,6 +743,12 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<Gantt> {
             }
         }
     }
+    gantt.today = pre.config.today_ms.or_else(|| {
+        pre.config.today.as_deref().and_then(|text| {
+            parse_date(text.trim(), &gantt.date_format)
+                .or_else(|| parse_date(text.trim(), "YYYY-MM-DD"))
+        })
+    });
     resolve(&mut gantt, pending)?;
     for (id, url) in clicks {
         if let Some(task) = gantt.tasks.iter_mut().find(|t| t.id == id) {
@@ -803,13 +813,20 @@ fn resolve(gantt: &mut Gantt, pending: Vec<Pending>) -> ParseResult<()> {
                     TaskStart::At(t) => Some(*t),
                     TaskStart::Previous => {
                         if i == 0 {
-                            return Err(ParseError::new(
-                                p.span,
-                                format!("the first task `{}` needs a start date", p.name),
-                            )
-                            .with_help("write `Task : 2024-01-01, 3d`"));
+                            // Mermaid starts an undated first task today.
+                            let Some(today) = gantt.today else {
+                                return Err(ParseError::new(
+                                    p.span,
+                                    format!("the first task `{}` needs a start date", p.name),
+                                )
+                                .with_help(
+                                    "write `Task : 2024-01-01, 3d`, or pass today's date in ParseOptions",
+                                ));
+                            };
+                            Some(today.div_euclid(DAY) * DAY)
+                        } else {
+                            end[i - 1]
                         }
-                        end[i - 1]
                     }
                     TaskStart::After(refs) => refs
                         .iter()
@@ -1320,6 +1337,16 @@ fn layout_pixels(gantt: &Gantt, config: &Config, metrics: &Metrics<'_>) -> Scene
             ..TextItem::default()
         }));
     }
+    if let Some(today) = today_in_range(gantt, t0, t1) {
+        let x = x_of(today);
+        scene.items.push(Item::Line(LineItem {
+            from: Point::new(x, top),
+            to: Point::new(x, axis_y),
+            role: Role::Highlight,
+            style: today_style(gantt),
+            ..LineItem::default()
+        }));
+    }
     let width = left + chart_w + overflow.max(0.0) + pad + 8.0;
     if let Some(title) = &gantt.title {
         scene.items.push(Item::Text(TextItem {
@@ -1336,6 +1363,23 @@ fn layout_pixels(gantt: &Gantt, config: &Config, metrics: &Metrics<'_>) -> Scene
     scene.width = width;
     scene.height = axis_y + axis_h + if has_vert_labels { 24.0 } else { 0.0 } + pad;
     scene
+}
+
+/// Today, when it is known, inside the chart's time range, and not switched off.
+fn today_in_range(gantt: &Gantt, t0: i64, t1: i64) -> Option<i64> {
+    if gantt.today_marker.as_deref().map(str::trim) == Some("off") {
+        return None;
+    }
+    gantt.today.filter(|today| (t0..=t1).contains(today))
+}
+
+/// The today line's style: Mermaid's red line, overlaid with the `todayMarker` style.
+fn today_style(gantt: &Gantt) -> Style {
+    let mut style = Style::default();
+    if let Some(marker) = &gantt.today_marker {
+        style.extend(&Style::parse(marker));
+    }
+    style
 }
 
 /// A task's name in cells, prefixed with its state (`!` critical, `✓` done, `▸` active).
@@ -1538,6 +1582,16 @@ fn layout_cells(gantt: &Gantt, config: &Config) -> Scene {
             ));
         }
     }
+    if let Some(today) = today_in_range(gantt, t0, t1) {
+        let col = col_of(today);
+        scene.items.push(Item::Line(LineItem {
+            from: Point::new(col, ruler_y),
+            to: Point::new(col, bottom - 1.0),
+            role: Role::Highlight,
+            style: today_style(gantt),
+            ..LineItem::default()
+        }));
+    }
     let has_vert = gantt.tasks.iter().any(|t| t.vert);
     let longest_vert = gantt
         .tasks
@@ -1566,6 +1620,51 @@ mod tests {
 
     fn gantt(source: &str) -> Gantt {
         parse(&preprocess(source).unwrap()).unwrap()
+    }
+
+    fn gantt_with(source: &str, options: &crate::ParseOptions) -> Gantt {
+        match crate::parse_with(source, options).unwrap().diagram {
+            crate::Diagram::Gantt(gantt) => gantt,
+            other => panic!("not a gantt: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn today_comes_from_the_caller_or_configuration_never_a_clock() {
+        let source = "gantt\n    todayMarker stroke:#00f\n    A : 2024-01-01, 5d";
+        assert_eq!(gantt(source).today, None);
+        let today = parse_date("2024-01-03", "YYYY-MM-DD").unwrap();
+        let options = crate::ParseOptions { today: Some(today) };
+        let with_today = gantt_with(source, &options);
+        assert_eq!(with_today.today, Some(today));
+        let scene = layout(&with_today, &Config::default(), &Metrics::pixels());
+        assert!(
+            scene.items.iter().any(
+                |item| matches!(item, Item::Line(line) if line.style.get("stroke") == Some("#00f"))
+            ),
+            "today line drawn with the todayMarker style"
+        );
+        let off = gantt_with(
+            "gantt\n    todayMarker off\n    A : 2024-01-01, 5d",
+            &options,
+        );
+        let scene = layout(&off, &Config::default(), &Metrics::cells());
+        assert!(
+            !scene
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Line(line) if line.role == Role::Highlight))
+        );
+        // An undated first task starts today, and is an error without one.
+        assert!(crate::parse("gantt\n    A : 2d").is_err());
+        assert_eq!(
+            gantt_with("gantt\n    A : 2d", &options).tasks[0].start,
+            today
+        );
+        let configured = gantt(
+            "---\nconfig:\n  gantt:\n    today: 2024-01-03\n---\ngantt\n    A : 2024-01-01, 5d",
+        );
+        assert_eq!(configured.today, Some(today));
     }
 
     #[test]

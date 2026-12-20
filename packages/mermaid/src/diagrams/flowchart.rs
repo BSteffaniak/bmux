@@ -1045,6 +1045,7 @@ pub fn to_graph(chart: &Flowchart, config: &Config) -> GraphSpec {
             cluster,
             extra: Vec::new(),
             show_label: true,
+            beside: None,
         });
     }
     let endpoint = |id: &str| -> Option<Endpoint> {

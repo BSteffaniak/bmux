@@ -12,8 +12,8 @@ use super::sugiyama::{
 use crate::config::CurveStyle;
 use crate::geometry::clip_route;
 use crate::scene::{
-    ClusterItem, EdgeItem, Item, LineKind, Marker, NodeItem, NodeShape, PlacedLabel, Point, Rect,
-    Role, Scene,
+    ClusterItem, EdgeItem, Item, LineItem, LineKind, Marker, NodeItem, NodeShape, PlacedLabel,
+    Point, Rect, Role, Scene,
 };
 use crate::style::Style;
 use crate::text::Label;
@@ -45,6 +45,27 @@ pub struct GraphNode {
     pub extra: Vec<Item>,
     /// Draw the label (false when `extra` draws the contents).
     pub show_label: bool,
+    /// Place this node beside another instead of ranking it (state notes): it shares the
+    /// target's rank, sits on the given side, and is joined to it by a dotted line.
+    pub beside: Option<Beside>,
+}
+
+/// A node placed beside another node rather than in its own rank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Beside {
+    /// Index of the node this one sits beside.
+    pub target: usize,
+    /// Which side of the target, on screen.
+    pub side: BesideSide,
+}
+
+/// A horizontal side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BesideSide {
+    /// Left of the target.
+    Left,
+    /// Right of the target.
+    Right,
 }
 
 /// An edge endpoint.
@@ -419,6 +440,12 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
                 sub.nodes.push(copy);
             }
         }
+        for node in &mut sub.nodes {
+            node.beside = node.beside.and_then(|beside| {
+                let target = node_map.get(beside.target).copied()?;
+                (target != usize::MAX).then_some(Beside { target, ..beside })
+            });
+        }
         let map_endpoint = |e: Endpoint| match e {
             Endpoint::Node(i) => (node_map.get(i).copied().unwrap_or(usize::MAX) != usize::MAX)
                 .then(|| Endpoint::Node(node_map[i])),
@@ -482,15 +509,42 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
             degree[b].0 += 1;
         }
     }
+    // Nodes placed beside a target (at most one per side) share its layout block.
+    let mut beside_of: Vec<[Option<usize>; 2]> = vec![[None, None]; spec.nodes.len()];
+    let mut placed_beside = vec![false; spec.nodes.len()];
+    for (i, node) in spec.nodes.iter().enumerate() {
+        if let Some(beside) = node.beside
+            && beside.target < spec.nodes.len()
+            && beside.target != i
+            && spec.nodes[beside.target].beside.is_none()
+            && top_isolated(&node_chain[i]) == top_isolated(&node_chain[beside.target])
+        {
+            let slot = &mut beside_of[beside.target][usize::from(beside.side == BesideSide::Right)];
+            if slot.is_none() {
+                *slot = Some(i);
+                placed_beside[i] = true;
+            }
+        }
+    }
+    let base_size = |i: usize| {
+        spec.nodes[i].size.unwrap_or_else(|| {
+            node_size(
+                spec.nodes[i].shape,
+                &spec.nodes[i].label,
+                metrics,
+                direction,
+            )
+        })
+    };
+    let beside_gap = metrics.pick(30.0, 3.0);
     let mut layout_of_node = vec![usize::MAX; spec.nodes.len()];
     let mut sizes = Vec::new();
+    let mut own_size = vec![(0.0, 0.0); spec.nodes.len()];
     for (i, node) in spec.nodes.iter().enumerate() {
-        if top_isolated(&node_chain[i]).is_some() {
+        if top_isolated(&node_chain[i]).is_some() || placed_beside[i] {
             continue;
         }
-        let (mut w, mut h) = node
-            .size
-            .unwrap_or_else(|| node_size(node.shape, &node.label, metrics, direction));
+        let (mut w, mut h) = base_size(i);
         if cells && node.size.is_none() && w >= 3.0 && h >= 3.0 {
             // Room for one port per edge on each side.
             #[allow(clippy::cast_precision_loss)] // Degrees are small.
@@ -500,6 +554,13 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
             } else {
                 w = w.max(2.0f64.mul_add(ports, 1.0));
             }
+        }
+        own_size[i] = (w, h);
+        for note in beside_of[i].iter().flatten() {
+            let (nw, nh) = base_size(*note);
+            own_size[*note] = (nw, nh);
+            w += beside_gap + nw;
+            h = h.max(nh);
         }
         layout_of_node[i] = graph.nodes.len();
         sizes.push((w, h));
@@ -680,6 +741,36 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
             r
         }
     };
+    // A node's own rectangle inside its layout block, and those of nodes placed beside it.
+    let node_rect = |i: usize| -> Option<Rect> {
+        let (target, side) = if placed_beside[i] {
+            let beside = spec.nodes[i].beside?;
+            (beside.target, Some(beside.side))
+        } else {
+            (i, None)
+        };
+        let v = layout_of_node[target];
+        if v == usize::MAX {
+            return None;
+        }
+        let block = rect_of(v);
+        let (tw, th) = own_size[target];
+        let left = beside_of[target][0].map_or(0.0, |n| own_size[n].0 + beside_gap);
+        let center_y = block.center().y;
+        let place = |x: f64, (w, h): (f64, f64)| {
+            let y = center_y - h / 2.0;
+            if cells {
+                Rect::new(x.round(), y.round(), w, h)
+            } else {
+                Rect::new(x, y, w, h)
+            }
+        };
+        Some(match side {
+            None => place(block.x + left, (tw, th)),
+            Some(BesideSide::Left) => place(block.x, own_size[i]),
+            Some(BesideSide::Right) => place(block.x + left + tw + beside_gap, own_size[i]),
+        })
+    };
     let mut cluster_rect = vec![Rect::default(); cluster_count];
     for c in 0..cluster_count {
         if cluster_index[c] != usize::MAX {
@@ -736,12 +827,36 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
                     Clip::Box(cluster_rect[c])
                 }
                 (_, Some(c)) => Clip::Box(cluster_rect[c]),
-                (Endpoint::Node(i), _) => Clip::Shape(spec.nodes[i].shape, rect_of(end.0)),
+                (Endpoint::Node(i), _) => Clip::Shape(
+                    spec.nodes[i].shape,
+                    node_rect(i).unwrap_or_else(|| rect_of(end.0)),
+                ),
                 _ => Clip::Box(rect_of(end.0)),
             }
         };
         let start_clip = clip_for(*from, edge.from);
         let end_clip = clip_for(*to, edge.to);
+        // Ends at a node that shares its block with notes start from the node's own centre.
+        for (endpoint, at_start) in [(edge.from, true), (edge.to, false)] {
+            if let Endpoint::Node(i) = endpoint
+                && beside_of
+                    .get(i)
+                    .is_some_and(|b| b.iter().any(Option::is_some))
+                && let Some(rect) = node_rect(i)
+            {
+                let n = points.len();
+                let point = if at_start {
+                    &mut points[0]
+                } else {
+                    &mut points[n - 1]
+                };
+                if vertical {
+                    point.x = rect.center().x;
+                } else {
+                    point.y = rect.center().y;
+                }
+            }
+        }
         if routed_edge.self_loop {
             if cells {
                 points = cell_self_loop(start_clip.rect(), vertical);
@@ -758,6 +873,13 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
                     Clip::Shape(shape, rect) => (shape, rect),
                     Clip::Box(rect) => (NodeShape::Rect, rect),
                 };
+                let gap = if vertical {
+                    metrics.rank_sep_y
+                } else {
+                    metrics.rank_sep_x
+                } / 2.0;
+                enter_through_rank_face(&mut points, start_clip.rect(), true, vertical, gap);
+                enter_through_rank_face(&mut points, end_clip.rect(), false, vertical, gap);
                 clip_route(
                     &mut points,
                     Some(shape_of(start_clip)),
@@ -839,11 +961,30 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
 
     // Nodes.
     for (i, node) in spec.nodes.iter().enumerate() {
-        let v = layout_of_node[i];
-        if v == usize::MAX {
+        let Some(rect) = node_rect(i) else {
             continue;
+        };
+        if let Some(beside) = node.beside.filter(|_| placed_beside[i])
+            && let Some(target) = node_rect(beside.target)
+        {
+            let (from, to) = match beside.side {
+                BesideSide::Left => (rect.right(), target.x),
+                BesideSide::Right => (target.right(), rect.x),
+            };
+            let y = if cells {
+                target.y + (target.height / 2.0).floor()
+            } else {
+                target.center().y
+            };
+            let (from, to) = if cells { (from, to - 1.0) } else { (from, to) };
+            scene.items.push(Item::Line(LineItem {
+                from: Point::new(from, y),
+                to: Point::new(to, y),
+                line: LineKind::Dotted,
+                role: Role::Edge,
+                style: Style::default(),
+            }));
         }
-        let rect = rect_of(v);
         scene.items.push(Item::Node(NodeItem {
             id: node.id.clone(),
             shape: node.shape,
@@ -884,6 +1025,63 @@ fn midpoint(points: &[Point]) -> Point {
             f64::midpoint(points[mid - 1].y, points[mid].y),
         )
     }
+}
+
+/// Make a pixel route leave or enter `rect` through the face that faces the neighbouring
+/// rank (top / bottom for vertical flow, left / right otherwise).
+///
+/// A route's end is the node centre and its neighbour is often a dummy point far to the
+/// side, so the straight last segment would cross the node's side face diagonally and can
+/// cut the corner of a wide node next to it. When that would happen, the end moves to a
+/// port on the rank face (inside the middle half of the face, as close to the neighbour as
+/// possible) and a bend just outside the face is added, so the route stays in the gap
+/// between ranks until it turns into the node.
+fn enter_through_rank_face(
+    points: &mut Vec<Point>,
+    rect: Rect,
+    at_start: bool,
+    vertical: bool,
+    gap: f64,
+) {
+    let n = points.len();
+    if n < 2 || rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+    let (end, neighbour) = if at_start { (0, 1) } else { (n - 1, n - 2) };
+    let center = rect.center();
+    let other = points[neighbour];
+    // Work in (along the rank, across the rank) coordinates.
+    let (along, across, half_along, half_across) = if vertical {
+        (
+            other.x - center.x,
+            other.y - center.y,
+            rect.width / 2.0,
+            rect.height / 2.0,
+        )
+    } else {
+        (
+            other.y - center.y,
+            other.x - center.x,
+            rect.height / 2.0,
+            rect.width / 2.0,
+        )
+    };
+    if across.abs() <= half_across || along.abs() * half_across <= half_along * across.abs() {
+        // The neighbour is beside the node, or the segment already crosses the rank face.
+        return;
+    }
+    let port = along.clamp(-half_along / 2.0, half_along / 2.0);
+    let bend = across.signum() * (half_across + gap.min((across.abs() - half_across) / 2.0));
+    let point = |along: f64, across: f64| {
+        if vertical {
+            Point::new(center.x + along, center.y + across)
+        } else {
+            Point::new(center.x + across, center.y + along)
+        }
+    };
+    points[end] = point(port, 0.0);
+    let index = if at_start { 1 } else { n - 1 };
+    points.insert(index, point(port, bend));
 }
 
 /// Drop route points inside `rect` next to the given end, keeping the endpoint itself.

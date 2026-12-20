@@ -1,4 +1,4 @@
-//! Timelines (`timeline`): AST, parser, and a left-to-right column layout.
+//! Timelines (`timeline`): AST, parser, and column (LR) or row (TD) layouts.
 //!
 //! Each time period is a column: the period box on top, a horizontal axis arrow under the
 //! periods, and the period's events stacked below. Sections band their periods together and
@@ -43,7 +43,7 @@ pub struct Timeline {
     pub title: Option<String>,
     /// Sections in order.
     pub sections: Vec<Section>,
-    /// `timeline TD`: recorded; the layout is always left to right.
+    /// `timeline TD`: periods run top to bottom instead of left to right.
     pub vertical: bool,
 }
 
@@ -151,6 +151,218 @@ fn wrap(label: &Label, max: f64, metrics: &Metrics<'_>) -> Label {
     out
 }
 
+/// One period of a `timeline TD`: its box, its events (label, width, height) and row height.
+struct Row {
+    period: Label,
+    period_h: f64,
+    events: Vec<(Label, f64, f64)>,
+    section: usize,
+    height: f64,
+}
+
+/// `timeline TD`: periods top to bottom along a downward axis, each period's events in a row
+/// to the right of it, and sections as bands on the left spanning their periods.
+#[allow(clippy::too_many_lines)] // Columns left to right, then rows.
+fn layout_vertical(timeline: &Timeline, metrics: &Metrics<'_>) -> Scene {
+    let cells = metrics.is_cells();
+    let max_text = metrics.pick(150.0, 20.0);
+    let pad_x = metrics.border.mul_add(2.0, metrics.pick(20.0, 2.0));
+    let pad_y = metrics.border.mul_add(2.0, metrics.pick(16.0, 0.0));
+    let gap = metrics.pick(16.0, 2.0);
+    let row_gap = metrics.pick(16.0, 1.0);
+    let axis_gap = metrics.pick(60.0, 6.0);
+    let has_sections = timeline.sections.iter().any(|s| s.title.is_some());
+    let color = |section: usize, row: usize| -> u8 {
+        let index = if has_sections { section } else { row };
+        u8::try_from(index % 12).unwrap_or(0)
+    };
+    let box_size = |label: &Label| {
+        let (w, h) = metrics.label_size(label);
+        let w = (w + pad_x).ceil();
+        (w, h + pad_y)
+    };
+    let mut rows: Vec<Row> = Vec::new();
+    let mut period_w: f64 = metrics.pick(120.0, 9.0);
+    for (section, block) in timeline.sections.iter().enumerate() {
+        for period in &block.periods {
+            let label = wrap(&period.label, max_text, metrics);
+            let (w, period_h) = box_size(&label);
+            period_w = period_w.max(w);
+            let events: Vec<(Label, f64, f64)> = period
+                .events
+                .iter()
+                .map(|event| {
+                    let label = wrap(event, max_text, metrics);
+                    let (w, h) = box_size(&label);
+                    (label, w, h)
+                })
+                .collect();
+            let height = events.iter().map(|e| e.2).fold(period_h, f64::max);
+            rows.push(Row {
+                period: label,
+                period_h,
+                events,
+                section,
+                height,
+            });
+        }
+    }
+    let section_w = if has_sections {
+        timeline
+            .sections
+            .iter()
+            .filter_map(|s| s.title.as_ref())
+            .map(|title| box_size(&wrap(title, max_text, metrics)).0)
+            .fold(metrics.pick(100.0, 8.0), f64::max)
+    } else {
+        0.0
+    };
+    let mut items = Vec::new();
+    let mut y = 0.0;
+    let period_x = if has_sections { section_w + gap } else { 0.0 };
+    let axis_x = if cells {
+        period_x + period_w + (axis_gap / 2.0).floor()
+    } else {
+        period_x + period_w + axis_gap / 2.0
+    };
+    let events_x = period_x + period_w + axis_gap;
+    let total_w = rows
+        .iter()
+        .map(|row| {
+            #[allow(clippy::cast_precision_loss)] // Event counts are small.
+            let gaps = row.events.len().saturating_sub(1) as f64;
+            gap.mul_add(gaps, events_x + row.events.iter().map(|e| e.1).sum::<f64>())
+        })
+        .fold(events_x, f64::max);
+    if let Some(title) = &timeline.title {
+        let label = Label::plain(title);
+        let (_, h) = metrics.label_size(&label);
+        items.push(Item::Text(TextItem {
+            pos: Point::new(
+                if cells {
+                    (total_w / 2.0).floor() + 0.5
+                } else {
+                    total_w / 2.0
+                },
+                h / 2.0,
+            ),
+            anchor: Anchor::Middle,
+            label,
+            role: Role::Title,
+            scale: 1.0,
+            bold: true,
+            ..TextItem::default()
+        }));
+        y += h + metrics.pick(20.0, 1.0);
+    }
+    let axis_top = y;
+    y += metrics.pick(10.0, 1.0);
+    let mut tops = Vec::with_capacity(rows.len());
+    for row in &rows {
+        tops.push(y);
+        y += row.height + row_gap;
+    }
+    let bottom = y - row_gap;
+    let mut boxes = Vec::new();
+    let mut connectors = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let top = tops[index];
+        let center = |h: f64| {
+            if cells {
+                top + ((row.height - h) / 2.0).floor()
+            } else {
+                top + (row.height - h) / 2.0
+            }
+        };
+        let period_y = center(row.period_h);
+        boxes.push(Item::Node(NodeItem {
+            id: format!("period-{index}"),
+            shape: NodeShape::Rect,
+            rect: Rect::new(period_x, period_y, period_w, row.period_h),
+            label: row.period.clone(),
+            role: Role::Series(color(row.section, index)),
+            ..NodeItem::default()
+        }));
+        let line_y = if cells {
+            period_y + (row.period_h / 2.0).floor()
+        } else {
+            period_y + row.period_h / 2.0
+        };
+        let mut x = events_x;
+        for (number, (label, w, h)) in row.events.iter().enumerate() {
+            boxes.push(Item::Node(NodeItem {
+                id: format!("event-{index}-{number}"),
+                shape: NodeShape::RoundRect,
+                rect: Rect::new(x, center(*h), *w, *h),
+                label: label.clone(),
+                role: Role::SeriesBackground(color(row.section, index)),
+                ..NodeItem::default()
+            }));
+            x += w + gap;
+        }
+        let reach = if row.events.is_empty() {
+            axis_x
+        } else {
+            x - gap - row.events.last().map_or(0.0, |e| e.1) + metrics.pick(4.0, 1.0)
+        };
+        connectors.push(Item::Line(LineItem {
+            from: Point::new(period_x + period_w - metrics.border, line_y),
+            to: Point::new(reach, line_y),
+            line: LineKind::Dotted,
+            role: Role::Lifeline,
+            style: Style::default(),
+        }));
+    }
+    if has_sections {
+        for (section, block) in timeline.sections.iter().enumerate() {
+            let members: Vec<usize> = (0..rows.len())
+                .filter(|&r| rows[r].section == section)
+                .collect();
+            let (Some(&first), Some(&last), Some(title)) =
+                (members.first(), members.last(), block.title.as_ref())
+            else {
+                continue;
+            };
+            let top = tops[first];
+            let height = tops[last] + rows[last].height - top;
+            items.push(Item::Node(NodeItem {
+                id: format!("section-{section}"),
+                shape: NodeShape::Rect,
+                rect: Rect::new(0.0, top, section_w, height),
+                label: wrap(title, section_w - pad_x, metrics),
+                role: Role::Series(color(section, first)),
+                ..NodeItem::default()
+            }));
+        }
+    }
+    items.extend(connectors);
+    items.push(Item::Edge(EdgeItem {
+        id: "axis".into(),
+        points: vec![
+            Point::new(axis_x, axis_top),
+            Point::new(axis_x, bottom + metrics.pick(20.0, 2.0)),
+        ],
+        line: LineKind::Thick,
+        end: Marker::Arrow,
+        role: Role::Edge,
+        vertical: true,
+        ..EdgeItem::default()
+    }));
+    items.extend(boxes);
+    let pad = metrics.diagram_pad;
+    let mut scene = Scene {
+        width: total_w + if cells { 1.0 } else { 0.0 },
+        height: bottom + metrics.pick(24.0, 3.0),
+        units: metrics.units,
+        items,
+        ..Scene::default()
+    };
+    scene.translate(pad, pad);
+    scene.width = 2.0f64.mul_add(pad, scene.width);
+    scene.height = 2.0f64.mul_add(pad, scene.height);
+    scene
+}
+
 struct Column {
     period: Label,
     events: Vec<Label>,
@@ -162,6 +374,9 @@ struct Column {
 #[must_use]
 #[allow(clippy::too_many_lines)] // Rows top to bottom.
 pub fn layout(timeline: &Timeline, _config: &Config, metrics: &Metrics<'_>) -> Scene {
+    if timeline.vertical {
+        return layout_vertical(timeline, metrics);
+    }
     let cells = metrics.is_cells();
     let max_text = metrics.pick(150.0, 20.0);
     let pad_x = metrics.border.mul_add(2.0, metrics.pick(20.0, 2.0));

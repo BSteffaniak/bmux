@@ -9,7 +9,9 @@ use super::common::{parse_class_assign, parse_class_def, resolve_style};
 use crate::config::Config;
 use crate::error::{ParseError, ParseResult, Span};
 use crate::layout::Metrics;
-use crate::layout::graph::{Endpoint, GraphCluster, GraphEdge, GraphNode, GraphSpec, layout_graph};
+use crate::layout::graph::{
+    Beside, BesideSide, Endpoint, GraphCluster, GraphEdge, GraphNode, GraphSpec, layout_graph,
+};
 use crate::layout::sugiyama::Direction;
 use crate::scene::{
     Anchor, Item, LineItem, LineKind, Marker, NodeShape, Point, Rect, RectItem, Role, Scene,
@@ -720,6 +722,27 @@ pub fn to_graph(diagram: &StateDiagram, config: &Config, metrics: &Metrics<'_>) 
             show_label: true,
             ..GraphNode::default()
         });
+        // A note on a state sits beside it, on the same rank; one on a composite (or a
+        // second note on the same side) is ranked and joined by a dotted edge.
+        let side = match note.side {
+            NoteSide::Left => BesideSide::Left,
+            NoteSide::Right => BesideSide::Right,
+        };
+        if let Endpoint::Node(state) = target
+            && !spec.nodes.iter().any(|n| {
+                n.beside
+                    == Some(Beside {
+                        target: state,
+                        side,
+                    })
+            })
+        {
+            spec.nodes[note_index].beside = Some(Beside {
+                target: state,
+                side,
+            });
+            continue;
+        }
         let (from, to) = match note.side {
             NoteSide::Left => (Endpoint::Node(note_index), target),
             NoteSide::Right => (target, Endpoint::Node(note_index)),
