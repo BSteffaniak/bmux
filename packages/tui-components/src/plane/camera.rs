@@ -733,12 +733,16 @@ impl PlaneState {
         }
         let k = 1.0 - libm::exp(-dt * motion.rate);
         let (lz, ltz) = (libm::log(self.camera.zoom), libm::log(self.target.zoom));
-        let mut dz = (ltz - lz) * k;
+        // The uncapped step stays fused (one rounding), as bdag computes it: the interaction
+        // parity fixture matches it bit for bit.
+        let mut log_zoom = (ltz - lz).mul_add(k, lz);
         if let Some(speed) = motion.max_log_zoom_speed.filter(|speed| *speed > 0.0) {
             let most = speed * dt;
-            dz = dz.clamp(-most, most);
+            if ((ltz - lz) * k).abs() > most {
+                log_zoom = lz + most.copysign(ltz - lz);
+            }
         }
-        let zoom = libm::exp(lz + dz);
+        let zoom = libm::exp(log_zoom);
         self.camera.zoom = zoom;
         if let Some(anchor) = self.anchor {
             self.camera.x = anchor.world.0 - anchor.offset.0 / zoom;
