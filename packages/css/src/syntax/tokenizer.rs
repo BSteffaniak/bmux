@@ -68,9 +68,12 @@ impl<'a> Tokenizer<'a> {
     /// A tokenizer over `input`, which must already be preprocessed (see [`preprocess`]).
     #[must_use]
     pub const fn new(input: &'a str) -> Self {
-        Self::with_options(input, TokenizerOptions {
-            unicode_range_tokens: false,
-        })
+        Self::with_options(
+            input,
+            TokenizerOptions {
+                unicode_range_tokens: false,
+            },
+        )
     }
 
     /// A tokenizer with options.
@@ -159,12 +162,11 @@ impl<'a> Tokenizer<'a> {
     /// Consumes comments (section 4.3.2).
     fn consume_comments(&mut self) {
         while self.byte_at(0) == Some(b'/') && self.byte_at(1) == Some(b'*') {
-            match self.input[self.pos + 2..].find("*/") {
-                Some(end) => self.pos += 2 + end + 2,
-                None => {
-                    self.pos = self.bytes.len();
-                    self.error(SyntaxErrorKind::EofInComment);
-                }
+            if let Some(end) = self.input[self.pos + 2..].find("*/") {
+                self.pos += 2 + end + 2;
+            } else {
+                self.pos = self.bytes.len();
+                self.error(SyntaxErrorKind::EofInComment);
             }
         }
     }
@@ -410,7 +412,9 @@ impl<'a> Tokenizer<'a> {
                 }
                 let quote_next = match self.byte_at(0) {
                     Some(b'"' | b'\'') => true,
-                    Some(b) if is_whitespace_byte(b) => matches!(self.byte_at(1), Some(b'"' | b'\'')),
+                    Some(b) if is_whitespace_byte(b) => {
+                        matches!(self.byte_at(1), Some(b'"' | b'\''))
+                    }
                     _ => false,
                 };
                 if quote_next {
@@ -475,6 +479,8 @@ impl<'a> Tokenizer<'a> {
     }
 
     /// Consumes a token (section 4.3.1), after comments.
+    #[allow(clippy::too_many_lines)]
+    // Mirrors the specification's single dispatch on the first code point.
     fn consume_token(&mut self) -> Option<Token> {
         let byte = self.byte_at(0)?;
         let token = match byte {
@@ -593,7 +599,7 @@ impl<'a> Tokenizer<'a> {
         Some(token)
     }
 
-    fn single(&mut self, token: Token) -> Token {
+    const fn single(&mut self, token: Token) -> Token {
         self.pos += 1;
         token
     }
@@ -618,7 +624,10 @@ mod tests {
     use super::*;
 
     fn kinds(input: &str) -> Vec<Token> {
-        tokenize(input).into_iter().map(|(token, _)| token).collect()
+        tokenize(input)
+            .into_iter()
+            .map(|(token, _)| token)
+            .collect()
     }
 
     #[test]
@@ -637,9 +646,12 @@ mod tests {
     #[test]
     fn unicode_range_option() {
         assert_eq!(kinds("u+a")[0], Token::Ident("u".into()));
-        let mut tokenizer = Tokenizer::with_options("u+a?", TokenizerOptions {
-            unicode_range_tokens: true,
-        });
+        let mut tokenizer = Tokenizer::with_options(
+            "u+a?",
+            TokenizerOptions {
+                unicode_range_tokens: true,
+            },
+        );
         assert_eq!(
             tokenizer.next_token().map(|t| t.0),
             Some(Token::UnicodeRange {

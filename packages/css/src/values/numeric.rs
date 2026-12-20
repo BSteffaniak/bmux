@@ -2,7 +2,10 @@
 
 use crate::syntax::{ComponentValue, Cursor, ParseError, ParseResult, Token};
 
-use super::calc::{AbsoluteResolver, CalcNode, CalcOptions, Leaf, PercentMode, is_math_function, parse_math_function};
+use super::calc::{
+    AbsoluteResolver, CalcNode, CalcOptions, Leaf, PercentMode, is_math_function,
+    parse_math_function,
+};
 use super::units::{Unit, UnitCategory};
 
 /// A number, percentage or `none`, as colour channels take them.
@@ -18,7 +21,10 @@ pub enum NumberOrPercentage {
 
 /// Parses a math function whose result must be context free, returning its value and
 /// category. Percentages are their own type.
-fn context_free_math(cursor: &mut Cursor<'_>, percent: PercentMode) -> ParseResult<(f64, UnitCategory)> {
+fn context_free_math(
+    cursor: &mut Cursor<'_>,
+    percent: PercentMode,
+) -> ParseResult<(f64, UnitCategory)> {
     cursor.try_parse(|cursor| {
         let function = cursor.expect_function()?;
         if !is_math_function(&function.name) {
@@ -26,8 +32,7 @@ fn context_free_math(cursor: &mut Cursor<'_>, percent: PercentMode) -> ParseResu
         }
         let (node, category) = parse_math_function(function, CalcOptions { percent })?;
         let value = match &node {
-            CalcNode::Leaf(Leaf::Percentage(value)) => *value,
-            CalcNode::Leaf(Leaf::Number(value)) => *value,
+            CalcNode::Leaf(Leaf::Percentage(value) | Leaf::Number(value)) => *value,
             CalcNode::Leaf(Leaf::Dimension(value, unit)) => unit
                 .to_canonical(*value)
                 .ok_or_else(|| ParseError::new(function.span, "relative unit"))?,
@@ -154,8 +159,10 @@ pub fn parse_percentage(cursor: &mut Cursor<'_>) -> ParseResult<f64> {
 pub fn parse_dimension(cursor: &mut Cursor<'_>, category: UnitCategory) -> ParseResult<f64> {
     cursor.try_parse(|cursor| {
         let state = cursor.state();
-        if let Some(ComponentValue::Token(Token::Dimension { number, unit }, span)) = cursor.next() {
-            let unit = Unit::from_str(unit).ok_or_else(|| ParseError::new(*span, "unknown unit"))?;
+        if let Some(ComponentValue::Token(Token::Dimension { number, unit }, span)) = cursor.next()
+        {
+            let unit =
+                Unit::from_name(unit).ok_or_else(|| ParseError::new(*span, "unknown unit"))?;
             if unit.category() != category {
                 return Err(ParseError::new(*span, "wrong unit category"));
             }

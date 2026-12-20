@@ -9,16 +9,18 @@ fn digits_value(digits: &str) -> Option<i32> {
         return None;
     }
     // Saturate absurdly long values instead of rejecting them.
-    Some(digits.parse::<i64>().map_or(i32::MAX, |v| {
-        i32::try_from(v).unwrap_or(i32::MAX)
-    }))
+    Some(
+        digits
+            .parse::<i64>()
+            .map_or(i32::MAX, |v| i32::try_from(v).unwrap_or(i32::MAX)),
+    )
 }
 
 fn signless_integer(cursor: &mut Cursor<'_>) -> ParseResult<i32> {
     cursor.try_parse(|cursor| match cursor.next_token()? {
-        Token::Number(number) if number.is_integer && !number.has_sign => {
-            number.int_value().ok_or_else(|| cursor.error("expected an integer"))
-        }
+        Token::Number(number) if number.is_integer && !number.has_sign => number
+            .int_value()
+            .ok_or_else(|| cursor.error("expected an integer")),
         _ => Err(cursor.error("expected a signless integer")),
     })
 }
@@ -59,10 +61,11 @@ fn parse_ident_form(
     match rest {
         "n" => Ok(parse_b(cursor, a)),
         "n-" => Ok((a, signless_integer(cursor)?.saturating_neg())),
-        _ => match rest.strip_prefix("n-").and_then(digits_value) {
-            Some(b) => Ok((a, b.saturating_neg())),
-            None => Err(cursor.error("invalid An+B")),
-        },
+        _ => rest
+            .strip_prefix("n-")
+            .and_then(digits_value)
+            .map(|b| (a, b.saturating_neg()))
+            .ok_or_else(|| cursor.error("invalid An+B")),
     }
 }
 
@@ -75,19 +78,18 @@ pub fn parse_anb(cursor: &mut Cursor<'_>) -> ParseResult<(i32, i32)> {
     cursor.try_parse(|cursor| {
         let token = cursor.next_token()?;
         match token {
-            Token::Number(number) if number.is_integer => {
-                Ok((0, number.int_value().unwrap_or(0)))
-            }
+            Token::Number(number) if number.is_integer => Ok((0, number.int_value().unwrap_or(0))),
             Token::Dimension { number, unit } if number.is_integer => {
                 let a = number.int_value().unwrap_or(0);
                 let unit = unit.to_ascii_lowercase();
                 match unit.as_str() {
                     "n" => Ok(parse_b(cursor, a)),
                     "n-" => Ok((a, signless_integer(cursor)?.saturating_neg())),
-                    _ => match unit.strip_prefix("n-").and_then(digits_value) {
-                        Some(b) => Ok((a, b.saturating_neg())),
-                        None => Err(cursor.error("invalid An+B")),
-                    },
+                    _ => unit
+                        .strip_prefix("n-")
+                        .and_then(digits_value)
+                        .map(|b| (a, b.saturating_neg()))
+                        .ok_or_else(|| cursor.error("invalid An+B")),
                 }
             }
             Token::Ident(ident) => parse_ident_form(cursor, ident, true),

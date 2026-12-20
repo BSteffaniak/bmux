@@ -1,6 +1,7 @@
-//! The cascade (CSS Cascading and Inheritance Level 5): picking winning declarations by
-//! origin, importance, layer, specificity and order, handling `revert` / `revert-layer`,
-//! then computing values in dependency order.
+//! The cascade (CSS Cascading and Inheritance Level 5).
+//!
+//! Winning declarations are picked by origin, importance, layer, specificity and order,
+//! with `revert` / `revert-layer`, then values are computed in dependency order.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,7 +28,13 @@ use crate::values::length::{ContainerSize, FontMetrics, LengthContext};
 /// Supplies real font metrics for font-relative units; approximations are used without one.
 pub trait FontMetricsProvider {
     /// Metrics for a font, in CSS px.
-    fn metrics(&self, family: &FontFamilyList, font_size: f32, weight: f32, style: FontStyle) -> FontMetrics;
+    fn metrics(
+        &self,
+        family: &FontFamilyList,
+        font_size: f32,
+        weight: f32,
+        style: FontStyle,
+    ) -> FontMetrics;
 }
 
 /// One block of declarations that applies to the element, at one importance.
@@ -161,13 +168,19 @@ struct Slot<'d> {
 
 impl<'d> Slot<'d> {
     /// Offers a declaration (in descending precedence). Returns true when it won.
-    fn offer(&mut self, declaration: &'d PropertyDeclaration, entry: &ApplicableDeclaration) -> bool {
+    fn offer(
+        &mut self,
+        declaration: &'d PropertyDeclaration,
+        entry: &ApplicableDeclaration,
+    ) -> bool {
         if self.winner.is_some() || !self.threshold.allows(entry) {
             return false;
         }
         let keyword = match declaration {
             PropertyDeclaration::CssWide(_, keyword)
-            | PropertyDeclaration::Custom(_, CustomDeclarationValue::CssWide(keyword)) => Some(*keyword),
+            | PropertyDeclaration::Custom(_, CustomDeclarationValue::CssWide(keyword)) => {
+                Some(*keyword)
+            }
             _ => None,
         };
         if let Some(keyword @ (CssWideKeyword::Revert | CssWideKeyword::RevertLayer)) = keyword {
@@ -180,9 +193,9 @@ impl<'d> Slot<'d> {
 }
 
 /// Declarations applicable to an element in descending precedence, each with its entry.
-fn descending<'d>(
-    declarations: &'d [ApplicableDeclaration],
-) -> impl Iterator<Item = (&'d PropertyDeclaration, &'d ApplicableDeclaration)> {
+fn descending(
+    declarations: &[ApplicableDeclaration],
+) -> impl Iterator<Item = (&PropertyDeclaration, &ApplicableDeclaration)> {
     declarations.iter().rev().flat_map(|entry| {
         entry
             .block
@@ -226,7 +239,10 @@ fn compute_order() -> &'static [LonghandId] {
 /// Index in [`compute_order`] after which the element's font metrics are known.
 const FONTS_DONE: usize = 9;
 
-fn metrics_for(inherited: &InheritedValues, provider: Option<&dyn FontMetricsProvider>) -> FontMetrics {
+fn metrics_for(
+    inherited: &InheritedValues,
+    provider: Option<&dyn FontMetricsProvider>,
+) -> FontMetrics {
     let mut metrics = provider.map_or_else(
         || FontMetrics::approximate(f64::from(inherited.font_size)),
         |p| {
@@ -247,7 +263,10 @@ fn metrics_for(inherited: &InheritedValues, provider: Option<&dyn FontMetricsPro
 #[must_use]
 #[allow(clippy::too_many_lines)]
 // The cascade is one ordered algorithm; splitting it would scatter its invariants.
-pub fn cascade(declarations: &[ApplicableDeclaration], inputs: &CascadeInputs<'_>) -> ComputedValues {
+pub fn cascade(
+    declarations: &[ApplicableDeclaration],
+    inputs: &CascadeInputs<'_>,
+) -> ComputedValues {
     let device = inputs.device;
     let default_font_size = crate::properties::f64_to_f32(device.default_font_size);
     let initial = ComputedValues::initial(default_font_size);
@@ -259,7 +278,10 @@ pub fn cascade(declarations: &[ApplicableDeclaration], inputs: &CascadeInputs<'_
     for (declaration, entry) in descending(declarations) {
         match declaration {
             PropertyDeclaration::Custom(name, _) => {
-                custom_slots.entry(name.clone()).or_default().offer(declaration, entry);
+                custom_slots
+                    .entry(name.clone())
+                    .or_default()
+                    .offer(declaration, entry);
             }
             other => match other.id() {
                 Some(LonghandId::WritingMode) => {
@@ -394,7 +416,12 @@ pub fn cascade(declarations: &[ApplicableDeclaration], inputs: &CascadeInputs<'_
                     }
                 }
                 (None, Some(declaration)) => {
-                    apply_inherited(declaration, Arc::make_mut(&mut inherited), &cx, &parent_inherited);
+                    apply_inherited(
+                        declaration,
+                        Arc::make_mut(&mut inherited),
+                        &cx,
+                        &parent_inherited,
+                    );
                 }
                 (None, None) => {}
             }
@@ -409,7 +436,12 @@ pub fn cascade(declarations: &[ApplicableDeclaration], inputs: &CascadeInputs<'_
                     }
                 }
                 (None, Some(declaration)) => {
-                    apply_reset(declaration, Arc::make_mut(&mut reset), &cx, &parent_inherited);
+                    apply_reset(
+                        declaration,
+                        Arc::make_mut(&mut reset),
+                        &cx,
+                        &parent_inherited,
+                    );
                 }
                 (None, None) => {}
             }
@@ -457,12 +489,11 @@ fn apply_registrations(
         let is_declared = declared.iter().any(|(n, _)| n == name);
         let current = custom.get(name).cloned();
         let wanted = if is_declared {
-            match current {
-                Some(value) => Some(value),
-                None => rule.initial_value.clone(),
-            }
+            current.or_else(|| rule.initial_value.clone())
         } else if rule.inherits {
-            current.or_else(|| parent.custom.get(name).cloned()).or_else(|| rule.initial_value.clone())
+            current
+                .or_else(|| parent.custom.get(name).cloned())
+                .or_else(|| rule.initial_value.clone())
         } else {
             rule.initial_value.clone()
         };

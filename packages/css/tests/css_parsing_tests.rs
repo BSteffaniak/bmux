@@ -1,16 +1,19 @@
 //! Runs the vendored css-parsing-tests suites (see `tests/css-parsing-tests/README.md`).
 
+use bmux_css::syntax::parser::parse_component_values_with_errors;
 use bmux_css::syntax::{
     BlockItem, BlockKind, ComponentValue, Cursor, Declaration, ParseFailure, Rule, RuleListItem,
     SyntaxErrorKind, Token, TokenizerOptions, decode_stylesheet_bytes, parse_anb,
     parse_block_contents, parse_declaration, parse_declaration_list, parse_one_component_value,
     parse_rule, parse_rule_list, parse_stylesheet_values, preprocess,
 };
-use bmux_css::syntax::parser::parse_component_values_with_errors;
 use serde_json::{Value, json};
 
 fn load(name: &str) -> Vec<(Value, Value)> {
-    let path = format!("{}/tests/css-parsing-tests/{name}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/tests/css-parsing-tests/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let Value::Array(items) = serde_json::from_str(&text).expect("valid JSON") else {
         panic!("{name} is not an array");
@@ -29,12 +32,12 @@ struct Context<'a> {
 impl Context<'_> {
     fn number(&self, number: &bmux_css::syntax::Number, start: u32) -> (Value, Value, Value) {
         let repr = &self.source[start as usize..(start + number.repr_len) as usize];
-        let kind = if number.is_integer { "integer" } else { "number" };
-        let value = if number.is_integer {
-            json!(number.value)
+        let kind = if number.is_integer {
+            "integer"
         } else {
-            json!(number.value)
+            "number"
         };
+        let value = json!(number.value);
         (json!(repr), value, json!(kind))
     }
 
@@ -131,7 +134,9 @@ impl Context<'_> {
                 self.values(&rule.prelude),
                 rule.block
                     .as_ref()
-                    .map_or(Value::Null, |block| Value::Array(self.values(&block.contents)))
+                    .map_or(Value::Null, |block| Value::Array(
+                        self.values(&block.contents)
+                    ))
             ]),
         }
     }
@@ -182,7 +187,10 @@ fn failure(failure: ParseFailure) -> Value {
 fn approx_eq(actual: &Value, expected: &Value) -> bool {
     match (actual, expected) {
         (Value::Number(a), Value::Number(b)) => {
-            let (a, b) = (a.as_f64().unwrap_or(f64::NAN), b.as_f64().unwrap_or(f64::NAN));
+            let (a, b) = (
+                a.as_f64().unwrap_or(f64::NAN),
+                b.as_f64().unwrap_or(f64::NAN),
+            );
             (a - b).abs() <= 1e-6 * b.abs().max(1.0)
         }
         (Value::Array(a), Value::Array(b)) => {
@@ -251,19 +259,29 @@ fn syntax_suites() {
             with_values_options(input, options, |cx, values| Value::Array(cx.values(values)))
         }),
         run_suite("one_component_value.json", |input| {
-            with_values(input, |cx, values| match parse_one_component_value(values) {
-                Ok(value) => {
-                    let mut out = cx.values(std::slice::from_ref(&value));
-                    if out.len() == 1 { out.remove(0) } else { Value::Array(out) }
+            with_values(input, |cx, values| {
+                match parse_one_component_value(values) {
+                    Ok(value) => {
+                        let mut out = cx.values(std::slice::from_ref(&value));
+                        if out.len() == 1 {
+                            out.remove(0)
+                        } else {
+                            Value::Array(out)
+                        }
+                    }
+                    Err(e) => failure(e),
                 }
-                Err(e) => failure(e),
             })
         }),
         run_suite("declaration_list.json", |input| {
-            with_values(input, |cx, values| cx.block_items(&parse_declaration_list(values)))
+            with_values(input, |cx, values| {
+                cx.block_items(&parse_declaration_list(values))
+            })
         }),
         run_suite("blocks_contents.json", |input| {
-            with_values(input, |cx, values| cx.block_items(&parse_block_contents(values)))
+            with_values(input, |cx, values| {
+                cx.block_items(&parse_block_contents(values))
+            })
         }),
         run_suite("one_declaration.json", |input| {
             with_values(input, |cx, values| match parse_declaration(values) {
@@ -281,7 +299,9 @@ fn syntax_suites() {
             with_values(input, |cx, values| cx.rule_list(&parse_rule_list(values)))
         }),
         run_suite("stylesheet.json", |input| {
-            with_values(input, |cx, values| cx.rule_list(&parse_stylesheet_values(values)))
+            with_values(input, |cx, values| {
+                cx.rule_list(&parse_stylesheet_values(values))
+            })
         }),
         run_suite("stylesheet_bytes.json", |input| {
             let bytes: Vec<u8> = input["css_bytes"]

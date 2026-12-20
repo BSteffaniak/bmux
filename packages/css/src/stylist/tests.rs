@@ -1,3 +1,6 @@
+#![allow(clippy::float_cmp)]
+// Computed values here are exact (integers and binary fractions).
+
 use std::sync::Arc;
 
 use super::*;
@@ -20,7 +23,9 @@ fn stylist(css: &str) -> Stylist {
 fn style(stylist: &Stylist, tree: &Tree, id: &str) -> Arc<ComputedValues> {
     let mut map = StyleMap::new();
     stylist.restyle(&tree.node(0), &mut map, &NoContainers);
-    map.primary(tree.by_id(id).index as u64).expect("styled").clone()
+    map.primary(tree.by_id(id).index as u64)
+        .expect("styled")
+        .clone()
 }
 
 fn rgb(style: &ComputedValues) -> [u8; 4] {
@@ -31,7 +36,8 @@ const DOC: &str = "html#root { body#body { div#a.x { p#p.y span#s } div#b.x.z { 
 
 #[test]
 fn specificity_and_order() {
-    let s = stylist("#p { color: red } p { color: blue } .y { color: green } p.y { color: yellow }");
+    let s =
+        stylist("#p { color: red } p { color: blue } .y { color: green } p.y { color: yellow }");
     let tree = Tree::parse(DOC);
     assert_eq!(rgb(&style(&s, &tree, "p")), [255, 0, 0, 255]);
     let s = stylist("p.y { color: red } p.y { color: blue }");
@@ -41,8 +47,14 @@ fn specificity_and_order() {
 #[test]
 fn important_and_origins() {
     let mut s = Stylist::without_user_agent_sheet(Device::default());
-    s.add_stylesheet(sheet("p { color: red !important } span { color: red }", Origin::User));
-    s.add_stylesheet(sheet("#p { color: blue !important } #s { color: blue }", Origin::Author));
+    s.add_stylesheet(sheet(
+        "p { color: red !important } span { color: red }",
+        Origin::User,
+    ));
+    s.add_stylesheet(sheet(
+        "#p { color: blue !important } #s { color: blue }",
+        Origin::Author,
+    ));
     let tree = Tree::parse(DOC);
     // User !important beats author !important; author normal beats user normal.
     assert_eq!(rgb(&style(&s, &tree, "p")), [255, 0, 0, 255]);
@@ -138,10 +150,7 @@ fn custom_properties_and_var() {
     let p = style(&s, &tree, "p");
     assert_eq!(rgb(&p), [1, 2, 3, 255]);
     assert_eq!(*p.padding_top(), ComputedLengthPercentage::Length(8.0));
-    assert_eq!(
-        p.margin_right().resolve(0.0),
-        Some(7.0),
-    );
+    assert_eq!(p.margin_right().resolve(0.0), Some(7.0),);
     let span = style(&s, &tree, "s");
     assert_eq!(rgb(&span), [9, 9, 9, 255]);
     // Invalid at computed-value time: padding-top behaves as unset.
@@ -162,7 +171,10 @@ fn font_relative_units_and_line_height() {
     let p = style(&s, &tree, "p");
     assert_eq!(*p.font_size(), 15.0);
     assert_eq!(*p.padding_top(), ComputedLengthPercentage::Length(20.0));
-    assert_eq!(*p.width(), Size::LengthPercentage(ComputedLengthPercentage::Length(150.0)));
+    assert_eq!(
+        *p.width(),
+        Size::LengthPercentage(ComputedLengthPercentage::Length(150.0))
+    );
     assert_eq!(*p.line_height(), ComputedLineHeight::Length(22.5));
     let span = style(&s, &tree, "s");
     // The span is a child of #a (30px, line-height 2).
@@ -193,7 +205,10 @@ fn computed_value_adjustments() {
     let b = style(&s, &tree, "b");
     assert_eq!(*b.float(), Float::None);
     assert_eq!(*b.position(), Position::Absolute);
-    assert_eq!(b.display().outside(), Some(crate::properties::values::DisplayOutside::Block));
+    assert_eq!(
+        b.display().outside(),
+        Some(crate::properties::values::DisplayOutside::Block)
+    );
     assert_eq!(*b.border_left_width(), 3.0);
     assert_eq!(*b.border_left_style(), BorderStyle::Solid);
     assert_eq!(*b.outline_width(), 0.0);
@@ -212,14 +227,20 @@ fn logical_properties() {
     let a = style(&s, &tree, "a");
     assert_eq!(a.margin_left().resolve(0.0), Some(10.0));
     assert_eq!(*a.padding_bottom(), ComputedLengthPercentage::Length(3.0));
-    assert_eq!(*a.width(), Size::LengthPercentage(ComputedLengthPercentage::Length(50.0)));
+    assert_eq!(
+        *a.width(),
+        Size::LengthPercentage(ComputedLengthPercentage::Length(50.0))
+    );
     let b = style(&s, &tree, "b");
     assert_eq!(*b.direction(), Direction::Rtl);
     assert_eq!(b.margin_right().resolve(0.0), Some(10.0));
     assert_eq!(b.margin_left().resolve(0.0), Some(1.0));
     let e = style(&s, &tree, "e");
     assert_eq!(e.margin_right().resolve(0.0), Some(4.0));
-    assert_eq!(*e.width(), Size::LengthPercentage(ComputedLengthPercentage::Length(9.0)));
+    assert_eq!(
+        *e.width(),
+        Size::LengthPercentage(ComputedLengthPercentage::Length(9.0))
+    );
 }
 
 #[test]
@@ -233,7 +254,10 @@ fn nesting() {
     assert_eq!(rgb(&style(&s, &tree, "p")), [0, 0, 255, 255]);
     assert_eq!(rgb(&style(&s, &tree, "s")), [0, 128, 0, 255]);
     assert_eq!(rgb(&style(&s, &tree, "e")), [1, 1, 1, 255]);
-    assert_eq!(*style(&s, &tree, "a").padding_top(), ComputedLengthPercentage::Length(2.0));
+    assert_eq!(
+        *style(&s, &tree, "a").padding_top(),
+        ComputedLengthPercentage::Length(2.0)
+    );
 }
 
 #[test]
@@ -251,7 +275,9 @@ fn style_attribute_wins() {
 
 #[test]
 fn pseudo_elements() {
-    let s = stylist("p::before { content: \"x\"; color: red } span::after { color: blue } p::first-line { color: green }");
+    let s = stylist(
+        "p::before { content: \"x\"; color: red } span::after { color: blue } p::first-line { color: green }",
+    );
     let tree = Tree::parse(DOC);
     let mut map = StyleMap::new();
     s.restyle(&tree.node(0), &mut map, &NoContainers);
@@ -267,7 +293,9 @@ fn pseudo_elements() {
 #[test]
 fn user_agent_stylesheet() {
     let s = Stylist::new(Device::default());
-    let tree = Tree::parse("html#root { head#head { title#t } body#body { h1#h p#p a#a[href=x] ul#ul { li#li } b#b } }");
+    let tree = Tree::parse(
+        "html#root { head#head { title#t } body#body { h1#h p#p a#a[href=x] ul#ul { li#li } b#b } }",
+    );
     let mut map = StyleMap::new();
     s.restyle(&tree.node(0), &mut map, &NoContainers);
     let get = |id: &str| map.primary(tree.by_id(id).index as u64).unwrap().clone();
@@ -278,7 +306,11 @@ fn user_agent_stylesheet() {
     assert_eq!(*get("h").font_weight(), 700.0);
     assert!(get("li").display().is_list_item());
     assert_eq!(get("a").color().to_rgba8(), [0, 0, 238, 255]);
-    assert!(get("a").text_decoration_line().contains(crate::properties::values::TextDecorationLine::UNDERLINE));
+    assert!(
+        get("a")
+            .text_decoration_line()
+            .contains(crate::properties::values::TextDecorationLine::UNDERLINE)
+    );
     assert_eq!(*get("b").font_weight(), 700.0);
     assert_eq!(get("ul").padding_left().resolve(0.0), 40.0);
     assert_eq!(get("p").margin_top().resolve(0.0), Some(16.0));
@@ -331,7 +363,10 @@ fn font_face_keyframes_and_property_rules() {
     assert!(spin.keyframes[2].declarations.is_empty());
     // A non-inheriting registered property takes its initial value in #p.
     let tree = Tree::parse(DOC);
-    assert_eq!(*style(&s, &tree, "p").padding_top(), ComputedLengthPercentage::Length(3.0));
+    assert_eq!(
+        *style(&s, &tree, "p").padding_top(),
+        ComputedLengthPercentage::Length(3.0)
+    );
 }
 
 #[test]
@@ -357,17 +392,27 @@ fn container_queries() {
     let get = |id: &str| map.primary(tree.by_id(id).index as u64).unwrap().clone();
     assert_eq!(rgb(&get("p")), [255, 0, 0, 255]);
     assert_eq!(rgb(&get("s")), [0, 0, 0, 255]);
-    assert_eq!(*get("p").padding_top(), ComputedLengthPercentage::Length(50.0));
+    assert_eq!(
+        *get("p").padding_top(),
+        ComputedLengthPercentage::Length(50.0)
+    );
 }
 
 #[test]
 fn incremental_restyle_and_invalidation() {
-    let s = stylist(".on { color: red } .on > p { color: blue } .x ~ .z { padding-top: 3px } [data-k] em { color: green } p:hover { padding-top: 1px }");
+    let s = stylist(
+        ".on { color: red } .on > p { color: blue } .x ~ .z { padding-top: 3px } [data-k] em { color: green } p:hover { padding-top: 1px }",
+    );
     let mut tree = Tree::parse(DOC);
     let mut map = StyleMap::new();
     let first = s.restyle(&tree.node(0), &mut map, &NoContainers);
     assert_eq!(first.cascaded + first.shared, tree.nodes.len());
-    assert_eq!(*map.primary(tree.by_id("b").index as u64).unwrap().padding_top(), ComputedLengthPercentage::Length(3.0));
+    assert_eq!(
+        *map.primary(tree.by_id("b").index as u64)
+            .unwrap()
+            .padding_top(),
+        ComputedLengthPercentage::Length(3.0)
+    );
 
     // Nothing pending: nothing is recomputed.
     let idle = s.restyle(&tree.node(0), &mut map, &NoContainers);
@@ -375,23 +420,34 @@ fn incremental_restyle_and_invalidation() {
 
     // Adding a class invalidates the element and, for `.on > p`, its descendants.
     let a = tree.by_id("a").index;
-    tree.nodes[a].attributes.insert("class".into(), "x on".into());
+    tree.nodes[a]
+        .attributes
+        .insert("class".into(), "x on".into());
     let hint = s.hint_for_class_change(&["x"], &["x", "on"]);
     assert!(hint.intersects(RestyleHint::SELF) && hint.intersects(RestyleHint::DESCENDANTS));
     map.invalidate(a as u64, hint);
     let stats = s.restyle(&tree.node(0), &mut map, &NoContainers);
     assert!(stats.cascaded + stats.shared >= 2);
     assert_eq!(rgb(map.primary(a as u64).unwrap()), [255, 0, 0, 255]);
-    assert_eq!(rgb(map.primary(tree.by_id("p").index as u64).unwrap()), [0, 0, 255, 255]);
+    assert_eq!(
+        rgb(map.primary(tree.by_id("p").index as u64).unwrap()),
+        [0, 0, 255, 255]
+    );
 
     // Attribute dependencies in ancestor position.
-    assert!(s.hint_for_attribute("data-k").intersects(RestyleHint::DESCENDANTS));
+    assert!(
+        s.hint_for_attribute("data-k")
+            .intersects(RestyleHint::DESCENDANTS)
+    );
     assert!(s.hint_for_attribute("title").is_empty());
     // State dependencies.
     assert_eq!(s.hint_for_state(ElementState::HOVER), RestyleHint::SELF);
     assert!(s.hint_for_state(ElementState::FOCUS).is_empty());
     // Sibling dependencies.
-    assert!(s.hint_for_class("x").intersects(RestyleHint::LATER_SIBLINGS));
+    assert!(
+        s.hint_for_class("x")
+            .intersects(RestyleHint::LATER_SIBLINGS)
+    );
 
     // State change restyles only the element.
     let p = tree.by_id("p").index;
@@ -399,7 +455,10 @@ fn incremental_restyle_and_invalidation() {
     map.invalidate(p as u64, s.hint_for_state(ElementState::HOVER));
     let stats = s.restyle(&tree.node(0), &mut map, &NoContainers);
     assert_eq!(stats.cascaded + stats.shared, 1);
-    assert_eq!(*map.primary(p as u64).unwrap().padding_top(), ComputedLengthPercentage::Length(1.0));
+    assert_eq!(
+        *map.primary(p as u64).unwrap().padding_top(),
+        ComputedLengthPercentage::Length(1.0)
+    );
 }
 
 #[test]
@@ -413,7 +472,10 @@ fn style_sharing_between_siblings() {
     assert!(Arc::ptr_eq(&get("a"), &get("c")));
     assert!(Arc::ptr_eq(&get("b"), &get("d")));
     assert!(!Arc::ptr_eq(&get("a"), &get("b")));
-    assert_eq!(*get("e").padding_top(), ComputedLengthPercentage::Length(1.0));
+    assert_eq!(
+        *get("e").padding_top(),
+        ComputedLengthPercentage::Length(1.0)
+    );
 }
 
 #[test]

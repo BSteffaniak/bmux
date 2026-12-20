@@ -22,7 +22,7 @@ pub fn exp(x: f64) -> f64 {
     // x = k ln2 + r with |r| <= ln2 / 2.
     let k = (x / LN_2).round();
     // Cody-Waite split of ln 2 keeps r accurate for large k.
-    let r = k.mul_add(-6.931_471_803_691_238_164_9e-1, x);
+    let r = k.mul_add(-6.931_471_803_691_238e-1, x);
     let r = k.mul_add(-1.908_214_929_270_587_7e-10, r);
     let mut term = 1.0;
     let mut sum = 1.0;
@@ -89,15 +89,13 @@ pub fn ln(x: f64) -> f64 {
     let s2 = s * s;
     let mut term = s;
     let mut sum = 0.0;
-    let mut n = 1.0;
-    while n < 80.0 {
-        let add = term / n;
+    for k in 0..40_u32 {
+        let add = term / f64::from(2 * k + 1);
         sum += add;
         if add.abs() < 1e-19 {
             break;
         }
         term *= s2;
-        n += 2.0;
     }
     2.0f64.mul_add(sum, f64::from(exponent) * LN_2)
 }
@@ -111,7 +109,7 @@ pub fn pow(x: f64, y: f64) -> f64 {
     if x.is_nan() || y.is_nan() {
         return f64::NAN;
     }
-    if x == 1.0 {
+    if x.to_bits() == 1.0_f64.to_bits() {
         return 1.0;
     }
     let y_is_integer = y.fract() == 0.0 && y.abs() < 9.0e15;
@@ -244,12 +242,11 @@ pub fn atan(x: f64) -> f64 {
         return FRAC_PI_2.copysign(x);
     }
     let negative = x < 0.0;
-    let mut value = x.abs();
-    let mut offset = 0.0;
-    if value > 1.0 {
-        value = 1.0 / value;
-        offset = FRAC_PI_2;
-    }
+    let (mut value, offset) = if x.abs() > 1.0 {
+        (1.0 / x.abs(), FRAC_PI_2)
+    } else {
+        (x.abs(), 0.0)
+    };
     // Two argument halvings: atan(v) = 2 atan(v / (1 + sqrt(1 + v^2))).
     let mut doublings = 1.0;
     for _ in 0..2 {
@@ -296,7 +293,11 @@ pub fn atan2(y: f64, x: f64) -> f64 {
         if y.is_infinite() {
             return if x > 0.0 { FRAC_PI_4 } else { 3.0 * FRAC_PI_4 }.copysign(y);
         }
-        return if x > 0.0 { 0.0f64.copysign(y) } else { PI.copysign(y) };
+        return if x > 0.0 {
+            0.0f64.copysign(y)
+        } else {
+            PI.copysign(y)
+        };
     }
     let base = atan(y / x);
     if x > 0.0 {
@@ -314,7 +315,7 @@ pub fn asin(x: f64) -> f64 {
     if !(-1.0..=1.0).contains(&x) {
         return f64::NAN;
     }
-    atan2(x, (1.0 - x * x).sqrt())
+    atan2(x, x.mul_add(-x, 1.0).sqrt())
 }
 
 /// The arc cosine in radians.
@@ -323,7 +324,7 @@ pub fn acos(x: f64) -> f64 {
     if !(-1.0..=1.0).contains(&x) {
         return f64::NAN;
     }
-    atan2((1.0 - x * x).sqrt(), x)
+    atan2(x.mul_add(-x, 1.0).sqrt(), x)
 }
 
 #[cfg(test)]

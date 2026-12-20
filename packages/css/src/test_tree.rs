@@ -267,9 +267,13 @@ impl crate::stylist::StyledElement for Node<'_> {
         self.index as u64
     }
 
-    fn style_attribute(&self) -> Option<std::sync::Arc<crate::properties::PropertyDeclarationBlock>> {
+    fn style_attribute(
+        &self,
+    ) -> Option<std::sync::Arc<crate::properties::PropertyDeclarationBlock>> {
         self.data().attributes.get("style").map(|text| {
-            std::sync::Arc::new(crate::properties::PropertyDeclarationBlock::parse_style_attribute(text))
+            std::sync::Arc::new(
+                crate::properties::PropertyDeclarationBlock::parse_style_attribute(text),
+            )
         })
     }
 }

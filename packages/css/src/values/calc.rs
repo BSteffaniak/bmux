@@ -216,6 +216,8 @@ impl LeafResolver for AbsoluteResolver {
 impl CalcNode {
     /// Evaluates the expression.
     #[must_use]
+    #[allow(clippy::too_many_lines)]
+    // One arm per math function.
     pub fn eval(&self, resolver: &dyn LeafResolver) -> Option<f64> {
         let eval = |node: &Self| node.eval(resolver);
         Some(match self {
@@ -341,7 +343,7 @@ impl CalcNode {
                 let mut total = 0.0;
                 for item in items {
                     let value = eval(item)?;
-                    total += value * value;
+                    total = value.mul_add(value, total);
                 }
                 total.sqrt()
             }
@@ -360,7 +362,10 @@ impl CalcNode {
     pub fn for_each_leaf(&self, f: &mut dyn FnMut(&Leaf)) {
         match self {
             Self::Leaf(leaf) => f(leaf),
-            Self::Sum(items) | Self::Product(items) | Self::Min(items) | Self::Max(items)
+            Self::Sum(items)
+            | Self::Product(items)
+            | Self::Min(items)
+            | Self::Max(items)
             | Self::Hypot(items) => {
                 for item in items {
                     item.for_each_leaf(f);
@@ -547,7 +552,11 @@ fn round(strategy: RoundingStrategy, value: f64, step: f64) -> f64 {
                 }
             }
             RoundingStrategy::Nearest | RoundingStrategy::ToZero => {
-                if value < 0.0 { -0.0 } else { 0.0 }
+                if value < 0.0 {
+                    -0.0
+                } else {
+                    0.0
+                }
             }
         };
     }
@@ -597,7 +606,7 @@ pub fn is_math_function(name: &str) -> bool {
 }
 
 impl CalcParser {
-    fn leaf_type(&self, leaf: &Leaf, span: crate::syntax::Span) -> ParseResult<CalcType> {
+    const fn leaf_type(&self, leaf: &Leaf, span: crate::syntax::Span) -> ParseResult<CalcType> {
         match leaf {
             Leaf::Number(_) => Ok(CalcType::NUMBER),
             Leaf::Percentage(_) => match self.options.percent {
@@ -685,21 +694,23 @@ impl CalcParser {
                 if parts.len() != 3 {
                     return Err(ParseError::new(span, "clamp() takes three arguments"));
                 }
-                let mut bound = |items: &[ComponentValue]| -> ParseResult<Option<(CalcNode, CalcType)>> {
-                    let mut inner = Cursor::new(items);
-                    if inner.expect_ident_matching("none").is_ok() {
+                let mut bound =
+                    |items: &[ComponentValue]| -> ParseResult<Option<(CalcNode, CalcType)>> {
+                        let mut inner = Cursor::new(items);
+                        if inner.expect_ident_matching("none").is_ok() {
+                            inner.expect_exhausted()?;
+                            return Ok(None);
+                        }
+                        let value = self.sum(&mut inner)?;
                         inner.expect_exhausted()?;
-                        return Ok(None);
-                    }
-                    let value = self.sum(&mut inner)?;
-                    inner.expect_exhausted()?;
-                    Ok(Some(value))
-                };
+                        Ok(Some(value))
+                    };
                 let min = bound(parts[0])?;
                 let value = bound(parts[1])?.ok_or_else(|| ParseError::new(span, "clamp value"))?;
                 let max = bound(parts[2])?;
                 let ty = value.1;
-                if min.as_ref().is_some_and(|m| m.1 != ty) || max.as_ref().is_some_and(|m| m.1 != ty)
+                if min.as_ref().is_some_and(|m| m.1 != ty)
+                    || max.as_ref().is_some_and(|m| m.1 != ty)
                 {
                     return Err(ParseError::new(span, "mismatched types"));
                 }
@@ -738,7 +749,9 @@ impl CalcParser {
                     return Err(ParseError::new(span, "round() needs a step"));
                 }
                 let mut iter = args.into_iter().map(|a| Box::new(a.0));
-                let value = iter.next().ok_or_else(|| ParseError::new(span, "round() value"))?;
+                let value = iter
+                    .next()
+                    .ok_or_else(|| ParseError::new(span, "round() value"))?;
                 Ok((CalcNode::Round(strategy, value, iter.next()), ty))
             }
             "mod" | "rem" | "atan2" => {
@@ -768,8 +781,14 @@ impl CalcParser {
                     "cos" => Trig::Cos,
                     _ => Trig::Tan,
                 };
-                let node = args.into_iter().next().map(|a| a.0).unwrap_or(CalcNode::Leaf(Leaf::Number(0.0)));
-                Ok((CalcNode::Trig(kind, Box::new(node), angle), CalcType::NUMBER))
+                let node = args
+                    .into_iter()
+                    .next()
+                    .map_or(CalcNode::Leaf(Leaf::Number(0.0)), |a| a.0);
+                Ok((
+                    CalcNode::Trig(kind, Box::new(node), angle),
+                    CalcType::NUMBER,
+                ))
             }
             "asin" | "acos" | "atan" => {
                 let args = self.arguments(function)?;
@@ -780,7 +799,10 @@ impl CalcParser {
                     "acos" => InverseTrig::Acos,
                     _ => InverseTrig::Atan,
                 };
-                let node = args.into_iter().next().map(|a| a.0).unwrap_or(CalcNode::Leaf(Leaf::Number(0.0)));
+                let node = args
+                    .into_iter()
+                    .next()
+                    .map_or(CalcNode::Leaf(Leaf::Number(0.0)), |a| a.0);
                 Ok((
                     CalcNode::InverseTrig(kind, Box::new(node)),
                     CalcType::of(UnitCategory::Angle),
@@ -800,7 +822,11 @@ impl CalcParser {
                 let args = self.arguments(function)?;
                 exactly(&args, 1)?;
                 number(&args)?;
-                let node = Box::new(args.into_iter().next().map(|a| a.0).unwrap_or(CalcNode::Leaf(Leaf::Number(0.0))));
+                let node = Box::new(
+                    args.into_iter()
+                        .next()
+                        .map_or(CalcNode::Leaf(Leaf::Number(0.0)), |a| a.0),
+                );
                 Ok((
                     if name == "sqrt" {
                         CalcNode::Sqrt(node)
@@ -817,14 +843,20 @@ impl CalcParser {
                 }
                 number(&args)?;
                 let mut iter = args.into_iter().map(|a| Box::new(a.0));
-                let value = iter.next().ok_or_else(|| ParseError::new(span, "log() value"))?;
+                let value = iter
+                    .next()
+                    .ok_or_else(|| ParseError::new(span, "log() value"))?;
                 Ok((CalcNode::Log(value, iter.next()), CalcType::NUMBER))
             }
             "abs" | "sign" => {
                 let args = self.arguments(function)?;
                 exactly(&args, 1)?;
                 let ty = args[0].1;
-                let node = Box::new(args.into_iter().next().map(|a| a.0).unwrap_or(CalcNode::Leaf(Leaf::Number(0.0))));
+                let node = Box::new(
+                    args.into_iter()
+                        .next()
+                        .map_or(CalcNode::Leaf(Leaf::Number(0.0)), |a| a.0),
+                );
                 Ok(if name == "abs" {
                     (CalcNode::Abs(node), ty)
                 } else {
@@ -849,12 +881,13 @@ impl CalcParser {
                 break;
             }
             cursor.skip_whitespace();
-            let operator = match cursor.peek_including_whitespace() {
-                Some(ComponentValue::Token(Token::Delim(c @ ('+' | '-')), _)) => *c,
-                _ => {
-                    cursor.reset(state);
-                    break;
-                }
+            let operator = if let Some(ComponentValue::Token(Token::Delim(c @ ('+' | '-')), _)) =
+                cursor.peek_including_whitespace()
+            {
+                *c
+            } else {
+                cursor.reset(state);
+                break;
             };
             cursor.next_including_whitespace();
             if !cursor
@@ -885,12 +918,13 @@ impl CalcParser {
         let mut factors = vec![first];
         loop {
             let state = cursor.state();
-            let operator = match cursor.next() {
-                Some(ComponentValue::Token(Token::Delim(c @ ('*' | '/')), _)) => *c,
-                _ => {
-                    cursor.reset(state);
-                    break;
-                }
+            let operator = if let Some(ComponentValue::Token(Token::Delim(c @ ('*' | '/')), _)) =
+                cursor.next()
+            {
+                *c
+            } else {
+                cursor.reset(state);
+                break;
             };
             let (factor, factor_type) = self.value(cursor)?;
             if operator == '*' {
@@ -907,7 +941,10 @@ impl CalcParser {
             }
         }
         if factors.len() == 1 {
-            return Ok((factors.pop().unwrap_or(CalcNode::Leaf(Leaf::Number(0.0))), ty));
+            return Ok((
+                factors.pop().unwrap_or(CalcNode::Leaf(Leaf::Number(0.0))),
+                ty,
+            ));
         }
         Ok((CalcNode::Product(factors), ty))
     }
@@ -922,7 +959,8 @@ impl CalcParser {
                     Token::Percentage(n) => Leaf::Percentage(n.value),
                     Token::Dimension { number, unit } => Leaf::Dimension(
                         number.value,
-                        Unit::from_str(unit).ok_or_else(|| ParseError::new(*span, "unknown unit"))?,
+                        Unit::from_name(unit)
+                            .ok_or_else(|| ParseError::new(*span, "unknown unit"))?,
                     ),
                     Token::Ident(name) => Leaf::Number(match name.to_ascii_lowercase().as_str() {
                         "e" => std::f64::consts::E,
@@ -995,10 +1033,10 @@ pub fn simplify(node: CalcNode, category: UnitCategory) -> CalcNode {
     if node.is_context_free()
         && let Some(value) = node.eval(&AbsoluteResolver::default())
     {
-        return CalcNode::Leaf(match Unit::canonical(category) {
-            Some(unit) => Leaf::Dimension(value, unit),
-            None => Leaf::Number(value),
-        });
+        return CalcNode::Leaf(
+            Unit::canonical(category)
+                .map_or(Leaf::Number(value), |unit| Leaf::Dimension(value, unit)),
+        );
     }
     node
 }
@@ -1091,8 +1129,11 @@ mod tests {
 
     #[test]
     fn linear_parts_keep_percentages() {
-        let (node, _) =
-            parse("calc(50% - 2 * 10px + 1in)", PercentMode::As(UnitCategory::Length)).unwrap();
+        let (node, _) = parse(
+            "calc(50% - 2 * 10px + 1in)",
+            PercentMode::As(UnitCategory::Length),
+        )
+        .unwrap();
         let parts = node.linear_parts(&AbsoluteResolver::default());
         assert_eq!(parts, Some((76.0, 50.0)));
         let (node, _) = parse("min(50%, 10px)", PercentMode::As(UnitCategory::Length)).unwrap();

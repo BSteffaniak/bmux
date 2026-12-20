@@ -22,7 +22,11 @@ impl ParseError {
 
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} at {}..{}", self.message, self.span.start, self.span.end)
+        write!(
+            f,
+            "{} at {}..{}",
+            self.message, self.span.start, self.span.end
+        )
     }
 }
 
@@ -140,6 +144,8 @@ impl<'i> Cursor<'i> {
     }
 
     /// Consumes the next non-whitespace item.
+    #[allow(clippy::should_implement_trait)]
+    // Not an iterator: it skips whitespace and is used alongside backtracking.
     pub fn next(&mut self) -> Option<&'i ComponentValue> {
         self.skip_whitespace();
         self.next_including_whitespace()
@@ -290,9 +296,9 @@ impl<'i> Cursor<'i> {
     /// Fails when the next item is not an integer.
     pub fn expect_integer(&mut self) -> ParseResult<i32> {
         self.try_parse(|cursor| match cursor.next_token()? {
-            Token::Number(number) if number.is_integer => {
-                number.int_value().ok_or_else(|| cursor.error("expected an integer"))
-            }
+            Token::Number(number) if number.is_integer => number
+                .int_value()
+                .ok_or_else(|| cursor.error("expected an integer")),
             _ => Err(cursor.error("expected an integer")),
         })
     }
@@ -357,7 +363,7 @@ impl<'i> Cursor<'i> {
     pub fn parse_function<T>(
         &mut self,
         name: &str,
-        f: impl FnOnce(&mut Cursor<'i>) -> ParseResult<T>,
+        f: impl FnOnce(&mut Self) -> ParseResult<T>,
     ) -> ParseResult<T> {
         self.try_parse(|cursor| {
             let function = cursor.expect_function()?;
@@ -391,7 +397,7 @@ impl<'i> Cursor<'i> {
     /// Fails when any item fails or does not consume its range.
     pub fn parse_comma_separated<T>(
         &mut self,
-        mut f: impl FnMut(&mut Cursor<'i>) -> ParseResult<T>,
+        mut f: impl FnMut(&mut Self) -> ParseResult<T>,
     ) -> ParseResult<Vec<T>> {
         let mut out = Vec::new();
         loop {

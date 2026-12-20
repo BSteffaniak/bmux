@@ -192,9 +192,10 @@ pub enum BlockItem {
     Invalid(Span),
 }
 
-/// The deepest function and block nesting kept as a tree. Deeper opening tokens are kept as
-/// preserved tokens, so recursive consumers (cloning, dropping, grammars) stay within a
-/// bounded stack on hostile input.
+/// The deepest function and block nesting kept as a tree.
+///
+/// Deeper opening tokens are kept as preserved tokens, so recursive consumers (cloning,
+/// dropping, grammars) stay within a bounded stack on hostile input.
 pub const MAX_NESTING: usize = 256;
 
 /// Groups a token stream into component values without recursion, so hostile nesting depth
@@ -241,6 +242,8 @@ pub fn group_tokens(tokens: Vec<(Token, Span)>) -> Vec<ComponentValue> {
     }
     return current;
 
+    #[allow(clippy::items_after_statements)]
+    // A helper local to the grouping loop, defined after it for readability.
     fn close_frame(
         stack: &mut Vec<(Frame, Vec<ComponentValue>)>,
         current: &mut Vec<ComponentValue>,

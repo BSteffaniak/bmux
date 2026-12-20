@@ -166,7 +166,7 @@ pub fn shorthand_alias(name: &str) -> Option<ShorthandId> {
     })
 }
 
-fn initial(id: L) -> D {
+const fn initial(id: L) -> D {
     D::CssWide(id, CssWideKeyword::Initial)
 }
 
@@ -184,10 +184,30 @@ fn four<T: Clone>(
         }
     }
     Ok(match values.len() {
-        1 => [values[0].clone(), values[0].clone(), values[0].clone(), values[0].clone()],
-        2 => [values[0].clone(), values[1].clone(), values[0].clone(), values[1].clone()],
-        3 => [values[0].clone(), values[1].clone(), values[2].clone(), values[1].clone()],
-        _ => [values[0].clone(), values[1].clone(), values[2].clone(), values[3].clone()],
+        1 => [
+            values[0].clone(),
+            values[0].clone(),
+            values[0].clone(),
+            values[0].clone(),
+        ],
+        2 => [
+            values[0].clone(),
+            values[1].clone(),
+            values[0].clone(),
+            values[1].clone(),
+        ],
+        3 => [
+            values[0].clone(),
+            values[1].clone(),
+            values[2].clone(),
+            values[1].clone(),
+        ],
+        _ => [
+            values[0].clone(),
+            values[1].clone(),
+            values[2].clone(),
+            values[3].clone(),
+        ],
     })
 }
 
@@ -197,7 +217,9 @@ fn two<T: Clone>(
     mut parse: impl FnMut(&mut Cursor<'_>) -> ParseResult<T>,
 ) -> ParseResult<[T; 2]> {
     let first = parse(cursor)?;
-    let second = cursor.try_parse(&mut parse).unwrap_or_else(|_| first.clone());
+    let second = cursor
+        .try_parse(&mut parse)
+        .unwrap_or_else(|_| first.clone());
     Ok([first, second])
 }
 
@@ -223,9 +245,11 @@ fn sides(cursor: &mut Cursor<'_>, ids: &[L]) -> ParseResult<Vec<D>> {
 /// Moves a parsed value to a sibling longhand with the same value type by re-parsing its
 /// declaration under the target id. The value types of sibling longhands are identical, so
 /// this goes through a small match.
+#[allow(clippy::too_many_lines)]
+// One group per family of sibling longhands.
 fn retarget(value: D, target: L) -> D {
-    use crate::values::length::LengthPercentage;
     use super::values::{Gap, LengthPercentageOrAuto};
+    use crate::values::length::LengthPercentage;
     macro_rules! group {
         ($value:ident, $target:expr, $ty:ty, [$($v:ident),*]) => {
             let extracted: Option<$ty> = match &$value {
@@ -240,13 +264,108 @@ fn retarget(value: D, target: L) -> D {
             }
         };
     }
-    group!(value, target, LengthPercentageOrAuto, [MarginTop, MarginRight, MarginBottom, MarginLeft, Top, Right, Bottom, Left, MarginBlockStart, MarginBlockEnd, MarginInlineStart, MarginInlineEnd, InsetBlockStart, InsetBlockEnd, InsetInlineStart, InsetInlineEnd]);
-    group!(value, target, LengthPercentage, [PaddingTop, PaddingRight, PaddingBottom, PaddingLeft, PaddingBlockStart, PaddingBlockEnd, PaddingInlineStart, PaddingInlineEnd]);
-    group!(value, target, BorderWidth, [BorderTopWidth, BorderRightWidth, BorderBottomWidth, BorderLeftWidth, BorderBlockStartWidth, BorderBlockEndWidth, BorderInlineStartWidth, BorderInlineEndWidth, OutlineWidth]);
-    group!(value, target, BorderStyle, [BorderTopStyle, BorderRightStyle, BorderBottomStyle, BorderLeftStyle, BorderBlockStartStyle, BorderBlockEndStyle, BorderInlineStartStyle, BorderInlineEndStyle]);
-    group!(value, target, Color, [BorderTopColor, BorderRightColor, BorderBottomColor, BorderLeftColor, BorderBlockStartColor, BorderBlockEndColor, BorderInlineStartColor, BorderInlineEndColor, OutlineColor]);
-    group!(value, target, CornerRadius<LengthPercentage>, [BorderTopLeftRadius, BorderTopRightRadius, BorderBottomRightRadius, BorderBottomLeftRadius]);
-    group!(value, target, GridLine, [GridRowStart, GridRowEnd, GridColumnStart, GridColumnEnd]);
+    group!(
+        value,
+        target,
+        LengthPercentageOrAuto,
+        [
+            MarginTop,
+            MarginRight,
+            MarginBottom,
+            MarginLeft,
+            Top,
+            Right,
+            Bottom,
+            Left,
+            MarginBlockStart,
+            MarginBlockEnd,
+            MarginInlineStart,
+            MarginInlineEnd,
+            InsetBlockStart,
+            InsetBlockEnd,
+            InsetInlineStart,
+            InsetInlineEnd
+        ]
+    );
+    group!(
+        value,
+        target,
+        LengthPercentage,
+        [
+            PaddingTop,
+            PaddingRight,
+            PaddingBottom,
+            PaddingLeft,
+            PaddingBlockStart,
+            PaddingBlockEnd,
+            PaddingInlineStart,
+            PaddingInlineEnd
+        ]
+    );
+    group!(
+        value,
+        target,
+        BorderWidth,
+        [
+            BorderTopWidth,
+            BorderRightWidth,
+            BorderBottomWidth,
+            BorderLeftWidth,
+            BorderBlockStartWidth,
+            BorderBlockEndWidth,
+            BorderInlineStartWidth,
+            BorderInlineEndWidth,
+            OutlineWidth
+        ]
+    );
+    group!(
+        value,
+        target,
+        BorderStyle,
+        [
+            BorderTopStyle,
+            BorderRightStyle,
+            BorderBottomStyle,
+            BorderLeftStyle,
+            BorderBlockStartStyle,
+            BorderBlockEndStyle,
+            BorderInlineStartStyle,
+            BorderInlineEndStyle
+        ]
+    );
+    group!(
+        value,
+        target,
+        Color,
+        [
+            BorderTopColor,
+            BorderRightColor,
+            BorderBottomColor,
+            BorderLeftColor,
+            BorderBlockStartColor,
+            BorderBlockEndColor,
+            BorderInlineStartColor,
+            BorderInlineEndColor,
+            OutlineColor
+        ]
+    );
+    group!(
+        value,
+        target,
+        CornerRadius<LengthPercentage>,
+        [
+            BorderTopLeftRadius,
+            BorderTopRightRadius,
+            BorderBottomRightRadius,
+            BorderBottomLeftRadius
+        ]
+    );
+    group!(
+        value,
+        target,
+        GridLine,
+        [GridRowStart, GridRowEnd, GridColumnStart, GridColumnEnd]
+    );
     group!(value, target, Overflow, [OverflowX, OverflowY]);
     group!(value, target, Gap<LengthPercentage>, [RowGap, ColumnGap]);
     value
@@ -361,7 +480,9 @@ fn parse_font(cursor: &mut Cursor<'_>) -> ParseResult<Vec<D>> {
         if stretch.is_none()
             && let Ok(value) = cursor.try_parse(|c| {
                 // Only keywords in the shorthand.
-                if c.peek().is_some_and(|v| v.token().and_then(|t| t.ident()).is_some()) {
+                if c.peek()
+                    .is_some_and(|v| v.token().and_then(|t| t.ident()).is_some())
+                {
                     parse_font_stretch(c)
                 } else {
                     Err(c.error("font-stretch keyword"))
@@ -393,6 +514,8 @@ fn parse_font(cursor: &mut Cursor<'_>) -> ParseResult<Vec<D>> {
     ])
 }
 
+#[allow(clippy::too_many_lines)]
+// Background layers have many interleaved components.
 fn parse_background(cursor: &mut Cursor<'_>) -> ParseResult<Vec<D>> {
     use super::keywords::{BackgroundAttachment, BackgroundBox};
     let layers = cursor.split_commas();
@@ -459,7 +582,10 @@ fn parse_background(cursor: &mut Cursor<'_>) -> ParseResult<Vec<D>> {
             break;
         }
         c.expect_exhausted()?;
-        if layer.iter().all(crate::syntax::ComponentValue::is_whitespace) {
+        if layer
+            .iter()
+            .all(crate::syntax::ComponentValue::is_whitespace)
+        {
             return Err(c.error("empty background layer"));
         }
         if layer_color.is_some() {
@@ -476,7 +602,11 @@ fn parse_background(cursor: &mut Cursor<'_>) -> ParseResult<Vec<D>> {
         sizes.push(size.unwrap_or_default());
         attachments.push(attachment.unwrap_or_default());
         let origin = boxes.first().copied().unwrap_or(BackgroundBox::PaddingBox);
-        let clip = boxes.get(1).copied().or(boxes.first().copied()).unwrap_or(BackgroundBox::BorderBox);
+        let clip = boxes
+            .get(1)
+            .or_else(|| boxes.first())
+            .copied()
+            .unwrap_or(BackgroundBox::BorderBox);
         origins.push(origin);
         clips.push(clip);
     }
@@ -632,7 +762,10 @@ fn parse_white_space(cursor: &mut Cursor<'_>) -> ParseResult<Vec<D>> {
         c.expect_exhausted()?;
         Ok(value)
     }) {
-        return Ok(vec![D::WhiteSpaceCollapse(keyword.0), D::TextWrapMode(keyword.1)]);
+        return Ok(vec![
+            D::WhiteSpaceCollapse(keyword.0),
+            D::TextWrapMode(keyword.1),
+        ]);
     }
     let mut collapse = None;
     let mut wrap = None;
@@ -708,7 +841,8 @@ impl ShorthandId {
             | Self::BorderBlockColor
             | Self::BorderInlineWidth
             | Self::BorderInlineStyle
-            | Self::BorderInlineColor => sides(cursor, ids),
+            | Self::BorderInlineColor
+            | Self::Gap => sides(cursor, ids),
             Self::BorderTop
             | Self::BorderRight
             | Self::BorderBottom
@@ -731,7 +865,12 @@ impl ShorthandId {
                 Ok(out)
             }
             Self::Border => {
-                let side = border_side(cursor, L::BorderTopWidth, L::BorderTopStyle, L::BorderTopColor)?;
+                let side = border_side(
+                    cursor,
+                    L::BorderTopWidth,
+                    L::BorderTopStyle,
+                    L::BorderTopColor,
+                )?;
                 let mut out = Vec::with_capacity(12);
                 for chunk in ids.chunks(3) {
                     for (value, id) in side.iter().zip(chunk) {
@@ -875,7 +1014,6 @@ impl ShorthandId {
                     wrap.map_or_else(|| initial(L::FlexWrap), D::FlexWrap),
                 ])
             }
-            Self::Gap => sides(cursor, ids),
             Self::PlaceContent => {
                 let align = Alignment::parse(cursor, CONTENT_KEYWORDS)?;
                 let justify = cursor
@@ -931,14 +1069,19 @@ impl ShorthandId {
                     if !auto_flow {
                         return Err(cursor.error("grid: expected auto-flow"));
                     }
-                    let columns = cursor.try_parse(|c| parse_longhand(L::GridAutoColumns, c)).ok();
+                    let columns = cursor
+                        .try_parse(|c| parse_longhand(L::GridAutoColumns, c))
+                        .ok();
                     return Ok(vec![
                         D::GridTemplateRows(rows),
                         initial(L::GridTemplateColumns),
                         initial(L::GridTemplateAreas),
                         initial(L::GridAutoRows),
                         columns.unwrap_or_else(|| initial(L::GridAutoColumns)),
-                        D::GridAutoFlow(GridAutoFlow { column: true, dense }),
+                        D::GridAutoFlow(GridAutoFlow {
+                            column: true,
+                            dense,
+                        }),
                     ]);
                 }
                 let mut dense = false;
@@ -953,7 +1096,9 @@ impl ShorthandId {
                 if !auto_flow {
                     return Err(cursor.error("grid"));
                 }
-                let rows = cursor.try_parse(|c| parse_longhand(L::GridAutoRows, c)).ok();
+                let rows = cursor
+                    .try_parse(|c| parse_longhand(L::GridAutoRows, c))
+                    .ok();
                 cursor.expect_delim('/')?;
                 let columns = GridTemplate::parse(cursor)?;
                 Ok(vec![
@@ -962,12 +1107,18 @@ impl ShorthandId {
                     initial(L::GridTemplateAreas),
                     rows.unwrap_or_else(|| initial(L::GridAutoRows)),
                     initial(L::GridAutoColumns),
-                    D::GridAutoFlow(GridAutoFlow { column: false, dense }),
+                    D::GridAutoFlow(GridAutoFlow {
+                        column: false,
+                        dense,
+                    }),
                 ])
             }
             Self::GridRow | Self::GridColumn => {
                 let (start, end) = parse_grid_line_pair(cursor)?;
-                Ok(vec![retarget(D::GridRowStart(start), ids[0]), retarget(D::GridRowStart(end), ids[1])])
+                Ok(vec![
+                    retarget(D::GridRowStart(start), ids[0]),
+                    retarget(D::GridRowStart(end), ids[1]),
+                ])
             }
             Self::GridArea => {
                 let mut lines = vec![GridLine::parse(cursor)?];
@@ -982,9 +1133,18 @@ impl ShorthandId {
                     }
                 };
                 let row_start = lines[0].clone();
-                let column_start = lines.get(1).cloned().unwrap_or_else(|| fallback(&row_start));
-                let row_end = lines.get(2).cloned().unwrap_or_else(|| fallback(&row_start));
-                let column_end = lines.get(3).cloned().unwrap_or_else(|| fallback(&column_start));
+                let column_start = lines
+                    .get(1)
+                    .cloned()
+                    .unwrap_or_else(|| fallback(&row_start));
+                let row_end = lines
+                    .get(2)
+                    .cloned()
+                    .unwrap_or_else(|| fallback(&row_start));
+                let column_end = lines
+                    .get(3)
+                    .cloned()
+                    .unwrap_or_else(|| fallback(&column_start));
                 Ok(vec![
                     D::GridRowStart(row_start),
                     D::GridColumnStart(column_start),
@@ -1035,7 +1195,10 @@ impl ShorthandId {
                     line.map_or_else(|| initial(L::TextDecorationLine), D::TextDecorationLine),
                     style.map_or_else(|| initial(L::TextDecorationStyle), D::TextDecorationStyle),
                     color.map_or_else(|| initial(L::TextDecorationColor), D::TextDecorationColor),
-                    thickness.map_or_else(|| initial(L::TextDecorationThickness), D::TextDecorationThickness),
+                    thickness.map_or_else(
+                        || initial(L::TextDecorationThickness),
+                        D::TextDecorationThickness,
+                    ),
                 ])
             }
             Self::WhiteSpace => parse_white_space(cursor),
@@ -1083,7 +1246,9 @@ impl ShorthandId {
                 for _ in 0..2 {
                     if count.is_none()
                         && let Ok(value) = cursor.try_parse(|c| {
-                            if c.peek().is_some_and(|v| matches!(v.token(), Some(crate::syntax::Token::Number(_)))) {
+                            if c.peek().is_some_and(|v| {
+                                matches!(v.token(), Some(crate::syntax::Token::Number(_)))
+                            }) {
                                 super::values::parse_auto_or_positive_integer(c)
                             } else {
                                 Err(c.error("count"))

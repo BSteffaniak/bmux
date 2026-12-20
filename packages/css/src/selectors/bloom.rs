@@ -56,7 +56,10 @@ impl Default for BloomFilter {
 }
 
 const fn keys(hash: u32) -> (usize, usize) {
-    ((hash & KEY_MASK) as usize, ((hash >> KEY_BITS) & KEY_MASK) as usize)
+    (
+        (hash & KEY_MASK) as usize,
+        ((hash >> KEY_BITS) & KEY_MASK) as usize,
+    )
 }
 
 impl BloomFilter {
@@ -78,12 +81,8 @@ impl BloomFilter {
         let (a, b) = keys(hash);
         // Saturated counters stay saturated (they can then never be decremented to a false
         // negative).
-        if self.counters[a] != u8::MAX {
-            self.counters[a] += 1;
-        }
-        if self.counters[b] != u8::MAX {
-            self.counters[b] += 1;
-        }
+        self.counters[a] = self.counters[a].saturating_add(1);
+        self.counters[b] = self.counters[b].saturating_add(1);
     }
 
     /// Removes a hash previously inserted.

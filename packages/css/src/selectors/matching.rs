@@ -3,8 +3,8 @@
 use super::bloom::BloomFilter;
 use super::parser::{
     AttributeCase, AttributeOperator, AttributeSelector, Combinator, Compound, Direction,
-    ElementState, HTML_NAMESPACE, NamespaceConstraint, Nth, NthKind, PseudoClass,
-    RelativeSelector, Selector, SelectorList, SimpleSelector,
+    ElementState, HTML_NAMESPACE, NamespaceConstraint, Nth, NthKind, PseudoClass, RelativeSelector,
+    Selector, SelectorList, SimpleSelector,
 };
 
 /// The document's quirks mode.
@@ -168,7 +168,7 @@ enum MatchResult {
 pub fn matches_selector<E: Element>(
     selector: &Selector,
     element: &E,
-    context: &mut MatchingContext<'_, E>,
+    context: &MatchingContext<'_, E>,
 ) -> bool {
     if context.quirks_mode != QuirksMode::Quirks
         && let Some(bloom) = context.bloom
@@ -183,7 +183,7 @@ pub fn matches_selector<E: Element>(
 pub fn matches_selector_list<E: Element>(
     list: &SelectorList,
     element: &E,
-    context: &mut MatchingContext<'_, E>,
+    context: &MatchingContext<'_, E>,
 ) -> bool {
     list.selectors()
         .iter()
@@ -194,7 +194,7 @@ fn match_complex<E: Element>(
     compounds: &[Compound],
     index: usize,
     element: &E,
-    context: &mut MatchingContext<'_, E>,
+    context: &MatchingContext<'_, E>,
 ) -> MatchResult {
     let compound = &compounds[index];
     if !compound
@@ -224,14 +224,14 @@ fn match_complex<E: Element>(
         let result = match_complex(compounds, index + 1, &candidate, context);
         match (result, combinator) {
             (MatchResult::Matched | MatchResult::NotMatchedGlobally, _)
-            | (_, Combinator::NextSibling) => return result,
-            (_, Combinator::Child) => {
-                return MatchResult::NotMatchedAndRestartFromClosestDescendant;
-            }
-            (
+            | (_, Combinator::NextSibling)
+            | (
                 MatchResult::NotMatchedAndRestartFromClosestDescendant,
                 Combinator::SubsequentSibling,
             ) => return result,
+            (_, Combinator::Child) => {
+                return MatchResult::NotMatchedAndRestartFromClosestDescendant;
+            }
             _ => {}
         }
         next = candidate;
@@ -248,7 +248,7 @@ fn namespace_matches<E: Element>(constraint: &NamespaceConstraint, element: &E) 
 fn match_simple<E: Element>(
     simple: &SimpleSelector,
     element: &E,
-    context: &mut MatchingContext<'_, E>,
+    context: &MatchingContext<'_, E>,
 ) -> bool {
     match simple {
         SimpleSelector::Universal(namespace) => namespace_matches(namespace, element),
@@ -276,12 +276,16 @@ fn match_simple<E: Element>(
         }
         SimpleSelector::Attribute(attribute) => match_attribute(attribute, element),
         SimpleSelector::PseudoClass(pseudo) => match_pseudo_class(pseudo, element, context),
-        SimpleSelector::Nesting => match &context.scope {
-            Some(scope) => scope == element,
-            None => element.is_root(),
-        },
+        SimpleSelector::Nesting => is_scope(element, context),
         SimpleSelector::RelativeAnchor => context.relative_anchor.as_ref() == Some(element),
     }
+}
+
+fn is_scope<E: Element>(element: &E, context: &MatchingContext<'_, E>) -> bool {
+    context
+        .scope
+        .as_ref()
+        .map_or_else(|| element.is_root(), |scope| scope == element)
 }
 
 fn match_attribute<E: Element>(selector: &AttributeSelector, element: &E) -> bool {
@@ -355,14 +359,10 @@ fn same_type<E: Element>(a: &E, b: &E) -> bool {
     a.local_name() == b.local_name() && a.namespace() == b.namespace()
 }
 
-fn nth_index<E: Element>(
-    nth: &Nth,
-    element: &E,
-    context: &mut MatchingContext<'_, E>,
-) -> Option<i32> {
+fn nth_index<E: Element>(nth: &Nth, element: &E, context: &MatchingContext<'_, E>) -> Option<i32> {
     if let Some(of) = &nth.of {
-        let mut nested = context.nested();
-        if !matches_selector_list(of, element, &mut nested) {
+        let nested = context.nested();
+        if !matches_selector_list(of, element, &nested) {
             return None;
         }
     }
@@ -378,8 +378,8 @@ fn nth_index<E: Element>(
         let counts = if of_type {
             same_type(&current, element)
         } else if let Some(of) = &nth.of {
-            let mut nested = context.nested();
-            matches_selector_list(of, &current, &mut nested)
+            let nested = context.nested();
+            matches_selector_list(of, &current, &nested)
         } else {
             true
         };
@@ -418,7 +418,7 @@ fn match_has<E: Element>(
     context: &MatchingContext<'_, E>,
 ) -> bool {
     relatives.iter().any(|relative| {
-        let mut nested = MatchingContext {
+        let nested = MatchingContext {
             bloom: None,
             scope: context.scope.clone(),
             quirks_mode: context.quirks_mode,
@@ -427,31 +427,30 @@ fn match_has<E: Element>(
         // Sibling-led relative selectors may still descend afterwards (for example
         // `:has(+ a b)`), so the search domain follows the leading combinator and the rest of
         // the selector.
-        let reaches_descendants = relative
-            .selector
-            .compounds
-            .iter()
-            .rev()
-            .skip(1)
-            .any(|c| matches!(c.combinator, Some(Combinator::Child | Combinator::Descendant)))
-            || matches!(relative.leading, Combinator::Child | Combinator::Descendant);
+        let reaches_descendants =
+            relative.selector.compounds.iter().rev().skip(1).any(|c| {
+                matches!(
+                    c.combinator,
+                    Some(Combinator::Child | Combinator::Descendant)
+                )
+            }) || matches!(relative.leading, Combinator::Child | Combinator::Descendant);
         match relative.leading {
             Combinator::Child | Combinator::Descendant => {
-                let only_children = relative.leading == Combinator::Child
-                    && relative.selector.compounds.len() == 2;
+                let only_children =
+                    relative.leading == Combinator::Child && relative.selector.compounds.len() == 2;
                 any_descendant(element, only_children, &mut |candidate| {
-                    matches_selector(&relative.selector, candidate, &mut nested)
+                    matches_selector(&relative.selector, candidate, &nested)
                 })
             }
             Combinator::NextSibling | Combinator::SubsequentSibling => {
                 let mut sibling = element.next_sibling_element();
                 while let Some(current) = sibling {
-                    if matches_selector(&relative.selector, &current, &mut nested) {
+                    if matches_selector(&relative.selector, &current, &nested) {
                         return true;
                     }
                     if reaches_descendants
                         && any_descendant(&current, false, &mut |candidate| {
-                            matches_selector(&relative.selector, candidate, &mut nested)
+                            matches_selector(&relative.selector, candidate, &nested)
                         })
                     {
                         return true;
@@ -468,7 +467,11 @@ fn match_has<E: Element>(
 }
 
 /// Walks the descendants of `root` in tree order (iteratively).
-fn any_descendant<E: Element>(root: &E, only_children: bool, f: &mut dyn FnMut(&E) -> bool) -> bool {
+fn any_descendant<E: Element>(
+    root: &E,
+    only_children: bool,
+    f: &mut dyn FnMut(&E) -> bool,
+) -> bool {
     let mut current = root.first_child_element();
     while let Some(element) = current {
         if f(&element) {
@@ -499,19 +502,21 @@ fn any_descendant<E: Element>(root: &E, only_children: bool, f: &mut dyn FnMut(&
 fn match_pseudo_class<E: Element>(
     pseudo: &PseudoClass,
     element: &E,
-    context: &mut MatchingContext<'_, E>,
+    context: &MatchingContext<'_, E>,
 ) -> bool {
     match pseudo {
         PseudoClass::Is(list) | PseudoClass::Where(list) => {
-            let mut nested = context.nested();
-            matches_selector_list(list, element, &mut nested)
+            let nested = context.nested();
+            matches_selector_list(list, element, &nested)
         }
         PseudoClass::Not(list) => {
-            let mut nested = context.nested();
-            !matches_selector_list(list, element, &mut nested)
+            let nested = context.nested();
+            !matches_selector_list(list, element, &nested)
         }
         PseudoClass::Has(relatives) => match_has(relatives, element, context),
-        PseudoClass::Nth(nth) => nth_index(nth, element, context).is_some_and(|i| nth.matches_index(i)),
+        PseudoClass::Nth(nth) => {
+            nth_index(nth, element, context).is_some_and(|i| nth.matches_index(i))
+        }
         PseudoClass::OnlyChild => {
             element.prev_sibling_element().is_none() && element.next_sibling_element().is_none()
         }
@@ -534,10 +539,7 @@ fn match_pseudo_class<E: Element>(
         }
         PseudoClass::Empty => element.is_empty(),
         PseudoClass::Root => element.is_root(),
-        PseudoClass::Scope => match &context.scope {
-            Some(scope) => scope == element,
-            None => element.is_root(),
-        },
+        PseudoClass::Scope => is_scope(element, context),
         PseudoClass::Link => element.is_link() && !element.state().contains(ElementState::VISITED),
         PseudoClass::AnyLink => element.is_link(),
         PseudoClass::Lang(ranges) => {

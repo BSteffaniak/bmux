@@ -89,6 +89,8 @@ pub enum ColorGamut {
 
 /// Everything media queries and viewport units read.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
+// Each flag mirrors one boolean media feature; an enum per flag would add nothing.
 pub struct Device {
     /// The media type.
     pub media_type: MediaType,
@@ -653,7 +655,10 @@ fn feature_kind(name: &str) -> Option<(FeatureKind, bool)> {
         ),
         "forced-colors" => (FeatureKind::Keyword(&["none", "active"]), false),
         "inverted-colors" => (FeatureKind::Keyword(&["none", "inverted"]), false),
-        "scripting" => (FeatureKind::Keyword(&["none", "initial-only", "enabled"]), false),
+        "scripting" => (
+            FeatureKind::Keyword(&["none", "initial-only", "enabled"]),
+            false,
+        ),
         "color-gamut" => (FeatureKind::Keyword(&["srgb", "p3", "rec2020"]), false),
         "dynamic-range" | "video-dynamic-range" => {
             (FeatureKind::Keyword(&["standard", "high"]), false)
@@ -681,7 +686,9 @@ fn value_fits(kind: FeatureKind, value: &FeatureValue) -> bool {
         | (FeatureKind::Ratio, FeatureValue::Ratio(..)) => true,
         (FeatureKind::Ratio, FeatureValue::Number(n)) => *n >= 0.0,
         (FeatureKind::Integer, FeatureValue::Number(n)) => n.fract() == 0.0 && *n >= 0.0,
-        (FeatureKind::Keyword(allowed), FeatureValue::Ident(ident)) => allowed.contains(&ident.as_str()),
+        (FeatureKind::Keyword(allowed), FeatureValue::Ident(ident)) => {
+            allowed.contains(&ident.as_str())
+        }
         // `resolution: infinite`.
         (FeatureKind::Resolution, FeatureValue::Ident(ident)) => ident == "infinite",
         _ => false,
@@ -713,13 +720,14 @@ fn parse_feature_generic(
             });
         }
         if cursor.expect_token(&Token::Colon).is_ok() {
-            let (name, operator) = if let Some(rest) = raw.strip_prefix("min-") {
-                (rest.to_string(), RangeOperator::GreaterEqual)
-            } else if let Some(rest) = raw.strip_prefix("max-") {
-                (rest.to_string(), RangeOperator::LessEqual)
-            } else {
-                (raw.clone(), RangeOperator::Equal)
-            };
+            let prefixed = raw
+                .strip_prefix("min-")
+                .map(|rest| (rest.to_string(), RangeOperator::GreaterEqual))
+                .or_else(|| {
+                    raw.strip_prefix("max-")
+                        .map(|rest| (rest.to_string(), RangeOperator::LessEqual))
+                });
+            let (name, operator) = prefixed.unwrap_or((raw, RangeOperator::Equal));
             let (kind, range) = kinds(&name).ok_or_else(|| cursor.error("unknown feature"))?;
             if operator != RangeOperator::Equal && !range {
                 return Err(cursor.error("min-/max- on a discrete feature"));
@@ -807,11 +815,13 @@ fn numeric(value: &FeatureValue, context: &LengthContext) -> Option<f64> {
 fn evaluate_test(test: &FeatureTest, actual: &Actual<'_>, context: &LengthContext) -> Kleene {
     match (test, actual) {
         (FeatureTest::Boolean, Actual::Number(n)) => Kleene::from_bool(*n != 0.0),
-        (FeatureTest::Boolean, Actual::Keyword(k)) => Kleene::from_bool(*k != "none" && *k != "no-preference"),
-        (FeatureTest::Compare(op, value), Actual::Number(n)) => match numeric(value, context) {
-            Some(expected) => Kleene::from_bool(op.flip().holds(expected, *n)),
-            None => Kleene::Unknown,
-        },
+        (FeatureTest::Boolean, Actual::Keyword(k)) => {
+            Kleene::from_bool(*k != "none" && *k != "no-preference")
+        }
+        (FeatureTest::Compare(op, value), Actual::Number(n)) => numeric(value, context)
+            .map_or(Kleene::Unknown, |expected| {
+                Kleene::from_bool(op.flip().holds(expected, *n))
+            }),
         (FeatureTest::Compare(_, FeatureValue::Ident(ident)), Actual::Keyword(k)) => {
             Kleene::from_bool(ident == k)
         }
@@ -838,7 +848,9 @@ fn evaluate_test(test: &FeatureTest, actual: &Actual<'_>, context: &LengthContex
 /// Evaluates a media condition.
 #[must_use]
 pub fn evaluate_media(condition: &MediaCondition, device: &Device) -> Kleene {
-    evaluate_condition(condition, &|feature| evaluate_media_feature(feature, device))
+    evaluate_condition(condition, &|feature| {
+        evaluate_media_feature(feature, device)
+    })
 }
 
 /// Evaluates any condition with a feature evaluator.
@@ -852,7 +864,7 @@ pub fn evaluate_condition<F>(condition: &Condition<F>, feature: &dyn Fn(&F) -> K
     }
 }
 
-fn pointer_name(pointer: Pointer) -> &'static str {
+const fn pointer_name(pointer: Pointer) -> &'static str {
     match pointer {
         Pointer::None => "none",
         Pointer::Coarse => "coarse",
@@ -860,6 +872,8 @@ fn pointer_name(pointer: Pointer) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_lines)]
+// One arm per media feature.
 fn evaluate_media_feature(feature: &MediaFeature, device: &Device) -> Kleene {
     let context = device.media_length_context();
     let bool_keyword = |on: bool, yes: &'static str, no: &'static str| if on { yes } else { no };
@@ -868,8 +882,12 @@ fn evaluate_media_feature(feature: &MediaFeature, device: &Device) -> Kleene {
         "height" => Actual::Number(device.viewport_height),
         "device-width" => Actual::Number(device.device_width),
         "device-height" => Actual::Number(device.device_height),
-        "aspect-ratio" => Actual::Number(device.viewport_width / device.viewport_height.max(f64::MIN_POSITIVE)),
-        "device-aspect-ratio" => Actual::Number(device.device_width / device.device_height.max(f64::MIN_POSITIVE)),
+        "aspect-ratio" => {
+            Actual::Number(device.viewport_width / device.viewport_height.max(f64::MIN_POSITIVE))
+        }
+        "device-aspect-ratio" => {
+            Actual::Number(device.device_width / device.device_height.max(f64::MIN_POSITIVE))
+        }
         "color" => Actual::Number(f64::from(device.color_bits)),
         "color-index" => Actual::Number(f64::from(device.color_index)),
         "monochrome" => Actual::Number(f64::from(device.monochrome_bits)),
@@ -904,17 +922,21 @@ fn evaluate_media_feature(feature: &MediaFeature, device: &Device) -> Kleene {
             ColorScheme::Light => "light",
             ColorScheme::Dark => "dark",
         }),
-        "prefers-reduced-motion" => {
-            Actual::Keyword(bool_keyword(device.prefers_reduced_motion, "reduce", "no-preference"))
-        }
+        "prefers-reduced-motion" => Actual::Keyword(bool_keyword(
+            device.prefers_reduced_motion,
+            "reduce",
+            "no-preference",
+        )),
         "prefers-reduced-transparency" => Actual::Keyword(bool_keyword(
             device.prefers_reduced_transparency,
             "reduce",
             "no-preference",
         )),
-        "prefers-reduced-data" => {
-            Actual::Keyword(bool_keyword(device.prefers_reduced_data, "reduce", "no-preference"))
-        }
+        "prefers-reduced-data" => Actual::Keyword(bool_keyword(
+            device.prefers_reduced_data,
+            "reduce",
+            "no-preference",
+        )),
         "prefers-contrast" => Actual::Keyword(match device.prefers_contrast {
             Contrast::NoPreference => "no-preference",
             Contrast::More => "more",
@@ -1132,10 +1154,9 @@ pub fn evaluate_container(
                 }
                 _ => None,
             };
-            match actual {
-                Some(value) => evaluate_test(&feature.test, &Actual::Number(value), context),
-                None => Kleene::Unknown,
-            }
+            actual.map_or(Kleene::Unknown, |value| {
+                evaluate_test(&feature.test, &Actual::Number(value), context)
+            })
         }
     })
 }
@@ -1192,7 +1213,10 @@ mod tests {
         assert!(matches("(width < 100px) or (height > 100px)", &device));
         assert!(!matches("(width < 100px) and (height > 100px)", &device));
         // Mixed and/or is invalid and becomes `not all`.
-        assert!(!matches("(width > 1px) and (height > 1px) or (color)", &device));
+        assert!(!matches(
+            "(width > 1px) and (height > 1px) or (color)",
+            &device
+        ));
         // Unknown features are unknown: false, and `not unknown` is unknown too.
         assert!(!matches("(unknown-feature)", &device));
         assert!(!matches("not (unknown-feature)", &device));

@@ -106,8 +106,10 @@ pub fn references_are_valid(values: &[ComponentValue]) -> bool {
         }
         ComponentValue::Function(function) if function.name.eq_ignore_ascii_case("env") => {
             let args = trim(&function.arguments);
-            matches!(args.first(), Some(ComponentValue::Token(Token::Ident(_), _)))
-                && references_are_valid(&args[1..])
+            matches!(
+                args.first(),
+                Some(ComponentValue::Token(Token::Ident(_), _))
+            ) && references_are_valid(&args[1..])
         }
         ComponentValue::Function(function) => references_are_valid(&function.arguments),
         ComponentValue::Block(block) => references_are_valid(&block.contents),
@@ -152,7 +154,10 @@ const MAX_SUBSTITUTED_VALUES: usize = 1 << 16;
 /// Substitutes `var()` and `env()` references. Returns `None` when a reference is
 /// guaranteed-invalid without a fallback (the declaration is then invalid at computed-value
 /// time).
-pub fn substitute(values: &[ComponentValue], lookup: &mut dyn VariableLookup) -> Option<Vec<ComponentValue>> {
+pub fn substitute(
+    values: &[ComponentValue],
+    lookup: &mut dyn VariableLookup,
+) -> Option<Vec<ComponentValue>> {
     let mut out = Vec::with_capacity(values.len());
     substitute_into(values, lookup, &mut out, 0)?;
     Some(out)
@@ -394,7 +399,11 @@ mod tests {
 
     #[test]
     fn simple_and_chained_references() {
-        let map = declare(&[("--a", "1px"), ("--b", "var(--a) solid"), ("--c", "var(--b)")]);
+        let map = declare(&[
+            ("--a", "1px"),
+            ("--b", "var(--a) solid"),
+            ("--c", "var(--b)"),
+        ]);
         assert_eq!(text(&map, "--b").as_deref(), Some("1px solid"));
         assert_eq!(text(&map, "--c").as_deref(), Some("1px solid"));
     }
@@ -430,7 +439,10 @@ mod tests {
             let prev = format!("var(--v{})", i - 1);
             entries.push((format!("--v{i}"), format!("{prev} {prev} {prev} {prev}")));
         }
-        let borrowed: Vec<(&str, &str)> = entries.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let borrowed: Vec<(&str, &str)> = entries
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
         let map = declare(&borrowed);
         assert!(map.get("--v39").is_none());
     }
@@ -439,7 +451,9 @@ mod tests {
     fn var_syntax_validation() {
         assert!(references_are_valid(&parse_component_values("var(--a)")));
         assert!(references_are_valid(&parse_component_values("var(--a,)")));
-        assert!(references_are_valid(&parse_component_values("calc(var(--a, 1px) * 2)")));
+        assert!(references_are_valid(&parse_component_values(
+            "calc(var(--a, 1px) * 2)"
+        )));
         assert!(!references_are_valid(&parse_component_values("var(a)")));
         assert!(!references_are_valid(&parse_component_values("var(--a b)")));
         assert!(!references_are_valid(&parse_component_values("var()")));

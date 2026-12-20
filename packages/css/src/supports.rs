@@ -98,7 +98,10 @@ impl SupportsCondition {
     }
 }
 
-fn parse_in_parens(cursor: &mut Cursor<'_>, namespaces: &Namespaces) -> ParseResult<SupportsCondition> {
+fn parse_in_parens(
+    cursor: &mut Cursor<'_>,
+    namespaces: &Namespaces,
+) -> ParseResult<SupportsCondition> {
     let span = cursor.current_span();
     match cursor.next() {
         Some(ComponentValue::Block(block)) if block.kind == BlockKind::Paren => {
@@ -132,13 +135,17 @@ fn parse_in_parens(cursor: &mut Cursor<'_>, namespaces: &Namespaces) -> ParseRes
             let mut args = Cursor::of_function(function);
             match name.as_str() {
                 "selector" => {
-                    let supported = parse_selector_list(&mut args, SelectorContext::new(namespaces))
-                        .is_ok_and(|_| args.is_exhausted());
+                    let supported =
+                        parse_selector_list(&mut args, SelectorContext::new(namespaces))
+                            .is_ok_and(|_| args.is_exhausted());
                     Ok(SupportsCondition::Selector { supported })
                 }
                 "font-tech" => {
                     let supported = args.expect_ident().is_ok_and(|tech| {
-                        matches!(tech.to_ascii_lowercase().as_str(), "variations" | "color-colrv0")
+                        matches!(
+                            tech.to_ascii_lowercase().as_str(),
+                            "variations" | "color-colrv0"
+                        )
                     });
                     Ok(SupportsCondition::Font { supported })
                 }

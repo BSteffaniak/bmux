@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use crate::syntax::{Cursor, ParseResult};
+use crate::values::calc::{CalcNode, Leaf};
 use crate::values::color::{AbsoluteColor, Color, ColorContext};
 use crate::values::length::{ClampMode, ComputedLengthPercentage, Length, LengthPercentage};
 
@@ -13,23 +14,23 @@ use super::custom::UnparsedValue;
 use super::keywords::{
     Appearance, BackgroundAttachment, BackgroundBox, BorderCollapse, BorderStyle, BoxSizing,
     CaptionSide, Clear, ContentVisibility, Direction, EmptyCells, FlexDirection, FlexWrap, Float,
-    FontKerning, FontVariantCaps, ForcedColorAdjust, Hyphens, ImageRendering, Isolation,
-    LineBreak, ListStylePosition, MixBlendMode, ObjectFit, Overflow, OverflowWrap, PointerEvents,
-    Position, Resize, ScrollBehavior, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast,
+    FontKerning, FontVariantCaps, ForcedColorAdjust, Hyphens, ImageRendering, Isolation, LineBreak,
+    ListStylePosition, MixBlendMode, ObjectFit, Overflow, OverflowWrap, PointerEvents, Position,
+    Resize, ScrollBehavior, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast,
     TextDecorationSkipInk, TextDecorationStyle, TextJustify, TextOrientation, TextRendering,
     TextTransform, TextUnderlinePosition, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect,
     Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
 };
 use super::values::{
-    Alignment, AlignKeyword, AspectRatio, BackgroundRepeat, BackgroundSize, BorderWidth,
+    AlignKeyword, Alignment, AspectRatio, BackgroundRepeat, BackgroundSize, BorderWidth,
     CONTENT_KEYWORDS, ColorOrAuto, ColorSchemeValue, ComputedImage, ComputedLengthPercentageOrAuto,
     ComputedLineHeight, ComputedShadow, ComputedSize, ComputedTransform, Contain, ContainerName,
     ContainerType, Content, CornerRadius, Counters, CursorValue, DecorationLength, Display,
     FlexBasis, FontFamilyList, FontSize, FontStyle, FontWeight, Gap, GridAutoFlow, GridLine,
     GridTemplate, GridTemplateAreas, ITEMS_KEYWORDS, LengthPercentageOrAuto, LineHeight,
-    ListStyleType, Quotes, SELF_KEYWORDS, Shadow, Size, SpecifiedImage, SpecifiedTabSize,
-    SpecifiedTransform, Spacing, TabSize, TextDecorationLine, TextOverflow, TrackBreadth,
-    TrackSize, VerticalAlign, ZIndex,
+    ListStyleType, Quotes, SELF_KEYWORDS, Shadow, Size, Spacing, SpecifiedImage, SpecifiedTabSize,
+    SpecifiedTransform, TabSize, TextDecorationLine, TextOverflow, TrackBreadth, TrackSize,
+    VerticalAlign, ZIndex,
 };
 
 /// A CSS-wide keyword.
@@ -354,6 +355,8 @@ macro_rules! properties {
         }
 
         /// Computes an inherited property's declaration.
+        #[allow(clippy::redundant_closure_call)]
+        // Binding each table closure to a typed fn pointer drives closure type inference.
         pub(crate) fn apply_inherited(
             declaration: &PropertyDeclaration,
             inherited: &mut InheritedValues,
@@ -370,6 +373,8 @@ macro_rules! properties {
         }
 
         /// Computes a non-inherited property's declaration.
+        #[allow(clippy::redundant_closure_call)]
+        // Binding each table closure to a typed fn pointer drives closure type inference.
         pub(crate) fn apply_reset(
             declaration: &PropertyDeclaration,
             reset: &mut ResetValues,
@@ -441,7 +446,11 @@ fn same<T: Clone>(value: &T, _: &ComputeContext<'_>, _: &InheritedValues) -> T {
     value.clone()
 }
 
-fn lp_any(value: &LengthPercentage, cx: &ComputeContext<'_>, _: &InheritedValues) -> ComputedLengthPercentage {
+fn lp_any(
+    value: &LengthPercentage,
+    cx: &ComputeContext<'_>,
+    _: &InheritedValues,
+) -> ComputedLengthPercentage {
     cx.lp(value, ClampMode::All)
 }
 
@@ -461,7 +470,11 @@ fn lpa(
     value.compute(cx, ClampMode::All)
 }
 
-fn size(value: &Size<LengthPercentage>, cx: &ComputeContext<'_>, _: &InheritedValues) -> ComputedSize {
+fn size(
+    value: &Size<LengthPercentage>,
+    cx: &ComputeContext<'_>,
+    _: &InheritedValues,
+) -> ComputedSize {
     value.compute(cx)
 }
 
@@ -494,14 +507,21 @@ fn tracks(
     cx: &ComputeContext<'_>,
     _: &InheritedValues,
 ) -> Arc<[TrackSize<ComputedLengthPercentage>]> {
-    value.iter().map(|t| super::values::compute_track(t, cx)).collect()
+    value
+        .iter()
+        .map(|t| super::values::compute_track(t, cx))
+        .collect()
 }
 
 fn image(value: &SpecifiedImage, cx: &ComputeContext<'_>, _: &InheritedValues) -> ComputedImage {
     value.compute(cx)
 }
 
-fn images(value: &Arc<[SpecifiedImage]>, cx: &ComputeContext<'_>, _: &InheritedValues) -> Arc<[ComputedImage]> {
+fn images(
+    value: &Arc<[SpecifiedImage]>,
+    cx: &ComputeContext<'_>,
+    _: &InheritedValues,
+) -> Arc<[ComputedImage]> {
     value.iter().map(|i| i.compute(cx)).collect()
 }
 
@@ -513,7 +533,9 @@ fn lp_list(
     value.iter().map(|lp| cx.lp(lp, ClampMode::All)).collect()
 }
 
-fn alignment(allowed: &'static [AlignKeyword]) -> impl Fn(&mut Cursor<'_>) -> ParseResult<Alignment> {
+fn alignment(
+    allowed: &'static [AlignKeyword],
+) -> impl Fn(&mut Cursor<'_>) -> ParseResult<Alignment> {
     move |cursor| Alignment::parse(cursor, allowed)
 }
 
@@ -541,13 +563,12 @@ fn parse_position_axis(cursor: &mut Cursor<'_>, horizontal: bool) -> ParseResult
         _ => return Err(cursor.error("position keyword")),
     };
     if let Ok(offset) = cursor.try_parse(super::values::parse_lp) {
-        if edge == 50.0 {
+        if keyword == "center" {
             return Err(cursor.error("center takes no offset"));
         }
-        if edge == 0.0 {
+        if matches!(keyword.as_str(), "left" | "top") {
             return Ok(offset);
         }
-        use crate::values::calc::{CalcNode, Leaf};
         let node = match offset {
             LengthPercentage::Dimension(v, unit) => CalcNode::Leaf(Leaf::Dimension(v, unit)),
             LengthPercentage::Percentage(p) => CalcNode::Leaf(Leaf::Percentage(p)),
@@ -566,7 +587,10 @@ fn parse_position_axis(cursor: &mut Cursor<'_>, horizontal: bool) -> ParseResult
 /// # Errors
 ///
 /// Fails on invalid input.
-pub fn parse_position_list(cursor: &mut Cursor<'_>, horizontal: bool) -> ParseResult<Arc<[LengthPercentage]>> {
+pub fn parse_position_list(
+    cursor: &mut Cursor<'_>,
+    horizontal: bool,
+) -> ParseResult<Arc<[LengthPercentage]>> {
     super::values::parse_layers(cursor, |c| parse_position_axis(c, horizontal))
 }
 
@@ -599,11 +623,11 @@ fn parse_track_list(cursor: &mut Cursor<'_>) -> ParseResult<Arc<[TrackSize<Lengt
     Ok(tracks.into())
 }
 
-fn initial_alignment(keyword: AlignKeyword) -> Alignment {
+const fn initial_alignment(keyword: AlignKeyword) -> Alignment {
     Alignment::new(keyword)
 }
 
-fn percent(value: f32) -> ComputedLengthPercentage {
+const fn percent(value: f32) -> ComputedLengthPercentage {
     ComputedLengthPercentage::Percentage(value)
 }
 

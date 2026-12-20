@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::syntax::{ComponentValue, Cursor, ParseError, ParseResult, Token};
+use crate::values::calc::{CalcNode, Leaf};
 use crate::values::color::Color;
 use crate::values::length::{
     ClampMode, ComputedLengthPercentage, Length, LengthOptions, LengthPercentage,
@@ -195,7 +196,13 @@ impl Display {
     /// Whether this is a list item.
     #[must_use]
     pub const fn is_list_item(self) -> bool {
-        matches!(self, Self::Normal { list_item: true, .. })
+        matches!(
+            self,
+            Self::Normal {
+                list_item: true,
+                ..
+            }
+        )
     }
 
     /// Whether children are flex items.
@@ -243,6 +250,8 @@ impl Display {
     /// # Errors
     ///
     /// Fails on invalid display syntax.
+    #[allow(clippy::too_many_lines)]
+    // One arm per display keyword form.
     pub fn parse(cursor: &mut Cursor<'_>) -> ParseResult<Self> {
         cursor.try_parse(|cursor| {
             let first = cursor.expect_ident()?.to_ascii_lowercase();
@@ -259,11 +268,13 @@ impl Display {
                     inside: DisplayInside::Table,
                     list_item: false,
                 }),
-                "inline-flex" | "-webkit-inline-box" | "-webkit-inline-flex" => Some(Self::Normal {
-                    outside: DisplayOutside::Inline,
-                    inside: DisplayInside::Flex,
-                    list_item: false,
-                }),
+                "inline-flex" | "-webkit-inline-box" | "-webkit-inline-flex" => {
+                    Some(Self::Normal {
+                        outside: DisplayOutside::Inline,
+                        inside: DisplayInside::Flex,
+                        list_item: false,
+                    })
+                }
                 "-webkit-box" | "-webkit-flex" => Some(Self::Normal {
                     outside: DisplayOutside::Block,
                     inside: DisplayInside::Flex,
@@ -328,7 +339,12 @@ impl Display {
                     _ => return Err(cursor.error("invalid display keyword")),
                 }
             }
-            if list_item && !matches!(inside, None | Some(DisplayInside::Flow | DisplayInside::FlowRoot)) {
+            if list_item
+                && !matches!(
+                    inside,
+                    None | Some(DisplayInside::Flow | DisplayInside::FlowRoot)
+                )
+            {
                 return Err(cursor.error("list-item needs a flow inner type"));
             }
             let inside = inside.unwrap_or(DisplayInside::Flow);
@@ -403,7 +419,11 @@ impl LengthPercentageOrAuto {
 
     /// Computes.
     #[must_use]
-    pub fn compute(&self, cx: &ComputeContext<'_>, clamp: ClampMode) -> ComputedLengthPercentageOrAuto {
+    pub fn compute(
+        &self,
+        cx: &ComputeContext<'_>,
+        clamp: ClampMode,
+    ) -> ComputedLengthPercentageOrAuto {
         match self {
             Self::Auto => ComputedLengthPercentageOrAuto::Auto,
             Self::LengthPercentage(lp) => {
@@ -414,9 +434,10 @@ impl LengthPercentageOrAuto {
 }
 
 /// A box size (`width`, `min-width`, `max-width`, ...).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Size<L> {
     /// `auto` (or `none` for max sizes).
+    #[default]
     Auto,
     /// A length-percentage.
     LengthPercentage(L),
@@ -428,12 +449,6 @@ pub enum Size<L> {
     FitContent(Option<L>),
     /// `stretch` (also `-webkit-fill-available`).
     Stretch,
-}
-
-impl<L> Default for Size<L> {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 /// A computed box size.
@@ -450,7 +465,9 @@ impl Size<LengthPercentage> {
             return Ok(Self::LengthPercentage(value));
         }
         if let Ok(function) = cursor.try_parse(|c| {
-            c.parse_function("fit-content", |inner| LengthPercentage::parse(inner, NON_NEGATIVE))
+            c.parse_function("fit-content", |inner| {
+                LengthPercentage::parse(inner, NON_NEGATIVE)
+            })
         }) {
             return Ok(Self::FitContent(Some(function)));
         }
@@ -461,7 +478,9 @@ impl Size<LengthPercentage> {
                 "none" if none_keyword => Self::Auto,
                 "min-content" | "-webkit-min-content" => Self::MinContent,
                 "max-content" | "-webkit-max-content" => Self::MaxContent,
-                "fit-content" | "-webkit-fit-content" | "-moz-fit-content" => Self::FitContent(None),
+                "fit-content" | "-webkit-fit-content" | "-moz-fit-content" => {
+                    Self::FitContent(None)
+                }
                 "stretch" | "-webkit-fill-available" | "-moz-available" => Self::Stretch,
                 _ => return Err(cursor.error("invalid size")),
             })
@@ -572,7 +591,9 @@ impl FontFamilyList {
                     "monospace" => Some(GenericFamily::Monospace),
                     "cursive" => Some(GenericFamily::Cursive),
                     "fantasy" => Some(GenericFamily::Fantasy),
-                    "system-ui" | "-apple-system" | "blinkmacsystemfont" => Some(GenericFamily::SystemUi),
+                    "system-ui" | "-apple-system" | "blinkmacsystemfont" => {
+                        Some(GenericFamily::SystemUi)
+                    }
                     "ui-serif" => Some(GenericFamily::UiSerif),
                     "ui-sans-serif" => Some(GenericFamily::UiSansSerif),
                     "ui-monospace" => Some(GenericFamily::UiMonospace),
@@ -623,14 +644,13 @@ impl FontSize {
                 "xx-small" => Self::Keyword(3.0 / 5.0),
                 "x-small" => Self::Keyword(3.0 / 4.0),
                 "small" => Self::Keyword(8.0 / 9.0),
-                "medium" => Self::Keyword(1.0),
+                "medium" | "math" => Self::Keyword(1.0),
                 "large" => Self::Keyword(6.0 / 5.0),
                 "x-large" => Self::Keyword(3.0 / 2.0),
                 "xx-large" => Self::Keyword(2.0),
                 "xxx-large" => Self::Keyword(3.0),
                 "larger" => Self::Larger,
                 "smaller" => Self::Smaller,
-                "math" => Self::Keyword(1.0),
                 _ => return Err(cursor.error("invalid font size")),
             })
         })
@@ -991,7 +1011,7 @@ pub fn snap_border_width(px: f32, dppx: f32) -> f32 {
 }
 
 /// A corner radius: horizontal and vertical.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CornerRadius<L> {
     /// Horizontal radius.
     pub horizontal: L,
@@ -1064,18 +1084,13 @@ pub fn parse_alpha(cursor: &mut Cursor<'_>) -> ParseResult<f32> {
 }
 
 /// `<color> | auto` (`caret-color`, `accent-color`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ColorOrAuto<C> {
     /// `auto`.
+    #[default]
     Auto,
     /// A colour.
     Color(C),
-}
-
-impl<C> Default for ColorOrAuto<C> {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 impl ColorOrAuto<Color> {
@@ -1104,7 +1119,7 @@ impl ColorOrAuto<Color> {
 // --- Shadows ---
 
 /// A box or text shadow.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shadow<L, C> {
     /// Horizontal offset.
     pub offset_x: L,
@@ -1128,7 +1143,10 @@ pub type ComputedShadow = Shadow<f32, ComputedColor>;
 /// # Errors
 ///
 /// Fails on invalid input.
-pub fn parse_shadows(cursor: &mut Cursor<'_>, box_shadow: bool) -> ParseResult<Vec<Shadow<Length, Color>>> {
+pub fn parse_shadows(
+    cursor: &mut Cursor<'_>,
+    box_shadow: bool,
+) -> ParseResult<Vec<Shadow<Length, Color>>> {
     if cursor.expect_ident_matching("none").is_ok() {
         return Ok(Vec::new());
     }
@@ -1147,7 +1165,9 @@ pub fn parse_shadows(cursor: &mut Cursor<'_>, box_shadow: bool) -> ParseResult<V
                 color = Some(value);
                 continue;
             }
-            if lengths.is_none() && let Ok(first) = parse_length(cursor) {
+            if lengths.is_none()
+                && let Ok(first) = parse_length(cursor)
+            {
                 let mut values = vec![first];
                 let max = if box_shadow { 4 } else { 3 };
                 while values.len() < max {
@@ -1188,7 +1208,10 @@ pub fn parse_shadows(cursor: &mut Cursor<'_>, box_shadow: bool) -> ParseResult<V
 
 /// Computes a shadow list.
 #[must_use]
-pub fn compute_shadows(shadows: &[Shadow<Length, Color>], cx: &ComputeContext<'_>) -> Arc<[ComputedShadow]> {
+pub fn compute_shadows(
+    shadows: &[Shadow<Length, Color>],
+    cx: &ComputeContext<'_>,
+) -> Arc<[ComputedShadow]> {
     shadows
         .iter()
         .map(|shadow| Shadow {
@@ -1237,7 +1260,7 @@ pub enum LinearDirection {
 }
 
 /// A colour stop or transition hint.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GradientItem<C, L> {
     /// A colour with up to two positions.
     Stop {
@@ -1262,20 +1285,15 @@ pub struct Gradient<C, L> {
 }
 
 /// An `<image>`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum Image<C, L> {
     /// `none`.
+    #[default]
     None,
     /// `url()`.
     Url(Arc<str>),
     /// A gradient.
     Gradient(Box<Gradient<C, L>>),
-}
-
-impl<C, L> Default for Image<C, L> {
-    fn default() -> Self {
-        Self::None
-    }
 }
 
 /// A specified image.
@@ -1289,6 +1307,8 @@ impl SpecifiedImage {
     /// # Errors
     ///
     /// Fails on invalid input.
+    #[allow(clippy::too_many_lines)]
+    // One arm per gradient function keeps each grammar readable.
     pub fn parse(cursor: &mut Cursor<'_>) -> ParseResult<Self> {
         if cursor.expect_ident_matching("none").is_ok() {
             return Ok(Self::None);
@@ -1298,10 +1318,11 @@ impl SpecifiedImage {
         }
         let function = cursor.expect_function()?;
         let name = function.name.to_ascii_lowercase();
-        let (repeating, base) = match name.strip_prefix("repeating-") {
-            Some(base) => (true, base),
-            None => (false, name.strip_prefix("-webkit-").unwrap_or(&name)),
-        };
+        let repeating = name.starts_with("repeating-");
+        let base = name
+            .strip_prefix("repeating-")
+            .or_else(|| name.strip_prefix("-webkit-"))
+            .unwrap_or(&name);
         let args = Cursor::of_function(function);
         let parts = args.split_commas();
         let mut iter = parts.into_iter().peekable();
@@ -1329,7 +1350,9 @@ impl SpecifiedImage {
                         }
                         c.expect_exhausted()?;
                         direction = match (horizontal, vertical) {
-                            (Some(right), Some(bottom)) => LinearDirection::Corner { right, bottom },
+                            (Some(right), Some(bottom)) => {
+                                LinearDirection::Corner { right, bottom }
+                            }
                             (Some(true), None) => LinearDirection::Angle(90.0),
                             (Some(false), None) => LinearDirection::Angle(270.0),
                             (None, Some(true)) => LinearDirection::Angle(180.0),
@@ -1411,8 +1434,16 @@ impl SpecifiedImage {
             let color = color.ok_or_else(|| c.error("expected a colour stop"))?;
             items.push(GradientItem::Stop { color, positions });
         }
-        if items.iter().filter(|i| matches!(i, GradientItem::Stop { .. })).count() < 1 {
-            return Err(ParseError::new(function.span, "gradient needs colour stops"));
+        if items
+            .iter()
+            .filter(|i| matches!(i, GradientItem::Stop { .. }))
+            .count()
+            < 1
+        {
+            return Err(ParseError::new(
+                function.span,
+                "gradient needs colour stops",
+            ));
         }
         Ok(Self::Gradient(Box::new(Gradient {
             kind,
@@ -1436,10 +1467,7 @@ impl SpecifiedImage {
                     .map(|item| match item {
                         GradientItem::Stop { color, positions } => GradientItem::Stop {
                             color: cx.color(color),
-                            positions: positions
-                                .iter()
-                                .map(|p| cx.lp(p, ClampMode::All))
-                                .collect(),
+                            positions: positions.iter().map(|p| cx.lp(p, ClampMode::All)).collect(),
                         },
                         GradientItem::Hint(lp) => GradientItem::Hint(cx.lp(lp, ClampMode::All)),
                     })
@@ -1452,7 +1480,7 @@ impl SpecifiedImage {
 // --- Backgrounds ---
 
 /// `background-size` for one layer.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackgroundSize<L> {
     /// `cover`.
     Cover,
@@ -1506,13 +1534,18 @@ impl BackgroundSize<LengthPercentage> {
     }
 }
 
+/// One item of a `<position>`: an edge keyword (axis, percentage) and/or an offset.
+type PositionItem<A> = (Option<(A, f64)>, Option<LengthPercentage>);
+
 /// Parses a `<position>` into horizontal and vertical length-percentages (keywords map to
 /// percentages; edge offsets like `right 10px` become `calc(100% - 10px)`).
 ///
 /// # Errors
 ///
 /// Fails on invalid input.
-pub fn parse_position(cursor: &mut Cursor<'_>) -> ParseResult<(LengthPercentage, LengthPercentage)> {
+pub fn parse_position(
+    cursor: &mut Cursor<'_>,
+) -> ParseResult<(LengthPercentage, LengthPercentage)> {
     #[derive(Clone, Copy, PartialEq)]
     enum Axis {
         X,
@@ -1536,7 +1569,6 @@ pub fn parse_position(cursor: &mut Cursor<'_>) -> ParseResult<(LengthPercentage,
             return offset;
         }
         // 100% - offset.
-        use crate::values::calc::{CalcNode, Leaf};
         let node = match offset {
             LengthPercentage::Dimension(v, unit) => CalcNode::Leaf(Leaf::Dimension(v, unit)),
             LengthPercentage::Percentage(p) => CalcNode::Leaf(Leaf::Percentage(p)),
@@ -1547,7 +1579,7 @@ pub fn parse_position(cursor: &mut Cursor<'_>) -> ParseResult<(LengthPercentage,
             CalcNode::Negate(Box::new(node)),
         ])))
     };
-    let mut items: Vec<(Option<(Axis, f64)>, Option<LengthPercentage>)> = Vec::new();
+    let mut items: Vec<PositionItem<Axis>> = Vec::new();
     for _ in 0..4 {
         if let Ok(k) = keyword(cursor) {
             items.push((Some(k), None));
@@ -1565,7 +1597,7 @@ pub fn parse_position(cursor: &mut Cursor<'_>) -> ParseResult<(LengthPercentage,
             break;
         }
     }
-    let to_lp = |item: &(Option<(Axis, f64)>, Option<LengthPercentage>)| -> LengthPercentage {
+    let to_lp = |item: &PositionItem<Axis>| -> LengthPercentage {
         match item {
             (Some((_, edge)), Some(offset)) => offset_from(*edge, offset.clone()),
             (Some((_, edge)), None) => LengthPercentage::Percentage(*edge),
@@ -1643,6 +1675,8 @@ fn number_or_percent(cursor: &mut Cursor<'_>) -> ParseResult<f64> {
 /// # Errors
 ///
 /// Fails on invalid input.
+#[allow(clippy::too_many_lines)]
+// One arm per transform function.
 pub fn parse_transform(cursor: &mut Cursor<'_>) -> ParseResult<SpecifiedTransform> {
     if cursor.expect_ident_matching("none").is_ok() {
         return Ok(Vec::new());
@@ -1750,7 +1784,10 @@ pub fn parse_transform(cursor: &mut Cursor<'_>) -> ParseResult<SpecifiedTransfor
 
 /// Computes a transform list.
 #[must_use]
-pub fn compute_transform(transform: &SpecifiedTransform, cx: &ComputeContext<'_>) -> ComputedTransform {
+pub fn compute_transform(
+    transform: &SpecifiedTransform,
+    cx: &ComputeContext<'_>,
+) -> ComputedTransform {
     transform
         .iter()
         .map(|function| match function {
@@ -1920,7 +1957,15 @@ impl Alignment {
             if !allowed.contains(&keyword) {
                 return Err(cursor.error("alignment keyword not allowed here"));
             }
-            if legacy && !matches!(keyword, AlignKeyword::Left | AlignKeyword::Right | AlignKeyword::Center | AlignKeyword::Legacy) {
+            if legacy
+                && !matches!(
+                    keyword,
+                    AlignKeyword::Left
+                        | AlignKeyword::Right
+                        | AlignKeyword::Center
+                        | AlignKeyword::Legacy
+                )
+            {
                 return Err(cursor.error("legacy needs left, right or center"));
             }
             Ok(Self {
@@ -1989,7 +2034,7 @@ pub const ITEMS_KEYWORDS: &[AlignKeyword] = &[
 ];
 
 /// `row-gap` / `column-gap`.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Gap<L> {
     /// `normal`.
     #[default]
@@ -2022,7 +2067,7 @@ impl Gap<LengthPercentage> {
 }
 
 /// `flex-basis`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlexBasis<L> {
     /// `content`.
     Content,
@@ -2418,7 +2463,9 @@ impl GridTemplateAreas {
                 .flatten()
                 .filter(|cell| cell.as_str() == &*area.name)
                 .count();
-            if count as u32 != (area.row_end - area.row_start) * (area.column_end - area.column_start) {
+            if u32::try_from(count).ok()?
+                != (area.row_end - area.row_start) * (area.column_end - area.column_start)
+            {
                 return None;
             }
         }
@@ -2666,7 +2713,11 @@ impl Content {
                         } else {
                             "decimal"
                         };
-                        ContentItem::Counters(Arc::from(name), Arc::from(separator), Arc::from(style))
+                        ContentItem::Counters(
+                            Arc::from(name),
+                            Arc::from(separator),
+                            Arc::from(style),
+                        )
                     }
                     "attr" => ContentItem::Attr(Arc::from(args.expect_ident()?)),
                     _ => return Err(ParseError::new(function.span, "content function")),
@@ -2802,11 +2853,14 @@ impl Quotes {
     }
 }
 
+/// A cursor image URL with an optional hotspot.
+pub type CursorImage = (Arc<str>, Option<(f32, f32)>);
+
 /// `cursor`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CursorValue {
     /// Image URLs with optional hotspots, in order.
-    pub images: Arc<[(Arc<str>, Option<(f32, f32)>)]>,
+    pub images: Arc<[CursorImage]>,
     /// The fallback keyword.
     pub keyword: super::keywords::CursorKind,
 }
@@ -2819,21 +2873,18 @@ impl CursorValue {
     /// Fails on invalid input.
     pub fn parse(cursor: &mut Cursor<'_>) -> ParseResult<Self> {
         let mut images = Vec::new();
-        loop {
-            let Ok(url) = cursor.try_parse(|c| {
-                let url = c.expect_url()?;
-                let hotspot = c
-                    .try_parse(|c| {
-                        let x = parse_number(c)?;
-                        let y = parse_number(c)?;
-                        Ok::<_, ParseError>((super::f64_to_f32(x), super::f64_to_f32(y)))
-                    })
-                    .ok();
-                c.expect_comma()?;
-                Ok::<_, ParseError>((Arc::<str>::from(url.as_str()), hotspot))
-            }) else {
-                break;
-            };
+        while let Ok(url) = cursor.try_parse(|c| {
+            let url = c.expect_url()?;
+            let hotspot = c
+                .try_parse(|c| {
+                    let x = parse_number(c)?;
+                    let y = parse_number(c)?;
+                    Ok::<_, ParseError>((super::f64_to_f32(x), super::f64_to_f32(y)))
+                })
+                .ok();
+            c.expect_comma()?;
+            Ok::<_, ParseError>((Arc::<str>::from(url.as_str()), hotspot))
+        }) {
             images.push(url);
         }
         let keyword = super::keywords::CursorKind::parse(cursor)?;
@@ -2904,7 +2955,7 @@ impl TextDecorationLine {
 }
 
 /// `text-decoration-thickness` / `text-underline-offset`.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum DecorationLength<L> {
     /// `auto`.
     #[default]
@@ -2946,7 +2997,7 @@ impl DecorationLength<LengthPercentage> {
 }
 
 /// `vertical-align`.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum VerticalAlign<L> {
     /// `baseline`.
     #[default]
@@ -3194,9 +3245,11 @@ impl ContainerName {
         let mut names = Vec::new();
         while let Ok(name) = cursor.try_parse(|c| {
             let name = c.expect_ident()?;
-            if ["none", "and", "or", "not", "initial", "inherit", "unset", "default"]
-                .iter()
-                .any(|r| name.eq_ignore_ascii_case(r))
+            if [
+                "none", "and", "or", "not", "initial", "inherit", "unset", "default",
+            ]
+            .iter()
+            .any(|r| name.eq_ignore_ascii_case(r))
             {
                 return Err(c.error("reserved container name"));
             }

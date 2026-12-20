@@ -29,7 +29,7 @@ macro_rules! keyword_enum {
         impl $name {
             /// The value for a keyword (ASCII case-insensitive).
             #[must_use]
-            pub fn from_ident(ident: &str) -> Option<Self> {
+            pub const fn from_ident(ident: &str) -> Option<Self> {
                 $(
                     if ident.eq_ignore_ascii_case($css) $(|| ident.eq_ignore_ascii_case($alias))* {
                         return Some(Self::$variant);

@@ -35,7 +35,7 @@ macro_rules! units {
         impl Unit {
             /// The unit for a (case-insensitive) name.
             #[must_use]
-            pub fn from_str(name: &str) -> Option<Self> {
+            pub fn from_name(name: &str) -> Option<Self> {
                 let lower = name.to_ascii_lowercase();
                 match lower.as_str() {
                     $($name => Some(Self::$variant),)*

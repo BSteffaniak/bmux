@@ -2,10 +2,18 @@
 
 use std::sync::Arc;
 
-use crate::syntax::{BlockItem, ComponentValue, Cursor, Declaration, Token, parse_block_contents, parse_component_values, preprocess};
+use crate::syntax::{
+    BlockItem, ComponentValue, Cursor, Declaration, Token, parse_block_contents,
+    parse_component_values, preprocess,
+};
 
-use super::custom::{CustomDeclarationValue, CustomValue, UnparsedValue, contains_references, references_are_valid, trim};
-use super::longhands::{CssWideKeyword, LonghandId, PropertyDeclaration, longhand_alias, parse_longhand};
+use super::custom::{
+    CustomDeclarationValue, CustomValue, UnparsedValue, contains_references, references_are_valid,
+    trim,
+};
+use super::longhands::{
+    CssWideKeyword, LonghandId, PropertyDeclaration, longhand_alias, parse_longhand,
+};
 use super::shorthands::{ShorthandId, shorthand_alias};
 
 /// A property name: longhand, shorthand, or custom.
@@ -54,21 +62,20 @@ impl PropertyDeclarationBlock {
     }
 
     /// The declarations and their importance, in order.
+    #[must_use]
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&PropertyDeclaration, bool)> {
-        self.declarations
-            .iter()
-            .zip(self.important.iter().copied())
+        self.declarations.iter().zip(self.important.iter().copied())
     }
 
     /// The number of declarations.
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.declarations.len()
     }
 
     /// Whether the block is empty.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.declarations.is_empty()
     }
 
@@ -105,15 +112,13 @@ impl PropertyDeclarationBlock {
 
     /// Parses and appends a declaration, returning whether it was valid.
     pub fn push_parsed(&mut self, declaration: &Declaration) -> bool {
-        match parse_property_declaration(&declaration.name, &declaration.value) {
-            Some(parsed) => {
-                for item in parsed {
-                    self.push(item, declaration.important);
-                }
-                true
-            }
-            None => false,
+        let Some(parsed) = parse_property_declaration(&declaration.name, &declaration.value) else {
+            return false;
+        };
+        for item in parsed {
+            self.push(item, declaration.important);
         }
+        true
     }
 
     /// Parses the declarations of a block's contents (nested rules are skipped).
@@ -148,7 +153,10 @@ impl PropertyDeclarationBlock {
 /// Parses a declaration's value for property `name`, expanding shorthands. Returns `None`
 /// when the property is unknown or the value invalid.
 #[must_use]
-pub fn parse_property_declaration(name: &str, value: &[ComponentValue]) -> Option<Vec<PropertyDeclaration>> {
+pub fn parse_property_declaration(
+    name: &str,
+    value: &[ComponentValue],
+) -> Option<Vec<PropertyDeclaration>> {
     let id = PropertyId::parse(name)?;
     let value = trim(value);
     if let PropertyId::Custom(name) = &id {
@@ -241,7 +249,9 @@ pub fn parse_substituted(
             if !cursor.is_exhausted() {
                 return None;
             }
-            parsed.into_iter().find(|declaration| declaration.id() == Some(longhand))
+            parsed
+                .into_iter()
+                .find(|declaration| declaration.id() == Some(longhand))
         }
     }
 }

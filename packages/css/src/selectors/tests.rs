@@ -16,8 +16,8 @@ fn spec(text: &str) -> (u32, u32, u32) {
 fn matches(tree: &Tree, selector: &str, id: &str) -> bool {
     let list = list(selector);
     let element = tree.by_id(id);
-    let mut context = MatchingContext::new(QuirksMode::NoQuirks);
-    matches_selector_list(&list, &element, &mut context)
+    let context = MatchingContext::new(QuirksMode::NoQuirks);
+    matches_selector_list(&list, &element, &context)
 }
 
 const DOC: &str = "html#html { body#body.main { \
@@ -177,7 +177,7 @@ fn combinators() {
     assert!(matches(&tree, ".main > div ul > li", "l3"));
     assert!(!matches(&tree, ".main > ul li", "l3"));
     // Backtracking across descendant combinators.
-    assert!(matches(&tree, "div div li", "l1") == false);
+    assert!(!matches(&tree, "div div li", "l1"));
     assert!(matches(&tree, "body div li", "l1"));
     assert!(matches(&tree, "div#b * li", "l1"));
     assert!(matches(&tree, "#a ~ div > ul > li ~ li", "l5"));
@@ -200,7 +200,7 @@ fn structural_pseudo_classes() {
     assert!(matches(&tree, "p:last-of-type", "p3"));
     assert!(matches(&tree, "span:only-of-type", "s1"));
     assert!(!matches(&tree, "p:only-of-type", "p1"));
-    assert!(matches(&tree, "ul:only-child", "ul") == false);
+    assert!(!matches(&tree, "ul:only-child", "ul"));
     assert!(matches(&tree, "li:nth-child(1 of .odd)", "l2"));
     assert!(!matches(&tree, "li:nth-child(2 of .odd)", "l2"));
     assert!(matches(&tree, "li:nth-last-child(1 of :not(.odd))", "l5"));
@@ -277,17 +277,29 @@ fn namespaces() {
     namespaces
         .prefixes
         .insert("h".into(), HTML_NAMESPACE.into());
-    namespaces.prefixes.insert("svg".into(), SVG_NAMESPACE.into());
+    namespaces
+        .prefixes
+        .insert("svg".into(), SVG_NAMESPACE.into());
     let tree = Tree::parse(DOC);
     let element = tree.by_id("p1");
-    let mut context = MatchingContext::new(QuirksMode::NoQuirks);
-    for (text, expected) in [("h|p", true), ("svg|p", false), ("*|p", true), ("|p", false), ("h|*", true)] {
+    let context = MatchingContext::new(QuirksMode::NoQuirks);
+    for (text, expected) in [
+        ("h|p", true),
+        ("svg|p", false),
+        ("*|p", true),
+        ("|p", false),
+        ("h|*", true),
+    ] {
         let list = parse_selectors(text, &namespaces).unwrap();
-        assert_eq!(matches_selector_list(&list, &element, &mut context), expected, "{text}");
+        assert_eq!(
+            matches_selector_list(&list, &element, &context),
+            expected,
+            "{text}"
+        );
     }
     namespaces.default = Some(SVG_NAMESPACE.into());
     let list = parse_selectors("p", &namespaces).unwrap();
-    assert!(!matches_selector_list(&list, &element, &mut context));
+    assert!(!matches_selector_list(&list, &element, &context));
 }
 
 #[test]
@@ -295,10 +307,10 @@ fn quirks_mode_classes() {
     let tree = Tree::parse(DOC);
     let element = tree.by_id("a");
     let list = list(".X#A");
-    let mut context = MatchingContext::new(QuirksMode::Quirks);
-    assert!(matches_selector_list(&list, &element, &mut context));
-    let mut context = MatchingContext::new(QuirksMode::NoQuirks);
-    assert!(!matches_selector_list(&list, &element, &mut context));
+    let context = MatchingContext::new(QuirksMode::Quirks);
+    assert!(matches_selector_list(&list, &element, &context));
+    let context = MatchingContext::new(QuirksMode::NoQuirks);
+    assert!(!matches_selector_list(&list, &element, &context));
 }
 
 #[test]
@@ -323,8 +335,8 @@ fn bloom_filter_rejects_missing_ancestors() {
     }
     let check = |bloom: &BloomFilter, text: &str| {
         let list = list(text);
-        let mut context = MatchingContext::with_bloom(QuirksMode::NoQuirks, bloom);
-        matches_selector_list(&list, &element, &mut context)
+        let context = MatchingContext::with_bloom(QuirksMode::NoQuirks, bloom);
+        matches_selector_list(&list, &element, &context)
     };
     assert!(check(&bloom, ".main #b li"));
     assert!(!check(&bloom, "section li"));
@@ -342,8 +354,8 @@ fn nesting_resolution() {
     let resolved = nested.selectors()[0].resolve_nesting(Some(&parent));
     assert_eq!(resolved.specificity.parts(), (1, 1, 0));
     let tree = Tree::parse("div.card { span.title#t }");
-    let mut context = MatchingContext::new(QuirksMode::NoQuirks);
-    assert!(matches_selector(&resolved, &tree.by_id("t"), &mut context));
+    let context = MatchingContext::new(QuirksMode::NoQuirks);
+    assert!(matches_selector(&resolved, &tree.by_id("t"), &context));
 }
 
 #[test]

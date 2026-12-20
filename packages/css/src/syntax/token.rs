@@ -83,7 +83,7 @@ pub struct Number {
 impl Number {
     /// The value as an integer, when the token has the integer flag.
     #[must_use]
-    pub fn int_value(&self) -> Option<i32> {
+    pub const fn int_value(&self) -> Option<i32> {
         if !self.is_integer {
             return None;
         }
@@ -193,7 +193,7 @@ impl Token {
 
     /// Whether this is the delim `c`.
     #[must_use]
-    pub fn is_delim(&self, c: char) -> bool {
+    pub const fn is_delim(&self, c: char) -> bool {
         matches!(self, Self::Delim(value) if *value == c)
     }
 }

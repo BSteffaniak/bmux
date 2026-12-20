@@ -13,12 +13,12 @@ use crate::selectors::{
     parse_selector_list,
 };
 use crate::supports::SupportsCondition;
+use crate::syntax::parser::parse_component_values_with_errors;
 use crate::syntax::{
-    AtRule, BlockItem, BlockKind, ComponentValue, Cursor, QualifiedRule, Rule, RuleListItem,
-    Token, TokenizerOptions, parse_block_contents, parse_component_values, parse_stylesheet_values,
+    AtRule, BlockItem, BlockKind, ComponentValue, Cursor, QualifiedRule, Rule, RuleListItem, Token,
+    TokenizerOptions, parse_block_contents, parse_component_values, parse_stylesheet_values,
     preprocess,
 };
-use crate::syntax::parser::parse_component_values_with_errors;
 use crate::values::numeric::{parse_number, parse_percentage};
 
 /// The origin of a stylesheet.
@@ -317,50 +317,53 @@ impl SheetParser<'_, '_> {
         }
         let mut cursor = Cursor::new(&at.prelude);
         let url = cursor.expect_url_or_string().ok()?;
-        let mut layer = None;
-        if cursor.expect_ident_matching("layer").is_ok() {
-            layer = Some(None);
-        } else if let Ok(name) = cursor.parse_function("layer", parse_layer_name) {
-            layer = Some(Some(name));
-        }
-        let mut supports = None;
-        if let Ok(function) = cursor.try_parse(|c| {
-            let function = c.expect_function()?;
-            if function.name.eq_ignore_ascii_case("supports") {
-                Ok(function)
-            } else {
-                Err(c.error("supports()"))
-            }
-        }) {
-            let mut inner = Cursor::of_function(function);
-            let namespaces = self.namespaces.clone();
-            let result = inner
-                .try_parse(|c| {
-                    let condition = SupportsCondition::parse(c, &namespaces)?;
-                    c.expect_exhausted()?;
-                    Ok::<_, crate::syntax::ParseError>(condition.evaluate())
-                })
-                .unwrap_or_else(|_| {
-                    // `supports(decl)` without extra parentheses.
-                    let mut inner = Cursor::of_function(function);
-                    let wrapped = vec![ComponentValue::Block(crate::syntax::SimpleBlock {
-                        kind: BlockKind::Paren,
-                        contents: inner.remaining().to_vec(),
-                        span: function.span,
-                    })];
-                    inner.skip_to_end();
-                    let mut cursor = Cursor::new(&wrapped);
-                    SupportsCondition::parse(&mut cursor, &namespaces).is_ok_and(|c| c.evaluate())
-                });
-            supports = Some(result);
-        }
+        let layer = if cursor.expect_ident_matching("layer").is_ok() {
+            Some(None)
+        } else {
+            cursor
+                .parse_function("layer", parse_layer_name)
+                .ok()
+                .map(Some)
+        };
+        let supports = cursor
+            .try_parse(|c| {
+                let function = c.expect_function()?;
+                if function.name.eq_ignore_ascii_case("supports") {
+                    Ok(function)
+                } else {
+                    Err(c.error("supports()"))
+                }
+            })
+            .ok()
+            .map(|function| {
+                let mut inner = Cursor::of_function(function);
+                let namespaces = self.namespaces.clone();
+                inner
+                    .try_parse(|c| {
+                        let condition = SupportsCondition::parse(c, &namespaces)?;
+                        c.expect_exhausted()?;
+                        Ok::<_, crate::syntax::ParseError>(condition.evaluate())
+                    })
+                    .unwrap_or_else(|_| {
+                        // `supports(decl)` without extra parentheses.
+                        let mut inner = Cursor::of_function(function);
+                        let wrapped = vec![ComponentValue::Block(crate::syntax::SimpleBlock {
+                            kind: BlockKind::Paren,
+                            contents: inner.remaining().to_vec(),
+                            span: function.span,
+                        })];
+                        inner.skip_to_end();
+                        let mut cursor = Cursor::new(&wrapped);
+                        SupportsCondition::parse(&mut cursor, &namespaces)
+                            .is_ok_and(|c| c.evaluate())
+                    })
+            });
         let media = if cursor.is_exhausted() {
             MediaQueryList::default()
         } else {
             MediaQueryList::parse(&mut cursor)
         };
-        let mut stylesheet = None;
-        if supports != Some(false)
+        let stylesheet = if supports != Some(false)
             && self.import_depth < MAX_IMPORT_DEPTH
             && !self.visited.contains(&url)
             && let Some(resolver) = self.resolver.as_deref_mut()
@@ -368,14 +371,16 @@ impl SheetParser<'_, '_> {
         {
             let mut visited = self.visited.clone();
             visited.insert(url.clone());
-            stylesheet = Some(Arc::new(Stylesheet::parse_nested(
+            Some(Arc::new(Stylesheet::parse_nested(
                 &text,
                 origin,
                 self.resolver.as_deref_mut(),
                 self.import_depth + 1,
                 visited,
-            )));
-        }
+            )))
+        } else {
+            None
+        };
         Some(ImportRule {
             url,
             layer,
@@ -489,7 +494,14 @@ impl SheetParser<'_, '_> {
         }
     }
 
-    fn at_rule(&mut self, at: &AtRule, parent: Option<&SelectorList>, depth: usize) -> Option<CssRule> {
+    #[allow(clippy::too_many_lines)]
+    // One arm per at-rule.
+    fn at_rule(
+        &mut self,
+        at: &AtRule,
+        parent: Option<&SelectorList>,
+        depth: usize,
+    ) -> Option<CssRule> {
         let name = at.name.to_ascii_lowercase();
         let mut prelude = Cursor::new(&at.prelude);
         match (name.as_str(), &at.block) {
@@ -499,7 +511,10 @@ impl SheetParser<'_, '_> {
                 } else {
                     MediaQueryList::parse(&mut prelude)
                 };
-                Some(CssRule::Media(queries, self.group_contents(block, parent, depth)))
+                Some(CssRule::Media(
+                    queries,
+                    self.group_contents(block, parent, depth),
+                ))
             }
             ("supports", Some(block)) => {
                 let condition = SupportsCondition::parse(&mut prelude, &self.namespaces).ok()?;
@@ -517,7 +532,10 @@ impl SheetParser<'_, '_> {
                     prelude.expect_exhausted().ok()?;
                     Some(name)
                 };
-                Some(CssRule::LayerBlock(name, self.group_contents(block, parent, depth)))
+                Some(CssRule::LayerBlock(
+                    name,
+                    self.group_contents(block, parent, depth),
+                ))
             }
             ("layer", None) => {
                 if parent.is_some() {
@@ -558,7 +576,10 @@ impl SheetParser<'_, '_> {
             ("keyframes" | "-webkit-keyframes", Some(block)) if parent.is_none() => {
                 let name = match prelude.next() {
                     Some(ComponentValue::Token(Token::Ident(name), _)) => {
-                        if matches!(name.to_ascii_lowercase().as_str(), "none" | "initial" | "inherit" | "unset" | "default") {
+                        if matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "none" | "initial" | "inherit" | "unset" | "default"
+                        ) {
                             return None;
                         }
                         name.clone()
@@ -583,7 +604,9 @@ impl SheetParser<'_, '_> {
             }
             ("page", Some(block)) if parent.is_none() => {
                 let items = parse_block_contents(&block.contents);
-                Some(CssRule::Page(Arc::new(PropertyDeclarationBlock::from_items(&items))))
+                Some(CssRule::Page(Arc::new(
+                    PropertyDeclarationBlock::from_items(&items),
+                )))
             }
             _ => None,
         }
@@ -633,7 +656,8 @@ impl SheetParser<'_, '_> {
                 }
                 "font-stretch" => {
                     if let Ok(low) = crate::properties::values::parse_font_stretch(&mut cursor) {
-                        let high = crate::properties::values::parse_font_stretch(&mut cursor).unwrap_or(low);
+                        let high = crate::properties::values::parse_font_stretch(&mut cursor)
+                            .unwrap_or(low);
                         rule.stretch = Some((low.min(high), low.max(high)));
                     }
                 }
@@ -649,7 +673,9 @@ impl SheetParser<'_, '_> {
                         );
                         let mut c = Cursor::new(&values);
                         if let Ok(ranges) = c.parse_comma_separated(|c| match c.next_token()? {
-                            Token::UnicodeRange { start, end } if start <= end && *end <= 0x10_FFFF => {
+                            Token::UnicodeRange { start, end }
+                                if start <= end && *end <= 0x10_FFFF =>
+                            {
                                 Ok((*start, *end))
                             }
                             _ => Err(c.error("unicode range")),
@@ -761,7 +787,12 @@ fn property_rule(name: Arc<str>, block: &crate::syntax::SimpleBlock) -> Option<P
         match declaration.name.to_ascii_lowercase().as_str() {
             "syntax" => syntax = cursor.expect_string().ok().map(str::to_string),
             "inherits" => {
-                inherits = match cursor.expect_ident().ok().map(str::to_ascii_lowercase).as_deref() {
+                inherits = match cursor
+                    .expect_ident()
+                    .ok()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                {
                     Some("true") => Some(true),
                     Some("false") => Some(false),
                     _ => None,
@@ -789,21 +820,25 @@ fn parse_layer_name(cursor: &mut Cursor<'_>) -> crate::syntax::ParseResult<Layer
     loop {
         let state = cursor.state();
         // `.` and the next identifier must be adjacent.
-        match (cursor.next_including_whitespace(), cursor.next_including_whitespace()) {
-            (
-                Some(ComponentValue::Token(Token::Delim('.'), _)),
-                Some(ComponentValue::Token(Token::Ident(part), _)),
-            ) => name.push(Arc::from(part.as_str())),
-            _ => {
-                cursor.reset(state);
-                break;
-            }
+        if let (
+            Some(ComponentValue::Token(Token::Delim('.'), _)),
+            Some(ComponentValue::Token(Token::Ident(part), _)),
+        ) = (
+            cursor.next_including_whitespace(),
+            cursor.next_including_whitespace(),
+        ) {
+            name.push(Arc::from(part.as_str()));
+        } else {
+            cursor.reset(state);
+            break;
         }
     }
-    if name
-        .iter()
-        .any(|part| matches!(part.to_ascii_lowercase().as_str(), "initial" | "inherit" | "unset" | "revert" | "revert-layer"))
-    {
+    if name.iter().any(|part| {
+        matches!(
+            part.to_ascii_lowercase().as_str(),
+            "initial" | "inherit" | "unset" | "revert" | "revert-layer"
+        )
+    }) {
         return Err(cursor.error("reserved layer name"));
     }
     Ok(name)
@@ -824,7 +859,9 @@ fn parse_nested_selectors(
         let leading = match part.first() {
             Some(ComponentValue::Token(Token::Delim('>'), _)) => Some(Combinator::Child),
             Some(ComponentValue::Token(Token::Delim('+'), _)) => Some(Combinator::NextSibling),
-            Some(ComponentValue::Token(Token::Delim('~'), _)) => Some(Combinator::SubsequentSibling),
+            Some(ComponentValue::Token(Token::Delim('~'), _)) => {
+                Some(Combinator::SubsequentSibling)
+            }
             _ => None,
         };
         let rest = if leading.is_some() { &part[1..] } else { part };
@@ -833,7 +870,9 @@ fn parse_nested_selectors(
         cursor.expect_exhausted().ok()?;
         let selector = list.selectors().first()?.clone();
         let selector = if leading.is_none()
-            && selector.flags.contains(crate::selectors::SelectorFlags::NESTING)
+            && selector
+                .flags
+                .contains(crate::selectors::SelectorFlags::NESTING)
         {
             selector
         } else {

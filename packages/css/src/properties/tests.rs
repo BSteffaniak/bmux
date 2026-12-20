@@ -104,7 +104,10 @@ fn box_shorthands() {
     assert_eq!(border.len(), 12);
     assert!(border.contains(&D::BorderLeftStyle(BorderStyle::Solid)));
     let border = parse("border-top", "dashed").unwrap();
-    assert_eq!(border[0], D::CssWide(LonghandId::BorderTopWidth, CssWideKeyword::Initial));
+    assert_eq!(
+        border[0],
+        D::CssWide(LonghandId::BorderTopWidth, CssWideKeyword::Initial)
+    );
     assert_eq!(parse("border-radius", "1px 2px / 3px").unwrap().len(), 4);
     assert_eq!(parse("inset", "0").unwrap().len(), 4);
     assert_eq!(parse("margin-inline", "1px auto").unwrap().len(), 2);
@@ -118,7 +121,9 @@ fn flex_and_grid_shorthands() {
     assert_eq!(flex("2")[1], D::FlexShrink(1.0));
     assert_eq!(
         flex("2")[2],
-        D::FlexBasis(FlexBasis::Size(Size::LengthPercentage(LengthPercentage::Percentage(0.0))))
+        D::FlexBasis(FlexBasis::Size(Size::LengthPercentage(
+            LengthPercentage::Percentage(0.0)
+        )))
     );
     assert_eq!(flex("auto")[2], D::FlexBasis(FlexBasis::Size(Size::Auto)));
     assert_eq!(flex("1 0 10px")[1], D::FlexShrink(0.0));
@@ -134,9 +139,18 @@ fn flex_and_grid_shorthands() {
     assert!(valid("grid", "100px / auto-flow 50px"));
     let area = parse("grid-area", "header").unwrap();
     assert_eq!(area.len(), 4);
-    assert!(matches!(&area[3], D::GridColumnEnd(GridLine { name: Some(n), .. }) if &**n == "header"));
+    assert!(
+        matches!(&area[3], D::GridColumnEnd(GridLine { name: Some(n), .. }) if &**n == "header")
+    );
     let row = parse("grid-row", "span 2 / 5").unwrap();
-    assert!(matches!(&row[0], D::GridRowStart(GridLine { span: true, integer: 2, .. })));
+    assert!(matches!(
+        &row[0],
+        D::GridRowStart(GridLine {
+            span: true,
+            integer: 2,
+            ..
+        })
+    ));
     assert!(valid("place-items", "center start"));
     assert!(valid("gap", "1em 2%"));
 }
@@ -151,7 +165,10 @@ fn text_and_font_shorthands() {
             D::TextWrapMode(TextWrapMode::Wrap)
         ]
     );
-    assert!(valid("font", "italic bold 12px/1.5 \"Helvetica Neue\", sans-serif"));
+    assert!(valid(
+        "font",
+        "italic bold 12px/1.5 \"Helvetica Neue\", sans-serif"
+    ));
     assert!(valid("font", "menu"));
     assert!(!valid("font", "bold"));
     assert!(valid("text-decoration", "underline dotted red"));
@@ -164,7 +181,10 @@ fn text_and_font_shorthands() {
     assert!(!valid("background", "red, url(a.png)"));
     assert!(valid("outline", "2px auto"));
     let overflow = parse("overflow", "hidden auto").unwrap();
-    assert_eq!(overflow, vec![D::OverflowX(Overflow::Hidden), D::OverflowY(Overflow::Auto)]);
+    assert_eq!(
+        overflow,
+        vec![D::OverflowX(Overflow::Hidden), D::OverflowY(Overflow::Auto)]
+    );
     assert!(valid("container", "sidebar / inline-size"));
     assert!(valid("all", "unset"));
     assert!(!valid("all", "red"));
@@ -173,11 +193,20 @@ fn text_and_font_shorthands() {
 #[test]
 fn assorted_longhands() {
     for (name, value) in [
-        ("transform", "translate(10px, 50%) rotate(45deg) scale(1.5) matrix(1, 0, 0, 1, 0, 0)"),
+        (
+            "transform",
+            "translate(10px, 50%) rotate(45deg) scale(1.5) matrix(1, 0, 0, 1, 0, 0)",
+        ),
         ("transform", "none"),
-        ("box-shadow", "inset 0 1px 2px rgba(0,0,0,.5), 0 0 0 1px red"),
+        (
+            "box-shadow",
+            "inset 0 1px 2px rgba(0,0,0,.5), 0 0 0 1px red",
+        ),
         ("text-shadow", "1px 1px 2px black"),
-        ("content", "\"a\" counter(item, upper-roman) attr(title) open-quote"),
+        (
+            "content",
+            "\"a\" counter(item, upper-roman) attr(title) open-quote",
+        ),
         ("counter-reset", "item 3 other"),
         ("cursor", "url(a.cur) 2 2, pointer"),
         ("font-family", "Arial, \"Times New Roman\", serif"),

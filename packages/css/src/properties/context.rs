@@ -68,18 +68,13 @@ impl ComputeContext<'_> {
 }
 
 /// A computed colour: absolute, or `currentcolor` (resolved at used-value time).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum ComputedColor {
     /// An absolute colour.
     Absolute(AbsoluteColor),
     /// `currentcolor`.
+    #[default]
     CurrentColor,
-}
-
-impl Default for ComputedColor {
-    fn default() -> Self {
-        Self::CurrentColor
-    }
 }
 
 impl ComputedColor {

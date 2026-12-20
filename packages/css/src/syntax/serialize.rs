@@ -8,14 +8,12 @@ use super::token::Token;
 
 /// Appends `value` serialized as a CSS identifier.
 pub fn write_identifier(out: &mut String, value: &str) {
-    let mut chars = value.chars().peekable();
     if value == "-" {
         out.push_str("\\-");
         return;
     }
-    let mut index = 0;
     let first_is_dash = value.starts_with('-');
-    while let Some(c) = chars.next() {
+    for (index, c) in value.chars().enumerate() {
         match c {
             '\0' => out.push('\u{FFFD}'),
             '\u{1}'..='\u{1f}' | '\u{7f}' => {
@@ -32,7 +30,6 @@ pub fn write_identifier(out: &mut String, value: &str) {
                 out.push(c);
             }
         }
-        index += 1;
     }
 }
 
@@ -117,8 +114,7 @@ fn class(value: &ComponentValue) -> Class {
 /// Whether a comment is needed between two adjacent values so they re-tokenize the same.
 fn needs_comment(first: Class, second: Class) -> bool {
     use Class::{
-        AtKeyword, Cdc, Delim, Dimension, Function, Hash, Ident, Number, OpenParen, Percentage,
-        Url,
+        AtKeyword, Cdc, Delim, Dimension, Function, Hash, Ident, Number, OpenParen, Percentage, Url,
     };
     let numeric_or_word = matches!(
         second,
@@ -128,8 +124,10 @@ fn needs_comment(first: Class, second: Class) -> bool {
         Ident => numeric_or_word || matches!(second, Cdc | OpenParen),
         AtKeyword | Hash | Dimension => numeric_or_word || second == Cdc,
         Delim('#' | '-') => {
-            matches!(second, Ident | Function | Url | Number | Percentage | Dimension)
-                || (first == Delim('#') && second == Delim('-'))
+            matches!(
+                second,
+                Ident | Function | Url | Number | Percentage | Dimension
+            ) || (first == Delim('#') && second == Delim('-'))
         }
         Number => matches!(
             second,

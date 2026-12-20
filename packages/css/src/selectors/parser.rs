@@ -11,7 +11,7 @@ use crate::syntax::{
 pub const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
 /// The SVG namespace.
 pub const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
-/// The MathML namespace.
+/// The `MathML` namespace.
 pub const MATHML_NAMESPACE: &str = "http://www.w3.org/1998/Math/MathML";
 
 /// Namespace prefixes declared with `@namespace`.
@@ -411,7 +411,7 @@ impl SelectorFlags {
         self.0 & other.0 == other.0
     }
 
-    fn insert(&mut self, other: Self) {
+    const fn insert(&mut self, other: Self) {
         self.0 |= other.0;
     }
 }
@@ -509,7 +509,7 @@ impl<'a> SelectorContext<'a> {
     }
 }
 
-fn is_combinator_token(value: &ComponentValue) -> Option<Combinator> {
+const fn is_combinator_token(value: &ComponentValue) -> Option<Combinator> {
     match value {
         ComponentValue::Token(Token::Delim('>'), _) => Some(Combinator::Child),
         ComponentValue::Token(Token::Delim('+'), _) => Some(Combinator::NextSibling),
@@ -698,10 +698,9 @@ fn resolve_simple(simple: &SimpleSelector, parent: Option<&SelectorList>) -> Sim
         )
     };
     match simple {
-        SimpleSelector::Nesting => match parent {
-            Some(parent) => SimpleSelector::PseudoClass(PseudoClass::Is(parent.clone())),
-            None => SimpleSelector::PseudoClass(PseudoClass::Scope),
-        },
+        SimpleSelector::Nesting => SimpleSelector::PseudoClass(
+            parent.map_or(PseudoClass::Scope, |parent| PseudoClass::Is(parent.clone())),
+        ),
         SimpleSelector::PseudoClass(PseudoClass::Is(list)) => {
             SimpleSelector::PseudoClass(PseudoClass::Is(resolve_list(list)))
         }
@@ -732,9 +731,9 @@ fn resolve_simple(simple: &SimpleSelector, parent: Option<&SelectorList>) -> Sim
 
 fn simple_specificity(simple: &SimpleSelector) -> Specificity {
     match simple {
-        SimpleSelector::Universal(_)
-        | SimpleSelector::RelativeAnchor
-        | SimpleSelector::Nesting => Specificity::default(),
+        SimpleSelector::Universal(_) | SimpleSelector::RelativeAnchor | SimpleSelector::Nesting => {
+            Specificity::default()
+        }
         SimpleSelector::Type { .. } => Specificity::new(0, 0, 1),
         SimpleSelector::Id(_) => Specificity::new(1, 0, 0),
         SimpleSelector::Class(_) | SimpleSelector::Attribute(_) => Specificity::new(0, 1, 0),
@@ -819,17 +818,19 @@ fn parse_namespace_prefix(
         let after_bar = cursor.items().get(cursor_index(cursor) + 1);
         if matches!(
             after_bar,
-            Some(ComponentValue::Token(Token::Ident(_) | Token::Delim('*'), _))
+            Some(ComponentValue::Token(
+                Token::Ident(_) | Token::Delim('*'),
+                _
+            ))
         ) {
             cursor.next_including_whitespace();
-            return match prefix {
-                None => Ok(Some(NamespaceConstraint::Any)),
-                Some(prefix) => namespaces
+            return prefix.map_or(Ok(Some(NamespaceConstraint::Any)), |prefix| {
+                namespaces
                     .prefixes
                     .get(prefix)
                     .map(|url| Some(NamespaceConstraint::Exact(Arc::from(url.as_str()))))
-                    .ok_or_else(|| cursor.error("undeclared namespace prefix")),
-            };
+                    .ok_or_else(|| cursor.error("undeclared namespace prefix"))
+            });
         }
     }
     cursor.reset(state);
@@ -850,6 +851,8 @@ fn default_namespace(namespaces: &Namespaces) -> NamespaceConstraint {
 }
 
 /// Parses a compound selector and an optional trailing pseudo-element.
+#[allow(clippy::too_many_lines)]
+// One arm per simple selector kind.
 fn parse_compound(
     cursor: &mut Cursor<'_>,
     context: SelectorContext<'_>,
@@ -877,10 +880,7 @@ fn parse_compound(
         _ => {}
     }
     let mut pseudo_element = None;
-    loop {
-        let Some(item) = cursor.peek_including_whitespace() else {
-            break;
-        };
+    while let Some(item) = cursor.peek_including_whitespace() {
         match item {
             ComponentValue::Token(Token::Hash { value, is_id }, span) => {
                 if !is_id {
@@ -913,7 +913,10 @@ fn parse_compound(
             }
             ComponentValue::Block(block) if block.kind == BlockKind::Square => {
                 if pseudo_element.is_some() {
-                    return Err(ParseError::new(block.span, "attribute after a pseudo-element"));
+                    return Err(ParseError::new(
+                        block.span,
+                        "attribute after a pseudo-element",
+                    ));
                 }
                 cursor.next_including_whitespace();
                 let mut inner = Cursor::of_block(block);
@@ -959,7 +962,10 @@ fn parse_compound(
                 }
                 let pseudo = parse_pseudo_class(cursor, context, span)?;
                 if pseudo_element.is_some() && !matches!(pseudo, PseudoClass::State(_)) {
-                    return Err(ParseError::new(span, "only user-action pseudo-classes may follow a pseudo-element"));
+                    return Err(ParseError::new(
+                        span,
+                        "only user-action pseudo-classes may follow a pseudo-element",
+                    ));
                 }
                 simple.push(SimpleSelector::PseudoClass(pseudo));
             }
@@ -974,30 +980,74 @@ fn parse_compound(
 
 fn parse_pseudo_element(cursor: &mut Cursor<'_>, span: Span) -> ParseResult<PseudoElement> {
     match cursor.next_including_whitespace() {
-        Some(ComponentValue::Token(Token::Ident(name), _)) => {
-            PseudoElement::from_name(name).ok_or_else(|| ParseError::new(span, "unknown pseudo-element"))
-        }
+        Some(ComponentValue::Token(Token::Ident(name), _)) => PseudoElement::from_name(name)
+            .ok_or_else(|| ParseError::new(span, "unknown pseudo-element")),
         _ => Err(ParseError::new(span, "unsupported pseudo-element")),
     }
 }
 
 /// HTML attributes whose values match case-insensitively by default (HTML, section 4.16.2).
 const CASE_INSENSITIVE_ATTRIBUTES: &[&str] = &[
-    "accept", "accept-charset", "align", "alink", "axis", "bgcolor", "charset", "checked",
-    "clear", "codetype", "color", "compact", "declare", "defer", "dir", "direction", "disabled",
-    "enctype", "face", "frame", "hreflang", "http-equiv", "lang", "language", "link", "media",
-    "method", "multiple", "nohref", "noresize", "noshade", "nowrap", "readonly", "rel", "rev",
-    "rules", "scope", "scrolling", "selected", "shape", "target", "text", "type", "valign",
-    "valuetype", "vlink",
+    "accept",
+    "accept-charset",
+    "align",
+    "alink",
+    "axis",
+    "bgcolor",
+    "charset",
+    "checked",
+    "clear",
+    "codetype",
+    "color",
+    "compact",
+    "declare",
+    "defer",
+    "dir",
+    "direction",
+    "disabled",
+    "enctype",
+    "face",
+    "frame",
+    "hreflang",
+    "http-equiv",
+    "lang",
+    "language",
+    "link",
+    "media",
+    "method",
+    "multiple",
+    "nohref",
+    "noresize",
+    "noshade",
+    "nowrap",
+    "readonly",
+    "rel",
+    "rev",
+    "rules",
+    "scope",
+    "scrolling",
+    "selected",
+    "shape",
+    "target",
+    "text",
+    "type",
+    "valign",
+    "valuetype",
+    "vlink",
 ];
 
 /// Whether an HTML attribute matches case-insensitively by default.
 #[must_use]
 pub fn is_case_insensitive_html_attribute(lower_name: &str) -> bool {
-    CASE_INSENSITIVE_ATTRIBUTES.binary_search(&lower_name).is_ok()
+    CASE_INSENSITIVE_ATTRIBUTES
+        .binary_search(&lower_name)
+        .is_ok()
 }
 
-fn parse_attribute(cursor: &mut Cursor<'_>, namespaces: &Namespaces) -> ParseResult<AttributeSelector> {
+fn parse_attribute(
+    cursor: &mut Cursor<'_>,
+    namespaces: &Namespaces,
+) -> ParseResult<AttributeSelector> {
     cursor.skip_whitespace();
     let namespace = match parse_namespace_prefix(cursor, namespaces)? {
         None => Some(Arc::from("")),
@@ -1062,7 +1112,12 @@ fn parse_attribute(cursor: &mut Cursor<'_>, namespaces: &Namespaces) -> ParseRes
 }
 
 fn nth(kind: NthKind, a: i32, b: i32) -> PseudoClass {
-    PseudoClass::Nth(Box::new(Nth { kind, a, b, of: None }))
+    PseudoClass::Nth(Box::new(Nth {
+        kind,
+        a,
+        b,
+        of: None,
+    }))
 }
 
 fn state_pseudo_class(name: &str) -> Option<ElementState> {
@@ -1103,6 +1158,8 @@ fn state_pseudo_class(name: &str) -> Option<ElementState> {
     })
 }
 
+#[allow(clippy::too_many_lines)]
+// One arm per pseudo-class.
 fn parse_pseudo_class(
     cursor: &mut Cursor<'_>,
     context: SelectorContext<'_>,
@@ -1179,12 +1236,13 @@ fn parse_pseudo_class(
                         _ => NthKind::LastOfType,
                     };
                     let (a, b) = parse_anb(&mut args)?;
-                    let mut of = None;
-                    if matches!(kind, NthKind::Child | NthKind::LastChild)
+                    let of = if matches!(kind, NthKind::Child | NthKind::LastChild)
                         && args.expect_ident_matching("of").is_ok()
                     {
-                        of = Some(parse_selector_list(&mut args, context.nested())?);
-                    }
+                        Some(parse_selector_list(&mut args, context.nested())?)
+                    } else {
+                        None
+                    };
                     PseudoClass::Nth(Box::new(Nth { kind, a, b, of }))
                 }
                 "lang" => {
@@ -1212,7 +1270,12 @@ fn parse_pseudo_class(
                     // Shadow DOM and custom states are not modelled; parse but never match.
                     PseudoClass::Never
                 }
-                _ => return Err(ParseError::new(function.span, "unknown functional pseudo-class")),
+                _ => {
+                    return Err(ParseError::new(
+                        function.span,
+                        "unknown functional pseudo-class",
+                    ));
+                }
             };
             if !matches!(pseudo, PseudoClass::Never) {
                 args.expect_exhausted()?;

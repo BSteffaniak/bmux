@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use crate::syntax::{ComponentValue, Cursor, ParseError, ParseResult, Token};
 
-use super::calc::{CalcNode, CalcOptions, Leaf, LeafResolver, PercentMode, is_math_function, parse_math_function};
+use super::calc::{
+    CalcNode, CalcOptions, Leaf, LeafResolver, PercentMode, is_math_function, parse_math_function,
+};
 use super::units::{Unit, UnitCategory};
 
 /// Font metrics used by font-relative units, in CSS px.
@@ -198,9 +200,9 @@ impl Length {
     pub fn is_font_relative(&self) -> bool {
         match self {
             Self::Dimension(_, unit) => unit.is_font_relative(),
-            Self::Calc(node) => node.any_leaf(&|leaf| {
-                matches!(leaf, Leaf::Dimension(_, unit) if unit.is_font_relative())
-            }),
+            Self::Calc(node) => node.any_leaf(
+                &|leaf| matches!(leaf, Leaf::Dimension(_, unit) if unit.is_font_relative()),
+            ),
         }
     }
 }
@@ -228,7 +230,7 @@ impl LengthPercentage {
             let negative = |value: f64| options.non_negative && value < 0.0;
             match cursor.next() {
                 Some(ComponentValue::Token(Token::Dimension { number, unit }, span)) => {
-                    let unit = Unit::from_str(unit)
+                    let unit = Unit::from_name(unit)
                         .filter(|u| u.category() == UnitCategory::Length)
                         .ok_or_else(|| ParseError::new(*span, "expected a length unit"))?;
                     if negative(number.value) {
@@ -243,7 +245,9 @@ impl LengthPercentage {
                         Err(ParseError::new(*span, "unitless length"))
                     }
                 }
-                Some(ComponentValue::Token(Token::Percentage(number), span)) if allow_percentage => {
+                Some(ComponentValue::Token(Token::Percentage(number), span))
+                    if allow_percentage =>
+                {
                     if negative(number.value) {
                         return Err(ParseError::new(*span, "negative percentage"));
                     }
@@ -257,7 +261,10 @@ impl LengthPercentage {
                     };
                     let (node, category) = parse_math_function(function, CalcOptions { percent })?;
                     if category != UnitCategory::Length {
-                        return Err(ParseError::new(function.span, "math result is not a length"));
+                        return Err(ParseError::new(
+                            function.span,
+                            "math result is not a length",
+                        ));
                     }
                     Ok(match node {
                         CalcNode::Leaf(Leaf::Dimension(value, unit)) => {
@@ -278,7 +285,9 @@ impl LengthPercentage {
             Self::Dimension(value, unit) => {
                 ComputedLengthPercentage::Length(clamp.apply(context.unit_to_px(*value, *unit)))
             }
-            Self::Percentage(value) => ComputedLengthPercentage::Percentage(clamp.apply(*value / 100.0)),
+            Self::Percentage(value) => {
+                ComputedLengthPercentage::Percentage(clamp.apply(*value / 100.0))
+            }
             Self::Calc(node) => compute_calc(node, context, clamp),
         }
     }
@@ -297,7 +306,7 @@ pub enum ClampMode {
 impl ClampMode {
     /// Applies the clamp.
     #[must_use]
-    pub fn apply(self, value: f64) -> f32 {
+    pub const fn apply(self, value: f64) -> f32 {
         #[allow(clippy::cast_possible_truncation)]
         // Computed values are stored as f32 like other engines.
         let value = value as f32;
@@ -309,14 +318,18 @@ impl ClampMode {
     }
 }
 
-fn compute_calc(node: &CalcNode, context: &LengthContext, clamp: ClampMode) -> ComputedLengthPercentage {
+fn compute_calc(
+    node: &CalcNode,
+    context: &LengthContext,
+    clamp: ClampMode,
+) -> ComputedLengthPercentage {
     if !node.has_percentage() {
         return ComputedLengthPercentage::Length(clamp.apply(node.eval(context).unwrap_or(0.0)));
     }
     if let Some((length, percent)) = node.linear_parts(context) {
         return ComputedLengthPercentage::Calc(Arc::new(CalcLengthPercentage {
-            length: length as f32,
-            percentage: (percent / 100.0) as f32,
+            length: crate::properties::f64_to_f32(length),
+            percentage: crate::properties::f64_to_f32(percent / 100.0),
             expression: None,
             clamp,
         }));
@@ -378,19 +391,22 @@ impl ComputedLengthPercentage {
             Self::Length(px) => *px,
             Self::Percentage(fraction) => fraction * basis,
             Self::Calc(calc) => {
-                if let Some(expression) = &calc.expression {
-                    let resolver = PercentBasisResolver(f64::from(basis));
-                    calc.clamp.apply(expression.eval(&resolver).unwrap_or(0.0))
-                } else {
-                    calc.clamp.apply(f64::from(calc.percentage.mul_add(basis, calc.length)))
-                }
+                let value = calc.expression.as_ref().map_or_else(
+                    || f64::from(calc.percentage.mul_add(basis, calc.length)),
+                    |expression| {
+                        expression
+                            .eval(&PercentBasisResolver(f64::from(basis)))
+                            .unwrap_or(0.0)
+                    },
+                );
+                calc.clamp.apply(value)
             }
         }
     }
 
     /// The px value when there is no percentage part.
     #[must_use]
-    pub fn as_length(&self) -> Option<f32> {
+    pub const fn as_length(&self) -> Option<f32> {
         match self {
             Self::Length(px) => Some(*px),
             _ => None,
@@ -474,7 +490,10 @@ mod tests {
         for input in ["5", "5deg", "calc(5)", "calc(1px * 2px / 1px * 1px)"] {
             let values = parse_component_values(input);
             let mut cursor = Cursor::new(&values);
-            assert!(LengthPercentage::parse(&mut cursor, LengthOptions::default()).is_err(), "{input}");
+            assert!(
+                LengthPercentage::parse(&mut cursor, LengthOptions::default()).is_err(),
+                "{input}"
+            );
         }
         let values = parse_component_values("-1px");
         let mut cursor = Cursor::new(&values);

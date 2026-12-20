@@ -9,7 +9,7 @@ use crate::cascade::{
     ApplicableDeclaration, CascadeInputs, FontMetricsProvider, LayerPosition, cascade, cascade_rank,
 };
 use crate::media::{ContainerCondition, Device, Kleene, QueryContainer, evaluate_container};
-use crate::properties::values::{Content, ContainerType};
+use crate::properties::values::{ContainerType, Content};
 use crate::properties::{ComputedValues, PropertyDeclarationBlock};
 use crate::selectors::bloom::{class_hash, id_hash, type_hash};
 use crate::selectors::{
@@ -79,7 +79,10 @@ struct RuleMap {
 
 impl RuleMap {
     fn is_empty(&self) -> bool {
-        self.by_id.is_empty() && self.by_class.is_empty() && self.by_name.is_empty() && self.universal.is_empty()
+        self.by_id.is_empty()
+            && self.by_class.is_empty()
+            && self.by_name.is_empty()
+            && self.universal.is_empty()
     }
 
     fn insert(&mut self, selector: &Selector, index: u32, quirks: bool) {
@@ -189,7 +192,11 @@ impl InvalidationMap {
     fn add_selector(&mut self, selector: &Selector, outer: RestyleHint) {
         let mut position = RestyleHint::SELF;
         for (index, compound) in selector.compounds.iter().enumerate() {
-            let hint = if outer.is_empty() { position } else { outer.union(position) };
+            let hint = if outer.is_empty() {
+                position
+            } else {
+                outer.union(position)
+            };
             for simple in &compound.simple {
                 self.add_simple(simple, hint);
             }
@@ -199,7 +206,11 @@ impl InvalidationMap {
                 } else {
                     RestyleHint::DESCENDANTS
                 };
-                position = if index == 0 { next } else { position.union(next) };
+                position = if index == 0 {
+                    next
+                } else {
+                    position.union(next)
+                };
                 if combinator.is_sibling() {
                     self.structural = self.structural.union(RestyleHint::DESCENDANTS);
                 }
@@ -215,7 +226,9 @@ impl InvalidationMap {
         match simple {
             SimpleSelector::Id(id) => merge(&mut self.ids, id.clone()),
             SimpleSelector::Class(class) => merge(&mut self.classes, class.clone()),
-            SimpleSelector::Attribute(attribute) => merge(&mut self.attributes, attribute.lower_name.clone()),
+            SimpleSelector::Attribute(attribute) => {
+                merge(&mut self.attributes, attribute.lower_name.clone());
+            }
             SimpleSelector::PseudoClass(pseudo) => match pseudo {
                 PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
                     for selector in list.selectors() {
@@ -349,7 +362,13 @@ impl Collector<'_> {
         for rule in rules {
             match rule {
                 CssRule::Style(style) => {
-                    self.style_rule(&style.selectors, &style.declarations, origin, layer, containers);
+                    self.style_rule(
+                        &style.selectors,
+                        &style.declarations,
+                        origin,
+                        layer,
+                        containers,
+                    );
                     self.rules(&style.rules, origin, layer, containers);
                 }
                 CssRule::Media(queries, rules) => {
@@ -401,10 +420,14 @@ impl Collector<'_> {
                 }
                 CssRule::FontFace(face) => self.data.font_faces.push((**face).clone()),
                 CssRule::Keyframes(keyframes) => {
-                    self.data.keyframes.insert(keyframes.name.clone(), keyframes.clone());
+                    self.data
+                        .keyframes
+                        .insert(keyframes.name.clone(), keyframes.clone());
                 }
                 CssRule::Property(property) => {
-                    self.data.registered.insert(property.name.clone(), property.clone());
+                    self.data
+                        .registered
+                        .insert(property.name.clone(), property.clone());
                 }
                 CssRule::Page(_) | CssRule::StartingStyle(_) => {}
             }
@@ -426,7 +449,9 @@ impl Collector<'_> {
         let layer_node = layer.filter(|&node| node != root);
         for selector in selectors.selectors() {
             let index = u32::try_from(self.data.entries.len()).unwrap_or(u32::MAX);
-            self.data.invalidation.add_selector(selector, RestyleHint::NONE);
+            self.data
+                .invalidation
+                .add_selector(selector, RestyleHint::NONE);
             match &selector.pseudo_element {
                 Some(pseudo) => self
                     .data
@@ -478,9 +503,9 @@ impl Collector<'_> {
         }
         let layers = &self.data.layers;
         for entry in &mut self.data.entries {
-            entry.layer = entry
-                .layer_node
-                .map_or(LayerPosition::Unlayered, |node| LayerPosition::Layer(layers[node].order));
+            entry.layer = entry.layer_node.map_or(LayerPosition::Unlayered, |node| {
+                LayerPosition::Layer(layers[node].order)
+            });
         }
     }
 }
@@ -638,7 +663,10 @@ impl Stylist {
     }
 
     /// Sets the font metrics provider for font-relative units.
-    pub fn set_font_metrics(&mut self, provider: Option<Arc<dyn FontMetricsProvider + Send + Sync>>) {
+    pub fn set_font_metrics(
+        &mut self,
+        provider: Option<Arc<dyn FontMetricsProvider + Send + Sync>>,
+    ) {
         self.font_metrics = provider;
     }
 
@@ -668,7 +696,7 @@ impl Stylist {
 
     /// The number of indexed selectors.
     #[must_use]
-    pub fn rule_count(&self) -> usize {
+    pub const fn rule_count(&self) -> usize {
         self.data.entries.len()
     }
 
@@ -698,13 +726,23 @@ impl Stylist {
     /// The restyle hint for a class added to or removed from an element.
     #[must_use]
     pub fn hint_for_class(&self, class: &str) -> RestyleHint {
-        self.data.invalidation.classes.get(class).copied().unwrap_or_default()
+        self.data
+            .invalidation
+            .classes
+            .get(class)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// The restyle hint for an id change.
     #[must_use]
     pub fn hint_for_id(&self, id: &str) -> RestyleHint {
-        self.data.invalidation.ids.get(id).copied().unwrap_or_default()
+        self.data
+            .invalidation
+            .ids
+            .get(id)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// The restyle hint for an attribute change (`class` and `id` changes should also use the
@@ -731,7 +769,9 @@ impl Stylist {
         old.iter()
             .filter(|c| !new.contains(c))
             .chain(new.iter().filter(|c| !old.contains(c)))
-            .fold(self.hint_for_attribute("class"), |hint, class| hint.union(self.hint_for_class(class)))
+            .fold(self.hint_for_attribute("class"), |hint, class| {
+                hint.union(self.hint_for_class(class))
+            })
     }
 
     /// The restyle hint for a state change (`changed` holds the flags that flipped).
@@ -747,7 +787,7 @@ impl Stylist {
 
     /// The restyle hint for the parent of a child list change (insertion or removal).
     #[must_use]
-    pub fn hint_for_children_changed(&self) -> RestyleHint {
+    pub const fn hint_for_children_changed(&self) -> RestyleHint {
         self.data.invalidation.structural
     }
 
@@ -761,13 +801,13 @@ impl Stylist {
         let quirks = self.quirks_mode == QuirksMode::Quirks;
         let mut candidates = Vec::new();
         map.candidates(element, quirks, &mut candidates);
-        let mut context = match bloom {
-            Some(bloom) => MatchingContext::with_bloom(self.quirks_mode, bloom),
-            None => MatchingContext::new(self.quirks_mode),
-        };
+        let context = bloom.map_or_else(
+            || MatchingContext::new(self.quirks_mode),
+            |bloom| MatchingContext::with_bloom(self.quirks_mode, bloom),
+        );
         candidates.retain(|&index| {
             let entry = &self.data.entries[index as usize];
-            matches_selector(&entry.selector, element, &mut context)
+            matches_selector(&entry.selector, element, &context)
                 && (entry.containers.is_none() || containers(entry))
         });
         candidates.sort_unstable();
@@ -782,37 +822,56 @@ impl Stylist {
         hints: Option<&Arc<PropertyDeclarationBlock>>,
     ) -> Vec<ApplicableDeclaration> {
         let mut out = Vec::with_capacity(matched.len() * 2 + 4);
-        let mut push = |block: &Arc<PropertyDeclarationBlock>, origin, position, specificity, order| {
-            if block.has_normal() {
-                out.push(ApplicableDeclaration {
-                    block: block.clone(),
-                    important: false,
-                    origin,
-                    rank: cascade_rank(origin, false, position),
-                    specificity,
-                    order,
-                });
-            }
-            if block.has_important() {
-                out.push(ApplicableDeclaration {
-                    block: block.clone(),
-                    important: true,
-                    origin,
-                    rank: cascade_rank(origin, true, position),
-                    specificity,
-                    order,
-                });
-            }
-        };
+        let mut push =
+            |block: &Arc<PropertyDeclarationBlock>, origin, position, specificity, order| {
+                if block.has_normal() {
+                    out.push(ApplicableDeclaration {
+                        block: block.clone(),
+                        important: false,
+                        origin,
+                        rank: cascade_rank(origin, false, position),
+                        specificity,
+                        order,
+                    });
+                }
+                if block.has_important() {
+                    out.push(ApplicableDeclaration {
+                        block: block.clone(),
+                        important: true,
+                        origin,
+                        rank: cascade_rank(origin, true, position),
+                        specificity,
+                        order,
+                    });
+                }
+            };
         if let Some(hints) = hints {
-            push(hints, Origin::Author, LayerPosition::PresentationalHint, 0, 0);
+            push(
+                hints,
+                Origin::Author,
+                LayerPosition::PresentationalHint,
+                0,
+                0,
+            );
         }
         for &index in matched {
             let entry = &self.data.entries[index as usize];
-            push(&entry.declarations, entry.origin, entry.layer, entry.specificity, entry.order);
+            push(
+                &entry.declarations,
+                entry.origin,
+                entry.layer,
+                entry.specificity,
+                entry.order,
+            );
         }
         if let Some(style) = style_attribute {
-            push(style, Origin::Author, LayerPosition::StyleAttribute, 0, u32::MAX);
+            push(
+                style,
+                Origin::Author,
+                LayerPosition::StyleAttribute,
+                0,
+                u32::MAX,
+            );
         }
         out.sort_by_key(ApplicableDeclaration::sort_key);
         out
@@ -832,7 +891,10 @@ impl Stylist {
             root,
             is_root,
             is_pseudo,
-            font_metrics: self.font_metrics.as_deref().map(|p| p as &dyn FontMetricsProvider),
+            font_metrics: self
+                .font_metrics
+                .as_deref()
+                .map(|p| p as &dyn FontMetricsProvider),
             container,
             registered: &self.data.registered,
         }
@@ -852,7 +914,10 @@ impl Stylist {
         let hints = element.presentational_hints();
         let declarations = self.applicable(&matched, style.as_ref(), hints.as_ref());
         let is_root = element.is_root();
-        cascade(&declarations, &self.inputs(parent, root, is_root, false, None))
+        cascade(
+            &declarations,
+            &self.inputs(parent, root, is_root, false, None),
+        )
     }
 
     /// Computes the style of a pseudo-element given its originating element's style, or
@@ -881,9 +946,14 @@ impl Stylist {
             return None;
         }
         let declarations = self.applicable(matched, None, None);
-        let style = cascade(&declarations, &self.inputs(Some(element_style), root, false, true, None));
-        if matches!(pseudo, PseudoElement::Before | PseudoElement::After | PseudoElement::Marker)
-            && matches!(style.reset.content, Content::None)
+        let style = cascade(
+            &declarations,
+            &self.inputs(Some(element_style), root, false, true, None),
+        );
+        if matches!(
+            pseudo,
+            PseudoElement::Before | PseudoElement::After | PseudoElement::Marker
+        ) && matches!(style.reset.content, Content::None)
         {
             return None;
         }
@@ -897,6 +967,8 @@ impl Stylist {
 
     /// Styles (or restyles) the tree under `root`, honouring pending invalidations in `map`
     /// and sharing styles between elements with identical inputs.
+    #[allow(clippy::too_many_lines)]
+    // One traversal loop: matching, sharing, pseudo-elements and propagation share state.
     pub fn restyle<E: StyledElement>(
         &self,
         root: &E,
@@ -957,27 +1029,39 @@ impl Stylist {
             } else {
                 map.styles.get(&root_id).map(|s| s.primary.clone())
             };
-            let needs = forced || hint.intersects(RestyleHint::SELF) || !map.styles.contains_key(&id);
+            let needs =
+                forced || hint.intersects(RestyleHint::SELF) || !map.styles.contains_key(&id);
             let mut children_forced = forced || hint.intersects(RestyleHint::DESCENDANTS);
             if needs {
                 let old = map.styles.get(&id).map(|s| s.primary.clone());
                 let container_check = |entry: &RuleEntry| {
                     self.container_rules_match(entry, &element, map, containers)
                 };
-                let matched = self.matched_entries(&element, &self.data.rules, Some(&bloom), &container_check);
+                let matched = self.matched_entries(
+                    &element,
+                    &self.data.rules,
+                    Some(&bloom),
+                    &container_check,
+                );
                 let style_attribute = element.style_attribute();
                 let hints = element.presentational_hints();
                 let is_root = parent.is_none();
                 let key: SharingKey = (
                     parent_style.as_ref().map_or(0, |p| Arc::as_ptr(p) as usize),
                     matched.iter().map(|&i| (i, false)).collect(),
-                    style_attribute.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize),
+                    style_attribute
+                        .as_ref()
+                        .map_or(0, |s| Arc::as_ptr(s) as usize),
                     hints.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize),
                     is_root,
                 );
-                let cacheable = style_attribute.is_none() && hints.is_none() && !self.data.has_container_rules;
+                let cacheable =
+                    style_attribute.is_none() && hints.is_none() && !self.data.has_container_rules;
                 let cached = if cacheable {
-                    cache.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
+                    cache
+                        .iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, v)| v.clone())
                 } else {
                     None
                 };
@@ -986,11 +1070,18 @@ impl Stylist {
                     style
                 } else {
                     stats.cascaded += 1;
-                    let declarations = self.applicable(&matched, style_attribute.as_ref(), hints.as_ref());
-                    let container = self.nearest_container_size(&element, map, containers);
+                    let declarations =
+                        self.applicable(&matched, style_attribute.as_ref(), hints.as_ref());
+                    let container = Self::nearest_container_size(&element, map, containers);
                     let style = Arc::new(cascade(
                         &declarations,
-                        &self.inputs(parent_style.as_deref(), root_style.as_deref(), is_root, false, container),
+                        &self.inputs(
+                            parent_style.as_deref(),
+                            root_style.as_deref(),
+                            is_root,
+                            false,
+                            container,
+                        ),
                     ));
                     if cacheable {
                         if cache.len() >= 32 {
@@ -1005,7 +1096,8 @@ impl Stylist {
                     if pseudo_map.is_empty() {
                         continue;
                     }
-                    let matched = self.matched_entries(&element, pseudo_map, Some(&bloom), &|_| true);
+                    let matched =
+                        self.matched_entries(&element, pseudo_map, Some(&bloom), &|_| true);
                     if let Some(style) =
                         self.pseudo_from_matched(pseudo, &matched, &primary, root_style.as_deref())
                     {
@@ -1014,14 +1106,17 @@ impl Stylist {
                 }
                 // Children must recompute when anything they inherit changed.
                 if old.as_ref().is_none_or(|old| {
-                    !Arc::ptr_eq(&old.inherited, &primary.inherited) && old.inherited != primary.inherited
+                    !Arc::ptr_eq(&old.inherited, &primary.inherited)
+                        && old.inherited != primary.inherited
                         || old.reset.display != primary.reset.display
                         || old.reset.container_type != primary.reset.container_type
                 }) {
                     children_forced = true;
                 }
                 if id == root_id
-                    && old.as_ref().is_none_or(|old| old.inherited.font_size != primary.inherited.font_size)
+                    && old.as_ref().is_none_or(|old| {
+                        (old.inherited.font_size - primary.inherited.font_size).abs() > f32::EPSILON
+                    })
                 {
                     // rem units everywhere depend on the root font size.
                     children_forced = true;
@@ -1046,7 +1141,6 @@ impl Stylist {
     }
 
     fn nearest_container_size<E: StyledElement>(
-        &self,
         element: &E,
         map: &StyleMap,
         containers: &dyn ContainerSizes<E>,
@@ -1079,9 +1173,9 @@ impl Stylist {
                 if let Some(styles) = map.styles.get(&ancestor.opaque_id()) {
                     let style = &styles.primary;
                     let kind = style.reset.container_type;
-                    let named = name.as_ref().is_none_or(|name| {
-                        style.reset.container_name.0.iter().any(|n| n == name)
-                    });
+                    let named = name
+                        .as_ref()
+                        .is_none_or(|name| style.reset.container_name.0.iter().any(|n| n == name));
                     if kind != ContainerType::Normal && named {
                         let size = containers.container_size(&ancestor);
                         let container = QueryContainer {
@@ -1095,7 +1189,8 @@ impl Stylist {
                         };
                         let context = self.device.media_length_context();
                         let custom = |n: &str| style.custom_property(n);
-                        return evaluate_container(condition, &container, &context, &custom) == Kleene::True;
+                        return evaluate_container(condition, &container, &context, &custom)
+                            == Kleene::True;
                     }
                 }
                 current = ancestor.parent_element();

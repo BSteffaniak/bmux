@@ -14,7 +14,9 @@ use std::sync::{Arc, OnceLock};
 pub use context::{ComputeContext, ComputedColor, ParserContext};
 pub use custom::{CustomProperties, CustomValue};
 pub use declaration::{PropertyDeclarationBlock, PropertyId, parse_property_declaration};
-pub use longhands::{CssWideKeyword, InheritedValues, LonghandId, PropertyDeclaration, ResetValues};
+pub use longhands::{
+    CssWideKeyword, InheritedValues, LonghandId, PropertyDeclaration, ResetValues,
+};
 pub use shorthands::ShorthandId;
 
 use crate::values::color::AbsoluteColor;
@@ -40,9 +42,16 @@ pub struct ComputedValues {
     pub custom: Arc<CustomProperties>,
 }
 
-fn initial_structs() -> &'static (Arc<InheritedValues>, Arc<ResetValues>, Arc<CustomProperties>) {
-    static INITIAL: OnceLock<(Arc<InheritedValues>, Arc<ResetValues>, Arc<CustomProperties>)> =
-        OnceLock::new();
+fn initial_structs() -> &'static (
+    Arc<InheritedValues>,
+    Arc<ResetValues>,
+    Arc<CustomProperties>,
+) {
+    static INITIAL: OnceLock<(
+        Arc<InheritedValues>,
+        Arc<ResetValues>,
+        Arc<CustomProperties>,
+    )> = OnceLock::new();
     INITIAL.get_or_init(|| {
         (
             Arc::new(InheritedValues::initial()),

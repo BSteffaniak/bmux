@@ -19,7 +19,7 @@ pub enum ColorSpace {
     DisplayP3,
     /// Adobe RGB (1998) compatible.
     A98Rgb,
-    /// ProPhoto RGB.
+    /// `ProPhoto` RGB.
     ProphotoRgb,
     /// ITU-R BT.2020.
     Rec2020,
@@ -243,7 +243,9 @@ impl AbsoluteColor {
         let mut out = String::new();
         let alpha = self.alpha;
         if self.legacy && self.space == ColorSpace::Srgb {
-            let [r, g, b] = self.components_or_zero().map(|c| (c * 255.0).clamp(0.0, 255.0));
+            let [r, g, b] = self
+                .components_or_zero()
+                .map(|c| (c * 255.0).clamp(0.0, 255.0));
             let a = alpha.unwrap_or(0.0);
             if (a - 1.0).abs() < f64::EPSILON {
                 let _ = write!(out, "rgb({}, {}, {})", num(r), num(g), num(b));
@@ -255,8 +257,12 @@ impl AbsoluteColor {
         let component = |c: Option<f64>| c.map_or_else(|| "none".to_string(), num);
         let [a, b, c] = self.components.map(component);
         match self.space {
-            ColorSpace::Lab | ColorSpace::Lch | ColorSpace::Oklab | ColorSpace::Oklch
-            | ColorSpace::Hsl | ColorSpace::Hwb => {
+            ColorSpace::Lab
+            | ColorSpace::Lch
+            | ColorSpace::Oklab
+            | ColorSpace::Oklch
+            | ColorSpace::Hsl
+            | ColorSpace::Hwb => {
                 let _ = write!(out, "{}({a} {b} {c}", self.space.name());
             }
             _ => {
@@ -303,79 +309,235 @@ fn mul(m: &Matrix, v: [f64; 3]) -> [f64; 3] {
 }
 
 const SRGB_TO_XYZ: Matrix = [
-    [506_752.0 / 1_228_815.0, 87_881.0 / 245_763.0, 12_673.0 / 70_218.0],
-    [87_098.0 / 409_605.0, 175_762.0 / 245_763.0, 12_673.0 / 175_545.0],
-    [7_918.0 / 409_605.0, 87_881.0 / 737_289.0, 1_001_167.0 / 1_053_270.0],
+    [
+        506_752.0 / 1_228_815.0,
+        87_881.0 / 245_763.0,
+        12_673.0 / 70_218.0,
+    ],
+    [
+        87_098.0 / 409_605.0,
+        175_762.0 / 245_763.0,
+        12_673.0 / 175_545.0,
+    ],
+    [
+        7_918.0 / 409_605.0,
+        87_881.0 / 737_289.0,
+        1_001_167.0 / 1_053_270.0,
+    ],
 ];
 const XYZ_TO_SRGB: Matrix = [
     [12_831.0 / 3_959.0, -329.0 / 214.0, -1_974.0 / 3_959.0],
-    [-851_781.0 / 878_810.0, 1_648_619.0 / 878_810.0, 36_519.0 / 878_810.0],
+    [
+        -851_781.0 / 878_810.0,
+        1_648_619.0 / 878_810.0,
+        36_519.0 / 878_810.0,
+    ],
     [705.0 / 12_673.0, -2_585.0 / 12_673.0, 705.0 / 667.0],
 ];
 const P3_TO_XYZ: Matrix = [
-    [608_311.0 / 1_250_200.0, 189_793.0 / 714_400.0, 198_249.0 / 1_000_160.0],
-    [35_783.0 / 156_275.0, 247_089.0 / 357_200.0, 198_249.0 / 2_500_400.0],
+    [
+        608_311.0 / 1_250_200.0,
+        189_793.0 / 714_400.0,
+        198_249.0 / 1_000_160.0,
+    ],
+    [
+        35_783.0 / 156_275.0,
+        247_089.0 / 357_200.0,
+        198_249.0 / 2_500_400.0,
+    ],
     [0.0, 32_229.0 / 714_400.0, 5_220_557.0 / 5_000_800.0],
 ];
 const XYZ_TO_P3: Matrix = [
-    [446_124.0 / 178_915.0, -333_277.0 / 357_830.0, -72_051.0 / 178_915.0],
+    [
+        446_124.0 / 178_915.0,
+        -333_277.0 / 357_830.0,
+        -72_051.0 / 178_915.0,
+    ],
     [-14_852.0 / 17_905.0, 63_121.0 / 35_810.0, 423.0 / 17_905.0],
-    [11_844.0 / 330_415.0, -50_337.0 / 660_830.0, 316_169.0 / 330_415.0],
+    [
+        11_844.0 / 330_415.0,
+        -50_337.0 / 660_830.0,
+        316_169.0 / 330_415.0,
+    ],
 ];
 const PROPHOTO_TO_XYZ_D50: Matrix = [
-    [0.797_766_644_900_642_3, 0.135_181_297_400_533_08, 0.031_347_734_128_392_2],
-    [0.288_074_828_819_401_3, 0.711_835_234_241_873, 0.000_089_936_938_725_64],
+    [
+        0.797_766_644_900_642_3,
+        0.135_181_297_400_533_08,
+        0.031_347_734_128_392_2,
+    ],
+    [
+        0.288_074_828_819_401_3,
+        0.711_835_234_241_873,
+        0.000_089_936_938_725_64,
+    ],
     [0.0, 0.0, 0.825_104_602_510_460_2],
 ];
 const XYZ_D50_TO_PROPHOTO: Matrix = [
-    [1.345_786_881_647_158_3, -0.255_572_087_379_794_64, -0.051_101_864_975_545_26],
-    [-0.544_630_705_124_901_9, 1.508_247_742_845_146_8, 0.020_527_447_436_421_39],
+    [
+        1.345_786_881_647_158_3,
+        -0.255_572_087_379_794_64,
+        -0.051_101_864_975_545_26,
+    ],
+    [
+        -0.544_630_705_124_901_9,
+        1.508_247_742_845_146_8,
+        0.020_527_447_436_421_39,
+    ],
     [0.0, 0.0, 1.211_967_545_638_945_2],
 ];
 const A98_TO_XYZ: Matrix = [
-    [573_536.0 / 994_567.0, 263_643.0 / 1_420_810.0, 187_206.0 / 994_567.0],
-    [591_459.0 / 1_989_134.0, 6_239_551.0 / 9_945_670.0, 374_412.0 / 4_972_835.0],
-    [53_769.0 / 1_989_134.0, 351_524.0 / 4_972_835.0, 4_929_758.0 / 4_972_835.0],
+    [
+        573_536.0 / 994_567.0,
+        263_643.0 / 1_420_810.0,
+        187_206.0 / 994_567.0,
+    ],
+    [
+        591_459.0 / 1_989_134.0,
+        6_239_551.0 / 9_945_670.0,
+        374_412.0 / 4_972_835.0,
+    ],
+    [
+        53_769.0 / 1_989_134.0,
+        351_524.0 / 4_972_835.0,
+        4_929_758.0 / 4_972_835.0,
+    ],
 ];
 const XYZ_TO_A98: Matrix = [
-    [1_829_569.0 / 896_150.0, -506_331.0 / 896_150.0, -308_931.0 / 896_150.0],
-    [-851_781.0 / 878_810.0, 1_648_619.0 / 878_810.0, 36_519.0 / 878_810.0],
-    [16_779.0 / 1_248_040.0, -147_721.0 / 1_248_040.0, 1_266_979.0 / 1_248_040.0],
+    [
+        1_829_569.0 / 896_150.0,
+        -506_331.0 / 896_150.0,
+        -308_931.0 / 896_150.0,
+    ],
+    [
+        -851_781.0 / 878_810.0,
+        1_648_619.0 / 878_810.0,
+        36_519.0 / 878_810.0,
+    ],
+    [
+        16_779.0 / 1_248_040.0,
+        -147_721.0 / 1_248_040.0,
+        1_266_979.0 / 1_248_040.0,
+    ],
 ];
 const REC2020_TO_XYZ: Matrix = [
-    [63_426_534.0 / 99_577_255.0, 20_160_776.0 / 139_408_157.0, 47_086_771.0 / 278_816_314.0],
-    [26_158_966.0 / 99_577_255.0, 472_592_308.0 / 697_040_785.0, 8_267_143.0 / 139_408_157.0],
-    [0.0, 19_567_812.0 / 697_040_785.0, 295_819_943.0 / 278_816_314.0],
+    [
+        63_426_534.0 / 99_577_255.0,
+        20_160_776.0 / 139_408_157.0,
+        47_086_771.0 / 278_816_314.0,
+    ],
+    [
+        26_158_966.0 / 99_577_255.0,
+        472_592_308.0 / 697_040_785.0,
+        8_267_143.0 / 139_408_157.0,
+    ],
+    [
+        0.0,
+        19_567_812.0 / 697_040_785.0,
+        295_819_943.0 / 278_816_314.0,
+    ],
 ];
 const XYZ_TO_REC2020: Matrix = [
-    [30_757_411.0 / 17_917_100.0, -6_372_589.0 / 17_917_100.0, -4_539_589.0 / 17_917_100.0],
-    [-19_765_991.0 / 29_648_200.0, 47_925_759.0 / 29_648_200.0, 467_509.0 / 29_648_200.0],
-    [792_561.0 / 44_930_125.0, -1_921_689.0 / 44_930_125.0, 42_328_811.0 / 44_930_125.0],
+    [
+        30_757_411.0 / 17_917_100.0,
+        -6_372_589.0 / 17_917_100.0,
+        -4_539_589.0 / 17_917_100.0,
+    ],
+    [
+        -19_765_991.0 / 29_648_200.0,
+        47_925_759.0 / 29_648_200.0,
+        467_509.0 / 29_648_200.0,
+    ],
+    [
+        792_561.0 / 44_930_125.0,
+        -1_921_689.0 / 44_930_125.0,
+        42_328_811.0 / 44_930_125.0,
+    ],
 ];
 const D65_TO_D50: Matrix = [
-    [1.047_929_792_544_997, 0.022_946_870_601_609_652, -0.050_192_266_289_205_24],
-    [0.029_627_808_770_055_99, 0.990_434_426_753_88, -0.017_073_799_063_418_826],
-    [-0.009_243_040_646_204_504, 0.015_055_191_490_298_152, 0.751_874_281_428_137_1],
+    [
+        1.047_929_792_544_997,
+        0.022_946_870_601_609_652,
+        -0.050_192_266_289_205_24,
+    ],
+    [
+        0.029_627_808_770_055_99,
+        0.990_434_426_753_88,
+        -0.017_073_799_063_418_826,
+    ],
+    [
+        -0.009_243_040_646_204_504,
+        0.015_055_191_490_298_152,
+        0.751_874_281_428_137_1,
+    ],
 ];
 const D50_TO_D65: Matrix = [
-    [0.955_473_421_488_075, -0.023_098_454_948_764_71, 0.063_259_243_200_570_72],
-    [-0.028_369_709_333_863_7, 1.009_995_398_081_304_1, 0.021_041_441_191_917_323],
-    [0.012_314_014_864_481_998, -0.020_507_649_298_898_964, 1.330_365_926_242_124],
+    [
+        0.955_473_421_488_075,
+        -0.023_098_454_948_764_71,
+        0.063_259_243_200_570_72,
+    ],
+    [
+        -0.028_369_709_333_863_7,
+        1.009_995_398_081_304_1,
+        0.021_041_441_191_917_323,
+    ],
+    [
+        0.012_314_014_864_481_998,
+        -0.020_507_649_298_898_964,
+        1.330_365_926_242_124,
+    ],
 ];
 const XYZ_TO_LMS: Matrix = [
-    [0.819_022_437_996_703, 0.361_906_260_052_890_4, -0.128_873_781_520_987_9],
-    [0.032_983_653_932_388_5, 0.929_286_861_586_343_4, 0.036_144_666_350_642_4],
-    [0.048_177_189_359_624_2, 0.264_239_531_752_730_8, 0.633_547_828_469_430_9],
+    [
+        0.819_022_437_996_703,
+        0.361_906_260_052_890_4,
+        -0.128_873_781_520_987_9,
+    ],
+    [
+        0.032_983_653_932_388_5,
+        0.929_286_861_586_343_4,
+        0.036_144_666_350_642_4,
+    ],
+    [
+        0.048_177_189_359_624_2,
+        0.264_239_531_752_730_8,
+        0.633_547_828_469_430_9,
+    ],
 ];
 const LMS_TO_OKLAB: Matrix = [
-    [0.210_454_268_309_314, 0.793_617_774_702_305_4, -0.004_072_043_011_619_3],
-    [1.977_998_532_431_168_4, -2.428_592_242_048_58, 0.450_593_709_617_411],
-    [0.025_904_042_465_547_8, 0.782_771_712_457_529_6, -0.808_675_754_923_077_4],
+    [
+        0.210_454_268_309_314,
+        0.793_617_774_702_305_4,
+        -0.004_072_043_011_619_3,
+    ],
+    [
+        1.977_998_532_431_168_4,
+        -2.428_592_242_048_58,
+        0.450_593_709_617_411,
+    ],
+    [
+        0.025_904_042_465_547_8,
+        0.782_771_712_457_529_6,
+        -0.808_675_754_923_077_4,
+    ],
 ];
 const LMS_TO_XYZ: Matrix = [
-    [1.226_879_875_845_924_3, -0.557_814_994_460_217_1, 0.281_391_045_665_964_7],
-    [-0.040_575_745_214_800_8, 1.112_286_803_280_317, -0.071_711_058_065_516_4],
-    [-0.076_372_936_674_660_1, -0.421_493_332_402_243_2, 1.586_924_019_836_781_6],
+    [
+        1.226_879_875_845_924_3,
+        -0.557_814_994_460_217_1,
+        0.281_391_045_665_964_7,
+    ],
+    [
+        -0.040_575_745_214_800_8,
+        1.112_286_803_280_317,
+        -0.071_711_058_065_516_4,
+    ],
+    [
+        -0.076_372_936_674_660_1,
+        -0.421_493_332_402_243_2,
+        1.586_924_019_836_781_6,
+    ],
 ];
 const OKLAB_TO_LMS: Matrix = [
     [1.0, 0.396_337_777_376_174_9, 0.215_803_757_309_913_6],
@@ -397,7 +559,9 @@ fn srgb_to_linear(c: f64) -> f64 {
 fn srgb_from_linear(c: f64) -> f64 {
     let abs = c.abs();
     if abs > 0.003_130_8 {
-        1.055f64.mul_add(math::pow(abs, 1.0 / 2.4), -0.055).copysign(c)
+        1.055f64
+            .mul_add(math::pow(abs, 1.0 / 2.4), -0.055)
+            .copysign(c)
     } else {
         12.92 * c
     }
@@ -466,7 +630,11 @@ fn xyz_d50_to_lab(xyz: [f64; 3]) -> [f64; 3] {
     let fx = f(xyz[0] / D50_WHITE[0]);
     let fy = f(xyz[1] / D50_WHITE[1]);
     let fz = f(xyz[2] / D50_WHITE[2]);
-    [116.0f64.mul_add(fy, -16.0), 500.0 * (fx - fy), 200.0 * (fy - fz)]
+    [
+        116.0f64.mul_add(fy, -16.0),
+        500.0 * (fx - fy),
+        200.0 * (fy - fz),
+    ]
 }
 
 fn lab_to_xyz_d50(lab: [f64; 3]) -> [f64; 3] {
@@ -503,7 +671,11 @@ fn to_polar(rect: [f64; 3]) -> [f64; 3] {
 
 fn from_polar(polar: [f64; 3]) -> [f64; 3] {
     let radians = polar[2].to_radians();
-    [polar[0], polar[1] * math::cos(radians), polar[1] * math::sin(radians)]
+    [
+        polar[0],
+        polar[1] * math::cos(radians),
+        polar[1] * math::sin(radians),
+    ]
 }
 
 /// HSL (hue degrees, saturation and lightness 0..100) to sRGB 0..1.
@@ -528,8 +700,8 @@ fn srgb_to_hsl(rgb: [f64; 3]) -> [f64; 3] {
     let delta = max - min;
     let mut hue = 0.0;
     let mut saturation = 0.0;
-    if delta != 0.0 {
-        saturation = if lightness == 0.0 || lightness == 1.0 {
+    if delta > 0.0 {
+        saturation = if lightness <= 0.0 || lightness >= 1.0 {
             0.0
         } else {
             (max - lightness) / lightness.min(1.0 - lightness)
@@ -578,18 +750,25 @@ fn to_xyz_d65(space: ColorSpace, c: [f64; 3]) -> [f64; 3] {
         ColorSpace::SrgbLinear => mul(&SRGB_TO_XYZ, c),
         ColorSpace::DisplayP3 => mul(&P3_TO_XYZ, c.map(srgb_to_linear)),
         ColorSpace::A98Rgb => mul(&A98_TO_XYZ, c.map(a98_to_linear)),
-        ColorSpace::ProphotoRgb => {
-            mul(&D50_TO_D65, mul(&PROPHOTO_TO_XYZ_D50, c.map(prophoto_to_linear)))
-        }
+        ColorSpace::ProphotoRgb => mul(
+            &D50_TO_D65,
+            mul(&PROPHOTO_TO_XYZ_D50, c.map(prophoto_to_linear)),
+        ),
         ColorSpace::Rec2020 => mul(&REC2020_TO_XYZ, c.map(rec2020_to_linear)),
         ColorSpace::XyzD50 => mul(&D50_TO_D65, c),
         ColorSpace::XyzD65 => c,
         ColorSpace::Lab => mul(&D50_TO_D65, lab_to_xyz_d50(c)),
-        ColorSpace::Lch => mul(&D50_TO_D65, lab_to_xyz_d50(from_polar([c[0], c[1].max(0.0), c[2]]))),
+        ColorSpace::Lch => mul(
+            &D50_TO_D65,
+            lab_to_xyz_d50(from_polar([c[0], c[1].max(0.0), c[2]])),
+        ),
         ColorSpace::Oklab => mul(&LMS_TO_XYZ, mul(&OKLAB_TO_LMS, c).map(|v| v * v * v)),
         ColorSpace::Oklch => {
             let polar = [c[0], c[1].max(0.0), c[2]];
-            mul(&LMS_TO_XYZ, mul(&OKLAB_TO_LMS, from_polar(polar)).map(|v| v * v * v))
+            mul(
+                &LMS_TO_XYZ,
+                mul(&OKLAB_TO_LMS, from_polar(polar)).map(|v| v * v * v),
+            )
         }
         ColorSpace::Hsl => mul(&SRGB_TO_XYZ, hsl_to_srgb(c).map(srgb_to_linear)),
         ColorSpace::Hwb => mul(&SRGB_TO_XYZ, hwb_to_srgb(c).map(srgb_to_linear)),
@@ -700,29 +879,31 @@ impl SystemColor {
     #[must_use]
     pub fn default_value(self, dark: bool) -> AbsoluteColor {
         let (light, dark_value): (u32, u32) = match self {
-            Self::AccentColor => (0x0075ff, 0x99c8ff),
-            Self::AccentColorText => (0xffffff, 0x000000),
-            Self::ActiveText => (0xee0000, 0xff6666),
-            Self::ButtonBorder => (0x767676, 0x6b6b6b),
-            Self::ButtonFace => (0xefefef, 0x6b6b6b),
+            Self::AccentColor => (0x00_75_ff, 0x99_c8_ff),
+            Self::AccentColorText => (0xff_ff_ff, 0x00_00_00),
+            Self::ActiveText => (0xee_00_00, 0xff_66_66),
+            Self::ButtonBorder => (0x76_76_76, 0x6b_6b_6b),
+            Self::ButtonFace => (0xef_ef_ef, 0x6b_6b_6b),
             Self::ButtonText | Self::CanvasText | Self::FieldText | Self::MarkText => {
-                (0x000000, 0xffffff)
+                (0x00_00_00, 0xff_ff_ff)
             }
-            Self::Canvas | Self::Field => (0xffffff, 0x121212),
-            Self::GrayText => (0x6d6d6d, 0xa0a0a0),
-            Self::Highlight | Self::SelectedItem => (0x3390ff, 0x3390ff),
-            Self::HighlightText | Self::SelectedItemText => (0xffffff, 0xffffff),
-            Self::LinkText => (0x0000ee, 0x9e9eff),
-            Self::Mark => (0xffff00, 0xffff00),
-            Self::VisitedText => (0x551a8b, 0xd0adf0),
+            Self::Canvas | Self::Field => (0xff_ff_ff, 0x12_12_12),
+            Self::GrayText => (0x6d_6d_6d, 0xa0_a0_a0),
+            Self::Highlight | Self::SelectedItem => (0x33_90_ff, 0x33_90_ff),
+            Self::HighlightText | Self::SelectedItemText => (0xff_ff_ff, 0xff_ff_ff),
+            Self::LinkText => (0x00_00_ee, 0x9e_9e_ff),
+            Self::Mark => (0xff_ff_00, 0xff_ff_00),
+            Self::VisitedText => (0x55_1a_8b, 0xd0_ad_f0),
         };
-        let value = if dark { dark_value } else { light };
+        let value = if matches!(self, Self::MarkText) {
+            0
+        } else if dark {
+            dark_value
+        } else {
+            light
+        };
         let [_, r, g, b] = value.to_be_bytes();
-        let mut color = AbsoluteColor::from_rgba8(r, g, b, 1.0);
-        if matches!(self, Self::MarkText) && dark {
-            color = AbsoluteColor::black();
-        }
-        color
+        AbsoluteColor::from_rgba8(r, g, b, 1.0)
     }
 }
 
@@ -826,7 +1007,7 @@ impl Color {
             Self::Mix(mix) => mix.resolve(context),
             Self::DeviceCmyk { components, alpha } => {
                 let [c, m, y, k] = components.map(|v| v.unwrap_or(0.0));
-                let channel = |v: f64| 1.0 - (v * (1.0 - k) + k).min(1.0);
+                let channel = |v: f64| 1.0 - v.mul_add(1.0 - k, k).min(1.0);
                 AbsoluteColor {
                     space: ColorSpace::Srgb,
                     components: [Some(channel(c)), Some(channel(m)), Some(channel(y))],
@@ -923,14 +1104,22 @@ impl ColorMix {
         let alpha_multiplier = if sum < 100.0 { sum / 100.0 } else { 1.0 };
         w1 /= sum;
         w2 /= sum;
-        let a = self.first.0.resolve(context).to_space_keeping_missing(self.space);
-        let b = self.second.0.resolve(context).to_space_keeping_missing(self.space);
+        let a = self
+            .first
+            .0
+            .resolve(context)
+            .to_space_keeping_missing(self.space);
+        let b = self
+            .second
+            .0
+            .resolve(context)
+            .to_space_keeping_missing(self.space);
         let mut components = [None; 3];
         let alpha_a = a.alpha.or(b.alpha).unwrap_or(1.0);
         let alpha_b = b.alpha.or(a.alpha).unwrap_or(1.0);
         let alpha = alpha_a.mul_add(w1, alpha_b * w2);
         let hue_index = self.space.hue_index();
-        for index in 0..3 {
+        for (index, component) in components.iter_mut().enumerate() {
             let (ca, cb) = match (a.components[index], b.components[index]) {
                 (None, None) => continue,
                 (Some(x), None) => (x, x),
@@ -939,10 +1128,14 @@ impl ColorMix {
             };
             if Some(index) == hue_index {
                 let (ha, hb) = fix_hue(ca, cb, self.hue);
-                components[index] = Some(ha.mul_add(w1, hb * w2).rem_euclid(360.0));
+                *component = Some(ha.mul_add(w1, hb * w2).rem_euclid(360.0));
             } else {
                 let premultiplied = (ca * alpha_a).mul_add(w1, cb * alpha_b * w2);
-                components[index] = Some(if alpha == 0.0 { premultiplied } else { premultiplied / alpha });
+                *component = Some(if alpha.abs() < f64::EPSILON {
+                    premultiplied
+                } else {
+                    premultiplied / alpha
+                });
             }
         }
         let mut result = AbsoluteColor {
@@ -965,10 +1158,10 @@ impl AbsoluteColor {
         let mut converted = self.to_space(space);
         let category = |s: ColorSpace, index: usize| -> Option<u8> {
             match (s, index) {
-                (s, i) if s.is_rgb_like() => Some(i as u8),
-                (ColorSpace::Lab | ColorSpace::Oklab, 0) | (ColorSpace::Lch | ColorSpace::Oklch, 0) => Some(10),
-                (ColorSpace::Hsl, 2) => Some(10),
-                (ColorSpace::Lch | ColorSpace::Oklch, 1) | (ColorSpace::Hsl, 1) => Some(11),
+                (s, i) if s.is_rgb_like() => u8::try_from(i).ok(),
+                (ColorSpace::Lab | ColorSpace::Oklab | ColorSpace::Lch | ColorSpace::Oklch, 0)
+                | (ColorSpace::Hsl, 2) => Some(10),
+                (ColorSpace::Lch | ColorSpace::Oklch | ColorSpace::Hsl, 1) => Some(11),
                 (ColorSpace::Lch | ColorSpace::Oklch | ColorSpace::Hsl | ColorSpace::Hwb, i)
                     if Some(i) == s.hue_index() =>
                 {
@@ -1033,7 +1226,12 @@ fn parse_hex(value: &str) -> Option<AbsoluteColor> {
         .collect::<Option<_>>()?;
     let (r, g, b, a) = match digits.len() {
         3 => (digits[0] * 17, digits[1] * 17, digits[2] * 17, 255),
-        4 => (digits[0] * 17, digits[1] * 17, digits[2] * 17, digits[3] * 17),
+        4 => (
+            digits[0] * 17,
+            digits[1] * 17,
+            digits[2] * 17,
+            digits[3] * 17,
+        ),
         6 => (
             digits[0] * 16 + digits[1],
             digits[2] * 16 + digits[3],
@@ -1056,15 +1254,15 @@ fn parse_modern_alpha(cursor: &mut Cursor<'_>) -> ParseResult<Option<f64>> {
     if cursor.expect_delim('/').is_err() {
         return Ok(Some(1.0));
     }
-    alpha_value(parse_number_or_percentage(cursor, true)?)
+    Ok(alpha_value(parse_number_or_percentage(cursor, true)?))
 }
 
-fn alpha_value(value: NumberOrPercentage) -> ParseResult<Option<f64>> {
-    Ok(match value {
+fn alpha_value(value: NumberOrPercentage) -> Option<f64> {
+    match value {
         NumberOrPercentage::Number(n) => Some(n.clamp(0.0, 1.0)),
         NumberOrPercentage::Percentage(p) => Some((p / 100.0).clamp(0.0, 1.0)),
         NumberOrPercentage::None => None,
-    })
+    }
 }
 
 fn parse_rgb(cursor: &mut Cursor<'_>) -> ParseResult<Color> {
@@ -1089,7 +1287,7 @@ fn parse_rgb(cursor: &mut Cursor<'_>) -> ParseResult<Color> {
             values.push(value);
         }
         let alpha = if cursor.try_comma() {
-            alpha_value(parse_number_or_percentage(cursor, false)?)?
+            alpha_value(parse_number_or_percentage(cursor, false)?)
         } else {
             Some(1.0)
         };
@@ -1117,12 +1315,13 @@ fn parse_hsl_hwb(cursor: &mut Cursor<'_>, space: ColorSpace) -> ParseResult<Colo
         NumberOrPercentage::Number(n) | NumberOrPercentage::Percentage(n) => Some(n),
         NumberOrPercentage::None => None,
     };
-    let (second, third, alpha) = if space == ColorSpace::Hsl && hue.is_some() && cursor.try_comma() {
+    let (second, third, alpha) = if space == ColorSpace::Hsl && hue.is_some() && cursor.try_comma()
+    {
         let second = parse_percentage(cursor)?;
         cursor.expect_comma()?;
         let third = parse_percentage(cursor)?;
         let alpha = if cursor.try_comma() {
-            alpha_value(parse_number_or_percentage(cursor, false)?)?
+            alpha_value(parse_number_or_percentage(cursor, false)?)
         } else {
             Some(1.0)
         };
@@ -1240,7 +1439,7 @@ fn parse_device_cmyk(cursor: &mut Cursor<'_>) -> ParseResult<Color> {
             *slot = channel(value);
         }
         let alpha = if cursor.try_comma() {
-            alpha_value(parse_number_or_percentage(cursor, false)?)?
+            alpha_value(parse_number_or_percentage(cursor, false)?)
         } else {
             Some(1.0)
         };
@@ -1307,154 +1506,154 @@ fn parse_color_mix(cursor: &mut Cursor<'_>) -> ParseResult<Color> {
 
 /// The named colours, sorted by name, as 0xRRGGBB.
 const NAMED_COLORS: &[(&str, u32)] = &[
-    ("aliceblue", 0xf0f8ff),
-    ("antiquewhite", 0xfaebd7),
-    ("aqua", 0x00ffff),
-    ("aquamarine", 0x7fffd4),
-    ("azure", 0xf0ffff),
-    ("beige", 0xf5f5dc),
-    ("bisque", 0xffe4c4),
-    ("black", 0x000000),
-    ("blanchedalmond", 0xffebcd),
-    ("blue", 0x0000ff),
-    ("blueviolet", 0x8a2be2),
-    ("brown", 0xa52a2a),
-    ("burlywood", 0xdeb887),
-    ("cadetblue", 0x5f9ea0),
-    ("chartreuse", 0x7fff00),
-    ("chocolate", 0xd2691e),
-    ("coral", 0xff7f50),
-    ("cornflowerblue", 0x6495ed),
-    ("cornsilk", 0xfff8dc),
-    ("crimson", 0xdc143c),
-    ("cyan", 0x00ffff),
-    ("darkblue", 0x00008b),
-    ("darkcyan", 0x008b8b),
-    ("darkgoldenrod", 0xb8860b),
-    ("darkgray", 0xa9a9a9),
-    ("darkgreen", 0x006400),
-    ("darkgrey", 0xa9a9a9),
-    ("darkkhaki", 0xbdb76b),
-    ("darkmagenta", 0x8b008b),
-    ("darkolivegreen", 0x556b2f),
-    ("darkorange", 0xff8c00),
-    ("darkorchid", 0x9932cc),
-    ("darkred", 0x8b0000),
-    ("darksalmon", 0xe9967a),
-    ("darkseagreen", 0x8fbc8f),
-    ("darkslateblue", 0x483d8b),
-    ("darkslategray", 0x2f4f4f),
-    ("darkslategrey", 0x2f4f4f),
-    ("darkturquoise", 0x00ced1),
-    ("darkviolet", 0x9400d3),
-    ("deeppink", 0xff1493),
-    ("deepskyblue", 0x00bfff),
-    ("dimgray", 0x696969),
-    ("dimgrey", 0x696969),
-    ("dodgerblue", 0x1e90ff),
-    ("firebrick", 0xb22222),
-    ("floralwhite", 0xfffaf0),
-    ("forestgreen", 0x228b22),
-    ("fuchsia", 0xff00ff),
-    ("gainsboro", 0xdcdcdc),
-    ("ghostwhite", 0xf8f8ff),
-    ("gold", 0xffd700),
-    ("goldenrod", 0xdaa520),
-    ("gray", 0x808080),
-    ("green", 0x008000),
-    ("greenyellow", 0xadff2f),
-    ("grey", 0x808080),
-    ("honeydew", 0xf0fff0),
-    ("hotpink", 0xff69b4),
-    ("indianred", 0xcd5c5c),
-    ("indigo", 0x4b0082),
-    ("ivory", 0xfffff0),
-    ("khaki", 0xf0e68c),
-    ("lavender", 0xe6e6fa),
-    ("lavenderblush", 0xfff0f5),
-    ("lawngreen", 0x7cfc00),
-    ("lemonchiffon", 0xfffacd),
-    ("lightblue", 0xadd8e6),
-    ("lightcoral", 0xf08080),
-    ("lightcyan", 0xe0ffff),
-    ("lightgoldenrodyellow", 0xfafad2),
-    ("lightgray", 0xd3d3d3),
-    ("lightgreen", 0x90ee90),
-    ("lightgrey", 0xd3d3d3),
-    ("lightpink", 0xffb6c1),
-    ("lightsalmon", 0xffa07a),
-    ("lightseagreen", 0x20b2aa),
-    ("lightskyblue", 0x87cefa),
-    ("lightslategray", 0x778899),
-    ("lightslategrey", 0x778899),
-    ("lightsteelblue", 0xb0c4de),
-    ("lightyellow", 0xffffe0),
-    ("lime", 0x00ff00),
-    ("limegreen", 0x32cd32),
-    ("linen", 0xfaf0e6),
-    ("magenta", 0xff00ff),
-    ("maroon", 0x800000),
-    ("mediumaquamarine", 0x66cdaa),
-    ("mediumblue", 0x0000cd),
-    ("mediumorchid", 0xba55d3),
-    ("mediumpurple", 0x9370db),
-    ("mediumseagreen", 0x3cb371),
-    ("mediumslateblue", 0x7b68ee),
-    ("mediumspringgreen", 0x00fa9a),
-    ("mediumturquoise", 0x48d1cc),
-    ("mediumvioletred", 0xc71585),
-    ("midnightblue", 0x191970),
-    ("mintcream", 0xf5fffa),
-    ("mistyrose", 0xffe4e1),
-    ("moccasin", 0xffe4b5),
-    ("navajowhite", 0xffdead),
-    ("navy", 0x000080),
-    ("oldlace", 0xfdf5e6),
-    ("olive", 0x808000),
-    ("olivedrab", 0x6b8e23),
-    ("orange", 0xffa500),
-    ("orangered", 0xff4500),
-    ("orchid", 0xda70d6),
-    ("palegoldenrod", 0xeee8aa),
-    ("palegreen", 0x98fb98),
-    ("paleturquoise", 0xafeeee),
-    ("palevioletred", 0xdb7093),
-    ("papayawhip", 0xffefd5),
-    ("peachpuff", 0xffdab9),
-    ("peru", 0xcd853f),
-    ("pink", 0xffc0cb),
-    ("plum", 0xdda0dd),
-    ("powderblue", 0xb0e0e6),
-    ("purple", 0x800080),
-    ("rebeccapurple", 0x663399),
-    ("red", 0xff0000),
-    ("rosybrown", 0xbc8f8f),
-    ("royalblue", 0x4169e1),
-    ("saddlebrown", 0x8b4513),
-    ("salmon", 0xfa8072),
-    ("sandybrown", 0xf4a460),
-    ("seagreen", 0x2e8b57),
-    ("seashell", 0xfff5ee),
-    ("sienna", 0xa0522d),
-    ("silver", 0xc0c0c0),
-    ("skyblue", 0x87ceeb),
-    ("slateblue", 0x6a5acd),
-    ("slategray", 0x708090),
-    ("slategrey", 0x708090),
-    ("snow", 0xfffafa),
-    ("springgreen", 0x00ff7f),
-    ("steelblue", 0x4682b4),
-    ("tan", 0xd2b48c),
-    ("teal", 0x008080),
-    ("thistle", 0xd8bfd8),
-    ("tomato", 0xff6347),
-    ("turquoise", 0x40e0d0),
-    ("violet", 0xee82ee),
-    ("wheat", 0xf5deb3),
-    ("white", 0xffffff),
-    ("whitesmoke", 0xf5f5f5),
-    ("yellow", 0xffff00),
-    ("yellowgreen", 0x9acd32),
+    ("aliceblue", 0xf0_f8_ff),
+    ("antiquewhite", 0xfa_eb_d7),
+    ("aqua", 0x00_ff_ff),
+    ("aquamarine", 0x7f_ff_d4),
+    ("azure", 0xf0_ff_ff),
+    ("beige", 0xf5_f5_dc),
+    ("bisque", 0xff_e4_c4),
+    ("black", 0x00_00_00),
+    ("blanchedalmond", 0xff_eb_cd),
+    ("blue", 0x00_00_ff),
+    ("blueviolet", 0x8a_2b_e2),
+    ("brown", 0xa5_2a_2a),
+    ("burlywood", 0xde_b8_87),
+    ("cadetblue", 0x5f_9e_a0),
+    ("chartreuse", 0x7f_ff_00),
+    ("chocolate", 0xd2_69_1e),
+    ("coral", 0xff_7f_50),
+    ("cornflowerblue", 0x64_95_ed),
+    ("cornsilk", 0xff_f8_dc),
+    ("crimson", 0xdc_14_3c),
+    ("cyan", 0x00_ff_ff),
+    ("darkblue", 0x00_00_8b),
+    ("darkcyan", 0x00_8b_8b),
+    ("darkgoldenrod", 0xb8_86_0b),
+    ("darkgray", 0xa9_a9_a9),
+    ("darkgreen", 0x00_64_00),
+    ("darkgrey", 0xa9_a9_a9),
+    ("darkkhaki", 0xbd_b7_6b),
+    ("darkmagenta", 0x8b_00_8b),
+    ("darkolivegreen", 0x55_6b_2f),
+    ("darkorange", 0xff_8c_00),
+    ("darkorchid", 0x99_32_cc),
+    ("darkred", 0x8b_00_00),
+    ("darksalmon", 0xe9_96_7a),
+    ("darkseagreen", 0x8f_bc_8f),
+    ("darkslateblue", 0x48_3d_8b),
+    ("darkslategray", 0x2f_4f_4f),
+    ("darkslategrey", 0x2f_4f_4f),
+    ("darkturquoise", 0x00_ce_d1),
+    ("darkviolet", 0x94_00_d3),
+    ("deeppink", 0xff_14_93),
+    ("deepskyblue", 0x00_bf_ff),
+    ("dimgray", 0x69_69_69),
+    ("dimgrey", 0x69_69_69),
+    ("dodgerblue", 0x1e_90_ff),
+    ("firebrick", 0xb2_22_22),
+    ("floralwhite", 0xff_fa_f0),
+    ("forestgreen", 0x22_8b_22),
+    ("fuchsia", 0xff_00_ff),
+    ("gainsboro", 0xdc_dc_dc),
+    ("ghostwhite", 0xf8_f8_ff),
+    ("gold", 0xff_d7_00),
+    ("goldenrod", 0xda_a5_20),
+    ("gray", 0x80_80_80),
+    ("green", 0x00_80_00),
+    ("greenyellow", 0xad_ff_2f),
+    ("grey", 0x80_80_80),
+    ("honeydew", 0xf0_ff_f0),
+    ("hotpink", 0xff_69_b4),
+    ("indianred", 0xcd_5c_5c),
+    ("indigo", 0x4b_00_82),
+    ("ivory", 0xff_ff_f0),
+    ("khaki", 0xf0_e6_8c),
+    ("lavender", 0xe6_e6_fa),
+    ("lavenderblush", 0xff_f0_f5),
+    ("lawngreen", 0x7c_fc_00),
+    ("lemonchiffon", 0xff_fa_cd),
+    ("lightblue", 0xad_d8_e6),
+    ("lightcoral", 0xf0_80_80),
+    ("lightcyan", 0xe0_ff_ff),
+    ("lightgoldenrodyellow", 0xfa_fa_d2),
+    ("lightgray", 0xd3_d3_d3),
+    ("lightgreen", 0x90_ee_90),
+    ("lightgrey", 0xd3_d3_d3),
+    ("lightpink", 0xff_b6_c1),
+    ("lightsalmon", 0xff_a0_7a),
+    ("lightseagreen", 0x20_b2_aa),
+    ("lightskyblue", 0x87_ce_fa),
+    ("lightslategray", 0x77_88_99),
+    ("lightslategrey", 0x77_88_99),
+    ("lightsteelblue", 0xb0_c4_de),
+    ("lightyellow", 0xff_ff_e0),
+    ("lime", 0x00_ff_00),
+    ("limegreen", 0x0032_cd32),
+    ("linen", 0xfa_f0_e6),
+    ("magenta", 0xff_00_ff),
+    ("maroon", 0x80_00_00),
+    ("mediumaquamarine", 0x66_cd_aa),
+    ("mediumblue", 0x00_00_cd),
+    ("mediumorchid", 0xba_55_d3),
+    ("mediumpurple", 0x93_70_db),
+    ("mediumseagreen", 0x3c_b3_71),
+    ("mediumslateblue", 0x7b_68_ee),
+    ("mediumspringgreen", 0x00_fa_9a),
+    ("mediumturquoise", 0x48_d1_cc),
+    ("mediumvioletred", 0xc7_15_85),
+    ("midnightblue", 0x19_19_70),
+    ("mintcream", 0xf5_ff_fa),
+    ("mistyrose", 0xff_e4_e1),
+    ("moccasin", 0xff_e4_b5),
+    ("navajowhite", 0xff_de_ad),
+    ("navy", 0x00_00_80),
+    ("oldlace", 0xfd_f5_e6),
+    ("olive", 0x80_80_00),
+    ("olivedrab", 0x6b_8e_23),
+    ("orange", 0xff_a5_00),
+    ("orangered", 0xff_45_00),
+    ("orchid", 0xda_70_d6),
+    ("palegoldenrod", 0xee_e8_aa),
+    ("palegreen", 0x98_fb_98),
+    ("paleturquoise", 0xaf_ee_ee),
+    ("palevioletred", 0xdb_70_93),
+    ("papayawhip", 0xff_ef_d5),
+    ("peachpuff", 0xff_da_b9),
+    ("peru", 0xcd_85_3f),
+    ("pink", 0xff_c0_cb),
+    ("plum", 0xdd_a0_dd),
+    ("powderblue", 0xb0_e0_e6),
+    ("purple", 0x80_00_80),
+    ("rebeccapurple", 0x66_33_99),
+    ("red", 0xff_00_00),
+    ("rosybrown", 0xbc_8f_8f),
+    ("royalblue", 0x41_69_e1),
+    ("saddlebrown", 0x8b_45_13),
+    ("salmon", 0xfa_80_72),
+    ("sandybrown", 0xf4_a4_60),
+    ("seagreen", 0x2e_8b_57),
+    ("seashell", 0xff_f5_ee),
+    ("sienna", 0xa0_52_2d),
+    ("silver", 0xc0_c0_c0),
+    ("skyblue", 0x87_ce_eb),
+    ("slateblue", 0x6a_5a_cd),
+    ("slategray", 0x70_80_90),
+    ("slategrey", 0x70_80_90),
+    ("snow", 0xff_fa_fa),
+    ("springgreen", 0x00_ff_7f),
+    ("steelblue", 0x46_82_b4),
+    ("tan", 0xd2_b4_8c),
+    ("teal", 0x00_80_80),
+    ("thistle", 0xd8_bf_d8),
+    ("tomato", 0xff_63_47),
+    ("turquoise", 0x40_e0_d0),
+    ("violet", 0xee_82_ee),
+    ("wheat", 0xf5_de_b3),
+    ("white", 0xff_ff_ff),
+    ("whitesmoke", 0xf5_f5_f5),
+    ("yellow", 0xff_ff_00),
+    ("yellowgreen", 0x009a_cd32),
 ];
 
 #[cfg(test)]
@@ -1516,7 +1715,10 @@ mod tests {
     #[test]
     fn color_mix() {
         assert_eq!(rgba8("color-mix(in srgb, red, blue)"), [128, 0, 128, 255]);
-        assert_eq!(rgba8("color-mix(in srgb, red 25%, blue)"), [64, 0, 191, 255]);
+        assert_eq!(
+            rgba8("color-mix(in srgb, red 25%, blue)"),
+            [64, 0, 191, 255]
+        );
         assert_eq!(
             rgba8("color-mix(in srgb, red 25%, blue 25%)"),
             [128, 0, 128, 128]
@@ -1535,7 +1737,10 @@ mod tests {
             [1, 2, 3, 255]
         );
         assert_eq!(
-            parse("light-dark(white, black)").unwrap().resolve(&context).to_rgba8(),
+            parse("light-dark(white, black)")
+                .unwrap()
+                .resolve(&context)
+                .to_rgba8(),
             [0, 0, 0, 255]
         );
     }
