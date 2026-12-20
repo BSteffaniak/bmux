@@ -1,0 +1,4 @@
+line 2, column 3: `block` is not closed
+  |   block:group1
+  |   ^^^^^^^^^^^^
+  = help: close the group with `end`

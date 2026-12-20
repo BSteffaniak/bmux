@@ -196,12 +196,18 @@ pub fn render_svg(scene: &Scene, theme: &Theme, options: &SvgOptions) -> String 
                 let colors = theme.role(poly.role);
                 let mut d = linear_path(&poly.points);
                 d.push('Z');
+                let opacity = poly
+                    .style
+                    .get("fill-opacity")
+                    .filter(|v| v.parse::<f64>().is_ok())
+                    .map_or_else(String::new, |v| format!(r#" fill-opacity="{v}""#));
                 let _ = write!(
                     w.out,
-                    r#"<path class="{}" d="{d}" fill="{}" stroke="{}" stroke-width="1"/>"#,
+                    r#"<path class="{}" d="{d}" fill="{}"{opacity} stroke="{}" stroke-width="{}"/>"#,
                     role_class(poly.role),
                     pick(&poly.style, "fill", colors.fill),
                     pick(&poly.style, "stroke", Some(colors.stroke)),
+                    stroke_width(&poly.style, 1.0),
                 );
             }
             Item::Circle(circle) => {

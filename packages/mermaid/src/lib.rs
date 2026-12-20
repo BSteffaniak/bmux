@@ -74,6 +74,24 @@ pub enum Diagram {
     Quadrant(diagrams::quadrant::QuadrantChart),
     /// `xychart-beta`.
     XyChart(diagrams::xychart::XyChart),
+    /// `requirementDiagram`.
+    Requirement(diagrams::requirement::RequirementDiagram),
+    /// `C4Context` / `C4Container` / `C4Component` / `C4Dynamic` / `C4Deployment`.
+    C4(diagrams::c4::C4Diagram),
+    /// `sankey-beta` / `sankey`.
+    Sankey(diagrams::sankey::Sankey),
+    /// `block-beta` / `block`.
+    Block(diagrams::block::BlockDiagram),
+    /// `packet-beta` / `packet`.
+    Packet(diagrams::packet::Packet),
+    /// `kanban`.
+    Kanban(diagrams::kanban::Kanban),
+    /// `architecture-beta` / `architecture`.
+    Architecture(diagrams::architecture::Architecture),
+    /// `radar-beta` / `radar`.
+    Radar(diagrams::radar::Radar),
+    /// `treemap-beta` / `treemap`.
+    Treemap(diagrams::treemap::Treemap),
 }
 
 impl Diagram {
@@ -94,6 +112,15 @@ impl Diagram {
             Self::Journey(_) => DiagramKind::Journey,
             Self::Quadrant(_) => DiagramKind::Quadrant,
             Self::XyChart(_) => DiagramKind::XyChart,
+            Self::Requirement(_) => DiagramKind::Requirement,
+            Self::C4(_) => DiagramKind::C4,
+            Self::Sankey(_) => DiagramKind::Sankey,
+            Self::Block(_) => DiagramKind::Block,
+            Self::Packet(_) => DiagramKind::Packet,
+            Self::Kanban(_) => DiagramKind::Kanban,
+            Self::Architecture(_) => DiagramKind::Architecture,
+            Self::Radar(_) => DiagramKind::Radar,
+            Self::Treemap(_) => DiagramKind::Treemap,
         }
     }
 
@@ -114,6 +141,15 @@ impl Diagram {
             Self::Journey(d) => diagrams::journey::element_count(d),
             Self::Quadrant(d) => diagrams::quadrant::element_count(d),
             Self::XyChart(d) => diagrams::xychart::element_count(d),
+            Self::Requirement(d) => diagrams::requirement::element_count(d),
+            Self::C4(d) => diagrams::c4::element_count(d),
+            Self::Sankey(d) => diagrams::sankey::element_count(d),
+            Self::Block(d) => diagrams::block::element_count(d),
+            Self::Packet(d) => diagrams::packet::element_count(d),
+            Self::Kanban(d) => diagrams::kanban::element_count(d),
+            Self::Architecture(d) => diagrams::architecture::element_count(d),
+            Self::Radar(d) => diagrams::radar::element_count(d),
+            Self::Treemap(d) => diagrams::treemap::element_count(d),
         }
     }
 
@@ -132,6 +168,15 @@ impl Diagram {
             Self::Journey(d) => diagrams::journey::layout(d, config, metrics),
             Self::Quadrant(d) => diagrams::quadrant::layout(d, config, metrics),
             Self::XyChart(d) => diagrams::xychart::layout(d, config, metrics),
+            Self::Requirement(d) => diagrams::requirement::layout(d, config, metrics),
+            Self::C4(d) => diagrams::c4::layout(d, config, metrics),
+            Self::Sankey(d) => diagrams::sankey::layout(d, config, metrics),
+            Self::Block(d) => diagrams::block::layout(d, config, metrics),
+            Self::Packet(d) => diagrams::packet::layout(d, config, metrics),
+            Self::Kanban(d) => diagrams::kanban::layout(d, config, metrics),
+            Self::Architecture(d) => diagrams::architecture::layout(d, config, metrics),
+            Self::Radar(d) => diagrams::radar::layout(d, config, metrics),
+            Self::Treemap(d) => diagrams::treemap::layout(d, config, metrics),
         }
     }
 }
@@ -198,6 +243,19 @@ pub fn parse_with(source: &str, options: &ParseOptions) -> Result<ParsedDiagram,
             Diagram::Quadrant(diagrams::quadrant::parse(&pre).map_err(locate)?)
         }
         DiagramKind::XyChart => Diagram::XyChart(diagrams::xychart::parse(&pre).map_err(locate)?),
+        DiagramKind::Requirement => {
+            Diagram::Requirement(diagrams::requirement::parse(&pre).map_err(locate)?)
+        }
+        DiagramKind::C4 => Diagram::C4(diagrams::c4::parse(&pre).map_err(locate)?),
+        DiagramKind::Sankey => Diagram::Sankey(diagrams::sankey::parse(&pre).map_err(locate)?),
+        DiagramKind::Block => Diagram::Block(diagrams::block::parse(&pre).map_err(locate)?),
+        DiagramKind::Packet => Diagram::Packet(diagrams::packet::parse(&pre).map_err(locate)?),
+        DiagramKind::Kanban => Diagram::Kanban(diagrams::kanban::parse(&pre).map_err(locate)?),
+        DiagramKind::Architecture => {
+            Diagram::Architecture(diagrams::architecture::parse(&pre).map_err(locate)?)
+        }
+        DiagramKind::Radar => Diagram::Radar(diagrams::radar::parse(&pre).map_err(locate)?),
+        DiagramKind::Treemap => Diagram::Treemap(diagrams::treemap::parse(&pre).map_err(locate)?),
     };
     Ok(ParsedDiagram {
         diagram,
@@ -272,12 +330,12 @@ fn add_title(scene: &mut Scene, title: Option<&str>, metrics: &Metrics<'_>) {
     scene.height += shift;
     scene.width = scene.width.max(2.0f64.mul_add(metrics.diagram_pad, w));
     let x = if metrics.is_cells() {
-        (scene.width / 2.0).floor()
+        ((scene.width - w) / 2.0).floor() + w / 2.0
     } else {
         scene.width / 2.0
     };
     scene.items.push(scene::Item::Text(scene::TextItem {
-        pos: scene::Point::new(x, metrics.diagram_pad + h / 2.0 - metrics.pick(0.0, 0.5)),
+        pos: scene::Point::new(x, metrics.diagram_pad + h / 2.0),
         anchor: scene::Anchor::Middle,
         label,
         role: scene::Role::Title,

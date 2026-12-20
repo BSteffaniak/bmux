@@ -1,0 +1,4 @@
+line 4, column 5: unknown side `X`
+  |     a:X -- L:b
+  |     ^^^^^^^^^^
+  = help: sides are L, R, T and B

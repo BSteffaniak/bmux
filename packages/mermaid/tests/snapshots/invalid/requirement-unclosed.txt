@@ -1,0 +1,4 @@
+line 2, column 5: `requirement test_req` is not closed
+  |     requirement test_req {
+  |     ^^^^^^^^^^^^^^^^^^^^^^
+  = help: end the block with `}`

@@ -1,0 +1,4 @@
+line 3, column 5: unknown block `C`
+  |   A --> C
+  |     ^^^
+  = help: define the block before connecting it

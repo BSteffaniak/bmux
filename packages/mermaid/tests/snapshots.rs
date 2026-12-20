@@ -28,6 +28,15 @@ fn kind_for(dir: &str) -> Option<DiagramKind> {
         "journey" => DiagramKind::Journey,
         "quadrant" => DiagramKind::Quadrant,
         "xychart" => DiagramKind::XyChart,
+        "requirement" => DiagramKind::Requirement,
+        "c4" => DiagramKind::C4,
+        "sankey" => DiagramKind::Sankey,
+        "block" => DiagramKind::Block,
+        "packet" => DiagramKind::Packet,
+        "kanban" => DiagramKind::Kanban,
+        "architecture" => DiagramKind::Architecture,
+        "radar" => DiagramKind::Radar,
+        "treemap" => DiagramKind::Treemap,
         _ => return None,
     })
 }

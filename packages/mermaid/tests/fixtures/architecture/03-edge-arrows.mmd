@@ -1,0 +1,9 @@
+architecture-beta
+    service subnet(internet)[Subnet]
+    service gateway(internet)[Gateway]
+    service db(database)[Database]
+    service server(server)[Server]
+
+    subnet:R --> L:gateway
+    gateway:B <--> T:db
+    server:L <-- R:subnet

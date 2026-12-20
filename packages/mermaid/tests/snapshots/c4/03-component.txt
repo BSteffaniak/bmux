@@ -1,0 +1,87 @@
+                              Component diagram for Internet Banking System - API Application
+
+                                                                    ┌──────────────────────────────────┐
+                                                                    │           «container»            │
+                                                                    │            Mobile App            │
+                                                                    │            [Xamarin]             │
+                                                                    │ Provides a limited subset to the │
+                                                                    │  internet banking functionality  │
+                                                                    │  to customers via their mobile   │
+                                                                    │          mobile device.          │
+                                                                    └┬────────────────────────────────┬┘
+                                                                     │                                │
+                                                       ┌─────────────┘                                └──────────────┐
+                                                     Uses                                                            │
+                                                 [JSON/HTTPS]                                                        │
+                                                       │                                                             │
+                                                       │                                                             │
+                                    ┌──────────────────┼─────────────────┐                                           │
+                                    │          API Application           │                                           │
+                                    │            [CONTAINER]             │                                           │
+                                    │                  ▼                 │                                           │
+                                    │ ┌────────────────────────────────┐ │                                           │
+                                    │ │          «component»           │ │                                           │
+                                    │ │       Sign In Controller       │ │                                           │
+                                    │ │     [MVC Rest Controller]      │ │                                           │
+                                    │ │ Allows users to sign in to the │ │                                           │
+                                    │ │    internet banking system     │ │                                           │
+                                    │ └────────────────┬──────────────┬┘ │                                           │
+                                    │                  │              │  │                                           │
+                                    │                  │              └──┼──────────────────────┐                    │
+                                    │                Uses                │                    Uses                 Uses
+                                    │                  │                 │                [JSON/HTTPS]         [JSON/HTTPS]
+                                    │                  │                 │                      │                    │
+                                    │                  ▼                 │                      ▼                    │
+                                    │ ┌────────────────────────────────┐ │    ┌──────────────────────────────────┐   │
+                                    │ │          «component»           │ │    │           «container»            │   │
+                                    │ │       Security Component       │ │    │     Single Page Application      │   │
+                                    │ │         [Spring Bean]          │ │    │     [javascript and angular]     │   │
+                                    │ │ Provides functionality related │ │    │    Provides all the internet     │   │
+                                    │ │    to singing in, changing     │ │    │     banking functionality to     │   │
+                                    │ │        passwords, etc.         │ │    │ customers via their web browser. │   │
+                                    │ └┬───────────────────────────────┘ │    └─────────────────┬────────────────┘   │
+                                    │  │                                 │                      │                    │
+                ┌───────────────────┼──┘                                 │                      │                    │
+        Read & write to             │                                    │                    Uses                   │
+             [JDBC]                 │                                    │                [JSON/HTTPS]               │
+                │                   │                                    │                      │                    │
+                ▼                   │                               ┌─┬──┼──────────────────────┴────────────────────┘
+╭──────────────────────────────╮    │                               │ │  │
+├                              ┤    │                               ▼ ▼  │
+│        «container_db»        │    │ ┌────────────────────────────────┐ │
+│           Database           │    │ │          «component»           │ │
+│ [Relational Database Schema] │    │ │  Accounts Summary Controller   │ │
+│   Stores user registration   │    │ │     [MVC Rest Controller]      │ │
+│     information, hashed      │    │ │   Provides customers with a    │ │
+│ authentication credentials,  │    │ │ summary of their bank accounts │ │
+│      access logs, etc.       │    │ └────────────────┬───────────────┘ │
+╰──────────────────────────────╯    │                  │                 │
+                                    │                  │                 │
+                                    │                  │                 │
+                                    │                Uses                │
+                                    │                  │                 │
+                                    │                  ▼                 │
+                                    │   ┌─────────────────────────────┐  │
+                                    │   │         «component»         │  │
+                                    │   │  Mainframe Banking System   │  │
+                                    │   │           Facade            │  │
+                                    │   │        [Spring Bean]        │  │
+                                    │   │ A facade onto the mainframe │  │
+                                    │   │       banking system.       │  │
+                                    │   └──────────────┬──────────────┘  │
+                                    │                  │                 │
+                                    └──────────────────┼─────────────────┘
+                                                       │
+                                                       │
+                                                     Uses
+                                                 [XML/HTTPS]
+                                                       │
+                                                       ▼
+                                      ┌────────────────────────────────┐
+                                      │       «external_system»        │
+                                      │    Mainframe Banking System    │
+                                      │ Stores all of the core banking │
+                                      │  information about customers,  │
+                                      │  accounts, transactions, etc.  │
+                                      └────────────────────────────────┘
+

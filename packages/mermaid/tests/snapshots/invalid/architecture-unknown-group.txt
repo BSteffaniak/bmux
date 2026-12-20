@@ -1,0 +1,3 @@
+line 2, column 5: unknown group `missing`
+  |     service a(server)[A] in missing
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

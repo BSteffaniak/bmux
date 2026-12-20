@@ -1,0 +1,9 @@
+┌───────────────────────────────────────┐
+│            <<Requirement>>            │
+│             __test_req__              │
+│                 ID: 1                 │
+│ Text: *italicized text* **bold text** │
+│              Risk: High               │
+│          Verification: Test           │
+└───────────────────────────────────────┘
+

@@ -1,0 +1,9 @@
+┌───────────────────────┐
+│    <<Requirement>>    │
+│       test_req        │    ┌──────────────────┐
+│         ID: 1         │    │   <<Element>>    │
+│ Text: styling example │    │   test_entity    │
+│       Risk: Low       │    │ Type: simulation │
+│  Verification: Test   │    └──────────────────┘
+└───────────────────────┘
+

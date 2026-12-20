@@ -1,0 +1,4 @@
+line 2, column 1: expected 3 fields (source,target,value), found 2
+  | A,B
+  | ^^^
+  = help: each row is `source,target,value`; quote names that contain commas

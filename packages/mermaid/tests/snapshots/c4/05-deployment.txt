@@ -1,0 +1,115 @@
+                                    Deployment Diagram for Internet Banking System - Live
+
+                                                                  ┌──────────────────────────────────────────┐
+                                                                  │           Customer's computer            │
+                                                                  │       [Microsoft Windows or Apple        │
+                                                                  │                  macOS]                  │
+                                                                  │                                          │
+                                                                  │ ┌──────────────────────────────────────┐ │
+                                                                  │ │             Web Browser              │ │
+                                                                  │ │       [Google Chrome, Mozilla        │ │
+          ┌──────────────────────────────────────┐                │ │               Firefox,               │ │
+          │       Customer's mobile device       │                │ │      Apple Safari or Microsoft       │ │
+          │        [Apple IOS or Android]        │                │ │                Edge]                 │ │
+          │                                      │                │ │                                      │ │
+          │ ┌──────────────────────────────────┐ │                │ │ ┌──────────────────────────────────┐ │ │
+          │ │           «container»            │ │                │ │ │           «container»            │ │ │
+          │ │            Mobile App            │ │                │ │ │     Single Page Application      │ │ │
+          │ │            [Xamarin]             │ │                │ │ │     [JavaScript and Angular]     │ │ │
+          │ │ Provides a limited subset of the │ │                │ │ │   Provides all of the Internet   │ │ │
+          │ │  Internet Banking functionality  │ │                │ │ │     Banking functionality to     │ │ │
+          │ │  to customers via their mobile   │ │                │ │ │ customers via their web browser. │ │ │
+          │ │             device.              │ │                │ │ └┬─────────────────────────────────┘ │ │
+          │ └─────────────────┬────────────────┘ │                │ │  │                            ▲      │ │
+          │                   │                  │                │ └──┼────────────────────────────┼──────┘ │
+          └───────────────────┼──────────────────┘                │    │                            │        │
+                              │                                 ┌─┴────┴────────────────────────────┼────────┘
+                              │                                 │                                   │
+                              │                                 │                                   │
+                     Makes API calls to                Makes API calls to              Delivers to the customer's
+                        [json/HTTPS]                      [json/HTTPS]                         web browser
+                              │                                 │                                   │
+                              │                                 │                                   │
+                              │                                 │                                   │
+┌─────────────────────────────┼─────────────────────────────────┼───────────────────────────────────┼───────────────────────┐
+│                             │                         Big Bank plc                                │                       │
+│                             │                  [Big Bank plc data center]                         │                       │
+│                             │                                 │                                   │                       │
+│                   ┌─────────┼─────────────────────────┬────┬──┘              ┌────────────────────┼─────────────────────┐ │
+│                   │         │ bigbank-api*** x8       │    │                 │            bigbank-web*** x4             │ │
+│                   │         │ [Ubuntu 16.04 LTS]      │    │                 │            [Ubuntu 16.04 LTS]            │ │
+│                   │         │                         │    │                 │                    │                     │ │
+│                   │ ┌───────┼─────────────────────────┼──┐ │                 │ ┌──────────────────┼───────────────────┐ │ │
+│                   │ │       │   Apache Tomcat         │  │ │                 │ │            Apache Tomcat             │ │ │
+│                   │ │       │[Apache Tomcat 8.x]      │  │ │                 │ │         [Apache Tomcat 8.x]          │ │ │
+│                   │ │       ▼                         ▼  │ │                 │ │                  │                   │ │ │
+│                   │ │ ┌────────────────────────────────┐ │ │                 │ │ ┌────────────────┴─────────────────┐ │ │ │
+│                   │ │ │          «container»           │ │ │                 │ │ │           «container»            │ │ │ │
+│                   │ │ │        API Application         │ │ │                 │ │ │         Web Application          │ │ │ │
+│                   │ │ │     [Java and Spring MVC]      │ │ │                 │ │ │      [Java and Spring MVC]       │ │ │ │
+│                   │ │ │   Provides Internet Banking    │ │ │                 │ │ │ Delivers the static content and  │ │ │ │
+│                   │ │ │ functionality via a JSON/HTTPS │ │ │                 │ │ │ the Internet Banking single page │ │ │ │
+│                   │ │ │              API.              │ │ │                 │ │ │           application.           │ │ │ │
+│                   │ │ └┬──────────────────────────────┬┘ │ │                 │ │ └──────────────────────────────────┘ │ │ │
+│                   │ │  │                              │  │ │                 │ │                                      │ │ │
+│                   │ └──┼──────────────────────────────┼──┘ │                 │ └──────────────────────────────────────┘ │ │
+│                   │ ┌──┘                              └────┼─────────────────┼─┐                                        │ │
+│                   └─┼──────────────────────────────────────┘                 └─┼────────────────────────────────────────┘ │
+│                     │                                                          │                                          │
+│         Reads from and writes to                                               │                                          │
+│                  [JDBC]                                                        │                                          │
+│                     │                                                          │                                          │
+│                     │                                                          │                                          │
+│                     │                                                          │                                          │
+│  ┌──────────────────┼───────────────────┐                                      │                                          │
+│  │             bigbank-db01             │                                      │                                          │
+│  │          [Ubuntu 16.04 LTS]          │                                      │                                          │
+│  │                  │                   │                                      │                                          │
+│  │ ┌────────────────┼─────────────────┐ │                                      │                                          │
+│  │ │         Oracle - Primary         │ │                                      │                                          │
+│  │ │           [Oracle 12c]           │ │                                      │                                          │
+│  │ │                ▼                 │ │                                      │                                          │
+│  │ │ ╭──────────────────────────────╮ │ │                                      │                                          │
+│  │ │ ├                              ┤ │ │                                      │                                          │
+│  │ │ │        «container_db»        │ │ │                                      │                                          │
+│  │ │ │           Database           │ │ │                          Reads from and writes to                               │
+│  │ │ │ [Relational Database Schema] │ │ │                                   [JDBC]                                        │
+│  │ │ │   Stores user registration   │ │ │                                      │                                          │
+│  │ │ │     information, hashed      │ │ │                                      │                                          │
+│  │ │ │ authentication credentials,  │ │ │                                      │                                          │
+│  │ │ │      access logs, etc.       │ │ │                                      │                                          │
+│  │ │ ╰──────────────┬───────────────╯ │ │                                      │                                          │
+│  │ │                │                 │ │                                      │                                          │
+│  │ └────────────────┼─────────────────┘ │                                      │                                          │
+│  │                  │                   │                                      │                                          │
+│  └──────────────────┼───────────────────┘                                      │                                          │
+│                     │                                                          │                                          │
+│            Replicates data to                                                  │                                          │
+│                     │                                                          │                                          │
+│                     │                                                          │                                          │
+│                     │                                                          │                                          │
+│                    ┌┼─────────────────────────────────────┐                    │                                          │
+│                    ││            bigbank-db02             │                    │                                          │
+│                    │└───┐     [Ubuntu 16.04 LTS]     ┌────┼────────────────────┘                                          │
+│                    │    │                            │    │                                                               │
+│                    │ ┌──┼────────────────────────────┼──┐ │                                                               │
+│                    │ │  │     Oracle - Secondary     │  │ │                                                               │
+│                    │ │  │        [Oracle 12c]        │  │ │                                                               │
+│                    │ │  ▼                            ▼  │ │                                                               │
+│                    │ │ ╭──────────────────────────────╮ │ │                                                               │
+│                    │ │ ├                              ┤ │ │                                                               │
+│                    │ │ │        «container_db»        │ │ │                                                               │
+│                    │ │ │           Database           │ │ │                                                               │
+│                    │ │ │ [Relational Database Schema] │ │ │                                                               │
+│                    │ │ │   Stores user registration   │ │ │                                                               │
+│                    │ │ │     information, hashed      │ │ │                                                               │
+│                    │ │ │ authentication credentials,  │ │ │                                                               │
+│                    │ │ │      access logs, etc.       │ │ │                                                               │
+│                    │ │ ╰──────────────────────────────╯ │ │                                                               │
+│                    │ │                                  │ │                                                               │
+│                    │ └──────────────────────────────────┘ │                                                               │
+│                    │                                      │                                                               │
+│                    └──────────────────────────────────────┘                                                               │
+│                                                                                                                           │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+

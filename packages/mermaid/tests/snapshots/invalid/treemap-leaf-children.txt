@@ -1,0 +1,4 @@
+line 3, column 5: `Leaf` has a value, so it cannot have children
+  |     "Child": 5
+  |     ^^^^^^^^^^
+  = help: remove the parent's value to make it a section

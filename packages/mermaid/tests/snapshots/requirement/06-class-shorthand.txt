@@ -1,0 +1,9 @@
+┌─────────────────────────────┐
+│       <<Requirement>>       │
+│          test_req           │    ┌─────────────┐
+│            ID: 1            │    │ <<Element>> │
+│ Text: class styling example │    │  test_elem  │
+│          Risk: Low          │    └─────────────┘
+│     Verification: Test      │
+└─────────────────────────────┘
+

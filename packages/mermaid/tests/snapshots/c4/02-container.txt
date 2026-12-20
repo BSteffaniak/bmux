@@ -1,0 +1,82 @@
+                                       Container diagram for Internet Banking System
+
+                                                                                   ┌─────────────────────────────────┐
+                                                                                   │        «external_system»        │
+                                                                                   │          E-Mail System          │
+                                                                                   │ The internal Microsoft Exchange │
+                                                                                   │             system              │
+                                                                                   └───┬─────────────────────────────┘
+                                                                                       │                        ▲
+                                                                                       │                        │
+                                                                               Sends e-mails to                 │
+                                                                                       │                        │
+                                                                                       ▼                        │
+                                                                        ╭──────────────────────────────╮        │
+                                                                        │           «person»           │        │
+                                                                        │           Customer           │        │
+                                                                        │ A customer of the bank, with │        │
+                                                                        │    personal bank accounts    │        │
+                                                                        ╰┬─────────────┬─────────┬─────╯        │
+                                                                         │             │         │              │
+                   ┌─────────────────────────────────────────────────────┘             │         │              │
+                 Uses                                                                  │         │              │
+                [HTTPS]                                                                │         │              │
+                   │                                                                   │         │              │
+                   │                                                                   │         │              │
+┌──────────────────┼──────────────────────────────────────────────────────────┐        │         │              │
+│                  │           Internet Banking                               │        │         │              │
+│                  │              [CONTAINER]                                 │        │         │              │
+│                  ▼                                                          │        │         │              │
+│ ┌─────────────────────────────────┐                                         │        │         │              │
+│ │           «container»           │                                         │        │         │              │
+│ │         Web Application         │                                         │      Uses        │     Sends e-mails using
+│ │       [Java, Spring MVC]        │                                         │     [HTTPS]    Uses       [sync, SMTP]
+│ │ Delivers the static content and │                                         │        │         │              │
+│ │    the Internet banking SPA     │                                         │        │         │              │
+│ └────────────────┬────────────────┘                                         │        │         │              │
+│                  │                                                          │        │         │              │
+│                  │                                                          │        │         │              │
+│              Delivers                                                       │        │         │              │
+│                  │                                                       ┌──┼────────┼─────────┘              │
+│                  │               ┌───────────────────────────────────────▼──┼────────┘                        │
+│                  ▼               ▼     ┌──────────────────────────────────┐ │                                 │
+│ ┌─────────────────────────────────┐    │       «external_container»       │ │                                 │
+│ │           «container»           │    │            Mobile App            │ │                                 │
+│ │         Single-Page App         │    │          [C#, Xamarin]           │ │                                 │
+│ │      [JavaScript, Angular]      │    │ Provides a limited subset of the │ │                                 │
+│ │    Provides all the Internet    │    │  Internet banking functionality  │ │                                 │
+│ │    banking functionality to     │    │  to customers via their mobile   │ │                                 │
+│ │ customers via their web browser │    │              device              │ │                                 │
+│ └────────────────┬────────────────┘    └─────────────────┬────────────────┘ │                                 │
+│                  │                                       │                  │                                 │
+│                  │                                       │                  │                                 │
+│                Uses                                    Uses                 │                                 │
+│         [async, JSON/HTTPS]                    [async, JSON/HTTPS]          │                                 │
+│                  └────────────────────────┐              │          ┌───────┼─────────────────────────────────┘
+│                                           ▼              ▼          │       │
+│                                          ╭──────────────────────────┴╮      │
+│                                          ├                           ┤      │
+│                                          │  «external_container_db»  │      │
+│                                          │      API Application      │      │
+│                                          │ [Java, Docker Container]  │      │
+│                                          │ Provides Internet banking │      │
+│                                          │   functionality via API   │      │
+│                                          ╰─────────────┬────────────┬╯      │
+│                                                        │            │       │
+│                                                        │            └───────┼─────────────────────┐
+│                                            Reads from and writes to         │                   Uses
+│                                                  [sync, JDBC]               │         [sync/async, XML/HTTPS]
+│                                                        │                    │                     │
+│                                                        ▼                    │                     │
+│                                       ╭────────────────────────────────╮    │                     ▼
+│                                       ├                                ┤    │    ┌────────────────────────────────┐
+│                                       │         «container_db»         │    │    │       «external_system»        │
+│                                       │            Database            │    │    │    Mainframe Banking System    │
+│                                       │         [SQL Database]         │    │    │ Stores all of the core banking │
+│                                       │    Stores user registration    │    │    │  information about customers,  │
+│                                       │    information, hashed auth    │    │    │  accounts, transactions, etc.  │
+│                                       │ credentials, access logs, etc. │    │    └────────────────────────────────┘
+│                                       ╰────────────────────────────────╯    │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+

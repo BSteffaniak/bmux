@@ -1,0 +1,4 @@
+line 3, column 5: unknown priority `Urgent`
+  |     a[Fix bug]@{ priority: Urgent }
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: use 'Very High', 'High', 'Low' or 'Very Low'

@@ -36,6 +36,24 @@ pub enum DiagramKind {
     Quadrant,
     /// `xychart-beta` / `xychart`.
     XyChart,
+    /// `requirementDiagram`.
+    Requirement,
+    /// `C4Context` / `C4Container` / `C4Component` / `C4Dynamic` / `C4Deployment`.
+    C4,
+    /// `sankey-beta` / `sankey`.
+    Sankey,
+    /// `block-beta` / `block`.
+    Block,
+    /// `packet-beta` / `packet`.
+    Packet,
+    /// `kanban`.
+    Kanban,
+    /// `architecture-beta` / `architecture`.
+    Architecture,
+    /// `radar-beta` / `radar`.
+    Radar,
+    /// `treemap-beta` / `treemap`.
+    Treemap,
 }
 
 impl DiagramKind {
@@ -56,6 +74,15 @@ impl DiagramKind {
             Self::Journey => "journey",
             Self::Quadrant => "quadrantChart",
             Self::XyChart => "xychart-beta",
+            Self::Requirement => "requirementDiagram",
+            Self::C4 => "C4Context",
+            Self::Sankey => "sankey-beta",
+            Self::Block => "block-beta",
+            Self::Packet => "packet-beta",
+            Self::Kanban => "kanban",
+            Self::Architecture => "architecture-beta",
+            Self::Radar => "radar-beta",
+            Self::Treemap => "treemap-beta",
         }
     }
 }
@@ -289,10 +316,18 @@ pub fn detect(body: &str) -> ParseResult<(DiagramKind, Span)> {
         "journey" => DiagramKind::Journey,
         "quadrantChart" => DiagramKind::Quadrant,
         "xychart-beta" | "xychart" => DiagramKind::XyChart,
-        "requirementDiagram" | "C4Context" | "C4Container" | "C4Component" | "C4Dynamic"
-        | "C4Deployment" | "sankey-beta" | "sankey" | "block-beta" | "block" | "packet-beta"
-        | "packet" | "kanban" | "architecture-beta" | "architecture" | "radar-beta"
-        | "treemap-beta" | "treemap" | "zenuml" => {
+        "requirementDiagram" => DiagramKind::Requirement,
+        "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => {
+            DiagramKind::C4
+        }
+        "sankey-beta" | "sankey" => DiagramKind::Sankey,
+        "block-beta" | "block" => DiagramKind::Block,
+        "packet-beta" | "packet" => DiagramKind::Packet,
+        "kanban" => DiagramKind::Kanban,
+        "architecture-beta" | "architecture" => DiagramKind::Architecture,
+        "radar-beta" | "radar" => DiagramKind::Radar,
+        "treemap-beta" | "treemap" => DiagramKind::Treemap,
+        "zenuml" => {
             return Err(ParseError::new(
                 span,
                 format!("the `{word}` diagram type is not supported yet"),
@@ -303,7 +338,9 @@ pub fn detect(body: &str) -> ParseResult<(DiagramKind, Span)> {
                 ParseError::new(span, format!("unknown diagram type `{word}`")).with_help(
                     "start with flowchart, graph, sequenceDiagram, classDiagram, \
                      stateDiagram-v2, erDiagram, gantt, pie, mindmap, timeline, gitGraph, \
-                     journey, quadrantChart or xychart-beta",
+                     journey, quadrantChart, xychart-beta, requirementDiagram, C4Context, \
+                     sankey-beta, block-beta, packet-beta, kanban, architecture-beta, \
+                     radar-beta or treemap-beta",
                 ),
             );
         }

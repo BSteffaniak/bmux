@@ -1,0 +1,4 @@
+line 2, column 3: boundary is not closed
+  |   System_Boundary(b, "Bank") {
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: close it with `}`

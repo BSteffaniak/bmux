@@ -1,0 +1,61 @@
+Dynamic diagram for Internet Banking System - API Application
+
+ ┌──────────────────────────────────┐
+ │           «container»            │
+ │     Single-Page Application      │
+ │     [JavaScript and Angular]     │
+ │   Provides all of the Internet   │
+ │     banking functionality to     │
+ │ customers via their web browser. │
+ └─────────────────┬────────────────┘
+                   │
+                   │
+      1: Submits credentials to
+             [JSON/HTTPS]
+                   │
+                   │
+┌──────────────────┼─────────────────┐
+│          API Application           │
+│            [CONTAINER]             │
+│                  ▼                 │
+│ ┌────────────────────────────────┐ │
+│ │          «component»           │ │
+│ │       Sign In Controller       │ │
+│ │  [Spring MVC Rest Controller]  │ │
+│ │ Allows users to sign in to the │ │
+│ │    Internet Banking System.    │ │
+│ └────────────────┬───────────────┘ │
+│                  │                 │
+│                  │                 │
+│     2: Calls isAuthenticated()     │
+│                 on                 │
+│                  │                 │
+│                  ▼                 │
+│ ┌────────────────────────────────┐ │
+│ │          «component»           │ │
+│ │       Security Component       │ │
+│ │         [Spring Bean]          │ │
+│ │ Provides functionality Related │ │
+│ │    to signing in, changing     │ │
+│ │        passwords, etc.         │ │
+│ └────────────────┬───────────────┘ │
+│                  │                 │
+└──────────────────┼─────────────────┘
+                   │
+                   │
+     3: select * from users where
+             username = ?
+                [JDBC]
+                   │
+                   ▼
+   ╭──────────────────────────────╮
+   ├                              ┤
+   │        «container_db»        │
+   │           Database           │
+   │ [Relational Database Schema] │
+   │   Stores user registration   │
+   │     information, hashed      │
+   │ authentication credentials,  │
+   │      access logs, etc.       │
+   ╰──────────────────────────────╯
+

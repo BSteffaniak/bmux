@@ -1,0 +1,4 @@
+line 3, column 5: `[` is not closed
+  |     a[Fix bug
+  |     ^^^^^^^^^
+  = help: write the text as `id[Text]`

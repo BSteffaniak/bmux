@@ -1,0 +1,4 @@
+line 2, column 1: circular link
+  | A,B,1
+  | ^^^^^
+  = help: sankey flows must not form a cycle

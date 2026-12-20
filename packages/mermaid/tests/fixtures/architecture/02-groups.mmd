@@ -1,0 +1,8 @@
+architecture-beta
+    group public_api(cloud)[Public API]
+    group private_api(cloud)[Private API] in public_api
+
+    service database1(database)[My Database] in private_api
+    service server(server)[Server] in public_api
+
+    server:R -- L:database1
