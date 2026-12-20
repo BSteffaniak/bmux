@@ -69,6 +69,7 @@ members = [
     "packages/html",
     "packages/html/models",
     "packages/web-api",
+    "packages/web-fetch",
     "packages/html-view",
     "packages/syntax-render",
     "packages/mermaid",
@@ -412,6 +413,7 @@ bmux_tui_components = { version = "0.0.1-alpha.5", default-features = false, pat
 bmux_tui_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/tui-runtime" }
 bmux_unicode_segmentation = { version = "0.0.1-alpha.5", default-features = false, path = "packages/unicode-segmentation" }
 bmux_web_api = { version = "0.0.1-alpha.5", default-features = false, path = "packages/web-api" }
+bmux_web_fetch = { version = "0.0.1-alpha.5", default-features = false, path = "packages/web-fetch" }
 bmux_web_host = { version = "0.0.1-alpha.5", default-features = false, path = "packages/web-host" }
 bmux_web_renderer = { version = "0.0.1-alpha.5", default-features = false, path = "packages/web-renderer" }
 hyperchad_docs_config = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
@@ -510,6 +512,8 @@ switchy_env           = { git = "https://github.com/MoosicBox/MoosicBox", branch
 switchy_error_derive  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_fs            = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_http          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_http_cache    = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_http_cookie   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_http_wire     = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_log           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_macro_toolkit = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }

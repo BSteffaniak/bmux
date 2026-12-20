@@ -1,0 +1,59 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming", "web-programming"]
+description = "The WHATWG Fetch Standard for bmux's web engine: requests, CORS, CSP, MIME sniffing, SRI and resource policy over a pluggable transport"
+edition     = { workspace = true }
+keywords    = ["bmux", "cors", "csp", "fetch", "http"]
+license     = { workspace = true }
+name        = "bmux_web_fetch"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_html_models    = { workspace = true }
+switchy_digest      = { workspace = true }
+switchy_http_cache  = { workspace = true }
+switchy_http_cookie = { workspace = true }
+switchy_http_wire   = { workspace = true }
+switchy_url         = { workspace = true }
+
+# switchy-http. Content decoding is switchy_http's own `gzip` / `deflate` / `brotli` /
+# `zstd` features: hosts enable the ones they want on their switchy_http dependency
+# (features unify), which keeps reqwest's codecs out of this crate's graph.
+switchy_http = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+# Drives the switchy-http transport test (tests/switchy_loopback.rs).
+switchy_async = { workspace = true, features = ["native", "net", "time"] }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "bmux_html_models/fail-on-warnings",
+    "switchy_digest/fail-on-warnings",
+    "switchy_http?/fail-on-warnings",
+    "switchy_http_cache/fail-on-warnings",
+    "switchy_http_cookie/fail-on-warnings",
+    "switchy_http_wire/fail-on-warnings",
+    "switchy_url/fail-on-warnings",
+]
+
+# The Public Suffix List for "same site" (registrable domains) and the cookie jar.
+psl = ["switchy_http_cookie/psl"]
+
+# A `Transport` over switchy_http's native async client (HTTP/1.1 and HTTP/2, pooling,
+# content decoding) on switchy's own sockets.
+switchy-http = ["switchy_http/http2", "switchy_http/native", "switchy_http/net-switchy"]
+
+# The same transport over the switchy simulator's simulated TCP, for deterministic
+# tests. Build it in a cargo invocation of its own (it selects the simulator backend).
+switchy-http-simulator = ["switchy_http/native", "switchy_http/net-simulator"]
+
+# Never part of a bmux simulation run (yet); engine-facing code is deterministic and
+# reads no clock (time comes from `FetchHost::now`).
+[package.metadata.switchy.simulation]
+reason = "Page networking for HTML hosts; never inside a run."
+runs   = false
