@@ -916,7 +916,14 @@ pub fn layout_inline_content(
         if let Some(levels) = &prepared.levels {
             let base = u8::from(rtl);
             let end = trailing_end(&placed, &prepared);
-            reorder_line(&mut placed, levels, base, &prepared, e, &state.atomics, end);
+            let bidi = LineBidi {
+                levels,
+                base,
+                trailing_end: end,
+                open_at_start: &open_at_start,
+                cb_width: cb.width,
+            };
+            reorder_line(&mut placed, &bidi, &prepared, e, &state.atomics);
         }
 
         // Vertical alignment.
@@ -1352,45 +1359,51 @@ pub fn layout_inline_content(
     }
 }
 
-/// Reorders the text and atomic inlines of a line visually (UAX #9 L2) between inline box
-/// boundaries, keeping the line's horizontal extent.
+/// Line inputs for [`reorder_line`].
+struct LineBidi<'a> {
+    levels: &'a [u8],
+    base: u8,
+    trailing_end: usize,
+    open_at_start: &'a [usize],
+    cb_width: f32,
+}
+
+/// One leaf of a line for reordering: a text run of one level, an atomic inline or an
+/// absolutely positioned placeholder, with the inline boxes (open items) containing it.
+struct BidiUnit {
+    piece: Placed,
+    level: u8,
+    width: f32,
+    stack: Vec<usize>,
+}
+
+/// Reorders a line visually (UAX #9 L2 over the whole line). Inline boxes are split into
+/// fragments around the reordered leaves they contain (CSS Writing Modes 4 §2.4): a box's
+/// start edge decorations go on its first visual fragment and its end edge on its last.
+#[allow(clippy::too_many_lines)]
+// Collecting leaves, ordering them and re-emitting box fragments share the box stacks.
 fn reorder_line(
     placed: &mut Vec<Placed>,
-    levels: &[u8],
-    base: u8,
+    line: &LineBidi<'_>,
     prepared: &Prepared,
     e: &Engine<'_>,
     atomics: &[Option<AtomicLayout>],
-    trailing_end: usize,
 ) {
     let tree = e.tree;
-    let mut out: Vec<Placed> = Vec::with_capacity(placed.len());
-    let mut group: Vec<(Placed, u8, f32)> = Vec::new();
-    let flush = |group: &mut Vec<(Placed, u8, f32)>, out: &mut Vec<Placed>| {
-        if group.is_empty() {
-            return;
-        }
-        let start_x = match &group[0].0 {
-            Placed::Text { x, .. } | Placed::Atomic { x, .. } => *x,
-            _ => 0.0,
-        };
-        let unit_levels: Vec<u8> = group.iter().map(|g| g.1).collect();
-        let order = visual_order(&unit_levels);
-        let mut x = start_x;
-        for index in order {
-            let (piece, _, width) = &group[index];
-            let mut piece = piece.clone();
-            match &mut piece {
-                Placed::Text { x: px, .. } | Placed::Atomic { x: px, .. } => *px = x,
-                _ => {}
-            }
-            x += width;
-            out.push(piece);
-        }
-        group.clear();
-    };
-    for piece in placed.drain(..) {
-        match piece {
+    let levels = line.levels;
+    let base = line.base;
+    let start_x = placed.first().map_or(0.0, |p| match p {
+        Placed::Text { x, .. }
+        | Placed::Open { x, .. }
+        | Placed::Close { x, .. }
+        | Placed::Atomic { x, .. }
+        | Placed::Abs { x, .. } => *x,
+    });
+    let mut stack: Vec<usize> = line.open_at_start.to_vec();
+    let mut closed_here: Vec<usize> = Vec::new();
+    let mut units: Vec<BidiUnit> = Vec::new();
+    for piece in placed.iter() {
+        match *piece {
             Placed::Text {
                 item,
                 start,
@@ -1400,7 +1413,7 @@ fn reorder_line(
             } => {
                 let style = &tree.get(prepared.items[item].box_id).style;
                 let level_at = |i: usize| -> u8 {
-                    if i >= trailing_end && prepared.text.as_bytes().get(i) == Some(&b' ') {
+                    if i >= line.trailing_end && prepared.text.as_bytes().get(i) == Some(&b' ') {
                         base
                     } else {
                         levels.get(i).copied().unwrap_or(base)
@@ -1426,8 +1439,8 @@ fn reorder_line(
                     } else {
                         e.measurer.width(&prepared.text[a..b], style)
                     };
-                    group.push((
-                        Placed::Text {
+                    units.push(BidiUnit {
+                        piece: Placed::Text {
                             item,
                             start: a,
                             end: b,
@@ -1435,22 +1448,122 @@ fn reorder_line(
                             width: w,
                         },
                         level,
-                        w,
-                    ));
+                        width: w,
+                        stack: stack.clone(),
+                    });
                 }
             }
-            Placed::Atomic { item, x } => {
+            Placed::Atomic { item, .. } => {
                 let w = atomics[item].as_ref().map_or(0.0, |a| a.outer.width);
-                let level = group.last().map_or(base, |g| g.1);
-                group.push((Placed::Atomic { item, x }, level, w));
+                let level = units.last().map_or(base, |u| u.level);
+                units.push(BidiUnit {
+                    piece: Placed::Atomic { item, x: 0.0 },
+                    level,
+                    width: w,
+                    stack: stack.clone(),
+                });
             }
-            other => {
-                flush(&mut group, &mut out);
-                out.push(other);
+            Placed::Abs { item, .. } => {
+                let level = units.last().map_or(base, |u| u.level);
+                units.push(BidiUnit {
+                    piece: Placed::Abs { item, x: 0.0 },
+                    level,
+                    width: 0.0,
+                    stack: stack.clone(),
+                });
+            }
+            Placed::Open { item, .. } => stack.push(item),
+            Placed::Close { item, .. } => {
+                let open = prepared_open_of(prepared, item);
+                if let Some(pos) = stack.iter().rposition(|&s| s == open) {
+                    stack.truncate(pos);
+                }
+                closed_here.push(open);
             }
         }
     }
-    flush(&mut group, &mut out);
+    if units.iter().all(|u| u.level == base) && base & 1 == 0 {
+        return;
+    }
+    let unit_levels: Vec<u8> = units.iter().map(|u| u.level).collect();
+    let order = visual_order(&unit_levels);
+    // First and last visual unit of every box.
+    let mut first_seen: Vec<(usize, usize)> = Vec::new();
+    let mut last_seen: Vec<(usize, usize)> = Vec::new();
+    for (pos, &u) in order.iter().enumerate() {
+        for &open in &units[u].stack {
+            if !first_seen.iter().any(|&(o, _)| o == open) {
+                first_seen.push((open, pos));
+            }
+            if let Some(entry) = last_seen.iter_mut().find(|(o, _)| *o == open) {
+                entry.1 = pos;
+            } else {
+                last_seen.push((open, pos));
+            }
+        }
+    }
+    let close_of = |open: usize| -> usize {
+        let id = prepared.items[open].box_id;
+        (open + 1..prepared.items.len())
+            .find(|&i| prepared.items[i].kind == ItemKind::Close && prepared.items[i].box_id == id)
+            .unwrap_or(open)
+    };
+    let edges = |open: usize| inline_edges(e, prepared.items[open].box_id, Some(line.cb_width));
+    let mut out: Vec<Placed> = Vec::with_capacity(placed.len() + 4);
+    let mut current: Vec<usize> = line.open_at_start.to_vec();
+    let mut x = start_x;
+    for (pos, &u) in order.iter().enumerate() {
+        let target = &units[u].stack;
+        let common = current
+            .iter()
+            .zip(target)
+            .take_while(|(a, b)| a == b)
+            .count();
+        while current.len() > common {
+            let open = current.pop().unwrap_or(0);
+            out.push(Placed::Close {
+                item: close_of(open),
+                x,
+            });
+            let last = last_seen.iter().any(|&(o, p)| o == open && p < pos);
+            if last && closed_here.contains(&open) {
+                x += edges(open).1;
+            }
+        }
+        for &open in &target[common..] {
+            out.push(Placed::Open { item: open, x });
+            let first = first_seen.iter().any(|&(o, p)| o == open && p == pos);
+            if first && !line.open_at_start.contains(&open) {
+                x += edges(open).0;
+            }
+            current.push(open);
+        }
+        let mut piece = units[u].piece.clone();
+        match &mut piece {
+            Placed::Text { x: px, .. }
+            | Placed::Atomic { x: px, .. }
+            | Placed::Abs { x: px, .. } => {
+                *px = x;
+            }
+            _ => {}
+        }
+        x += units[u].width;
+        out.push(piece);
+    }
+    // Boxes that end on this line close after the last leaf; boxes continuing to the next
+    // line stay open.
+    while let Some(open) = current.pop() {
+        if closed_here.contains(&open) {
+            out.push(Placed::Close {
+                item: close_of(open),
+                x,
+            });
+            x += edges(open).1;
+        } else {
+            current.push(open);
+            break;
+        }
+    }
     *placed = out;
 }
 

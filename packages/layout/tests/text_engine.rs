@@ -90,3 +90,55 @@ fn rtl_paragraph_puts_first_word_on_the_right() {
     // Right aligned (start is the right edge).
     assert!(first.1 + 30.0 > 199.0, "{fragments:?}");
 }
+
+/// `(x, width)` of every inline box fragment.
+fn inline_boxes(tree: &FragmentTree) -> Vec<(f32, f32)> {
+    tree.fragments()
+        .iter()
+        .filter(|f| matches!(f.fragment.kind, FragmentKind::InlineBox { .. }))
+        .map(|f| (f.rect.x, f.rect.width))
+        .collect()
+}
+
+#[test]
+fn rtl_run_reorders_across_inline_box_boundaries() {
+    // The Hebrew run spans the end of the span: its words reorder across the boundary, so
+    // the word outside the span ("דהו") comes before the one inside it ("אבג").
+    let tree = layout(
+        r#"<div style="font-size:10px;line-height:10px">ab <span>אבג</span> דהו cd</div>"#,
+        300.0,
+    );
+    let fragments = texts(&tree);
+    let inside = fragments.iter().find(|t| t.0.starts_with('א')).unwrap();
+    let outside = fragments.iter().find(|t| t.0.starts_with('ד')).unwrap();
+    assert!(outside.1 < inside.1, "{fragments:?}");
+    // The span's box follows its (moved) text.
+    let boxes = inline_boxes(&tree);
+    assert!(
+        boxes
+            .iter()
+            .any(|&(x, w)| (x - inside.1).abs() < 0.5 && w >= 29.0),
+        "{boxes:?} {fragments:?}"
+    );
+}
+
+#[test]
+fn inline_box_splits_around_reordered_runs() {
+    // The span holds Latin then Hebrew text whose rtl run continues after the span: the
+    // Hebrew word outside the span lands between the span's two parts, so the span is
+    // split into two fragments.
+    let tree = layout(
+        r#"<div style="font-size:10px;line-height:10px">ab <span>cd אבג</span> דהו</div>"#,
+        300.0,
+    );
+    let fragments = texts(&tree);
+    let inside = fragments.iter().find(|t| t.0.starts_with('א')).unwrap();
+    let outside = fragments.iter().find(|t| t.0.starts_with('ד')).unwrap();
+    assert!(outside.1 < inside.1, "{fragments:?}");
+    assert_eq!(
+        inline_boxes(&tree).len(),
+        2,
+        "{:?} {fragments:?}",
+        inline_boxes(&tree)
+    );
+}
