@@ -1,0 +1,106 @@
+//! The network seam: one HTTP exchange, no redirects, cookies or caching (fetch does
+//! those itself so it can apply the spec's checks at every hop).
+
+use std::future::Future;
+use std::time::Duration;
+
+use switchy_url::Url;
+
+use crate::body::Body;
+use crate::error::NetworkError;
+use crate::headers::HeaderList;
+
+/// A request as the transport sends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpRequest {
+    /// The method.
+    pub method: String,
+    /// The URL (`http` or `https`).
+    pub url: Url,
+    /// The header fields (the transport adds `Host`, `Content-Length` and the like).
+    pub headers: HeaderList,
+    /// The body.
+    pub body: Option<Vec<u8>>,
+    /// The deadline for the exchange.
+    pub timeout: Option<Duration>,
+}
+
+/// A response head and body from the transport (content-decoded).
+#[derive(Debug)]
+pub struct HttpResponse {
+    /// The status.
+    pub status: u16,
+    /// The reason phrase.
+    pub status_message: Vec<u8>,
+    /// The header fields.
+    pub headers: HeaderList,
+    /// The body.
+    pub body: Body,
+}
+
+impl HttpResponse {
+    /// A response with a byte body.
+    #[must_use]
+    pub fn new(status: u16, headers: HeaderList, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            status_message: Vec::new(),
+            headers,
+            body: Body::Bytes(body.into()),
+        }
+    }
+}
+
+/// Performs single HTTP exchanges asynchronously.
+pub trait Transport: Send + Sync {
+    /// Send `request` and return the response head (and body).
+    fn send(
+        &self,
+        request: HttpRequest,
+    ) -> impl Future<Output = Result<HttpResponse, NetworkError>> + Send;
+}
+
+/// Performs single HTTP exchanges synchronously.
+pub trait BlockingTransport: Send + Sync {
+    /// Send `request` and return the response.
+    ///
+    /// # Errors
+    ///
+    /// * A [`NetworkError`] when the exchange fails.
+    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, NetworkError>;
+}
+
+/// Adapts a [`BlockingTransport`] to [`Transport`]: its futures are always ready.
+#[derive(Debug, Clone, Default)]
+pub struct Blocking<B>(pub B);
+
+impl<B: BlockingTransport> Transport for Blocking<B> {
+    fn send(
+        &self,
+        request: HttpRequest,
+    ) -> impl Future<Output = Result<HttpResponse, NetworkError>> + Send {
+        std::future::ready(self.0.send_blocking(request))
+    }
+}
+
+impl<T: Transport> Transport for std::sync::Arc<T> {
+    fn send(
+        &self,
+        request: HttpRequest,
+    ) -> impl Future<Output = Result<HttpResponse, NetworkError>> + Send {
+        (**self).send(request)
+    }
+}
+
+/// A transport that refuses everything (for hosts that serve only local schemes).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoNetwork;
+
+impl BlockingTransport for NoNetwork {
+    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, NetworkError> {
+        Err(NetworkError::new(
+            crate::error::NetworkErrorKind::Transport,
+            format!("no network transport for {}", request.url),
+        ))
+    }
+}

@@ -1,0 +1,258 @@
+//! An adapter for page engines: one document's fetches (subresources for an asset
+//! loader, and `fetch()` / XHR for script bindings) with the document as the client.
+//!
+//! `bmux_html`'s `AssetLoader` and `bmux_web_api`'s `WebHost::fetch` can adopt it
+//! without depending on anything else here: see the crate README.
+
+use std::sync::Arc;
+
+use switchy_url::Url;
+
+use crate::blocking::BlockingFetcher;
+use crate::error::{NetworkError, NetworkErrorKind};
+use crate::fetch::FetchConfig;
+use crate::headers::{HeaderList, isomorphic_decode};
+use crate::host::FetchHost;
+use crate::mime::{MimeType, SniffContext, SniffInput, sniff_in_context};
+use crate::request::{CredentialsMode, Destination, FetchClient, Mode, Request};
+use crate::response::{Response, ResponseType};
+use crate::transport::BlockingTransport;
+
+/// A loaded subresource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    /// The final URL (after redirects).
+    pub url: String,
+    /// The status (0 for opaque cross-origin responses).
+    pub status: u16,
+    /// The computed MIME type for the destination (sniffed where the spec sniffs).
+    pub mime_type: Option<MimeType>,
+    /// The body.
+    pub bytes: Vec<u8>,
+}
+
+/// What a script's `fetch()` / XHR receives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptResponse {
+    /// `Response.type`.
+    pub response_type: &'static str,
+    /// `Response.url`.
+    pub url: String,
+    /// `Response.redirected`.
+    pub redirected: bool,
+    /// `Response.status`.
+    pub status: u16,
+    /// `Response.statusText`.
+    pub status_text: String,
+    /// The visible headers in `Headers` iteration order (sorted, combined).
+    pub headers: Vec<(String, String)>,
+    /// The body.
+    pub body: Vec<u8>,
+}
+
+/// A script request: what `new Request(input, init)` resolved to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptRequest {
+    /// The method.
+    pub method: String,
+    /// The URL, resolved against the document base.
+    pub url: String,
+    /// Header pairs from `init.headers`.
+    pub headers: Vec<(String, String)>,
+    /// The body.
+    pub body: Option<Vec<u8>>,
+    /// `mode` (default `cors`).
+    pub mode: Mode,
+    /// `credentials` (default `same-origin`).
+    pub credentials: CredentialsMode,
+    /// `integrity`.
+    pub integrity: String,
+}
+
+impl ScriptRequest {
+    /// A `GET` of `url` with `fetch()`'s defaults.
+    #[must_use]
+    pub fn get(url: &str) -> Self {
+        Self {
+            method: "GET".to_string(),
+            url: url.to_string(),
+            headers: Vec::new(),
+            body: None,
+            mode: Mode::Cors,
+            credentials: CredentialsMode::SameOrigin,
+            integrity: String::new(),
+        }
+    }
+}
+
+/// One document's fetches.
+#[derive(Debug, Clone)]
+pub struct PageFetcher<B> {
+    fetcher: BlockingFetcher<B>,
+    client: FetchClient,
+}
+
+impl<B: BlockingTransport> PageFetcher<B> {
+    /// Fetches for the document at `document_url` (its client), over `transport`.
+    #[must_use]
+    pub fn new(
+        transport: B,
+        host: Arc<dyn FetchHost>,
+        config: FetchConfig,
+        client: FetchClient,
+    ) -> Self {
+        Self {
+            fetcher: BlockingFetcher::new(transport, host, config),
+            client,
+        }
+    }
+
+    /// The document client (its CSP list and referrer policy live here).
+    #[must_use]
+    pub const fn client(&self) -> &FetchClient {
+        &self.client
+    }
+
+    /// The document client, mutably (to add `<meta>` CSP policies, for example).
+    pub const fn client_mut(&mut self) -> &mut FetchClient {
+        &mut self.client
+    }
+
+    /// The fetcher.
+    #[must_use]
+    pub const fn fetcher(&self) -> &BlockingFetcher<B> {
+        &self.fetcher
+    }
+
+    fn resolve(&self, href: &str) -> Result<Url, NetworkError> {
+        Url::parse_with_base(href, Some(&self.client.creation_url))
+            .map_err(|e| NetworkError::new(NetworkErrorKind::BadRequest, format!("{href}: {e:?}")))
+    }
+
+    /// Fetch a subresource as an element would without a `crossorigin` attribute
+    /// (`no-cors`, credentials included), and compute its MIME type for `destination`.
+    ///
+    /// # Errors
+    ///
+    /// * The network error (policy, CSP, mixed content, ORB, transport, ...).
+    pub fn fetch_asset(&self, href: &str, destination: Destination) -> Result<Asset, NetworkError> {
+        let url = self.resolve(href)?;
+        let request = Request::new(url)
+            .with_destination(destination)
+            .with_mode(Mode::NoCors)
+            .with_credentials(CredentialsMode::Include)
+            .with_client(self.client.clone());
+        self.load(request, destination)
+    }
+
+    /// Fetch a subresource with a `crossorigin` attribute (`cors`).
+    ///
+    /// # Errors
+    ///
+    /// * The network error.
+    pub fn fetch_cors_asset(
+        &self,
+        href: &str,
+        destination: Destination,
+        credentials: CredentialsMode,
+    ) -> Result<Asset, NetworkError> {
+        let url = self.resolve(href)?;
+        let request = Request::new(url)
+            .with_destination(destination)
+            .with_mode(Mode::Cors)
+            .with_credentials(credentials)
+            .with_client(self.client.clone());
+        self.load(request, destination)
+    }
+
+    fn load(&self, request: Request, destination: Destination) -> Result<Asset, NetworkError> {
+        let (response, bytes) = self.fetcher.fetch_bytes(request)?;
+        let internal = response.internal_response();
+        let context = match destination {
+            Destination::Image => SniffContext::Image,
+            Destination::Audio | Destination::Video => SniffContext::AudioVideo,
+            Destination::Font => SniffContext::Font,
+            Destination::Style => SniffContext::Style,
+            d if d.is_script_like() => SniffContext::Script,
+            Destination::Track => SniffContext::TextTrack,
+            _ => SniffContext::Browsing,
+        };
+        let mime_type = sniff_in_context(
+            context,
+            &SniffInput::from_headers(&internal.header_list),
+            &bytes,
+        );
+        Ok(Asset {
+            url: internal
+                .url()
+                .map_or_else(String::new, |u| u.as_str().to_string()),
+            status: response.status,
+            mime_type,
+            bytes,
+        })
+    }
+
+    /// Run a script's `fetch()` / XHR request.
+    ///
+    /// # Errors
+    ///
+    /// * The network error (`TypeError: Failed to fetch` in script).
+    pub fn fetch_script(&self, script: &ScriptRequest) -> Result<ScriptResponse, NetworkError> {
+        let url = self.resolve(&script.url)?;
+        let mut request =
+            Request::from_script(url, self.client.clone()).with_method(&script.method);
+        request.mode = script.mode;
+        request.credentials_mode = script.credentials;
+        request.integrity.clone_from(&script.integrity);
+        let mut headers = crate::headers::Headers::new(if script.mode == Mode::NoCors {
+            crate::headers::Guard::RequestNoCors
+        } else {
+            crate::headers::Guard::Request
+        });
+        for (name, value) in &script.headers {
+            headers.append(name, value.as_bytes()).map_err(|e| {
+                NetworkError::new(NetworkErrorKind::BadRequest, format!("{name}: {e:?}"))
+            })?;
+        }
+        request.header_list = headers.into_list();
+        if let Some(body) = &script.body {
+            if matches!(request.method.as_str(), "GET" | "HEAD") {
+                return Err(NetworkError::new(
+                    NetworkErrorKind::BadRequest,
+                    "GET and HEAD requests cannot have a body",
+                ));
+            }
+            request.body = Some(crate::body::Body::Bytes(body.clone()));
+        }
+        let (response, body) = self.fetcher.fetch_bytes(request)?;
+        Ok(script_response(&response, body))
+    }
+}
+
+fn script_response(response: &Response, body: Vec<u8>) -> ScriptResponse {
+    let visible: HeaderList = response
+        .header_list
+        .iter()
+        .map(|(n, v)| (n.to_string(), v.to_vec()))
+        .collect();
+    let headers = visible
+        .sort_and_combine()
+        .into_iter()
+        .map(|(n, v)| (n, isomorphic_decode(&v)))
+        .collect();
+    ScriptResponse {
+        response_type: response.response_type.as_str(),
+        url: if response.response_type == ResponseType::Opaque {
+            String::new()
+        } else {
+            response
+                .url()
+                .map_or_else(String::new, |u| u.without_fragment().to_string())
+        },
+        redirected: response.url_list.len() > 1,
+        status: response.status,
+        status_text: isomorphic_decode(&response.status_message),
+        headers,
+        body,
+    }
+}
