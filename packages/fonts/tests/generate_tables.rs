@@ -1,7 +1,8 @@
-//! Generator for `src/shape/joining_table.rs` from the vendored Unicode data.
+//! Generators for `src/shape/joining_table.rs` and `src/shape/unicode_table.rs` from the
+//! vendored Unicode data.
 //!
 //! Run with `cargo test -p bmux_fonts --test generate_tables -- --ignored` after updating
-//! `data/<version>/DerivedJoiningType.txt`.
+//! `data/<version>/` or `data/ms-use/`.
 
 use std::fmt::Write as _;
 
@@ -81,4 +82,928 @@ fn generate_joining_table() {
     }
     writeln!(out, "];").unwrap();
     std::fs::write(format!("{root}/src/shape/joining_table.rs"), out).unwrap();
+}
+
+// ------------------------------------------------------------------ shaping properties
+
+/// A property file parsed into `code point -> value` (field `field`, 1-based after the code
+/// point column).
+fn parse_property_file(path: &str, field: usize) -> std::collections::BTreeMap<u32, String> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut out = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap();
+        let fields: Vec<&str> = line.split(';').map(str::trim).collect();
+        if fields.len() <= field || fields[0].is_empty() {
+            continue;
+        }
+        let (start, end) = parse_range(fields[0]);
+        for cp in start..=end {
+            out.insert(cp, fields[field].to_owned());
+        }
+    }
+    out
+}
+
+fn parse_range(s: &str) -> (u32, u32) {
+    match s.split_once("..") {
+        Some((a, b)) => (
+            u32::from_str_radix(a.trim(), 16).unwrap(),
+            u32::from_str_radix(b.trim(), 16).unwrap(),
+        ),
+        None => {
+            let v = u32::from_str_radix(s.trim(), 16).unwrap();
+            (v, v)
+        }
+    }
+}
+
+/// Blocks as (start, end, name).
+fn parse_blocks(path: &str) -> Vec<(u32, u32, String)> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap();
+        let Some((range, name)) = line.split_once(';') else {
+            continue;
+        };
+        let (a, b) = parse_range(range);
+        out.push((a, b, name.trim().to_owned()));
+    }
+    out
+}
+
+fn block_of(blocks: &[(u32, u32, String)], cp: u32) -> &str {
+    blocks
+        .iter()
+        .find(|(a, b, _)| (*a..=*b).contains(&cp))
+        .map_or("No_Block", |(_, _, n)| n.as_str())
+}
+
+/// Pack `(code point -> value)` into sorted `start << shift | value` runs covering every code
+/// point (unlisted code points take `default`).
+fn pack_runs(values: &std::collections::BTreeMap<u32, u32>, default: u32, shift: u32) -> Vec<u32> {
+    let mut runs: Vec<u32> = Vec::new();
+    let mut current = u32::MAX;
+    let mut next = 0u32;
+    let push = |start: u32, value: u32, runs: &mut Vec<u32>, current: &mut u32| {
+        if value != *current {
+            runs.push((start << shift) | value);
+            *current = value;
+        }
+    };
+    for (&cp, &value) in values {
+        if cp > next {
+            push(next, default, &mut runs, &mut current);
+        }
+        push(cp, value, &mut runs, &mut current);
+        next = cp + 1;
+    }
+    if next <= 0x10_FFFF {
+        push(next, default, &mut runs, &mut current);
+    }
+    runs
+}
+
+fn write_runs(out: &mut String, doc: &str, name: &str, runs: &[u32]) {
+    writeln!(out, "/// {doc}").unwrap();
+    writeln!(out, "#[rustfmt::skip]").unwrap();
+    writeln!(out, "pub static {name}: [u32; {}] = [", runs.len()).unwrap();
+    for chunk in runs.chunks(8) {
+        let items: Vec<String> = chunk
+            .iter()
+            .map(|v| format!("0x{:04X}_{:04X}", v >> 16, v & 0xFFFF))
+            .collect();
+        writeln!(out, "    {},", items.join(", ")).unwrap();
+    }
+    writeln!(out, "];").unwrap();
+    writeln!(out).unwrap();
+}
+
+const GENERAL_CATEGORIES: [&str; 30] = [
+    "Cc", "Cf", "Cn", "Co", "Cs", "Ll", "Lm", "Lo", "Lt", "Lu", "Mc", "Me", "Mn", "Nd", "Nl", "No",
+    "Pc", "Pd", "Pe", "Pf", "Pi", "Po", "Ps", "Sc", "Sk", "Sm", "So", "Zl", "Zp", "Zs",
+];
+
+/// Indic categories, numbered as in `src/shape/indic.rs` (`HarfBuzz`'s numbering).
+fn indic_category_value(name: &str) -> u32 {
+    match name {
+        "X" => 0,
+        "C" => 1,
+        "V" => 2,
+        "N" => 3,
+        "H" => 4,
+        "ZWNJ" => 5,
+        "ZWJ" => 6,
+        "M" => 7,
+        "SM" => 8,
+        "A" | "VD" => 9,
+        "PLACEHOLDER" => 10,
+        "DOTTEDCIRCLE" => 11,
+        "RS" => 12,
+        "MPst" => 13,
+        "Repha" => 14,
+        "Ra" => 15,
+        "CM" => 16,
+        "Symbol" => 17,
+        "CS" => 18,
+        "VAbv" => 20,
+        "VBlw" => 21,
+        "VPre" => 22,
+        "VPst" => 23,
+        "Robatic" => 25,
+        "Xgroup" => 26,
+        "Ygroup" => 27,
+        "As" => 32,
+        "MH" => 35,
+        "MR" => 36,
+        "MW" => 37,
+        "MY" => 38,
+        "PT" => 39,
+        "VS" => 40,
+        "ML" => 41,
+        "SMPst" => 57,
+        "IV" => 2,
+        "DB" => 3,
+        "GB" => 10,
+        _ => panic!("unknown indic category {name}"),
+    }
+}
+
+fn indic_position_value(name: &str) -> u32 {
+    match name {
+        "START" => 0,
+        "RA_TO_BECOME_REPH" => 1,
+        "PRE_M" => 2,
+        "PRE_C" => 3,
+        "BASE_C" => 4,
+        "AFTER_MAIN" => 5,
+        "ABOVE_C" => 6,
+        "BEFORE_SUB" => 7,
+        "BELOW_C" => 8,
+        "AFTER_SUB" => 9,
+        "BEFORE_POST" => 10,
+        "POST_C" => 11,
+        "AFTER_POST" => 12,
+        "SMVD" => 13,
+        "END" => 14,
+        _ => panic!("unknown indic position {name}"),
+    }
+}
+
+fn indic_category_map(isc: &str) -> &'static str {
+    match isc {
+        "Other" | "Consonant_Prefixed" | "Modifying_Letter" | "Tone_Letter" => "X",
+        "Avagraha" => "Symbol",
+        "Bindu" | "Gemination_Mark" | "Syllable_Modifier" | "Visarga" => "SM",
+        "Brahmi_Joining_Number" | "Consonant_Placeholder" | "Number" | "Number_Joiner" => {
+            "PLACEHOLDER"
+        }
+        "Cantillation_Mark" => "A",
+        "Consonant"
+        | "Consonant_Dead"
+        | "Consonant_Head_Letter"
+        | "Consonant_Initial_Postfixed" => "C",
+        "Consonant_Final"
+        | "Consonant_Medial"
+        | "Consonant_Subjoined"
+        | "Consonant_Succeeding_Repha" => "CM",
+        "Consonant_Killer" | "Pure_Killer" | "Vowel_Dependent" => "M",
+        "Consonant_Preceding_Repha" => "Repha",
+        "Consonant_With_Stacker" => "CS",
+        "Invisible_Stacker" | "Virama" => "H",
+        "Joiner" => "ZWJ",
+        "Non_Joiner" => "ZWNJ",
+        "Nukta" | "Tone_Mark" => "N",
+        "Register_Shifter" => "RS",
+        "Vowel" | "Vowel_Independent" => "V",
+        _ => panic!("unmapped Indic_Syllabic_Category {isc}"),
+    }
+}
+
+fn indic_position_map(ipc: &str) -> &'static str {
+    match ipc {
+        "Not_Applicable" => "END",
+        "Left" => "PRE_C",
+        "Top" | "Top_And_Left" => "ABOVE_C",
+        "Bottom" | "Top_And_Bottom" | "Top_And_Bottom_And_Left" => "BELOW_C",
+        "Right"
+        | "Bottom_And_Right"
+        | "Left_And_Right"
+        | "Top_And_Bottom_And_Right"
+        | "Top_And_Left_And_Right"
+        | "Top_And_Right" => "POST_C",
+        "Overstruck" => "AFTER_MAIN",
+        "Visual_order_left" | "Visual_Order_Left" => "PRE_M",
+        _ => panic!("unmapped Indic_Positional_Category {ipc}"),
+    }
+}
+
+fn indic_category_overrides() -> Vec<(u32, &'static str)> {
+    let mut v: Vec<(u32, &'static str)> = (0xFE00..=0xFE0F).map(|c| (c, "VS")).collect();
+    v.extend([
+        (0x2015, "PLACEHOLDER"),
+        (0x2022, "PLACEHOLDER"),
+        (0x25FB, "PLACEHOLDER"),
+        (0x25FC, "PLACEHOLDER"),
+        (0x25FD, "PLACEHOLDER"),
+        (0x25FE, "PLACEHOLDER"),
+        (0x0930, "Ra"),
+        (0x09B0, "Ra"),
+        (0x09F0, "Ra"),
+        (0x0A30, "Ra"),
+        (0x0AB0, "Ra"),
+        (0x0B30, "Ra"),
+        (0x0BB0, "Ra"),
+        (0x0C30, "Ra"),
+        (0x0CB0, "Ra"),
+        (0x0D30, "Ra"),
+        (0x0953, "SM"),
+        (0x0954, "SM"),
+        (0x0A40, "MPst"),
+        (0x0A72, "C"),
+        (0x0A73, "C"),
+        (0x1CF5, "C"),
+        (0x1CF6, "C"),
+    ]);
+    v.extend((0x1CE2..=0x1CE8).map(|c| (c, "A")));
+    v.push((0x1CED, "A"));
+    v.extend((0xA8F2..=0xA8F7).map(|c| (c, "Symbol")));
+    v.extend((0x1CE9..=0x1CEC).map(|c| (c, "Symbol")));
+    v.extend((0x1CEE..=0x1CF1).map(|c| (c, "Symbol")));
+    v.extend([
+        (0x0A51, "M"),
+        (0x11301, "SM"),
+        (0x11302, "SM"),
+        (0x11303, "SM"),
+        (0x1133B, "N"),
+        (0x1133C, "N"),
+        (0x0AFB, "N"),
+        (0x0B55, "N"),
+        (0x09FC, "PLACEHOLDER"),
+        (0x0C80, "PLACEHOLDER"),
+        (0x0D04, "PLACEHOLDER"),
+        (0x25CC, "DOTTEDCIRCLE"),
+        // Khmer
+        (0x179A, "Ra"),
+        (0x17CC, "Robatic"),
+        (0x17C9, "Robatic"),
+        (0x17CA, "Robatic"),
+        (0x17C6, "Xgroup"),
+        (0x17CB, "Xgroup"),
+        (0x17CD, "Xgroup"),
+        (0x17CE, "Xgroup"),
+        (0x17CF, "Xgroup"),
+        (0x17D0, "Xgroup"),
+        (0x17D1, "Xgroup"),
+        (0x17C7, "Ygroup"),
+        (0x17C8, "Ygroup"),
+        (0x17DD, "Ygroup"),
+        (0x17D3, "Ygroup"),
+        (0x17D9, "PLACEHOLDER"),
+        // Myanmar
+        (0x104E, "C"),
+        (0x1004, "Ra"),
+        (0x101B, "Ra"),
+        (0x105A, "Ra"),
+        (0x1032, "A"),
+        (0x1036, "A"),
+        (0x103A, "As"),
+        (0x103E, "MH"),
+        (0x1060, "ML"),
+        (0x103C, "MR"),
+        (0x103D, "MW"),
+        (0x1082, "MW"),
+        (0x103B, "MY"),
+        (0x105E, "MY"),
+        (0x105F, "MY"),
+        (0x1063, "PT"),
+        (0x1064, "PT"),
+        (0x1069, "PT"),
+        (0x106A, "PT"),
+        (0x106B, "PT"),
+        (0x106C, "PT"),
+        (0x106D, "PT"),
+        (0xAA7B, "PT"),
+        (0x1038, "SM"),
+        (0x1087, "SM"),
+        (0x1088, "SM"),
+        (0x1089, "SM"),
+        (0x108A, "SM"),
+        (0x108B, "SM"),
+        (0x108C, "SM"),
+        (0x108D, "SM"),
+        (0x108F, "SM"),
+        (0x109A, "SM"),
+        (0x109B, "SM"),
+        (0x109C, "SM"),
+        (0x104A, "PLACEHOLDER"),
+    ]);
+    v
+}
+
+fn matra_position(cp: u32, pos: &str, block: &str) -> &'static str {
+    match pos {
+        "PRE_C" => "PRE_M",
+        "POST_C" => match block {
+            "Devanagari" => "AFTER_SUB",
+            "Bengali" | "Gurmukhi" | "Gujarati" | "Oriya" | "Tamil" | "Malayalam" => "AFTER_POST",
+            "Telugu" if cp <= 0x0C42 => "BEFORE_SUB",
+            "Kannada" if !(0x0CC3..=0x0CD6).contains(&cp) => "BEFORE_SUB",
+            _ => "AFTER_SUB",
+        },
+        "ABOVE_C" => match block {
+            "Gurmukhi" => "AFTER_POST",
+            "Oriya" => "AFTER_MAIN",
+            "Telugu" | "Kannada" => "BEFORE_SUB",
+            _ => "AFTER_SUB",
+        },
+        "BELOW_C" => match block {
+            "Gurmukhi" | "Gujarati" | "Tamil" | "Malayalam" => "AFTER_POST",
+            "Telugu" | "Kannada" => "BEFORE_SUB",
+            _ => "AFTER_SUB",
+        },
+        _ => panic!("matra {cp:04X} with position {pos}"),
+    }
+}
+
+fn position_to_category(pos: &str) -> &'static str {
+    match pos {
+        "PRE_C" => "VPre",
+        "ABOVE_C" => "VAbv",
+        "BELOW_C" => "VBlw",
+        "POST_C" => "VPst",
+        _ => panic!("no category for position {pos}"),
+    }
+}
+
+/// `gen-indic-table.py`: Indic / Khmer / Myanmar category and position per code point.
+fn indic_table(root: &str) -> std::collections::BTreeMap<u32, u32> {
+    let data = format!("{root}/data/{VERSION}");
+    let isc = parse_property_file(&format!("{data}/IndicSyllabicCategory.txt"), 1);
+    let ipc = parse_property_file(&format!("{data}/IndicPositionalCategory.txt"), 1);
+    let blocks = parse_blocks(&format!("{data}/Blocks.txt"));
+    let allowed_blocks = [
+        "Basic Latin",
+        "Latin-1 Supplement",
+        "Devanagari",
+        "Bengali",
+        "Gurmukhi",
+        "Gujarati",
+        "Oriya",
+        "Tamil",
+        "Telugu",
+        "Kannada",
+        "Malayalam",
+        "Myanmar",
+        "Khmer",
+        "Vedic Extensions",
+        "General Punctuation",
+        "Superscripts and Subscripts",
+        "Devanagari Extended",
+        "Myanmar Extended-B",
+        "Myanmar Extended-A",
+        "Myanmar Extended-C",
+    ];
+    let allowed_singles = [0x00A0, 0x25CC];
+    // (category, position, block) with category / position already mapped.
+    let mut data: std::collections::BTreeMap<u32, (String, String, String)> =
+        std::collections::BTreeMap::new();
+    let cps: std::collections::BTreeSet<u32> = isc.keys().chain(ipc.keys()).copied().collect();
+    for cp in cps {
+        let block = block_of(&blocks, cp).to_owned();
+        if !allowed_singles.contains(&cp) && !allowed_blocks.contains(&block.as_str()) {
+            continue;
+        }
+        let c = isc.get(&cp).map_or("Other", String::as_str);
+        let p = ipc.get(&cp).map_or("Not_Applicable", String::as_str);
+        let mut cat = indic_category_map(c).to_owned();
+        if cat == "SM" && p == "Not_Applicable" {
+            cat = "SMPst".to_owned();
+        }
+        data.insert(cp, (cat, indic_position_map(p).to_owned(), block));
+    }
+    for (cp, cat) in indic_category_overrides() {
+        let pos = data.get(&cp).map_or("END".to_owned(), |d| d.1.clone());
+        data.insert(cp, (cat.to_owned(), pos, block_of(&blocks, cp).to_owned()));
+    }
+    let positioned = ["CM", "SM", "RS", "H", "M", "MPst"];
+    for d in data.values_mut() {
+        if !positioned.contains(&d.0.as_str()) {
+            d.1 = "END".to_owned();
+        }
+    }
+    let consonants = ["C", "CS", "Ra", "CM", "V", "PLACEHOLDER", "DOTTEDCIRCLE"];
+    let matras = ["M", "MPst"];
+    let smvd = ["SM", "SMPst", "VD", "A", "Symbol"];
+    for (&cp, d) in &mut data {
+        if consonants.contains(&d.0.as_str()) {
+            d.1 = "BASE_C".to_owned();
+        } else if matras.contains(&d.0.as_str()) {
+            if d.2.starts_with("Khmer") || d.2.starts_with("Myanmar") {
+                d.0 = position_to_category(&d.1).to_owned();
+            } else {
+                d.1 = matra_position(cp, &d.1, &d.2).to_owned();
+            }
+        } else if smvd.contains(&d.0.as_str()) {
+            d.1 = "SMVD".to_owned();
+        }
+    }
+    for (cp, pos) in [(0x0A51, "BELOW_C"), (0x0B01, "BEFORE_SUB")] {
+        let entry = data.get_mut(&cp).unwrap();
+        entry.1 = pos.to_owned();
+    }
+    data.into_iter()
+        .map(|(cp, (c, p, _))| {
+            (
+                cp,
+                (indic_position_value(&p) << 6) | indic_category_value(&c),
+            )
+        })
+        .collect()
+}
+
+fn use_category_value(name: &str) -> u32 {
+    match name {
+        "O" => 0,
+        "B" => 1,
+        "N" => 4,
+        "GB" => 5,
+        "CGJ" => 6,
+        "SUB" => 11,
+        "H" => 12,
+        "HN" => 13,
+        "ZWNJ" => 14,
+        "WJ" => 16,
+        "R" => 18,
+        "VPre" => 22,
+        "VMPre" => 23,
+        "FAbv" => 24,
+        "FBlw" => 25,
+        "FPst" => 26,
+        "MAbv" => 27,
+        "MBlw" => 28,
+        "MPst" => 29,
+        "MPre" => 30,
+        "CMAbv" => 31,
+        "CMBlw" => 32,
+        "VAbv" => 33,
+        "VBlw" => 34,
+        "VPst" => 35,
+        "VMAbv" => 37,
+        "VMBlw" => 38,
+        "VMPst" => 39,
+        "SMAbv" => 41,
+        "SMBlw" => 42,
+        "CS" => 43,
+        "IS" => 44,
+        "FMAbv" => 45,
+        "FMBlw" => 46,
+        "FMPst" => 47,
+        "Sk" => 48,
+        "G" => 49,
+        "J" => 50,
+        "SB" => 51,
+        "SE" => 52,
+        "HVM" => 53,
+        "HM" => 54,
+        "HR" => 55,
+        "RK" => 56,
+        _ => panic!("unknown USE category {name}"),
+    }
+}
+
+/// One code point's inputs to the USE category derivation.
+struct UseInput<'a> {
+    u: u32,
+    isc: &'a str,
+    ipc: &'a str,
+    jt: &'a str,
+    di: bool,
+    gc: &'a str,
+}
+
+/// `gen-use-table.py`'s `map_to_use`.
+#[allow(clippy::too_many_lines)]
+fn use_category(x: &UseInput<'_>) -> String {
+    let UseInput {
+        u, ipc, jt, di, gc, ..
+    } = *x;
+    let mut isc = x.isc;
+    if (0x1CE2..=0x1CE8).contains(&u) {
+        isc = "Cantillation_Mark";
+    }
+    if (0x0F18..=0x0F19).contains(&u) || (0x0F3E..=0x0F3F).contains(&u) {
+        isc = "Vowel_Dependent";
+    }
+    if u == 0x1CED {
+        isc = "Tone_Mark";
+    }
+    let is_mark = matches!(gc, "Mc" | "Me" | "Mn");
+    let is_base = matches!(
+        isc,
+        "Number" | "Consonant" | "Consonant_Head_Letter" | "Tone_Letter" | "Vowel_Independent"
+    ) || (matches!(jt, "C" | "D" | "L" | "R") && isc != "Joiner")
+        || (gc == "Lo"
+            && matches!(
+                isc,
+                "Avagraha"
+                    | "Bindu"
+                    | "Consonant_Final"
+                    | "Consonant_Medial"
+                    | "Consonant_Subjoined"
+                    | "Vowel"
+                    | "Vowel_Dependent"
+            ));
+    let is_base_other = isc == "Consonant_Placeholder"
+        || [0x2015, 0x2022, 0x25FB, 0x25FC, 0x25FD, 0x25FE].contains(&u);
+    let is_cgj = isc == "Joiner" || (di && is_mark);
+    let is_sakot = u == 0x1A60;
+    let is_hvm = u == 0x0DCA;
+    let is_sym_mod = isc == "Symbol_Modifier";
+    let is_word_joiner = (di
+        && ![
+            0x115F, 0x1160, 0x3164, 0xFFA0, 0x1BCA0, 0x1BCA1, 0x1BCA2, 0x1BCA3,
+        ]
+        .contains(&u)
+        && isc == "Other"
+        && !is_cgj)
+        || gc == "Cn";
+    let mut matches: Vec<&str> = Vec::new();
+    let mut test = |name: &'static str, ok: bool| {
+        if ok {
+            matches.push(name);
+        }
+    };
+    test("B", is_base);
+    test("N", isc == "Brahmi_Joining_Number");
+    test("GB", is_base_other);
+    test("CGJ", is_cgj);
+    test(
+        "F",
+        (isc == "Consonant_Final" && gc != "Lo") || isc == "Consonant_Succeeding_Repha",
+    );
+    test("FM", isc == "Syllable_Modifier");
+    test(
+        "M",
+        (isc == "Consonant_Medial" && gc != "Lo") || isc == "Consonant_Initial_Postfixed",
+    );
+    test(
+        "CM",
+        matches!(isc, "Nukta" | "Gemination_Mark" | "Consonant_Killer"),
+    );
+    test("SUB", isc == "Consonant_Subjoined" && gc != "Lo");
+    test("CS", isc == "Consonant_With_Stacker");
+    test("H", isc == "Virama" && !is_hvm);
+    test("HVM", is_hvm);
+    test("HN", isc == "Number_Joiner");
+    test("IS", isc == "Invisible_Stacker" && !is_sakot);
+    test("G", isc == "Hieroglyph");
+    test("HM", isc == "Hieroglyph_Modifier");
+    test("HR", isc == "Hieroglyph_Mirror");
+    test("J", isc == "Hieroglyph_Joiner");
+    test(
+        "SB",
+        matches!(isc, "Hieroglyph_Mark_Begin" | "Hieroglyph_Segment_Begin"),
+    );
+    test(
+        "SE",
+        matches!(isc, "Hieroglyph_Mark_End" | "Hieroglyph_Segment_End"),
+    );
+    test("ZWNJ", isc == "Non_Joiner");
+    test(
+        "O",
+        (gc == "Po"
+            || matches!(
+                isc,
+                "Consonant_Dead" | "Joiner" | "Modifying_Letter" | "Other"
+            ))
+            && !is_base
+            && !is_base_other
+            && !is_cgj
+            && !is_sym_mod
+            && !is_word_joiner,
+    );
+    test("RK", isc == "Reordering_Killer");
+    test(
+        "R",
+        matches!(isc, "Consonant_Preceding_Repha" | "Consonant_Prefixed"),
+    );
+    test("Sk", is_sakot);
+    test("SM", is_sym_mod);
+    test(
+        "V",
+        isc == "Pure_Killer" || (gc != "Lo" && matches!(isc, "Vowel" | "Vowel_Dependent")),
+    );
+    test(
+        "VM",
+        matches!(
+            isc,
+            "Tone_Mark" | "Cantillation_Mark" | "Register_Shifter" | "Visarga"
+        ) || (gc != "Lo" && isc == "Bindu"),
+    );
+    test("WJ", is_word_joiner);
+    assert!(
+        matches.len() == 1,
+        "{u:04X} {isc} {ipc} {jt} {di} {gc}: {matches:?}"
+    );
+    let category = matches[0];
+    let ipc = if [0x11302, 0x11303, 0x114C1].contains(&u) {
+        "Top"
+    } else {
+        ipc
+    };
+    let positions: &[(&str, &[&str])] = match category {
+        "F" => &[("Abv", &["Top"]), ("Blw", &["Bottom"]), ("Pst", &["Right"])],
+        "M" => &[
+            ("Abv", &["Top"]),
+            ("Blw", &["Bottom", "Bottom_And_Left", "Bottom_And_Right"]),
+            ("Pst", &["Right"]),
+            ("Pre", &["Left", "Top_And_Bottom_And_Left"]),
+        ],
+        "CM" => &[("Abv", &["Top"]), ("Blw", &["Bottom", "Overstruck"])],
+        "V" => &[
+            (
+                "Abv",
+                &[
+                    "Top",
+                    "Top_And_Bottom",
+                    "Top_And_Bottom_And_Right",
+                    "Top_And_Right",
+                ],
+            ),
+            ("Blw", &["Bottom", "Overstruck", "Bottom_And_Right"]),
+            ("Pst", &["Right"]),
+            (
+                "Pre",
+                &[
+                    "Left",
+                    "Top_And_Left",
+                    "Top_And_Left_And_Right",
+                    "Left_And_Right",
+                ],
+            ),
+        ],
+        "VM" => &[
+            ("Abv", &["Top"]),
+            ("Blw", &["Bottom", "Overstruck"]),
+            ("Pst", &["Right"]),
+            ("Pre", &["Left"]),
+        ],
+        "SM" => &[("Abv", &["Top"]), ("Blw", &["Bottom"])],
+        "FM" => &[
+            ("Abv", &["Top"]),
+            ("Blw", &["Bottom"]),
+            ("Pst", &["Not_Applicable"]),
+        ],
+        _ => &[],
+    };
+    if positions.is_empty() {
+        return category.to_owned();
+    }
+    let found: Vec<&str> = positions
+        .iter()
+        .filter(|(_, v)| v.contains(&ipc))
+        .map(|(k, _)| *k)
+        .collect();
+    assert!(
+        found.len() == 1,
+        "{u:04X} {category} position {ipc}: {found:?}"
+    );
+    format!("{category}{}", found[0])
+}
+
+/// `gen-use-table.py`: USE category per code point.
+fn use_table(root: &str) -> std::collections::BTreeMap<u32, u32> {
+    let data = format!("{root}/data/{VERSION}");
+    let text_data = format!("{root}/../text/data/{VERSION}");
+    let mut isc = parse_property_file(&format!("{data}/IndicSyllabicCategory.txt"), 1);
+    let mut ipc = parse_property_file(&format!("{data}/IndicPositionalCategory.txt"), 1);
+    let jt = parse_property_file(&format!("{data}/DerivedJoiningType.txt"), 1);
+    let dcp = parse_property_file(&format!("{text_data}/DerivedCoreProperties.txt"), 1);
+    let gc = parse_property_file(&format!("{text_data}/DerivedGeneralCategory.txt"), 1);
+    let scripts = parse_property_file(&format!("{text_data}/Scripts.txt"), 1);
+    for (cp, v) in parse_property_file(
+        &format!("{root}/data/ms-use/IndicSyllabicCategory-Additional.txt"),
+        1,
+    ) {
+        let v = if v == "Consonant_Final_Modifier" {
+            "Syllable_Modifier".to_owned()
+        } else {
+            v
+        };
+        isc.insert(cp, v);
+    }
+    for (cp, v) in parse_property_file(
+        &format!("{root}/data/ms-use/IndicPositionalCategory-Additional.txt"),
+        1,
+    ) {
+        let v = if v == "NA" {
+            "Not_Applicable".to_owned()
+        } else {
+            v
+        };
+        ipc.insert(cp, v);
+    }
+    let di = |cp: u32| {
+        dcp.get(&cp)
+            .is_some_and(|v| v == "Default_Ignorable_Code_Point")
+    };
+    // `ArabicShaping.txt` lists only non-transparent joining types explicitly; the derived
+    // file adds `T` for every mark, which the derivation never looks at.
+    let joining = |cp: u32| jt.get(&cp).map_or("X", String::as_str);
+    let disabled = ["Arabic", "Lao", "Samaritan", "Syriac", "Thai"];
+    let mut cps: std::collections::BTreeSet<u32> = isc.keys().chain(ipc.keys()).copied().collect();
+    cps.extend(jt.iter().filter(|(_, v)| *v != "T").map(|(k, _)| *k));
+    cps.extend(
+        dcp.iter()
+            .filter(|(_, v)| *v == "Default_Ignorable_Code_Point")
+            .map(|(k, _)| *k),
+    );
+    let mut out = std::collections::BTreeMap::new();
+    for cp in cps {
+        if scripts
+            .get(&cp)
+            .is_some_and(|s| disabled.contains(&s.as_str()))
+        {
+            continue;
+        }
+        let input = UseInput {
+            u: cp,
+            isc: isc.get(&cp).map_or("Other", String::as_str),
+            ipc: ipc.get(&cp).map_or("Not_Applicable", String::as_str),
+            jt: joining(cp),
+            di: di(cp),
+            gc: gc.get(&cp).map_or("Cn", String::as_str),
+        };
+        let value = use_category_value(&use_category(&input));
+        if value != 0 {
+            out.insert(cp, value);
+        }
+    }
+    out
+}
+
+/// `gen-vowel-constraints.py`: prohibited vowel sequences per script, keeping only the
+/// shortest of sequences that prefix one another.
+fn vowel_constraints(root: &str) -> Vec<(String, Vec<u32>)> {
+    let text_data = format!("{root}/../text/data/{VERSION}");
+    let scripts = parse_property_file(&format!("{text_data}/Scripts.txt"), 1);
+    let aliases = std::fs::read_to_string(format!("{text_data}/PropertyValueAliases.txt")).unwrap();
+    let code_of = |name: &str| -> String {
+        aliases
+            .lines()
+            .filter(|l| l.starts_with("sc "))
+            .find_map(|l| {
+                let f: Vec<&str> = l.split(';').map(str::trim).collect();
+                (f.get(2) == Some(&name)).then(|| f[1].to_owned())
+            })
+            .unwrap_or_else(|| panic!("no script code for {name}"))
+    };
+    let text =
+        std::fs::read_to_string(format!("{root}/data/ms-use/IndicShapingInvalidCluster.txt"))
+            .unwrap();
+    let mut seqs: Vec<Vec<u32>> = Vec::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap();
+        let Some((cps, _)) = line.split_once(';') else {
+            continue;
+        };
+        let seq: Vec<u32> = cps
+            .split_whitespace()
+            .map(|c| u32::from_str_radix(c, 16).unwrap())
+            .collect();
+        if !seq.is_empty() {
+            seqs.push(seq);
+        }
+    }
+    let mut kept: Vec<Vec<u32>> = Vec::new();
+    for s in &seqs {
+        if seqs.iter().any(|o| o.len() < s.len() && s.starts_with(o)) || kept.contains(s) {
+            continue;
+        }
+        kept.push(s.clone());
+    }
+    let mut out: Vec<(String, Vec<u32>)> = kept
+        .into_iter()
+        .map(|s| (code_of(&scripts[&s[0]]), s))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+#[ignore = "regenerates src/shape/unicode_table.rs"]
+fn generate_shaping_tables() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let text_data = format!("{root}/../text/data/{VERSION}");
+    let mut out = String::new();
+    writeln!(
+        out,
+        "//! Unicode {VERSION} shaping properties, generated by `tests/generate_tables.rs` from"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "//! `data/{VERSION}/` (`IndicSyllabicCategory.txt`, `IndicPositionalCategory.txt`,"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "//! `Blocks.txt`, `DerivedJoiningType.txt`), `data/ms-use/` and `bmux_text`'s"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "//! `data/{VERSION}/` (`DerivedGeneralCategory.txt`, `UnicodeData.txt`,"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "//! `DerivedCoreProperties.txt`, `Scripts.txt`, `PropertyValueAliases.txt`). Do not edit."
+    )
+    .unwrap();
+    writeln!(out, "//!").unwrap();
+    writeln!(
+        out,
+        "//! Each table is a sorted run list: `start << shift | value`, a run lasting until the"
+    )
+    .unwrap();
+    writeln!(out, "//! next entry's start.").unwrap();
+    writeln!(out).unwrap();
+
+    // General category.
+    let gc = parse_property_file(&format!("{text_data}/DerivedGeneralCategory.txt"), 1);
+    let gc_values: std::collections::BTreeMap<u32, u32> = gc
+        .iter()
+        .map(|(&cp, v)| {
+            let index = GENERAL_CATEGORIES
+                .iter()
+                .position(|g| g == v)
+                .unwrap_or_else(|| panic!("unknown general category {v}"));
+            (cp, u32::try_from(index).unwrap())
+        })
+        .collect();
+    write_runs(
+        &mut out,
+        "General category runs (`start << 5 | category`, `HarfBuzz` numbering).",
+        "GENERAL_CATEGORY",
+        &pack_runs(&gc_values, 2, 5),
+    );
+
+    // Canonical combining class.
+    let unicode_data = std::fs::read_to_string(format!("{text_data}/UnicodeData.txt")).unwrap();
+    let mut ccc = std::collections::BTreeMap::new();
+    for line in unicode_data.lines() {
+        let f: Vec<&str> = line.split(';').collect();
+        let class: u32 = f[3].parse().unwrap();
+        if class != 0 {
+            ccc.insert(u32::from_str_radix(f[0], 16).unwrap(), class);
+        }
+    }
+    write_runs(
+        &mut out,
+        "Canonical combining class runs (`start << 8 | class`).",
+        "COMBINING_CLASS",
+        &pack_runs(&ccc, 0, 8),
+    );
+
+    // Indic / Khmer / Myanmar categories and positions.
+    let indic_default = (indic_position_value("END") << 6) | indic_category_value("X");
+    write_runs(
+        &mut out,
+        "Indic, Khmer and Myanmar runs (`start << 10 | position << 6 | category`).",
+        "INDIC",
+        &pack_runs(&indic_table(root), indic_default, 10),
+    );
+
+    // USE categories.
+    write_runs(
+        &mut out,
+        "Universal Shaping Engine category runs (`start << 6 | category`).",
+        "USE",
+        &pack_runs(&use_table(root), 0, 6),
+    );
+
+    // Vowel constraints.
+    let constraints = vowel_constraints(root);
+    writeln!(
+        out,
+        "/// Prohibited vowel sequences (script, sequence); a dotted circle goes before the last"
+    )
+    .unwrap();
+    writeln!(out, "/// code point.").unwrap();
+    writeln!(out, "#[rustfmt::skip]").unwrap();
+    writeln!(
+        out,
+        "pub static VOWEL_CONSTRAINTS: [([u8; 4], &[u32]); {}] = [",
+        constraints.len()
+    )
+    .unwrap();
+    for (script, seq) in constraints {
+        let items: Vec<String> = seq.iter().map(|c| format!("0x{c:04X}")).collect();
+        writeln!(out, "    (*b\"{script}\", &[{}]),", items.join(", ")).unwrap();
+    }
+    writeln!(out, "];").unwrap();
+    std::fs::write(format!("{root}/src/shape/unicode_table.rs"), out).unwrap();
 }

@@ -35,7 +35,7 @@ pub mod woff;
 #[cfg(feature = "woff2")]
 pub mod woff2;
 
-pub use face::{Face, FontMetrics, OutlineFormat};
+pub use face::{Face, FontMetrics, GlyphExtents, OutlineFormat};
 pub use outline::{OutlineSink, Path, PathCommand, Point, Transform};
 pub use raster::{FillRule, Mask};
 pub use reader::Tag;

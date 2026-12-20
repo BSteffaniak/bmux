@@ -1,8 +1,9 @@
 //! Shape text and print glyphs in `hb-shape --no-glyph-names` format, for comparison
-//! against HarfBuzz: `shape FONT TEXT [SCRIPT] [LANG] [FEATURES...]`.
+//! against HarfBuzz: `shape FONT TEXT [SCRIPT] [LANG] [FEATURES...]` (`DIRECTION=ttb` for
+//! vertical text).
 
 use bmux_fonts::Face;
-use bmux_fonts::shape::{Feature, Language, Script, shape};
+use bmux_fonts::shape::{Direction, Feature, Language, Script, ShapeOptions, shape_with};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -38,7 +39,20 @@ fn main() {
             Feature::parse_css(&format!("\"{tag}\" {value}"))
         })
         .collect();
-    let glyphs = shape(&args[2], script, language, &features, &face);
+    let direction = match std::env::var("DIRECTION").as_deref() {
+        Ok("ttb") => Direction::Ttb,
+        Ok("rtl") => Direction::Rtl,
+        Ok("ltr") => Direction::Ltr,
+        _ if script.is_rtl() => Direction::Rtl,
+        _ => Direction::Ltr,
+    };
+    let options = ShapeOptions {
+        direction,
+        language,
+        features: &features,
+        ..ShapeOptions::default()
+    };
+    let glyphs = shape_with(&args[2], script, &options, &face);
     let parts: Vec<String> = glyphs
         .iter()
         .map(|g| {

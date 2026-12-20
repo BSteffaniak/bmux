@@ -2,7 +2,7 @@
 //! so corrupted fonts degrade to missing data instead of panics.
 
 /// A four-byte OpenType table or feature tag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Tag(pub [u8; 4]);
 
 impl Tag {

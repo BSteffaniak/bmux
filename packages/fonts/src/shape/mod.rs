@@ -19,29 +19,47 @@
 //! right-to-left scripts come back reversed, with clusters descending. `cluster` is the
 //! UTF-8 byte offset of the first character the glyph came from.
 //!
-//! Supported: the default shaping model (Latin, Cyrillic, Greek, CJK, and every script
-//! without a complex shaper), Arabic-style joining (Arabic, Syriac, N'Ko, Mongolian and
-//! other joining scripts) with `isol` / `fina` / `medi` / `init` / `rlig` / `calt` stages,
-//! all `GSUB` lookup types (single, multiple, alternate, ligature, context, chained
-//! context, extension, reverse chaining) and all `GPOS` lookup types (single, pair,
-//! cursive, mark-to-base, mark-to-ligature, mark-to-mark, context, chained context,
-//! extension), lookup flags and mark filtering sets, feature variations, device-table
-//! variation deltas, `kern` table fallback, Unicode variation sequences, and mirroring
-//! for right-to-left text.
+//! Shaping models (selected per script and the font's chosen script tag, as `HarfBuzz`
+//! does): the default model; Arabic-style joining (Arabic, Syriac with Alaph `fin2` /
+//! `fin3` / `med2`, and other joining scripts); Indic (Devanagari, Bengali, Gurmukhi,
+//! Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam; old and new script tags); Khmer;
+//! Myanmar; the Universal Shaping Engine (Balinese, Javanese, Tibetan, Sinhala and the
+//! other scripts it covers, and `*3` Indic tags); Hangul jamo composition; Hebrew; Thai
+//! and Lao. All `GSUB` (1-8) and `GPOS` (1-9) lookup types, lookup flags, mark filtering
+//! sets, feature variations, device deltas, `kern` fallback, variation sequences,
+//! mirroring, vertical layout (`vert`, `vmtx` / `VORG` origins; `vrt2` and `vkrn` on
+//! request) and fallback mark positioning for fonts without `GPOS`.
 //!
-//! Not yet supported (documented follow-ups): the Indic, Khmer, Myanmar, Hangul-jamo,
-//! Thai / Lao and Universal Shaping Engine reordering models (those scripts shape with the
-//! default model, which handles fonts that need no reordering), Unicode normalization
-//! (decomposing characters the font lacks), vertical layout features, and fallback mark
-//! positioning for fonts without `GPOS`.
+//! Unicode decomposition and composition data plug in through [`Normalizer`]
+//! ([`shape_with`]); without it only shaper-specific decompositions apply.
 
 mod apply;
 pub mod arabic;
+mod buffer;
+mod fallback;
+mod hangul;
+mod hebrew;
+mod indic;
 mod joining_table;
+mod khmer;
+mod map;
+mod myanmar;
+mod normalize;
+mod plan;
+mod syllable;
+mod thai;
+mod unicode;
+mod unicode_table;
+mod use_shaper;
 
-use crate::face::{Face, tags};
+pub use normalize::{NoNormalization, Normalizer};
+
+use crate::face::Face;
 use crate::reader::Tag;
-use crate::tables::layout::{Gdef, LayoutTable, glyph_class};
+use crate::tables::layout::glyph_class;
+use buffer::{Info, Pos};
+use map::Pause;
+use plan::{Plan, ShaperData, ShaperKind, ZeroMarks};
 
 /// One shaped glyph, in font units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -85,6 +103,18 @@ impl Script {
     pub const KATAKANA: Self = Self(*b"Kana");
     /// Hangul.
     pub const HANGUL: Self = Self(*b"Hang");
+    /// Devanagari.
+    pub const DEVANAGARI: Self = Self(*b"Deva");
+    /// Bengali.
+    pub const BENGALI: Self = Self(*b"Beng");
+    /// Tamil.
+    pub const TAMIL: Self = Self(*b"Taml");
+    /// Khmer.
+    pub const KHMER: Self = Self(*b"Khmr");
+    /// Myanmar.
+    pub const MYANMAR: Self = Self(*b"Mymr");
+    /// Thai.
+    pub const THAI: Self = Self(*b"Thai");
     /// Common (punctuation, digits, symbols).
     pub const COMMON: Self = Self(*b"Zyyy");
     /// Unknown.
@@ -177,15 +207,16 @@ impl Script {
             b"Hani" => vec![t(b"hani")],
             b"Hang" => vec![t(b"hang")],
             b"Zyyy" | b"Zinh" | b"Zzzz" => vec![t(b"DFLT")],
-            b"Beng" => vec![t(b"bng2"), t(b"beng")],
-            b"Deva" => vec![t(b"dev2"), t(b"deva")],
-            b"Gujr" => vec![t(b"gjr2"), t(b"gujr")],
-            b"Guru" => vec![t(b"gur2"), t(b"guru")],
-            b"Knda" => vec![t(b"knd2"), t(b"knda")],
-            b"Mlym" => vec![t(b"mlm2"), t(b"mlym")],
-            b"Orya" => vec![t(b"ory2"), t(b"orya")],
-            b"Taml" => vec![t(b"tml2"), t(b"taml")],
-            b"Telu" => vec![t(b"tel2"), t(b"telu")],
+            // USE (`*3`), new-spec (`*2`) and old-spec Indic tags.
+            b"Beng" => vec![t(b"bng3"), t(b"bng2"), t(b"beng")],
+            b"Deva" => vec![t(b"dev3"), t(b"dev2"), t(b"deva")],
+            b"Gujr" => vec![t(b"gjr3"), t(b"gjr2"), t(b"gujr")],
+            b"Guru" => vec![t(b"gur3"), t(b"gur2"), t(b"guru")],
+            b"Knda" => vec![t(b"knd3"), t(b"knd2"), t(b"knda")],
+            b"Mlym" => vec![t(b"mlm3"), t(b"mlm2"), t(b"mlym")],
+            b"Orya" => vec![t(b"ory3"), t(b"ory2"), t(b"orya")],
+            b"Taml" => vec![t(b"tml3"), t(b"tml2"), t(b"taml")],
+            b"Telu" => vec![t(b"tel3"), t(b"tel2"), t(b"telu")],
             b"Mymr" => vec![t(b"mym2"), t(b"mymr")],
             b"Laoo" => vec![t(b"lao ")],
             b"Yiii" => vec![t(b"yi  ")],
@@ -332,105 +363,67 @@ impl Feature {
     }
 }
 
-/// A glyph being shaped.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Info {
-    pub glyph: u16,
-    pub cluster: u32,
-    pub codepoint: u32,
-    pub mask: u32,
-    pub class: u8,
-    pub lig_id: u8,
-    pub lig_comp: u8,
-    /// 0 none, 1 ZWJ, 2 ZWNJ, 3 other default ignorable.
-    pub ignorable: u8,
+/// The direction of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Direction {
+    /// Left to right.
+    #[default]
+    Ltr,
+    /// Right to left.
+    Rtl,
+    /// Top to bottom.
+    Ttb,
+    /// Bottom to top.
+    Btt,
 }
 
-/// Its position.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Pos {
-    pub x_advance: i32,
-    pub y_advance: i32,
-    pub x_offset: i32,
-    pub y_offset: i32,
-    pub attach_type: u8,
-    pub attach_chain: i16,
-}
+impl Direction {
+    /// Left to right or right to left.
+    #[must_use]
+    pub const fn is_horizontal(self) -> bool {
+        matches!(self, Self::Ltr | Self::Rtl)
+    }
 
-pub(crate) const ATTACH_MARK: u8 = 1;
-pub(crate) const ATTACH_CURSIVE: u8 = 2;
-
-/// One feature in the shaping plan.
-#[derive(Debug, Clone)]
-struct PlanFeature {
-    tag: Tag,
-    mask: u32,
-    value: u32,
-    manual_zwj: bool,
-}
-
-const fn is_default_ignorable(cp: u32) -> u8 {
-    match cp {
-        0x200D => 1,
-        0x200C => 2,
-        0x00AD
-        | 0x034F
-        | 0x061C
-        | 0x115F
-        | 0x1160
-        | 0x17B4
-        | 0x17B5
-        | 0x180B..=0x180F
-        | 0x200B
-        | 0x200E
-        | 0x200F
-        | 0x202A..=0x202E
-        | 0x2060..=0x206F
-        | 0x3164
-        | 0xFE00..=0xFE0F
-        | 0xFEFF
-        | 0xFFA0
-        | 0x1BCA0..=0x1BCA3
-        | 0x1D173..=0x1D17A
-        | 0xE0000..=0xE0FFF => 3,
-        _ => 0,
+    /// Left to right or top to bottom.
+    #[must_use]
+    pub const fn is_forward(self) -> bool {
+        matches!(self, Self::Ltr | Self::Ttb)
     }
 }
 
-const fn is_variation_selector(cp: u32) -> bool {
-    matches!(cp, 0xFE00..=0xFE0F | 0xE0100..=0xE01EF | 0x180B..=0x180D | 0x180F)
+/// Options for [`shape_with`].
+#[derive(Clone, Copy)]
+pub struct ShapeOptions<'a> {
+    /// Run direction. Vertical runs apply `vert` and position with vertical metrics;
+    /// `y_advance` is then negative (y up), as in `HarfBuzz`.
+    pub direction: Direction,
+    /// OpenType language system.
+    pub language: Option<Language>,
+    /// Feature settings (see [`Feature`]).
+    pub features: &'a [Feature],
+    /// Unicode decomposition / composition data.
+    pub normalizer: &'a dyn Normalizer,
 }
 
-fn mirror(cp: u32) -> u32 {
-    const PAIRS: [(u32, u32); 18] = [
-        (0x28, 0x29),
-        (0x3C, 0x3E),
-        (0x5B, 0x5D),
-        (0x7B, 0x7D),
-        (0xAB, 0xBB),
-        (0x2039, 0x203A),
-        (0x2045, 0x2046),
-        (0x207D, 0x207E),
-        (0x208D, 0x208E),
-        (0x2208, 0x220B),
-        (0x2264, 0x2265),
-        (0x2329, 0x232A),
-        (0x3008, 0x3009),
-        (0x300A, 0x300B),
-        (0x300C, 0x300D),
-        (0x300E, 0x300F),
-        (0x3010, 0x3011),
-        (0xFF08, 0xFF09),
-    ];
-    for (a, b) in PAIRS {
-        if cp == a {
-            return b;
-        }
-        if cp == b {
-            return a;
+impl std::fmt::Debug for ShapeOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShapeOptions")
+            .field("direction", &self.direction)
+            .field("language", &self.language)
+            .field("features", &self.features)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for ShapeOptions<'_> {
+    fn default() -> Self {
+        Self {
+            direction: Direction::Ltr,
+            language: None,
+            features: &[],
+            normalizer: &NoNormalization,
         }
     }
-    cp
 }
 
 /// Shape `text` (one run of a single script and direction) with `face`.
@@ -450,7 +443,6 @@ pub fn shape(
 
 /// Like [`shape`], with the run direction given explicitly (`rtl`), for callers that run
 /// the bidi algorithm themselves. Right-to-left output is in visual order.
-#[allow(clippy::too_many_lines)] // The shaping pipeline, stage by stage.
 #[must_use]
 pub fn shape_directed(
     text: &str,
@@ -460,355 +452,367 @@ pub fn shape_directed(
     features: &[Feature],
     face: &Face<'_>,
 ) -> Vec<GlyphPosition> {
-    let gdef = face.table(tags::GDEF).map(Gdef::parse).unwrap_or_default();
-    let gsub = face
-        .table(tags::GSUB)
-        .and_then(|d| LayoutTable::parse(d, 7));
-    let gpos = face
-        .table(tags::GPOS)
-        .and_then(|d| LayoutTable::parse(d, 9));
+    let options = ShapeOptions {
+        direction: if rtl { Direction::Rtl } else { Direction::Ltr },
+        language,
+        features,
+        normalizer: &NoNormalization,
+    };
+    shape_with(text, script, &options, face)
+}
 
-    // Map characters, folding variation selectors into their base.
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut infos: Vec<Info> = Vec::with_capacity(chars.len());
-    let mut k = 0;
-    while k < chars.len() {
-        let (offset, ch) = chars[k];
-        let mut cp = u32::from(ch);
-        if rtl {
-            let m = mirror(cp);
-            if m != cp && char::from_u32(m).is_some_and(|c| face.glyph_index(c) != 0) {
-                cp = m;
-            }
-        }
-        let mapped_char = char::from_u32(cp).unwrap_or(ch);
-        let mut glyph = face.glyph_index(mapped_char);
-        if let Some(&(_, next)) = chars.get(k + 1)
-            && is_variation_selector(u32::from(next))
+/// Total advance of a shaped run, in font units.
+#[must_use]
+pub fn advance_width(glyphs: &[GlyphPosition]) -> i64 {
+    glyphs.iter().map(|g| i64::from(g.x_advance)).sum()
+}
+
+/// A rough `Extended_Pictographic` test for emoji ZWJ sequences.
+const fn is_extended_pictographic(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x00A9
+            | 0x00AE
+            | 0x203C
+            | 0x2049
+            | 0x2122
+            | 0x2139
+            | 0x2194..=0x21AA
+            | 0x231A..=0x23FF
+            | 0x24C2
+            | 0x25AA..=0x25FE
+            | 0x2600..=0x27BF
+            | 0x2934..=0x2935
+            | 0x2B05..=0x2B55
+            | 0x3030
+            | 0x303D
+            | 0x3297
+            | 0x3299
+            | 0x1F000..=0x1FAFF
+            | 0x1FC00..=0x1FFFD
+    )
+}
+
+const fn is_regional_indicator(cp: u32) -> bool {
+    matches!(cp, 0x1F1E6..=0x1F1FF)
+}
+
+/// Grapheme continuations beyond marks: emoji modifiers, ZWJ sequences, regional
+/// indicator pairs, tags and halfwidth kana voicing marks (`hb_set_unicode_props`).
+fn set_continuations(infos: &mut [Info]) {
+    let mut i = 0;
+    while i < infos.len() {
+        let cp = infos[i].codepoint;
+        let gc = infos[i].gc;
+        if cp < 0x80
+            || matches!(
+                gc,
+                unicode::gc::LOWERCASE_LETTER
+                    | unicode::gc::UPPERCASE_LETTER
+                    | unicode::gc::TITLECASE_LETTER
+                    | unicode::gc::OTHER_LETTER
+                    | unicode::gc::SPACE_SEPARATOR
+            )
         {
-            if let Some(v) = face.glyph_variant(mapped_char, next) {
-                glyph = v;
-            }
-            k += 1;
+            i += 1;
+            continue;
         }
-        infos.push(Info {
-            glyph,
-            cluster: u32::try_from(offset).unwrap_or(u32::MAX),
-            codepoint: cp,
-            ignorable: is_default_ignorable(cp),
-            ..Info::default()
-        });
-        k += 1;
+        if gc == unicode::gc::MODIFIER_SYMBOL && (0x1F3FB..=0x1F3FF).contains(&cp) {
+            infos[i].continuation = true;
+        } else if i > 0 && is_regional_indicator(cp) {
+            if is_regional_indicator(infos[i - 1].codepoint) && !infos[i - 1].continuation {
+                infos[i].continuation = true;
+            }
+        } else if infos[i].is_zwj() {
+            infos[i].continuation = true;
+            if i + 1 < infos.len() && is_extended_pictographic(infos[i + 1].codepoint) {
+                i += 1;
+                infos[i].continuation = true;
+            }
+        } else if matches!(cp, 0xFF9E..=0xFF9F | 0xE0020..=0xE007F) {
+            infos[i].continuation = true;
+        }
+        i += 1;
     }
+}
+
+/// Merge each grapheme (a base and its continuations) into one cluster.
+fn form_clusters(infos: &mut [Info]) {
+    let mut start = 0;
+    for i in 1..=infos.len() {
+        if i == infos.len() || !infos[i].continuation {
+            buffer::merge_clusters(infos, start, i);
+            start = i;
+        }
+    }
+}
+
+/// Mirror characters in right-to-left runs (else request `rtlm`), and use vertical forms
+/// when the font has no `vert`.
+fn rotate_chars(plan: &Plan<'_>, face: &Face<'_>, infos: &mut [Info]) {
+    let has = |cp: u32| char::from_u32(cp).is_some_and(|c| face.glyph_index(c) != 0);
+    if plan.direction == Direction::Rtl || plan.direction == Direction::Btt {
+        for info in infos.iter_mut() {
+            let m = unicode::mirror(info.codepoint);
+            if m != info.codepoint && has(m) {
+                info.codepoint = m;
+            } else {
+                info.mask |= plan.rtlm_mask;
+            }
+        }
+    }
+    if !plan.direction.is_horizontal() && !plan.has_vert {
+        for info in infos.iter_mut() {
+            let v = unicode::vertical_char_for(info.codepoint);
+            if v != info.codepoint && has(v) {
+                info.codepoint = v;
+            }
+        }
+    }
+}
+
+/// `frac` / `numr` / `dnom` masks around U+2044 FRACTION SLASH.
+fn setup_masks_fraction(plan: &Plan<'_>, infos: &mut [Info]) {
+    let has_frac = plan.frac_mask != 0 || (plan.numr_mask != 0 && plan.dnom_mask != 0);
+    if !has_frac || !infos.iter().any(|i| i.codepoint == 0x2044) {
+        return;
+    }
+    let (pre, post) = if plan.direction.is_forward() {
+        (
+            plan.numr_mask | plan.frac_mask,
+            plan.frac_mask | plan.dnom_mask,
+        )
+    } else {
+        (
+            plan.frac_mask | plan.dnom_mask,
+            plan.numr_mask | plan.frac_mask,
+        )
+    };
+    let count = infos.len();
+    let mut i = 0;
+    while i < count {
+        if infos[i].codepoint == 0x2044 {
+            let mut start = i;
+            let mut end = i + 1;
+            while start > 0 && infos[start - 1].gc == unicode::gc::DECIMAL_NUMBER {
+                start -= 1;
+            }
+            while end < count && infos[end].gc == unicode::gc::DECIMAL_NUMBER {
+                end += 1;
+            }
+            if start == i || end == i + 1 {
+                i += 1;
+                continue;
+            }
+            for info in &mut infos[start..i] {
+                info.mask |= pre;
+            }
+            infos[i].mask |= plan.frac_mask;
+            for info in &mut infos[i + 1..end] {
+                info.mask |= post;
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn run_pause(pause: Pause, plan: &Plan<'_>, face: &Face<'_>, infos: &mut Vec<Info>) {
+    match pause {
+        Pause::None | Pause::ClearSyllables => {}
+        Pause::ClearSubstitutionFlags => use_shaper::clear_substitution_flags(infos),
+        Pause::IndicSetupSyllables => indic::setup_syllables(infos),
+        Pause::IndicInitialReordering => indic::initial_reordering(plan, face, infos),
+        Pause::IndicFinalReordering => indic::final_reordering(plan, face, infos),
+        Pause::KhmerSetupSyllables => khmer::setup_syllables(infos),
+        Pause::KhmerReorder => khmer::reorder(plan, face, infos),
+        Pause::MyanmarSetupSyllables => myanmar::setup_syllables(infos),
+        Pause::MyanmarReorder => myanmar::reorder(face, infos),
+        Pause::UseSetupSyllables => use_shaper::setup_syllables(plan, infos),
+        Pause::UseRecordRphf => use_shaper::record_rphf(plan, infos),
+        Pause::UseRecordPref => use_shaper::record_pref(infos),
+        Pause::UseReorder => use_shaper::reorder(face, infos),
+    }
+}
+
+/// Shape `text` with explicit [`ShapeOptions`]: direction (including vertical),
+/// language, features and a Unicode [`Normalizer`]. Output is in visual order.
+#[allow(clippy::too_many_lines)] // The shaping pipeline, stage by stage.
+#[must_use]
+pub fn shape_with(
+    text: &str,
+    script: Script,
+    options: &ShapeOptions<'_>,
+    face: &Face<'_>,
+) -> Vec<GlyphPosition> {
+    let direction = options.direction;
+    let plan = Plan::new(face, script, direction, options.language, options.features);
+    let mut infos: Vec<Info> = text
+        .char_indices()
+        .map(|(offset, ch)| Info::new(u32::from(ch), u32::try_from(offset).unwrap_or(u32::MAX)))
+        .collect();
     if infos.is_empty() {
         return Vec::new();
     }
+    for info in &mut infos {
+        info.mask = plan.map.global_mask;
+    }
+    set_continuations(&mut infos);
     form_clusters(&mut infos);
 
-    // Glyph classes: GDEF, else synthesized from Unicode (transparent = mark).
-    let synth = !gdef.has_glyph_classes();
-    let classify = |info: &mut Info| {
-        info.class = if synth {
-            if arabic::joining_type(info.codepoint) == arabic::JoiningType::T && info.ignorable == 0
-            {
+    // Shaper text preprocessing.
+    match plan.shaper {
+        ShaperKind::Thai => thai::preprocess_text(&plan, face, &mut infos),
+        ShaperKind::Hangul => hangul::preprocess_text(face, &mut infos),
+        ShaperKind::Indic | ShaperKind::Use => {
+            indic::insert_vowel_constraint_dotted_circles(script.0, &mut infos);
+        }
+        _ => {}
+    }
+
+    // Characters to glyphs.
+    rotate_chars(&plan, face, &mut infos);
+    normalize::normalize(&plan, face, options.normalizer, &mut infos);
+    setup_masks_fraction(&plan, &mut infos);
+    match (&plan.shaper, &plan.data) {
+        (ShaperKind::Arabic, ShaperData::Arabic(a)) => a.setup_masks(&mut infos, script),
+        (ShaperKind::Hangul, ShaperData::Hangul(h)) => h.setup_masks(&mut infos),
+        (ShaperKind::Indic, _) => indic::setup_masks(&mut infos),
+        (ShaperKind::Khmer, _) => khmer::setup_masks(&mut infos),
+        (ShaperKind::Myanmar, _) => myanmar::setup_masks(&mut infos),
+        (ShaperKind::Use, _) => use_shaper::setup_masks(&plan, &mut infos),
+        _ => {}
+    }
+    for f in options.features {
+        if f.start == 0 && f.end == u32::MAX {
+            continue;
+        }
+        let (mask, shift) = plan.map.mask(f.tag);
+        if mask == 0 {
+            continue;
+        }
+        let value = (f.value << shift) & mask;
+        for info in &mut infos {
+            if info.cluster >= f.start && info.cluster < f.end {
+                info.mask = (info.mask & !mask) | value;
+            }
+        }
+    }
+    if plan.fallback_mark_positioning {
+        fallback::recategorize_marks(&mut infos);
+    }
+
+    // Glyph classes: GDEF, else from the general category.
+    for info in &mut infos {
+        info.class = if plan.fallback_glyph_classes {
+            if info.gc == unicode::gc::NON_SPACING_MARK && info.ignorable == 0 {
                 glyph_class::MARK
             } else {
                 glyph_class::BASE
             }
         } else {
-            gdef.glyph_class(info.glyph)
+            plan.gdef.glyph_class(info.glyph)
         };
-    };
-    infos.iter_mut().for_each(classify);
-
-    // Plan features.
-    let script_tags = script.opentype_tags();
-    let lang = language.map(|l| l.0);
-    let joining = script.is_joining();
-    let mut stages_gsub: Vec<Vec<Tag>> = Vec::new();
-    let t = |s: &[u8; 4]| Tag::new(s);
-    stages_gsub.push(vec![t(b"rvrn")]);
-    stages_gsub.push(if rtl {
-        vec![t(b"rtla"), t(b"rtlm")]
-    } else {
-        vec![t(b"ltra"), t(b"ltrm")]
-    });
-    stages_gsub.push(vec![t(b"frac"), t(b"numr"), t(b"dnom")]);
-    if joining {
-        stages_gsub.push(vec![t(b"stch")]);
-        stages_gsub.push(vec![t(b"ccmp"), t(b"locl")]);
-        for f in [
-            b"isol", b"fina", b"fin2", b"fin3", b"medi", b"med2", b"init",
-        ] {
-            stages_gsub.push(vec![t(f)]);
-        }
-        stages_gsub.push(vec![t(b"rlig")]);
-        stages_gsub.push(vec![t(b"calt")]);
-        stages_gsub.push(vec![t(b"rclt"), t(b"liga"), t(b"clig"), t(b"mset")]);
-    } else {
-        stages_gsub.push(vec![
-            t(b"ccmp"),
-            t(b"locl"),
-            t(b"rlig"),
-            t(b"rclt"),
-            t(b"calt"),
-            t(b"clig"),
-            t(b"liga"),
-        ]);
-    }
-    let gpos_defaults = [
-        t(b"abvm"),
-        t(b"blwm"),
-        t(b"mark"),
-        t(b"mkmk"),
-        t(b"curs"),
-        t(b"dist"),
-        t(b"kern"),
-    ];
-    let default_on: Vec<Tag> = {
-        let mut v = vec![
-            t(b"rvrn"),
-            t(b"ccmp"),
-            t(b"locl"),
-            t(b"rlig"),
-            t(b"rclt"),
-            t(b"calt"),
-            t(b"clig"),
-            t(b"liga"),
-            t(b"abvm"),
-            t(b"blwm"),
-            t(b"mark"),
-            t(b"mkmk"),
-            t(b"curs"),
-            t(b"dist"),
-            t(b"kern"),
-        ];
-        v.extend(if rtl {
-            [t(b"rtla"), t(b"rtlm")]
-        } else {
-            [t(b"ltra"), t(b"ltrm")]
-        });
-        if joining {
-            v.extend([
-                t(b"stch"),
-                t(b"isol"),
-                t(b"fina"),
-                t(b"fin2"),
-                t(b"fin3"),
-                t(b"medi"),
-                t(b"med2"),
-                t(b"init"),
-                t(b"mset"),
-            ]);
-        }
-        v
-    };
-    // Collect user features into stages.
-    let mut user_gsub: Vec<Tag> = Vec::new();
-    for f in features {
-        let known =
-            stages_gsub.iter().flatten().any(|&x| x == f.tag) || gpos_defaults.contains(&f.tag);
-        if !known && !user_gsub.contains(&f.tag) {
-            user_gsub.push(f.tag);
-        }
-    }
-    if let Some(last) = stages_gsub.last_mut() {
-        last.extend(user_gsub.iter().copied());
     }
 
-    // Allocate mask bits.
-    let mut plan: Vec<PlanFeature> = Vec::new();
-    let mut next_bit = 1u32;
-    let mut global_mask = 0u32;
-    let all_tags: Vec<Tag> = stages_gsub
-        .iter()
-        .flatten()
-        .copied()
-        .chain(gpos_defaults)
-        .chain(user_gsub.iter().copied())
-        .collect();
-    for tag in all_tags {
-        if plan.iter().any(|p| p.tag == tag) {
-            continue;
-        }
-        let mut value = u32::from(default_on.contains(&tag));
-        let mut ranged = Vec::new();
-        for f in features.iter().filter(|f| f.tag == tag) {
-            if f.start == 0 && f.end == u32::MAX {
-                value = f.value;
-                ranged.clear();
-            } else {
-                ranged.push(*f);
-            }
-        }
-        if value == 0 && ranged.iter().all(|f| f.value == 0) {
-            continue;
-        }
-        if next_bit == 0 {
-            break;
-        }
-        let mask = next_bit;
-        next_bit = next_bit.checked_shl(1).unwrap_or(0);
-        let positional = joining
-            && matches!(
-                &tag.0,
-                b"isol" | b"fina" | b"fin2" | b"fin3" | b"medi" | b"med2" | b"init"
-            );
-        if value != 0 && !positional && ranged.is_empty() {
-            global_mask |= mask;
-        }
-        for info in &mut infos {
-            for f in &ranged {
-                if info.cluster >= f.start && info.cluster < f.end {
-                    if f.value == 0 {
-                        info.mask &= !mask;
-                    } else {
-                        info.mask |= mask;
-                    }
+    // GSUB, stage by stage with pauses.
+    let mut buffer = apply::Buffer::new(infos);
+    {
+        let mut start = 0;
+        for stage in &plan.map.stages[0] {
+            if let Some(gsub) = &plan.gsub {
+                for lookup in &plan.map.lookups[0][start..stage.last_lookup] {
+                    let mut ctx = apply::Ctx::new(face, gsub.table, plan.gdef, &mut buffer, false);
+                    ctx.apply_lookup(lookup);
                 }
             }
-        }
-        if !ranged.is_empty() && value != 0 {
-            for info in &mut infos {
-                if !ranged
-                    .iter()
-                    .any(|f| info.cluster >= f.start && info.cluster < f.end)
-                {
-                    info.mask |= mask;
-                }
-            }
-        }
-        plan.push(PlanFeature {
-            tag,
-            mask,
-            value: value.max(ranged.iter().map(|f| f.value).max().unwrap_or(0)),
-            manual_zwj: matches!(
-                &tag.0,
-                b"rlig" | b"calt" | b"isol" | b"fina" | b"medi" | b"init"
-            ),
-        });
-    }
-    for info in &mut infos {
-        info.mask |= global_mask;
-    }
-    if joining {
-        let cps: Vec<u32> = infos.iter().map(|i| i.codepoint).collect();
-        let forms = arabic::forms(&cps);
-        for (info, form) in infos.iter_mut().zip(forms) {
-            let tag = match form {
-                arabic::Form::Isolated => b"isol",
-                arabic::Form::Final => b"fina",
-                arabic::Form::Medial => b"medi",
-                arabic::Form::Initial => b"init",
-                arabic::Form::None => continue,
-            };
-            if let Some(p) = plan.iter().find(|p| p.tag == Tag::new(tag)) {
-                info.mask |= p.mask;
-            }
+            start = stage.last_lookup;
+            run_pause(stage.pause, &plan, face, &mut buffer.info);
         }
     }
 
-    let mut buffer = apply::Buffer {
-        info: infos,
-        pos: Vec::new(),
-        next_lig_id: 1,
-    };
-    let coords = face.coords();
-
-    // GSUB.
-    if let Some(gsub) = gsub {
-        let (required, lang_features) = gsub.language_features(&script_tags, lang);
-        for stage in &stages_gsub {
-            let mut lookups: Vec<(u16, u32, u32, bool)> = Vec::new();
-            for &tag in stage {
-                let Some(p) = plan.iter().find(|p| p.tag == tag) else {
-                    continue;
-                };
-                for &fi in required.iter().chain(&lang_features) {
-                    if gsub.feature_tag(fi) == Some(tag) {
-                        for l in gsub.feature_lookups(fi, coords) {
-                            lookups.push((l, p.mask, p.value, p.manual_zwj));
-                        }
-                    }
-                }
-            }
-            lookups.sort_by_key(|l| l.0);
-            let mut merged: Vec<(u16, u32, u32, bool)> = Vec::new();
-            for l in lookups {
-                match merged.last_mut() {
-                    Some(m) if m.0 == l.0 => m.1 |= l.1,
-                    _ => merged.push(l),
-                }
-            }
-            for (index, mask, value, manual_zwj) in merged {
-                let mut ctx = apply::Ctx::new(face, gsub, gdef, &mut buffer, false);
-                ctx.feature_value = value;
-                ctx.auto_zwj = !manual_zwj;
-                ctx.apply_lookup(index, mask);
-            }
-        }
-        if synth {
-            // Classes of substituted glyphs stay as synthesized from their characters.
-        } else {
-            for info in &mut buffer.info {
-                info.class = gdef.glyph_class(info.glyph);
-            }
-        }
-    }
-
-    // Default advances.
+    // Default advances and origins.
+    let horizontal = direction.is_horizontal();
     buffer.pos = buffer
         .info
         .iter()
-        .map(|i| Pos {
-            #[allow(clippy::cast_possible_truncation)] // Advances are font-unit sized.
-            x_advance: face.advance(i.glyph).round() as i32,
-            ..Pos::default()
+        .map(|i| {
+            if horizontal {
+                #[allow(clippy::cast_possible_truncation)] // Advances are font-unit sized.
+                let x_advance = face.advance(i.glyph).round() as i32;
+                Pos {
+                    x_advance,
+                    ..Pos::default()
+                }
+            } else {
+                let (ox, oy) = face.vertical_origin(i.glyph);
+                Pos {
+                    y_advance: -face.vertical_layout_advance(i.glyph),
+                    x_offset: -ox,
+                    y_offset: -oy,
+                    ..Pos::default()
+                }
+            }
         })
         .collect();
 
-    // GPOS, or the legacy kern table.
-    let mut kerned = false;
-    if let Some(gpos) = gpos {
-        let (required, lang_features) = gpos.language_features(&script_tags, lang);
-        let mut lookups: Vec<(u16, u32)> = Vec::new();
-        for p in &plan {
-            for &fi in required.iter().chain(&lang_features) {
-                if gpos.feature_tag(fi) == Some(p.tag) {
-                    if p.tag == t(b"kern") {
-                        kerned = true;
-                    }
-                    for l in gpos.feature_lookups(fi, coords) {
-                        lookups.push((l, p.mask));
-                    }
+    // GPOS (or the legacy kern table), with mark advances zeroed early or late.
+    let adjust_offsets = plan.adjust_mark_positioning_when_zeroing && direction.is_forward();
+    let zero_marks = |buffer: &mut apply::Buffer| {
+        for (info, pos) in buffer.info.iter().zip(buffer.pos.iter_mut()) {
+            if info.is_mark() {
+                if adjust_offsets {
+                    pos.x_offset -= pos.x_advance;
+                    pos.y_offset -= pos.y_advance;
                 }
+                pos.x_advance = 0;
+                pos.y_advance = 0;
             }
         }
-        lookups.sort_by_key(|l| l.0);
-        let mut merged: Vec<(u16, u32)> = Vec::new();
-        for l in lookups {
-            match merged.last_mut() {
-                Some(m) if m.0 == l.0 => m.1 |= l.1,
-                _ => merged.push(l),
-            }
-        }
-        for (index, mask) in merged {
-            let mut ctx = apply::Ctx::new(face, gpos, gdef, &mut buffer, true);
-            ctx.apply_lookup(index, mask);
+    };
+    if plan.zero_marks && plan.shaper.zero_width_marks() == ZeroMarks::ByGdefEarly {
+        zero_marks(&mut buffer);
+    }
+    if plan.apply_gpos
+        && let Some(gpos) = &plan.gpos
+    {
+        for lookup in &plan.map.lookups[1] {
+            let mut ctx = apply::Ctx::new(face, gpos.table, plan.gdef, &mut buffer, true);
+            ctx.apply_lookup(lookup);
         }
     }
-    let kern_on = plan.iter().any(|p| p.tag == t(b"kern"));
-    if !kerned && kern_on {
+    if plan.apply_kern && horizontal {
         apply::kern_table(face, &mut buffer);
     }
-    // Zero mark advances (GDEF marks), then resolve attachments.
+    if plan.zero_marks && plan.shaper.zero_width_marks() == ZeroMarks::ByGdefLate {
+        zero_marks(&mut buffer);
+    }
+    apply::propagate_attachments(&mut buffer.pos, direction.is_forward());
     for (info, pos) in buffer.info.iter().zip(buffer.pos.iter_mut()) {
-        if info.class == glyph_class::MARK && gpos.is_some() {
+        if info.ignorable != 0 {
             pos.x_advance = 0;
             pos.y_advance = 0;
+            if horizontal {
+                pos.x_offset = 0;
+            } else {
+                pos.y_offset = 0;
+            }
         }
     }
-    apply::propagate_attachments(&mut buffer.pos, !rtl);
+    if plan.fallback_mark_positioning {
+        fallback::position_marks(
+            face,
+            direction,
+            &buffer.info,
+            &mut buffer.pos,
+            adjust_offsets,
+        );
+    }
+    if !direction.is_forward() {
+        buffer.info.reverse();
+        buffer.pos.reverse();
+    }
 
     // Default ignorables become invisible: the space glyph with no advance, or dropped.
     let space = face.glyph_index(' ');
@@ -821,7 +825,10 @@ pub fn shape_directed(
             out.push(GlyphPosition {
                 glyph_id: space,
                 cluster: info.cluster,
-                ..GlyphPosition::default()
+                x_advance: pos.x_advance,
+                y_advance: pos.y_advance,
+                x_offset: pos.x_offset,
+                y_offset: pos.y_offset,
             });
             continue;
         }
@@ -834,32 +841,5 @@ pub fn shape_directed(
             y_offset: pos.y_offset,
         });
     }
-    if rtl {
-        out.reverse();
-    }
     out
-}
-
-/// Total advance of a shaped run, in font units.
-#[must_use]
-pub fn advance_width(glyphs: &[GlyphPosition]) -> i64 {
-    glyphs.iter().map(|g| i64::from(g.x_advance)).sum()
-}
-
-/// Merge grapheme continuations (marks, ZWJ sequences, emoji modifiers and tags) into the
-/// cluster of their base, as `HarfBuzz`'s default cluster level does.
-fn form_clusters(infos: &mut [Info]) {
-    for k in 1..infos.len() {
-        let cp = infos[k].codepoint;
-        let prev = infos[k - 1].codepoint;
-        let continues = (arabic::joining_type(cp) == arabic::JoiningType::T
-            && infos[k].ignorable == 0)
-            || cp == 0x200D
-            || prev == 0x200D
-            || (0x1F3FB..=0x1F3FF).contains(&cp)
-            || (0xE0020..=0xE007F).contains(&cp);
-        if continues {
-            infos[k].cluster = infos[k - 1].cluster;
-        }
-    }
 }

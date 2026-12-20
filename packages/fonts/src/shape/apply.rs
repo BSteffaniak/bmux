@@ -1,6 +1,7 @@
 //! `GSUB` and `GPOS` lookup application.
 
-use super::{ATTACH_CURSIVE, ATTACH_MARK, Info, Pos};
+use super::buffer::{ATTACH_CURSIVE, ATTACH_MARK, Info, Pos, merge_clusters, props};
+use super::map::{LookupMap, MAX_VALUE};
 use crate::face::{Face, tags};
 use crate::reader::{Reader, u16_at};
 use crate::tables::layout::{
@@ -16,24 +17,46 @@ pub struct Buffer {
     pub info: Vec<Info>,
     pub pos: Vec<Pos>,
     pub next_lig_id: u8,
+    /// State of the `rand` feature's generator (`HarfBuzz`'s minimal standard LCG).
+    pub random_state: u32,
 }
 
 impl Buffer {
+    pub const fn new(info: Vec<Info>) -> Self {
+        Self {
+            info,
+            pos: Vec::new(),
+            next_lig_id: 1,
+            random_state: 1,
+        }
+    }
+
     const fn alloc_lig_id(&mut self) -> u8 {
         let id = self.next_lig_id;
         self.next_lig_id = if id == 7 { 1 } else { id + 1 };
         id
     }
+
+    fn random_number(&mut self) -> u32 {
+        let next = u64::from(self.random_state) * 48271 % 2_147_483_647;
+        self.random_state = u32::try_from(next).unwrap_or(1);
+        self.random_state
+    }
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent lookup matching switches.
 pub struct Ctx<'a, 'f, 'b> {
     face: &'b Face<'f>,
     table: LayoutTable<'a>,
     gdef: Gdef<'a>,
     buf: &'b mut Buffer,
     gpos: bool,
-    pub feature_value: u32,
-    pub auto_zwj: bool,
+    auto_zwj: bool,
+    auto_zwnj: bool,
+    per_syllable: bool,
+    random: bool,
+    /// Syllable matching is limited to (0: any).
+    syllable: u8,
     mask: u32,
     flags: u16,
     mark_set: Option<u16>,
@@ -62,8 +85,11 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
             gdef,
             buf,
             gpos,
-            feature_value: 1,
             auto_zwj: true,
+            auto_zwnj: true,
+            per_syllable: false,
+            random: false,
+            syllable: 0,
             mask: u32::MAX,
             flags: 0,
             mark_set: None,
@@ -100,12 +126,26 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
                 return Skip::Yes;
             }
         }
-        match info.ignorable {
-            1 if self.gpos || context || self.auto_zwj => Skip::Maybe,
-            2 if self.gpos || context => Skip::Maybe,
-            3 => Skip::Maybe,
-            _ => Skip::No,
+        if info.ignorable != 0 {
+            let ignore_zwnj = self.gpos || (context && self.auto_zwnj);
+            let zwj_ignored = context || self.auto_zwj;
+            let ignore_hidden = self.gpos;
+            if (ignore_zwnj || !info.is_zwnj())
+                && (zwj_ignored || !info.is_zwj())
+                && (ignore_hidden || !info.hidden)
+            {
+                return Skip::Maybe;
+            }
         }
+        Skip::No
+    }
+
+    /// Whether the glyph at `i` is outside the syllable matching is limited to.
+    fn other_syllable(&self, i: usize) -> bool {
+        !self.gpos
+            && self.per_syllable
+            && self.syllable != 0
+            && self.buf.info[i].syllable != self.syllable
     }
 
     /// Next matchable index after `i`, testing `matches` for "maybe" skips.
@@ -115,30 +155,41 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
             if i >= self.len() {
                 return None;
             }
-            match self.skip(i, context) {
-                Skip::Yes => {}
-                Skip::Maybe if !matches(self.buf.info[i].glyph) => {}
-                _ => {
-                    if !context && self.buf.info[i].mask & self.mask == 0 {
-                        return None;
-                    }
-                    return Some(i);
-                }
+            let skip = self.skip(i, context);
+            if skip == Skip::Yes {
+                continue;
             }
+            let excluded =
+                (!context && self.buf.info[i].mask & self.mask == 0) || self.other_syllable(i);
+            if excluded || (skip == Skip::Maybe && !matches(self.buf.info[i].glyph)) {
+                if skip == Skip::Maybe {
+                    continue;
+                }
+                return if excluded { None } else { Some(i) };
+            }
+            return Some(i);
         }
     }
 
-    fn prev(&self, mut i: usize, matches: &dyn Fn(u16) -> bool) -> Option<usize> {
+    fn prev(&self, mut i: usize, context: bool, matches: &dyn Fn(u16) -> bool) -> Option<usize> {
         loop {
             if i == 0 {
                 return None;
             }
             i -= 1;
-            match self.skip(i, true) {
-                Skip::Yes => {}
-                Skip::Maybe if !matches(self.buf.info[i].glyph) => {}
-                _ => return Some(i),
+            let skip = self.skip(i, context);
+            if skip == Skip::Yes {
+                continue;
             }
+            let excluded =
+                (!context && self.buf.info[i].mask & self.mask == 0) || self.other_syllable(i);
+            if excluded || (skip == Skip::Maybe && !matches(self.buf.info[i].glyph)) {
+                if skip == Skip::Maybe {
+                    continue;
+                }
+                return if excluded { None } else { Some(i) };
+            }
+            return Some(i);
         }
     }
 
@@ -147,18 +198,24 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
         self.mark_set = lookup.mark_filtering_set;
     }
 
-    /// Apply lookup `index` over the buffer for glyphs with `mask`.
-    pub fn apply_lookup(&mut self, index: u16, mask: u32) {
-        let Some(lookup) = self.table.lookup(index) else {
+    /// Apply a lookup over the buffer for glyphs with its mask.
+    pub fn apply_lookup(&mut self, map: &LookupMap) {
+        let Some(lookup) = self.table.lookup(map.index) else {
             return;
         };
+        let mask = map.mask;
         self.mask = mask;
+        self.auto_zwj = map.auto_zwj;
+        self.auto_zwnj = map.auto_zwnj;
+        self.per_syllable = map.per_syllable;
+        self.random = map.random;
         self.set_lookup(&lookup);
         if !self.gpos && lookup.kind == 8 {
             let mut i = self.len();
             while i > 0 {
                 i -= 1;
                 if self.buf.info[i].mask & mask != 0 && self.skip(i, false) == Skip::No {
+                    self.syllable = self.buf.info[i].syllable;
                     for sub in &lookup.subtables {
                         if self.reverse_chain(sub, i) {
                             break;
@@ -178,6 +235,7 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
                 i += 1;
                 continue;
             }
+            self.syllable = self.buf.info[i].syllable;
             match self.apply_subtables(&lookup, i) {
                 Some(next) => i = next.max(i + 1),
                 None => i += 1,
@@ -208,8 +266,9 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
         let Some(lookup) = self.table.lookup(index) else {
             return;
         };
-        let (flags, set) = (self.flags, self.mark_set);
+        let (flags, set, syllable) = (self.flags, self.mark_set, self.syllable);
         self.set_lookup(&lookup);
+        self.syllable = self.buf.info[i].syllable;
         self.nesting += 1;
         if self.skip(i, false) != Skip::Yes {
             if !self.gpos && lookup.kind == 8 {
@@ -225,14 +284,17 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
         self.nesting -= 1;
         self.flags = flags;
         self.mark_set = set;
+        self.syllable = syllable;
     }
 
     // ---------------------------------------------------------------- GSUB
 
     fn replace(&mut self, i: usize, glyph: u16) {
-        self.buf.info[i].glyph = glyph;
+        let info = &mut self.buf.info[i];
+        info.glyph = glyph;
+        info.props |= props::SUBSTITUTED;
         if self.gdef.has_glyph_classes() {
-            self.buf.info[i].class = self.gdef.glyph_class(glyph);
+            info.class = self.gdef.glyph_class(glyph);
         }
     }
 
@@ -258,26 +320,39 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
                 if self.len() + count > MAX_LEN {
                     return None;
                 }
-                let template = self.buf.info[i];
+                if glyphs.len() == 1 {
+                    self.replace(i, glyphs[0]);
+                    return Some(i + 1);
+                }
                 if glyphs.is_empty() {
-                    self.buf.info.remove(i);
+                    // Uniscribe allows deleting; the cluster moves to a neighbour.
+                    let removed = self.buf.info.remove(i);
+                    if let Some(next) = self.buf.info.get_mut(i)
+                        && next.cluster > removed.cluster
+                    {
+                        next.cluster = removed.cluster;
+                    }
                     return Some(i);
                 }
-                let class_of = |g: u16| {
-                    if self.gdef.has_glyph_classes() {
-                        self.gdef.glyph_class(g)
-                    } else {
-                        template.class
-                    }
+                let template = self.buf.info[i];
+                let guess = if template.class == glyph_class::LIGATURE {
+                    glyph_class::BASE
+                } else {
+                    template.class
                 };
                 let new: Vec<Info> = glyphs
                     .iter()
                     .enumerate()
                     .map(|(k, &g)| Info {
                         glyph: g,
-                        class: class_of(g),
-                        lig_comp: if count > 1 {
-                            u8::try_from(k + 1).unwrap_or(0)
+                        class: if self.gdef.has_glyph_classes() {
+                            self.gdef.glyph_class(g)
+                        } else {
+                            guess
+                        },
+                        props: template.props | props::SUBSTITUTED | props::MULTIPLIED,
+                        lig_comp: if template.lig_id == 0 {
+                            u8::try_from(k).unwrap_or(0)
                         } else {
                             template.lig_comp
                         },
@@ -290,14 +365,16 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
             3 => {
                 let cov = coverage(offset16(sub, 2)?, glyph)?;
                 let set = offset16(sub, 6 + usize::from(cov) * 2)?;
-                let count = u16_at(set, 0)?;
-                if count == 0 {
+                let count = u32::from(u16_at(set, 0)?);
+                let shift = self.mask.trailing_zeros();
+                let mut alt = (self.buf.info[i].mask & self.mask) >> shift.min(31);
+                if alt == MAX_VALUE && self.random {
+                    alt = self.buf.random_number() % count.max(1) + 1;
+                }
+                if alt == 0 || alt > count {
                     return None;
                 }
-                let pick = u16::try_from(self.feature_value.saturating_sub(1))
-                    .unwrap_or(0)
-                    .min(count - 1);
-                let new = u16_at(set, 2 + usize::from(pick) * 2)?;
+                let new = u16_at(set, 2 + (alt as usize - 1) * 2)?;
                 self.replace(i, new);
                 Some(i + 1)
             }
@@ -320,6 +397,13 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
             let (Some(lig_glyph), Some(comps)) = (u16_at(lig, 0), u16_at(lig, 2)) else {
                 continue;
             };
+            if comps == 0 {
+                continue;
+            }
+            if comps == 1 {
+                self.replace(i, lig_glyph);
+                return Some(i + 1);
+            }
             let mut positions = vec![i];
             let mut at = i;
             for c in 1..usize::from(comps) {
@@ -337,22 +421,17 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
             // Form the ligature.
             let first = positions[0];
             let last = *positions.last().unwrap_or(&first);
-            let cluster = self.buf.info[first..=last]
-                .iter()
-                .map(|x| x.cluster)
-                .min()
-                .unwrap_or(0);
+            merge_clusters(&mut self.buf.info, first, last + 1);
             let is_mark_lig = positions
                 .iter()
                 .all(|&p| self.buf.info[p].class == glyph_class::MARK);
-            let lig_id = if is_mark_lig || positions.len() == 1 {
+            let lig_id = if is_mark_lig {
                 0
             } else {
                 self.buf.alloc_lig_id()
             };
             let mut comp = 1u8;
             for k in first..=last {
-                self.buf.info[k].cluster = cluster;
                 if positions.contains(&k) {
                     if k != first {
                         comp = comp.saturating_add(1);
@@ -363,8 +442,13 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
                 }
             }
             self.replace(first, lig_glyph);
-            self.buf.info[first].lig_id = lig_id;
-            self.buf.info[first].lig_comp = 0;
+            {
+                let info = &mut self.buf.info[first];
+                info.props = (info.props | props::LIGATED) & !props::MULTIPLIED;
+                info.lig_id = lig_id;
+                info.lig_comp = 0;
+                info.lig_num_comps = u8::try_from(comps).unwrap_or(u8::MAX);
+            }
             if !self.gdef.has_glyph_classes() && !is_mark_lig {
                 self.buf.info[first].class = glyph_class::LIGATURE;
             }
@@ -411,7 +495,7 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
         let mut at = i;
         for k in 0..back {
             let c = offset16(sub, back_at + k * 2)?;
-            at = self.prev(at, &|g| coverage(c, g).is_some())?;
+            at = self.prev(at, true, &|g| coverage(c, g).is_some())?;
             coverage(c, self.buf.info[at].glyph)?;
         }
         let mut at = i;
@@ -444,7 +528,7 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
     fn match_backtrack(&self, i: usize, tests: &[&dyn Fn(u16) -> bool]) -> bool {
         let mut at = i;
         for test in tests {
-            match self.prev(at, *test) {
+            match self.prev(at, true, *test) {
                 Some(p) if test(self.buf.info[p].glyph) => at = p,
                 _ => return false,
             }
@@ -884,7 +968,14 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
             self.flags =
                 (self.flags & !lookup_flag::MARK_ATTACHMENT_TYPE) | lookup_flag::IGNORE_MARKS;
         }
-        let base = self.prev(i, &|_| false);
+        let mut base = self.prev(i, false, &|_| false);
+        // Attach to the first glyph of a multiple substitution only.
+        while !mark_to_mark
+            && let Some(b) = base
+            && !self.accept_base(b)
+        {
+            base = self.prev(b, false, &|_| false);
+        }
         self.flags = saved;
         let base = base?;
         let binfo = self.buf.info[base];
@@ -914,13 +1005,28 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
         Some(i + 1)
     }
 
+    /// `MarkBasePos`'s base filter: skip later components of a multiple substitution,
+    /// unless a mark separates them.
+    fn accept_base(&self, idx: usize) -> bool {
+        let info = &self.buf.info;
+        let cur = info[idx];
+        if !cur.multiplied() || cur.lig_comp == 0 || idx == 0 {
+            return true;
+        }
+        let prev = info[idx - 1];
+        prev.is_mark()
+            || !prev.multiplied()
+            || cur.lig_id != prev.lig_id
+            || cur.lig_comp != prev.lig_comp.wrapping_add(1)
+    }
+
     fn mark_lig(&mut self, sub: &'a [u8], i: usize) -> Option<usize> {
         let glyph = self.buf.info[i].glyph;
         let mark_cov = coverage(offset16(sub, 2)?, glyph)?;
         let class_count = u16_at(sub, 6)?;
         let saved = self.flags;
         self.flags = (self.flags & !lookup_flag::MARK_ATTACHMENT_TYPE) | lookup_flag::IGNORE_MARKS;
-        let base = self.prev(i, &|_| false);
+        let base = self.prev(i, false, &|_| false);
         self.flags = saved;
         let base = base?;
         let lig_cov = coverage(offset16(sub, 4)?, self.buf.info[base].glyph)?;
@@ -1067,4 +1173,152 @@ fn kern_pairs(kern: &[u8]) -> Vec<(u32, i16)> {
     out.sort_unstable_by_key(|p| p.0);
     out.dedup_by_key(|p| p.0);
     out
+}
+
+/// Whether `GSUB` lookup `index` would substitute the glyph sequence `glyphs` on its own
+/// (`hb_ot_layout_lookup_would_substitute`). With `zero_context`, chained rules that need
+/// backtrack or lookahead glyphs do not count.
+pub fn would_substitute(
+    table: &LayoutTable<'_>,
+    index: u16,
+    glyphs: &[u16],
+    zero_context: bool,
+) -> bool {
+    let Some(lookup) = table.lookup(index) else {
+        return false;
+    };
+    let Some(&first) = glyphs.first() else {
+        return false;
+    };
+    lookup.subtables.iter().any(|sub| {
+        would_apply_subtable(lookup.kind, sub, first, glyphs, zero_context).unwrap_or(false)
+    })
+}
+
+#[allow(clippy::too_many_lines)] // One arm per lookup type and context format.
+fn would_apply_subtable(
+    kind: u16,
+    sub: &[u8],
+    first: u16,
+    glyphs: &[u16],
+    zero_context: bool,
+) -> Option<bool> {
+    let read_u16s = |data: &[u8], at: usize, n: usize| -> Option<Vec<u16>> {
+        (0..n).map(|k| u16_at(data, at + k * 2)).collect()
+    };
+    match kind {
+        1..=3 => Some(glyphs.len() == 1 && coverage(offset16(sub, 2)?, first).is_some()),
+        4 => {
+            let cov = coverage(offset16(sub, 2)?, first)?;
+            let set = offset16(sub, 6 + usize::from(cov) * 2)?;
+            let count = u16_at(set, 0)?;
+            for l in 0..usize::from(count) {
+                let Some(lig) = offset16(set, 2 + l * 2) else {
+                    continue;
+                };
+                let comps = usize::from(u16_at(lig, 2)?);
+                if comps != glyphs.len() {
+                    continue;
+                }
+                if (1..comps).all(|c| u16_at(lig, 4 + (c - 1) * 2) == Some(glyphs[c])) {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        }
+        5 | 6 => {
+            let chained = kind == 6;
+            match u16_at(sub, 0)? {
+                1 | 2 => {
+                    let format = u16_at(sub, 0)?;
+                    let (input_cd, sets_at) = if format == 1 {
+                        (None, 4)
+                    } else if chained {
+                        (Some(offset16(sub, 6)?), 10)
+                    } else {
+                        (Some(offset16(sub, 4)?), 6)
+                    };
+                    let set_index = match input_cd {
+                        None => coverage(offset16(sub, 2)?, first)?,
+                        Some(cd) => {
+                            coverage(offset16(sub, 2)?, first)?;
+                            class_def(cd, first)
+                        }
+                    };
+                    if set_index >= u16_at(sub, sets_at)? {
+                        return Some(false);
+                    }
+                    let set = offset16(sub, sets_at + 2 + usize::from(set_index) * 2)?;
+                    let matches = |g: u16, want: u16| {
+                        input_cd.map_or(g == want, |cd| class_def(cd, g) == want)
+                    };
+                    for k in 0..usize::from(u16_at(set, 0)?) {
+                        let Some(rule) = offset16(set, 2 + k * 2) else {
+                            continue;
+                        };
+                        let mut r = Reader::new(rule);
+                        let back = if chained { r.u16()? } else { 0 };
+                        r.skip(usize::from(back) * 2);
+                        let input_count = usize::from(r.u16()?);
+                        if !chained {
+                            r.skip(2);
+                        }
+                        let input = read_u16s(rule, r.pos(), input_count.saturating_sub(1))?;
+                        r.skip(input_count.saturating_sub(1) * 2);
+                        let ahead = if chained { r.u16()? } else { 0 };
+                        if zero_context && chained && (back != 0 || ahead != 0) {
+                            continue;
+                        }
+                        if input_count == glyphs.len()
+                            && input.iter().zip(&glyphs[1..]).all(|(&w, &g)| matches(g, w))
+                        {
+                            return Some(true);
+                        }
+                    }
+                    Some(false)
+                }
+                3 => {
+                    let mut r = Reader::new(sub);
+                    r.seek(2);
+                    let read_covs = |r: &mut Reader<'_>| -> Option<Vec<u16>> {
+                        let n = usize::from(r.u16()?);
+                        (0..n).map(|_| r.u16()).collect()
+                    };
+                    let (back, input, ahead) = if chained {
+                        let back = read_covs(&mut r)?;
+                        let input = read_covs(&mut r)?;
+                        let ahead = read_covs(&mut r)?;
+                        (back.len(), input, ahead.len())
+                    } else {
+                        let n = usize::from(r.u16()?);
+                        r.skip(2);
+                        let input: Option<Vec<u16>> = (0..n).map(|_| r.u16()).collect();
+                        (0, input?, 0)
+                    };
+                    if zero_context && chained && (back != 0 || ahead != 0) {
+                        return Some(false);
+                    }
+                    Some(
+                        input.len() == glyphs.len()
+                            && input.iter().zip(glyphs).all(|(&off, &g)| {
+                                sub.get(usize::from(off)..)
+                                    .is_some_and(|c| coverage(c, g).is_some())
+                            }),
+                    )
+                }
+                _ => Some(false),
+            }
+        }
+        8 => {
+            let cov = offset16(sub, 2)?;
+            let back = u16_at(sub, 4)?;
+            let ahead = u16_at(sub, 6 + usize::from(back) * 2)?;
+            Some(
+                glyphs.len() == 1
+                    && coverage(cov, first).is_some()
+                    && (!zero_context || (back == 0 && ahead == 0)),
+            )
+        }
+        _ => Some(false),
+    }
 }

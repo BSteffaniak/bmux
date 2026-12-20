@@ -75,6 +75,20 @@ pub mod tags {
     pub const CBDT: Tag = Tag::new(b"CBDT");
 }
 
+/// A glyph's ink box in font units (`HarfBuzz`'s `hb_glyph_extents_t`): `y_bearing` is the
+/// top edge and `height` is negative for glyphs with ink.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GlyphExtents {
+    /// Left edge relative to the origin.
+    pub x_bearing: i32,
+    /// Top edge relative to the baseline.
+    pub y_bearing: i32,
+    /// Width.
+    pub width: i32,
+    /// Height (bottom minus top).
+    pub height: i32,
+}
+
 /// Vertical font metrics in font units.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FontMetrics {
@@ -358,6 +372,102 @@ impl<'a> Face<'a> {
     #[must_use]
     pub const fn vertical_header(&self) -> Option<&MetricsHeader> {
         self.vhea.as_ref()
+    }
+
+    /// The ink extents of `glyph` in font units: the `glyf` bounding box (recomputed
+    /// under variations), or the rounded control-point bounds of a CFF outline. `None`
+    /// when the glyph has no outline data.
+    #[must_use]
+    pub fn glyph_extents(&self, glyph: u16) -> Option<GlyphExtents> {
+        if glyph >= self.glyph_count {
+            return None;
+        }
+        if let Some(glyf) = self.glyf
+            && !self.is_varied()
+        {
+            let Some(b) = glyf.bbox(glyph) else {
+                // An empty glyph: zero extents.
+                return Some(GlyphExtents::default());
+            };
+            return Some(GlyphExtents {
+                x_bearing: i32::from(b[0]),
+                y_bearing: i32::from(b[3]),
+                width: i32::from(b[2]) - i32::from(b[0]),
+                height: i32::from(b[1]) - i32::from(b[3]),
+            });
+        }
+        if self.glyf.is_none() && self.cff.is_none() {
+            return None;
+        }
+        let Some(b) = self.glyph_path(glyph).and_then(|p| p.control_bounds()) else {
+            return Some(GlyphExtents::default());
+        };
+        #[allow(clippy::cast_possible_truncation)] // Font-unit coordinates.
+        let round = |v: f32| v.round() as i32;
+        let x_bearing = round(b[0]);
+        let y_bearing = round(b[3]);
+        Some(GlyphExtents {
+            x_bearing,
+            y_bearing,
+            width: round(b[2]) - x_bearing,
+            height: round(b[1]) - y_bearing,
+        })
+    }
+
+    /// The vertical origin of `glyph` (`(x, y)` in font units, y up): `VORG` when present,
+    /// else the top phantom point of a `glyf` glyph with `vmtx` (y maximum plus top side
+    /// bearing), else the glyph centred in the font's ascender-descender box.
+    #[must_use]
+    pub fn vertical_origin(&self, glyph: u16) -> (i32, i32) {
+        #[allow(clippy::cast_possible_truncation)] // Font-unit advances.
+        let x = (self.advance(glyph).round() as i32) / 2;
+        if let Some(vorg) = self.table(Tag::new(b"VORG")) {
+            let count = crate::reader::u16_at(vorg, 6).unwrap_or(0);
+            let default = crate::reader::i16_at(vorg, 4).map_or(0, i32::from);
+            let (mut lo, mut hi) = (0usize, usize::from(count));
+            while lo < hi {
+                let mid = usize::midpoint(lo, hi);
+                let g = crate::reader::u16_at(vorg, 8 + mid * 4).unwrap_or(0);
+                match g.cmp(&glyph) {
+                    std::cmp::Ordering::Less => lo = mid + 1,
+                    std::cmp::Ordering::Greater => hi = mid,
+                    std::cmp::Ordering::Equal => {
+                        let y =
+                            crate::reader::i16_at(vorg, 10 + mid * 4).map_or(default, i32::from);
+                        return (x, y);
+                    }
+                }
+            }
+            return (x, default);
+        }
+        if let (Some(vmtx), Some(glyf)) = (self.vmtx, self.glyf) {
+            let tsb = i32::from(vmtx.side_bearing(glyph).unwrap_or(0));
+            let y_max = glyf.bbox(glyph).map_or(0, |b| i32::from(b[3]));
+            return (x, y_max + tsb);
+        }
+        let m = self.metrics();
+        #[allow(clippy::cast_possible_truncation)] // Font-unit metrics.
+        let (ascender, descender) = (m.ascent.round() as i32, m.descent.round() as i32);
+        let y = self.glyph_extents(glyph).map_or(ascender, |e| {
+            e.y_bearing + ((ascender - descender - -e.height) >> 1)
+        });
+        (x, y)
+    }
+
+    /// The vertical advance of `glyph` for vertical layout (positive, font units): `vmtx`,
+    /// else the ascender-descender height.
+    #[must_use]
+    pub fn vertical_layout_advance(&self, glyph: u16) -> i32 {
+        if self.vmtx.is_some() {
+            return self
+                .vmtx
+                .and_then(|m| m.advance(glyph))
+                .map_or(0, i32::from);
+        }
+        let m = self.metrics();
+        #[allow(clippy::cast_possible_truncation)] // Font-unit metrics.
+        let advance = (m.ascent - m.descent).round() as i32;
+        advance
     }
 
     fn mvar(&self, tag: [u8; 4]) -> f32 {

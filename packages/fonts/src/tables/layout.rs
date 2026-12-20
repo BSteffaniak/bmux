@@ -228,6 +228,63 @@ impl<'a> LayoutTable<'a> {
         (required, features)
     }
 
+    /// Select a script: the first of `scripts` present (found), else `DFLT`, `dflt` or
+    /// `latn` (not found). Returns the script table, the chosen tag and whether one of the
+    /// requested tags was found.
+    #[must_use]
+    pub fn select_script(&self, scripts: &[Tag]) -> (Option<&'a [u8]>, Option<Tag>, bool) {
+        for &tag in scripts {
+            if let Some(s) = self.script(tag) {
+                return (Some(s), Some(tag), true);
+            }
+        }
+        for tag in [Tag::new(b"DFLT"), Tag::new(b"dflt"), Tag::new(b"latn")] {
+            if let Some(s) = self.script(tag) {
+                return (Some(s), Some(tag), false);
+            }
+        }
+        (None, None, false)
+    }
+
+    /// Select a language system of `script`: `language`, else a `dflt` language system,
+    /// else the default one.
+    #[must_use]
+    pub fn select_lang_sys(script: &'a [u8], language: Option<Tag>) -> Option<&'a [u8]> {
+        let count = u16_at(script, 2).unwrap_or(0);
+        let find = |want: Tag| {
+            (0..usize::from(count)).find_map(|i| {
+                let mut r = Reader::at(script, 4 + i * 6);
+                if r.tag()? == want {
+                    r.u16().and_then(|o| script.get(usize::from(o)..))
+                } else {
+                    None
+                }
+            })
+        };
+        language
+            .and_then(find)
+            .or_else(|| find(Tag::new(b"dflt")))
+            .or_else(|| offset16(script, 0))
+    }
+
+    /// The required feature index and feature indices of a language system.
+    #[must_use]
+    pub fn lang_sys_features(lang_sys: &[u8]) -> (Option<u16>, Vec<u16>) {
+        let required = u16_at(lang_sys, 2).filter(|&r| r != 0xFFFF);
+        let count = u16_at(lang_sys, 4).unwrap_or(0);
+        let features = (0..usize::from(count))
+            .filter_map(|i| u16_at(lang_sys, 6 + i * 2))
+            .collect();
+        (required, features)
+    }
+
+    /// The first feature index in the feature list with `tag`, in any script.
+    #[must_use]
+    pub fn find_feature(&self, tag: Tag) -> Option<u16> {
+        let count = u16_at(self.features, 0)?;
+        (0..count).find(|&i| self.feature_tag(i) == Some(tag))
+    }
+
     /// The tag of feature `index`.
     #[must_use]
     pub fn feature_tag(&self, index: u16) -> Option<Tag> {
