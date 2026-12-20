@@ -15,7 +15,9 @@ use bmux_css::properties::values::{
     Content, ContentItem, Display, FontStyle, GradientItem, Image, ListStyleType, Size,
     TextDecorationLine, TextOverflow, ZIndex,
 };
-use bmux_css::properties::{ComputedColor, ComputedValues, PropertyDeclarationBlock};
+use bmux_css::properties::{
+    ComputedColor, ComputedValues, InheritedValues, PropertyDeclarationBlock,
+};
 use bmux_css::selectors::{Element, ElementState, PseudoElement};
 use bmux_css::stylesheet::{ImportResolver, Origin, ParseOptions, Stylesheet};
 use bmux_css::stylist::{NoContainers, StyleMap, StyledElement, Stylist};
@@ -148,10 +150,15 @@ pub struct Styles {
     cell_sheet: Option<Arc<Stylesheet>>,
     /// Author sheets in document order, with what they were built from.
     sheets: Vec<(u64, Arc<Stylesheet>)>,
-    /// Parsed linked stylesheets by URL.
-    linked: BTreeMap<String, Option<Arc<Stylesheet>>>,
+    /// Parsed linked stylesheets by URL, with whether they depend on the viewport.
+    linked: BTreeMap<String, Option<(Arc<Stylesheet>, bool)>>,
     /// The DOM version the sheets were collected at.
     version: Option<u64>,
+    /// The DOM version styles were last prepared at.
+    prepared: Option<u64>,
+    /// Whether any author sheet may depend on the viewport size (media or container
+    /// queries, viewport units, imports).
+    viewport_dependent: bool,
     /// Prepared styles by element id bits.
     pub nodes: BTreeMap<u64, NodeStyle>,
     /// Generated content text by layout key.
@@ -217,6 +224,8 @@ impl Styles {
             sheets: Vec::new(),
             linked: BTreeMap::new(),
             version: None,
+            viewport_dependent: false,
+            prepared: None,
             nodes: BTreeMap::new(),
             generated: BTreeMap::new(),
             generation: 0,
@@ -242,7 +251,12 @@ impl Styles {
         viewport: crate::models::Viewport,
     ) -> bool {
         let mut sheets_changed = false;
-        if self.stylist.set_device(device(viewport)) {
+        // A new viewport size or colour scheme only matters to sheets that query it.
+        let device = device(viewport);
+        let current = self.stylist.device();
+        let size_only = (current.prefers_color_scheme == device.prefers_color_scheme)
+            && (current.default_font_size - device.default_font_size).abs() < f64::EPSILON;
+        if (!size_only || self.viewport_dependent) && self.stylist.set_device(device) {
             self.map.invalidate_all();
         }
         if self.cell != Some(viewport.cell_px) {
@@ -272,12 +286,16 @@ impl Styles {
             self.generated.clear();
             return changed;
         };
-        if (self.map.has_pending() || self.map.primary(root.to_bits()).is_none())
-            && let Some(element) = Hinted::new(dom, root)
-        {
+        let restyle = self.map.has_pending() || self.map.primary(root.to_bits()).is_none();
+        if restyle && let Some(element) = Hinted::new(dom, root) {
             self.stylist.restyle(&element, &mut self.map, &NoContainers);
         }
         dom.clear_style_dirty(document);
+        // Nothing to prepare when neither the styles nor the DOM changed since last time.
+        if !restyle && self.prepared == Some(dom.version()) {
+            return false;
+        }
+        self.prepared = Some(dom.version());
         self.prepare(dom, root)
     }
 
@@ -286,6 +304,7 @@ impl Styles {
     fn collect_sheets(&mut self, dom: &Arena, assets: &AssetLoader) -> bool {
         let document = dom.document();
         let mut found: Vec<(u64, Arc<Stylesheet>)> = Vec::new();
+        let mut dependent = false;
         let base = assets.base().to_string();
         for node in dom.descendants(document) {
             if !dom.node(node).is_element() || !dom.is_html_namespace(node) {
@@ -293,10 +312,12 @@ impl Styles {
             }
             match dom.local_name(node) {
                 Some("style") => {
+                    dependent |= dom.get_attribute(node, "media").is_some();
                     if !media_matches(dom, node, &self.stylist) {
                         continue;
                     }
                     let text = dom.descendant_text_content(node);
+                    dependent |= viewport_dependent(&text);
                     let key = fingerprint(&text) ^ u64::from(node.index_bits());
                     if let Some((_, sheet)) = self.sheets.iter().find(|(k, _)| *k == key) {
                         found.push((key, Arc::clone(sheet)));
@@ -324,8 +345,11 @@ impl Styles {
                             .split_ascii_whitespace()
                             .any(|token| token.eq_ignore_ascii_case("alternate"))
                         || dom.get_attribute(node, "disabled").is_some()
-                        || !media_matches(dom, node, &self.stylist)
                     {
+                        continue;
+                    }
+                    dependent |= dom.get_attribute(node, "media").is_some();
+                    if !media_matches(dom, node, &self.stylist) {
                         continue;
                     }
                     let Some(href) = dom.get_attribute(node, "href") else {
@@ -342,16 +366,18 @@ impl Styles {
                                 assets,
                                 base: url.clone(),
                             };
-                            Some(Arc::new(Stylesheet::parse(
+                            let sheet = Arc::new(Stylesheet::parse(
                                 &text,
                                 Origin::Author,
                                 &mut ParseOptions {
                                     import_resolver: Some(&mut imports),
                                 },
-                            )))
+                            ));
+                            Some((sheet, viewport_dependent(&text)))
                         })
                         .clone();
-                    if let Some(sheet) = sheet {
+                    if let Some((sheet, depends)) = sheet {
+                        dependent |= depends;
                         found.push((fingerprint(&url), sheet));
                     }
                 }
@@ -364,6 +390,7 @@ impl Styles {
                 .zip(&self.sheets)
                 .any(|(a, b)| a.0 != b.0 || !Arc::ptr_eq(&a.1, &b.1));
         self.sheets = found;
+        self.viewport_dependent = dependent;
         changed
     }
 
@@ -374,6 +401,7 @@ impl Styles {
         };
         let mut changed = false;
         let mut seen: Vec<u64> = Vec::new();
+        let mut cache = MetricsCache::new();
         let mut stack = vec![root];
         while let Some(element) = stack.pop() {
             let bits = element.to_bits();
@@ -388,16 +416,23 @@ impl Styles {
                 .is_none_or(|entry| !Arc::ptr_eq(&entry.source, &primary));
             if fresh {
                 let body = dom.is_html_element(element, "body");
-                let (layout, heavy, bar) = normalize(&primary, cell, body);
-                let pseudo = |kind: &PseudoElement| {
-                    styles.pseudos.get(kind).map(|s| normalize_pseudo(s, cell))
+                let (layout, heavy, bar) = normalize(&primary, cell, body, &mut cache);
+                let mut pseudo = |kind: &PseudoElement| {
+                    styles
+                        .pseudos
+                        .get(kind)
+                        .map(|s| normalize_pseudo(s, cell, &mut cache))
                 };
                 let before = pseudo(&PseudoElement::Before);
                 let after = pseudo(&PseudoElement::After);
-                let marker =
-                    primary.reset.display.is_list_item().then(|| {
-                        pseudo(&PseudoElement::Marker).unwrap_or_else(|| (*primary).clone())
-                    });
+                let marker = if primary.reset.display.is_list_item() {
+                    Some(
+                        pseudo(&PseudoElement::Marker)
+                            .unwrap_or_else(|| normalize_pseudo(&primary, cell, &mut cache)),
+                    )
+                } else {
+                    None
+                };
                 self.nodes.insert(
                     bits,
                     NodeStyle {
@@ -479,6 +514,22 @@ impl Styles {
         }
         changed
     }
+}
+
+/// Whether a stylesheet's text may depend on the viewport size: media or container queries,
+/// viewport-relative units, or imports (whose text is not checked).
+fn viewport_dependent(text: &str) -> bool {
+    [
+        "@media",
+        "@container",
+        "@import",
+        "vw",
+        "vh",
+        "vmin",
+        "vmax",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 /// Whether a `<style>` / `<link>`'s `media` attribute matches the device.
@@ -667,31 +718,151 @@ fn snap_length(value: &mut ComputedLengthPercentage, cell: f32, horizontal: bool
 /// The layout copy of a style: padding, margins and gaps in whole cells, visible border
 /// edges exactly one cell (remembering which the page drew thick), and thin filled boxes
 /// one row tall (drawn as lines).
+/// Inherited structs normalized to cell font metrics, by the address of the cascaded struct
+/// (which the entry keeps alive), so elements sharing inherited values share the result.
+type MetricsCache = BTreeMap<usize, (Arc<InheritedValues>, Arc<InheritedValues>)>;
+
 /// Every font takes one row and whole cells per grapheme (the text measurer's metrics are
 /// fixed); the cascade keeps the page's own values.
-fn cell_metrics(style: &mut ComputedValues, cell: CellPixels) {
-    let inherited = Arc::make_mut(&mut style.inherited);
-    inherited.line_height =
+fn cell_metrics(style: &mut ComputedValues, cell: CellPixels, cache: &mut MetricsCache) {
+    let line_height =
         bmux_css::properties::values::ComputedLineHeight::Length(f32::from(cell.height));
+    let current = &style.inherited;
+    if current.line_height == line_height
+        && current.letter_spacing == 0.0
+        && current.word_spacing == 0.0
+    {
+        return;
+    }
+    let key = Arc::as_ptr(current) as usize;
+    if let Some((_, normalized)) = cache.get(&key) {
+        style.inherited = Arc::clone(normalized);
+        return;
+    }
+    let source = Arc::clone(current);
+    let inherited = Arc::make_mut(&mut style.inherited);
+    inherited.line_height = line_height;
     inherited.letter_spacing = 0.0;
     inherited.word_spacing = 0.0;
+    cache.insert(key, (source, Arc::clone(&style.inherited)));
 }
 
 /// A pseudo-element's layout style: cell font metrics.
-fn normalize_pseudo(style: &ComputedValues, cell: CellPixels) -> ComputedValues {
+fn normalize_pseudo(
+    style: &ComputedValues,
+    cell: CellPixels,
+    cache: &mut MetricsCache,
+) -> ComputedValues {
     let mut out = style.clone();
-    cell_metrics(&mut out, cell);
+    cell_metrics(&mut out, cell, cache);
+    // Generated boxes draw one-cell borders.
+    let r = &out.reset;
+    let edges = [
+        (r.border_top_style, r.border_top_width, cell.height),
+        (r.border_right_style, r.border_right_width, cell.width),
+        (r.border_bottom_style, r.border_bottom_width, cell.height),
+        (r.border_left_style, r.border_left_width, cell.width),
+    ];
+    if edges
+        .iter()
+        .any(|&(line, px, cell)| !line.is_none_or_hidden() && (px - f32::from(cell)).abs() > 0.001)
+    {
+        let reset = Arc::make_mut(&mut out.reset);
+        for (line, px, cell) in [
+            (
+                reset.border_top_style,
+                &mut reset.border_top_width,
+                cell.height,
+            ),
+            (
+                reset.border_right_style,
+                &mut reset.border_right_width,
+                cell.width,
+            ),
+            (
+                reset.border_bottom_style,
+                &mut reset.border_bottom_width,
+                cell.height,
+            ),
+            (
+                reset.border_left_style,
+                &mut reset.border_left_width,
+                cell.width,
+            ),
+        ] {
+            if !line.is_none_or_hidden() {
+                *px = f32::from(cell);
+            }
+        }
+    }
     out
+}
+
+fn off_grid(value: &ComputedLengthPercentage, cell: f32, horizontal: bool) -> bool {
+    matches!(value, ComputedLengthPercentage::Length(px)
+        if cells(*px, cell, horizontal).mul_add(cell, -*px).abs() > 0.001)
+}
+
+fn margin_off_grid(
+    value: &bmux_css::properties::values::ComputedLengthPercentageOrAuto,
+    cell: f32,
+    horizontal: bool,
+    body: bool,
+) -> bool {
+    match value {
+        bmux_css::properties::values::ComputedLengthPercentageOrAuto::LengthPercentage(v) => {
+            off_grid(v, cell, horizontal) || (body && v.resolve(1.0) != 0.0)
+        }
+        bmux_css::properties::values::ComputedLengthPercentageOrAuto::Auto => body,
+    }
+}
+
+fn gap_off_grid(
+    value: &bmux_css::properties::values::Gap<ComputedLengthPercentage>,
+    cell: f32,
+    horizontal: bool,
+) -> bool {
+    matches!(value, bmux_css::properties::values::Gap::LengthPercentage(v)
+        if off_grid(v, cell, horizontal))
+}
+
+/// Whether a style's box lengths are already whole cells (nothing to normalize).
+fn on_grid(style: &ComputedValues, cell: CellPixels, body: bool) -> bool {
+    let (w, h) = (f32::from(cell.width), f32::from(cell.height));
+    let r = &style.reset;
+    let border_ok = |line: BorderStyle, px: f32, cell: f32| {
+        line.is_none_or_hidden() || px <= 0.0 || ((px - cell).abs() < 0.001 && px < HEAVY_BORDER_PX)
+    };
+    !off_grid(&r.padding_top, h, false)
+        && !off_grid(&r.padding_bottom, h, false)
+        && !off_grid(&r.padding_left, w, true)
+        && !off_grid(&r.padding_right, w, true)
+        && !margin_off_grid(&r.margin_top, h, false, body)
+        && !margin_off_grid(&r.margin_bottom, h, false, body)
+        && !margin_off_grid(&r.margin_left, w, true, body)
+        && !margin_off_grid(&r.margin_right, w, true, body)
+        && !gap_off_grid(&r.row_gap, h, false)
+        && !gap_off_grid(&r.column_gap, w, true)
+        && border_ok(r.border_top_style, r.border_top_width, h)
+        && border_ok(r.border_right_style, r.border_right_width, w)
+        && border_ok(r.border_bottom_style, r.border_bottom_width, h)
+        && border_ok(r.border_left_style, r.border_left_width, w)
+        && !matches!(&r.height, Size::LengthPercentage(ComputedLengthPercentage::Length(px))
+            if *px > 0.0 && *px < h / 2.0)
 }
 
 fn normalize(
     style: &ComputedValues,
     cell: CellPixels,
     body: bool,
+    cache: &mut MetricsCache,
 ) -> (ComputedValues, [bool; 4], Option<bool>) {
     let (width, height) = (f32::from(cell.width), f32::from(cell.height));
     let mut out = style.clone();
-    cell_metrics(&mut out, cell);
+    cell_metrics(&mut out, cell, cache);
+    if on_grid(style, cell, body) {
+        return (out, [false; 4], None);
+    }
     let reset = Arc::make_mut(&mut out.reset);
     if body {
         // The terminal is the page's margin.
@@ -745,7 +916,6 @@ fn normalize(
     let mut any_border = false;
     for (index, (line, px, cell)) in edges.into_iter().enumerate() {
         if line.is_none_or_hidden() || *px <= 0.0 {
-            *px = 0.0;
             continue;
         }
         any_border = true;

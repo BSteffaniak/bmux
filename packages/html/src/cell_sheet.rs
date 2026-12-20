@@ -33,12 +33,14 @@ pub fn cell_stylesheet(cell: CellPixels, family: Option<&str>, force_metrics: bo
     } else {
         ""
     };
-    format!(
-        "*, *::before, *::after, *::marker {{
-{family}{metrics}  font-variant-ligatures: none !important;
-  outline-width: 0 !important;
-}}
-/* Element borders are normalized to one cell after the cascade, which keeps
+    // Generated boxes take one-cell borders here; without forced metrics the backend
+    // normalizes generated boxes itself, and universal pseudo-element rules (which make every
+    // element cascade its pseudo-elements) stay out of the sheet.
+    let (all, generated) = if force_metrics {
+        (
+            "*, *::before, *::after, *::marker",
+            format!(
+                "/* Element borders are normalized to one cell after the cascade, which keeps
    the page's widths visible long enough to tell thick edges from thin ones;
    generated boxes take one cell directly. */
 *::before, *::after, *::marker {{
@@ -47,7 +49,18 @@ pub fn cell_stylesheet(cell: CellPixels, family: Option<&str>, force_metrics: bo
   border-left-width: {width}px !important;
   border-right-width: {width}px !important;
 }}
-/* Unstyled text keeps the host's foreground: this sentinel stands for it
+"
+            ),
+        )
+    } else {
+        ("*", String::new())
+    };
+    format!(
+        "{all} {{
+{family}{metrics}  font-variant-ligatures: none !important;
+  outline-width: 0 !important;
+}}
+{generated}/* Unstyled text keeps the host's foreground: this sentinel stands for it
    (see `style::rgba`). */
 :root {{ color: rgb(1, 2, 3); }}
 /* Tables draw one grid: cells keep their own borders without spacing and

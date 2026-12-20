@@ -30,6 +30,7 @@ use bmux_layout::LayoutTree;
 use bmux_layout::geom::{AvailableSpace, Point, Size};
 use bmux_layout::input::{NodeKey, ReplacedContent};
 use bmux_layout::snap::{CellSize, snap_to_cells};
+use bmux_layout::text::{FontMetrics, TextMeasurer, TextSegment};
 use bmux_layout::text_engine::TextEngineMeasurer;
 use bmux_layout::tree::FragmentTree;
 use bmux_text::font::MonospaceFont;
@@ -277,7 +278,9 @@ impl NativePage {
             return Err(HtmlError::new(ErrorKind::Layout, "no box tree"));
         };
         let font = MonospaceFont::cells(cell.width, cell.height);
-        let measurer = TextEngineMeasurer::new(&font);
+        let measurer = Measurer {
+            inner: TextEngineMeasurer::new(&font),
+        };
         let size = Size::new(
             AvailableSpace::Definite(f32::from(viewport.cols) * cell.width),
             AvailableSpace::Definite(f32::from(viewport.rows.max(1)) * cell.height),
@@ -378,7 +381,9 @@ impl NativePage {
                 advance: 0.5,
                 ..font
             };
-            let measurer = TextEngineMeasurer::new(&font);
+            let measurer = Measurer {
+                inner: TextEngineMeasurer::new(&font),
+            };
             let cell = viewport.cell_px;
             let size = Size::new(
                 AvailableSpace::Definite(f32::from(viewport.cols) * f32::from(cell.width)),
@@ -395,6 +400,47 @@ impl NativePage {
         let id = self.id(node)?;
         self.with_geometry(|tree| tree.bounding_client_rect(NodeKey(id.to_bits())))
             .flatten()
+    }
+}
+
+/// A text measurer that skips bidi analysis for text with no right-to-left characters
+/// (almost all text), which then lays out at the base level anyway.
+struct Measurer<'f> {
+    inner: TextEngineMeasurer<'f>,
+}
+
+const fn maybe_rtl(c: char) -> bool {
+    matches!(c,
+        '\u{0590}'..='\u{08FF}'
+        | '\u{FB1D}'..='\u{FDFF}'
+        | '\u{FE70}'..='\u{FEFF}'
+        | '\u{10800}'..='\u{10FFF}'
+        | '\u{1E800}'..='\u{1EFFF}'
+        | '\u{200F}' | '\u{202B}' | '\u{202E}' | '\u{2067}')
+}
+
+impl TextMeasurer for Measurer<'_> {
+    fn metrics(&self, style: &ComputedValues) -> FontMetrics {
+        self.inner.metrics(style)
+    }
+
+    fn segments(&self, text: &str, style: &ComputedValues, out: &mut Vec<TextSegment>) {
+        self.inner.segments(text, style, out);
+    }
+
+    fn clusters(&self, text: &str, style: &ComputedValues, out: &mut Vec<(usize, f32)>) {
+        self.inner.clusters(text, style, out);
+    }
+
+    fn bidi_levels(&self, text: &str, rtl: bool) -> Option<Vec<u8>> {
+        if !rtl && !text.chars().any(maybe_rtl) {
+            return None;
+        }
+        self.inner.bidi_levels(text, rtl)
+    }
+
+    fn width(&self, text: &str, style: &ComputedValues) -> f32 {
+        self.inner.width(text, style)
     }
 }
 
