@@ -8,15 +8,20 @@
 //! - every group becomes an arrange *zone*: a node's zone path is its group's path of ids
 //!   (outermost first), and [`ArrangeOptions::folded`] folds groups by id;
 //! - every edge becomes a link; an edge to a group's box links to that group's first member;
-//! - the graph's direction picks arrange's flow, and `BT` / `RL` are mirrored afterwards so
-//!   links run bottom to top or right to left.
+//! - the graph's direction is arrange's [`Flow`] (all four directions are native), and a
+//!   group with its own direction is a zone with its own flow (with
+//!   [`ArrangeOptions::group_directions`]), kept when no edge crosses the group's boundary,
+//!   as Mermaid specifies;
+//! - [`ArrangeOptions::cells`] uses arrange's refined stages ([`Options::refined`]: network
+//!   simplex, barycenter with transposition, Brandes–Köpf), the stages Mermaid's own layout
+//!   uses.
 //!
 //! The returned [`GraphArrangement`] keeps the arrangement and maps it back to graph ids:
 //! [`GraphArrangement::node`] for a placement, [`GraphArrangement::edges_of`] for a connector.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bmux_arrange::{Arrangement, Hints, Input, Item, Options, Rect};
+use bmux_arrange::{Arrangement, Flow, Hints, Input, Item, Options};
 
 use crate::graph::{Direction, Graph, NodeData, Target};
 use crate::text::{CellMeasurer, FontStyle, Label, TextMeasurer, measure_label};
@@ -38,32 +43,38 @@ pub struct ArrangeOptions {
     pub font_size: f64,
     /// Group ids to fold: each is drawn as one item standing for its members.
     pub folded: BTreeSet<String>,
+    /// Lay groups with their own direction out in it (arrange zone flows). Off for planes,
+    /// which draw every connector in the plane's one flow.
+    pub group_directions: bool,
 }
 
 impl ArrangeOptions {
     /// Options for terminal cells: one unit per column and row, a one-cell border, one cell of
-    /// horizontal padding.
+    /// horizontal padding, and arrange's refined stages.
     #[must_use]
     pub fn cells() -> Self {
         Self {
-            options: Options::default(),
+            options: Options::refined(),
             pad_x: 1.0,
             pad_y: 0.0,
             border: 1.0,
             min_width: 3.0,
             font_size: 1.0,
             folded: BTreeSet::new(),
+            group_directions: true,
         }
     }
 }
 
 impl ArrangeOptions {
     /// Options for `bmux_tui_components` planes: cell units with a row of padding, so a
-    /// one-line node is four rows tall, the smallest card that shows its label.
+    /// one-line node is four rows tall, the smallest card that shows its label. Groups flow
+    /// with the graph (a plane draws every connector in one flow).
     #[must_use]
     pub fn plane() -> Self {
         Self {
             pad_y: 0.5,
+            group_directions: false,
             ..Self::cells()
         }
     }
@@ -80,7 +91,7 @@ impl Default for ArrangeOptions {
 pub struct GraphArrangement {
     /// The input handed to `bmux_arrange` (item ids are node indices; zones are group ids).
     pub input: Input<usize, String>,
-    /// The arrangement, mirrored for `BT` / `RL` graphs.
+    /// The arrangement.
     pub arrangement: Arrangement<usize, String>,
     /// Graph edge indices behind each connector, in [`Arrangement::connectors`] order
     /// (repeated and self links are merged by `bmux_arrange`, so a connector can stand for
@@ -213,13 +224,10 @@ pub fn arrange_graph_with(
         })
     };
     let mut input: Input<usize, String> = Input {
-        direction: match graph.direction {
-            Direction::TopBottom | Direction::BottomTop => bmux_arrange::Direction::TopToBottom,
-            Direction::LeftRight | Direction::RightLeft => bmux_arrange::Direction::LeftToRight,
-        },
         options: options.options,
         ..Input::default()
     };
+    input.set_flow(flow(graph.direction));
     for (index, node) in graph.nodes.iter().enumerate() {
         let (width, height) = node_size(graph, index, measurer, options);
         input
@@ -229,6 +237,11 @@ pub fn arrange_graph_with(
     for (index, group) in graph.groups.iter().enumerate() {
         if options.folded.contains(&group.id) {
             input.folded.insert(zone_path(Some(index)));
+        }
+        if let Some(direction) = group.direction.filter(|_| options.group_directions) {
+            input
+                .zone_flows
+                .insert(zone_path(Some(index)), flow(direction));
         }
     }
     // A group endpoint stands for the group's first member, at any depth.
@@ -255,12 +268,7 @@ pub fn arrange_graph_with(
             entry.push(index);
         }
     }
-    let mut arrangement = bmux_arrange::arrange_with(&input, hints);
-    match graph.direction {
-        Direction::BottomTop => mirror(&mut arrangement, false),
-        Direction::RightLeft => mirror(&mut arrangement, true),
-        Direction::TopBottom | Direction::LeftRight => {}
-    }
+    let arrangement = bmux_arrange::arrange_with(&input, hints);
     let connector_edges = arrangement
         .connectors
         .iter()
@@ -278,40 +286,13 @@ pub fn arrange_graph_with(
     }
 }
 
-/// Reflect an arrangement within its bounds, horizontally (`RL`) or vertically (`BT`).
-fn mirror(arrangement: &mut Arrangement<usize, String>, horizontal: bool) {
-    let bounds = arrangement.bounds;
-    let flip_x = |x: f64| bounds.min_x + bounds.max_x - x;
-    let flip_y = |y: f64| bounds.min_y + bounds.max_y - y;
-    let flip_rect = |r: &mut Rect| {
-        if horizontal {
-            let (min, max) = (flip_x(r.max_x), flip_x(r.min_x));
-            r.min_x = min;
-            r.max_x = max;
-        } else {
-            let (min, max) = (flip_y(r.max_y), flip_y(r.min_y));
-            r.min_y = min;
-            r.max_y = max;
-        }
-    };
-    for item in &mut arrangement.items {
-        if horizontal {
-            item.x = flip_x(item.x + item.size.width);
-        } else {
-            item.y = flip_y(item.y + item.size.height);
-        }
-    }
-    for connector in &mut arrangement.connectors {
-        for point in &mut connector.points {
-            if horizontal {
-                point.0 = flip_x(point.0);
-            } else {
-                point.1 = flip_y(point.1);
-            }
-        }
-    }
-    for region in &mut arrangement.regions {
-        region.spans.iter_mut().for_each(flip_rect);
+/// Arrange's flow for a Mermaid direction.
+const fn flow(direction: Direction) -> Flow {
+    match direction {
+        Direction::TopBottom => Flow::TopToBottom,
+        Direction::BottomTop => Flow::BottomToTop,
+        Direction::LeftRight => Flow::LeftToRight,
+        Direction::RightLeft => Flow::RightToLeft,
     }
 }
 
@@ -367,6 +348,26 @@ mod tests {
         let folded = arrange_graph(&g, &CellMeasurer, &options);
         assert_eq!(folded.arrangement.items.len(), 2);
         assert_eq!(folded.arrangement.folds.len(), 1);
+    }
+
+    #[test]
+    fn right_to_left_and_group_directions_are_native_flows() {
+        let g =
+            graph("flowchart RL\n  a --> b\n  subgraph s\n    direction TB\n    c --> d\n  end");
+        let arranged = arrange_graph_cells(&g);
+        let rect = |id: &str| {
+            let p = arranged.position(g.node_index(id).unwrap()).unwrap();
+            arranged.arrangement.items[p].rect()
+        };
+        assert_eq!(arranged.arrangement.flow(), Flow::RightToLeft);
+        assert!(rect("a").min_x > rect("b").max_x);
+        assert!(rect("c").max_y <= rect("d").min_y);
+        assert_eq!(
+            arranged.arrangement.zone_flows.get(&vec!["s".to_owned()]),
+            Some(&Flow::TopToBottom)
+        );
+        let plane = arrange_graph(&g, &CellMeasurer, &ArrangeOptions::plane());
+        assert!(plane.arrangement.zone_flows.is_empty());
     }
 
     #[test]
