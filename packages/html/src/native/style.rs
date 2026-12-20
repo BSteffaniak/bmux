@@ -132,6 +132,12 @@ pub struct NodeStyle {
 pub struct Styles {
     stylist: Stylist,
     map: StyleMap,
+    /// The page's own cascade (no cell sheet), for computed values scripts and hosts read:
+    /// brought up to date lazily, from the same invalidations as `map`.
+    page_stylist: Stylist,
+    page_map: StyleMap,
+    /// Whether the page stylist's sheets or device must be refreshed.
+    page_sheets_stale: bool,
     cell: Option<CellPixels>,
     cell_sheet: Option<Arc<Stylesheet>>,
     /// Author sheets in document order, with what they were built from.
@@ -223,6 +229,9 @@ impl Styles {
         Self {
             stylist: Stylist::new(device(crate::models::Viewport::new(80, 24))),
             map: StyleMap::new(),
+            page_stylist: Stylist::new(device(crate::models::Viewport::new(80, 24))),
+            page_map: StyleMap::new(),
+            page_sheets_stale: true,
             cell: None,
             cell_sheet: None,
             sheets: Vec::new(),
@@ -249,9 +258,31 @@ impl Styles {
         self.nodes.get(&element.to_bits())
     }
 
-    /// The cascaded (not normalized) style of an element.
-    pub fn cascaded(&self, element: Id) -> Option<&Arc<ComputedValues>> {
-        self.map.primary(element.to_bits())
+    /// The page's computed style of an element: its own sheets and the user-agent sheet,
+    /// without the cell sheet (what `getComputedStyle` and hosts read). Call
+    /// [`Styles::update`] first.
+    pub fn cascaded(&mut self, dom: &Arena, element: Id) -> Option<&Arc<ComputedValues>> {
+        if self.page_sheets_stale {
+            self.page_sheets_stale = false;
+            self.page_stylist.set_device(self.stylist.device().clone());
+            self.page_stylist.set_stylesheets(
+                self.sheets
+                    .iter()
+                    .map(|(_, sheet)| Arc::clone(sheet))
+                    .collect(),
+            );
+            self.page_stylist
+                .set_scoped_stylesheets(self.stylist.scoped_stylesheets().clone());
+            self.page_map.invalidate_all();
+        }
+        let root = dom.document_element(dom.document())?;
+        if (self.page_map.has_pending() || self.page_map.primary(root.to_bits()).is_none())
+            && let Some(root) = Hinted::new(dom, root)
+        {
+            self.page_stylist
+                .restyle(&root, &mut self.page_map, &NoContainers);
+        }
+        self.page_map.primary(element.to_bits())
     }
 
     /// Bring styles up to date with the DOM and the viewport. Returns whether any prepared
@@ -271,6 +302,7 @@ impl Styles {
             && (current.default_font_size - device.default_font_size).abs() < f64::EPSILON;
         if (!size_only || self.viewport_dependent) && self.stylist.set_device(device) {
             self.map.invalidate_all();
+            self.page_sheets_stale = true;
         }
         if self.cell != Some(viewport.cell_px) {
             self.cell = Some(viewport.cell_px);
@@ -287,6 +319,7 @@ impl Styles {
             let scoped = self.collect_scoped(dom, adopted.0);
             if self.stylist.set_scoped_stylesheets(scoped) {
                 self.map.invalidate_all();
+                self.page_sheets_stale = true;
             }
         }
         if sheets_changed {
@@ -294,8 +327,14 @@ impl Styles {
             all.extend(self.sheets.iter().map(|(_, sheet)| Arc::clone(sheet)));
             self.stylist.set_stylesheets(all);
             self.map.invalidate_all();
+            self.page_sheets_stale = true;
         }
-        dom.flush_invalidations_into(&self.stylist, &mut self.map);
+        // The cell sheet's selectors are a superset of the page's, so its hints cover both
+        // cascades.
+        for (id, hint) in dom.flush_invalidations(&self.stylist) {
+            self.map.invalidate(id, hint);
+            self.page_map.invalidate(id, hint);
+        }
         let document = dom.document();
         let Some(root) = dom.document_element(document) else {
             let changed = !self.nodes.is_empty();

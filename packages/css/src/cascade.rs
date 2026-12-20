@@ -16,7 +16,7 @@ use crate::properties::longhands::{
     apply_inherited, apply_reset, inherit_inherited, inherit_reset, initial_inherited,
     initial_reset,
 };
-use crate::properties::values::{Display, FontFamilyList, FontStyle};
+use crate::properties::values::{Display, FontFamily, FontFamilyList, FontStyle, GenericFamily};
 use crate::properties::{
     ComputeContext, ComputedValues, CssWideKeyword, InheritedValues, LonghandId,
     PropertyDeclaration,
@@ -24,6 +24,9 @@ use crate::properties::{
 use crate::stylesheet::{Origin, PropertyRule};
 use crate::values::color::AbsoluteColor;
 use crate::values::length::{ContainerSize, FontMetrics, LengthContext};
+
+/// The `monospace` generic's default size relative to the default font size (13px of 16px).
+const MONOSPACE_DEFAULT_RATIO: f32 = 13.0 / 16.0;
 
 /// Supplies real font metrics for font-relative units; approximations are used without one.
 pub trait FontMetricsProvider {
@@ -377,6 +380,25 @@ pub fn cascade(
     let order = compute_order();
     for (position, id) in order.iter().enumerate() {
         if position == FONTS_DONE {
+            // The `monospace` default size (13px for a 16px default, as browsers do): an
+            // inherited default size switches between the proportional and monospace
+            // defaults when the generic family changes.
+            if slots[LonghandId::FontSize.index()].winner.is_none() && inputs.parent.is_some() {
+                let mono = |family: &FontFamilyList| {
+                    matches!(&*family.0, [FontFamily::Generic(GenericFamily::Monospace)])
+                };
+                let (own, parents) = (
+                    mono(&inherited.font_family),
+                    mono(&parent.inherited.font_family),
+                );
+                let monospace_default = default_font_size * MONOSPACE_DEFAULT_RATIO;
+                let size = inherited.font_size;
+                if own && !parents && (size - default_font_size).abs() < 0.001 {
+                    Arc::make_mut(&mut inherited).font_size = monospace_default;
+                } else if !own && parents && (size - monospace_default).abs() < 0.001 {
+                    Arc::make_mut(&mut inherited).font_size = default_font_size;
+                }
+            }
             // Font size and line height are known: font-relative units now use this
             // element's font.
             cx.length.font = metrics_for(&inherited, inputs.font_metrics);

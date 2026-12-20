@@ -197,3 +197,60 @@ mod scripted {
         assert_eq!(document.evaluate("early").unwrap(), "false");
     }
 }
+
+#[test]
+fn monospace_text_takes_the_monospace_default_size() {
+    let page = "<p id=p>a <code id=c>b</code></p><pre id=pre>x<code id=pc>y</code><span id=s \
+                style=\"font-family:serif\">z</span></pre><div style=\"font-size:20px\">\
+                <code id=big>w</code></div>";
+    assert_eq!(computed(page, "p", "font-size").as_deref(), Some("16px"));
+    assert_eq!(computed(page, "c", "font-size").as_deref(), Some("13px"));
+    assert_eq!(computed(page, "pre", "font-size").as_deref(), Some("13px"));
+    assert_eq!(computed(page, "pc", "font-size").as_deref(), Some("13px"));
+    assert_eq!(computed(page, "s", "font-size").as_deref(), Some("16px"));
+    assert_eq!(computed(page, "big", "font-size").as_deref(), Some("20px"));
+}
+
+#[test]
+fn user_agent_defaults_match_current_browsers() {
+    let page = "<article><section><h1 id=h>Title</h1></section></article>\
+                <input id=i><textarea id=t></textarea><button id=b>B</button>\
+                <select id=s><option id=o>One</option></select>\
+                <input id=c type=checkbox><input id=r type=radio>\
+                <table id=table border=1><tr><td id=td>x</td></tr></table>";
+    assert_eq!(computed(page, "h", "font-size").as_deref(), Some("32px"));
+    assert_eq!(
+        computed(page, "i", "background-color").as_deref(),
+        Some("rgb(255, 255, 255)")
+    );
+    assert_eq!(
+        computed(page, "t", "background-color").as_deref(),
+        Some("rgb(255, 255, 255)")
+    );
+    assert_eq!(
+        computed(page, "b", "background-color").as_deref(),
+        Some("rgb(239, 239, 239)")
+    );
+    assert_eq!(
+        computed(page, "s", "background-color").as_deref(),
+        Some("rgb(239, 239, 239)")
+    );
+    assert_eq!(computed(page, "o", "display").as_deref(), Some("block"));
+    for id in ["c", "r"] {
+        assert_eq!(computed(page, id, "margin-top").as_deref(), Some("3px"));
+        assert_eq!(computed(page, id, "margin-right").as_deref(), Some("3px"));
+        assert_eq!(computed(page, id, "margin-bottom").as_deref(), Some("0px"));
+        assert_eq!(computed(page, id, "margin-left").as_deref(), Some("5px"));
+    }
+    // The terminal's cell sheet (one-cell table grids, no outlines) stays out of computed
+    // values.
+    assert_eq!(
+        computed(page, "table", "border-spacing").as_deref(),
+        Some("2px 2px")
+    );
+    assert_eq!(
+        computed(page, "table", "border-collapse").as_deref(),
+        Some("separate")
+    );
+    assert_eq!(computed(page, "i", "outline-width").as_deref(), Some("0px"));
+}

@@ -820,6 +820,12 @@ impl Stylist {
         !same
     }
 
+    /// The shadow tree stylesheets ([`Stylist::set_scoped_stylesheets`]).
+    #[must_use]
+    pub const fn scoped_stylesheets(&self) -> &BTreeMap<u64, Vec<Arc<Stylesheet>>> {
+        &self.scoped_sheets
+    }
+
     /// The `@font-face` rules in effect.
     #[must_use]
     pub fn font_faces(&self) -> &[FontFaceRule] {

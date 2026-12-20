@@ -778,7 +778,7 @@ impl StyleEngine for NativePage {
         let id = self.id(node)?;
         self.restyle(self.viewport);
         self.styles
-            .cascaded(id)
+            .cascaded(&self.native.dom, id)
             .map(|style| bmux_paint::style::computed(style))
     }
 
@@ -817,7 +817,7 @@ impl StyleEngine for NativePage {
         let id = self.id(node)?;
         let property_lower = property.trim().to_ascii_lowercase();
         self.restyle(self.viewport);
-        let style = Arc::clone(self.styles.cascaded(id)?);
+        let style = Arc::clone(self.styles.cascaded(&self.native.dom, id)?);
         // CSSOM resolved values: used sizes of elements with boxes, and used margins where
         // the computed margin is `auto` or a percentage (as browsers report them; an
         // over-constrained margin keeps its computed length).
