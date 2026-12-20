@@ -35,12 +35,23 @@ struct Scene {
 
 impl Scene {
     fn new(flow: ConnectorFlow, layers: u32, rows: u32) -> Self {
-        let rect = |layer: u32, row: u32| match flow {
-            ConnectorFlow::LeftToRight => {
-                WorldRect::new(f64::from(layer) * 50.0, f64::from(row) * 8.0, 30.0, 4.0)
-            }
-            ConnectorFlow::TopToBottom => {
-                WorldRect::new(f64::from(row) * 40.0, f64::from(layer) * 14.0, 30.0, 4.0)
+        // Against the axis, layers advance toward smaller coordinates.
+        let sense = if flow.is_reversed() { -1.0 } else { 1.0 };
+        let rect = |layer: u32, row: u32| {
+            if flow.is_horizontal() {
+                WorldRect::new(
+                    sense * f64::from(layer) * 50.0,
+                    f64::from(row) * 8.0,
+                    30.0,
+                    4.0,
+                )
+            } else {
+                WorldRect::new(
+                    f64::from(row) * 40.0,
+                    sense * f64::from(layer) * 14.0,
+                    30.0,
+                    4.0,
+                )
             }
         };
         let id = |layer: u32, row: u32| ItemId(u64::from(layer * rows + row));
@@ -62,8 +73,12 @@ impl Scene {
                 let (s, t) = (rect(layer, row), rect(layer + 1, (row * 3 + layer) % rows));
                 let k = routes.len();
                 let points = match flow {
-                    ConnectorFlow::LeftToRight => {
-                        let (from, to) = ((s.x + s.width, s.y + 2.0), (t.x, t.y + 2.0));
+                    ConnectorFlow::LeftToRight | ConnectorFlow::RightToLeft => {
+                        let (from, to) = if flow.is_reversed() {
+                            ((s.x, s.y + 2.0), (t.x + t.width, t.y + 2.0))
+                        } else {
+                            ((s.x + s.width, s.y + 2.0), (t.x, t.y + 2.0))
+                        };
                         if k % 3 == 0 {
                             let mid = f64::midpoint(from.0, to.0);
                             vec![from, (mid, from.1), (mid, to.1), to]
@@ -71,8 +86,12 @@ impl Scene {
                             vec![from, to]
                         }
                     }
-                    ConnectorFlow::TopToBottom => {
-                        let (from, to) = ((s.x + 15.0, s.y + s.height), (t.x + 15.0, t.y));
+                    ConnectorFlow::TopToBottom | ConnectorFlow::BottomToTop => {
+                        let (from, to) = if flow.is_reversed() {
+                            ((s.x + 15.0, s.y), (t.x + 15.0, t.y + t.height))
+                        } else {
+                            ((s.x + 15.0, s.y + s.height), (t.x + 15.0, t.y))
+                        };
                         if k % 3 == 0 {
                             let mid = f64::midpoint(from.1, to.1);
                             vec![from, (from.0, mid), (to.0, mid), to]
@@ -360,6 +379,8 @@ fn one_scratch_through_differing_frames_paints_what_a_fresh_one_and_the_slice_pa
     for (flow, arrowhead) in [
         (ConnectorFlow::LeftToRight, '⠗'),
         (ConnectorFlow::TopToBottom, '⡤'),
+        (ConnectorFlow::RightToLeft, '⠺'),
+        (ConnectorFlow::BottomToTop, '⠓'),
     ] {
         let scene = Scene::new(flow, 10, 8);
         let connectors = scene.connectors();

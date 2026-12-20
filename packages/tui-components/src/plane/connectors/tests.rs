@@ -18,6 +18,12 @@ const RIGHT: u8 = 0x17;
 /// The downward arrowhead (`⡤`): its tip on dot column 0 of the bottom row, its base the two
 /// dots of the row above (it never reaches into the cell to its left).
 const DOWN: u8 = 0x40 | 0x04 | 0x20;
+/// The left arrowhead (`⠺`): three dots tall on the right, its tip on dot row 1 of the left
+/// column.
+const LEFT: u8 = 0x02 | 0x08 | 0x10 | 0x20;
+/// The upward arrowhead (`⠓`): its tip on dot column 0 of the top row, its base the two dots of
+/// the row below.
+const UP: u8 = 0x01 | 0x02 | 0x10;
 
 const GREY: Rgb = Rgb::new(90, 90, 100);
 const ACCENT: Rgb = Rgb::new(40, 160, 255);
@@ -301,6 +307,11 @@ fn arrowheads_leave_neighbouring_cells_alone() {
         // Rightward arrowhead in cell (9, 12); its tip on dot row 49, the neighbour above
         // ends at dot row 47.
         (ConnectorFlow::LeftToRight, (9, 12), (9, 11), RIGHT),
+        // Leftward arrowhead in cell (14, 12), just right of the target; the neighbour above
+        // ends at dot row 47.
+        (ConnectorFlow::RightToLeft, (14, 12), (14, 11), LEFT),
+        // Upward arrowhead in cell (12, 14), just below the target; its tip on dot column 24.
+        (ConnectorFlow::BottomToTop, (12, 14), (11, 14), UP),
     ] {
         let layer = ConnectorLayer::new(&projection, viewport)
             .flow(flow)
@@ -309,9 +320,10 @@ fn arrowheads_leave_neighbouring_cells_alone() {
         let grey =
             bmux_tui::subcell::SubcellInk::new(Style::new().fg(Color::Rgb(GREY.r, GREY.g, GREY.b)))
                 .priority(1);
-        match flow {
-            ConnectorFlow::TopToBottom => raster.dot_line((23, 0), (23, 119), grey),
-            ConnectorFlow::LeftToRight => raster.dot_line((0, 47), (59, 47), grey),
+        if flow.is_horizontal() {
+            raster.dot_line((0, 47), (59, 47), grey);
+        } else {
+            raster.dot_line((23, 0), (23, 119), grey);
         }
         let (nx, ny) = neighbour;
         let before = (raster.mask(nx, ny), raster.ink(nx, ny));

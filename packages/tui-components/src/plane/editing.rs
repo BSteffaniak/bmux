@@ -448,8 +448,9 @@ impl ItemPorts {
             cells.x = i64::from(wide.rect.x);
             cells.width = i64::from(wide.rect.width);
         }
-        let (input, output) = match (flow, card) {
-            (ConnectorFlow::LeftToRight, _) | (ConnectorFlow::TopToBottom, false) => {
+        // Ports along the axis (input before output); a pill has its ports at its ends.
+        let (input, output) = match (flow.is_horizontal(), card) {
+            (true, _) | (false, false) => {
                 let row = if card {
                     floor_cell(state.to_screen(rect.x, rect.y + rect.height / 2.0).1)
                         .clamp(cells.y, cells.y + cells.height - 1)
@@ -458,11 +459,18 @@ impl ItemPorts {
                 };
                 ((cells.x, row), (cells.x + cells.width - 1, row))
             }
-            (ConnectorFlow::TopToBottom, true) => {
+            (false, true) => {
                 let column = floor_cell(state.to_screen(rect.x + rect.width / 2.0, rect.y).0)
                     .clamp(cells.x, cells.x + cells.width - 1);
                 ((column, cells.y), (column, cells.y + cells.height - 1))
             }
+        };
+        // Against the axis, links enter on the far side and leave on the near one (a pill in a
+        // vertical flow keeps its ends).
+        let (input, output) = if flow.is_reversed() && (card || flow.is_horizontal()) {
+            (output, input)
+        } else {
+            (input, output)
         };
         let viewport = state.viewport();
         let cell = |(x, y): (i64, i64)| {
@@ -1104,10 +1112,14 @@ impl PlaneEditor {
         let far = |b: ItemBounds| match flow {
             ConnectorFlow::LeftToRight => (b.x + b.width, b.y + b.height / 2.0),
             ConnectorFlow::TopToBottom => (b.x + b.width / 2.0, b.y + b.height),
+            ConnectorFlow::RightToLeft => (b.x, b.y + b.height / 2.0),
+            ConnectorFlow::BottomToTop => (b.x + b.width / 2.0, b.y),
         };
         let near = |b: ItemBounds| match flow {
             ConnectorFlow::LeftToRight => (b.x, b.y + b.height / 2.0),
             ConnectorFlow::TopToBottom => (b.x + b.width / 2.0, b.y),
+            ConnectorFlow::RightToLeft => (b.x + b.width, b.y + b.height / 2.0),
+            ConnectorFlow::BottomToTop => (b.x + b.width / 2.0, b.y + b.height),
         };
         let points = [far(source), near(target)];
         let arrowheads = port == Port::In || other.is_some();

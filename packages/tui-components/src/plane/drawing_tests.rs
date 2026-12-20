@@ -128,19 +128,31 @@ fn zone_bands_bridge_neighbouring_spans_along_either_flow() {
     let index = PlaneIndex::default();
     let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
     let area = Rect::new(0, 0, 30, 30);
-    for flow in [ConnectorFlow::LeftToRight, ConnectorFlow::TopToBottom] {
-        let (a, b) = match flow {
-            ConnectorFlow::LeftToRight => (
+    for flow in [
+        ConnectorFlow::LeftToRight,
+        ConnectorFlow::TopToBottom,
+        ConnectorFlow::RightToLeft,
+        ConnectorFlow::BottomToTop,
+    ] {
+        let (a, b) = if flow.is_horizontal() {
+            (
                 WorldBounds::new(2.0, 10.0, 8.0, 20.0),
                 WorldBounds::new(20.0, 12.0, 26.0, 18.0),
-            ),
-            ConnectorFlow::TopToBottom => (
+            )
+        } else {
+            (
                 WorldBounds::new(10.0, 2.0, 20.0, 8.0),
                 WorldBounds::new(12.0, 20.0, 18.0, 26.0),
-            ),
+            )
+        };
+        // Spans are in flow order: against the axis, the far one first.
+        let spans = if flow.is_reversed() {
+            vec![b, a]
+        } else {
+            vec![a, b]
         };
         let zones = [
-            Zone::new(0, 0, "a", vec![a, b], 2),
+            Zone::new(0, 0, "a", spans, 2),
             Zone::new(0, 1, "b", vec![WorldBounds::new(0.0, 0.0, 1.0, 1.0)], 1),
         ];
         let mut state = PlaneState::default();
@@ -167,6 +179,46 @@ fn zone_bands_bridge_neighbouring_spans_along_either_flow() {
     }
 }
 
+#[test]
+fn a_zone_with_its_own_flow_bridges_along_it() {
+    // A plane flowing left to right, with a zone whose spans are rows (top to bottom): it
+    // bridges between its rows only when it says it flows that way.
+    let items = BTreeMap::new();
+    let index = PlaneIndex::default();
+    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let area = Rect::new(0, 0, 30, 30);
+    let spans = vec![
+        WorldBounds::new(10.0, 2.0, 20.0, 8.0),
+        WorldBounds::new(12.0, 20.0, 18.0, 26.0),
+    ];
+    for (flow, bridged) in [
+        (None, false),
+        (Some(ConnectorFlow::TopToBottom), true),
+        (Some(ConnectorFlow::BottomToTop), false),
+    ] {
+        let zones = [
+            Zone::new(0, 0, "a", spans.clone(), 2).flowing(flow),
+            Zone::new(0, 1, "b", vec![WorldBounds::new(0.0, 0.0, 1.0, 1.0)], 1),
+        ];
+        let mut state = PlaneState::default();
+        state.set_viewport(area);
+        state.set_camera(PlaneCamera::new(15.0, 15.0, 1.0));
+        let options = PlaneOptions {
+            overview: None,
+            zoom_control: None,
+            ..PlaneOptions::DEFAULT
+        };
+        let plane = Plane::new(&items, &index, styles)
+            .zones(&zones)
+            .options(options);
+        let (buffer, _) = paint(&plane, &mut state, area);
+        let bridge = buffer
+            .get(bmux_tui::geometry::Point::new(15, 14))
+            .and_then(|cell| cell.style.bg);
+        // Bottom to top, these spans are listed against their flow order: no bridge.
+        assert_eq!(bridge.is_some(), bridged, "{flow:?}");
+    }
+}
 #[test]
 fn frame_initial_frames_the_bounds_then_glides_to_a_focus_when_far_out() {
     let bounds = WorldBounds::new(0.0, 0.0, 4000.0, 400.0);

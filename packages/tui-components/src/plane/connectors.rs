@@ -11,10 +11,15 @@
 //! Routes follow `bmux_arrange`'s connector contract. A route starts on the source item's far
 //! side and ends on the target item's near side (right then left side when flowing
 //! [`ConnectorFlow::LeftToRight`], bottom then top when flowing
-//! [`ConnectorFlow::TopToBottom`]). Consecutive point pairs alternate: the first pair crosses
-//! the gap between two layers and is drawn as a cubic S-curve whose ends are tangent to the
-//! flow, the next pair runs along a layer and is drawn straight, and so on. A route of fewer
+//! [`ConnectorFlow::TopToBottom`], left then right [`ConnectorFlow::RightToLeft`], top then
+//! bottom [`ConnectorFlow::BottomToTop`]). Consecutive point pairs alternate: the first pair
+//! crosses the gap between two layers and is drawn as a cubic S-curve whose ends are tangent to
+//! the flow, the next pair runs along a layer and is drawn straight, and so on. A route of fewer
 //! than two points draws nothing.
+//!
+//! A layer has one flow ([`ConnectorLayer::flow`]); a connector inside a zone laid out in a flow
+//! of its own draws in that flow instead ([`Connector::flow`], [`ConnectorSource::flow`]): its
+//! curves, ports and arrowhead follow it.
 //!
 //! # Inks and draw order
 //!
@@ -31,14 +36,16 @@
 //! # Ports and arrowheads
 //!
 //! With [`ConnectorLayer::arrowheads`] on, every connector ends in an arrowhead in the cell just
-//! before its target (left of it flowing left to right, above it flowing top to bottom), on the
-//! target's *port line*: the text row holding the item's vertical middle (or, top to bottom, the
-//! text column holding its horizontal middle); see [`ConnectorLayer::port_line`]. The
-//! arrowhead's cell is cleared first, so converging strokes never blur it, and it takes the
-//! connector's colour at the highest priority. The arrowhead is drawn with dots on the
-//! stroke's grid rather than as a glyph: a Braille right arrowhead is `⠗`, its tip on the
-//! cell's dot row 1, and a downward one is `⡤`, its tip on dot column 0 of the bottom row.
-//! Arrowhead dots never leave their own cell, so marks beside an arrowhead keep their dots
+//! before its target (left of it flowing left to right, above it flowing top to bottom, right of
+//! it flowing right to left, below it flowing bottom to top), on the target's *port line*: the
+//! text row holding the item's vertical middle (or, flowing vertically, the text column holding
+//! its horizontal middle); see [`ConnectorLayer::port_line`]. The arrowhead's cell is cleared
+//! first, so converging strokes never blur it, and it takes the connector's colour at the
+//! highest priority. The arrowhead is drawn with dots on the stroke's grid rather than as a
+//! glyph: a Braille right arrowhead is `⠗`, its tip on dot row 1 of the right
+//! column; a left one `⠺`, its tip on dot row 1 of the left column; a downward one `⡤`, its tip
+//! on dot column 0 of the bottom row; an upward one `⠓`, its tip on dot column 0 of the top
+//! row. Arrowhead dots never leave their own cell, so marks beside an arrowhead keep their dots
 //! and colour.
 //!
 //! The first and last points of every route then snap across the flow to their item's port
@@ -112,7 +119,7 @@ impl WorldToScreen for bmux_tui::projection::Projection {
     }
 }
 
-/// Which way connectors flow: the axis routes advance along.
+/// Which way connectors flow: the axis routes advance along, and which way along it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ConnectorFlow {
     /// Routes leave items on the right and enter them on the left; arrowheads point right.
@@ -120,6 +127,24 @@ pub enum ConnectorFlow {
     LeftToRight,
     /// Routes leave items at the bottom and enter them at the top; arrowheads point down.
     TopToBottom,
+    /// Routes leave items on the left and enter them on the right; arrowheads point left.
+    RightToLeft,
+    /// Routes leave items at the top and enter them at the bottom; arrowheads point up.
+    BottomToTop,
+}
+
+impl ConnectorFlow {
+    /// Whether routes advance along x (left to right or right to left).
+    #[must_use]
+    pub const fn is_horizontal(self) -> bool {
+        matches!(self, Self::LeftToRight | Self::RightToLeft)
+    }
+
+    /// Whether routes advance toward smaller coordinates (right to left or bottom to top).
+    #[must_use]
+    pub const fn is_reversed(self) -> bool {
+        matches!(self, Self::RightToLeft | Self::BottomToTop)
+    }
 }
 
 /// An item's rectangle in world coordinates.
@@ -189,10 +214,13 @@ pub struct Connector<'a> {
     pub target: ItemBounds,
     /// Colour and priority.
     pub ink: ConnectorInk,
+    /// The flow this connector is drawn in, when it differs from the layer's (a connector
+    /// inside a zone with a flow of its own); `None` follows [`ConnectorLayer::flow`].
+    pub flow: Option<ConnectorFlow>,
 }
 
 impl<'a> Connector<'a> {
-    /// A connector along `points` from `source` to `target`.
+    /// A connector along `points` from `source` to `target`, in the layer's flow.
     #[must_use]
     pub const fn new(
         points: &'a [(f64, f64)],
@@ -205,7 +233,15 @@ impl<'a> Connector<'a> {
             source,
             target,
             ink,
+            flow: None,
         }
+    }
+
+    /// Return this connector drawn in `flow` (`None`: the layer's).
+    #[must_use]
+    pub const fn flowing(mut self, flow: Option<ConnectorFlow>) -> Self {
+        self.flow = flow;
+        self
     }
 }
 
@@ -276,11 +312,22 @@ pub trait ConnectorSource {
 
     /// Connector `index`'s ink.
     fn ink(&self, index: usize) -> ConnectorInk;
+
+    /// The flow connector `index` is drawn in when it differs from the layer's (inside a zone
+    /// with a flow of its own); the default, `None`, follows the layer's flow. It may be asked
+    /// for every frame, for strokes and for arrowheads.
+    fn flow(&self, _index: usize) -> Option<ConnectorFlow> {
+        None
+    }
 }
 
 impl ConnectorSource for [Connector<'_>] {
     fn connector_count(&self) -> usize {
         self.len()
+    }
+
+    fn flow(&self, index: usize) -> Option<ConnectorFlow> {
+        self[index].flow
     }
 
     fn route(&self, index: usize) -> ConnectorRoute<'_> {
@@ -503,6 +550,8 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
             if route.points.len() < 2 {
                 continue;
             }
+            let flow = source.flow(index).unwrap_or(self.flow);
+            let horizontal = flow.is_horizontal();
             points.clear();
             points.extend(route.points.iter().map(|&(x, y)| {
                 let (sx, sy) = self.projection.to_screen(x, y);
@@ -510,17 +559,14 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
             }));
             if self.arrowheads {
                 let last = points.len() - 1;
-                let source = self.port_dot(route.source, raster.mode());
-                let target = self.port_dot(route.target, raster.mode());
-                match self.flow {
-                    ConnectorFlow::LeftToRight => {
-                        points[0].1 = source;
-                        points[last].1 = target;
-                    }
-                    ConnectorFlow::TopToBottom => {
-                        points[0].0 = source;
-                        points[last].0 = target;
-                    }
+                let source = self.port_dot(route.source, raster.mode(), flow);
+                let target = self.port_dot(route.target, raster.mode(), flow);
+                if horizontal {
+                    points[0].1 = source;
+                    points[last].1 = target;
+                } else {
+                    points[0].0 = source;
+                    points[last].0 = target;
                 }
             }
             // Cull connectors entirely off the area.
@@ -539,15 +585,14 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
                 let ((ax, ay), (bx, by)) = (pair[0], pair[1]);
                 if segment % 2 == 0 {
                     // A gap between layers: an S-curve tangent to the flow at both ends.
-                    let controls = match self.flow {
-                        ConnectorFlow::LeftToRight => {
-                            let dx = (bx - ax) * 0.5;
-                            [(ax, ay), (ax + dx, ay), (bx - dx, by), (bx, by)]
-                        }
-                        ConnectorFlow::TopToBottom => {
-                            let dy = (by - ay) * 0.5;
-                            [(ax, ay), (ax, ay + dy), (bx, by - dy), (bx, by)]
-                        }
+                    // Against the axis the half-gap is negative, so the controls still lead
+                    // along the route.
+                    let controls = if horizontal {
+                        let dx = (bx - ax) * 0.5;
+                        [(ax, ay), (ax + dx, ay), (bx - dx, by), (bx, by)]
+                    } else {
+                        let dy = (by - ay) * 0.5;
+                        [(ax, ay), (ax, ay + dy), (bx, by - dy), (bx, by)]
                     };
                     stroke.cubic(controls);
                 } else {
@@ -571,17 +616,16 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
         let (across, down) = (i64::from(across), i64::from(down));
         for &(index, ink) in &selection.selected {
             let target = source.target(index);
-            let (column, row, direction) = match self.flow {
+            let flow = source.flow(index).unwrap_or(self.flow);
+            let (ax, ay) = (i64::from(self.area.x), i64::from(self.area.y));
+            let (column, row, direction) = match flow {
                 ConnectorFlow::LeftToRight => {
                     let (sx, _) = self
                         .projection
                         .to_screen(target.x, target.y + target.height / 2.0);
                     (
-                        nearest_cell(sx)
-                            .saturating_sub(1)
-                            .saturating_sub(i64::from(self.area.x)),
-                        self.port_line(target)
-                            .saturating_sub(i64::from(self.area.y)),
+                        nearest_cell(sx).saturating_sub(1).saturating_sub(ax),
+                        self.port_line_in(target, flow).saturating_sub(ay),
                         SubcellDirection::Right,
                     )
                 }
@@ -590,12 +634,31 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
                         .projection
                         .to_screen(target.x + target.width / 2.0, target.y);
                     (
-                        self.port_line(target)
-                            .saturating_sub(i64::from(self.area.x)),
-                        nearest_cell(sy)
-                            .saturating_sub(1)
-                            .saturating_sub(i64::from(self.area.y)),
+                        self.port_line_in(target, flow).saturating_sub(ax),
+                        nearest_cell(sy).saturating_sub(1).saturating_sub(ay),
                         SubcellDirection::Down,
+                    )
+                }
+                // The cell just past the target's right edge.
+                ConnectorFlow::RightToLeft => {
+                    let (sx, _) = self
+                        .projection
+                        .to_screen(target.x + target.width, target.y + target.height / 2.0);
+                    (
+                        nearest_cell(sx).saturating_sub(ax),
+                        self.port_line_in(target, flow).saturating_sub(ay),
+                        SubcellDirection::Left,
+                    )
+                }
+                // The cell just below the target's bottom edge.
+                ConnectorFlow::BottomToTop => {
+                    let (_, sy) = self
+                        .projection
+                        .to_screen(target.x + target.width / 2.0, target.y + target.height);
+                    (
+                        self.port_line_in(target, flow).saturating_sub(ax),
+                        nearest_cell(sy).saturating_sub(ay),
+                        SubcellDirection::Up,
                     )
                 }
             };
@@ -606,16 +669,20 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
                 continue;
             }
             raster.clear_cell(x, y);
+            let port_row = row * down + (down - 1) / 2;
+            let port_column = column * across + (across - 1) / 2;
             let (tip_x, tip_y) = match direction {
                 // The cell's last dot column, on the port's dot row.
-                SubcellDirection::Right => {
-                    (column * across + across - 1, row * down + (down - 1) / 2)
-                }
+                SubcellDirection::Right => (column * across + across - 1, port_row),
+                // The cell's first dot column, on the port's dot row.
+                SubcellDirection::Left => (column * across, port_row),
+                // The port's dot column, on the cell's first dot row.
+                SubcellDirection::Up => (port_column, row * down),
                 // The port's dot column, on the cell's last dot row.
-                _ => (column * across + (across - 1) / 2, row * down + down - 1),
+                SubcellDirection::Down => (port_column, row * down + down - 1),
             };
             // The arrowhead's dots, two deep (the shape of `SubcellRaster::arrowhead`), kept
-            // inside the cleared cell: a downward tip sits on dot column 0, so the left dot of
+            // inside the cleared cell: a vertical tip sits on dot column 0, so the left dot of
             // its base would otherwise land in the neighbouring cell at the highest priority,
             // adding a dot to whatever is drawn there and taking over its colour.
             let ink = self.ink(ink).priority(u8::MAX);
@@ -625,7 +692,9 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
                 for side in -k..=k {
                     let (px, py) = match direction {
                         SubcellDirection::Right => (tip_x - k, tip_y + side),
-                        _ => (tip_x + side, tip_y - k),
+                        SubcellDirection::Left => (tip_x + k, tip_y + side),
+                        SubcellDirection::Up => (tip_x + side, tip_y + k),
+                        SubcellDirection::Down => (tip_x + side, tip_y - k),
                     };
                     if cell_x.contains(&px) && cell_y.contains(&py) {
                         raster.dot(px, py, ink);
@@ -636,38 +705,43 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
     }
 
     /// The screen line `item`'s ports sit on, in the projection's cell frame: the text row
-    /// holding its vertical middle flowing left to right, the text column holding its
-    /// horizontal middle flowing top to bottom. Arrowheads (and one-row item labels that
-    /// should line up with them) sit on this line.
+    /// holding its vertical middle flowing horizontally (left to right or right to left), the
+    /// text column holding its horizontal middle flowing vertically. Arrowheads (and one-row
+    /// item labels that should line up with them) sit on this line.
     #[must_use]
     pub fn port_line(&self, item: ItemBounds) -> i64 {
-        let screen = match self.flow {
-            ConnectorFlow::LeftToRight => {
-                self.projection
-                    .to_screen(item.x, item.y + item.height / 2.0)
-                    .1
-            }
-            ConnectorFlow::TopToBottom => {
-                self.projection
-                    .to_screen(item.x + item.width / 2.0, item.y)
-                    .0
-            }
+        self.port_line_in(item, self.flow)
+    }
+
+    /// [`Self::port_line`] for a connector drawn in `flow` (see [`ConnectorSource::flow`]).
+    #[must_use]
+    pub fn port_line_in(&self, item: ItemBounds, flow: ConnectorFlow) -> i64 {
+        let screen = if flow.is_horizontal() {
+            self.projection
+                .to_screen(item.x, item.y + item.height / 2.0)
+                .1
+        } else {
+            self.projection
+                .to_screen(item.x + item.width / 2.0, item.y)
+                .0
         };
         floor_cell(screen)
     }
 
-    /// Where a route meets `item`, across the flow, in dots relative to the area: the middle of
-    /// dot row `(down - 1) / 2` of its port row (row 1 of a Braille cell) flowing left to
-    /// right, of dot column `(across - 1) / 2` of its port column (column 0) top to bottom.
-    fn port_dot(&self, item: ItemBounds, mode: SubcellMode) -> f64 {
+    /// Where a route meets `item`, across `flow`, in dots relative to the area: the middle of
+    /// dot row `(down - 1) / 2` of its port row (row 1 of a Braille cell) flowing
+    /// horizontally, of dot column `(across - 1) / 2` of its port column (column 0)
+    /// vertically.
+    fn port_dot(&self, item: ItemBounds, mode: SubcellMode, flow: ConnectorFlow) -> f64 {
         let (across, down) = mode.dots_per_cell();
-        let (origin, dots) = match self.flow {
-            ConnectorFlow::LeftToRight => (i64::from(self.area.y), down),
-            ConnectorFlow::TopToBottom => (i64::from(self.area.x), across),
+        let (origin, dots) = if flow.is_horizontal() {
+            (i64::from(self.area.y), down)
+        } else {
+            (i64::from(self.area.x), across)
         };
         // Screen lines are viewport-sized.
         #[allow(clippy::cast_precision_loss)]
-        let line = self.port_line(item).saturating_sub(origin) as f64;
+        let line = self.port_line_in(item, flow).saturating_sub(origin) as f64;
         line.mul_add(f64::from(dots), f64::from((dots - 1) / 2) + 0.5)
     }
 

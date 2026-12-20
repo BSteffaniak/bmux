@@ -3,10 +3,12 @@
 //! [`ArrangedPlane::arrange`] runs [`bmux_arrange::arrange`] over an [`Input`] and converts the
 //! result in one call: every placement becomes an item rectangle in a [`PlaneIndex`] (world units
 //! are the arrangement's), every routed link a connector between the rectangles of its ends,
-//! and every region a [`Zone`]. The arrangement's direction becomes the connectors'
-//! [`ConnectorFlow`] and its layer gap the zones' bridge gap ([`ArrangedPlane::options`]), so a
-//! plane drawn with those options follows the arrangement. [`ArrangedPlane::from_arrangement`]
-//! converts an arrangement made elsewhere.
+//! and every region a [`Zone`]. The arrangement's flow (any of [`bmux_arrange::Flow`]'s four)
+//! becomes the connectors' [`ConnectorFlow`] and its layer gap the zones' bridge gap
+//! ([`ArrangedPlane::options`]), so a plane drawn with those options follows the arrangement.
+//! A zone laid out in a flow of its own ([`Arrangement::zone_flows`]) keeps it: its region and
+//! the connectors inside it carry that flow ([`ArrangedZone::flow`], [`ArrangedConnector::flow`]).
+//! [`ArrangedPlane::from_arrangement`] converts an arrangement made elsewhere.
 //!
 //! The caller keeps its own identities: a function maps each arrangement id to the plane's
 //! [`ItemId`] (a folded zone is placed at its first member's id, and [`ArrangedItem::folded`]
@@ -49,7 +51,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use bmux_arrange::{Arrangement, Direction, Hints, Input};
+use bmux_arrange::{Arrangement, Flow, Hints, Input};
 
 use super::camera::PlaneState;
 use super::clusters::ClusterSummary;
@@ -94,6 +96,9 @@ pub struct ArrangedConnector {
     pub source: ItemBounds,
     /// The downstream item's rectangle.
     pub target: ItemBounds,
+    /// The flow it is drawn in when it differs from the plane's: inside a zone laid out in a
+    /// flow of its own ([`bmux_arrange::Input::zone_flows`]).
+    pub flow: Option<ConnectorFlow>,
     /// World bounds of the route and both items, worked out by [`Self::new`].
     bounds: WorldBounds,
 }
@@ -121,8 +126,16 @@ impl ArrangedConnector {
             points,
             source,
             target,
+            flow: None,
             bounds,
         }
+    }
+
+    /// Return this connector drawn in `flow` (`None`: the plane's).
+    #[must_use]
+    pub const fn flowing(mut self, flow: Option<ConnectorFlow>) -> Self {
+        self.flow = flow;
+        self
     }
 
     /// World bounds of the route and both items ([`ConnectorRoute::bounds`]) as they were
@@ -144,6 +157,72 @@ fn target_extent(routes: &[ArrangedConnector]) -> (f64, f64) {
             height.max(route.target.height),
         )
     })
+}
+
+impl From<Flow> for ConnectorFlow {
+    fn from(flow: Flow) -> Self {
+        match flow {
+            Flow::LeftToRight => Self::LeftToRight,
+            Flow::RightToLeft => Self::RightToLeft,
+            Flow::TopToBottom => Self::TopToBottom,
+            Flow::BottomToTop => Self::BottomToTop,
+        }
+    }
+}
+
+/// The flow of the innermost zone in `arrangement.zone_flows` holding `zone` (or `zone`
+/// itself), when it differs from the plane's `flow`.
+fn zone_flow<Id, Z: Ord>(
+    arrangement: &Arrangement<Id, Z>,
+    flow: ConnectorFlow,
+    zone: &[Z],
+) -> Option<ConnectorFlow> {
+    (1..=zone.len())
+        .rev()
+        .find_map(|k| arrangement.zone_flows.get(&zone[..k]))
+        .map(|f| ConnectorFlow::from(*f))
+        .filter(|f| *f != flow)
+}
+
+/// The zones of `arrangement.zone_flows` with placed items: depth, the bounds of their region
+/// (they are laid out as one block, so nothing else lies inside) and flow.
+fn flowed_zones<Id, Z: Ord>(
+    arrangement: &Arrangement<Id, Z>,
+) -> Vec<(usize, WorldBounds, ConnectorFlow)> {
+    arrangement
+        .regions
+        .iter()
+        .filter_map(|r| {
+            let flow = arrangement.zone_flows.get(&r.zone)?;
+            let mut bounds = WorldBounds::EMPTY;
+            for s in &r.spans {
+                bounds.include_point(s.min_x, s.min_y);
+                bounds.include_point(s.max_x, s.max_y);
+            }
+            Some((r.depth, bounds, ConnectorFlow::from(*flow)))
+        })
+        .collect()
+}
+
+/// The flow a connector between items at `from` and `to` is drawn in, when it differs from
+/// the plane's `flow`: that of the innermost flowed zone holding both (no link crosses such a
+/// zone's boundary).
+fn connector_flow(
+    flowed: &[(usize, WorldBounds, ConnectorFlow)],
+    flow: ConnectorFlow,
+    from: &WorldRect,
+    to: &WorldRect,
+) -> Option<ConnectorFlow> {
+    let inside = |bounds: &WorldBounds, r: &WorldRect| {
+        let (x, y) = r.center();
+        bounds.contains(&WorldBounds::new(x, y, x, y))
+    };
+    flowed
+        .iter()
+        .filter(|(_, bounds, _)| inside(bounds, from) && inside(bounds, to))
+        .max_by_key(|(depth, _, _)| *depth)
+        .map(|(_, _, f)| *f)
+        .filter(|f| *f != flow)
 }
 
 /// An arrangement's routes as a [`ConnectorSource`], inked on demand by a closure (see
@@ -183,6 +262,10 @@ impl<F: Fn(&ArrangedConnector) -> ConnectorInk> ConnectorSource for ArrangedConn
     fn ink(&self, index: usize) -> ConnectorInk {
         (self.ink)(&self.routes[index])
     }
+
+    fn flow(&self, index: usize) -> Option<ConnectorFlow> {
+        self.routes[index].flow
+    }
 }
 
 /// A region of an arrangement, as a plane zone's spans.
@@ -198,6 +281,9 @@ pub struct ArrangedZone<Z> {
     pub spans: Vec<WorldBounds>,
     /// Items in it.
     pub count: usize,
+    /// The flow its spans follow when it differs from the plane's: a zone laid out in a flow
+    /// of its own, or inside one.
+    pub flow: Option<ConnectorFlow>,
 }
 
 /// A folded zone of an arrangement, standing as one placement.
@@ -269,12 +355,18 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
 
     /// Convert `arrangement`, mapping ids with `item_id`. The zones bridge
     /// [`ZoneConfig::DEFAULT`]'s gap (`bmux_arrange`'s default layer gap); set
-    /// [`Self::zone_config`] when the arrangement used another.
+    /// [`Self::zone_config`] when the arrangement used another. Zones laid out in a flow of
+    /// their own ([`Arrangement::zone_flows`]) keep it: their regions, and the connectors
+    /// inside them, carry that flow.
     #[must_use]
     pub fn from_arrangement(
         arrangement: &Arrangement<Id, Z>,
         mut item_id: impl FnMut(&Id) -> ItemId,
-    ) -> Self {
+    ) -> Self
+    where
+        Z: Ord,
+    {
+        let flow = ConnectorFlow::from(arrangement.flow());
         let placed: Vec<ArrangedItem<Id>> = arrangement
             .items
             .iter()
@@ -300,17 +392,22 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
                 ItemBounds::new(p.rect.x, p.rect.y, p.rect.width, p.rect.height)
             })
         };
+        let flowed = flowed_zones(arrangement);
         let routes = arrangement
             .connectors
             .iter()
             .filter_map(|c| {
-                Some(ArrangedConnector::new(
-                    placed.get(c.from)?.item,
-                    placed.get(c.to)?.item,
-                    c.points.clone(),
-                    bounds_of(c.from),
-                    bounds_of(c.to),
-                ))
+                let (from, to) = (placed.get(c.from)?, placed.get(c.to)?);
+                Some(
+                    ArrangedConnector::new(
+                        from.item,
+                        to.item,
+                        c.points.clone(),
+                        bounds_of(c.from),
+                        bounds_of(c.to),
+                    )
+                    .flowing(connector_flow(&flowed, flow, &from.rect, &to.rect)),
+                )
             })
             .collect::<Vec<ArrangedConnector>>();
         let target_extent = target_extent(&routes);
@@ -327,6 +424,7 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
                     .map(|s| WorldBounds::new(s.min_x, s.min_y, s.max_x, s.max_y))
                     .collect(),
                 count: r.count,
+                flow: zone_flow(arrangement, flow, &r.zone),
             })
             .collect();
         let mut ids: BTreeMap<Id, ItemId> = placed.iter().map(|p| (p.id.clone(), p.item)).collect();
@@ -359,10 +457,7 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
             routes,
             regions,
             bounds: WorldBounds::new(b.min_x, b.min_y, b.max_x, b.max_y),
-            flow: match arrangement.direction {
-                Direction::LeftToRight => ConnectorFlow::LeftToRight,
-                Direction::TopToBottom => ConnectorFlow::TopToBottom,
-            },
+            flow,
             zone_config: ZoneConfig::DEFAULT,
             by_item,
             target_extent,
@@ -457,7 +552,7 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
     ) -> Vec<Connector<'_>> {
         self.routes
             .iter()
-            .map(|r| Connector::new(&r.points, r.source, r.target, ink(r)))
+            .map(|r| Connector::new(&r.points, r.source, r.target, ink(r)).flowing(r.flow))
             .collect()
     }
 
@@ -483,7 +578,9 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
     ) -> Vec<Zone<'a>> {
         self.regions
             .iter()
-            .map(|r| Zone::new(r.depth, r.outer, label(r), r.spans.clone(), r.count))
+            .map(|r| {
+                Zone::new(r.depth, r.outer, label(r), r.spans.clone(), r.count).flowing(r.flow)
+            })
             .collect()
     }
 
@@ -510,7 +607,7 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
 
 #[cfg(test)]
 mod tests {
-    use bmux_arrange::{Direction, Input, Item, Options};
+    use bmux_arrange::{Direction, Flow, Input, Item, Options};
     use bmux_tui::buffer::Buffer;
     use bmux_tui::frame::Frame;
     use bmux_tui::geometry::Rect;
@@ -715,5 +812,136 @@ mod tests {
             .map(|c| c.symbol.as_str().to_owned())
             .collect();
         assert!(text.contains("item_3"), "{text}");
+    }
+
+    /// The symbols of `plane` painted over `area`, framed to fit.
+    fn painted(plane: &ArrangedPlane<u64, &'static str>, area: Rect) -> String {
+        let items = plane.items(|p| format!("item_{}", p.id).into());
+        let connectors = plane.connectors(|_| ConnectorInk::new(1, bmux_color::Rgb::new(9, 9, 9)));
+        let zones = plane.zones(|z| z.path.join("/").into());
+        let mut state = PlaneState::default();
+        let mut buffer = Buffer::empty(area);
+        let mut frame = Frame::new(&mut buffer);
+        Plane::new(
+            &items,
+            &plane.index,
+            PlaneStyles::from(ComponentTheme::opaque_dark()),
+        )
+        .connectors(&connectors)
+        .zones(&zones)
+        .options(plane.options())
+        .frame_initially(None)
+        .paint(&mut PaintCx::new(&mut frame), &mut state, area);
+        drop(frame);
+        (0..area.height)
+            .flat_map(|y| (0..area.width).map(move |x| (x, y)))
+            .filter_map(|(x, y)| buffer.get(bmux_tui::geometry::Point::new(x, y)))
+            .map(|c| c.symbol.as_str().to_owned())
+            .collect()
+    }
+
+    /// A chain `1 → 2 → 3` of small items flowing `flow`.
+    fn chain(flow: Flow) -> Input<u64, &'static str> {
+        let mut input = Input::default();
+        input.set_flow(flow);
+        for id in 1..=3 {
+            input.items.push(Item::new(id, 12.0, 4.0));
+        }
+        input.links.extend([(1, 2), (2, 3)]);
+        input
+    }
+
+    #[test]
+    fn every_flow_draws_arrowheads_pointing_downstream() {
+        let arrows = ['⠗', '⡤', '⠺', '⠓'];
+        for (flow, expected, arrow) in [
+            (Flow::LeftToRight, ConnectorFlow::LeftToRight, '⠗'),
+            (Flow::TopToBottom, ConnectorFlow::TopToBottom, '⡤'),
+            (Flow::RightToLeft, ConnectorFlow::RightToLeft, '⠺'),
+            (Flow::BottomToTop, ConnectorFlow::BottomToTop, '⠓'),
+        ] {
+            let plane = ArrangedPlane::arrange(&chain(flow), |id| ItemId(*id));
+            assert_eq!(plane.flow, expected);
+            assert_eq!(plane.options().flow, expected);
+            assert!(plane.routes().iter().all(|r| r.flow.is_none()));
+            // Downstream lies along the flow: item 3 past item 1.
+            let (first, last) = (
+                plane.index.rect(ItemId(1)).unwrap(),
+                plane.index.rect(ItemId(3)).unwrap(),
+            );
+            let advance = match expected {
+                ConnectorFlow::LeftToRight => last.x - first.x,
+                ConnectorFlow::RightToLeft => first.x - last.x,
+                ConnectorFlow::TopToBottom => last.y - first.y,
+                ConnectorFlow::BottomToTop => first.y - last.y,
+            };
+            assert!(advance > 0.0, "{flow:?}: {first:?} → {last:?}");
+            let text = painted(&plane, Rect::new(0, 0, 100, 40));
+            assert_eq!(text.matches(arrow).count(), 2, "{flow:?}: {text}");
+            for other in arrows.iter().filter(|a| **a != arrow) {
+                assert!(!text.contains(*other), "{flow:?}: a stray {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_zone_with_its_own_flow_draws_its_connectors_in_it() {
+        // The plane flows left to right; zone "box" (1 → 2 → 3) flows top to bottom.
+        let mut input: Input<u64, &'static str> = Input::default();
+        for id in 1..=3 {
+            input
+                .items
+                .push(Item::new(id, 12.0, 4.0).in_zones(vec!["box"]));
+        }
+        input
+            .items
+            .push(Item::new(4, 12.0, 4.0).in_zones(vec!["out"]));
+        input
+            .items
+            .push(Item::new(5, 12.0, 4.0).in_zones(vec!["out"]));
+        input.links.extend([(1, 2), (2, 3), (4, 5)]);
+        input.zone_flows.insert(vec!["box"], Flow::TopToBottom);
+        let plane = ArrangedPlane::arrange(&input, |id| ItemId(*id));
+        assert_eq!(plane.flow, ConnectorFlow::LeftToRight);
+        for route in plane.routes() {
+            let inside = route.from.0 <= 3;
+            assert_eq!(
+                route.flow,
+                inside.then_some(ConnectorFlow::TopToBottom),
+                "{:?} → {:?}",
+                route.from,
+                route.to
+            );
+            if inside {
+                // The route runs down, from the bottom of one item to the top of the next.
+                let (start, end) = (route.points[0], route.points[route.points.len() - 1]);
+                assert!(end.1 > start.1, "{start:?} → {end:?}");
+            }
+        }
+        let flows: Vec<(String, Option<ConnectorFlow>)> = plane
+            .regions
+            .iter()
+            .map(|r| (r.path.join("/"), r.flow))
+            .collect();
+        assert_eq!(
+            flows,
+            [
+                ("box".to_owned(), Some(ConnectorFlow::TopToBottom)),
+                ("out".to_owned(), None)
+            ]
+        );
+        let zones = plane.zones(|z| z.path.join("/").into());
+        assert_eq!(zones[0].flow, Some(ConnectorFlow::TopToBottom));
+        let source =
+            plane.connector_source(|_| ConnectorInk::new(1, bmux_color::Rgb::new(9, 9, 9)));
+        let connectors = plane.connectors(|_| ConnectorInk::new(1, bmux_color::Rgb::new(9, 9, 9)));
+        for (index, route) in plane.routes().iter().enumerate() {
+            assert_eq!(source.flow(index), route.flow);
+            assert_eq!(connectors[index].flow, route.flow);
+        }
+        // Two downward arrowheads inside the zone, one rightward outside it.
+        let text = painted(&plane, Rect::new(0, 0, 100, 40));
+        assert_eq!(text.matches('⡤').count(), 2, "{text}");
+        assert_eq!(text.matches('⠗').count(), 1, "{text}");
     }
 }

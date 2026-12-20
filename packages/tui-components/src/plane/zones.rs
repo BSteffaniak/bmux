@@ -1,9 +1,10 @@
 //! Zones: grouped areas of a plane, drawn as tinted bands behind items, with map-like labels.
 //!
 //! A [`Zone`] is a nested group of items given as the spans its items cover in each layer
-//! (column, flowing left to right), the shape `bmux_arrange`'s regions have: its nesting depth
-//! (0 for an outermost zone), the index of its outermost zone (for its hue), its label, its
-//! spans in flow order, and how many items it holds. Zones are drawn in the order given
+//! (a column flowing horizontally, a row flowing vertically), the shape `bmux_arrange`'s regions
+//! have: its nesting depth (0 for an outermost zone), the index of its outermost zone (for its
+//! hue), its label, its spans in flow order, how many items it holds, and, for a zone laid out
+//! in a flow of its own, that flow ([`Zone::flow`]). Zones are drawn in the order given
 //! (`bmux_arrange` lists them by depth, then path).
 //!
 //! # Bands
@@ -74,10 +75,14 @@ pub struct Zone<'a> {
     pub spans: Vec<WorldBounds>,
     /// How many items it holds (larger zones are labelled first).
     pub count: usize,
+    /// The flow its spans follow when it differs from the plane's (a zone laid out in a flow
+    /// of its own, or inside one); `None` follows the plane's.
+    pub flow: Option<ConnectorFlow>,
 }
 
 impl<'a> Zone<'a> {
-    /// A zone at `depth` inside outermost zone `outer`, labelled `label`, over `spans`.
+    /// A zone at `depth` inside outermost zone `outer`, labelled `label`, over `spans`, in the
+    /// plane's flow.
     #[must_use]
     pub fn new(
         depth: usize,
@@ -92,17 +97,28 @@ impl<'a> Zone<'a> {
             label: label.into(),
             spans,
             count,
+            flow: None,
         }
     }
 
+    /// Return this zone with its spans in `flow` (`None`: the plane's).
+    #[must_use]
+    pub const fn flowing(mut self, flow: Option<ConnectorFlow>) -> Self {
+        self.flow = flow;
+        self
+    }
+
     /// The span longest across the flow (where an outer label reads best): the tallest flowing
-    /// left to right, the widest top to bottom; the last of equals. Default bounds when there
-    /// are no spans.
+    /// horizontally, the widest flowing vertically; the last of equals. Default bounds when
+    /// there are no spans.
     #[must_use]
     pub fn main_span(&self, flow: ConnectorFlow) -> WorldBounds {
-        let across = |b: &WorldBounds| match flow {
-            ConnectorFlow::LeftToRight => b.height(),
-            ConnectorFlow::TopToBottom => b.width(),
+        let across = |b: &WorldBounds| {
+            if flow.is_horizontal() {
+                b.height()
+            } else {
+                b.width()
+            }
         };
         self.spans
             .iter()
@@ -251,32 +267,34 @@ impl<P: WorldToScreen + ?Sized> ZonePainter<'_, P> {
                 let Some(next) = zone.spans.get(k + 1) else {
                     continue;
                 };
-                match self.flow {
-                    ConnectorFlow::LeftToRight => {
-                        let adjacent = next.min_x - span.max_x <= self.config.bridge_gap + 1e-6;
-                        let (top, bottom) =
-                            (span.min_y.max(next.min_y), span.max_y.min(next.max_y));
-                        if adjacent && top < bottom {
-                            self.fill(
-                                cx,
-                                band,
-                                (span.max_x + pad, top),
-                                (next.min_x - pad, bottom),
-                            );
-                        }
+                let flow = zone.flow.unwrap_or(self.flow);
+                // Against the axis, the next span in flow order lies before this one.
+                let (span, next) = if flow.is_reversed() {
+                    (next, span)
+                } else {
+                    (span, next)
+                };
+                if flow.is_horizontal() {
+                    let adjacent = next.min_x - span.max_x <= self.config.bridge_gap + 1e-6;
+                    let (top, bottom) = (span.min_y.max(next.min_y), span.max_y.min(next.max_y));
+                    if adjacent && top < bottom {
+                        self.fill(
+                            cx,
+                            band,
+                            (span.max_x + pad, top),
+                            (next.min_x - pad, bottom),
+                        );
                     }
-                    ConnectorFlow::TopToBottom => {
-                        let adjacent = next.min_y - span.max_y <= self.config.bridge_gap + 1e-6;
-                        let (left, right) =
-                            (span.min_x.max(next.min_x), span.max_x.min(next.max_x));
-                        if adjacent && left < right {
-                            self.fill(
-                                cx,
-                                band,
-                                (left, span.max_y + pad),
-                                (right, next.min_y - pad),
-                            );
-                        }
+                } else {
+                    let adjacent = next.min_y - span.max_y <= self.config.bridge_gap + 1e-6;
+                    let (left, right) = (span.min_x.max(next.min_x), span.max_x.min(next.max_x));
+                    if adjacent && left < right {
+                        self.fill(
+                            cx,
+                            band,
+                            (left, span.max_y + pad),
+                            (right, next.min_y - pad),
+                        );
                     }
                 }
             }
@@ -327,7 +345,7 @@ impl<P: WorldToScreen + ?Sized> ZonePainter<'_, P> {
         shown.sort_by_key(|z| (z.depth, std::cmp::Reverse(z.count)));
         for zone in shown {
             let span = if zone.depth == 0 {
-                zone.main_span(self.flow)
+                zone.main_span(zone.flow.unwrap_or(self.flow))
             } else {
                 // Inner zones label their first span, just above it.
                 zone.spans.first().copied().unwrap_or_default()
