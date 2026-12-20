@@ -1,0 +1,4 @@
+line 2, column 5: unexpected `Alice`
+  |     Alice says hi to Bob
+  |     ^^^^^^^^^^^^^^^^^^^^
+  = help: messages look like `Alice->>Bob: Hello`; see also participant, Note, loop, alt, opt, par

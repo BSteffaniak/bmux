@@ -1,0 +1,17 @@
+ ┌──Alice──┐           ┌───────┐
+ │ Johnson │           │ John  │
+ └────┬────┘           └───┬───┘
+      ┆                    ┆
+      ┆    Hello John,     ┆
+      ┆   how are you?     ┆
+      ├────────────────────┤
+    ┌─┼────────────────────┼◹
+    │ A typical interaction │
+    │ But now in two lines  │
+    └─┼────────────────────┼┘
+      ┆                    ┆
+ ┌──Alice──┐           ┌───┴───┐
+ │ Johnson │           │ John  │
+ └─────────┘           └───────┘
+
+

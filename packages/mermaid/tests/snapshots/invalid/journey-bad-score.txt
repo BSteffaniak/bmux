@@ -1,0 +1,4 @@
+line 2, column 14: task score `lots` is not a number
+  |     Make tea: lots: Me
+  |              ^^^^^
+  = help: scores are whole numbers, usually 1 to 5

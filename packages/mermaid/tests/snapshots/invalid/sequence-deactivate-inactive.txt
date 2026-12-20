@@ -1,0 +1,4 @@
+line 3, column 5: `Bob` is not active
+  |     deactivate Bob
+  |     ^^^^^^^^^^^^^^
+  = help: deactivate only participants activated with `activate` or `+`

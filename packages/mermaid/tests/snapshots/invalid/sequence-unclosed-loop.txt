@@ -1,0 +1,4 @@
+line 2, column 5: `loop` block is not closed
+  |     loop Every minute
+  |     ^^^^^^^^^^^^^^^^^
+  = help: add `end` after the block's statements

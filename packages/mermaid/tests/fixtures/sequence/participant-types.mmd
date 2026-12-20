@@ -1,0 +1,12 @@
+sequenceDiagram
+    participant Alice@{ "type" : "boundary" }
+    participant Bob@{ "type" : "control" }
+    participant Carl@{ "type" : "entity" }
+    participant Dana@{ "type" : "database" }
+    participant Eve@{ "type" : "collections" }
+    participant Fay@{ "type" : "queue" }
+    Alice->>Bob: Request
+    Bob->>Carl: Check
+    Carl->>Dana: Query
+    Dana->>Eve: Gather
+    Eve->>Fay: Enqueue

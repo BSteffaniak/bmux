@@ -1,0 +1,32 @@
+                                     England's History Timeline
+
+┌────────────────────────────────────────────┐  ┌──────────────────────────────────────────────────┐
+│                 Stone Age                  │  │                    Bronze Age                    │
+└────────────────────────────────────────────┘  └──────────────────────────────────────────────────┘
+
+┌───────────────────┐  ┌─────────────────────┐  ┌───────────────────────┐  ┌───────────────────────┐
+│      7600 BC      │  │       6000 BC       │  │        2300 BC        │  │        2200 BC        │
+└─────────┬─────────┘  └──────────┬──────────┘  └───────────┬───────────┘  └───────────┬───────────┘
+          ┆                       ┆                         ┆                          ┆
+━━━━━━━━━━╋━━━━━━━━━━━━━━━━━━━━━━━╋━━━━━━━━━━━━━━━━━━━━━━━━━╋━━━━━━━━━━━━━━━━━━━━━━━━━━╋━━━━━━━━━━━━━▶
+          ┆                       ┆                         ┆                          ┆
+╭─────────┴─────────╮  ╭──────────┴──────────╮  ╭───────────┼───────────╮  ╭───────────┼───────────╮
+│ Britain's oldest  │  │ Sea levels rise and │  │  People arrive from   │  │    The last major     │
+│  known house was  │  │ Britain becomes an  │  │ Europe and settle in  │  │  building works are   │
+│ built in Orkney,  │  │       island.       │  │       Britain.        │  │     completed at      │
+│     Scotland      │  │ The people who live │  │  They bring farming   │  │      Stonehenge.      │
+╰───────────────────╯  │      here are       │  │   and metalworking.   │  │    People now bury    │
+                       │  hunter-gatherers.  │  ╰───────────┼───────────╯  │  their dead in stone  │
+                       ╰─────────────────────╯              ┆              │       circles.        │
+                                                ╭───────────┴───────────╮  ╰───────────┼───────────╯
+                                                │     New styles of     │              ┆
+                                                │  pottery and ways of  │  ╭───────────┴───────────╮
+                                                │   burying the dead    │  │    The first metal    │
+                                                │        appear.        │  │  objects are made in  │
+                                                ╰───────────────────────╯  │  Britain.Some other   │
+                                                                           │  nice things happen.  │
+                                                                           │ it is a good time to  │
+                                                                           │       be alive.       │
+                                                                           ╰───────────────────────╯
+
+

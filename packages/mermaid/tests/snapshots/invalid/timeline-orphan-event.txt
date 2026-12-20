@@ -1,0 +1,4 @@
+line 2, column 5: event without a time period
+  |     : orphan event
+  |     ^^^^^^^^^^^^^^
+  = help: write `2004 : Facebook` before continuing with `: Google`

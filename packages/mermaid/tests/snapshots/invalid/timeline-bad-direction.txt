@@ -1,0 +1,4 @@
+line 1, column 10: unexpected `sideways` after `timeline`
+  | timeline sideways
+  |          ^^^^^^^^
+  = help: only a direction (LR or TD) may follow the keyword
