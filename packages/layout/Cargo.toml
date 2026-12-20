@@ -19,3 +19,8 @@ text = ["dep:bmux_text"]
 [dependencies]
 bmux_css  = { workspace = true }
 bmux_text = { workspace = true, optional = true }
+
+[dev-dependencies]
+# tests/dom_adapter.rs feeds a parsed bmux_dom document styled by bmux_css into layout.
+bmux_dom         = { workspace = true }
+bmux_html_parser = { workspace = true }
