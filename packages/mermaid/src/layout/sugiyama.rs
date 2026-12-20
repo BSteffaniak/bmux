@@ -312,7 +312,7 @@ impl Work {
                 let dv = self.cluster[v].map_or(0, |c| self.cluster_depth[c]);
                 #[allow(clippy::cast_precision_loss)] // Nesting depth is small.
                 let boundaries = ((du - lca.min(du)) + (dv - lca.min(dv))) as f64;
-                base + boundaries * options.cluster_pad
+                boundaries.mul_add(options.cluster_pad, base)
             }
             (true, false) => {
                 if self.kind[u] == Kind::BorderLeft && self.inside(u, v) {
@@ -1420,7 +1420,7 @@ fn count_crossings(work: &Work, layers: &[Vec<usize>], order: &[usize]) -> usize
             let mut i = v + 1;
             while i <= size {
                 tree[i] += 1;
-                i += i & i.wrapping_neg();
+                i += i.isolate_lowest_one();
             }
         }
     }

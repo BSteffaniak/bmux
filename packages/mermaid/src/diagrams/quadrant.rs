@@ -316,13 +316,13 @@ fn layout_pixels(chart: &QuadrantChart, metrics: &Metrics<'_>) -> Scene {
     if let Some(text) = &chart.x_axis.1 {
         scene.items.push(axis_label(
             text,
-            Point::new(left + size * 0.75, top + size + 16.0),
+            Point::new(size.mul_add(0.75, left), top + size + 16.0),
             Anchor::Middle,
         ));
     }
     if let Some(text) = &chart.y_axis.0 {
         let y = if chart.y_axis.1.is_some() {
-            top + size * 0.75
+            size.mul_add(0.75, top)
         } else {
             mid.y
         };

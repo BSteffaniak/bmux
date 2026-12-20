@@ -286,7 +286,7 @@ pub fn layout(journey: &Journey, _config: &Config, metrics: &Metrics<'_>) -> Sce
     let level_h = metrics.pick(32.0, 1.0);
     let face_top = y + metrics.pick(18.0, 0.0);
     let levels = 5.0;
-    let task_top = face_top + levels * level_h + metrics.pick(20.0, 1.0);
+    let task_top = f64::mul_add(levels, level_h, face_top) + metrics.pick(20.0, 1.0);
     let task_h = tasks
         .iter()
         .map(|t| metrics.label_size(&t.2).1)

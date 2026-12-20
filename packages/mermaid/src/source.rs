@@ -133,12 +133,10 @@ pub fn preprocess(source: &str) -> ParseResult<Preprocessed> {
         if let Some(inner) = yaml.get("config") {
             config.apply(inner.clone());
         }
-        for key in ["displayMode"] {
-            if let Some(value) = yaml.get(key) {
-                let mut map = std::collections::BTreeMap::new();
-                map.insert(key.to_string(), value.clone());
-                config.raw.merge(ConfigValue::Map(map));
-            }
+        if let Some(value) = yaml.get("displayMode") {
+            let mut map = std::collections::BTreeMap::new();
+            map.insert("displayMode".to_string(), value.clone());
+            config.raw.merge(ConfigValue::Map(map));
         }
         blank(&mut body, 0, end);
     }

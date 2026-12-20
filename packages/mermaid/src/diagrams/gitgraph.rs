@@ -479,8 +479,8 @@ pub fn layout(diagram: &GitGraph, config: &Config, metrics: &Metrics<'_>) -> Sce
     let tag_room = metrics.pick(30.0, if any_tags && !vertical { 1.0 } else { 0.0 });
     #[allow(clippy::cast_precision_loss)] // Step and lane counts are small.
     let position = |step: usize, lane: usize| -> Point {
-        let along = label_area + commit_gap * (step as f64 + 0.5);
-        let across = tag_room + lane_gap * (lane as f64 + 0.5);
+        let along = commit_gap.mul_add(step as f64 + 0.5, label_area);
+        let across = lane_gap.mul_add(lane as f64 + 0.5, tag_room);
         let p = if vertical {
             Point::new(across, along)
         } else {

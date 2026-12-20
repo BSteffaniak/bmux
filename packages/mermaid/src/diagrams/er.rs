@@ -507,8 +507,10 @@ fn entity_box(entity: &Entity, style: &Style, metrics: &Metrics<'_>) -> ((f64, f
     let gap = metrics.pick(16.0, 2.0);
     let used: Vec<usize> = (0..4).filter(|&i| widths[i] > 0.0).collect();
     #[allow(clippy::cast_precision_loss)] // At most four columns.
-    let table_w =
-        used.iter().map(|&i| widths[i]).sum::<f64>() + gap * (used.len().saturating_sub(1)) as f64;
+    let table_w = gap.mul_add(
+        used.len().saturating_sub(1) as f64,
+        used.iter().map(|&i| widths[i]).sum::<f64>(),
+    );
     let title_w = metrics.label_size(&title).0;
     let width = 2.0f64
         .mul_add(pad + border, table_w.max(title_w))

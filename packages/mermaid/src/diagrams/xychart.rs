@@ -306,7 +306,7 @@ fn nice_ticks(min: f64, max: f64, count: usize) -> Vec<f64> {
         .unwrap_or(10.0 * magnitude);
     let mut ticks = Vec::new();
     let mut tick = (min / step).ceil() * step;
-    while tick <= max + step * 1e-9 && ticks.len() < 100 {
+    while tick <= step.mul_add(1e-9, max) && ticks.len() < 100 {
         ticks.push(if tick.abs() < step * 1e-9 { 0.0 } else { tick });
         tick += step;
     }
@@ -361,7 +361,7 @@ impl Plot {
         if self.horizontal {
             t.mul_add(self.rect.width, self.rect.x)
         } else {
-            self.rect.bottom() - t * self.rect.height
+            t.mul_add(-self.rect.height, self.rect.bottom())
         }
     }
 
@@ -792,7 +792,7 @@ fn layout_cells(chart: &XyChart, config: &Config) -> Scene {
             for (index, &value) in chart.series[s].values.iter().enumerate().take(count) {
                 let x = (index as f64).mul_add(band, plot_x + 1.0)
                     + (slot as f64)
-                        .mul_add(bar_w, ((band - 1.0) - bar_w * bars.len() as f64) / 2.0)
+                        .mul_add(bar_w, bar_w.mul_add(-(bars.len() as f64), band - 1.0) / 2.0)
                         .floor();
                 let t = ((value - min) / (max - min)).clamp(0.0, 1.0);
                 let eighths = (t * plot_h * 8.0).round() as i64;

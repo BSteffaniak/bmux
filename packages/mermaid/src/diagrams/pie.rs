@@ -206,7 +206,10 @@ fn layout_pixels(pie: &Pie, config: &Config, metrics: &Metrics<'_>) -> Scene {
             let mid = angle + sweep / 2.0;
             let r = radius * text_position;
             labels.push((
-                Point::new(center.x + r * sine(mid), center.y - r * cosine(mid)),
+                Point::new(
+                    r.mul_add(sine(mid), center.x),
+                    r.mul_add(-cosine(mid), center.y),
+                ),
                 format!("{:.0}%", share * 100.0),
                 i,
             ));

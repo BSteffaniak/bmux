@@ -318,15 +318,13 @@ impl<'m> Ctx<'m, '_> {
         ));
         let gap = metrics.pick(12.0, 1.0);
         let level_gap = metrics.pick(50.0, 4.0);
-        let total: f64 = node
-            .children
-            .iter()
-            .map(|c| extent(c, metrics, depth + 1, gap))
-            .sum::<f64>()
-            + gap
-                * f64::from(
-                    u32::try_from(node.children.len().saturating_sub(1)).unwrap_or(u32::MAX),
-                );
+        let total: f64 = gap.mul_add(
+            f64::from(u32::try_from(node.children.len().saturating_sub(1)).unwrap_or(u32::MAX)),
+            node.children
+                .iter()
+                .map(|c| extent(c, metrics, depth + 1, gap))
+                .sum::<f64>(),
+        );
         let mut y = cy - total / 2.0;
         let child_x = if dir > 0.0 {
             rect.right() + level_gap

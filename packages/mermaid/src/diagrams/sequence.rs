@@ -1829,11 +1829,11 @@ fn actor(
                 label: None,
             }));
             let neck = head.y + r;
-            let hip = icon_bottom - r * 1.2;
+            let hip = r.mul_add(-1.2, icon_bottom);
             items.push(line(Point::new(cx, neck), Point::new(cx, hip)));
             items.push(line(
-                Point::new(cx - r * 1.4, neck + r * 0.6),
-                Point::new(cx + r * 1.4, neck + r * 0.6),
+                Point::new(r.mul_add(-1.4, cx), r.mul_add(0.6, neck)),
+                Point::new(r.mul_add(1.4, cx), r.mul_add(0.6, neck)),
             ));
             items.push(line(Point::new(cx, hip), Point::new(cx - r, icon_bottom)));
             items.push(line(Point::new(cx, hip), Point::new(cx + r, icon_bottom)));
@@ -1851,11 +1851,11 @@ fn actor(
             match kind {
                 ParticipantKind::Boundary => {
                     items.push(line(
-                        Point::new(cx - radius * 1.6, center.y - radius),
-                        Point::new(cx - radius * 1.6, center.y + radius),
+                        Point::new(radius.mul_add(-1.6, cx), center.y - radius),
+                        Point::new(radius.mul_add(-1.6, cx), center.y + radius),
                     ));
                     items.push(line(
-                        Point::new(cx - radius * 1.6, center.y),
+                        Point::new(radius.mul_add(-1.6, cx), center.y),
                         Point::new(cx - radius, center.y),
                     ));
                 }
