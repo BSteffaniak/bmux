@@ -218,6 +218,7 @@ pub struct Canvas2d {
     path: Path2D,
     fonts: ProviderHandle,
     element_rtl: bool,
+    revision: u64,
 }
 
 fn finite(values: &[f64]) -> bool {
@@ -242,7 +243,15 @@ impl Canvas2d {
             path: Path2D::new(),
             fonts: ProviderHandle::default(),
             element_rtl: false,
+            revision: 0,
         }
+    }
+
+    /// Increases whenever the bitmap may have changed (for hosts that cache rasterized
+    /// output).
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Set the canvas element's own direction, which `direction = "inherit"` (the initial
@@ -273,9 +282,11 @@ impl Canvas2d {
     pub fn resize(&mut self, width: u32, height: u32) {
         let provider = self.fonts.clone();
         let rtl = self.element_rtl;
+        let revision = self.revision;
         *self = Self::new(width, height);
         self.fonts = provider;
         self.element_rtl = rtl;
+        self.revision = revision + 1;
     }
 
     /// The premultiplied RGBA8 bitmap.
@@ -321,6 +332,7 @@ impl Canvas2d {
 
     /// `reset()`: clear the bitmap, the path and the state stack.
     pub fn reset(&mut self) {
+        self.revision += 1;
         self.surface.data.fill(0);
         self.state = State::default();
         self.stack.clear();
@@ -1073,6 +1085,7 @@ impl Canvas2d {
         } else {
             apply_filters(layer, &self.state.filter_ops)
         };
+        self.revision += 1;
         let alpha = self.state.global_alpha as f32;
         let op = self.state.composite;
         let clip = self.state.clip.clone();
@@ -1304,6 +1317,7 @@ impl Canvas2d {
             Some(bounds),
         );
         let clip = self.state.clip.clone();
+        self.revision += 1;
         for my in 0..mask.height {
             for mx in 0..mask.width {
                 let (Ok(px), Ok(py)) = (
@@ -1658,6 +1672,7 @@ impl Canvas2d {
             i64::try_from(self.surface.height).unwrap_or(0),
         );
         let src = data.data();
+        self.revision += 1;
         for row in y..y + h {
             let ty = dy + row;
             if ty < 0 || ty >= ch {
