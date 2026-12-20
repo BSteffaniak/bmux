@@ -2399,11 +2399,12 @@
     const id = el && el[ID];
     const read = (prop) => {
       if (id === undefined || H.kind(id) !== 1) return "";
-      if ((prop === "width" || prop === "height") && !pseudo) {
+      const v = H.computed(id, prop);
+      // Used sizes: the host's resolved value, else the border box.
+      if ((prop === "width" || prop === "height") && !pseudo && !(typeof v === "string" && v.endsWith("px"))) {
         const r = clientRect(el);
         if (r.width || r.height) return (prop === "width" ? r.width : r.height) + "px";
       }
-      const v = H.computed(id, prop);
       return v === undefined || v === null ? "" : v;
     };
     return new Proxy({}, {
