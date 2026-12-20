@@ -62,7 +62,6 @@ impl PropertyDeclarationBlock {
     }
 
     /// The declarations and their importance, in order.
-    #[must_use]
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&PropertyDeclaration, bool)> {
         self.declarations.iter().zip(self.important.iter().copied())
     }
