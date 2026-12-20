@@ -18,6 +18,9 @@ HTML and CSS laid out on a terminal cell grid, behind replaceable engine seams
 * `native`: the owned engine (`HtmlEngine::native()`), see below.
 * `svg-raster`: SVG islands drawn with resvg for any backend (`resvg` is Blitz
   plus this).
+* `bmux_js`: page scripts on the owned `bmux_js` engine instead of QuickJS (the
+  same `bmux_web_api` platform); implies `quickjs`. Every test passes with it on
+  the simulator, and the framework gates also pass on Blitz.
 
 `HtmlEngine::load(source, base, policy)` returns a `Document` (hosted on its own
 worker thread) whose `layout(viewport)` produces a `LayoutSnapshot`. Paint it with

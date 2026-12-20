@@ -9,8 +9,9 @@
 //!   functions, arrays, promises, properties and accessors, native callbacks
 //!   with a `this` and arguments, exceptions, microtasks, persistent handles,
 //!   class-like interfaces, and classic and module scripts. The `quickjs`
-//!   feature implements them on `QuickJS`; any other engine that implements
-//!   them runs the same bindings.
+//!   feature implements them on `QuickJS` and the `bmux_js` feature on the
+//!   owned `bmux_js` engine; any other engine that implements them runs the
+//!   same bindings.
 //! * [`WebHost`]: the document. A DOM addressed by node id, layout geometry,
 //!   the network and storage under the page policy, and the host's side
 //!   effects. HTML hosts such as `bmux_html` implement it over their engine
@@ -24,6 +25,8 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+#[cfg(feature = "bmux_js")]
+pub mod bmux_js;
 mod host;
 mod modules;
 mod natives;

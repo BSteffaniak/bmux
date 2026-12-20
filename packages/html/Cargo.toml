@@ -93,6 +93,8 @@ native = [
     "dep:bmux_raster",
     "dep:bmux_text",
 ]
+# Page scripts on the owned bmux_js engine instead of QuickJS (same web platform).
+bmux_js = ["bmux_web_api?/bmux_js", "quickjs"]
 # Page scripts on QuickJS, bound to the seam traits (any backend).
 quickjs = ["dep:bmux_fonts", "dep:bmux_raster", "dep:bmux_web_api"]
 serde   = ["bmux_html_models/serde"]

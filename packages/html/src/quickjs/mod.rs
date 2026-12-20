@@ -15,7 +15,6 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use bmux_web_api::quickjs::QuickJsEngine;
 use bmux_web_api::{LoadedImage, Stopped, TextMetrics, UrlChange, WebHost, WebPlatform};
 
 use crate::assets::AssetLoader;
@@ -25,6 +24,13 @@ use crate::models::{
 };
 use crate::script::ScriptHooks;
 use crate::seams::{DomEvent, NodeKind, ScriptEngine, ScriptRequest, SharedPage, script_stopped};
+
+/// The engine page scripts run on: the owned `bmux_js` with the `bmux_js`
+/// feature, `QuickJS` otherwise.
+#[cfg(feature = "bmux_js")]
+type Engine = bmux_web_api::bmux_js::BmuxJsEngine;
+#[cfg(not(feature = "bmux_js"))]
+type Engine = bmux_web_api::quickjs::QuickJsEngine;
 
 /// Console messages kept for [`ScriptEngine::take_console`] between drains.
 const CONSOLE_KEEP: usize = 1000;
@@ -631,7 +637,7 @@ impl WebHost for PageHost {
 
 /// A `QuickJS` web platform bound to one page.
 pub struct QuickJs {
-    platform: WebPlatform<QuickJsEngine>,
+    platform: WebPlatform<Engine>,
     host: Rc<PageHost>,
     laid_out: Option<Viewport>,
     painted_revision: u64,

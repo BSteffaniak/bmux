@@ -1,0 +1,687 @@
+//! [`JsEngine`] and [`JsRuntime`] on `bmux_js`, the owned ECMAScript engine.
+//!
+//! Each engine is one `bmux_js::Runtime` (one heap, realm and job queue) with a heap limit
+//! and a turn deadline. Value handles that hold objects are rooted in the runtime's host
+//! root table for as long as Rust code keeps them, so values captured by native callbacks
+//! or stored by the bindings survive collections. Pending exceptions live in the engine
+//! until [`JsRuntime::catch`] takes them, as the contract describes.
+
+use std::cell::{Cell, RefCell};
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::time::Instant;
+
+use bmux_js::host::{HostProperty, RootTable, Rooted, SettledState};
+use bmux_js::value::Termination;
+use bmux_js::{Runtime, RuntimeOptions, Throw, Value};
+
+use crate::runtime::{
+    Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime, ModuleLoader, NativeFn,
+    PromiseCapability, PromiseState, Property, ValueKind,
+};
+
+/// Approximate native stack one nested call level needs, used to derive the call depth limit.
+const STACK_BYTES_PER_CALL: usize = 256;
+
+/// A value handle. Objects are rooted while any clone of the handle is alive.
+#[derive(Debug, Clone)]
+pub struct BmuxJsValue {
+    value: Value,
+    root: Option<Rooted>,
+}
+
+impl BmuxJsValue {
+    /// The engine value.
+    #[must_use]
+    pub fn value(&self) -> Value {
+        self.root
+            .as_ref()
+            .map_or_else(|| self.value.clone(), Rooted::value)
+    }
+}
+
+/// A handle that keeps a value alive across scopes.
+#[derive(Debug, Clone)]
+pub struct BmuxJsPersistent(Rooted);
+
+/// What is pending after an operation failed.
+enum Pending {
+    Thrown(Rooted),
+    Terminated(Termination),
+}
+
+struct Shared {
+    roots: Rc<RootTable>,
+    pending: RefCell<Option<Pending>>,
+}
+
+impl Shared {
+    fn root(&self, value: Value) -> BmuxJsValue {
+        let root = matches!(value, Value::Object(_)).then(|| self.roots.root(value.clone()));
+        BmuxJsValue { value, root }
+    }
+}
+
+/// A `bmux_js` heap.
+pub struct BmuxJsEngine {
+    runtime: RefCell<Box<Runtime>>,
+    shared: Rc<Shared>,
+    deadline: Rc<Cell<Option<Instant>>>,
+    loader: Rc<RefCell<Option<Rc<dyn ModuleLoader>>>>,
+}
+
+impl std::fmt::Debug for BmuxJsEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BmuxJsEngine").finish_non_exhaustive()
+    }
+}
+
+fn wall_clock() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+impl JsEngine for BmuxJsEngine {
+    type Runtime<'js> = BmuxJsRuntime<'js>;
+
+    fn new(limits: EngineLimits) -> Result<Self, String> {
+        let mut runtime = Box::new(Runtime::new(RuntimeOptions {
+            max_steps: None,
+            max_heap_bytes: Some(usize::try_from(limits.memory_bytes).unwrap_or(usize::MAX)),
+            max_call_depth: (limits.stack_bytes / STACK_BYTES_PER_CALL).clamp(64, 4000),
+            clock: Some(Box::new(wall_clock)),
+            tz_offset_minutes: 0,
+        }));
+        let loader: Rc<RefCell<Option<Rc<dyn ModuleLoader>>>> = Rc::new(RefCell::new(None));
+        let modules = Rc::clone(&loader);
+        runtime.set_module_loader(Box::new(move |specifier, referrer| {
+            let loader = modules
+                .borrow()
+                .clone()
+                .ok_or_else(|| "modules are not supported".to_string())?;
+            let url = loader.resolve(referrer, specifier)?;
+            let source = loader.load(&url)?;
+            Ok((url, source))
+        }));
+        let shared = Rc::new(Shared {
+            roots: runtime.root_table(),
+            pending: RefCell::new(None),
+        });
+        let deadline = runtime.deadline_handle();
+        Ok(Self {
+            runtime: RefCell::new(runtime),
+            shared,
+            deadline,
+            loader,
+        })
+    }
+
+    fn set_deadline(&self, deadline: Option<Instant>) {
+        self.deadline.set(deadline);
+    }
+
+    fn set_module_loader(&self, loader: Rc<dyn ModuleLoader>) {
+        *self.loader.borrow_mut() = Some(loader);
+    }
+
+    fn enter<T>(&self, body: impl for<'js> FnOnce(&Self::Runtime<'js>) -> T) -> T {
+        let mut runtime = self.runtime.borrow_mut();
+        runtime.host_safe_point();
+        let scope = BmuxJsRuntime::new(&mut runtime, Rc::clone(&self.shared));
+        body(&scope)
+    }
+
+    fn collect_garbage(&self) {
+        if let Ok(mut runtime) = self.runtime.try_borrow_mut() {
+            runtime.host_safe_point();
+            runtime.collect_garbage();
+        }
+    }
+}
+
+/// A scope of a [`BmuxJsEngine`].
+pub struct BmuxJsRuntime<'js> {
+    runtime: *mut Runtime,
+    shared: Rc<Shared>,
+    scope: PhantomData<&'js mut Runtime>,
+}
+
+impl std::fmt::Debug for BmuxJsRuntime<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BmuxJsRuntime").finish_non_exhaustive()
+    }
+}
+
+/// A native callback with its scope lifetime erased (see [`BmuxJsRuntime::host_fn`]).
+type ErasedNative = dyn Fn(&BmuxJsRuntime<'static>, Call<BmuxJsValue>) -> JsResult<BmuxJsValue>;
+
+impl<'js> BmuxJsRuntime<'js> {
+    const fn new(runtime: &mut Runtime, shared: Rc<Shared>) -> Self {
+        Self {
+            runtime: std::ptr::from_mut(runtime),
+            shared,
+            scope: PhantomData,
+        }
+    }
+
+    /// Runs `f` on the engine runtime. `f` must not re-enter `with` (it never gets `self`).
+    fn with<T>(&self, f: impl FnOnce(&mut Runtime) -> T) -> T {
+        // SAFETY: the pointer comes from the `&mut Runtime` this scope was created from (the
+        // engine's borrow in `enter`, or the runtime a native callback received), which
+        // outlives the scope. Scopes nest strictly: an inner scope is only created inside a
+        // native callback while the outer `with` call is suspended in the engine, so the
+        // mutable reference made here is the only live one while `f` runs.
+        f(unsafe { &mut *self.runtime })
+    }
+
+    fn wrap(&self, value: Value) -> BmuxJsValue {
+        self.shared.root(value)
+    }
+
+    /// Records a failed engine operation as the pending exception.
+    fn fail(&self, throw: Throw) -> JsError {
+        let pending = match throw {
+            Throw::Value(v) => Pending::Thrown(self.shared.roots.root(v)),
+            Throw::Terminate(t) => Pending::Terminated(t),
+        };
+        *self.shared.pending.borrow_mut() = Some(pending);
+        JsError::Exception
+    }
+
+    fn fail_host(&self, error: bmux_js::JsError) -> JsError {
+        match error {
+            bmux_js::JsError::Syntax(e) => {
+                let v = self.with(|rt| rt.new_error("SyntaxError", &e.message));
+                self.fail(Throw::Value(v))
+            }
+            bmux_js::JsError::Thrown { value, .. } => self.fail(Throw::Value(value)),
+            bmux_js::JsError::Terminated(t) => self.fail(Throw::Terminate(t)),
+        }
+    }
+
+    fn lift<T>(&self, result: Result<T, Throw>) -> JsResult<T> {
+        result.map_err(|t| self.fail(t))
+    }
+
+    /// The completion a native callback's error becomes inside the engine.
+    fn rethrow(&self, error: JsError) -> Throw {
+        match error {
+            JsError::Exception => match self.shared.pending.borrow_mut().take() {
+                Some(Pending::Thrown(v)) => Throw::Value(v.value()),
+                Some(Pending::Terminated(t)) => Throw::Terminate(t),
+                None => Throw::Value(self.with(|rt| rt.new_error("Error", "unknown error"))),
+            },
+            JsError::Message(message) => {
+                Throw::Value(self.with(|rt| rt.new_error("Error", &message)))
+            }
+        }
+    }
+
+    fn object(&self, value: &BmuxJsValue) -> JsResult<Value> {
+        let v = value.value();
+        if v.is_object() {
+            Ok(v)
+        } else {
+            Err(self.throw_type_error("not an object"))
+        }
+    }
+
+    /// The engine closure for a native callback.
+    fn host_fn(
+        &self,
+        native: NativeFn<'js, Self>,
+    ) -> impl Fn(&mut Runtime, &Value, &[Value]) -> Result<Value, Throw> + 'static {
+        // SAFETY: `'js` is the universally quantified lifetime of `JsEngine::enter`'s body,
+        // so a `'js` closure can only capture data that outlives every scope (`'static` data
+        // and the `'static` value handles of this module); erasing it to `'static` lets the
+        // engine own the closure. The scope handed to the closure is created per call from
+        // the runtime the engine passes in.
+        let native: Box<ErasedNative> = unsafe {
+            std::mem::transmute::<
+                Box<dyn Fn(&BmuxJsRuntime<'js>, Call<BmuxJsValue>) -> JsResult<BmuxJsValue> + 'js>,
+                Box<ErasedNative>,
+            >(native)
+        };
+        let shared = Rc::clone(&self.shared);
+        move |rt: &mut Runtime, this: &Value, args: &[Value]| {
+            let scope = BmuxJsRuntime::new(rt, Rc::clone(&shared));
+            let call = Call {
+                this: scope.wrap(this.clone()),
+                args: args.iter().map(|a| scope.wrap(a.clone())).collect(),
+            };
+            native(&scope, call)
+                .map(|v| v.value())
+                .map_err(|e| scope.rethrow(e))
+        }
+    }
+
+    fn function(&self, name: &str, length: u32, native: NativeFn<'js, Self>) -> BmuxJsValue {
+        let f = self.host_fn(native);
+        let v = self.with(|rt| rt.create_function(name, length, f));
+        self.wrap(v)
+    }
+
+    fn global_function(&self, path: &[&str]) -> JsResult<BmuxJsValue> {
+        let mut value = self.global();
+        for key in path {
+            value = self.get(&value, key)?;
+        }
+        Ok(value)
+    }
+}
+
+impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
+    type Value = BmuxJsValue;
+    type Persistent = BmuxJsPersistent;
+
+    fn undefined(&self) -> BmuxJsValue {
+        self.wrap(Value::Undefined)
+    }
+
+    fn null(&self) -> BmuxJsValue {
+        self.wrap(Value::Null)
+    }
+
+    fn boolean(&self, value: bool) -> BmuxJsValue {
+        self.wrap(Value::Bool(value))
+    }
+
+    fn number(&self, value: f64) -> BmuxJsValue {
+        self.wrap(Value::Number(value))
+    }
+
+    fn string(&self, value: &str) -> JsResult<BmuxJsValue> {
+        Ok(self.wrap(Value::str(value)))
+    }
+
+    fn kind(&self, value: &BmuxJsValue) -> ValueKind {
+        match value.value() {
+            Value::Undefined | Value::Empty => ValueKind::Undefined,
+            Value::Null => ValueKind::Null,
+            Value::Bool(_) => ValueKind::Boolean,
+            Value::Number(_) => ValueKind::Number,
+            Value::String(_) => ValueKind::String,
+            Value::Symbol(_) => ValueKind::Symbol,
+            Value::BigInt(_) => ValueKind::BigInt,
+            v @ Value::Object(_) => self.with(|rt| {
+                if rt.is_array_object(&v) {
+                    ValueKind::Array
+                } else if rt.is_callable(&v) {
+                    ValueKind::Function
+                } else {
+                    ValueKind::Object
+                }
+            }),
+        }
+    }
+
+    fn to_bool(&self, value: &BmuxJsValue) -> bool {
+        value.value().truthy()
+    }
+
+    fn to_number(&self, value: &BmuxJsValue) -> JsResult<f64> {
+        let r = self.with(|rt| rt.to_number(&value.value()));
+        self.lift(r)
+    }
+
+    fn to_string(&self, value: &BmuxJsValue) -> JsResult<String> {
+        let r = self.with(|rt| rt.to_string(&value.value()).map(|s| s.to_rust_string()));
+        self.lift(r)
+    }
+
+    fn global(&self) -> BmuxJsValue {
+        let v = self.with(|rt| Value::Object(rt.global_object()));
+        self.wrap(v)
+    }
+
+    fn new_object(&self) -> JsResult<BmuxJsValue> {
+        let v = self.with(|rt| Value::Object(rt.new_object()));
+        Ok(self.wrap(v))
+    }
+
+    fn new_array(&self, items: Vec<BmuxJsValue>) -> JsResult<BmuxJsValue> {
+        let values = items.iter().map(BmuxJsValue::value).collect();
+        let v = self.with(|rt| Value::Object(rt.new_array(values)));
+        Ok(self.wrap(v))
+    }
+
+    fn array_items(&self, value: &BmuxJsValue) -> JsResult<Vec<BmuxJsValue>> {
+        let v = self.object(value)?;
+        let Value::Object(g) = v else {
+            return Ok(Vec::new());
+        };
+        let len = self.with(|rt| rt.length_of_array_like(g));
+        let len = self.lift(len)?;
+        let mut out = Vec::new();
+        for i in 0..len.min(u64::from(u32::MAX)) {
+            let item = self.with(|rt| {
+                let k = rt.key(&i.to_string());
+                rt.get(g, k)
+            });
+            out.push(self.wrap(self.lift(item)?));
+        }
+        Ok(out)
+    }
+
+    fn new_bytes(&self, bytes: &[u8]) -> JsResult<BmuxJsValue> {
+        let r = self.with(|rt| rt.new_uint8_array(bytes));
+        Ok(self.wrap(self.lift(r)?))
+    }
+
+    fn bytes(&self, value: &BmuxJsValue) -> Option<Vec<u8>> {
+        self.with(|rt| rt.view_bytes(&value.value()))
+    }
+
+    fn get(&self, object: &BmuxJsValue, key: &str) -> JsResult<BmuxJsValue> {
+        let o = self.object(object)?;
+        let r = self.with(|rt| {
+            let k = rt.key(key);
+            rt.get_v(&o, k)
+        });
+        Ok(self.wrap(self.lift(r)?))
+    }
+
+    fn set(&self, object: &BmuxJsValue, key: &str, value: BmuxJsValue) -> JsResult<()> {
+        let o = self.object(object)?;
+        let Value::Object(g) = o else {
+            return Ok(());
+        };
+        let r = self.with(|rt| {
+            let k = rt.key(key);
+            rt.set(g, k, value.value(), &o)
+        });
+        self.lift(r).map(|_| ())
+    }
+
+    fn define(
+        &self,
+        object: &BmuxJsValue,
+        key: &str,
+        property: Property<BmuxJsValue>,
+    ) -> JsResult<()> {
+        let o = self.object(object)?;
+        let host = HostProperty {
+            value: property.value.as_ref().map(BmuxJsValue::value),
+            get: property.get.as_ref().map(BmuxJsValue::value),
+            set: property.set.as_ref().map(BmuxJsValue::value),
+            writable: property.writable,
+            enumerable: property.enumerable,
+            configurable: property.configurable,
+        };
+        let r = self.with(|rt| rt.define_host_property(&o, key, host));
+        self.lift(r)
+    }
+
+    fn keys(&self, object: &BmuxJsValue) -> JsResult<Vec<String>> {
+        let o = self.object(object)?;
+        let r = self.with(|rt| rt.own_enumerable_keys(&o));
+        self.lift(r)
+    }
+
+    fn instance_of(&self, value: &BmuxJsValue, constructor: &BmuxJsValue) -> JsResult<bool> {
+        let v = value.value();
+        if !v.is_object() {
+            return Ok(false);
+        }
+        let r = self.with(|rt| rt.instance_of(&v, &constructor.value()));
+        self.lift(r)
+    }
+
+    fn new_function(
+        &self,
+        name: &str,
+        length: u32,
+        native: NativeFn<'js, Self>,
+    ) -> JsResult<BmuxJsValue> {
+        Ok(self.function(name, length, native))
+    }
+
+    fn call(
+        &self,
+        function: &BmuxJsValue,
+        this: BmuxJsValue,
+        args: Vec<BmuxJsValue>,
+    ) -> JsResult<BmuxJsValue> {
+        let f = function.value();
+        let args: Vec<Value> = args.iter().map(BmuxJsValue::value).collect();
+        let r = self.with(|rt| {
+            if rt.is_callable(&f) {
+                Ok(rt.call_function(&f, &this.value(), &args))
+            } else {
+                Err(rt.new_error("TypeError", "not a function"))
+            }
+        });
+        match r {
+            Ok(Ok(v)) => Ok(self.wrap(v)),
+            Ok(Err(e)) => Err(self.fail_host(e)),
+            Err(e) => Err(self.fail(Throw::Value(e))),
+        }
+    }
+
+    fn construct(
+        &self,
+        constructor: &BmuxJsValue,
+        args: Vec<BmuxJsValue>,
+    ) -> JsResult<BmuxJsValue> {
+        let c = constructor.value();
+        let args: Vec<Value> = args.iter().map(BmuxJsValue::value).collect();
+        let r = self.with(|rt| rt.construct_function(&c, &args));
+        Ok(self.wrap(self.lift(r)?))
+    }
+
+    fn define_class(&self, spec: ClassSpec<'js, Self>) -> JsResult<BmuxJsValue> {
+        let prototype = self.new_object()?;
+        let init = spec.constructor.map(|native| self.host_fn(native));
+        let name = spec.name.clone();
+        let constructor = {
+            let v = self.with(|rt| {
+                rt.create_constructor(&name, 0, move |rt, _this, args, new_target| {
+                    let Some(new_target) = new_target else {
+                        return Err(Throw::Value(rt.new_error(
+                            "TypeError",
+                            "Class constructor cannot be invoked without 'new'",
+                        )));
+                    };
+                    let Some(init) = &init else {
+                        return Err(Throw::Value(
+                            rt.new_error("TypeError", "Illegal constructor"),
+                        ));
+                    };
+                    let this = rt.create_from_constructor(new_target)?;
+                    init(rt, &this, args)?;
+                    Ok(this)
+                })
+            });
+            self.wrap(v)
+        };
+        self.define(
+            &constructor,
+            "prototype",
+            Property::value(prototype.clone()).hidden().frozen(),
+        )?;
+        self.define(
+            &prototype,
+            "constructor",
+            Property::value(constructor.clone()).hidden(),
+        )?;
+        if let Some(parent) = spec.parent {
+            let parent_proto = self.get(&parent, "prototype")?;
+            let (p, pp, c, pv) = (
+                prototype.value(),
+                parent_proto.value(),
+                constructor.value(),
+                parent.value(),
+            );
+            let r = self.with(|rt| {
+                rt.set_prototype(&p, Some(&pp))?;
+                rt.set_prototype(&c, Some(&pv))
+            });
+            self.lift(r)?;
+        }
+        for (method, native) in spec.methods {
+            let f = self.function(&method, 0, native);
+            self.define(&prototype, &method, Property::value(f).hidden())?;
+        }
+        for (accessor, get, set) in spec.accessors {
+            let get = get.map(|native| self.function(&format!("get {accessor}"), 0, native));
+            let set = set.map(|native| self.function(&format!("set {accessor}"), 1, native));
+            self.define(&prototype, &accessor, Property::accessor(get, set))?;
+        }
+        for (key, value) in spec.statics {
+            self.define(&constructor, &key, Property::value(value).hidden())?;
+        }
+        Ok(constructor)
+    }
+
+    fn throw(&self, value: BmuxJsValue) -> JsError {
+        self.fail(Throw::Value(value.value()))
+    }
+
+    fn throw_type_error(&self, message: &str) -> JsError {
+        let e = self.with(|rt| rt.new_error("TypeError", message));
+        self.fail(Throw::Value(e))
+    }
+
+    fn throw_dom_exception(&self, name: &str, message: &str) -> JsError {
+        let global = self.global();
+        let made = self.get(&global, "DOMException").ok().and_then(|ctor| {
+            if self.kind(&ctor) != ValueKind::Function {
+                return None;
+            }
+            let args = vec![self.string(message).ok()?, self.string(name).ok()?];
+            self.construct(&ctor, args).ok()
+        });
+        let error = made.unwrap_or_else(|| {
+            let e = self.wrap(self.with(|rt| rt.new_error("Error", message)));
+            if let Ok(n) = self.string(name) {
+                let _ = self.define(&e, "name", Property::value(n).hidden());
+            }
+            e
+        });
+        self.throw(error)
+    }
+
+    fn catch(&self, error: JsError) -> BmuxJsValue {
+        match error {
+            JsError::Exception => match self.shared.pending.borrow_mut().take() {
+                Some(Pending::Thrown(v)) => self.wrap(v.value()),
+                Some(Pending::Terminated(t)) => {
+                    // The platform recognizes bounds by these messages (as QuickJS words them).
+                    let message = match t {
+                        Termination::HeapLimit => "out of memory",
+                        Termination::StepLimit | Termination::Interrupted => "interrupted",
+                    };
+                    self.wrap(self.with(|rt| rt.new_error("InternalError", message)))
+                }
+                None => self.undefined(),
+            },
+            JsError::Message(message) => self.wrap(self.with(|rt| rt.new_error("Error", &message))),
+        }
+    }
+
+    fn new_promise(&self) -> JsResult<PromiseCapability<BmuxJsValue>> {
+        let (promise, resolve, reject) = self.with(Runtime::new_pending_promise);
+        Ok(PromiseCapability {
+            promise: self.wrap(promise),
+            resolve: self.wrap(resolve),
+            reject: self.wrap(reject),
+        })
+    }
+
+    fn promise_state(&self, value: &BmuxJsValue) -> Option<PromiseState<BmuxJsValue>> {
+        let state = self.with(|rt| rt.promise_state_of(&value.value()))?;
+        Some(match state {
+            SettledState::Pending => PromiseState::Pending,
+            SettledState::Fulfilled(v) => PromiseState::Fulfilled(self.wrap(v)),
+            SettledState::Rejected(v) => PromiseState::Rejected(self.wrap(v)),
+        })
+    }
+
+    fn enqueue_microtask(&self, function: &BmuxJsValue) -> JsResult<()> {
+        let f = function.value();
+        let queued = self.with(|rt| {
+            if rt.is_callable(&f) {
+                rt.enqueue_callback(f, Vec::new());
+                true
+            } else {
+                false
+            }
+        });
+        if queued {
+            Ok(())
+        } else {
+            Err(self.throw_type_error("the microtask is not a function"))
+        }
+    }
+
+    fn perform_microtask_checkpoint(&self) -> Vec<BmuxJsValue> {
+        let (result, errors) = self.with(|rt| {
+            let r = rt.run_jobs();
+            (r, rt.take_job_errors())
+        });
+        let mut thrown: Vec<BmuxJsValue> = errors.into_iter().map(|e| self.wrap(e)).collect();
+        if let Err(e) = result {
+            let error = self.fail_host(e);
+            thrown.push(self.catch(error));
+        }
+        thrown
+    }
+
+    fn persist(&self, value: BmuxJsValue) -> BmuxJsPersistent {
+        BmuxJsPersistent(
+            value
+                .root
+                .unwrap_or_else(|| self.shared.roots.root(value.value)),
+        )
+    }
+
+    fn restore(&self, handle: &BmuxJsPersistent) -> JsResult<BmuxJsValue> {
+        if !handle.0.belongs_to(&self.shared.roots) {
+            return Err(JsError::Message(
+                "the handle belongs to another engine".to_string(),
+            ));
+        }
+        Ok(BmuxJsValue {
+            value: handle.0.value(),
+            root: Some(handle.0.clone()),
+        })
+    }
+
+    fn eval_script(&self, source: &str, name: &str) -> JsResult<BmuxJsValue> {
+        let r = self.with(|rt| rt.eval_script(source, name));
+        match r {
+            Ok(v) => Ok(self.wrap(v)),
+            Err(e) => Err(self.fail_host(e)),
+        }
+    }
+
+    fn eval_module(&self, source: &str, name: &str) -> JsResult<BmuxJsValue> {
+        let r = self.with(|rt| rt.eval_module(source, name));
+        if let Err(e) = r {
+            return Err(self.fail_host(e));
+        }
+        let capability = self.new_promise()?;
+        self.call(
+            &capability.resolve,
+            self.undefined(),
+            vec![self.undefined()],
+        )?;
+        Ok(capability.promise)
+    }
+
+    fn json_stringify(&self, value: &BmuxJsValue) -> JsResult<Option<String>> {
+        let stringify = self.global_function(&["JSON", "stringify"])?;
+        let text = self.call(&stringify, self.undefined(), vec![value.clone()])?;
+        if self.kind(&text) == ValueKind::Undefined {
+            return Ok(None);
+        }
+        self.to_string(&text).map(Some)
+    }
+
+    fn json_parse(&self, text: &str) -> JsResult<BmuxJsValue> {
+        let parse = self.global_function(&["JSON", "parse"])?;
+        let text = self.string(text)?;
+        self.call(&parse, self.undefined(), vec![text])
+    }
+}

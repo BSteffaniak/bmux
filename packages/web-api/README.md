@@ -27,8 +27,10 @@ scripts; the host keeps rendering.
 
 - `quickjs` (feature): `QuickJsEngine` on rquickjs over quickjs-ng, with a
   process-wide bytecode cache for large classic scripts.
-- An owned engine (`bmux_js`, Track C of the engine plan) implements the same
-  traits and runs these bindings unchanged.
+- `bmux_js` (feature): `BmuxJsEngine` on the owned `bmux_js` engine. Value
+  handles that hold objects are rooted in the runtime's host root table while
+  Rust keeps them, pending exceptions stay in the engine until `catch`, and the
+  turn deadline and heap bound map onto `bmux_js`'s deadline and heap limit.
 
 ## Hosts
 
@@ -96,7 +98,8 @@ template compiler), and a React Router-style app that navigates with
 
 ## Tests
 
-`tests/quickjs_runtime.rs` checks the `JsRuntime` contract on `QuickJS`. The
+`tests/contract/` is the `JsRuntime` contract written against the traits only;
+`tests/quickjs_runtime.rs` and `tests/bmux_js_runtime.rs` run it on each engine. The
 web platform itself is tested through `bmux_html` against every DOM backend:
 `tests/scripts.rs`, `tests/libraries.rs` (Chart.js, D3, Mermaid),
 `tests/web_platform.rs` (the SPA essentials above) and `tests/frameworks.rs`.

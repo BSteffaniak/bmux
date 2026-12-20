@@ -26,6 +26,9 @@
 //!   cells, painted into the same snapshot. Scripts see unsnapped pixel
 //!   geometry.
 //! * `svg-raster`: draws SVG islands with resvg for any backend.
+//! * `bmux_js`: runs page scripts on the owned `bmux_js` engine instead of
+//!   `QuickJS` (the same web platform through `bmux_web_api`). Implies
+//!   `quickjs`.
 //!
 //! # Use
 //!

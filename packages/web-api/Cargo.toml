@@ -14,12 +14,18 @@ version     = { workspace = true }
 bmux_html_models = { workspace = true }
 switchy_url      = { workspace = true }
 
+# bmux_js
+bmux_js = { workspace = true, optional = true }
+
 # quickjs
 rquickjs = { workspace = true, optional = true, features = ["loader"] }
 
 [features]
 default = []
-fail-on-warnings = ["bmux_html_models/fail-on-warnings"]
+fail-on-warnings = ["bmux_html_models/fail-on-warnings", "bmux_js?/fail-on-warnings"]
+
+# The `JsEngine` implementation on bmux_js, the owned ECMAScript engine.
+bmux_js = ["dep:bmux_js"]
 
 # The `JsEngine` implementation on QuickJS (rquickjs over quickjs-ng).
 quickjs = ["dep:rquickjs"]

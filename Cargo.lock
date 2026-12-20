@@ -7676,6 +7676,7 @@ name = "bmux_web_api"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_html_models",
+ "bmux_js",
  "rquickjs",
  "switchy_url",
 ]
