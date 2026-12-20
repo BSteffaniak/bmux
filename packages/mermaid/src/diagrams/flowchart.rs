@@ -929,6 +929,18 @@ pub fn to_graph(chart: &Flowchart, config: &Config) -> GraphSpec {
     spec
 }
 
+/// Lay out a flowchart.
+#[must_use]
+pub fn layout(chart: &Flowchart, config: &Config, metrics: &crate::layout::Metrics<'_>) -> crate::scene::Scene {
+    crate::layout::graph::layout_graph(&to_graph(chart, config), metrics)
+}
+
+/// Number of laid-out elements, for resource limits.
+#[must_use]
+pub fn element_count(chart: &Flowchart) -> usize {
+    chart.nodes.len() + chart.edges.len() + chart.subgraphs.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

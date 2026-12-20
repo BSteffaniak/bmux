@@ -1,0 +1,34 @@
+//! `mindmap`: not implemented yet.
+
+use crate::config::Config;
+use crate::error::{ParseError, ParseResult};
+use crate::layout::Metrics;
+use crate::scene::Scene;
+use crate::source::Preprocessed;
+
+/// A parsed `mindmap`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Mindmap {}
+
+/// Parse a `mindmap`.
+///
+/// # Errors
+/// Returns the first syntax error.
+pub fn parse(pre: &Preprocessed) -> ParseResult<Mindmap> {
+    Err(ParseError::new(pre.keyword_span, "the `mindmap` diagram type is not supported yet"))
+}
+
+/// Lay out a `mindmap`.
+#[must_use]
+pub fn layout(_diagram: &Mindmap, _config: &Config, metrics: &Metrics<'_>) -> Scene {
+    Scene {
+        units: metrics.units,
+        ..Scene::default()
+    }
+}
+
+/// Number of laid-out elements, for resource limits.
+#[must_use]
+pub const fn element_count(_diagram: &Mindmap) -> usize {
+    0
+}

@@ -57,6 +57,30 @@ pub use source::{Accessibility, DiagramKind};
 pub enum Diagram {
     /// `flowchart` / `graph`.
     Flowchart(diagrams::flowchart::Flowchart),
+    /// `sequenceDiagram`.
+    Sequence(diagrams::sequence::SequenceDiagram),
+    /// `classDiagram`.
+    Class(diagrams::class::ClassDiagram),
+    /// `stateDiagram` / `stateDiagram-v2`.
+    State(diagrams::state::StateDiagram),
+    /// `erDiagram`.
+    Er(diagrams::er::ErDiagram),
+    /// `gantt`.
+    Gantt(diagrams::gantt::Gantt),
+    /// `pie`.
+    Pie(diagrams::pie::Pie),
+    /// `mindmap`.
+    Mindmap(diagrams::mindmap::Mindmap),
+    /// `timeline`.
+    Timeline(diagrams::timeline::Timeline),
+    /// `gitGraph`.
+    GitGraph(diagrams::gitgraph::GitGraph),
+    /// `journey`.
+    Journey(diagrams::journey::Journey),
+    /// `quadrantChart`.
+    Quadrant(diagrams::quadrant::QuadrantChart),
+    /// `xychart-beta`.
+    XyChart(diagrams::xychart::XyChart),
 }
 
 impl Diagram {
@@ -65,6 +89,18 @@ impl Diagram {
     pub const fn kind(&self) -> DiagramKind {
         match self {
             Self::Flowchart(_) => DiagramKind::Flowchart,
+            Self::Sequence(_) => DiagramKind::Sequence,
+            Self::Class(_) => DiagramKind::Class,
+            Self::State(_) => DiagramKind::State,
+            Self::Er(_) => DiagramKind::Er,
+            Self::Gantt(_) => DiagramKind::Gantt,
+            Self::Pie(_) => DiagramKind::Pie,
+            Self::Mindmap(_) => DiagramKind::Mindmap,
+            Self::Timeline(_) => DiagramKind::Timeline,
+            Self::GitGraph(_) => DiagramKind::GitGraph,
+            Self::Journey(_) => DiagramKind::Journey,
+            Self::Quadrant(_) => DiagramKind::Quadrant,
+            Self::XyChart(_) => DiagramKind::XyChart,
         }
     }
 
@@ -72,7 +108,37 @@ impl Diagram {
     #[must_use]
     pub fn element_count(&self) -> usize {
         match self {
-            Self::Flowchart(chart) => chart.nodes.len() + chart.edges.len() + chart.subgraphs.len(),
+            Self::Flowchart(d) => diagrams::flowchart::element_count(d),
+            Self::Sequence(d) => diagrams::sequence::element_count(d),
+            Self::Class(d) => diagrams::class::element_count(d),
+            Self::State(d) => diagrams::state::element_count(d),
+            Self::Er(d) => diagrams::er::element_count(d),
+            Self::Gantt(d) => diagrams::gantt::element_count(d),
+            Self::Pie(d) => diagrams::pie::element_count(d),
+            Self::Mindmap(d) => diagrams::mindmap::element_count(d),
+            Self::Timeline(d) => diagrams::timeline::element_count(d),
+            Self::GitGraph(d) => diagrams::gitgraph::element_count(d),
+            Self::Journey(d) => diagrams::journey::element_count(d),
+            Self::Quadrant(d) => diagrams::quadrant::element_count(d),
+            Self::XyChart(d) => diagrams::xychart::element_count(d),
+        }
+    }
+
+    fn layout(&self, config: &Config, metrics: &Metrics<'_>) -> Scene {
+        match self {
+            Self::Flowchart(d) => diagrams::flowchart::layout(d, config, metrics),
+            Self::Sequence(d) => diagrams::sequence::layout(d, config, metrics),
+            Self::Class(d) => diagrams::class::layout(d, config, metrics),
+            Self::State(d) => diagrams::state::layout(d, config, metrics),
+            Self::Er(d) => diagrams::er::layout(d, config, metrics),
+            Self::Gantt(d) => diagrams::gantt::layout(d, config, metrics),
+            Self::Pie(d) => diagrams::pie::layout(d, config, metrics),
+            Self::Mindmap(d) => diagrams::mindmap::layout(d, config, metrics),
+            Self::Timeline(d) => diagrams::timeline::layout(d, config, metrics),
+            Self::GitGraph(d) => diagrams::gitgraph::layout(d, config, metrics),
+            Self::Journey(d) => diagrams::journey::layout(d, config, metrics),
+            Self::Quadrant(d) => diagrams::quadrant::layout(d, config, metrics),
+            Self::XyChart(d) => diagrams::xychart::layout(d, config, metrics),
         }
     }
 }
@@ -94,15 +160,21 @@ pub struct ParsedDiagram {
 /// Returns a [`ParseError`] with line, column, a snippet and usually a hint.
 pub fn parse(source: &str) -> Result<ParsedDiagram, ParseError> {
     let pre = source::preprocess(source)?;
+    let locate = |error: ParseError| error.locate(source);
     let diagram = match pre.kind {
-        DiagramKind::Flowchart => Diagram::Flowchart(diagrams::flowchart::parse(&pre).map_err(|e| e.locate(source))?),
-        other => {
-            return Err(ParseError::new(
-                pre.keyword_span,
-                format!("the `{}` diagram type is not supported yet", other.keyword()),
-            )
-            .locate(source));
-        }
+        DiagramKind::Flowchart => Diagram::Flowchart(diagrams::flowchart::parse(&pre).map_err(locate)?),
+        DiagramKind::Sequence => Diagram::Sequence(diagrams::sequence::parse(&pre).map_err(locate)?),
+        DiagramKind::Class => Diagram::Class(diagrams::class::parse(&pre).map_err(locate)?),
+        DiagramKind::State => Diagram::State(diagrams::state::parse(&pre).map_err(locate)?),
+        DiagramKind::Er => Diagram::Er(diagrams::er::parse(&pre).map_err(locate)?),
+        DiagramKind::Gantt => Diagram::Gantt(diagrams::gantt::parse(&pre).map_err(locate)?),
+        DiagramKind::Pie => Diagram::Pie(diagrams::pie::parse(&pre).map_err(locate)?),
+        DiagramKind::Mindmap => Diagram::Mindmap(diagrams::mindmap::parse(&pre).map_err(locate)?),
+        DiagramKind::Timeline => Diagram::Timeline(diagrams::timeline::parse(&pre).map_err(locate)?),
+        DiagramKind::GitGraph => Diagram::GitGraph(diagrams::gitgraph::parse(&pre).map_err(locate)?),
+        DiagramKind::Journey => Diagram::Journey(diagrams::journey::parse(&pre).map_err(locate)?),
+        DiagramKind::Quadrant => Diagram::Quadrant(diagrams::quadrant::parse(&pre).map_err(locate)?),
+        DiagramKind::XyChart => Diagram::XyChart(diagrams::xychart::parse(&pre).map_err(locate)?),
     };
     Ok(ParsedDiagram {
         diagram,
@@ -132,11 +204,7 @@ impl ParsedDiagram {
                 metrics.diagram_pad = pad;
             }
         }
-        let mut scene = match &self.diagram {
-            Diagram::Flowchart(chart) => {
-                layout::graph::layout_graph(&diagrams::flowchart::to_graph(chart, &self.config), &metrics)
-            }
-        };
+        let mut scene = self.diagram.layout(&self.config, &metrics);
         scene.title = self.accessibility.title.clone().or_else(|| self.config.title.clone());
         scene.description.clone_from(&self.accessibility.description);
         add_title(&mut scene, self.config.title.as_deref(), &metrics);
