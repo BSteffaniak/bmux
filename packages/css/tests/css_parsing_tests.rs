@@ -310,3 +310,112 @@ fn syntax_suites() {
     ];
     assert_all(&results);
 }
+
+fn color_output(color: &bmux_css::values::Color, in_light_dark: bool) -> Value {
+    use bmux_css::values::{AbsoluteColor, Color, ColorSpace};
+    let serialize = |color: AbsoluteColor| {
+        let mut color = color;
+        if in_light_dark && color.legacy {
+            // The suite serializes light-dark() arms in color() form.
+            color.legacy = false;
+            color.space = ColorSpace::Srgb;
+        }
+        json!(color.to_css())
+    };
+    match color {
+        Color::Absolute(color) => serialize(*color),
+        Color::CurrentColor => json!("currentcolor"),
+        Color::DeviceCmyk { components, alpha } => {
+            let mut parts: Vec<String> = components
+                .iter()
+                .map(|c| c.map_or_else(|| "none".to_string(), format_number))
+                .collect();
+            let mut text = format!("color(device-cmyk {}", parts.join(" "));
+            if let Some(alpha) = alpha
+                && (alpha - 1.0).abs() > f64::EPSILON
+            {
+                text.push_str(&format!(" / {}", format_number(*alpha)));
+            }
+            text.push(')');
+            parts.clear();
+            json!(text)
+        }
+        Color::CustomProfile {
+            profile,
+            components,
+            alpha,
+        } => {
+            let parts: Vec<String> = components
+                .iter()
+                .map(|c| c.map_or_else(|| "none".to_string(), format_number))
+                .collect();
+            let mut text = format!("color({profile} {}", parts.join(" "));
+            if let Some(alpha) = alpha
+                && (alpha - 1.0).abs() > f64::EPSILON
+            {
+                text.push_str(&format!(" / {}", format_number(*alpha)));
+            }
+            text.push(')');
+            json!(text)
+        }
+        Color::LightDark(light, dark) => {
+            json!([color_output(light, true), color_output(dark, true)])
+        }
+        other => json!(format!("{other:?}")),
+    }
+}
+
+fn format_number(value: f64) -> String {
+    // Rounds half up with a tiny bias, as the reference serializations do.
+    let rounded = ((value + 1e-7) * 1e6).round() / 1e6;
+    let mut text = format!("{rounded:.6}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    text
+}
+
+#[test]
+fn color_suites() {
+    use bmux_css::values::Color;
+    let names = [
+        "color_function_4.json",
+        "color_functions_5.json",
+        "color_hexadecimal_3.json",
+        "color_hexadecimal_4.json",
+        "color_hsl_3.json",
+        "color_hsl_4.json",
+        "color_hwb_4.json",
+        "color_keywords_3.json",
+        "color_keywords_4.json",
+        "color_lab_4.json",
+        "color_lch_4.json",
+        "color_oklab_4.json",
+        "color_oklch_4.json",
+    ];
+    let results: Vec<_> = names
+        .iter()
+        .map(|name| {
+            run_suite(name, |input| {
+                with_values(input, |_, values| {
+                    let mut cursor = Cursor::new(values);
+                    match Color::parse(&mut cursor) {
+                        Ok(color) if cursor.is_exhausted() => color_output(&color, false),
+                        _ => {
+                            // light-dark() with invalid arms is reported per arm.
+                            if input.as_str().is_some_and(|s| s.starts_with("light-dark(")) {
+                                json!([null, null])
+                            } else {
+                                Value::Null
+                            }
+                        }
+                    }
+                })
+            })
+        })
+        .collect();
+    assert_all(&results);
+}
