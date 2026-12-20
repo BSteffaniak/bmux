@@ -1,6 +1,11 @@
-//! Layered (Sugiyama) graph layout.
+//! The layered (Sugiyama) layout engine, with clusters, edge labels and all four flows.
 //!
-//! Pipeline (all in a top-to-bottom frame, transformed for other directions at the end):
+//! [`layout`] lays out a [`Graph`] of sized nodes, edges (with minimum lengths, weights and
+//! optional sized labels) and nested clusters. It is what Mermaid's graph diagrams use; the
+//! zone pipeline behind [`crate::arrange`] shares its crossing counting, transposition,
+//! network simplex and Brandes–Köpf stages (see [`crate::Options`]).
+//!
+//! Pipeline (all in a top-to-bottom frame, mapped to the requested [`Flow`] at the end):
 //!
 //! 1. Self loops are set aside; cycles are broken by reversing DFS back edges.
 //! 2. Layers are assigned by network simplex (longest path seeds a feasible tree), per
@@ -9,21 +14,48 @@
 //! 3. Long edges are split into chains of dummy nodes; labelled edges get a sized label
 //!    dummy at their middle rank. Clusters get left / right border dummies on every rank
 //!    they span so their boxes never overlap other nodes.
-//! 4. Crossings are reduced with alternating barycenter sweeps plus adjacent transposition,
-//!    keeping each cluster's members contiguous in every layer, and the best order seen is
-//!    kept.
-//! 5. X coordinates come from Brandes–Köpf (four alignments, type-1 conflicts, block-graph
-//!    compaction, balanced by the median of the four); Y coordinates stack layers.
+//! 4. Crossings are reduced with alternating weighted barycenter sweeps plus adjacent
+//!    transposition, keeping each cluster's members contiguous in every layer (and sibling
+//!    clusters in one order across layers), and the best order seen is kept.
+//! 5. Cross-flow coordinates come from Brandes–Köpf (four alignments, type-1 conflicts,
+//!    block-graph compaction, balanced by the median of the four); layers stack along the
+//!    flow.
 //! 6. Edges are routed through their dummies; clusters are boxed by their border dummies.
+//!
+//! The output is deterministic: ordered collections only, and no platform math library
+//! calls.
+//!
+//! ```
+//! use bmux_arrange::Flow;
+//! use bmux_arrange::layered::{Edge, Graph, Node, Options, layout};
+//!
+//! let graph = Graph {
+//!     nodes: vec![Node { width: 40.0, height: 20.0, cluster: None }; 3],
+//!     edges: vec![Edge::new(0, 1), Edge::new(1, 2)],
+//!     clusters: Vec::new(),
+//! };
+//! let options = Options { flow: Flow::LeftToRight, ..Options::default() };
+//! let result = layout(&graph, &options);
+//! assert!(result.nodes[0].0 < result.nodes[1].0 && result.nodes[1].0 < result.nodes[2].0);
+//! ```
 
 use std::collections::BTreeMap;
 
-pub use crate::model::Direction;
-use crate::scene::{Point, Rect};
+mod coords;
+mod graph;
+mod order;
+mod rank;
+
+use crate::input::Flow;
+use crate::output::Rect;
+pub(crate) use coords::brandes_kopf;
+pub(crate) use graph::{BorderSide, LayeredGraph};
+pub(crate) use order::{count_crossings, transpose};
+pub(crate) use rank::network_simplex_ranks;
 
 /// A node to lay out.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct LayoutNode {
+pub struct Node {
     /// Width in the final orientation.
     pub width: f64,
     /// Height in the final orientation.
@@ -34,7 +66,7 @@ pub struct LayoutNode {
 
 /// An edge to lay out.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LayoutEdge {
+pub struct Edge {
     /// Source node.
     pub from: usize,
     /// Target node.
@@ -47,7 +79,7 @@ pub struct LayoutEdge {
     pub label: Option<(f64, f64)>,
 }
 
-impl LayoutEdge {
+impl Edge {
     /// A plain edge.
     #[must_use]
     pub const fn new(from: usize, to: usize) -> Self {
@@ -63,7 +95,7 @@ impl LayoutEdge {
 
 /// A cluster.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct LayoutCluster {
+pub struct Cluster {
     /// Enclosing cluster.
     pub parent: Option<usize>,
     /// Title width (the box is at least this wide plus padding).
@@ -74,20 +106,20 @@ pub struct LayoutCluster {
 
 /// Input graph.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct LayoutGraph {
+pub struct Graph {
     /// Nodes.
-    pub nodes: Vec<LayoutNode>,
+    pub nodes: Vec<Node>,
     /// Edges.
-    pub edges: Vec<LayoutEdge>,
+    pub edges: Vec<Edge>,
     /// Clusters.
-    pub clusters: Vec<LayoutCluster>,
+    pub clusters: Vec<Cluster>,
 }
 
 /// Spacing and limits.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LayoutOptions {
-    /// Rank direction.
-    pub direction: Direction,
+pub struct Options {
+    /// Which way edges flow.
+    pub flow: Flow,
     /// Space between nodes in a layer.
     pub node_sep: f64,
     /// Space between layers.
@@ -104,10 +136,10 @@ pub struct LayoutOptions {
     pub max_pivots: usize,
 }
 
-impl Default for LayoutOptions {
+impl Default for Options {
     fn default() -> Self {
         Self {
-            direction: Direction::TopBottom,
+            flow: Flow::TopToBottom,
             node_sep: 50.0,
             rank_sep: 50.0,
             edge_sep: 20.0,
@@ -121,25 +153,99 @@ impl Default for LayoutOptions {
 
 /// A routed edge.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct RoutedEdge {
+pub struct Route {
     /// From the source centre, through dummies, to the target centre (callers clip the ends
     /// to node outlines). Self loops are complete routes from and to the node border.
-    pub points: Vec<Point>,
+    pub points: Vec<(f64, f64)>,
     /// Label centre.
-    pub label: Option<Point>,
+    pub label: Option<(f64, f64)>,
     /// The edge was reversed to break a cycle (points are already in source → target order).
     pub reversed: bool,
     /// Self loop.
     pub self_loop: bool,
 }
 
+/// A routed edge while laying out.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Routed {
+    points: Vec<Point>,
+    label: Option<Point>,
+    reversed: bool,
+    self_loop: bool,
+}
+
+impl Routed {
+    fn publish(self) -> Route {
+        Route {
+            points: self.points.into_iter().map(Point::pair).collect(),
+            label: self.label.map(Point::pair),
+            reversed: self.reversed,
+            self_loop: self.self_loop,
+        }
+    }
+}
+
+/// A point in the layout frame.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+impl Point {
+    const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+
+    const fn pair(self) -> (f64, f64) {
+        (self.x, self.y)
+    }
+}
+
+/// A rectangle in the layout frame, by its top-left corner and size.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Frame {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Frame {
+    const fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn right(&self) -> f64 {
+        self.x + self.width
+    }
+
+    fn bottom(&self) -> f64 {
+        self.y + self.height
+    }
+
+    fn publish(self) -> Rect {
+        Rect {
+            min_x: self.x,
+            min_y: self.y,
+            max_x: self.right(),
+            max_y: self.bottom(),
+        }
+    }
+}
+
 /// Layout result in the final orientation, with the top-left at (0, 0).
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct LayoutResult {
+pub struct Layout {
     /// Node centres.
-    pub nodes: Vec<Point>,
+    pub nodes: Vec<(f64, f64)>,
     /// Edge routes, indexed like the input edges.
-    pub edges: Vec<RoutedEdge>,
+    pub edges: Vec<Route>,
     /// Cluster boxes.
     pub clusters: Vec<Rect>,
     /// Total width.
@@ -262,7 +368,7 @@ impl Work {
     }
 
     /// Required centre distance between adjacent nodes `u` (left) and `v` (right).
-    fn separation(&self, u: usize, v: usize, options: &LayoutOptions) -> f64 {
+    fn separation(&self, u: usize, v: usize, options: &Options) -> f64 {
         let half = f64::midpoint(self.width[u], self.width[v]);
         let gap = match (self.is_border(u), self.is_border(v)) {
             (false, false) => {
@@ -313,11 +419,60 @@ impl Work {
     }
 }
 
+/// [`Work`] with its spacing, as the shared stages see it.
+struct View<'a> {
+    work: &'a Work,
+    options: &'a Options,
+}
+
+impl LayeredGraph for View<'_> {
+    fn vertex_count(&self) -> usize {
+        self.work.width.len()
+    }
+
+    fn preds(&self, v: usize) -> &[usize] {
+        &self.work.pred[v]
+    }
+
+    fn succs(&self, v: usize) -> &[usize] {
+        &self.work.succ[v]
+    }
+
+    fn layer(&self, v: usize) -> usize {
+        self.work.rank[v]
+    }
+
+    fn is_dummy(&self, v: usize) -> bool {
+        self.work.is_dummyish(v)
+    }
+
+    fn border(&self, v: usize) -> Option<(usize, BorderSide)> {
+        let side = match self.work.kind[v] {
+            Kind::BorderLeft => BorderSide::Left,
+            Kind::BorderRight => BorderSide::Right,
+            _ => return None,
+        };
+        self.work.cluster[v].map(|c| (c, side))
+    }
+
+    fn width(&self, v: usize) -> f64 {
+        self.work.width[v]
+    }
+
+    fn separation(&self, u: usize, v: usize) -> f64 {
+        self.work.separation(u, v, self.options)
+    }
+
+    fn settle_rounds(&self) -> usize {
+        4 * self.work.cluster_parent.len() + 8
+    }
+}
+
 /// Lay out a graph.
 #[must_use]
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // The pipeline reads best top to bottom, in graph notation (u, v, w, n).
-pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
-    let horizontal = options.direction.is_horizontal();
+pub fn layout(graph: &Graph, options: &Options) -> Layout {
+    let horizontal = options.flow.is_horizontal();
     let n = graph.nodes.len();
     let cluster_count = graph.clusters.len();
     let cluster_parent: Vec<Option<usize>> = graph
@@ -466,7 +621,7 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
         let keys: Vec<f64> = position_keys(layer, total);
         *layer = sort_layer(&work, layer, &keys);
     }
-    let mut layers = reduce_crossings(&work, layers, options.max_sweeps);
+    let mut layers = reduce_crossings(&work, layers, options);
     unify_cluster_order(&work, &mut layers);
     let mut order = vec![0usize; total];
     for layer in &layers {
@@ -476,7 +631,14 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
     }
 
     // 5. Coordinates.
-    let xs = brandes_kopf(&work, &layers, &order, options);
+    let xs = brandes_kopf(
+        &View {
+            work: &work,
+            options,
+        },
+        &layers,
+        &order,
+    );
     let mut ys = vec![0.0; total];
     let mut layer_heights = vec![0.0f64; max_rank + 1];
     for v in 0..total {
@@ -503,7 +665,7 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
     }
 
     // Clusters.
-    let mut cluster_rects = vec![Rect::default(); cluster_count];
+    let mut cluster_rects = vec![Frame::default(); cluster_count];
     let depth_order = {
         let mut ids: Vec<usize> = (0..cluster_count).collect();
         ids.sort_by_key(|&c| std::cmp::Reverse(cluster_depth[c]));
@@ -560,11 +722,11 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
             left -= grow;
             right += grow;
         }
-        cluster_rects[c] = Rect::new(left, top, right - left, bottom - top);
+        cluster_rects[c] = Frame::new(left, top, right - left, bottom - top);
     }
 
     // 6. Edges.
-    let mut routed = vec![RoutedEdge::default(); graph.edges.len()];
+    let mut routed = vec![Routed::default(); graph.edges.len()];
     for &i in &valid {
         let mut points: Vec<Point> = chains[i]
             .iter()
@@ -573,7 +735,7 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
         if reversed[i] {
             points.reverse();
         }
-        routed[i] = RoutedEdge {
+        routed[i] = Routed {
             points,
             label: label_node[i].map(|d| Point::new(xs[d], ys[d])),
             reversed: reversed[i],
@@ -606,7 +768,7 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
             let lw = if horizontal { lh } else { lw };
             Point::new(cx + half_w + reach + lw / 2.0 + 2.0, cy)
         });
-        routed[i] = RoutedEdge {
+        routed[i] = Routed {
             points,
             label,
             reversed: false,
@@ -656,11 +818,11 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
         }
     }
     if !min_x.is_finite() {
-        return LayoutResult {
-            nodes: vec![Point::default(); n],
-            edges: routed,
-            clusters: cluster_rects,
-            ..LayoutResult::default()
+        return Layout {
+            nodes: vec![(0.0, 0.0); n],
+            edges: routed.into_iter().map(Routed::publish).collect(),
+            clusters: cluster_rects.into_iter().map(Frame::publish).collect(),
+            ..Layout::default()
         };
     }
     let tb_width = max_x - min_x;
@@ -668,17 +830,17 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
     let transform = |p: Point| -> Point {
         let x = p.x - min_x;
         let y = p.y - min_y;
-        match options.direction {
-            Direction::TopBottom => Point::new(x, y),
-            Direction::BottomTop => Point::new(x, tb_height - y),
-            Direction::LeftRight => Point::new(y, x),
-            Direction::RightLeft => Point::new(tb_height - y, x),
+        match options.flow {
+            Flow::TopToBottom => Point::new(x, y),
+            Flow::BottomToTop => Point::new(x, tb_height - y),
+            Flow::LeftToRight => Point::new(y, x),
+            Flow::RightToLeft => Point::new(tb_height - y, x),
         }
     };
-    let transform_rect = |r: Rect| -> Rect {
+    let transform_rect = |r: Frame| -> Frame {
         let a = transform(Point::new(r.x, r.y));
         let b = transform(Point::new(r.right(), r.bottom()));
-        Rect::new(
+        Frame::new(
             a.x.min(b.x),
             a.y.min(b.y),
             (a.x - b.x).abs(),
@@ -686,7 +848,7 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
         )
     };
     let nodes = (0..n)
-        .map(|v| transform(Point::new(xs[v], ys[v])))
+        .map(|v| transform(Point::new(xs[v], ys[v])).pair())
         .collect();
     for edge in &mut routed {
         for p in &mut edge.points {
@@ -697,15 +859,16 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
     let clusters = cluster_rects
         .into_iter()
         .map(|r| if r.width > 0.0 { transform_rect(r) } else { r })
+        .map(Frame::publish)
         .collect();
     let (width, height) = if horizontal {
         (tb_height, tb_width)
     } else {
         (tb_width, tb_height)
     };
-    LayoutResult {
+    Layout {
         nodes,
-        edges: routed,
+        edges: routed.into_iter().map(Routed::publish).collect(),
         clusters,
         width,
         height,
@@ -733,10 +896,10 @@ fn cluster_depths(parent: &[Option<usize>]) -> Vec<usize> {
 
 fn cluster_vertical_extra(
     work: &Work,
-    clusters: &[LayoutCluster],
+    clusters: &[Cluster],
     span: &[Option<(usize, usize)>],
     max_rank: usize,
-    options: &LayoutOptions,
+    options: &Options,
     horizontal: bool,
 ) -> (Vec<f64>, Vec<f64>) {
     let mut top = vec![0.0f64; max_rank + 1];
@@ -777,7 +940,7 @@ fn cluster_vertical_extra(
 }
 
 /// Reverse DFS back edges (iterative, in node then edge order). Returns per-edge flags.
-fn break_cycles(n: usize, edges: &[LayoutEdge], valid: &[usize]) -> Vec<bool> {
+fn break_cycles(n: usize, edges: &[Edge], valid: &[usize]) -> Vec<bool> {
     let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
     for &i in valid {
         out[edges[i].from].push(i);
@@ -810,342 +973,6 @@ fn break_cycles(n: usize, edges: &[LayoutEdge], valid: &[usize]) -> Vec<bool> {
         }
     }
     reversed
-}
-
-/// Rank nodes with network simplex, per weakly connected component, normalised to 0.
-fn network_simplex_ranks(
-    n: usize,
-    edges: &BTreeMap<(usize, usize), (usize, f64)>,
-    max_pivots: usize,
-) -> Vec<usize> {
-    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for &(u, v) in edges.keys() {
-        adjacency[u].push(v);
-        adjacency[v].push(u);
-    }
-    let mut component = vec![usize::MAX; n];
-    let mut ranks = vec![0usize; n];
-    for start in 0..n {
-        if component[start] != usize::MAX {
-            continue;
-        }
-        let mut members = vec![start];
-        component[start] = start;
-        let mut index = 0;
-        while index < members.len() {
-            let v = members[index];
-            index += 1;
-            for &w in &adjacency[v] {
-                if component[w] == usize::MAX {
-                    component[w] = start;
-                    members.push(w);
-                }
-            }
-        }
-        members.sort_unstable();
-        let local: BTreeMap<usize, usize> =
-            members.iter().enumerate().map(|(i, &v)| (v, i)).collect();
-        let local_edges: Vec<(usize, usize, i64, f64)> = edges
-            .iter()
-            .filter(|((u, _), _)| local.contains_key(u))
-            .map(|(&(u, v), &(len, weight))| {
-                (
-                    local[&u],
-                    local[&v],
-                    i64::try_from(len).unwrap_or(2),
-                    weight,
-                )
-            })
-            .collect();
-        let mut simplex = Simplex::new(members.len(), local_edges);
-        simplex.run(max_pivots);
-        let min = simplex.rank.iter().copied().min().unwrap_or(0);
-        for (i, &v) in members.iter().enumerate() {
-            ranks[v] = usize::try_from(simplex.rank[i] - min).unwrap_or(0);
-        }
-    }
-    ranks
-}
-
-struct Simplex {
-    n: usize,
-    edges: Vec<(usize, usize, i64, f64)>,
-    incident: Vec<Vec<usize>>,
-    rank: Vec<i64>,
-    in_tree: Vec<bool>,
-    cut: Vec<f64>,
-    low: Vec<usize>,
-    lim: Vec<usize>,
-    parent_edge: Vec<Option<usize>>,
-}
-
-impl Simplex {
-    fn new(n: usize, edges: Vec<(usize, usize, i64, f64)>) -> Self {
-        let mut incident = vec![Vec::new(); n];
-        for (i, &(u, v, _, _)) in edges.iter().enumerate() {
-            incident[u].push(i);
-            incident[v].push(i);
-        }
-        let m = edges.len();
-        Self {
-            n,
-            edges,
-            incident,
-            rank: vec![0; n],
-            in_tree: vec![false; m],
-            cut: vec![0.0; m],
-            low: vec![0; n],
-            lim: vec![0; n],
-            parent_edge: vec![None; n],
-        }
-    }
-
-    fn slack(&self, e: usize) -> i64 {
-        let (u, v, len, _) = self.edges[e];
-        self.rank[v] - self.rank[u] - len
-    }
-
-    fn other(&self, e: usize, v: usize) -> usize {
-        let (a, b, _, _) = self.edges[e];
-        if a == v { b } else { a }
-    }
-
-    fn longest_path(&mut self) {
-        // Kahn order on the DAG, then assign from sinks upward: rank(u) = min(rank(v) - len).
-        let mut indegree = vec![0usize; self.n];
-        for &(_, v, _, _) in &self.edges {
-            indegree[v] += 1;
-        }
-        let mut queue: Vec<usize> = (0..self.n).filter(|&v| indegree[v] == 0).collect();
-        let mut topo = Vec::with_capacity(self.n);
-        let mut head = 0;
-        while head < queue.len() {
-            let v = queue[head];
-            head += 1;
-            topo.push(v);
-            for &e in &self.incident[v] {
-                let (a, b, _, _) = self.edges[e];
-                if a == v {
-                    indegree[b] -= 1;
-                    if indegree[b] == 0 {
-                        queue.push(b);
-                    }
-                }
-            }
-        }
-        let mut assigned = vec![false; self.n];
-        for &v in topo.iter().rev() {
-            let mut best: Option<i64> = None;
-            for &e in &self.incident[v] {
-                let (a, b, len, _) = self.edges[e];
-                if a == v && assigned[b] {
-                    let candidate = self.rank[b] - len;
-                    best = Some(best.map_or(candidate, |x: i64| x.min(candidate)));
-                }
-            }
-            self.rank[v] = best.unwrap_or(0);
-            assigned[v] = true;
-        }
-    }
-
-    #[allow(clippy::many_single_char_names, clippy::needless_range_loop)] // Graph notation; ranks shift by node index.
-    fn feasible_tree(&mut self) {
-        if self.n == 0 {
-            return;
-        }
-        let mut in_tree_node = vec![false; self.n];
-        in_tree_node[0] = true;
-        let mut size = 1;
-        let mut guard = 0;
-        loop {
-            // Grow along tight edges.
-            let mut stack: Vec<usize> = (0..self.n).filter(|&v| in_tree_node[v]).collect();
-            while let Some(v) = stack.pop() {
-                for &e in &self.incident[v].clone() {
-                    let w = self.other(e, v);
-                    if !in_tree_node[w] && self.slack(e) == 0 {
-                        in_tree_node[w] = true;
-                        self.in_tree[e] = true;
-                        size += 1;
-                        stack.push(w);
-                    }
-                }
-            }
-            if size >= self.n {
-                break;
-            }
-            guard += 1;
-            if guard > self.n * 2 + 8 {
-                break;
-            }
-            // Find the minimum-slack edge with exactly one end in the tree.
-            let mut best: Option<(i64, usize)> = None;
-            for (e, &(u, v, _, _)) in self.edges.iter().enumerate() {
-                if in_tree_node[u] != in_tree_node[v] {
-                    let s = self.slack(e);
-                    if best.is_none_or(|(b, _)| s < b) {
-                        best = Some((s, e));
-                    }
-                }
-            }
-            let Some((min_slack, e)) = best else { break };
-            let (u, _, _, _) = self.edges[e];
-            let delta = if in_tree_node[u] {
-                min_slack
-            } else {
-                -min_slack
-            };
-            for v in 0..self.n {
-                if in_tree_node[v] {
-                    self.rank[v] += delta;
-                }
-            }
-        }
-    }
-
-    fn tree_neighbors(&self, v: usize) -> impl Iterator<Item = usize> + '_ {
-        self.incident[v]
-            .iter()
-            .copied()
-            .filter(|&e| self.in_tree[e])
-    }
-
-    fn init_low_lim(&mut self) {
-        if self.n == 0 {
-            return;
-        }
-        let mut visited = vec![false; self.n];
-        let mut next_lim = 1;
-        // Iterative DFS from node 0 assigning low / lim in postorder.
-        let mut stack: Vec<(usize, usize, usize)> = vec![(0, 0, next_lim)];
-        visited[0] = true;
-        self.parent_edge[0] = None;
-        while let Some(&mut (v, ref mut cursor, low)) = stack.last_mut() {
-            let tree: Vec<usize> = self.tree_neighbors(v).collect();
-            if *cursor < tree.len() {
-                let e = tree[*cursor];
-                *cursor += 1;
-                let w = self.other(e, v);
-                if !visited[w] {
-                    visited[w] = true;
-                    self.parent_edge[w] = Some(e);
-                    stack.push((w, 0, next_lim));
-                }
-            } else {
-                self.low[v] = low;
-                self.lim[v] = next_lim;
-                next_lim += 1;
-                stack.pop();
-            }
-        }
-    }
-
-    fn postorder(&self) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..self.n).collect();
-        order.sort_by_key(|&v| self.lim[v]);
-        order
-    }
-
-    fn init_cut_values(&mut self) {
-        let order = self.postorder();
-        for &v in &order {
-            if let Some(e) = self.parent_edge[v] {
-                self.cut[e] = self.calc_cut_value(v, e);
-            }
-        }
-    }
-
-    fn calc_cut_value(&self, child: usize, tree_edge: usize) -> f64 {
-        let parent = self.other(tree_edge, child);
-        let child_is_tail = self.edges[tree_edge].0 == child;
-        let mut cut = self.edges[tree_edge].3;
-        for &e in &self.incident[child] {
-            if e == tree_edge {
-                continue;
-            }
-            let (a, b, _, weight) = self.edges[e];
-            let is_out = a == child;
-            let other = if is_out { b } else { a };
-            if other == parent {
-                continue;
-            }
-            let points_to_head = is_out == child_is_tail;
-            cut += if points_to_head { weight } else { -weight };
-            if self.in_tree[e] {
-                let other_cut = self.cut[e];
-                cut += if points_to_head {
-                    -other_cut
-                } else {
-                    other_cut
-                };
-            }
-        }
-        cut
-    }
-
-    fn is_descendant(&self, v: usize, root: usize) -> bool {
-        self.low[root] <= self.low[v] && self.lim[v] <= self.lim[root]
-    }
-
-    fn run(&mut self, max_pivots: usize) {
-        if self.n <= 1 || self.edges.is_empty() {
-            return;
-        }
-        self.longest_path();
-        self.feasible_tree();
-        self.init_low_lim();
-        self.init_cut_values();
-        for _ in 0..max_pivots {
-            let Some(leave) =
-                (0..self.edges.len()).find(|&e| self.in_tree[e] && self.cut[e] < -1e-9)
-            else {
-                break;
-            };
-            let (v, w, _, _) = self.edges[leave];
-            let (tail, flip) = if self.lim[v] > self.lim[w] {
-                (w, true)
-            } else {
-                (v, false)
-            };
-            let mut enter: Option<(i64, usize)> = None;
-            for (e, &(a, b, _, _)) in self.edges.iter().enumerate() {
-                if e == leave {
-                    continue;
-                }
-                if flip == self.is_descendant(a, tail) && flip != self.is_descendant(b, tail) {
-                    let s = self.slack(e);
-                    if enter.is_none_or(|(best, _)| s < best) {
-                        enter = Some((s, e));
-                    }
-                }
-            }
-            let Some((_, enter)) = enter else { break };
-            self.in_tree[leave] = false;
-            self.in_tree[enter] = true;
-            self.init_low_lim();
-            self.init_cut_values();
-            self.update_ranks();
-        }
-    }
-
-    fn update_ranks(&mut self) {
-        let mut order: Vec<usize> = (0..self.n).collect();
-        // Preorder: parents before children (descending lim within subtree order works
-        // because a parent's lim exceeds its descendants'; sort by -lim gives root first and
-        // every parent before its children).
-        order.sort_by_key(|&v| std::cmp::Reverse(self.lim[v]));
-        for &v in &order {
-            if let Some(e) = self.parent_edge[v] {
-                let parent = self.other(e, v);
-                let (a, _, len, _) = self.edges[e];
-                self.rank[v] = if a == v {
-                    self.rank[parent] - len
-                } else {
-                    self.rank[parent] + len
-                };
-            }
-        }
-    }
 }
 
 fn initial_order(work: &Work, max_rank: usize) -> Vec<Vec<usize>> {
@@ -1360,45 +1187,13 @@ fn sort_group(
     out
 }
 
-fn count_crossings(work: &Work, layers: &[Vec<usize>], order: &[usize]) -> usize {
-    let mut total = 0;
-    for r in 0..layers.len().saturating_sub(1) {
-        let mut pairs: Vec<(usize, usize)> = Vec::new();
-        for &u in &layers[r] {
-            for &v in &work.succ[u] {
-                if work.rank[v] == r + 1 {
-                    pairs.push((order[u], order[v]));
-                }
-            }
-        }
-        pairs.sort_unstable();
-        // Count inversions of the second coordinate with a Fenwick tree.
-        let size = layers[r + 1].len() + 1;
-        let mut tree = vec![0usize; size + 1];
-        for (seen, &(_, v)) in pairs.iter().enumerate() {
-            // Number already inserted with position > v.
-            let mut i = v + 1;
-            let mut not_greater = 0;
-            while i > 0 {
-                not_greater += tree[i];
-                i &= i - 1;
-            }
-            total += seen - not_greater;
-            let mut i = v + 1;
-            while i <= size {
-                tree[i] += 1;
-                i += i.isolate_lowest_one();
-            }
-        }
-    }
-    total
-}
-
 fn reduce_crossings(
     work: &Work,
     mut layers: Vec<Vec<usize>>,
-    max_sweeps: usize,
+    options: &Options,
 ) -> Vec<Vec<usize>> {
+    let view = View { work, options };
+    let max_sweeps = options.max_sweeps;
     let total = work.width.len();
     let mut order = vec![0usize; total];
     let refresh = |layers: &[Vec<usize>], order: &mut [usize]| {
@@ -1410,7 +1205,7 @@ fn reduce_crossings(
     };
     refresh(&layers, &mut order);
     let mut best = layers.clone();
-    let mut best_crossings = count_crossings(work, &layers, &order);
+    let mut best_crossings = count_crossings(&view, &layers, &order);
     let mut stale = 0;
     for sweep in 0..max_sweeps {
         if best_crossings == 0 {
@@ -1450,8 +1245,10 @@ fn reduce_crossings(
                 order[v] = i;
             }
         }
-        transpose(work, &mut layers, &mut order);
-        let crossings = count_crossings(work, &layers, &order);
+        transpose(&view, &mut layers, &mut order, &|a, b| {
+            work.cluster[a] == work.cluster[b] && !work.is_border(a) && !work.is_border(b)
+        });
+        let crossings = count_crossings(&view, &layers, &order);
         if crossings < best_crossings {
             best_crossings = crossings;
             best.clone_from(&layers);
@@ -1466,346 +1263,12 @@ fn reduce_crossings(
     best
 }
 
-fn pair_crossings(work: &Work, order: &[usize], a: usize, b: usize) -> usize {
-    let mut count = 0;
-    for neighbors in [
-        (&work.pred[a], &work.pred[b]),
-        (&work.succ[a], &work.succ[b]),
-    ] {
-        for &na in neighbors.0 {
-            for &nb in neighbors.1 {
-                if order[na] > order[nb] && work.rank[na] == work.rank[nb] {
-                    count += 1;
-                }
-            }
-        }
-    }
-    count
-}
-
-fn transpose(work: &Work, layers: &mut [Vec<usize>], order: &mut [usize]) {
-    for _ in 0..8 {
-        let mut improved = false;
-        for layer in layers.iter_mut() {
-            for i in 0..layer.len().saturating_sub(1) {
-                let (a, b) = (layer[i], layer[i + 1]);
-                if work.cluster[a] != work.cluster[b] || work.is_border(a) || work.is_border(b) {
-                    continue;
-                }
-                let before = pair_crossings(work, order, a, b);
-                let after = pair_crossings(work, order, b, a);
-                if after < before {
-                    layer.swap(i, i + 1);
-                    order[a] = i + 1;
-                    order[b] = i;
-                    improved = true;
-                }
-            }
-        }
-        if !improved {
-            break;
-        }
-    }
-}
-
-/// Brandes–Köpf horizontal coordinate assignment (after dagre's formulation).
-#[allow(clippy::too_many_lines)] // Four alignments, compaction and balancing in one place.
-fn brandes_kopf(
-    work: &Work,
-    layers: &[Vec<usize>],
-    order: &[usize],
-    options: &LayoutOptions,
-) -> Vec<f64> {
-    let total = work.width.len();
-    if total == 0 {
-        return Vec::new();
-    }
-    // Type-1 conflicts: non-inner segments crossing inner (dummy–dummy) segments.
-    let mut conflicts: std::collections::BTreeSet<(usize, usize)> =
-        std::collections::BTreeSet::new();
-    for r in 1..layers.len() {
-        let prev_len = layers[r - 1].len();
-        let layer = &layers[r];
-        let mut k0 = 0;
-        let mut scan = 0;
-        for (i, &v) in layer.iter().enumerate() {
-            let inner = if work.is_dummyish(v) {
-                work.pred[v].iter().copied().find(|&u| work.is_dummyish(u))
-            } else {
-                None
-            };
-            let k1 = inner.map_or(prev_len, |w| order[w]);
-            if inner.is_some() || i + 1 == layer.len() {
-                for &scan_node in &layer[scan..=i] {
-                    for &u in &work.pred[scan_node] {
-                        let pos = order[u];
-                        if (pos < k0 || k1 < pos)
-                            && !(work.is_dummyish(u) && work.is_dummyish(scan_node))
-                        {
-                            conflicts.insert((u.min(scan_node), u.max(scan_node)));
-                        }
-                    }
-                }
-                scan = i + 1;
-                k0 = k1;
-            }
-        }
-    }
-
-    let mut results: Vec<Vec<f64>> = Vec::new();
-    for vertical_up in [true, false] {
-        for left in [true, false] {
-            let mut adjusted: Vec<Vec<usize>> = if vertical_up {
-                layers.to_vec()
-            } else {
-                layers.iter().rev().cloned().collect()
-            };
-            if !left {
-                for layer in &mut adjusted {
-                    layer.reverse();
-                }
-            }
-            let mut pos = vec![0usize; total];
-            for layer in &adjusted {
-                for (i, &v) in layer.iter().enumerate() {
-                    pos[v] = i;
-                }
-            }
-            let mut root: Vec<usize> = (0..total).collect();
-            let mut align: Vec<usize> = (0..total).collect();
-            for layer in &adjusted {
-                let mut prev_idx: isize = -1;
-                for &v in layer {
-                    let mut ws: Vec<usize> = if vertical_up {
-                        work.pred[v].clone()
-                    } else {
-                        work.succ[v].clone()
-                    };
-                    if ws.is_empty() {
-                        continue;
-                    }
-                    ws.sort_by_key(|&w| pos[w]);
-                    ws.dedup();
-                    #[allow(clippy::cast_precision_loss)] // Neighbour counts are small.
-                    let mid = (ws.len() - 1) as f64 / 2.0;
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    // Small, non-negative.
-                    let (lo, hi) = (mid.floor() as usize, mid.ceil() as usize);
-                    for &w in &ws[lo..=hi] {
-                        let w_pos = isize::try_from(pos[w]).unwrap_or(isize::MAX);
-                        if align[v] == v
-                            && prev_idx < w_pos
-                            && !conflicts.contains(&(v.min(w), v.max(w)))
-                        {
-                            align[w] = v;
-                            root[v] = root[w];
-                            align[v] = root[v];
-                            prev_idx = w_pos;
-                        }
-                    }
-                }
-            }
-            let mut xs = horizontal_compaction(work, &adjusted, &root, !left, options);
-            if !left {
-                for x in &mut xs {
-                    *x = -*x;
-                }
-            }
-            results.push(xs);
-        }
-    }
-
-    // Align to the narrowest layout and balance.
-    let real: Vec<usize> = (0..total).collect();
-    let width_of = |xs: &[f64]| {
-        let mut min = f64::INFINITY;
-        let mut max = f64::NEG_INFINITY;
-        for &v in &real {
-            min = min.min(xs[v] - work.width[v] / 2.0);
-            max = max.max(xs[v] + work.width[v] / 2.0);
-        }
-        (min, max)
-    };
-    let smallest = (0..results.len())
-        .min_by(|&a, &b| {
-            let (amin, amax) = width_of(&results[a]);
-            let (bmin, bmax) = width_of(&results[b]);
-            (amax - amin).total_cmp(&(bmax - bmin))
-        })
-        .unwrap_or(0);
-    let (target_min, target_max) = {
-        let xs = &results[smallest];
-        (
-            xs.iter().copied().fold(f64::INFINITY, f64::min),
-            xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-        )
-    };
-    for (index, xs) in results.iter_mut().enumerate() {
-        if index == smallest {
-            continue;
-        }
-        let left = index % 2 == 0;
-        let delta = if left {
-            target_min - xs.iter().copied().fold(f64::INFINITY, f64::min)
-        } else {
-            target_max - xs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-        };
-        for x in xs.iter_mut() {
-            *x += delta;
-        }
-    }
-    let mut out = vec![0.0; total];
-    for v in 0..total {
-        let mut values = [results[0][v], results[1][v], results[2][v], results[3][v]];
-        values.sort_by(f64::total_cmp);
-        out[v] = f64::midpoint(values[1], values[2]);
-    }
-    // Balancing can violate separation, and Brandes–Köpf need not align a cluster's border
-    // dummies across layers. Align each cluster's borders to its rightmost ones and restore
-    // separation by pushing right, until stable: every move is rightward, so this converges
-    // and leaves cluster boxes that no other node overlaps.
-    let mut borders: BTreeMap<(usize, bool), Vec<usize>> = BTreeMap::new();
-    for v in 0..total {
-        if let (Some(c), true) = (work.cluster[v], work.is_border(v)) {
-            borders
-                .entry((c, work.kind[v] == Kind::BorderLeft))
-                .or_default()
-                .push(v);
-        }
-    }
-    for _ in 0..(4 * work.cluster_parent.len() + 8) {
-        let mut changed = false;
-        for layer in layers {
-            for i in 1..layer.len() {
-                let (u, v) = (layer[i - 1], layer[i]);
-                let need = work.separation(u, v, options);
-                if out[v] - out[u] < need - 1e-6 {
-                    out[v] = out[u] + need;
-                    changed = true;
-                }
-            }
-        }
-        for members in borders.values() {
-            let max = members
-                .iter()
-                .map(|&v| out[v])
-                .fold(f64::NEG_INFINITY, f64::max);
-            for &v in members {
-                if out[v] < max - 1e-6 {
-                    out[v] = max;
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    out
-}
-
-fn horizontal_compaction(
-    work: &Work,
-    layers: &[Vec<usize>],
-    root: &[usize],
-    reverse_sep: bool,
-    options: &LayoutOptions,
-) -> Vec<f64> {
-    let total = work.width.len();
-    // Block graph: edges between roots of adjacent nodes with the required separation.
-    let mut block_edges: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-    for layer in layers {
-        for pair in layer.windows(2) {
-            let (u, v) = (pair[0], pair[1]);
-            let sep = if reverse_sep {
-                work.separation(v, u, options)
-            } else {
-                work.separation(u, v, options)
-            };
-            let key = (root[u], root[v]);
-            let entry = block_edges.entry(key).or_insert(0.0);
-            *entry = entry.max(sep);
-        }
-    }
-    let mut blocks: Vec<usize> = (0..total).filter(|&v| root[v] == v).collect();
-    blocks.sort_unstable();
-    let mut indegree: BTreeMap<usize, usize> = blocks.iter().map(|&b| (b, 0)).collect();
-    let mut out_edges: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
-    let mut in_edges: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
-    for (&(a, b), &sep) in &block_edges {
-        if a == b {
-            continue;
-        }
-        out_edges.entry(a).or_default().push((b, sep));
-        in_edges.entry(b).or_default().push((a, sep));
-        *indegree.entry(b).or_insert(0) += 1;
-    }
-    let mut queue: Vec<usize> = blocks
-        .iter()
-        .copied()
-        .filter(|b| indegree[b] == 0)
-        .collect();
-    let mut topo = Vec::with_capacity(blocks.len());
-    let mut head = 0;
-    while head < queue.len() {
-        let b = queue[head];
-        head += 1;
-        topo.push(b);
-        if let Some(edges) = out_edges.get(&b) {
-            for &(next, _) in edges {
-                if let Some(d) = indegree.get_mut(&next) {
-                    *d -= 1;
-                    if *d == 0 {
-                        queue.push(next);
-                    }
-                }
-            }
-        }
-    }
-    if topo.len() < blocks.len() {
-        // Defensive: a cycle should not happen; append the rest in id order.
-        let seen: std::collections::BTreeSet<usize> = topo.iter().copied().collect();
-        topo.extend(blocks.iter().copied().filter(|b| !seen.contains(b)));
-    }
-    let mut xs: BTreeMap<usize, f64> = BTreeMap::new();
-    for &b in &topo {
-        let x = in_edges.get(&b).map_or(0.0, |edges| {
-            edges
-                .iter()
-                .map(|&(a, sep)| xs.get(&a).copied().unwrap_or(0.0) + sep)
-                .fold(0.0, f64::max)
-        });
-        xs.insert(b, x);
-    }
-    let border_blocked = if reverse_sep {
-        Kind::BorderLeft
-    } else {
-        Kind::BorderRight
-    };
-    for &b in topo.iter().rev() {
-        let Some(edges) = out_edges.get(&b) else {
-            continue;
-        };
-        let min = edges
-            .iter()
-            .map(|&(next, sep)| xs.get(&next).copied().unwrap_or(0.0) - sep)
-            .fold(f64::INFINITY, f64::min);
-        if min.is_finite() && work.kind[b] != border_blocked {
-            let current = xs.get(&b).copied().unwrap_or(0.0);
-            xs.insert(b, current.max(min));
-        }
-    }
-    (0..total)
-        .map(|v| xs.get(&root[v]).copied().unwrap_or(0.0))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn node(w: f64, h: f64) -> LayoutNode {
-        LayoutNode {
+    fn node(w: f64, h: f64) -> Node {
+        Node {
             width: w,
             height: h,
             cluster: None,
@@ -1814,30 +1277,30 @@ mod tests {
 
     #[test]
     fn chain_ranks_increase() {
-        let graph = LayoutGraph {
+        let graph = Graph {
             nodes: vec![node(10.0, 10.0); 3],
-            edges: vec![LayoutEdge::new(0, 1), LayoutEdge::new(1, 2)],
+            edges: vec![Edge::new(0, 1), Edge::new(1, 2)],
             clusters: Vec::new(),
         };
-        let result = layout(&graph, &LayoutOptions::default());
-        assert!(result.nodes[0].y < result.nodes[1].y);
-        assert!(result.nodes[1].y < result.nodes[2].y);
-        assert!((result.nodes[0].x - result.nodes[2].x).abs() < 1e-6);
+        let result = layout(&graph, &Options::default());
+        assert!(result.nodes[0].1 < result.nodes[1].1);
+        assert!(result.nodes[1].1 < result.nodes[2].1);
+        assert!((result.nodes[0].0 - result.nodes[2].0).abs() < 1e-6);
     }
 
     #[test]
     fn cycles_and_self_loops_do_not_panic() {
-        let graph = LayoutGraph {
+        let graph = Graph {
             nodes: vec![node(10.0, 10.0); 3],
             edges: vec![
-                LayoutEdge::new(0, 1),
-                LayoutEdge::new(1, 2),
-                LayoutEdge::new(2, 0),
-                LayoutEdge::new(1, 1),
+                Edge::new(0, 1),
+                Edge::new(1, 2),
+                Edge::new(2, 0),
+                Edge::new(1, 1),
             ],
             clusters: Vec::new(),
         };
-        let result = layout(&graph, &LayoutOptions::default());
+        let result = layout(&graph, &Options::default());
         assert!(result.edges[2].reversed);
         assert!(result.edges[3].self_loop);
         assert_eq!(
@@ -1850,32 +1313,28 @@ mod tests {
     fn network_simplex_shortens_long_edges() {
         // a -> b -> c -> d and a -> d: d should sit 3 ranks below a, the extra edge long.
         // e -> d only: e should be pulled down next to d, not left at rank 0.
-        let graph = LayoutGraph {
+        let graph = Graph {
             nodes: vec![node(10.0, 10.0); 5],
             edges: vec![
-                LayoutEdge::new(0, 1),
-                LayoutEdge::new(1, 2),
-                LayoutEdge::new(2, 3),
-                LayoutEdge::new(0, 3),
-                LayoutEdge::new(4, 3),
+                Edge::new(0, 1),
+                Edge::new(1, 2),
+                Edge::new(2, 3),
+                Edge::new(0, 3),
+                Edge::new(4, 3),
             ],
             clusters: Vec::new(),
         };
-        let result = layout(&graph, &LayoutOptions::default());
+        let result = layout(&graph, &Options::default());
         assert_eq!(result.layers[3], 6);
         assert_eq!(result.layers[4], 4);
     }
 
     #[test]
     fn clusters_contain_members_and_exclude_others() {
-        let mut graph = LayoutGraph {
+        let mut graph = Graph {
             nodes: vec![node(20.0, 10.0); 4],
-            edges: vec![
-                LayoutEdge::new(0, 1),
-                LayoutEdge::new(2, 3),
-                LayoutEdge::new(0, 3),
-            ],
-            clusters: vec![LayoutCluster {
+            edges: vec![Edge::new(0, 1), Edge::new(2, 3), Edge::new(0, 3)],
+            clusters: vec![Cluster {
                 parent: None,
                 title_width: 30.0,
                 title_height: 12.0,
@@ -1883,28 +1342,28 @@ mod tests {
         };
         graph.nodes[0].cluster = Some(0);
         graph.nodes[1].cluster = Some(0);
-        for direction in [
-            Direction::TopBottom,
-            Direction::BottomTop,
-            Direction::LeftRight,
-            Direction::RightLeft,
+        for flow in [
+            Flow::TopToBottom,
+            Flow::BottomToTop,
+            Flow::LeftToRight,
+            Flow::RightToLeft,
         ] {
-            let options = LayoutOptions {
-                direction,
-                ..LayoutOptions::default()
+            let options = Options {
+                flow,
+                ..Options::default()
             };
             let result = layout(&graph, &options);
             let rect = result.clusters[0];
             for v in 0..4 {
-                let r = Rect::centered(result.nodes[v], 20.0, 10.0);
-                let inside = r.x >= rect.x - 1e-6
-                    && r.right() <= rect.right() + 1e-6
-                    && r.y >= rect.y - 1e-6
-                    && r.bottom() <= rect.bottom() + 1e-6;
+                let (x, y) = result.nodes[v];
+                let inside = x - 10.0 >= rect.min_x - 1e-6
+                    && x + 10.0 <= rect.max_x + 1e-6
+                    && y - 5.0 >= rect.min_y - 1e-6
+                    && y + 5.0 <= rect.max_y + 1e-6;
                 assert_eq!(
                     inside,
                     v < 2,
-                    "{direction:?} node {v} {r:?} cluster {rect:?}"
+                    "{flow:?} node {v} at {x}, {y}, cluster {rect:?}"
                 );
             }
         }

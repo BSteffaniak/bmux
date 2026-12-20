@@ -89,11 +89,14 @@ mod arrange;
 mod hints;
 mod input;
 mod labels;
+pub mod layered;
 mod layers;
 mod output;
 
 pub use arrange::{arrange, arrange_with};
 pub use hints::{Arranger, Hints};
-pub use input::{Direction, Input, InputKey, Item, Options, Size};
+pub use input::{
+    Coordinates, Direction, Flow, Input, InputKey, Item, LayerOrdering, Options, Ranking, Size,
+};
 pub use labels::unique_suffix_labels;
 pub use output::{Arrangement, Connector, Fold, Placement, Reach, Rect, Region};

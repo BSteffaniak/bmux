@@ -6,7 +6,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::input::{Direction, Options};
+use crate::input::{Coordinates, Direction, LayerOrdering, Options, Ranking};
+use crate::layered::{
+    LayeredGraph, brandes_kopf, count_crossings, network_simplex_ranks, transpose,
+};
 
 /// What every component shares, indexed by local id (the position of an
 /// item among the placements).
@@ -24,6 +27,8 @@ pub struct Context<'a, K> {
     pub options: Options,
     /// Which axis is the flow.
     pub direction: Direction,
+    /// Whether links run against the axis (the first layer at the far end).
+    pub reversed: bool,
     /// Per local id, the layer and the order across the flow (a rank among
     /// every item placed before) of items that were placed before: layers
     /// are kept as floors and the order of these items in each layer is
@@ -48,6 +53,12 @@ const KEPT_ORDER_GAP: f64 = 1e-6;
 /// The initial rank of an item placed for the first time: after every
 /// previous item's rank.
 const NEW_RANK: f64 = 1e12;
+
+/// Upper bound on network simplex pivots per component.
+const SIMPLEX_PIVOTS: usize = 2000;
+
+/// Sweeps without fewer crossings after which barycenter ordering stops.
+const STALE_SWEEPS: usize = 4;
 
 /// A laid-out component (or the grid of unlinked items) at its own origin,
 /// in world coordinates.
@@ -164,27 +175,39 @@ pub fn layout_component<K: Ord>(
         }
     }
     let mut layer = vec![0usize; m];
-    if stable {
-        // Previous layers are floors: an item moves further along only when
-        // an upstream item needs it to.
-        for (v, l) in layer.iter_mut().enumerate() {
-            *l = ctx.prior(members[v]).map_or(0, |(l, _)| l);
+    // Network simplex, unless items placed before keep their layers.
+    let simplex = options.ranking == Ranking::NetworkSimplex
+        && !(stable && (0..m).any(|v| ctx.prior(members[v]).is_some()));
+    if simplex {
+        let rank_edges: BTreeMap<(usize, usize), (usize, f64)> = succs
+            .iter()
+            .enumerate()
+            .flat_map(|(a, out)| out.iter().map(move |b| ((a, *b), (1, 1.0))))
+            .collect();
+        layer = network_simplex_ranks(m, &rank_edges, SIMPLEX_PIVOTS);
+    } else {
+        if stable {
+            // Previous layers are floors: an item moves further along only when
+            // an upstream item needs it to.
+            for (v, l) in layer.iter_mut().enumerate() {
+                *l = ctx.prior(members[v]).map_or(0, |(l, _)| l);
+            }
         }
-    }
-    for v in &topo {
-        for w in &succs[*v] {
-            layer[*w] = layer[*w].max(layer[*v] + 1);
+        for v in &topo {
+            for w in &succs[*v] {
+                layer[*w] = layer[*w].max(layer[*v] + 1);
+            }
         }
-    }
-    // Pull sources (and chains of single-parent ancestors) toward their
-    // dependents: walk in reverse topological order. Items placed before
-    // keep their layer.
-    for v in topo.iter().rev() {
-        if preds[*v].is_empty()
-            && !(stable && ctx.prior(members[*v]).is_some())
-            && let Some(min_child) = succs[*v].iter().map(|w| layer[*w]).min()
-        {
-            layer[*v] = min_child.saturating_sub(1);
+        // Pull sources (and chains of single-parent ancestors) toward their
+        // dependents: walk in reverse topological order. Items placed before
+        // keep their layer.
+        for v in topo.iter().rev() {
+            if preds[*v].is_empty()
+                && !(stable && ctx.prior(members[*v]).is_some())
+                && let Some(min_child) = succs[*v].iter().map(|w| layer[*w]).min()
+            {
+                layer[*v] = min_child.saturating_sub(1);
+            }
         }
     }
     if stable {
@@ -313,8 +336,24 @@ pub fn layout_component<K: Ord>(
         }
     };
     set_pos(&layers, &mut pos);
+    let cross_extent: Vec<f64> = verts
+        .iter()
+        .map(|v| v.real.map_or(0.0, |r| ctx.cross[members[r]]))
+        .collect();
+    let view = ZoneView {
+        verts: &verts,
+        extent: &cross_extent,
+        options,
+    };
+    let barycenter = options.ordering == LayerOrdering::BarycenterTranspose;
+    // Transposition keeps zones contiguous (both in exactly the same zones) and
+    // never swaps two items whose order is kept.
+    let may_swap = |a: usize, b: usize| {
+        zones_of(a) == zones_of(b) && !(stable && kept(a).is_some() && kept(b).is_some())
+    };
     let mut best = layers.clone();
-    let mut best_crossings = crossings(&layers, &verts, &pos);
+    let mut best_crossings = count_crossings(&view, &layers, &pos);
+    let mut sweeps_since_best = 0;
     for iteration in 0..24 {
         if best_crossings == 0 {
             break;
@@ -337,6 +376,8 @@ pub fn layout_component<K: Ord>(
                     #[allow(clippy::cast_precision_loss)] // positions are small
                     let bary = if nbrs.is_empty() {
                         pos[*v] as f64
+                    } else if barycenter {
+                        nbrs.iter().map(|w| pos[*w] as f64).sum::<f64>() / nbrs.len() as f64
                     } else {
                         median(nbrs.iter().map(|w| pos[*w] as f64).collect())
                     };
@@ -353,10 +394,19 @@ pub fn layout_component<K: Ord>(
                 pos[*v] = i;
             }
         }
-        let c = crossings(&layers, &verts, &pos);
+        if barycenter {
+            transpose(&view, &mut layers, &mut pos, &may_swap);
+        }
+        let c = count_crossings(&view, &layers, &pos);
         if c < best_crossings {
             best_crossings = c;
             best.clone_from(&layers);
+            sweeps_since_best = 0;
+        } else if barycenter {
+            sweeps_since_best += 1;
+            if sweeps_since_best >= STALE_SWEEPS {
+                break;
+            }
         }
     }
     let layers = best;
@@ -364,65 +414,14 @@ pub fn layout_component<K: Ord>(
 
     // 5. Placement across the flow.
     let extent = |v: &Vertex| v.real.map_or(0.0, |r| ctx.cross[members[r]]);
-    let sep = |a: usize, b: usize, verts: &Vec<Vertex>| {
-        let both_dummy = verts[a].real.is_none() && verts[b].real.is_none();
-        let gap = if both_dummy {
-            options.connector_gap
-        } else {
-            options.item_gap
-        };
-        f64::midpoint(extent(&verts[a]), extent(&verts[b])) + gap
-    };
-    // Initial: packed in order.
-    for layer in &layers {
-        let mut y = 0.0;
-        for (i, v) in layer.iter().enumerate() {
-            if i > 0 {
-                y += sep(layer[i - 1], *v, &verts);
-            }
-            verts[*v].y = y;
+    if options.coordinates == Coordinates::BrandesKopf {
+        let xs = brandes_kopf(&view, &layers, &pos);
+        for (vert, y) in verts.iter_mut().zip(xs) {
+            vert.y = y;
         }
+    } else {
+        place_by_pulling(&mut verts, &layers, &cross_extent, options);
     }
-    for iteration in 0..16 {
-        let pass = iteration % 3; // 0 down, 1 up, 2 both
-        let range: Vec<usize> = if pass == 1 {
-            (0..layers_n).rev().collect()
-        } else {
-            (0..layers_n).collect()
-        };
-        for l in range {
-            let layer = &layers[l];
-            let desired: Vec<(f64, f64)> = layer
-                .iter()
-                .map(|v| {
-                    let vert = &verts[*v];
-                    let nbrs: Vec<usize> = match pass {
-                        0 => vert.preds.clone(),
-                        1 => vert.succs.clone(),
-                        _ => vert.preds.iter().chain(&vert.succs).copied().collect(),
-                    };
-                    // Dummies weigh more so long links straighten.
-                    let weight = if vert.real.is_some() { 1.0 } else { 2.0 };
-                    if nbrs.is_empty() {
-                        (vert.y, weight * 0.25)
-                    } else {
-                        #[allow(clippy::cast_precision_loss)] // neighbor counts
-                        let mean =
-                            nbrs.iter().map(|w| verts[*w].y).sum::<f64>() / nbrs.len() as f64;
-                        (mean, weight)
-                    }
-                })
-                .collect();
-            let gaps: Vec<f64> = (1..layer.len())
-                .map(|i| sep(layer[i - 1], layer[i], &verts))
-                .collect();
-            let placed = place_ordered(&desired, &gaps);
-            for (v, y) in layer.iter().zip(placed) {
-                verts[*v].y = y;
-            }
-        }
-    }
-
     // Layer offsets along the flow. Equal item extents give a fixed pitch
     // (multiplied, so offsets carry no accumulated rounding); otherwise
     // each layer is as long as its longest item.
@@ -463,6 +462,14 @@ pub fn layout_component<K: Ord>(
         Direction::LeftToRight => (main, cross),
         Direction::TopToBottom => (cross, main),
     };
+    // Against the axis, positions along the flow run back from the far end.
+    let point = |main: f64, cross: f64| {
+        if ctx.reversed {
+            world(length - main, cross)
+        } else {
+            world(main, cross)
+        }
+    };
     let mut nodes = Vec::new();
     let mut max_y = 0.0_f64;
     for v in &verts {
@@ -471,7 +478,11 @@ pub fn layout_component<K: Ord>(
             let h = extent(v);
             let across = v.y - h / 2.0 - min_y;
             max_y = max_y.max(across + h);
-            let (x, y) = world(along, across);
+            let (x, y) = if ctx.reversed {
+                world(length - along - main_of(r), across)
+            } else {
+                world(along, across)
+            };
             nodes.push((members[r], (x, y, v.layer)));
         }
     }
@@ -485,12 +496,12 @@ pub fn layout_component<K: Ord>(
             let across = vert.y - min_y;
             if i == 0 {
                 let far = vert.real.map_or(layer_extent[vert.layer], main_of);
-                points.push(world(along + far, across));
+                points.push(point(along + far, across));
             } else if i == last {
-                points.push(world(along, across));
+                points.push(point(along, across));
             } else {
-                points.push(world(along, across));
-                points.push(world(along + layer_extent[vert.layer], across));
+                points.push(point(along, across));
+                points.push(point(along + layer_extent[vert.layer], across));
             }
         }
         routes.insert(key, points);
@@ -506,6 +517,112 @@ pub fn layout_component<K: Ord>(
         origin: (0.0, 0.0),
         zones: ctx.zone_keys[first].clone(),
         first,
+    }
+}
+
+/// A component's layered form, as the shared ordering and coordinate stages see it.
+struct ZoneView<'a> {
+    verts: &'a [Vertex],
+    /// Extent across the flow per vertex (zero for dummies).
+    extent: &'a [f64],
+    options: Options,
+}
+
+impl LayeredGraph for ZoneView<'_> {
+    fn vertex_count(&self) -> usize {
+        self.verts.len()
+    }
+
+    fn preds(&self, v: usize) -> &[usize] {
+        &self.verts[v].preds
+    }
+
+    fn succs(&self, v: usize) -> &[usize] {
+        &self.verts[v].succs
+    }
+
+    fn layer(&self, v: usize) -> usize {
+        self.verts[v].layer
+    }
+
+    fn is_dummy(&self, v: usize) -> bool {
+        self.verts[v].real.is_none()
+    }
+
+    fn width(&self, v: usize) -> f64 {
+        self.extent[v]
+    }
+
+    fn separation(&self, u: usize, v: usize) -> f64 {
+        separation(self.verts, self.extent, self.options, u, v)
+    }
+}
+
+/// Required distance between the centres of neighbours `a` and `b` in a layer.
+fn separation(verts: &[Vertex], extent: &[f64], options: Options, a: usize, b: usize) -> f64 {
+    let both_dummy = verts[a].real.is_none() && verts[b].real.is_none();
+    let gap = if both_dummy {
+        options.connector_gap
+    } else {
+        options.item_gap
+    };
+    f64::midpoint(extent[a], extent[b]) + gap
+}
+
+/// Placement across the flow by pulling: start packed in order, then repeated
+/// sweeps pull each vertex toward the mean of its neighbours, and a weighted
+/// isotonic regression keeps the order and minimum gaps.
+fn place_by_pulling(verts: &mut [Vertex], layers: &[Vec<usize>], extent: &[f64], options: Options) {
+    let layers_n = layers.len();
+    let sep = |a: usize, b: usize, verts: &[Vertex]| separation(verts, extent, options, a, b);
+    // Initial: packed in order.
+    for layer in layers {
+        let mut y = 0.0;
+        for (i, v) in layer.iter().enumerate() {
+            if i > 0 {
+                y += sep(layer[i - 1], *v, verts);
+            }
+            verts[*v].y = y;
+        }
+    }
+    for iteration in 0..16 {
+        let pass = iteration % 3; // 0 down, 1 up, 2 both
+        let range: Vec<usize> = if pass == 1 {
+            (0..layers_n).rev().collect()
+        } else {
+            (0..layers_n).collect()
+        };
+        for l in range {
+            let layer = &layers[l];
+            let desired: Vec<(f64, f64)> = layer
+                .iter()
+                .map(|v| {
+                    let vert = &verts[*v];
+                    let nbrs: Vec<usize> = match pass {
+                        0 => vert.preds.clone(),
+                        1 => vert.succs.clone(),
+                        _ => vert.preds.iter().chain(&vert.succs).copied().collect(),
+                    };
+                    // Dummies weigh more so long links straighten.
+                    let weight = if vert.real.is_some() { 1.0 } else { 2.0 };
+                    if nbrs.is_empty() {
+                        (vert.y, weight * 0.25)
+                    } else {
+                        #[allow(clippy::cast_precision_loss)] // neighbor counts
+                        let mean =
+                            nbrs.iter().map(|w| verts[*w].y).sum::<f64>() / nbrs.len() as f64;
+                        (mean, weight)
+                    }
+                })
+                .collect();
+            let gaps: Vec<f64> = (1..layer.len())
+                .map(|i| sep(layer[i - 1], layer[i], verts))
+                .collect();
+            let placed = place_ordered(&desired, &gaps);
+            for (v, y) in layer.iter().zip(placed) {
+                verts[*v].y = y;
+            }
+        }
     }
 }
 
@@ -613,44 +730,6 @@ fn median(mut values: Vec<f64>) -> f64 {
     }
 }
 
-/// Link crossings between adjacent layers (counting inversions).
-fn crossings(layers: &[Vec<usize>], verts: &[Vertex], pos: &[usize]) -> usize {
-    let mut total = 0;
-    for layer in layers {
-        let mut ends: Vec<(usize, usize)> = Vec::new();
-        for v in layer {
-            for w in &verts[*v].succs {
-                ends.push((pos[*v], pos[*w]));
-            }
-        }
-        ends.sort_unstable();
-        let targets: Vec<usize> = ends.into_iter().map(|(_, t)| t).collect();
-        total += inversions(&targets);
-    }
-    total
-}
-
-/// Inversions in a sequence (merge sort).
-fn inversions(values: &[usize]) -> usize {
-    if values.len() < 2 {
-        return 0;
-    }
-    let mid = values.len() / 2;
-    let (left, right) = values.split_at(mid);
-    let mut count = inversions(left) + inversions(right);
-    let (mut l, mut r): (Vec<usize>, Vec<usize>) = (left.to_vec(), right.to_vec());
-    l.sort_unstable();
-    r.sort_unstable();
-    let mut j = 0;
-    for x in &l {
-        while j < r.len() && r[j] < *x {
-            j += 1;
-        }
-        count += j;
-    }
-    count
-}
-
 /// Weighted least-squares placement of an ordered sequence: positions as
 /// close as possible to `desired` (value, weight) while keeping
 /// `y[i+1] - y[i] >= gaps[i]`. Pool-adjacent-violators on shifted values.
@@ -697,13 +776,6 @@ mod tests {
         assert!((y[0] - 3.0).abs() < 1e-9 && (y[2] - 7.0).abs() < 1e-9);
         let y = place_ordered(&[(0.0, 1.0), (10.0, 1.0)], &[2.0]);
         assert!((y[0]).abs() < 1e-9 && (y[1] - 10.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn inversions_count_crossing_pairs() {
-        assert_eq!(inversions(&[0, 1, 2]), 0);
-        assert_eq!(inversions(&[2, 1, 0]), 3);
-        assert_eq!(inversions(&[1, 0, 1]), 1);
     }
 
     #[test]

@@ -13,6 +13,107 @@ pub enum Direction {
     TopToBottom,
 }
 
+impl Direction {
+    /// Whether layers are columns (links run along x).
+    #[must_use]
+    pub const fn is_horizontal(self) -> bool {
+        matches!(self, Self::LeftToRight)
+    }
+}
+
+/// Which way links flow, with the sense: a [`Direction`] (the axis) and whether links run
+/// against it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Flow {
+    /// Layers are columns; links run left to right.
+    #[default]
+    LeftToRight,
+    /// Layers are columns; links run right to left.
+    RightToLeft,
+    /// Layers are rows; links run top to bottom.
+    TopToBottom,
+    /// Layers are rows; links run bottom to top.
+    BottomToTop,
+}
+
+impl Flow {
+    /// The flow along `direction`, against it when `reversed`.
+    #[must_use]
+    pub const fn new(direction: Direction, reversed: bool) -> Self {
+        match (direction, reversed) {
+            (Direction::LeftToRight, false) => Self::LeftToRight,
+            (Direction::LeftToRight, true) => Self::RightToLeft,
+            (Direction::TopToBottom, false) => Self::TopToBottom,
+            (Direction::TopToBottom, true) => Self::BottomToTop,
+        }
+    }
+
+    /// The axis layers advance along.
+    #[must_use]
+    pub const fn direction(self) -> Direction {
+        match self {
+            Self::LeftToRight | Self::RightToLeft => Direction::LeftToRight,
+            Self::TopToBottom | Self::BottomToTop => Direction::TopToBottom,
+        }
+    }
+
+    /// Whether links run against the axis (right to left or bottom to top).
+    #[must_use]
+    pub const fn is_reversed(self) -> bool {
+        matches!(self, Self::RightToLeft | Self::BottomToTop)
+    }
+
+    /// Whether layers are columns (links run along x).
+    #[must_use]
+    pub const fn is_horizontal(self) -> bool {
+        matches!(self, Self::LeftToRight | Self::RightToLeft)
+    }
+}
+
+impl From<Direction> for Flow {
+    fn from(direction: Direction) -> Self {
+        Self::new(direction, false)
+    }
+}
+
+/// How items get their layers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Ranking {
+    /// Longest path: each item one layer after its furthest upstream item, then each source
+    /// pulled right next to its first dependent.
+    #[default]
+    LongestPath,
+    /// Network simplex (seeded by longest path): the total length of all links is as small
+    /// as it can be, so long links shorten and items sit near everything they link to.
+    /// Arranging close to a previous arrangement keeps previous layers instead (as floors,
+    /// as [`Ranking::LongestPath`] does) for components holding items placed before.
+    NetworkSimplex,
+}
+
+/// How each layer is ordered to reduce crossings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LayerOrdering {
+    /// Alternating median sweeps, keeping the ordering with the fewest crossings seen.
+    #[default]
+    Median,
+    /// Alternating barycenter sweeps, each followed by adjacent transposition (swapping
+    /// neighbours in the same zones while that removes crossings), keeping the ordering with
+    /// the fewest crossings seen.
+    BarycenterTranspose,
+}
+
+/// How items are placed across the flow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Coordinates {
+    /// Repeated sweeps pull each item toward the mean position of its neighbours, and a
+    /// weighted isotonic regression keeps the layer order and minimum gaps.
+    #[default]
+    Pull,
+    /// Brandes–Köpf: four vertical alignments (type-1 conflicts resolved so long links stay
+    /// straight), block-graph compaction, balanced by the median of the four.
+    BrandesKopf,
+}
+
 /// Gaps and packing, in world units.
 ///
 /// "Along the flow" is x for [`Direction::LeftToRight`] and y for
@@ -32,6 +133,12 @@ pub struct Options {
     pub aspect: f64,
     /// Keep every zone contiguous in each layer, so zones read as regions.
     pub contiguous_zones: bool,
+    /// How items get their layers.
+    pub ranking: Ranking,
+    /// How each layer is ordered to reduce crossings.
+    pub ordering: LayerOrdering,
+    /// How items are placed across the flow.
+    pub coordinates: Coordinates,
 }
 
 impl Default for Options {
@@ -43,7 +150,29 @@ impl Default for Options {
             component_gap: 6.0,
             aspect: 4.0,
             contiguous_zones: true,
+            ranking: Ranking::LongestPath,
+            ordering: LayerOrdering::Median,
+            coordinates: Coordinates::Pull,
         }
+    }
+}
+
+impl Options {
+    /// The defaults with the refined stages: network simplex ranking, barycenter sweeps
+    /// with transposition, and Brandes–Köpf placement (the stages Mermaid diagrams use).
+    /// Slower than the defaults on large graphs, and laid out differently.
+    #[must_use]
+    pub fn refined() -> Self {
+        Self::default().with_refined_stages()
+    }
+
+    /// The same options with the refined stages (see [`Options::refined`]).
+    #[must_use]
+    pub const fn with_refined_stages(mut self) -> Self {
+        self.ranking = Ranking::NetworkSimplex;
+        self.ordering = LayerOrdering::BarycenterTranspose;
+        self.coordinates = Coordinates::BrandesKopf;
+        self
     }
 }
 
@@ -133,8 +262,19 @@ pub struct Input<Id, Z, K = ()> {
     /// The size of each folded zone's item; a zone missing here takes its
     /// first member's size.
     pub fold_sizes: BTreeMap<Vec<Z>, Size>,
-    /// Which way links flow.
+    /// Which axis links flow along.
     pub direction: Direction,
+    /// Links run against `direction`: right to left, or bottom to top. Layers are laid out
+    /// in that sense (the first layer at the right or bottom of each component); packing
+    /// and the grid of unlinked items stay left to right, top to bottom.
+    pub reversed: bool,
+    /// Zones (by path, outermost first) laid out in a flow of their own, as Mermaid lays
+    /// out a subgraph with its own `direction`. A zone keeps its flow only when no link
+    /// crosses its boundary (otherwise it flows with its surroundings) and it is not folded
+    /// or inside a folded zone; it is then arranged on its own and packed like a component.
+    /// The outermost such zone on an item's path wins; zones inside it may have flows of
+    /// their own.
+    pub zone_flows: BTreeMap<Vec<Z>, Flow>,
     /// Gaps and packing.
     pub options: Options,
 }
@@ -147,8 +287,24 @@ impl<Id, Z, K> Default for Input<Id, Z, K> {
             folded: BTreeSet::new(),
             fold_sizes: BTreeMap::new(),
             direction: Direction::default(),
+            reversed: false,
+            zone_flows: BTreeMap::new(),
             options: Options::default(),
         }
+    }
+}
+
+impl<Id, Z, K> Input<Id, Z, K> {
+    /// Which way links flow: [`Input::direction`] with [`Input::reversed`].
+    #[must_use]
+    pub const fn flow(&self) -> Flow {
+        Flow::new(self.direction, self.reversed)
+    }
+
+    /// Set [`Input::direction`] and [`Input::reversed`] from `flow`.
+    pub const fn set_flow(&mut self, flow: Flow) {
+        self.direction = flow.direction();
+        self.reversed = flow.is_reversed();
     }
 }
 
@@ -193,6 +349,8 @@ impl<Id: Ord + Hash, Z: Ord + Hash, K: Hash> Input<Id, Z, K> {
             hash_size(*size, &mut h);
         }
         self.direction.hash(&mut h);
+        self.reversed.hash(&mut h);
+        self.zone_flows.hash(&mut h);
         let o = self.options;
         for v in [
             o.layer_gap,
@@ -204,6 +362,9 @@ impl<Id: Ord + Hash, Z: Ord + Hash, K: Hash> Input<Id, Z, K> {
             v.to_bits().hash(&mut h);
         }
         o.contiguous_zones.hash(&mut h);
+        o.ranking.hash(&mut h);
+        o.ordering.hash(&mut h);
+        o.coordinates.hash(&mut h);
         InputKey(h.finish())
     }
 }

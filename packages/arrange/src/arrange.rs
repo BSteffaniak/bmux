@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::hints::{Hints, Prior};
-use crate::input::{Direction, Input, Options, Size};
+use crate::input::{Direction, Flow, Input, Options, Size};
 use crate::layers::{Block, Context, layout_component};
 use crate::output::{Arrangement, Connector, Fold, Placement, Rect, Region};
 
@@ -44,6 +44,7 @@ where
 {
     let options = input.options;
     let direction = input.direction;
+    let flow = input.flow();
 
     // Items in id order (the first item wins for a repeated id); a member
     // is an item's position in that order.
@@ -163,13 +164,13 @@ where
         .unzip();
     // Hints per placement: where it was before (when the previous
     // arrangement flowed the same way) and where it is pinned.
-    let stable = hints.is_some_and(|h| h.stable_in(direction));
+    let stable = hints.is_some_and(|h| h.stable_in(flow));
     let prior_of: Vec<Option<Prior>> = subset
         .iter()
         .map(|m| {
             hints
                 .filter(|_| stable)
-                .and_then(|h| h.prior(&item(*m).id, direction))
+                .and_then(|h| h.prior(&item(*m).id, flow))
         })
         .collect();
     let pin_of: Vec<Option<(f64, f64)>> = subset
@@ -185,6 +186,7 @@ where
         cross: &cross,
         options,
         direction,
+        reversed: input.reversed,
         prior: prior_ranks.as_deref(),
     };
 
@@ -284,6 +286,7 @@ where
 
     let mut out = Arrangement {
         direction,
+        reversed: input.reversed,
         ..Arrangement::default()
     };
     for (l, m) in subset.iter().enumerate() {
@@ -309,7 +312,7 @@ where
     for (from, to) in edges {
         let points = if pin_of[from].is_some() || pin_of[to].is_some() {
             // A pinned end: one curve from far side to near side.
-            pinned_route(&out.items[from], &out.items[to], direction)
+            pinned_route(&out.items[from], &out.items[to], flow)
         } else {
             routes.remove(&(from, to)).unwrap_or_default()
         };
@@ -470,20 +473,24 @@ fn prior_ranks(prior_of: &[Option<Prior>], direction: Direction) -> Vec<Option<(
 
 /// A route straight from `from`'s far side to `to`'s near side (one gap
 /// pair), for links with a pinned end.
-fn pinned_route<Id>(
-    from: &Placement<Id>,
-    to: &Placement<Id>,
-    direction: Direction,
-) -> Vec<(f64, f64)> {
+fn pinned_route<Id>(from: &Placement<Id>, to: &Placement<Id>, flow: Flow) -> Vec<(f64, f64)> {
     let (a, b) = (from.rect(), to.rect());
-    match direction {
-        Direction::LeftToRight => vec![
+    match flow {
+        Flow::LeftToRight => vec![
             (a.max_x, f64::midpoint(a.min_y, a.max_y)),
             (b.min_x, f64::midpoint(b.min_y, b.max_y)),
         ],
-        Direction::TopToBottom => vec![
+        Flow::RightToLeft => vec![
+            (a.min_x, f64::midpoint(a.min_y, a.max_y)),
+            (b.max_x, f64::midpoint(b.min_y, b.max_y)),
+        ],
+        Flow::TopToBottom => vec![
             (f64::midpoint(a.min_x, a.max_x), a.max_y),
             (f64::midpoint(b.min_x, b.max_x), b.min_y),
+        ],
+        Flow::BottomToTop => vec![
+            (f64::midpoint(a.min_x, a.max_x), a.min_y),
+            (f64::midpoint(b.min_x, b.max_x), b.max_y),
         ],
     }
 }
@@ -667,9 +674,11 @@ fn regions<Id, Z: Ord + Clone>(
     fold_depth: &BTreeMap<usize, usize>,
 ) -> Vec<Region<Z>> {
     // (depth, zone) → layer start (as bits, exact) → (layer end, cross
-    // start, cross end).
+    // start, cross end). Against the axis, items in a layer share their far
+    // edge instead, so layers key by their end and keep their start.
     type Spans = BTreeMap<u64, (f64, f64, f64)>;
-    let horizontal = out.direction == Direction::LeftToRight;
+    let horizontal = out.direction.is_horizontal();
+    let reversed = out.reversed;
     let mut spans: BTreeMap<(usize, &[Z]), Spans> = BTreeMap::new();
     let mut counts: BTreeMap<(usize, &[Z]), usize> = BTreeMap::new();
     for (i, p) in out.items.iter().enumerate() {
@@ -685,14 +694,31 @@ fn regions<Id, Z: Ord + Clone>(
         } else {
             (r.min_y, r.max_y, r.min_x, r.max_x)
         };
+        let (along, along_end) = if reversed {
+            (along_end, along)
+        } else {
+            (along, along_end)
+        };
         for d in 0..depths.min(zones.len()) {
             let key = (d, &zones[..=d]);
             let span = spans
                 .entry(key)
                 .or_default()
                 .entry(along.to_bits())
-                .or_insert((f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY));
-            span.0 = span.0.max(along_end);
+                .or_insert((
+                    if reversed {
+                        f64::INFINITY
+                    } else {
+                        f64::NEG_INFINITY
+                    },
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                ));
+            span.0 = if reversed {
+                span.0.min(along_end)
+            } else {
+                span.0.max(along_end)
+            };
             span.1 = span.1.min(across);
             span.2 = span.2.max(across_end);
             *counts.entry(key).or_default() += out.folds.get(&i).map_or(1, |f| f.members.len());
@@ -713,6 +739,7 @@ fn regions<Id, Z: Ord + Clone>(
                 .into_iter()
                 .map(|(start, (end, c0, c1))| {
                     let start = f64::from_bits(start);
+                    let (start, end) = if reversed { (end, start) } else { (start, end) };
                     if horizontal {
                         Rect {
                             min_x: start,
@@ -734,6 +761,10 @@ fn regions<Id, Z: Ord + Clone>(
                 spans.sort_by(|a, b| a.min_x.total_cmp(&b.min_x));
             } else {
                 spans.sort_by(|a, b| a.min_y.total_cmp(&b.min_y));
+            }
+            if reversed {
+                // In flow order.
+                spans.reverse();
             }
             Region {
                 depth,

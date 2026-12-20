@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::input::{Direction, Input};
+use crate::input::{Flow, Input};
 use crate::output::Arrangement;
 
 /// Where an item was in a previous arrangement.
@@ -26,7 +26,7 @@ pub struct Prior {
 ///
 /// # Stability
 ///
-/// With a previous arrangement (in the same [`Direction`] as the input),
+/// With a previous arrangement (in the same [`Flow`] as the input),
 /// an input that only *adds* items and links is arranged so that:
 ///
 /// * every item that was placed before keeps its layer, unless a new link
@@ -69,7 +69,7 @@ pub struct Hints<Id> {
     prior: BTreeMap<Id, Prior>,
     /// Previous routes by (upstream, downstream) placement id.
     routes: BTreeMap<(Id, Id), Vec<(f64, f64)>>,
-    direction: Direction,
+    flow: Flow,
     pins: BTreeMap<Id, (f64, f64)>,
 }
 
@@ -78,7 +78,7 @@ impl<Id> Default for Hints<Id> {
         Self {
             prior: BTreeMap::new(),
             routes: BTreeMap::new(),
-            direction: Direction::default(),
+            flow: Flow::default(),
             pins: BTreeMap::new(),
         }
     }
@@ -118,7 +118,7 @@ impl<Id: Ord + Clone> Hints<Id> {
                     .insert((a.id.clone(), b.id.clone()), c.points.clone());
             }
         }
-        self.direction = previous.direction;
+        self.flow = previous.flow();
         for (id, &position) in &previous.by_id {
             if let Some(p) = previous.items.get(position) {
                 self.prior.insert(
@@ -176,10 +176,9 @@ impl<Id: Ord + Clone> Hints<Id> {
         &self.pins
     }
 
-    /// Where `id` was before, when the previous arrangement flowed in
-    /// `direction`.
-    pub(crate) fn prior(&self, id: &Id, direction: Direction) -> Option<Prior> {
-        if self.direction == direction {
+    /// Where `id` was before, when the previous arrangement flowed the same way.
+    pub(crate) fn prior(&self, id: &Id, flow: Flow) -> Option<Prior> {
+        if self.flow == flow {
             self.prior.get(id).copied()
         } else {
             None
@@ -191,9 +190,9 @@ impl<Id: Ord + Clone> Hints<Id> {
         &self.routes
     }
 
-    /// Whether any item has a usable previous placement in `direction`.
-    pub(crate) fn stable_in(&self, direction: Direction) -> bool {
-        self.direction == direction && !self.prior.is_empty()
+    /// Whether any item has a usable previous placement in `flow`.
+    pub(crate) fn stable_in(&self, flow: Flow) -> bool {
+        self.flow == flow && !self.prior.is_empty()
     }
 }
 

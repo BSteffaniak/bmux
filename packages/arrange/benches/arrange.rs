@@ -5,7 +5,7 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use bmux_arrange::{Arranger, Input, Item, arrange};
+use bmux_arrange::{Arranger, Flow, Input, Item, Options, arrange};
 
 /// Run `f` repeatedly for about two seconds (at least three times) and return the mean time
 /// per call.
@@ -114,6 +114,15 @@ fn main() {
     let zoned = zoned_graph(6, 10, 25);
     report("random DAG", &dag);
     report("nested zones (bdag-like)", &zoned);
+    let refined = |input: &Input<usize, usize>| Input {
+        options: Options::refined(),
+        ..input.clone()
+    };
+    report("random DAG, refined stages", &refined(&dag));
+    report("nested zones, refined stages", &refined(&zoned));
+    let mut upward = zoned.clone();
+    upward.set_flow(Flow::BottomToTop);
+    report("nested zones, bottom to top", &upward);
 
     // A graph growing one item at a time, arranged close to the previous arrangement.
     let mut growing = zoned_graph(6, 10, 25);

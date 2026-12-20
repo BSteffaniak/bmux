@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::input::{Direction, Size};
+use crate::input::{Direction, Flow, Size};
 
 /// An axis-aligned rectangle by its edges.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -157,6 +157,11 @@ pub struct Arrangement<Id, Z> {
     pub folds: BTreeMap<usize, Fold<Id, Z>>,
     /// The direction used.
     pub direction: Direction,
+    /// Whether links run against [`Self::direction`] (see [`crate::Input::reversed`]).
+    pub reversed: bool,
+    /// Zones laid out in a flow of their own (see [`crate::Input::zone_flows`]): their
+    /// regions, and the regions of zones inside them, have spans in that flow.
+    pub zone_flows: BTreeMap<Vec<Z>, Flow>,
     pub(crate) by_id: BTreeMap<Id, usize>,
 }
 
@@ -171,12 +176,20 @@ impl<Id, Z> Default for Arrangement<Id, Z> {
             regions: Vec::new(),
             folds: BTreeMap::new(),
             direction: Direction::default(),
+            reversed: false,
+            zone_flows: BTreeMap::new(),
             by_id: BTreeMap::new(),
         }
     }
 }
 
 impl<Id: Ord, Z> Arrangement<Id, Z> {
+    /// Which way links flow: [`Self::direction`] with [`Self::reversed`].
+    #[must_use]
+    pub const fn flow(&self) -> Flow {
+        Flow::new(self.direction, self.reversed)
+    }
+
     /// Number of placements.
     #[must_use]
     pub const fn len(&self) -> usize {
