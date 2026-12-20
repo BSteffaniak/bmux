@@ -319,6 +319,7 @@ fn modules_load_statically_and_dynamically_through_the_loader() {
             .eval_module(
                 "import { answer } from './lib.js';\n\
                  globalThis.result = answer;\n\
+                 globalThis.meta = import.meta.url;\n\
                  import('./late.js').then((m) => { globalThis.late = m.default; });\n\
                  import('missing').catch((e) => { globalThis.missing = e.message; });",
                 "https://x.test/main.js",
@@ -331,8 +332,8 @@ fn modules_load_statically_and_dynamically_through_the_loader() {
         ));
     });
     assert_eq!(
-        eval_text(&engine, "[result, late, missing].join(',')"),
-        "42,late,cannot resolve missing"
+        eval_text(&engine, "[result, late, missing, meta].join(',')"),
+        "42,late,cannot resolve missing,https://x.test/main.js"
     );
     assert_eq!(
         *loader.loaded.borrow(),

@@ -36,8 +36,67 @@ scripts; the host keeps rendering.
 `StyleEngine` and `LayoutEngine` seams, so the simulator, Blitz, and later
 backends all run the same bindings.
 
+## What scripts get
+
+- Script processing as a parser does it: classic scripts in order, then
+  `async`, then deferred classic and module scripts, then `DOMContentLoaded`
+  and `load`, with `readyState` transitions and `document.currentScript`
+  (classic scripts only). Data blocks and `nomodule` scripts never run.
+- ES modules and dynamic `import()` through `PageModules` (import maps with
+  exact, prefix and scoped specifiers; `import.meta.url`).
+- Microtask checkpoints whenever a callback returns to an empty stack (each
+  listener of a host event, each timer, each animation frame callback);
+  `queueMicrotask`.
+- The event model: `EventTarget` with capture / once / passive / signal and
+  `handleEvent` objects, `Event` and its UI, mouse, pointer, wheel, keyboard,
+  focus, input, composition, submit, progress, message, popstate, hashchange,
+  pagetransition and storage subclasses, `CustomEvent`, `dispatchEvent`.
+- History and location: `pushState` / `replaceState` (same-origin checked),
+  `back` / `forward` / `go` as tasks firing `popstate`, fragment navigation
+  and `hashchange`. Same-document URL changes are reported with
+  `WebHost::url_changed`; other documents with `WebHost::navigate`.
+- `fetch`, `Request`, `Response`, `Headers`, `AbortController` /
+  `AbortSignal`, and `XMLHttpRequest`, all through the host's network policy.
+- `URL` and `URLSearchParams` on `switchy_url` (the WHATWG URL Standard),
+  `TextEncoder` / `TextDecoder` (UTF-8, UTF-16, windows-1252),
+  `structuredClone`, `MessageChannel`, `postMessage`, `atob` / `btoa`.
+- `MutationObserver`, `ResizeObserver`, `IntersectionObserver`, `matchMedia`,
+  `getComputedStyle`, `requestAnimationFrame`, `requestIdleCallback`.
+- `customElements`: `define`, `get`, `getName`, `whenDefined`, `upgrade`, and
+  the constructor, connected, disconnected and attribute-changed reactions.
+- `localStorage` / `sessionStorage`, the console (with format substitutions),
+  Canvas 2D (when the host draws canvases), and the host bridge objects.
+
+## Framework gate
+
+`bmux_html`'s `tests/frameworks.rs` runs unmodified npm builds on the
+simulator and Blitz backends: a TodoMVC app (add three items by typing and
+Enter, toggle one, filter by hash routing, asserting on the DOM and the
+laid-out text) in React 18.3.1 (UMD production builds), Preact 10.24.3 (ES
+modules through an import map) and Vue 3.5.13 (the global build with its
+template compiler), and a React Router-style app that navigates with
+`pushState` and back. All of them pass on both backends.
+
+## Known gaps
+
+- Shadow DOM: `attachShadow` throws `NotSupportedError` (the `Dom` seam has no
+  shadow trees).
+- `fetch` and `XMLHttpRequest` send only `GET` and `HEAD` (the host's asset
+  loader fetches nothing else); bodies are text, without streams, `Blob` or
+  `FormData`.
+- History traversal past the document's own entries is left to the host and
+  not reported.
+- `MutationObserver` sees mutations made through the bindings, not ones the
+  host makes for input; `IntersectionObserver` reports every target as
+  intersecting once.
+- Dynamically inserted external scripts run when inserted, not as async tasks.
+- JSON and CSS modules and import attributes are not supported.
+- WPT `dom/events` and `html/webappapis` subsets are not tracked yet; React 19,
+  hydration and Svelte are not in the gate yet.
+
 ## Tests
 
 `tests/quickjs_runtime.rs` checks the `JsRuntime` contract on `QuickJS`. The
-web platform itself is tested through `bmux_html` (`tests/scripts.rs`,
-`tests/libraries.rs`), against every DOM backend.
+web platform itself is tested through `bmux_html` against every DOM backend:
+`tests/scripts.rs`, `tests/libraries.rs` (Chart.js, D3, Mermaid),
+`tests/web_platform.rs` (the SPA essentials above) and `tests/frameworks.rs`.

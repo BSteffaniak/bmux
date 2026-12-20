@@ -86,8 +86,19 @@ impl Loader for HostLoader {
         let source = loader
             .load(name)
             .map_err(|message| Exception::throw_type(ctx, &message))?;
-        Module::declare(ctx.clone(), name, source)
+        declare_module(ctx, name, source)
     }
+}
+
+/// Declare a module with `import.meta.url` set to its URL.
+fn declare_module<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    source: String,
+) -> rquickjs::Result<Module<'js, Declared>> {
+    let module = Module::declare(ctx.clone(), name, source)?;
+    module.meta()?.set("url", name)?;
+    Ok(module)
 }
 
 impl JsEngine for QuickJsEngine {
@@ -632,8 +643,10 @@ impl<'js> JsRuntime<'js> for QuickJsRuntime<'js> {
     }
 
     fn eval_module(&self, source: &str, name: &str) -> JsResult<Value<'js>> {
-        Module::evaluate(self.ctx.clone(), name, source)
-            .map(Promise::into_value)
+        let module = declare_module(&self.ctx, name, source.to_string()).map_err(engine_error)?;
+        module
+            .eval()
+            .map(|(_, promise)| promise.into_value())
             .map_err(engine_error)
     }
 

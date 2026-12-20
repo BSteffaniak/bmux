@@ -1196,6 +1196,7 @@
     get valueAsNumber() { const n = parseFloat(this.value); return isNaN(n) ? NaN : n; }
     set valueAsNumber(n) { this.value = String(n); }
     get defaultValue() { return this.getAttribute("value") || ""; }
+    set defaultValue(v) { this.setAttribute("value", v === null || v === undefined ? "" : String(v)); }
     get checked() { return this.hasAttribute("checked"); }
     set checked(v) {
       v = !!v;
@@ -1203,11 +1204,21 @@
       this.toggleAttribute("checked", v);
     }
     get defaultChecked() { return this.hasAttribute("checked"); }
+    set defaultChecked(v) { this.toggleAttribute("checked", !!v); }
+    get indeterminate() { return !!this._indeterminate; }
+    set indeterminate(v) { this._indeterminate = !!v; }
+    get files() { return null; }
+    get list() { const id = this.getAttribute("list"); return id ? G.document.getElementById(id) : null; }
     get form() { return formOf(this); }
     get labels() { return labelsOf(this); }
-    get selectionStart() { return this.value.length; }
-    get selectionEnd() { return this.value.length; }
-    setSelectionRange() {}
+    get selectionStart() { return this._selStart === undefined ? this.value.length : Math.min(this._selStart, this.value.length); }
+    set selectionStart(v) { this._selStart = Number(v) || 0; }
+    get selectionEnd() { return this._selEnd === undefined ? this.value.length : Math.min(this._selEnd, this.value.length); }
+    set selectionEnd(v) { this._selEnd = Number(v) || 0; }
+    get selectionDirection() { return "none"; }
+    set selectionDirection(v) {}
+    setSelectionRange(start, end) { this._selStart = Number(start) || 0; this._selEnd = Number(end) || 0; }
+    setRangeText() {}
     select() {}
     checkValidity() { return !(this.required && !this.value); }
     reportValidity() { return this.checkValidity(); }
@@ -1246,9 +1257,11 @@
     get type() { return "textarea"; }
     get form() { return formOf(this); }
     get labels() { return labelsOf(this); }
-    get selectionStart() { return this.value.length; }
-    get selectionEnd() { return this.value.length; }
-    setSelectionRange() {}
+    get selectionStart() { return this._selStart === undefined ? this.value.length : Math.min(this._selStart, this.value.length); }
+    set selectionStart(v) { this._selStart = Number(v) || 0; }
+    get selectionEnd() { return this._selEnd === undefined ? this.value.length : Math.min(this._selEnd, this.value.length); }
+    set selectionEnd(v) { this._selEnd = Number(v) || 0; }
+    setSelectionRange(start, end) { this._selStart = Number(start) || 0; this._selEnd = Number(end) || 0; }
     select() {}
     checkValidity() { return !(this.required && !this.value); }
   }
