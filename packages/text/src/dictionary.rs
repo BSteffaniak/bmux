@@ -167,13 +167,15 @@ impl Dictionary {
         }
     }
 
-    fn first_word_of_block(&self, b: usize) -> Vec<u8> {
-        let mut first = Vec::new();
-        self.scan_block(b, |w| {
-            first.extend_from_slice(w);
-            false
-        });
-        first
+    /// The first word of block `b`, which is stored without a shared prefix.
+    fn first_word_of_block(&self, b: usize) -> &'static [u8] {
+        let words = self.words;
+        u32_at(self.offsets, b * 4)
+            .and_then(|at| {
+                let len = usize::from(*words.get(at + 1)?);
+                words.get(at + 2..at + 2 + len)
+            })
+            .unwrap_or(&[])
     }
 
     fn lookup(&self, key: &[u8]) -> Lookup {
@@ -181,7 +183,7 @@ impl Dictionary {
         let (mut lo, mut hi) = (0, self.block_count());
         while lo < hi {
             let mid = usize::midpoint(lo, hi);
-            if self.first_word_of_block(mid).as_slice() <= key {
+            if self.first_word_of_block(mid) <= key {
                 lo = mid + 1;
             } else {
                 hi = mid;

@@ -530,6 +530,12 @@ fn snap_up(value: f32, unit: f32) -> f32 {
 impl<'a> Paragraph<'a> {
     /// Prepare `items` for layout: white space processing, `text-transform`, bidi resolution,
     /// itemization, shaping and break opportunities.
+    ///
+    /// Style indices out of range use the last style.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `styles` is empty.
     #[must_use]
     #[allow(clippy::too_many_lines)] // The preparation pipeline reads best in one place.
     pub fn new(

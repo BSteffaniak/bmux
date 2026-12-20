@@ -152,3 +152,21 @@ fn bidi_character_test_txt() {
             .join("\n")
     );
 }
+
+#[test]
+fn deep_nesting_overflows_gracefully() {
+    let mut classes = vec![BidiClass::RLE; 200];
+    classes.extend([BidiClass::L, BidiClass::RLI, BidiClass::R, BidiClass::PDI]);
+    classes.extend(vec![BidiClass::PDF; 210]);
+    classes.push(BidiClass::R);
+    let resolved = resolve_paragraph(&classes, |_| None, None);
+    let max = resolved
+        .levels
+        .iter()
+        .copied()
+        .filter(|&l| l != REMOVED)
+        .max()
+        .unwrap();
+    assert!(max <= bmux_text::bidi::MAX_DEPTH + 1, "{max}");
+    assert_eq!(*resolved.levels.last().unwrap(), 1);
+}

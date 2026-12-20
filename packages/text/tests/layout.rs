@@ -531,3 +531,174 @@ fn empty_and_collapsed_paragraphs() {
     assert_eq!(texts, [""]);
     assert!(lines[0].width.abs() < 0.01);
 }
+
+#[test]
+fn blank_lines_and_line_separators() {
+    let pre = TextStyle {
+        white_space: WhiteSpace::Pre,
+        ..style()
+    };
+    let (texts, lines) = layout_one("a\n\nb", &pre, ParagraphStyle::default(), 100.0);
+    assert_eq!(texts, ["a", "", "b"]);
+    assert!((lines[2].top - 20.0).abs() < 0.01);
+    let (texts, _) = layout_one("a\u{2028}b", &style(), ParagraphStyle::default(), 100.0);
+    assert_eq!(texts, ["a", "b"]);
+}
+
+/// Deterministic random paragraphs mixing scripts, controls, bidi formatting characters and
+/// marks must lay out without panicking, and every line's text ranges must tile the text.
+#[test]
+fn random_paragraphs_lay_out() {
+    const PALETTE: &[char] = &[
+        'a',
+        'b',
+        'Z',
+        ' ',
+        ' ',
+        '\t',
+        '\n',
+        '-',
+        '\u{AD}',
+        '.',
+        ',',
+        '(',
+        ')',
+        '"',
+        '\u{201C}',
+        '日',
+        'ぁ',
+        'ー',
+        '\u{05D0}',
+        '\u{0627}',
+        '\u{0661}',
+        '1',
+        '\u{202B}',
+        '\u{202C}',
+        '\u{2067}',
+        '\u{2069}',
+        '\u{200F}',
+        '\u{0301}',
+        '\u{200D}',
+        '👍',
+        '\u{1F3FD}',
+        '\u{1F1E6}',
+        'ก',
+        'า',
+        '\u{0E48}',
+        '\u{200B}',
+        '\u{A0}',
+        '\u{2028}',
+        '\u{FFFC}',
+        'ﬁ',
+        'ß',
+        '\u{0}',
+    ];
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let fonts = FontList::new(vec![&AsciiFont, &MONO]);
+    let modes = [
+        WhiteSpace::Normal,
+        WhiteSpace::Pre,
+        WhiteSpace::PreWrap,
+        WhiteSpace::PreLine,
+        WhiteSpace::BreakSpaces,
+        WhiteSpace::Nowrap,
+    ];
+    for case in 0..300 {
+        #[allow(clippy::cast_possible_truncation)]
+        let len = (next() % 40) as usize;
+        let text: String = (0..len)
+            .map(|_| {
+                #[allow(clippy::cast_possible_truncation)]
+                let i = (next() % PALETTE.len() as u64) as usize;
+                PALETTE[i]
+            })
+            .collect();
+        let s = TextStyle {
+            white_space: modes[case % modes.len()],
+            overflow_wrap: if case % 3 == 0 {
+                OverflowWrap::Anywhere
+            } else {
+                OverflowWrap::Normal
+            },
+            word_break: if case % 5 == 0 {
+                WordBreakMode::KeepAll
+            } else {
+                WordBreakMode::Normal
+            },
+            letter_spacing: if case % 7 == 0 { 1.5 } else { 0.0 },
+            ..style()
+        };
+        let styles = [
+            s.clone(),
+            TextStyle {
+                font_size: 14.0,
+                ..s
+            },
+        ];
+        let split = text
+            .char_indices()
+            .nth(len / 2)
+            .map_or(text.len(), |(i, _)| i);
+        let items = [
+            InlineItem::Text {
+                text: &text[..split],
+                style: 0,
+            },
+            InlineItem::Atomic {
+                width: 7.0,
+                height: 9.0,
+                baseline: Some(6.0),
+                style: 0,
+            },
+            InlineItem::Text {
+                text: &text[split..],
+                style: 1,
+            },
+        ];
+        let cells = (case % 4 == 0).then_some(CellGrid {
+            width: 6.0,
+            height: 10.0,
+        });
+        let para = ParagraphStyle {
+            text_align: if case % 2 == 0 {
+                TextAlign::Justify
+            } else {
+                TextAlign::End
+            },
+            direction: if case % 6 == 1 {
+                Some(Direction::Rtl)
+            } else {
+                None
+            },
+            cells,
+            ..ParagraphStyle::default()
+        };
+        let paragraph = Paragraph::new(&items, &styles, para, &fonts);
+        let _ = (paragraph.min_content_width(), paragraph.max_content_width());
+        for width in [0.0, 13.0, 50.0, 400.0] {
+            let lines = paragraph.layout(width);
+            let mut expected_start = 0;
+            for line in &lines {
+                assert_eq!(
+                    line.text.start, expected_start,
+                    "case {case} {text:?} width {width}"
+                );
+                expected_start = line.text.end;
+                assert!(line.height > 0.0 && line.width.is_finite());
+            }
+            if !lines.is_empty() {
+                assert_eq!(
+                    expected_start,
+                    paragraph.text().len(),
+                    "case {case} {text:?}"
+                );
+            }
+        }
+    }
+}
