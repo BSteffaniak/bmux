@@ -11,6 +11,9 @@
 //!   [`text::TextMeasurer`], so the same layout serves pixels and terminal cells.
 //! - Features `svg` and `cells`: `render::svg::render_svg` and `render::cells::render_cells`
 //!   draw a scene; `render_svg`, `render_cells` and `render_text` do all of it in one call.
+//! - Feature `arrange`: `arrange::arrange_graph` lays a [`graph::Graph`] out with
+//!   `bmux_arrange`. Feature `plane`: `plane::MermaidPlane` turns it into
+//!   `bmux_tui_components` plane input.
 //!
 //! There is no JavaScript, WASM, or third-party code. Untrusted input is safe: text is
 //! sanitized (no control characters or escape sequences reach a terminal), SVG output is
@@ -21,6 +24,8 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+#[cfg(feature = "arrange")]
+pub mod arrange;
 pub mod config;
 pub mod diagrams;
 pub mod error;
@@ -31,6 +36,8 @@ pub mod graph;
 pub mod layout;
 pub mod model;
 mod parse_util;
+#[cfg(feature = "plane")]
+pub mod plane;
 #[cfg(feature = "layout")]
 pub mod render;
 #[cfg(feature = "layout")]

@@ -14,13 +14,27 @@ version     = { workspace = true }
 reason = "Pure, deterministic diagram parsing and layout; no simulation renders Mermaid yet."
 runs   = false
 
+[dependencies]
+bmux_arrange        = { workspace = true, optional = true }
+bmux_color          = { workspace = true, optional = true }
+bmux_tui            = { workspace = true, optional = true }
+bmux_tui_components = { workspace = true, optional = true, features = ["plane-arrange"] }
+
 [features]
 default = []
+# Lay `graph::Graph`s out with `bmux_arrange` (zones, folds, stable relayout).
+arrange = ["dep:bmux_arrange"]
 # Box-drawing terminal cell grids (`render::cells`).
 cells = ["layout"]
-fail-on-warnings = []
+fail-on-warnings = [
+    "bmux_arrange?/fail-on-warnings",
+    "bmux_tui?/fail-on-warnings",
+    "bmux_tui_components?/fail-on-warnings",
+]
 # The crate's own layout: `ParsedDiagram::layout` to a `scene::Scene`.
 layout = []
+# `bmux_tui_components` plane input for any graph diagram (interactive, pannable, foldable).
+plane = ["arrange", "dep:bmux_color", "dep:bmux_tui", "dep:bmux_tui_components"]
 # Self-contained SVG text (`render::svg`).
 svg = ["layout"]
 
