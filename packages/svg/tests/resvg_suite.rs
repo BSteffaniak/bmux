@@ -178,7 +178,10 @@ fn resvg_suite() {
     let mut passing = BTreeSet::new();
     let mut failing = Vec::new();
     let only = std::env::var("BMUX_SVG_ONLY").unwrap_or_default();
-    for f in &files {
+    // Unoptimized builds check every eighth test; release builds check them all.
+    let sampled = cfg!(debug_assertions) && only.is_empty();
+    let step = if sampled { 8 } else { 1 };
+    for f in files.iter().step_by(step) {
         if !only.is_empty() && !f.to_string_lossy().contains(&only) {
             continue;
         }
@@ -229,7 +232,7 @@ fn resvg_suite() {
         }
     }
     let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/resvg/passing.txt");
-    if std::env::var_os("BMUX_SVG_UPDATE_PASSING").is_some() {
+    if std::env::var_os("BMUX_SVG_UPDATE_PASSING").is_some() && !sampled {
         let text: String = passing.iter().map(|n| format!("{n}\n")).collect();
         std::fs::write(&list, text).expect("write passing.txt");
         return;
@@ -238,9 +241,20 @@ fn resvg_suite() {
         return;
     }
     let expected = std::fs::read_to_string(&list).unwrap_or_default();
+    let ran: BTreeSet<String> = files
+        .iter()
+        .step_by(step)
+        .map(|f| {
+            f.strip_prefix(dir.join("tests"))
+                .unwrap_or(f)
+                .with_extension("")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
     let regressed: Vec<&str> = expected
         .lines()
-        .filter(|l| !l.is_empty() && !passing.contains(*l))
+        .filter(|l| !l.is_empty() && ran.contains(*l) && !passing.contains(*l))
         .collect();
     assert!(
         regressed.is_empty(),
