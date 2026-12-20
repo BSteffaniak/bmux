@@ -24,6 +24,9 @@ pub struct TextFragment {
     pub baseline: f32,
     /// Whether the text runs right to left (an odd bidi level): glyphs paint in reverse.
     pub rtl: bool,
+    /// Whether the text runs vertically (a vertical writing mode): glyphs stack top to
+    /// bottom in a fragment whose height is its advance.
+    pub vertical: bool,
 }
 
 impl TextFragment {

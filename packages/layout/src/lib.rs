@@ -34,6 +34,7 @@ pub mod text;
 #[cfg(feature = "text")]
 pub mod text_engine;
 pub mod tree;
+mod writing;
 
 use std::sync::Arc;
 
@@ -181,6 +182,11 @@ impl LayoutTree {
     /// the boxes in place and invalidate only them and their ancestors (and, for inherited
     /// properties, their descendants); others flag a rebuild.
     pub fn update_style(&mut self, node: NodeKey, style: &ComputedValues) -> StyleChange {
+        if self.boxes.writing_mode().is_vertical() {
+            // Styles are stored in the logical frame; rebuild to map the new one.
+            self.needs_rebuild = true;
+            return StyleChange::Rebuild;
+        }
         let ids = self.boxes.boxes_of(node).to_vec();
         if ids.is_empty() {
             self.needs_rebuild = true;
@@ -260,6 +266,12 @@ impl LayoutTree {
         if self.cache.len() != self.boxes.len() {
             self.cache = vec![BoxCache::default(); self.boxes.len()];
         }
+        let mode = self.boxes.writing_mode();
+        let logical_viewport = if mode.is_vertical() {
+            Size::new(viewport.height, viewport.width)
+        } else {
+            viewport
+        };
         let document = {
             let mut engine = Engine {
                 tree: &self.boxes,
@@ -269,7 +281,12 @@ impl LayoutTree {
                 stats: &mut self.stats,
                 subgrids: std::collections::BTreeMap::new(),
             };
-            layout_document(&mut engine, viewport)
+            layout_document(&mut engine, logical_viewport)
+        };
+        let document = if mode.is_vertical() {
+            Arc::new(writing::physical_fragment(&document, mode))
+        } else {
+            document
         };
         FragmentTree::new(&document, &self.boxes, viewport, scroll)
     }

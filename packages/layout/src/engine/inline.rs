@@ -1240,6 +1240,7 @@ pub fn layout_inline_content(
                                 .levels
                                 .as_ref()
                                 .is_some_and(|l| l.get(*start).is_some_and(|v| v & 1 == 1)),
+                            vertical: false,
                         }),
                         Size::new(*w + grown[pi], metrics.content_height()),
                     );

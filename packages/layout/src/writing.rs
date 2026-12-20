@@ -1,0 +1,217 @@
+//! Vertical writing modes (CSS Writing Modes 4) for documents whose root is vertical.
+//!
+//! Layout runs in the logical frame, where the inline axis is horizontal: each box's
+//! physical properties (sizes, margins, padding, borders, insets, overflow, aspect ratio)
+//! are mapped to logical ones before layout, and the finished fragment tree is mapped back
+//! to physical coordinates. Logical properties such as alignment, flex direction and grid
+//! tracks already follow the writing mode, so they need no mapping.
+
+use std::sync::Arc;
+
+use bmux_css::properties::ComputedValues;
+use bmux_css::properties::keywords::WritingMode;
+
+use crate::fragment::{Child, Fragment, FragmentKind};
+use crate::geom::{Point, Rect, Sides, Size};
+
+/// Which physical side each logical side (top = block start, right = inline end,
+/// bottom = block end, left = inline start) maps to, as indices 0 top, 1 right, 2 bottom,
+/// 3 left.
+const fn logical_to_physical(mode: WritingMode) -> [usize; 4] {
+    match mode {
+        WritingMode::HorizontalTb => [0, 1, 2, 3],
+        WritingMode::VerticalLr => [3, 2, 1, 0],
+        WritingMode::VerticalRl | WritingMode::SidewaysRl => [1, 2, 3, 0],
+        WritingMode::SidewaysLr => [3, 0, 1, 2],
+    }
+}
+
+fn pick<T: Clone>(physical: [&T; 4], mode: WritingMode) -> [T; 4] {
+    let map = logical_to_physical(mode);
+    [
+        physical[map[0]].clone(),
+        physical[map[1]].clone(),
+        physical[map[2]].clone(),
+        physical[map[3]].clone(),
+    ]
+}
+
+/// A style with its physical box properties mapped into the logical frame of `mode`.
+#[must_use]
+pub fn logical_style(style: &ComputedValues, mode: WritingMode) -> ComputedValues {
+    if !mode.is_vertical() {
+        return style.clone();
+    }
+    let mut out = style.clone();
+    let r = Arc::make_mut(&mut out.reset);
+    let p = &style.reset;
+    r.width = p.height.clone();
+    r.height = p.width.clone();
+    r.min_width = p.min_height.clone();
+    r.min_height = p.min_width.clone();
+    r.max_width = p.max_height.clone();
+    r.max_height = p.max_width.clone();
+    r.overflow_x = p.overflow_y;
+    r.overflow_y = p.overflow_x;
+    r.aspect_ratio.ratio = p.aspect_ratio.ratio.map(|(w, h)| (h, w));
+    [r.margin_top, r.margin_right, r.margin_bottom, r.margin_left] = pick(
+        [
+            &p.margin_top,
+            &p.margin_right,
+            &p.margin_bottom,
+            &p.margin_left,
+        ],
+        mode,
+    );
+    [
+        r.padding_top,
+        r.padding_right,
+        r.padding_bottom,
+        r.padding_left,
+    ] = pick(
+        [
+            &p.padding_top,
+            &p.padding_right,
+            &p.padding_bottom,
+            &p.padding_left,
+        ],
+        mode,
+    );
+    [
+        r.border_top_width,
+        r.border_right_width,
+        r.border_bottom_width,
+        r.border_left_width,
+    ] = pick(
+        [
+            &p.border_top_width,
+            &p.border_right_width,
+            &p.border_bottom_width,
+            &p.border_left_width,
+        ],
+        mode,
+    );
+    [
+        r.border_top_style,
+        r.border_right_style,
+        r.border_bottom_style,
+        r.border_left_style,
+    ] = pick(
+        [
+            &p.border_top_style,
+            &p.border_right_style,
+            &p.border_bottom_style,
+            &p.border_left_style,
+        ],
+        mode,
+    );
+    [r.top, r.right, r.bottom, r.left] = pick([&p.top, &p.right, &p.bottom, &p.left], mode);
+    out
+}
+
+/// Maps logical sides (top = block start ...) back to physical ones.
+fn physical_sides(logical: Sides, mode: WritingMode) -> Sides {
+    let map = logical_to_physical(mode);
+    let values = [logical.top, logical.right, logical.bottom, logical.left];
+    let mut physical = [0.0f32; 4];
+    for (l, &p) in map.iter().enumerate() {
+        physical[p] = values[l];
+    }
+    Sides::new(physical[0], physical[1], physical[2], physical[3])
+}
+
+/// Maps a logical rectangle inside a parent of logical size `parent` to physical
+/// coordinates.
+fn physical_rect(rect: Rect, parent: Size, mode: WritingMode) -> Rect {
+    let size = Size::new(rect.height, rect.width);
+    let origin = match mode {
+        WritingMode::HorizontalTb => return rect,
+        WritingMode::VerticalLr => Point::new(rect.y, rect.x),
+        WritingMode::VerticalRl | WritingMode::SidewaysRl => {
+            Point::new(parent.height - rect.y - rect.height, rect.x)
+        }
+        WritingMode::SidewaysLr => Point::new(rect.y, parent.width - rect.x - rect.width),
+    };
+    Rect::from_origin_size(origin, size)
+}
+
+/// Maps a fragment laid out in the logical frame of `mode` (and its subtree) to physical
+/// coordinates. Text fragments are marked vertical.
+#[must_use]
+pub fn physical_fragment(fragment: &Fragment, mode: WritingMode) -> Fragment {
+    if !mode.is_vertical() {
+        return fragment.clone();
+    }
+    let logical = fragment.size;
+    let mut out = fragment.clone();
+    out.size = Size::new(logical.height, logical.width);
+    out.border = physical_sides(fragment.border, mode);
+    out.padding = physical_sides(fragment.padding, mode);
+    out.margin = physical_sides(fragment.margin, mode);
+    out.overflow = physical_rect(fragment.overflow, logical, mode);
+    out.baseline = None;
+    out.column_rules = fragment
+        .column_rules
+        .iter()
+        .map(|&r| physical_rect(r, logical, mode))
+        .collect();
+    if let FragmentKind::Text(text) = &mut out.kind {
+        text.vertical = true;
+    }
+    out.children = fragment
+        .children
+        .iter()
+        .map(|child| {
+            let rect = Rect::from_origin_size(child.offset, child.fragment.size);
+            let physical = physical_rect(rect, logical, mode);
+            Child {
+                offset: physical.origin(),
+                fragment: Arc::new(physical_fragment(&child.fragment, mode)),
+            }
+        })
+        .collect();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sides_round_trip_through_the_logical_frame() {
+        let physical = Sides::new(1.0, 2.0, 3.0, 4.0);
+        for mode in [
+            WritingMode::VerticalLr,
+            WritingMode::VerticalRl,
+            WritingMode::SidewaysLr,
+            WritingMode::SidewaysRl,
+        ] {
+            let map = logical_to_physical(mode);
+            let values = [physical.top, physical.right, physical.bottom, physical.left];
+            let logical = Sides::new(
+                values[map[0]],
+                values[map[1]],
+                values[map[2]],
+                values[map[3]],
+            );
+            assert_eq!(physical_sides(logical, mode), physical, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn vertical_rl_places_the_first_block_on_the_right() {
+        let parent = Size::new(100.0, 50.0);
+        let first = physical_rect(
+            Rect::new(0.0, 0.0, 100.0, 20.0),
+            parent,
+            WritingMode::VerticalRl,
+        );
+        assert_eq!(first, Rect::new(30.0, 0.0, 20.0, 100.0));
+        let lr = physical_rect(
+            Rect::new(0.0, 0.0, 100.0, 20.0),
+            parent,
+            WritingMode::VerticalLr,
+        );
+        assert_eq!(lr, Rect::new(0.0, 0.0, 20.0, 100.0));
+    }
+}

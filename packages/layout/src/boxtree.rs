@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bmux_css::properties::ComputedValues;
-use bmux_css::properties::keywords::{ListStylePosition, WhiteSpaceCollapse};
+use bmux_css::properties::keywords::{ListStylePosition, WhiteSpaceCollapse, WritingMode};
 use bmux_css::properties::values::{
     Content, ContentItem, Display, DisplayInside, DisplayInternal, DisplayOutside, ListStyleType,
 };
@@ -188,6 +188,7 @@ pub struct BoxTree {
     pub(crate) boxes: Vec<LayoutBox>,
     root: Option<BoxId>,
     node_boxes: BTreeMap<NodeKey, Vec<BoxId>>,
+    writing_mode: WritingMode,
 }
 
 impl BoxTree {
@@ -203,11 +204,27 @@ impl BoxTree {
         if let Some(root) = root {
             builder.set_parents(root, None);
         }
+        // A vertical root writing mode lays the whole document out in its logical frame.
+        let writing_mode = root.map_or(WritingMode::HorizontalTb, |r| {
+            builder.boxes[r.index()].style.inherited.writing_mode
+        });
+        if writing_mode.is_vertical() {
+            for b in &mut builder.boxes {
+                b.style = crate::writing::logical_style(&b.style, writing_mode);
+            }
+        }
         Self {
             boxes: builder.boxes,
             root,
             node_boxes: builder.node_boxes,
+            writing_mode,
         }
+    }
+
+    /// The root writing mode (the document is laid out in its logical frame).
+    #[must_use]
+    pub const fn writing_mode(&self) -> WritingMode {
+        self.writing_mode
     }
 
     /// The root box.
