@@ -193,6 +193,8 @@ pub struct Runtime {
     pub(crate) job_errors: Vec<Value>,
     pub(crate) join_stack: std::collections::BTreeSet<u32>,
     pub(crate) random_state: u64,
+    pub(crate) host_roots: Rc<crate::host::RootTable>,
+    pub(crate) deadline: Rc<std::cell::Cell<Option<std::time::Instant>>>,
 }
 
 /// A handle that keeps a value alive across calls (see [`Runtime::persist`]).
@@ -237,6 +239,8 @@ impl Runtime {
             job_errors: Vec::new(),
             join_stack: std::collections::BTreeSet::new(),
             random_state: 0x9E37_79B9_7F4A_7C15,
+            host_roots: Rc::default(),
+            deadline: Rc::default(),
         };
         realm::init(&mut rt);
         rt
@@ -505,6 +509,7 @@ impl Runtime {
         for v in self.persistent.values() {
             heap.mark_value(v);
         }
+        self.host_roots.mark(heap);
         for g in self.template_cache.values() {
             heap.mark(*g);
         }
@@ -566,6 +571,9 @@ impl Runtime {
         self.intrinsics.mark(heap);
         self.modules.mark(heap);
         heap.finish_collection();
+        for (cleanup, held) in std::mem::take(&mut self.heap.finalized) {
+            self.jobs.push_back(Job::Callback(cleanup, vec![held]));
+        }
     }
 
     // ----- errors -----

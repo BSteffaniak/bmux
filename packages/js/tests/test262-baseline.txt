@@ -5437,6 +5437,7 @@ test/built-ins/Map/prototype/values/returns-iterator.js
 test/built-ins/Map/prototype/values/this-not-object-throw.js
 test/built-ins/Map/prototype/values/values.js
 test/built-ins/Map/undefined-newtarget.js
+test/built-ins/Map/valid-keys.js
 test/built-ins/Math/E/prop-desc.js
 test/built-ins/Math/E/value.js
 test/built-ins/Math/LN10/prop-desc.js
@@ -9513,6 +9514,7 @@ test/built-ins/Object/seal/seal-dataview.js
 test/built-ins/Object/seal/seal-date.js
 test/built-ins/Object/seal/seal-error.js
 test/built-ins/Object/seal/seal-evalerror.js
+test/built-ins/Object/seal/seal-finalizationregistry.js
 test/built-ins/Object/seal/seal-float32array.js
 test/built-ins/Object/seal/seal-float64array.js
 test/built-ins/Object/seal/seal-function.js
@@ -9544,6 +9546,7 @@ test/built-ins/Object/seal/seal-uint8clampedarray.js
 test/built-ins/Object/seal/seal-undefined.js
 test/built-ins/Object/seal/seal-urierror.js
 test/built-ins/Object/seal/seal-weakmap.js
+test/built-ins/Object/seal/seal-weakref.js
 test/built-ins/Object/seal/seal-weakset.js
 test/built-ins/Object/seal/symbol-object-contains-symbol-properties-non-strict.js
 test/built-ins/Object/seal/symbol-object-contains-symbol-properties-strict.js
@@ -12469,6 +12472,7 @@ test/built-ins/Set/set-newtarget.js
 test/built-ins/Set/set-no-iterable.js
 test/built-ins/Set/set-undefined-newtarget.js
 test/built-ins/Set/set.js
+test/built-ins/Set/valid-values.js
 test/built-ins/SharedArrayBuffer/allocation-limit.js
 test/built-ins/SharedArrayBuffer/data-allocation-after-object-creation.js
 test/built-ins/SharedArrayBuffer/init-zero.js

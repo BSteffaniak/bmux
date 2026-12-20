@@ -79,6 +79,13 @@ enum Resolution {
 }
 
 impl Runtime {
+    /// A module the host loader could not resolve or fetch: a `TypeError`, as HTML reports
+    /// fetch failures.
+    fn loader_error(&mut self, msg: &str) -> Throw {
+        let p = self.intrinsics.type_error_prototype;
+        Throw::Value(self.make_error(p, msg))
+    }
+
     fn module_error(&mut self, msg: &str) -> Throw {
         let p = self.intrinsics.syntax_error_prototype;
         Throw::Value(self.make_error(p, msg))
@@ -123,7 +130,7 @@ impl Runtime {
             let (resolved, src) = match loaded {
                 Ok(x) => x,
                 Err(m) => {
-                    let t = self.module_error(&m);
+                    let t = self.loader_error(&m);
                     return Err(self.js_error_from(t));
                 }
             };
@@ -455,6 +462,10 @@ impl Runtime {
         }
         let g = self.heap.alloc(Object::new(None, ObjectKind::Ordinary));
         self.modules.records[m].meta = Some(g);
+        // The host-defined `import.meta.url`: the module's resolved name.
+        let url = Value::str(&self.modules.records[m].name);
+        let k = self.atoms.key_str("url");
+        self.define_value(g, k, url, crate::shape::WEC);
         Ok(Value::Object(g))
     }
 
@@ -581,7 +592,7 @@ fn dynamic_import_job(
         |l| l(&spec, &referrer),
     );
     let result = match loaded {
-        Err(m) => Err(rt.module_error(&m)),
+        Err(m) => Err(rt.loader_error(&m)),
         Ok((name, src)) => match rt.load_module(&name, &src) {
             Err(JsError::Syntax(e)) => {
                 let sp = rt.intrinsics.syntax_error_prototype;

@@ -1,0 +1,386 @@
+//! Embedding helpers for hosts that hold values outside the engine.
+//!
+//! A [`RootTable`] keeps values alive while Rust code (closures, handles in host data
+//! structures) holds them; [`Rooted`] is a reference-counted slot in it. The other helpers
+//! expose the pieces of the object model an embedding layer needs (property definition,
+//! promises, byte buffers, constructors that see `new.target`, deadlines).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Instant;
+
+use crate::object::{NativeImpl, ObjectKind, PromiseState, TaKind, TypedArrayData};
+use crate::runtime::Runtime;
+use crate::runtime::ops::PropDesc;
+use crate::value::{JsResult, PropertyKey, Value};
+
+/// Values held by the host; the collector marks every occupied slot.
+#[derive(Debug, Default)]
+pub struct RootTable {
+    slots: RefCell<Vec<Option<Value>>>,
+    free: RefCell<Vec<usize>>,
+}
+
+impl RootTable {
+    /// Roots `value` until the returned handle (and all its clones) are dropped.
+    #[must_use]
+    pub fn root(self: &Rc<Self>, value: Value) -> Rooted {
+        let index = if let Some(i) = self.free.borrow_mut().pop() {
+            self.slots.borrow_mut()[i] = Some(value);
+            i
+        } else {
+            let mut slots = self.slots.borrow_mut();
+            slots.push(Some(value));
+            slots.len() - 1
+        };
+        Rooted(Rc::new(Slot {
+            table: Rc::clone(self),
+            index,
+        }))
+    }
+
+    /// The number of occupied slots.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.slots.borrow().len() - self.free.borrow().len()
+    }
+
+    /// Whether no value is rooted.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(crate) fn mark(&self, heap: &mut crate::heap::Heap) {
+        for v in self.slots.borrow().iter().flatten() {
+            heap.mark_value(v);
+        }
+    }
+
+    fn get(&self, index: usize) -> Value {
+        self.slots.borrow()[index].clone().unwrap_or_default()
+    }
+}
+
+#[derive(Debug)]
+struct Slot {
+    table: Rc<RootTable>,
+    index: usize,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Ok(mut slots) = self.table.slots.try_borrow_mut() {
+            slots[self.index] = None;
+            self.table.free.borrow_mut().push(self.index);
+        }
+    }
+}
+
+/// A host-held, collector-visible reference to a value.
+#[derive(Debug, Clone)]
+pub struct Rooted(Rc<Slot>);
+
+impl Rooted {
+    /// The rooted value.
+    #[must_use]
+    pub fn value(&self) -> Value {
+        self.0.table.get(self.0.index)
+    }
+
+    /// Whether this handle belongs to `table`.
+    #[must_use]
+    pub fn belongs_to(&self, table: &Rc<RootTable>) -> bool {
+        Rc::ptr_eq(&self.0.table, table)
+    }
+}
+
+/// A property to define with [`Runtime::define_host_property`].
+#[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)] // The property attributes are independent flags.
+pub struct HostProperty {
+    /// The value of a data property.
+    pub value: Option<Value>,
+    /// The getter of an accessor property.
+    pub get: Option<Value>,
+    /// The setter of an accessor property.
+    pub set: Option<Value>,
+    /// `[[Writable]]` (data properties only).
+    pub writable: bool,
+    /// `[[Enumerable]]`.
+    pub enumerable: bool,
+    /// `[[Configurable]]`.
+    pub configurable: bool,
+}
+
+/// The state of a promise, as the host sees it.
+#[derive(Debug, Clone)]
+pub enum SettledState {
+    /// Not settled.
+    Pending,
+    /// Fulfilled with the value.
+    Fulfilled(Value),
+    /// Rejected with the reason.
+    Rejected(Value),
+}
+
+/// A host constructor: receives `this` (undefined), the arguments and `new.target` (`None`
+/// for a plain call).
+pub type HostConstructor =
+    Rc<dyn Fn(&mut Runtime, &Value, &[Value], Option<&Value>) -> JsResult<Value>>;
+
+impl Runtime {
+    /// The table of host roots marked by every collection.
+    #[must_use]
+    pub fn root_table(&self) -> Rc<RootTable> {
+        Rc::clone(&self.host_roots)
+    }
+
+    /// Interrupt scripts once `deadline` passes (checked every few thousand instructions).
+    pub fn set_deadline(&self, deadline: Option<Instant>) {
+        self.deadline.set(deadline);
+    }
+
+    /// The deadline cell, for hosts that set it without access to the runtime.
+    #[must_use]
+    pub fn deadline_handle(&self) -> Rc<std::cell::Cell<Option<Instant>>> {
+        Rc::clone(&self.deadline)
+    }
+
+    /// Collects after every `bytes` allocated (a GC stress mode for finding rooting bugs);
+    /// `None` restores the adaptive schedule.
+    pub const fn set_gc_interval(&mut self, bytes: Option<usize>) {
+        self.heap.gc_interval = bytes;
+        if let Some(b) = bytes {
+            self.heap.gc_threshold = b;
+        }
+    }
+
+    /// Marks the start of a host operation: with no script running, the temporary roots of
+    /// earlier operations are released (values the host keeps must be in a [`RootTable`]).
+    pub fn host_safe_point(&mut self) {
+        self.enter_host_call();
+    }
+
+    /// The property key for `name` (array indices become index keys).
+    pub fn key(&mut self, name: &str) -> PropertyKey {
+        self.atoms.key_str(name)
+    }
+
+    /// The string form of a property key.
+    #[must_use]
+    pub fn key_string(&self, key: PropertyKey) -> Option<String> {
+        if self.key_is_symbol(key) {
+            return None;
+        }
+        Some(self.key_name(key))
+    }
+
+    /// Whether `v` is an `Array` exotic object (`Array.isArray` without proxies).
+    #[must_use]
+    pub fn is_array_object(&self, v: &Value) -> bool {
+        matches!(v, Value::Object(g) if matches!(self.heap.obj(*g).kind, ObjectKind::Array { .. }))
+    }
+
+    /// `Object.defineProperty(obj, key, desc)`.
+    ///
+    /// # Errors
+    ///
+    /// * The definition is rejected, or a proxy trap throws.
+    pub fn define_host_property(
+        &mut self,
+        obj: &Value,
+        key: &str,
+        property: HostProperty,
+    ) -> JsResult<()> {
+        let Value::Object(g) = obj else {
+            return self.type_error("Object.defineProperty called on non-object");
+        };
+        let accessor = property.get.is_some() || property.set.is_some();
+        let desc = PropDesc {
+            value: if accessor {
+                None
+            } else {
+                Some(property.value.unwrap_or_default())
+            },
+            writable: if accessor {
+                None
+            } else {
+                Some(property.writable)
+            },
+            get: property
+                .get
+                .or_else(|| accessor.then_some(Value::Undefined)),
+            set: property
+                .set
+                .or_else(|| accessor.then_some(Value::Undefined)),
+            enumerable: Some(property.enumerable),
+            configurable: Some(property.configurable),
+        };
+        let k = self.key(key);
+        self.define_property_or_throw(*g, k, desc)
+    }
+
+    /// The own enumerable string-keyed property names of `obj`.
+    ///
+    /// # Errors
+    ///
+    /// * A proxy trap throws.
+    pub fn own_enumerable_keys(&mut self, obj: &Value) -> JsResult<Vec<String>> {
+        let Value::Object(g) = obj else {
+            return self.type_error("not an object");
+        };
+        let mut out = Vec::new();
+        for k in self.own_property_keys(*g)? {
+            if self.key_is_symbol(k) {
+                continue;
+            }
+            if let Some(d) = self.get_own_property(*g, k)?
+                && d.enumerable == Some(true)
+            {
+                out.push(self.key_name(k));
+            }
+        }
+        Ok(out)
+    }
+
+    /// A function that runs `f`, constructible with `new` (`f` sees `new.target`).
+    pub fn create_constructor(
+        &mut self,
+        name: &str,
+        length: u32,
+        f: impl Fn(&mut Self, &Value, &[Value], Option<&Value>) -> JsResult<Value> + 'static,
+    ) -> Value {
+        let hf: HostConstructor = Rc::new(f);
+        Value::Object(self.native_fn_with(name, length, NativeImpl::HostCtor(hf), true, Vec::new()))
+    }
+
+    /// `OrdinaryCreateFromConstructor(newTarget, "%Object.prototype%")`, falling back to
+    /// `fallback`'s `prototype` property when `new_target` has no object `prototype`.
+    ///
+    /// # Errors
+    ///
+    /// * Reading `prototype` throws.
+    pub fn create_from_constructor(&mut self, new_target: &Value) -> JsResult<Value> {
+        let op = self.intrinsics.object_prototype;
+        let proto = self.proto_from_ctor(Some(new_target), op)?;
+        Ok(Value::Object(
+            self.new_object_with(Some(proto), ObjectKind::Ordinary),
+        ))
+    }
+
+    /// Sets the `[[Prototype]]` of an object (`Object.setPrototypeOf`).
+    ///
+    /// # Errors
+    ///
+    /// * The object is not extensible, or a proxy trap throws.
+    pub fn set_prototype(&mut self, obj: &Value, proto: Option<&Value>) -> JsResult<()> {
+        let Value::Object(g) = obj else {
+            return self.type_error("not an object");
+        };
+        let p = match proto {
+            Some(Value::Object(p)) => Some(*p),
+            _ => None,
+        };
+        if self.set_prototype_of(*g, p)? {
+            Ok(())
+        } else {
+            self.type_error("cannot set prototype")
+        }
+    }
+
+    /// A new `Uint8Array` holding a copy of `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// * The allocation exceeds the buffer limit.
+    pub fn new_uint8_array(&mut self, bytes: &[u8]) -> JsResult<Value> {
+        let proto = self.intrinsics.typed_arrays[TaKind::Uint8.index()].1;
+        let g = self.allocate_typed_array(TaKind::Uint8, proto, bytes.len() as u64)?;
+        if let Some(TypedArrayData { buffer, .. }) = self.typed_array(g)
+            && let Some(b) = self.buffer_mut(buffer)
+        {
+            b.bytes.copy_from_slice(bytes);
+        }
+        Ok(Value::Object(g))
+    }
+
+    /// The bytes viewed by a typed array or `DataView`, or held by an `ArrayBuffer`.
+    #[must_use]
+    pub fn view_bytes(&self, value: &Value) -> Option<Vec<u8>> {
+        let Value::Object(obj) = value else {
+            return None;
+        };
+        match &self.heap.obj(*obj).kind {
+            ObjectKind::ArrayBuffer(data) => Some(data.bytes.clone()),
+            ObjectKind::TypedArray(view) => {
+                let len = self.ta_length(*obj)? * view.kind.size();
+                let data = self.buffer(view.buffer)?;
+                data.bytes
+                    .get(view.offset..view.offset + len)
+                    .map(<[u8]>::to_vec)
+            }
+            ObjectKind::DataView(view) => {
+                let data = self.buffer(view.buffer)?;
+                let end = view
+                    .length
+                    .map_or(data.bytes.len(), |len| view.offset + len);
+                data.bytes.get(view.offset..end).map(<[u8]>::to_vec)
+            }
+            _ => None,
+        }
+    }
+
+    /// A new pending promise and its resolve / reject functions.
+    pub fn new_pending_promise(&mut self) -> (Value, Value, Value) {
+        let p = self.new_promise_object();
+        let (resolve, reject) = self.create_resolving_functions(p);
+        (Value::Object(p), resolve, reject)
+    }
+
+    /// The state of a promise; `None` for anything else.
+    #[must_use]
+    pub fn promise_state_of(&self, v: &Value) -> Option<SettledState> {
+        let Value::Object(g) = v else { return None };
+        match &self.heap.obj(*g).kind {
+            ObjectKind::Promise(d) => Some(match &d.state {
+                PromiseState::Fulfilled(v) => SettledState::Fulfilled(v.clone()),
+                PromiseState::Rejected(v) => SettledState::Rejected(v.clone()),
+                PromiseState::Pending { .. } => SettledState::Pending,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether jobs are queued.
+    #[must_use]
+    pub fn has_pending_jobs(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
+    /// Constructs with `new` from the host.
+    ///
+    /// # Errors
+    ///
+    /// * The value is not a constructor, or the constructor throws.
+    pub fn construct_function(&mut self, f: &Value, args: &[Value]) -> JsResult<Value> {
+        self.enter_host_call();
+        self.scratch.push(f.clone());
+        self.scratch.extend(args.iter().cloned());
+        let r = self.construct(f, args, None)?;
+        self.scratch.push(r.clone());
+        Ok(r)
+    }
+
+    /// A new error object from the named global constructor (`Error` when it is missing).
+    pub fn new_error(&mut self, name: &str, message: &str) -> Value {
+        let proto = match name {
+            "TypeError" => self.intrinsics.type_error_prototype,
+            "RangeError" => self.intrinsics.range_error_prototype,
+            "SyntaxError" => self.intrinsics.syntax_error_prototype,
+            "ReferenceError" => self.intrinsics.reference_error_prototype,
+            _ => self.intrinsics.error_prototype,
+        };
+        self.make_error(proto, message)
+    }
+}

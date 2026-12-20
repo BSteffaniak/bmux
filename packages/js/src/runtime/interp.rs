@@ -170,6 +170,13 @@ impl Runtime {
                     self.interrupt.set(false);
                     return Err(Throw::Terminate(Termination::Interrupted));
                 }
+                if self
+                    .deadline
+                    .get()
+                    .is_some_and(|d| std::time::Instant::now() >= d)
+                {
+                    return Err(Throw::Terminate(Termination::Interrupted));
+                }
                 self.maybe_gc()?;
             }
             match instr {
@@ -870,7 +877,10 @@ impl Runtime {
                         }
                         v = frame.this.clone();
                     }
+                    // The frame is gone: keep the result reachable while collecting.
+                    self.stack.push(v.clone());
                     self.maybe_gc()?;
+                    self.stack.pop();
                     ret_or_reload!(frame.ret, v);
                 }
                 Instr::Throw { src } => {
@@ -1079,6 +1089,7 @@ impl Runtime {
             let i = *length;
             *length += 1;
             o.put_element(i, Slot::Data(v), crate::shape::WEC);
+            self.heap.note_growth(16);
         }
     }
 

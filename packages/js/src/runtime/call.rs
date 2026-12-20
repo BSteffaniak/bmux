@@ -102,10 +102,18 @@ impl Runtime {
         self.in_native = true;
         self.native_depth += 1;
         self.scratch.push(Value::Object(callee));
+        // Arguments may come from Rust locals rather than registers: root them for the call.
+        self.scratch.push(this.clone());
+        self.scratch
+            .extend(args.iter().filter(|a| a.is_object()).cloned());
+        if let Some(nt) = new_target {
+            self.scratch.push(nt.clone());
+        }
         let saved_native = self.current_native.replace(callee);
         let r = match imp {
             NativeImpl::Builtin(f) => f(self, this, args, new_target),
             NativeImpl::Host(f) => f(self, this, args),
+            NativeImpl::HostCtor(f) => f(self, this, args, new_target),
         };
         self.current_native = saved_native;
         self.native_depth -= 1;
@@ -706,6 +714,46 @@ impl Runtime {
     }
 
     fn run_job(&mut self, job: Job) -> JsResult<()> {
+        // A dequeued job is no longer a root: keep its values alive while it runs.
+        let mark = self.scratch.len();
+        match &job {
+            Job::Reaction {
+                handler,
+                argument,
+                capability,
+                ..
+            } => {
+                self.scratch.push(argument.clone());
+                match handler {
+                    ReactionHandler::Callable(Some(v)) => self.scratch.push(v.clone()),
+                    ReactionHandler::Callable(None) => {}
+                    ReactionHandler::Resume { coroutine, .. } => {
+                        self.scratch.push(Value::Object(*coroutine));
+                    }
+                }
+                if let Some((a, b, c)) = capability {
+                    self.scratch.extend([a.clone(), b.clone(), c.clone()]);
+                }
+            }
+            Job::ResolveThenable {
+                promise,
+                thenable,
+                then,
+            } => {
+                self.scratch
+                    .extend([Value::Object(*promise), thenable.clone(), then.clone()]);
+            }
+            Job::Callback(f, args) => {
+                self.scratch.push(f.clone());
+                self.scratch.extend(args.iter().cloned());
+            }
+        }
+        let r = self.run_job_inner(job);
+        self.scratch.truncate(mark);
+        r
+    }
+
+    fn run_job_inner(&mut self, job: Job) -> JsResult<()> {
         match job {
             Job::Reaction {
                 handler,

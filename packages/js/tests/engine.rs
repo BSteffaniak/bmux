@@ -166,6 +166,16 @@ fn typed_arrays_and_buffers() {
 }
 
 #[test]
+fn weak_references() {
+    check("const o = {}; new WeakRef(o).deref() === o", "true");
+    check(
+        "const r = new FinalizationRegistry(() => {}); const t = {}; \
+         r.register(t, 1, t); [r.unregister(t), r.unregister(t)].join()",
+        "true,false",
+    );
+}
+
+#[test]
 fn limits() {
     let mut rt = Runtime::new(RuntimeOptions {
         max_steps: Some(10_000),

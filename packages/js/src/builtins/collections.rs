@@ -525,7 +525,7 @@ fn set_values(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) ->
 }
 
 /// `CanBeHeldWeakly`.
-fn can_be_held_weakly(rt: &Runtime, v: &Value) -> bool {
+pub(super) fn can_be_held_weakly(rt: &Runtime, v: &Value) -> bool {
     match v {
         Value::Object(_) => true,
         Value::Symbol(s) => !rt.atoms.is_registered(*s),

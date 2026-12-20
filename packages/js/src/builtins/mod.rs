@@ -18,6 +18,7 @@ mod regexp;
 mod string;
 mod symbol;
 pub mod typed_array;
+mod weakref;
 
 use crate::atoms::names;
 use crate::object::NativeFnPtr;
@@ -85,6 +86,7 @@ pub fn install(rt: &mut Runtime) {
     regexp::install(rt);
     buffer::install(rt);
     typed_array::install(rt);
+    weakref::install(rt);
 }
 
 /// Throws a `TypeError` naming the method when `this` has the wrong type.

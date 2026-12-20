@@ -10,6 +10,7 @@ pub(crate) mod builtins;
 pub mod bytecode;
 pub mod compiler;
 pub mod heap;
+pub mod host;
 pub mod lexer;
 pub mod math;
 pub mod module;

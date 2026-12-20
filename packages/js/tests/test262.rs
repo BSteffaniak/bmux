@@ -7,7 +7,11 @@
 //! cargo test -p bmux_js --test test262 -- --update-baseline  # record passing tests
 //! cargo test -p bmux_js --test test262 -- --filter built-ins/JSON --verbose
 //! cargo test -p bmux_js --test test262 -- --parse-only       # syntax / early errors only
+//! BMUX_JS_GC_STRESS=16384 cargo test -p bmux_js --release --test test262 -- --all
 //! ```
+//!
+//! `BMUX_JS_GC_STRESS=<bytes>` collects after every that many allocated bytes, which turns
+//! missing GC roots into failures.
 //!
 //! The run fails when a test listed in `tests/test262-baseline.txt` no longer passes, so the
 //! baseline only ever lists tests that really pass.
@@ -237,6 +241,12 @@ fn run_engine(src: &str, meta: &Meta, strict: bool, harness: &Harness, path: &st
         max_heap_bytes: Some(512 * 1024 * 1024),
         ..RuntimeOptions::default()
     });
+    if let Some(bytes) = std::env::var("BMUX_JS_GC_STRESS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        rt.set_gc_interval(Some(bytes));
+    }
     rt.install_test262_host();
     if !raw {
         let mut prelude = harness.include("assert.js");

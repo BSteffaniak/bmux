@@ -14,7 +14,7 @@ third-party engine crates. It is being built to replace QuickJS behind `bmux_htm
 | VM | `runtime::interp` | Register machine with an explicit frame stack (JS-to-JS calls do not recurse on the Rust stack), exception tables with `finally` routing, generators and async functions as suspended frames, a microtask job queue, inline caches keyed on hidden-class shapes. |
 | Heap | `heap`, `object`, `shape` | Precise mark-sweep arena with explicit roots; collection only at interpreter safe points so native code may hold handles; ephemeron handling for `WeakMap`. Objects use shared shapes (hidden classes) and switch to dictionary mode after deletes or many properties; dense / sparse element storage. |
 | Strings | `string` | Immutable UTF-16 with lazy rope concatenation (flattened on first read; iterative flatten and drop). |
-| Builtins | `builtins` | Object, Function, Array, String, Number, Boolean, Symbol, BigInt (owned arbitrary precision), Error types, Math, JSON, Map / Set / WeakMap / WeakSet, Promise (all combinators), iterators, generators, Reflect, Proxy, Date (injectable clock and time zone offset), RegExp, `eval`, URI functions, `ArrayBuffer` (resizable, `transfer`), `SharedArrayBuffer` (growable, single-threaded), the eleven typed arrays as integer-indexed exotic objects, `DataView`, `Atomics`. |
+| Builtins | `builtins` | Object, Function, Array, String, Number, Boolean, Symbol, BigInt (owned arbitrary precision), Error types, Math, JSON, Map / Set / WeakMap / WeakSet, Promise (all combinators), iterators, generators, Reflect, Proxy, Date (injectable clock and time zone offset), RegExp, `eval`, URI functions, `ArrayBuffer` (resizable, `transfer`), `SharedArrayBuffer` (growable, single-threaded), the eleven typed arrays as integer-indexed exotic objects, `DataView`, `Atomics`, `WeakRef` and `FinalizationRegistry` (weakly traced; cleanup callbacks run as jobs after a collection). |
 | RegExp | `regexp` | Owned backtracking matcher following the spec's continuation semantics: flags `dgimsuyv`, named groups, lookbehind, back references, Unicode property escapes (general categories, scripts, script extensions, binary properties), `v`-mode set operations and `\q{}` strings, Annex B syntax in non-Unicode mode. |
 | Modules | `runtime::module` | Host loader callback, linking with cycles, live bindings, namespace objects, `import.meta`, dynamic `import()`, top-level await (the host job queue is drained while a module body is pending). |
 
@@ -39,28 +39,15 @@ let v = rt.eval_script("add(1, 2)", "main.js")?;
 rt.run_jobs()?;                            // drain promise jobs
 ```
 
-`Runtime::call_function`, `construct`, `get` / `set` / `define_own_property`, `persist` (keep a
-value alive across calls), `set_module_loader` + `eval_module`, `enqueue_callback` (host jobs),
-`interrupt_handle` and `collect_garbage` cover what a `JsRuntime` trait for `bmux_web_api` needs.
-Values returned to the host stay rooted until the next top-level entry point; use `persist` for
-longer-lived references.
-
-## Unicode data
-
-`src/unicode/tables.rs` is generated from Unicode Character Database 17.0.0 by
-`tools/generate_unicode.rs`. The raw files are not vendored; `tools/ucd-SHA256SUMS` pins
-their digests. To regenerate:
-
-```sh
-mkdir ucd && cd ucd
-for f in extracted/DerivedGeneralCategory.txt Scripts.txt ScriptExtensions.txt \
-         PropertyValueAliases.txt PropertyAliases.txt PropList.txt CaseFolding.txt \
-         UnicodeData.txt SpecialCasing.txt DerivedCoreProperties.txt emoji/emoji-data.txt; do
-  curl -sfO "https://www.unicode.org/Public/17.0.0/ucd/$f"
-done
-sha256sum -c ../packages/js/tools/ucd-SHA256SUMS
-cd .. && BMUX_JS_UCD_DIR=$PWD/ucd cargo test -p bmux_js --test generate_unicode -- --ignored
-```
+`Runtime::call_function`, `construct`, `get` / `set` / `define_own_property`, `persist`,
+`set_module_loader` + `eval_module`, `enqueue_callback` (host jobs) and `collect_garbage` are
+the basic host surface. The `host` module adds what an embedding layer such as
+`bmux_web_api`'s `BmuxJsEngine` needs: a `RootTable` whose `Rooted` handles keep values alive
+while Rust holds them (closures, host data structures), host constructors that see
+`new.target`, property definition from flags, promise capabilities and states, typed array
+bytes, a turn deadline (`set_deadline` / `deadline_handle`), and `set_gc_interval` for GC
+stress runs. Values returned to the host otherwise stay rooted only until the next top-level
+entry point.
 
 ## test262
 
@@ -83,7 +70,9 @@ The runner handles `includes`, `flags` (`onlyStrict`, `noStrict`, `raw`, `module
 and `negative` metadata, and fails when a test listed in the committed baseline stops
 passing. `--update-baseline` rewrites the baseline and summary from a full run. A plain
 `cargo test` runs a deterministic 1-in-16 sample against the baseline; pass `--all` (or set
-`BMUX_JS_TEST262_ALL=1`) for the full suite, ideally with `--release` (about 8 minutes).
+`BMUX_JS_TEST262_ALL=1`) for the full suite, ideally with `--release` (about 8 minutes). `BMUX_JS_GC_STRESS=16384` collects after every
+16 KiB allocated, which turns a missing GC root into a failing test (the full suite passes
+under it).
 
 ## Conformance
 
@@ -101,16 +90,16 @@ built-ins/Date                                   591 / 603      98.0%
 built-ins/Error                                   45 / 45      100.0%
 built-ins/Function                               473 / 496      95.4%
 built-ins/JSON                                   142 / 143      99.3%
-built-ins/Map                                    172 / 173      99.4%
+built-ins/Map                                    173 / 173     100.0%
 built-ins/Math                                   312 / 312     100.0%
 built-ins/NativeErrors                            88 / 88      100.0%
 built-ins/Number                                 338 / 339      99.7%
-built-ins/Object                                3407 / 3410     99.9%
+built-ins/Object                                3409 / 3410    100.0%
 built-ins/Promise                                631 / 631     100.0%
 built-ins/Proxy                                  274 / 274     100.0%
 built-ins/Reflect                                153 / 153     100.0%
 built-ins/RegExp                                1633 / 1706     95.7%
-built-ins/Set                                    196 / 197      99.5%
+built-ins/Set                                    197 / 197     100.0%
 built-ins/SharedArrayBuffer                      104 / 104     100.0%
 built-ins/String                                1205 / 1233     97.7%
 built-ins/Symbol                                  77 / 77      100.0%
@@ -146,7 +135,7 @@ language/statementList                            20 / 20      100.0%
 language/statements                             3701 / 3737     99.0%
 language/types                                   111 / 111     100.0%
 language/white-space                              48 / 48      100.0%
-TOTAL                                          27023 / 27436    98.5%
+TOTAL                                          27027 / 27436    98.5%
 ```
 
 Known gaps (failing categories):

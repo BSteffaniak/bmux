@@ -56,6 +56,11 @@ pub struct Heap {
     pub gc_threshold: usize,
     /// Collections performed.
     pub collections: u64,
+    /// `(cleanup callback, held value)` for registrations whose target was collected.
+    pub finalized: Vec<(Value, Value)>,
+    /// A fixed collection interval in allocated bytes (GC stress testing); `None` adapts to
+    /// the live size.
+    pub gc_interval: Option<usize>,
 }
 
 impl Default for Heap {
@@ -97,6 +102,8 @@ impl Heap {
             marks: Vec::new(),
             free: Vec::new(),
             worklist: Vec::new(),
+            finalized: Vec::new(),
+            gc_interval: None,
             bytes: 0,
             allocated_since_gc: 0,
             gc_threshold: 8 * 1024 * 1024,
@@ -396,8 +403,15 @@ impl Heap {
                             }
                         }
                     }
+                    ObjectKind::FinalizationRegistry(r) => {
+                        Self::push_value(refs, &r.cleanup);
+                        for (_, held, _) in &r.cells {
+                            Self::push_value(refs, held);
+                        }
+                    }
                     // Weak collections are traced as ephemerons in `finish_collection`.
-                    ObjectKind::WeakMap(_)
+                    ObjectKind::WeakRef(_)
+                    | ObjectKind::WeakMap(_)
                     | ObjectKind::WeakSet(_)
                     | ObjectKind::Ordinary
                     | ObjectKind::Array { .. }
@@ -428,6 +442,64 @@ impl Heap {
                 self.mark(r);
             }
         }
+    }
+
+    /// Clears weak references to unmarked objects and collects finalization callbacks.
+    fn clear_weak(&mut self) {
+        let marks = std::mem::take(&mut self.marks);
+        for (i, c) in self.cells.iter_mut().enumerate() {
+            if !marks[i] {
+                continue;
+            }
+            let dead_ref = |v: &Value| matches!(v, Value::Object(g) if !marks[g.0 as usize]);
+            if let Cell::Object(Object {
+                kind: ObjectKind::WeakRef(target),
+                ..
+            }) = c
+            {
+                if dead_ref(target) {
+                    *target = Value::Undefined;
+                }
+                continue;
+            }
+            if let Cell::Object(Object {
+                kind: ObjectKind::FinalizationRegistry(r),
+                ..
+            }) = c
+            {
+                let cleanup = r.cleanup.clone();
+                let mut kept = Vec::with_capacity(r.cells.len());
+                for (target, held, mut token) in std::mem::take(&mut r.cells) {
+                    if dead_ref(&target) {
+                        self.finalized.push((cleanup.clone(), held));
+                        continue;
+                    }
+                    if dead_ref(&token) {
+                        token = Value::Undefined;
+                    }
+                    kept.push((target, held, token));
+                }
+                r.cells = kept;
+                continue;
+            }
+            if let Cell::Object(Object {
+                kind: ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m),
+                ..
+            }) = c
+            {
+                let dead: Vec<Value> = m
+                    .entries
+                    .iter()
+                    .flatten()
+                    .filter(|(k, _)| matches!(k, Value::Object(g) if !marks[g.0 as usize]))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for k in dead {
+                    m.delete(&k);
+                }
+            }
+        }
+        self.marks = marks;
     }
 
     /// Finishes a collection after all roots were marked: ephemerons, weak clearing and sweep.
@@ -464,30 +536,7 @@ impl Heap {
             }
             self.trace();
         }
-        // Clear dead weak entries.
-        let marks = std::mem::take(&mut self.marks);
-        for (i, c) in self.cells.iter_mut().enumerate() {
-            if !marks[i] {
-                continue;
-            }
-            if let Cell::Object(Object {
-                kind: ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m),
-                ..
-            }) = c
-            {
-                let dead: Vec<Value> = m
-                    .entries
-                    .iter()
-                    .flatten()
-                    .filter(|(k, _)| matches!(k, Value::Object(g) if !marks[g.0 as usize]))
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for k in dead {
-                    m.delete(&k);
-                }
-            }
-        }
-        self.marks = marks;
+        self.clear_weak();
         // Sweep.
         let mut freed = 0;
         let mut live_bytes = 0;
@@ -507,7 +556,9 @@ impl Heap {
         }
         self.bytes = live_bytes;
         self.allocated_since_gc = 0;
-        self.gc_threshold = (live_bytes * 2).max(8 * 1024 * 1024);
+        self.gc_threshold = self
+            .gc_interval
+            .unwrap_or_else(|| (live_bytes * 2).max(8 * 1024 * 1024));
         self.collections += 1;
         freed
     }

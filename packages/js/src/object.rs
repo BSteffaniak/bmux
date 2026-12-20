@@ -101,6 +101,8 @@ pub enum NativeImpl {
     Builtin(NativeFnPtr),
     /// A host closure.
     Host(HostFn),
+    /// A host constructor closure (sees `new.target`).
+    HostCtor(crate::host::HostConstructor),
 }
 
 impl std::fmt::Debug for NativeImpl {
@@ -108,6 +110,7 @@ impl std::fmt::Debug for NativeImpl {
         match self {
             Self::Builtin(_) => f.write_str("Builtin"),
             Self::Host(_) => f.write_str("Host"),
+            Self::HostCtor(_) => f.write_str("HostCtor"),
         }
     }
 }
@@ -441,6 +444,15 @@ pub struct ForInData {
     pub loaded: bool,
 }
 
+/// A `FinalizationRegistry`'s cleanup callback and registered cells.
+#[derive(Debug, Clone, Default)]
+pub struct RegistryData {
+    /// The cleanup callback (traced strongly).
+    pub cleanup: Value,
+    /// `(target, held value, unregister token)`: targets and tokens are traced weakly.
+    pub cells: Vec<(Value, Value, Value)>,
+}
+
 /// `ArrayBuffer` / `SharedArrayBuffer` storage.
 #[derive(Debug, Clone, Default)]
 pub struct BufferData {
@@ -595,6 +607,10 @@ pub enum ObjectKind {
     WeakMap(Box<MapData>),
     /// A `WeakSet`.
     WeakSet(Box<MapData>),
+    /// A `WeakRef` (the target is traced weakly; undefined once collected).
+    WeakRef(Value),
+    /// A `FinalizationRegistry`.
+    FinalizationRegistry(Box<RegistryData>),
     /// A Promise.
     Promise(Box<PromiseData>),
     /// A Proxy.
@@ -911,6 +927,15 @@ impl Object {
     }
 
     /// Fast path: writes an existing dense element or appends; returns false when not possible.
+    /// Element slots in use (dense length or sparse entries), for heap accounting.
+    #[must_use]
+    pub fn element_slots(&self) -> usize {
+        match &self.elements {
+            Elements::Dense(v) => v.len(),
+            Elements::Sparse(m) => m.len() * 4,
+        }
+    }
+
     pub fn try_put_dense(&mut self, i: u32, v: &Value) -> bool {
         if let Elements::Dense(vec) = &mut self.elements {
             let idx = i as usize;

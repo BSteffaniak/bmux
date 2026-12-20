@@ -857,6 +857,7 @@ fn push(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         if let ObjectKind::Array { length, .. } = &mut o.kind {
             *length = n;
         }
+        rt.heap.note_growth(args.len() * 16);
         return Ok(Value::from(n));
     }
     let (o, len) = this_obj(rt, this)?;
