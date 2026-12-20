@@ -5,6 +5,10 @@ styled document (`bmux_css` computed values) into a fragment tree in f32 CSS px,
 to a terminal cell grid for painting. No third-party runtime dependencies; layout is sans-IO
 and deterministic.
 
+The grid, flex, block alignment, float avoidance and absolute positioning steps follow the
+specs as Taffy (MIT) implements them, so results match Chrome on Taffy's fixtures; the code
+is written for this engine (no Taffy dependency).
+
 ## Pipeline
 
 1. **Input** (`input`): hosts implement `LayoutSource` (root, node data, children). Elements
