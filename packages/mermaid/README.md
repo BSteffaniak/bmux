@@ -30,8 +30,8 @@ source ─▶ source::preprocess ─▶ diagrams::<type>::parse ─▶ AST (Diag
   `diagrams::common`.
 - **Layout** (`layout`) turns an AST into a backend-neutral `Scene`, with float
   coordinates in either pixels or terminal cells:
-  - Flowchart, class, state and ER diagrams use `layout::graph` on top of a layered
-    (Sugiyama) layout in `layout::sugiyama`:
+  - Flowchart, class, state, ER, requirement and C4 diagrams use `layout::graph` on
+    top of a layered (Sugiyama) layout in `layout::sugiyama`:
     - DFS cycle breaking.
     - Network-simplex layer assignment, seeded by longest path and run per connected
       component.
@@ -48,11 +48,13 @@ source ─▶ source::preprocess ─▶ diagrams::<type>::parse ─▶ AST (Diag
     - Subgraphs with their own `direction` are laid out recursively when no edge
       crosses their boundary, as Mermaid specifies.
   - Sequence, timeline and journey diagrams use linear layouts. Gantt uses a time
-    axis. Pie, quadrant and XY are chart layouts. Mindmap uses a balanced two-sided
-    tree, and gitGraph uses lanes.
+    axis. Pie, quadrant, XY, radar and sankey are chart layouts. Mindmap uses a
+    balanced two-sided tree, gitGraph uses lanes, block, packet, kanban and
+    architecture use grids, and treemap is squarified.
   - All text is measured through `text::TextMeasurer`. `CellMeasurer` counts terminal
     columns, wide-character aware. `HeuristicFontMeasurer` approximates a 16 px
-    sans-serif. Callers can supply real font metrics.
+    sans-serif, and `MonospaceMeasurer` measures a monospace font by its advance.
+    Callers can supply real font metrics.
 - **Rendering** (`render`):
   - `render::svg::render_svg` writes self-contained SVG: inline colours, explicit
     arrowhead shapes instead of `<marker>`s, `<text>` / `<tspan>` with no
@@ -76,21 +78,29 @@ source ─▶ source::preprocess ─▶ diagrams::<type>::parse ─▶ AST (Diag
 | Class | `classDiagram`, `classDiagram-v2` | 27 |
 | State | `stateDiagram`, `stateDiagram-v2` | 21 |
 | Entity relationship | `erDiagram` | 13 |
-| Gantt | `gantt` | 16 |
+| Gantt | `gantt` | 18 |
 | Pie | `pie` | 5 |
 | Mindmap | `mindmap` | 14 |
-| Timeline | `timeline` | 7 |
+| Timeline | `timeline` | 9 |
 | Git graph | `gitGraph` | 16 |
 | User journey | `journey` | 3 |
 | Quadrant chart | `quadrantChart` | 5 |
 | XY chart | `xychart-beta`, `xychart` | 6 |
+| Requirement | `requirementDiagram` | 7 |
+| C4 | `C4Context`, `C4Container`, `C4Component`, `C4Dynamic`, `C4Deployment` | 6 |
+| Sankey | `sankey-beta`, `sankey` | 6 |
+| Block | `block-beta`, `block` | 16 |
+| Packet | `packet-beta`, `packet` | 5 |
+| Kanban | `kanban` | 5 |
+| Architecture | `architecture-beta`, `architecture` | 7 |
+| Radar | `radar-beta`, `radar` | 5 |
+| Treemap | `treemap-beta`, `treemap` | 7 |
 
-There are also 40 invalid-input fixtures. Every valid fixture parses, lays out and
+There are also 58 invalid-input fixtures. Every valid fixture parses, lays out and
 renders, and has committed cell and SVG snapshots. No fixture is marked
 expected-pass while failing.
 
-Recognised but not supported yet: requirement, C4, sankey, block, packet, kanban,
-architecture, radar, treemap and ZenUML. They return a clear "not supported yet"
+ZenUML is recognised but not supported: it returns a clear "not supported yet"
 `ParseError`.
 
 ### Coverage
@@ -155,6 +165,46 @@ architecture, radar, treemap and ZenUML. They return a clear "not supported yet"
   - LR / TB / BT orientation.
   - The `showBranches`, `showCommitLabel`, `mainBranchName`, `mainBranchOrder` and
     `parallelCommits` options.
+- **Requirement:**
+  - All six requirement kinds with `id`, `text`, `risk` and `verifymethod`;
+    `element` with `type` and `docRef`.
+  - The seven relationships (`contains`, `copies`, `derives`, `satisfies`,
+    `verifies`, `refines`, `traces`) in both arrow forms.
+  - Quoted and markdown names, `direction`, `classDef` / `class` / `style` / `:::`.
+  - Boxes show `<<Kind>>`, the name and the fields; edges are labelled
+    `<<relation>>`.
+- **C4:**
+  - Context, Container, Component, Dynamic and Deployment diagrams with `title`.
+  - Person, System, SystemDb, SystemQueue, Container\*, Component\* (and `_Ext`).
+  - Every boundary and deployment-node form, nested, drawn as clusters.
+  - `Rel`, `BiRel`, the directional and `Rel_Back` / `*_Neighbor` forms, and
+    `RelIndex`; numbered labels in C4Dynamic.
+  - Positional and named (`$descr`, `$techn`, `$sprite`, `$tags`, `$link`)
+    arguments; `UpdateElementStyle` / `UpdateRelStyle` colours.
+- **Sankey:** RFC 4180 CSV rows (quotes, doubled quotes, commas in quotes, blank
+  lines); `showValues`, `prefix` / `suffix`, `linkColor`, `nodeAlignment` (d3-sankey's
+  justify / center / left / right), width and height. Links are bands in SVG and
+  value-labelled edges in cells.
+- **Block:**
+  - `columns N` / `auto`, several blocks per line, every flowchart shape, widths
+    (`id:3`), `space` / `space:N`, nested `block:id:N … end` with their own columns.
+  - Block arrows `id<["label"]>(right|left|up|down|x|y)`.
+  - Edges with labels and every flowchart line and arrowhead; `classDef` / `class`
+    / `style`.
+- **Packet:** `start-end`, single-bit and relative `+count` fields, `title`;
+  `bitsPerRow`, `rowHeight`, `bitWidth`, `showBits`. Gaps and overlaps are errors
+  worded like Mermaid's; fields wrap across rows.
+- **Kanban:** columns and indented cards with `@{ ticket, assigned, priority }`
+  metadata (single- or multi-line), and `ticketBaseUrl` links.
+- **Architecture:** `group` / `service` / `junction` (nested with `in`), icons as
+  labels, edges between named ports with arrowheads, `{group}` endpoints and
+  labels. Nodes are placed on a grid from the edges' port sides.
+- **Radar:** `axis` and `curve` (list and keyed forms), `max`, `min`, `ticks`,
+  `graticule circle|polygon`, `showLegend`, and the radar config and theme values.
+  Cells draw a legend and a bar row per axis and curve.
+- **Treemap:** indentation hierarchies of sections and valued leaves, `:::class` with
+  `classDef`, `valueFormat` (a d3-format subset), `showValues`, `padding`. A
+  squarified layout, tiled without gaps in cells.
 
 ### Known gaps
 
@@ -171,6 +221,18 @@ architecture, radar, treemap and ZenUML. They return a clear "not supported yet"
 - XY chart: chart width and height config is ignored. In cells the y-axis title is
   stacked words.
 - Graph layout: in cells, nodes narrower than their port count share ports.
+- Requirement: markdown inside field values is shown as plain text.
+- C4: `Rel_L` / `Rel_R` do not force left / right placement, `$offsetX` /
+  `$offsetY` are ignored, and the layout is layered rather than Mermaid's row grid
+  (`UpdateLayoutConfig` is recorded only).
+- Sankey: `linkColor: gradient` is a blend of the two node colours (the SVG has no
+  gradient definitions).
+- Block: edges are not routed around blocks in between, and group titles sit on the
+  border in cells.
+- Architecture: a node pushed past an occupied grid cell can leave its edge
+  crossing the node in between.
+- Radar: curves are straight polygons (`curveTension` is ignored).
+- Treemap: no interaction, and the cell height is a heuristic from the leaf count.
 - `themeCSS`, `securityLevel: loose` callbacks and other script- or CSS-injecting
   options are intentionally ignored.
 
