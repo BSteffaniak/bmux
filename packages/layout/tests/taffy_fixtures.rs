@@ -106,6 +106,8 @@ fn css_for(node: &XmlNode, root: bool) -> String {
     if root {
         css.push_str("font-size:10px;line-height:1;");
     }
+    // The fixture root is absolutely positioned by the base stylesheet (`body > *`).
+    let root_css = if root { "position:absolute;" } else { "" };
     for (key, value) in &node.attrs {
         if IGNORED.contains(&key.as_str()) {
             continue;
@@ -114,8 +116,12 @@ fn css_for(node: &XmlNode, root: bool) -> String {
             "border-top" | "border-right" | "border-bottom" | "border-left" => format!("{key}-width"),
             other => other.to_string(),
         };
+        if root && property == "position" {
+            continue;
+        }
         let _ = write!(css, "{property}:{value};");
     }
+    css.push_str(root_css);
     css
 }
 

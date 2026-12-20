@@ -294,11 +294,11 @@ impl Engine<'_> {
         let tree = self.tree;
         let b = tree.get(id);
         let value = match b.kind {
-            BoxKind::Block | BoxKind::Cell | BoxKind::Caption | BoxKind::Grid | BoxKind::Table => {
+            BoxKind::Block | BoxKind::Cell | BoxKind::Caption | BoxKind::Table => {
                 block::intrinsic_block(self, id, constraint)
             }
             BoxKind::Replaced(_) => replaced::intrinsic_replaced(self, id, constraint),
-            BoxKind::Flex => {
+            BoxKind::Flex | BoxKind::Grid => {
                 let space = match constraint {
                     Constraint::Min => AvailableSpace::MinContent,
                     Constraint::Max => AvailableSpace::MaxContent,
