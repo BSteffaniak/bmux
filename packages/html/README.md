@@ -82,6 +82,12 @@ engine crates, with no third-party engine code (`src/native/`):
   cascaded values with proportional font metrics (`LayoutEngine::node_rect_px`),
   built lazily when scripts ask: unsnapped CSS px as a browser reports them,
   not the cell grid that is painted. Cell hit tests use fragment hit testing.
+* **Incremental relayout.** Restyled elements (`Styles::take_changes`), changed
+  generated text, and `bmux_dom`'s layout dirty bits (text nodes whose data changed,
+  elements whose attributes changed) update the box tree in place with
+  `LayoutTree::update_style`, `update_text` and `mark_dirty`, so only the changed
+  boxes and their ancestors lay out again; `bmux_dom::Dom::structure_version`
+  tells structural changes apart, which rebuild the box tree.
 * **Input.** `Document::dispatch` is shared by every backend (hit testing,
   default actions, focus, text editing, script listeners through
   `bmux_web_api`); the native page also mirrors focus and hover into
@@ -122,9 +128,11 @@ relayouts are 1.3–1.6× Blitz.
 
 ### Known gaps
 
-* Any DOM change rebuilds the box tree (styles restyle incrementally, but
-  `LayoutTree::update_style` / `update_text` are not used yet), so scripted
-  pages relay out fully after each mutation.
+* Structural changes (nodes inserted or removed, shadow roots, slot assignment,
+  generated content appearing, replaced sizes, attributes that shape boxes such as
+  `colspan` or `open`) rebuild the whole box tree: `bmux_layout` has no subtree
+  rebuild yet. Within one block formatting context, in-flow blocks relay out
+  together (`bmux_layout` caches formatting context roots only).
 * Shadow trees lay out through flat-tree children, but `bmux_css` does not
   match shadow selectors, and scripts cannot attach shadow roots (the `Dom`
   seam has none).

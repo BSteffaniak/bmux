@@ -401,6 +401,9 @@ impl NodeFlags {
     pub const CHILDREN_CHANGED_PENDING: Self = Self(1 << 6);
     /// This element and every later element sibling are style dirty (subtree included).
     pub const LATER_SIBLINGS_DIRTY: Self = Self(1 << 7);
+    /// An attribute of this (connected) element changed since the last layout (set with
+    /// `LAYOUT_DIRTY`, so layout can tell attribute changes from child changes).
+    pub const ATTRIBUTES_DIRTY: Self = Self(1 << 8);
 
     /// Whether every bit of `other` is set.
     #[must_use]

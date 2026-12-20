@@ -154,6 +154,20 @@ pub struct Styles {
     pub generated: BTreeMap<u64, String>,
     /// Bumped whenever a prepared style changes.
     pub generation: u64,
+    /// What changed since the box tree last took it ([`Styles::take_changes`]).
+    changes: StyleChanges,
+}
+
+/// Prepared-style changes for incremental relayout.
+#[derive(Debug, Clone, Default)]
+pub struct StyleChanges {
+    /// Elements (id bits) whose prepared styles were replaced.
+    pub restyled: Vec<u64>,
+    /// Generated text keys whose text changed.
+    pub texts: Vec<u64>,
+    /// Elements gained or lost a prepared style, or generated content appeared or
+    /// disappeared: the box tree's shape may differ.
+    pub structural: bool,
 }
 
 impl std::fmt::Debug for Styles {
@@ -218,7 +232,13 @@ impl Styles {
             nodes: BTreeMap::new(),
             generated: BTreeMap::new(),
             generation: 0,
+            changes: StyleChanges::default(),
         }
+    }
+
+    /// Take the changes recorded since the last call.
+    pub fn take_changes(&mut self) -> StyleChanges {
+        std::mem::take(&mut self.changes)
     }
 
     /// The prepared style of an element.
@@ -271,6 +291,7 @@ impl Styles {
         let document = dom.document();
         let Some(root) = dom.document_element(document) else {
             let changed = !self.nodes.is_empty();
+            self.changes.structural |= changed;
             self.nodes.clear();
             self.generated.clear();
             return changed;
@@ -422,6 +443,11 @@ impl Styles {
                 } else {
                     None
                 };
+                if self.nodes.contains_key(&bits) {
+                    self.changes.restyled.push(bits);
+                } else {
+                    self.changes.structural = true;
+                }
                 self.nodes.insert(
                     bits,
                     NodeStyle {
@@ -456,6 +482,7 @@ impl Styles {
             seen.sort_unstable();
             self.nodes
                 .retain(|bits, _| seen.binary_search(bits).is_ok());
+            self.changes.structural = true;
             changed = true;
         }
         if changed {
@@ -492,13 +519,26 @@ impl Styles {
         for (kind, text) in texts {
             let key = generated_key(element, kind);
             match text {
-                Some(text) => {
-                    if self.generated.get(&key) != Some(&text) {
+                Some(text) => match self.generated.get(&key) {
+                    Some(old) if *old == text => {}
+                    old => {
+                        // Empty text generates no box, so a change to or from it is
+                        // structural.
+                        if old.is_none_or(String::is_empty) || text.is_empty() {
+                            self.changes.structural = true;
+                        } else {
+                            self.changes.texts.push(key);
+                        }
                         self.generated.insert(key, text);
                         changed = true;
                     }
+                },
+                None => {
+                    if self.generated.remove(&key).is_some() {
+                        self.changes.structural = true;
+                        changed = true;
+                    }
                 }
-                None => changed |= self.generated.remove(&key).is_some(),
             }
         }
         changed

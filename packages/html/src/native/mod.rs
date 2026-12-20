@@ -26,20 +26,20 @@ use std::time::Duration;
 
 use bmux_css::properties::ComputedValues;
 use bmux_dom::NodeId as Id;
-use bmux_layout::LayoutTree;
 use bmux_layout::geom::{AvailableSpace, Point, Size};
 use bmux_layout::input::{NodeKey, ReplacedContent};
 use bmux_layout::snap::CellSize;
 use bmux_layout::text::{FontMetrics, TextMeasurer, TextSegment};
 use bmux_layout::text_engine::TextEngineMeasurer;
 use bmux_layout::tree::FragmentTree;
+use bmux_layout::{LayoutTree, StyleChange};
 use bmux_text::font::MonospaceFont;
 
 pub use self::dom::NativeDom;
 use self::dom::ext;
 use self::images::{Images, Loaded};
 use self::parse::PausingParser;
-use self::style::Styles;
+use self::style::{Generated, Styles, generated_key};
 use crate::assets::AssetLoader;
 use crate::models::{
     CellPoint, CellRect, ComputedStyle, Dirty, ErrorKind, HtmlError, IslandId, LayoutSnapshot,
@@ -78,6 +78,10 @@ pub struct NativePage {
     boxes: Option<LayoutTree>,
     /// The DOM version and style generation the box tree was built from.
     built: Option<(u64, u64)>,
+    /// The DOM structure version and cell size the box tree's shape was built from.
+    built_structure: Option<(u64, CellSize)>,
+    /// How many times the box tree was built from scratch.
+    rebuilds: u64,
     laid: Option<Laid>,
     /// What the latest layout showed: DOM version, style generation, image loads, viewport.
     laid_key: Option<(u64, u64, u64, Viewport)>,
@@ -117,6 +121,8 @@ impl NativePage {
             hidden: hidden_style(),
             boxes: None,
             built: None,
+            built_structure: None,
+            rebuilds: 0,
             laid: None,
             laid_key: None,
             viewport: Viewport::new(80, 24),
@@ -255,6 +261,132 @@ impl NativePage {
         self.native.dom.version()
     }
 
+    /// Bring the box tree up to date: style, text and attribute changes update the boxes in
+    /// place (relayout then redoes only the invalidated boxes and their ancestors); a change
+    /// to the tree's shape, generated content or replaced sizes rebuilds it.
+    fn update_boxes(&mut self, cell: CellSize) {
+        let changes = self.styles.take_changes();
+        let previous = std::mem::take(&mut self.replaced);
+        self.prepare_replaced(cell);
+        let structure = (self.native.dom.structure_version(), cell);
+        let incremental = self.boxes.is_some()
+            && self.built_structure == Some(structure)
+            && !changes.structural
+            && previous == self.replaced
+            && self.apply_changes(&changes);
+        if !incremental {
+            let source = source::Source {
+                dom: &self.native.dom,
+                styles: &self.styles,
+                replaced: &self.replaced,
+                hidden: &self.hidden,
+                geometry: false,
+            };
+            match self.boxes.as_mut() {
+                Some(boxes) => boxes.rebuild(&source),
+                None => self.boxes = Some(LayoutTree::new(&source)),
+            }
+            self.rebuilds += 1;
+        }
+        self.built_structure = Some(structure);
+    }
+
+    /// Apply style, generated text and DOM text / attribute changes to the box tree in
+    /// place. Returns `false` when a change needs a rebuild.
+    fn apply_changes(&mut self, changes: &style::StyleChanges) -> bool {
+        let Some(boxes) = self.boxes.as_mut() else {
+            return false;
+        };
+        let dom = &self.native.dom;
+        let has_boxes =
+            |boxes: &LayoutTree, key: u64| !boxes.box_tree().boxes_of(NodeKey(key)).is_empty();
+        for &bits in &changes.restyled {
+            let Some(entry) = self.styles.nodes.get(&bits) else {
+                return false;
+            };
+            let Some(id) = Id::from_bits(bits) else {
+                return false;
+            };
+            if !has_boxes(boxes, bits) {
+                // Inside a `display: none` subtree (no boxes before or after) nothing
+                // changes; an element that starts generating boxes changes shape.
+                if entry.layout.is_display_none() || !renders(dom, &self.styles, id) {
+                    continue;
+                }
+                return false;
+            }
+            if boxes.update_style(NodeKey(bits), &entry.layout) == StyleChange::Rebuild {
+                return false;
+            }
+            for (kind, style) in [
+                (Generated::Before, entry.before.as_ref()),
+                (Generated::After, entry.after.as_ref()),
+                (Generated::Marker, entry.marker.as_ref()),
+            ] {
+                let generated = generated_key(id, kind);
+                let present = has_boxes(boxes, generated);
+                match style {
+                    Some(style) if present => {
+                        if boxes.update_style(NodeKey(generated), style) == StyleChange::Rebuild {
+                            return false;
+                        }
+                    }
+                    Some(style) if !style.is_display_none() => return false,
+                    None if present => return false,
+                    _ => {}
+                }
+            }
+        }
+        for &key in &changes.texts {
+            let text = self.styles.generated.get(&key).map_or("", String::as_str);
+            if has_boxes(boxes, key) {
+                boxes.update_text(NodeKey(key), text);
+            }
+        }
+        let document = dom.document();
+        for node in dom.layout_dirty_nodes(document) {
+            match &dom.node(node).data {
+                bmux_dom::NodeData::Text(text) | bmux_dom::NodeData::CData(text) => {
+                    if has_boxes(boxes, node.to_bits()) {
+                        boxes.update_text(NodeKey(node.to_bits()), text);
+                    }
+                }
+                bmux_dom::NodeData::Element(_) => {
+                    let attributes = dom
+                        .dirty_flags(node)
+                        .contains(bmux_dom::NodeFlags::ATTRIBUTES_DIRTY);
+                    if attributes && box_shaping_element(dom, node) {
+                        return false;
+                    }
+                    boxes.mark_dirty(NodeKey(node.to_bits()));
+                }
+                _ => {}
+            }
+        }
+        !boxes.needs_rebuild()
+    }
+
+    /// Layout counters (boxes laid out, cache hits) since the last reset, and how many
+    /// times the box tree was built from scratch.
+    #[cfg(test)]
+    fn layout_stats(&self) -> (bmux_layout::LayoutStats, u64) {
+        (
+            self.boxes
+                .as_ref()
+                .map(LayoutTree::stats)
+                .unwrap_or_default(),
+            self.rebuilds,
+        )
+    }
+
+    /// Reset the layout counters.
+    #[cfg(test)]
+    const fn reset_layout_stats(&mut self) {
+        if let Some(boxes) = self.boxes.as_mut() {
+            boxes.reset_stats();
+        }
+    }
+
     /// Lay out (when anything changed) for `viewport`.
     fn relayout(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
         self.viewport = viewport;
@@ -265,15 +397,7 @@ impl NativePage {
         };
         let key = (self.version(), self.styles.generation);
         if self.built != Some(key) || self.boxes.is_none() {
-            self.prepare_replaced(cell);
-            let source = source::Source {
-                dom: &self.native.dom,
-                styles: &self.styles,
-                replaced: &self.replaced,
-                hidden: &self.hidden,
-                geometry: false,
-            };
-            self.boxes = Some(LayoutTree::new(&source));
+            self.update_boxes(cell);
             self.built = Some(key);
         }
         let Some(boxes) = self.boxes.as_mut() else {
@@ -404,6 +528,58 @@ impl NativePage {
         self.with_geometry(|tree| tree.bounding_client_rect(NodeKey(id.to_bits())))
             .flatten()
     }
+}
+
+/// Whether an element sits in the rendered tree (no `display: none` ancestor, not
+/// hidden by a closed `<details>` or a `<select>`).
+fn renders(dom: &bmux_dom::Dom, styles: &Styles, element: Id) -> bool {
+    let mut at = element;
+    while let Some(parent) = dom.flat_tree_parent(at).or_else(|| dom.parent(at)) {
+        if !dom.node(parent).is_element() {
+            return true;
+        }
+        let mut children = Vec::new();
+        source::box_children(dom, parent, &mut children);
+        if !children.contains(&at)
+            || styles
+                .get(parent)
+                .is_none_or(|entry| entry.layout.is_display_none())
+        {
+            return false;
+        }
+        at = parent;
+    }
+    true
+}
+
+/// Whether an attribute change of `element` can change the boxes it generates (table
+/// spans, disclosure state, replaced content and form controls, line breaks).
+fn box_shaping_element(dom: &bmux_dom::Dom, element: Id) -> bool {
+    dom.is_html_namespace(element)
+        && matches!(
+            dom.local_name(element),
+            Some(
+                "td" | "th"
+                    | "col"
+                    | "colgroup"
+                    | "details"
+                    | "select"
+                    | "option"
+                    | "optgroup"
+                    | "img"
+                    | "input"
+                    | "textarea"
+                    | "canvas"
+                    | "video"
+                    | "iframe"
+                    | "embed"
+                    | "object"
+                    | "meter"
+                    | "progress"
+                    | "br"
+            )
+        )
+        || dom.local_name(element) == Some("svg")
 }
 
 /// A text measurer that skips bidi analysis for text with no right-to-left characters
@@ -842,5 +1018,143 @@ struct IslandMap<'a>(&'a BTreeMap<IslandId, RasterImage>);
 impl bmux_paint::raster::IslandPixels for IslandMap<'_> {
     fn pixels(&self, island: IslandId, _: u32, _: u32) -> Option<RasterImage> {
         self.0.get(&island).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::models::PagePolicy;
+
+    fn page(source: &str) -> NativePage {
+        let assets = AssetLoader::new(None, PagePolicy::default(), Arc::new(crate::NoAssets))
+            .expect("loader");
+        NativePage::load(source, assets, false)
+    }
+
+    /// A long document: `count` sections of a heading and a paragraph, each section its own
+    /// block formatting context (`bmux_layout` caches formatting context roots; in-flow
+    /// blocks relay out with their formatting context).
+    fn long(count: usize) -> String {
+        let mut body = String::from(
+            "<style>section { display: flow-root } .on { font-weight: bold } \
+             .wide { padding-left: 4em }</style>",
+        );
+        for index in 0..count {
+            let _ = write!(
+                body,
+                "<section><h2 id=h{index}>Heading {index}</h2><p id=p{index}>Paragraph {index} \
+                 with <b>some</b> text that wraps across the line.</p></section>"
+            );
+        }
+        format!("<!DOCTYPE html><body>{body}</body>")
+    }
+
+    fn element(page: &NativePage, id: &str) -> NodeId {
+        page.element_by_id(id).expect(id)
+    }
+
+    fn text_child(page: &NativePage, node: NodeId) -> NodeId {
+        page.children(node)
+            .into_iter()
+            .find(|&child| page.kind(child) == Some(NodeKind::Text))
+            .expect("text")
+    }
+
+    #[test]
+    fn small_changes_relayout_a_bounded_part_of_the_document() {
+        let viewport = Viewport::new(80, 24);
+        let mut page = page(&long(300));
+        let first = page.layout(viewport).expect("layout");
+        let (full, rebuilds) = page.layout_stats();
+        assert_eq!(rebuilds, 1);
+        assert!(full.layouts >= 300, "{full:?}");
+
+        // Changing a paragraph's text relays out that paragraph and its ancestors only.
+        let p = element(&page, "p150");
+        let text = text_child(&page, p);
+        page.reset_layout_stats();
+        page.set_text_content(text, "Changed text").unwrap();
+        let snapshot = page.layout(viewport).expect("layout");
+        let (stats, rebuilds) = page.layout_stats();
+        assert_eq!(rebuilds, 1, "a text change keeps the box tree");
+        assert!(stats.layouts < full.layouts / 20, "{stats:?} of {full:?}");
+        assert!(snapshot.runs.iter().any(|run| run.text.contains("Changed")));
+
+        // A class change that restyles one element.
+        let h = element(&page, "h20");
+        page.reset_layout_stats();
+        page.set_attribute(h, "class", "on").unwrap();
+        let snapshot = page.layout(viewport).expect("layout");
+        let (stats, rebuilds) = page.layout_stats();
+        assert_eq!(rebuilds, 1, "a restyle keeps the box tree");
+        assert!(stats.layouts < full.layouts / 20, "{stats:?} of {full:?}");
+        assert!(
+            snapshot
+                .runs
+                .iter()
+                .any(|run| run.text.contains("Heading 20") && run.style.bold)
+        );
+
+        // A layout-affecting class change moves the paragraph's text.
+        page.reset_layout_stats();
+        page.set_attribute(p, "class", "wide").unwrap();
+        let snapshot = page.layout(viewport).expect("layout");
+        let (stats, rebuilds) = page.layout_stats();
+        assert_eq!(rebuilds, 1);
+        assert!(stats.layouts < full.layouts / 20, "{stats:?} of {full:?}");
+        let moved = snapshot
+            .runs
+            .iter()
+            .find(|run| run.text.contains("Changed"))
+            .expect("run");
+        assert_eq!(moved.origin.col, 4 * 2, "4em of 2-cell ems");
+
+        // Inserting an element rebuilds the box tree.
+        let section = page.parent(p).unwrap();
+        let extra = page.create_element("p");
+        page.insert_before(section, extra, None).unwrap();
+        let _ = page.layout(viewport).expect("layout");
+        assert_eq!(page.layout_stats().1, 2);
+        assert_eq!(first.cols, 80);
+    }
+
+    #[test]
+    fn incremental_layout_matches_a_fresh_layout() {
+        let viewport = Viewport::new(60, 20);
+        let source = long(20);
+        let mut changed = page(&source);
+        let _ = changed.layout(viewport).expect("layout");
+        let p = element(&changed, "p5");
+        let text = text_child(&changed, p);
+        changed
+            .set_text_content(
+                text,
+                "A much longer replacement text that wraps over several lines of the viewport",
+            )
+            .unwrap();
+        let h = element(&changed, "h7");
+        changed.set_attribute(h, "class", "wide on").unwrap();
+        let incremental = changed.layout(viewport).expect("layout");
+        assert_eq!(changed.layout_stats().1, 1);
+
+        let mut fresh = page(&source);
+        let p = element(&fresh, "p5");
+        let text = text_child(&fresh, p);
+        fresh
+            .set_text_content(
+                text,
+                "A much longer replacement text that wraps over several lines of the viewport",
+            )
+            .unwrap();
+        let h = element(&fresh, "h7");
+        fresh.set_attribute(h, "class", "wide on").unwrap();
+        let expected = fresh.layout(viewport).expect("layout");
+        assert_eq!(incremental.runs, expected.runs);
+        assert_eq!(incremental.boxes, expected.boxes);
+        assert_eq!(incremental.rows, expected.rows);
     }
 }

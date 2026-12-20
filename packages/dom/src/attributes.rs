@@ -424,7 +424,7 @@ impl Dom {
             if connected {
                 self.invalidations
                     .push(Invalidation::Attribute(element, name.local));
-                self.mark_layout_dirty(element);
+                self.mark_attributes_dirty(element);
             }
             return;
         }
@@ -502,7 +502,7 @@ impl Dom {
             self.record_attribute_state_change(element, &local, before);
         }
         if connected {
-            self.mark_layout_dirty(element);
+            self.mark_attributes_dirty(element);
         }
     }
 

@@ -54,6 +54,9 @@ pub struct Dom {
     document: NodeId,
     /// Incremented on every tree or attribute mutation (live collections compare it).
     version: u64,
+    /// Incremented when the tree's shape changes: a node is linked or unlinked, a shadow
+    /// root is attached, or slot assignments change (box trees compare it).
+    structure_version: u64,
     pub(crate) ranges: BTreeMap<RangeId, RangeData>,
     pub(crate) next_range: u64,
     pub(crate) iterators: BTreeMap<IteratorId, IteratorData>,
@@ -118,6 +121,7 @@ impl Dom {
             known,
             document: NodeId::new(0, NonZeroU32::MIN),
             version: 0,
+            structure_version: 0,
             ranges: BTreeMap::new(),
             next_range: 1,
             iterators: BTreeMap::new(),
@@ -158,6 +162,18 @@ impl Dom {
 
     pub(crate) const fn bump_version(&mut self) {
         self.version = self.version.wrapping_add(1);
+    }
+
+    /// The structure version: changes whenever a node is linked into or unlinked from a
+    /// parent, a shadow root is attached, or a slot's assigned nodes change (not on
+    /// attribute or character data changes).
+    #[must_use]
+    pub const fn structure_version(&self) -> u64 {
+        self.structure_version
+    }
+
+    pub(crate) const fn bump_structure(&mut self) {
+        self.structure_version = self.structure_version.wrapping_add(1);
     }
 
     /// The number of live nodes.
@@ -1204,6 +1220,7 @@ impl Dom {
         let Some(parent) = parent else {
             return;
         };
+        self.bump_structure();
         match prev {
             Some(prev) => self.node_mut(prev).next_sibling = next,
             None => self.node_mut(parent).first_child = next,
@@ -1221,6 +1238,7 @@ impl Dom {
     /// Link a detached `child` into `parent` before `before` without running any DOM steps.
     pub(crate) fn link(&mut self, parent: NodeId, before: Option<NodeId>, child: NodeId) {
         debug_assert!(self.node(child).parent.is_none());
+        self.bump_structure();
         let prev = before.map_or_else(
             || self.node(parent).last_child,
             |before| self.node(before).prev_sibling,

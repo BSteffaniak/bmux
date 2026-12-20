@@ -1161,6 +1161,10 @@ impl Dom {
     }
 
     fn character_data_changed(&mut self, node: NodeId) {
+        // The text node itself is marked, so layout can update its text in place.
+        if self.node(node).parent.is_some() {
+            self.mark_layout_dirty(node);
+        }
         if let Some(parent) = self.node(node).parent {
             self.children_changed_steps(parent);
             self.mark_layout_dirty(parent);

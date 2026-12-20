@@ -128,6 +128,7 @@ impl Dom {
             self.mark_layout_dirty(host);
         }
         self.bump_version();
+        self.bump_structure();
         Ok(shadow)
     }
 
@@ -306,6 +307,7 @@ impl Dom {
             .map(|s| s.assigned_nodes.clone())
             .unwrap_or_default();
         if slottables != old {
+            self.bump_structure();
             self.signal_slot_change(slot);
             for &n in &old {
                 if !slottables.contains(&n)

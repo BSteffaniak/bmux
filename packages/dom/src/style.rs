@@ -460,6 +460,14 @@ impl Dom {
         }
     }
 
+    /// Mark an element whose attributes changed as needing layout.
+    pub(crate) fn mark_attributes_dirty(&mut self, element: NodeId) {
+        self.node_mut(element)
+            .flags
+            .set(NodeFlags::ATTRIBUTES_DIRTY, true);
+        self.mark_layout_dirty(element);
+    }
+
     pub(crate) fn mark_style_dirty(&mut self, node: NodeId, subtree: bool) {
         let flags = &mut self.node_mut(node).flags;
         flags.set(NodeFlags::STYLE_DIRTY, true);
@@ -518,9 +526,23 @@ impl Dom {
         ))
     }
 
-    fn clear_flags(&mut self, root: NodeId, mask: u16) {
-        for n in self.shadow_including_inclusive_descendants(root) {
-            self.node_mut(n).flags.0 &= !mask;
+    /// Clear `mask` in `root`'s shadow-including subtree, visiting only nodes whose `path`
+    /// bits say something below them carries a flag of `mask`.
+    fn clear_flags(&mut self, root: NodeId, mask: u16, path: u16) {
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            let Some(n) = self.get(node) else {
+                continue;
+            };
+            let descend = n.flags.0 & path != 0;
+            self.node_mut(node).flags.0 &= !mask;
+            if !descend {
+                continue;
+            }
+            stack.extend(self.children(node));
+            if let Some(shadow) = self.shadow_root(node) {
+                stack.push(shadow);
+            }
         }
     }
 
@@ -532,6 +554,7 @@ impl Dom {
                 | NodeFlags::SUBTREE_STYLE_DIRTY.0
                 | NodeFlags::DESCENDANT_STYLE_DIRTY.0
                 | NodeFlags::LATER_SIBLINGS_DIRTY.0,
+            NodeFlags::SUBTREE_STYLE_DIRTY.0 | NodeFlags::DESCENDANT_STYLE_DIRTY.0,
         );
     }
 
@@ -539,8 +562,36 @@ impl Dom {
     pub fn clear_layout_dirty(&mut self, root: NodeId) {
         self.clear_flags(
             root,
-            NodeFlags::LAYOUT_DIRTY.0 | NodeFlags::DESCENDANT_LAYOUT_DIRTY.0,
+            NodeFlags::LAYOUT_DIRTY.0
+                | NodeFlags::DESCENDANT_LAYOUT_DIRTY.0
+                | NodeFlags::ATTRIBUTES_DIRTY.0,
+            NodeFlags::DESCENDANT_LAYOUT_DIRTY.0,
         );
+    }
+
+    /// The nodes of `root`'s shadow-including subtree marked as needing layout, in tree
+    /// order, found by following the descendant bits (only dirty paths are visited).
+    #[must_use]
+    pub fn layout_dirty_nodes(&self, root: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            let Some(n) = self.get(node) else {
+                continue;
+            };
+            if n.flags.contains(NodeFlags::LAYOUT_DIRTY) {
+                out.push(node);
+            }
+            if !n.flags.contains(NodeFlags::DESCENDANT_LAYOUT_DIRTY) {
+                continue;
+            }
+            let mut children: Vec<NodeId> = self.children(node).collect();
+            if let Some(shadow) = self.shadow_root(node) {
+                children.insert(0, shadow);
+            }
+            stack.extend(children.into_iter().rev());
+        }
+        out
     }
 
     /// Whether invalidations are pending.
@@ -755,6 +806,30 @@ mod tests {
         dom.flush_invalidations_into(&stylist, &mut map);
         assert!(map.has_pending());
         assert!(dom.needs_restyle(div));
+    }
+
+    #[test]
+    fn layout_dirt_tells_text_attributes_and_structure_apart() {
+        let (mut dom, html, div) = styled();
+        let doc = dom.document();
+        let text = dom.create_text(doc, "a");
+        dom.append_child(div, text).unwrap();
+        dom.clear_layout_dirty(doc);
+        let structure = dom.structure_version();
+        dom.set_attribute(div, "title", "t").unwrap();
+        dom.replace_data(text, 0, 1, "b").unwrap();
+        assert_eq!(dom.structure_version(), structure);
+        let dirty = dom.layout_dirty_nodes(doc);
+        assert!(dirty.contains(&text));
+        assert!(dirty.contains(&div));
+        assert!(dom.dirty_flags(div).contains(NodeFlags::ATTRIBUTES_DIRTY));
+        assert!(!dirty.contains(&html));
+        dom.clear_layout_dirty(doc);
+        assert_eq!(dom.layout_dirty_nodes(doc), Vec::<NodeId>::new());
+        assert!(!dom.dirty_flags(div).contains(NodeFlags::ATTRIBUTES_DIRTY));
+        let p = dom.create_element(doc, "p").unwrap();
+        dom.append_child(html, p).unwrap();
+        assert_ne!(dom.structure_version(), structure);
     }
 
     #[test]
