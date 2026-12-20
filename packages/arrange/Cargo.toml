@@ -10,6 +10,10 @@ readme      = "README.md"
 repository  = { workspace = true }
 version     = { workspace = true }
 
+[[bench]]
+harness = false
+name    = "arrange"
+
 [dependencies]
 
 [dev-dependencies]
