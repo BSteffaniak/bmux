@@ -79,6 +79,17 @@ modules through an import map) and Vue 3.5.13 (the global build with its
 template compiler), and a React Router-style app that navigates with
 `pushState` and back. All of them pass on both backends.
 
+## Events through the host
+
+When `WebHost::hosts_events` is true (bmux_html's native backend), node and
+window listeners are registered with the host (`listen` / `unlisten`, the
+prelude keeping the callbacks on the wrappers) and `dispatchEvent` and host
+events run the host's dispatch one listener at a time (`dispatch_begin`,
+`dispatch_next`, `dispatch_finish`), so the host decides the event path,
+retargeting, phases and passive defaults. Event handler attributes and
+properties register as listeners the first time an event of their type reaches
+their node. Other hosts keep the prelude's own listener lists.
+
 ## Known gaps
 
 - Shadow DOM: `attachShadow` (open and closed), `shadowRoot`, `ShadowRoot`

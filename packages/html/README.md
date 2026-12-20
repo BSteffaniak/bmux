@@ -97,7 +97,12 @@ engine crates, with no third-party engine code (`src/native/`):
   tells structural changes apart, which rebuild the box tree.
 * **Input.** `Document::dispatch` is shared by every backend (hit testing,
   default actions, focus, text editing, script listeners through
-  `bmux_web_api`); the native page also mirrors focus and hover into
+  `bmux_web_api`). On native, script listeners live in `bmux_dom`'s listener
+  lists and every event (host or script) goes through its dispatch
+  (`Page::listen`, `dispatch_begin` / `dispatch_next` / `dispatch_finish` over
+  `bmux_dom::Dispatcher`): capture / target / bubble, shadow retargeting and
+  composed paths, passive defaults and `once` (`tests/native_events.rs`); the
+  native page also mirrors focus and hover into
   `bmux_dom`'s element state (`Page::focus_changed` / `hover_changed`), so
   `:focus`, `:focus-within` and `:hover` restyle.
 
@@ -149,7 +154,6 @@ quieter machine. Relayouts stay 1.0–1.5× Blitz.
   `colspan` or `open`) rebuild the whole box tree: `bmux_layout` has no subtree
   rebuild yet. Within one block formatting context, in-flow blocks relay out
   together (`bmux_layout` caches formatting context roots only).
-* Events go to script listeners through `bmux_web_api`, not `bmux_dom`'s
-  listener lists; parse-time scripts report errors without stack traces.
+* Parse-time scripts report errors without stack traces.
 * Video and frames are placeholders; SVG and canvas pixels still use resvg and
   vello.

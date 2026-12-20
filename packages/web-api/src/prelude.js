@@ -13,10 +13,17 @@
   "use strict";
   const H = G.__host;
   delete G.__host;
+  // Whether the document dispatches events itself: node and window listeners are then
+  // registered with it, and events at them go through its dispatch (shadow retargeting,
+  // passive defaults), sharing one path with the host's own events.
+  const HOSTED = H.hostsEvents();
 
   const XHTML = "http://www.w3.org/1999/xhtml";
   const SVGNS = "http://www.w3.org/2000/svg";
   const LS = Symbol("listeners");
+  const LSID = Symbol("listenerIds");
+  const HREG = Symbol("hostedHandlers");
+  let nextListener = 1;
   const HS = Symbol("handlers");
   const ID = Symbol("node");
   const STYLE = Symbol("style");
@@ -379,6 +386,35 @@
     };
   }
 
+  function callListener(node, l, ev, passive) {
+    ev._passive = passive;
+    try {
+      if (typeof l.fn === "function") callback(l.fn, node, [ev]);
+      else if (l.fn && typeof l.fn.handleEvent === "function") callback(l.fn.handleEvent, l.fn, [ev]);
+    } catch (e) {
+      reportError(e);
+    }
+    ev._passive = false;
+  }
+
+  function handlerOf(node, type) {
+    return node[HS] && node[HS].has(type)
+      ? node[HS].get(type)
+      : Object.prototype.hasOwnProperty.call(node, "on" + type) ? node["on" + type] : attributeHandler(node, type);
+  }
+
+  function runHandler(node, ev) {
+    const handler = handlerOf(node, ev.type);
+    if (typeof handler === "function") {
+      try {
+        const result = callback(handler, node, [ev]);
+        if (result === false) ev.preventDefault();
+      } catch (e) {
+        reportError(e);
+      }
+    }
+  }
+
   function invoke(node, ev, phase) {
     ev.currentTarget = node;
     ev.eventPhase = phase;
@@ -389,30 +425,56 @@
         if (phase === CAPTURING && !l.capture) continue;
         if (phase === BUBBLING && l.capture) continue;
         if (l.once) removeListener(node, ev.type, l);
-        ev._passive = l.passive;
-        try {
-          if (typeof l.fn === "function") callback(l.fn, node, [ev]);
-          else if (l.fn && typeof l.fn.handleEvent === "function") callback(l.fn.handleEvent, l.fn, [ev]);
-        } catch (e) {
-          reportError(e);
-        }
-        ev._passive = false;
+        callListener(node, l, ev, l.passive);
         if (ev._stopNow) return;
       }
     }
-    if (phase !== CAPTURING) {
-      const handler = node[HS] && node[HS].has(ev.type)
-        ? node[HS].get(ev.type)
-        : Object.prototype.hasOwnProperty.call(node, "on" + ev.type) ? node["on" + ev.type] : attributeHandler(node, ev.type);
-      if (typeof handler === "function") {
-        try {
-          const result = callback(handler, node, [ev]);
-          if (result === false) ev.preventDefault();
-        } catch (e) {
-          reportError(e);
-        }
-      }
+    if (phase !== CAPTURING) runHandler(node, ev);
+  }
+
+  const hostedId = (target) => (target === G ? -2 : target[ID]);
+  const unhosted = (id) => (id === -2 ? G : wrap(id));
+
+  // A dispatch through the document: it builds the path and hands out listeners one at a
+  // time; event handler attributes and properties register as listeners the first time
+  // an event of their type reaches their node.
+  function fireHosted(target, ev) {
+    const related = ev.relatedTarget && (ev.relatedTarget === G || ev.relatedTarget[ID] !== undefined)
+      ? hostedId(ev.relatedTarget) : -1;
+    const begun = H.dispatchBegin(hostedId(target), ev.type, ev.bubbles, ev.cancelable, ev.composed, ev.isTrusted, related);
+    if (!begun) return true;
+    const handle = begun[0];
+    const path = begun.slice(1).map(unhosted);
+    ev._path = path;
+    ev.target = target;
+    for (const node of path) {
+      if (!node || typeof handlerOf(node, ev.type) !== "function") continue;
+      if (!node[HREG]) Object.defineProperty(node, HREG, { value: new Set(), configurable: true });
+      if (node[HREG].has(ev.type)) continue;
+      node[HREG].add(ev.type);
+      H.listen(hostedId(node), ev.type, 0, false, false, undefined);
     }
+    for (;;) {
+      const step = H.dispatchNext(handle, ev._stop, ev._stopNow, ev.defaultPrevented);
+      if (!step) break;
+      const node = unhosted(step[0]);
+      if (!node) continue;
+      ev.currentTarget = node;
+      ev.target = step[1] === -1 ? null : unhosted(step[1]);
+      if (step[2] !== -1 && "relatedTarget" in ev) ev.relatedTarget = unhosted(step[2]);
+      ev.eventPhase = step[3];
+      if (step[4] === 0) {
+        if (ev.eventPhase !== CAPTURING) runHandler(node, ev);
+        continue;
+      }
+      const l = node[LSID] && node[LSID].get(step[4]);
+      if (!l || l.removed) continue;
+      if (l.once) removeListener(node, ev.type, l);
+      callListener(node, l, ev, step[5] === 1);
+    }
+    ev.currentTarget = null;
+    ev.eventPhase = NONE;
+    return H.dispatchFinish(handle, ev._stop, ev._stopNow, ev.defaultPrevented);
   }
 
   function eventParent(node, ev) {
@@ -423,6 +485,7 @@
   }
 
   function fire(target, ev) {
+    if (HOSTED && (target === G || (target && target[ID] !== undefined))) return fireHosted(target, ev);
     ev.target = target;
     const path = [];
     for (let n = target; n; n = eventParent(n, ev)) path.push(n);
@@ -441,6 +504,10 @@
     const i = all.indexOf(l);
     if (i >= 0) all.splice(i, 1);
     l.removed = true;
+    if (l.hosted) {
+      H.unlisten(hostedId(node), type, l.id, l.capture);
+      node[LSID].delete(l.id);
+    }
     if (all.length === 0) node[LS].delete(type);
     if (!hasHandlers(node)) pinned.delete(node);
   }
@@ -457,6 +524,14 @@
       if (all.some((l) => l.fn === fn && l.capture === capture)) return;
       const l = { fn, capture, once, passive, removed: false };
       all.push(l);
+      if (HOSTED && (this === G || this[ID] !== undefined)) {
+        l.id = nextListener++;
+        l.hosted = true;
+        if (!this[LSID]) Object.defineProperty(this, LSID, { value: new Map(), configurable: true });
+        this[LSID].set(l.id, l);
+        const explicit = options && typeof options === "object" && "passive" in options;
+        H.listen(hostedId(this), type, l.id, capture, once, explicit ? passive : undefined);
+      }
       if (options && typeof options === "object" && options.signal) {
         options.signal.addEventListener("abort", () => removeListener(this, type, l));
       }
@@ -3533,6 +3608,10 @@
     } else {
       ev = new Event(type, { bubbles, cancelable });
     }
+    // User-agent UI events cross shadow boundaries (UI Events: mouse, wheel, keyboard,
+    // input, focus events are composed); form, load and lifecycle events do not.
+    ev.composed = d.kind === "mouse" || d.kind === "wheel" || d.kind === "key" || d.kind === "input"
+      || d.kind === "focus" || type === "click" || type === "input" || type === "beforeinput";
     ev.isTrusted = true;
     return ev;
   }

@@ -6,7 +6,10 @@
 //! calls). Hosts implement it over their own engine seams; nothing here names
 //! a DOM, layout, or JavaScript engine type.
 
-use bmux_html_models::{ConsoleLevel, NodeId, Viewport};
+use bmux_html_models::{
+    ConsoleLevel, DispatchFlags, DispatchInit, DispatchStep, EventTargetId, ListenOptions, NodeId,
+    Viewport,
+};
 
 /// The DOM `nodeType` of an element.
 pub const ELEMENT_NODE: u16 = 1;
@@ -141,6 +144,55 @@ pub trait WebHost {
     ///
     /// * The selector is invalid.
     fn matches(&self, node: NodeId, selector: &str) -> Result<bool, String>;
+
+    // ---- events ----
+
+    /// Whether the document keeps listener lists and dispatches events itself (the
+    /// prelude then registers node and window listeners with [`Self::listen`] and
+    /// dispatches through [`Self::dispatch_begin`]); otherwise the prelude keeps its own
+    /// lists (the default).
+    fn hosts_events(&self) -> bool {
+        false
+    }
+
+    /// Register a listener; `callback` is the prelude's handle for it.
+    fn listen(
+        &self,
+        target: EventTargetId,
+        event_type: &str,
+        callback: u64,
+        options: ListenOptions,
+    ) -> bool {
+        let _ = (target, event_type, callback, options);
+        false
+    }
+
+    /// Remove a listener.
+    fn unlisten(&self, target: EventTargetId, event_type: &str, callback: u64, capture: bool) {
+        let _ = (target, event_type, callback, capture);
+    }
+
+    /// Start a dispatch: a handle and the event path.
+    fn dispatch_begin(
+        &self,
+        target: EventTargetId,
+        init: &DispatchInit,
+    ) -> Option<(u64, Vec<EventTargetId>)> {
+        let _ = (target, init);
+        None
+    }
+
+    /// The next listener call of a dispatch.
+    fn dispatch_next(&self, handle: u64, flags: DispatchFlags) -> Option<DispatchStep> {
+        let _ = (handle, flags);
+        None
+    }
+
+    /// End a dispatch; whether its default action should run.
+    fn dispatch_finish(&self, handle: u64, flags: DispatchFlags) -> bool {
+        let _ = handle;
+        !flags.canceled
+    }
 
     // ---- shadow DOM ----
 

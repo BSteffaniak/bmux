@@ -444,6 +444,18 @@ impl Event {
         }
     }
 
+    /// Whether the listener being called is passive.
+    #[must_use]
+    pub const fn in_passive_listener(&self) -> bool {
+        self.in_passive_listener
+    }
+
+    /// Set the canceled flag as reported by a host that applied the `cancelable` and passive
+    /// listener rules itself (between [`Dispatcher::next_listener`] calls).
+    pub const fn set_canceled(&mut self) {
+        self.canceled = true;
+    }
+
     /// `defaultPrevented`.
     #[must_use]
     pub const fn default_prevented(&self) -> bool {
@@ -787,113 +799,298 @@ impl Dom {
 }
 
 /// *Dispatch* `event` to `target`. Returns `false` when the event was canceled.
-#[allow(clippy::too_many_lines)]
-// One function mirrors the standard's single dispatch algorithm step by step.
 pub fn dispatch<H: EventHost + ?Sized>(
     dom: &mut Dom,
     host: &mut H,
     target: EventTarget,
     event: &mut Event,
 ) -> bool {
-    event.dispatching = true;
-    let mut activation_target: Option<NodeId> = None;
-    let original_related = event.related_target;
-    let related = dom.retarget(original_related, target);
-    let mut clear_targets = false;
-    if Some(target) != related || Some(target) == original_related {
-        dom.append_to_path(event, target, Some(target), related, false);
-        let is_activation =
-            matches!(event.data, EventData::Mouse(_)) && event.event_type == "click";
-        if is_activation
-            && let Some(node) = target.node()
-            && host.has_activation_behavior(dom, node)
-        {
-            activation_target = Some(node);
-        }
-        let mut slottable = dom.is_assigned_slottable(target).then_some(target);
-        let mut slot_in_closed_tree = false;
-        let mut current_target = target;
-        let mut parent = dom.event_parent(target, event);
-        while let Some(p) = parent {
-            if slottable.is_some() {
-                slottable = None;
-                if let Some(pn) = p.node()
-                    && dom
-                        .shadow_data(dom.root(pn))
-                        .is_some_and(|d| d.mode == ShadowRootMode::Closed)
-                {
-                    slot_in_closed_tree = true;
-                }
+    let mut dispatcher = Dispatcher::begin(dom, host, target, event);
+    while let Some(callback) = dispatcher.next_listener(dom, event) {
+        host.call_listener(dom, callback, event);
+    }
+    dispatcher.finish(dom, host, event)
+}
+
+/// Where a dispatch is in its capture and bubble passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Capturing: the next path index to visit is `index - 1` (counting down).
+    Capture(usize),
+    /// Bubbling: the next path index to visit (counting up).
+    Bubble(usize),
+    /// Every path entry was visited.
+    Done,
+}
+
+/// A dispatch in progress, for hosts whose listener callbacks need the DOM themselves.
+///
+/// A script engine calling back into the document cannot run inside [`dispatch`], which
+/// holds the DOM: [`Dispatcher::begin`] builds the event
+/// path, [`Dispatcher::next_listener`] hands out the listeners to call one at a time (the
+/// host calls each without holding the DOM, updating the event's propagation and
+/// cancelation flags), and [`Dispatcher::finish`] runs the cleanup and activation behaviour.
+/// [`dispatch`] is these three steps with an [`EventHost`].
+#[derive(Debug, Clone)]
+pub struct Dispatcher {
+    activation_target: Option<NodeId>,
+    legacy_state: LegacyActivationState,
+    clear_targets: bool,
+    built: bool,
+    stage: Stage,
+    /// The listeners of the path entry being visited (cloned when it was reached).
+    listeners: Vec<Listener>,
+    position: usize,
+    current: Option<EventTarget>,
+    /// The phase listeners of the current entry are filtered by.
+    invoke_phase: EventPhase,
+    /// Whether a listener of the event type was found for the current entry.
+    found: bool,
+    /// While running the legacy `webkit` type fallback: the original type.
+    legacy: Option<String>,
+}
+
+impl Dispatcher {
+    /// Steps 1 to 5 of *dispatch*: build the event path of `event` at `target` (with shadow
+    /// retargeting and related-target adjustment) and find the activation target.
+    #[allow(clippy::too_many_lines)]
+    // One function mirrors the standard's path-building steps.
+    pub fn begin<H: EventHost + ?Sized>(
+        dom: &mut Dom,
+        host: &mut H,
+        target: EventTarget,
+        event: &mut Event,
+    ) -> Self {
+        event.dispatching = true;
+        let mut activation_target: Option<NodeId> = None;
+        let original_related = event.related_target;
+        let related = dom.retarget(original_related, target);
+        let mut clear_targets = false;
+        if Some(target) != related || Some(target) == original_related {
+            dom.append_to_path(event, target, Some(target), related, false);
+            let is_activation =
+                matches!(event.data, EventData::Mouse(_)) && event.event_type == "click";
+            if is_activation
+                && let Some(node) = target.node()
+                && host.has_activation_behavior(dom, node)
+            {
+                activation_target = Some(node);
             }
-            if dom.is_assigned_slottable(p) {
-                slottable = Some(p);
-            }
-            let related = dom.retarget(original_related, p);
-            let target_root_contains_parent = match (current_target.node(), p) {
-                (Some(t), EventTarget::Node(pn)) => {
-                    let root = dom.root(t);
-                    dom.is_shadow_including_inclusive_ancestor(root, pn)
+            let mut slottable = dom.is_assigned_slottable(target).then_some(target);
+            let mut slot_in_closed_tree = false;
+            let mut current_target = target;
+            let mut parent = dom.event_parent(target, event);
+            while let Some(p) = parent {
+                if slottable.is_some() {
+                    slottable = None;
+                    if let Some(pn) = p.node()
+                        && dom
+                            .shadow_data(dom.root(pn))
+                            .is_some_and(|d| d.mode == ShadowRootMode::Closed)
+                    {
+                        slot_in_closed_tree = true;
+                    }
                 }
-                _ => false,
+                if dom.is_assigned_slottable(p) {
+                    slottable = Some(p);
+                }
+                let related = dom.retarget(original_related, p);
+                let target_root_contains_parent = match (current_target.node(), p) {
+                    (Some(t), EventTarget::Node(pn)) => {
+                        let root = dom.root(t);
+                        dom.is_shadow_including_inclusive_ancestor(root, pn)
+                    }
+                    _ => false,
+                };
+                if p == EventTarget::Window || target_root_contains_parent {
+                    if is_activation
+                        && event.bubbles
+                        && activation_target.is_none()
+                        && let Some(pn) = p.node()
+                        && host.has_activation_behavior(dom, pn)
+                    {
+                        activation_target = Some(pn);
+                    }
+                    dom.append_to_path(event, p, None, related, slot_in_closed_tree);
+                } else if Some(p) == related {
+                    parent = None;
+                } else {
+                    current_target = p;
+                    if is_activation
+                        && activation_target.is_none()
+                        && let Some(pn) = p.node()
+                        && host.has_activation_behavior(dom, pn)
+                    {
+                        activation_target = Some(pn);
+                    }
+                    dom.append_to_path(event, p, Some(p), related, slot_in_closed_tree);
+                }
+                if parent.is_some() {
+                    parent = dom.event_parent(p, event);
+                }
+                slot_in_closed_tree = false;
+            }
+            if let Some(clear) = event
+                .path
+                .iter()
+                .rev()
+                .find(|e| e.shadow_adjusted_target.is_some())
+            {
+                clear_targets = dom.root_is_shadow(clear.shadow_adjusted_target)
+                    || dom.root_is_shadow(clear.related_target);
+            }
+            let legacy_state = activation_target.map_or(LegacyActivationState::None, |at| {
+                host.legacy_pre_activation(dom, at)
+            });
+            let len = event.path.len();
+            return Self {
+                activation_target,
+                legacy_state,
+                clear_targets,
+                built: true,
+                stage: Stage::Capture(len),
+                listeners: Vec::new(),
+                position: 0,
+                current: None,
+                invoke_phase: EventPhase::Capturing,
+                found: false,
+                legacy: None,
             };
-            if p == EventTarget::Window || target_root_contains_parent {
-                if is_activation
-                    && event.bubbles
-                    && activation_target.is_none()
-                    && let Some(pn) = p.node()
-                    && host.has_activation_behavior(dom, pn)
-                {
-                    activation_target = Some(pn);
-                }
-                dom.append_to_path(event, p, None, related, slot_in_closed_tree);
-            } else if Some(p) == related {
-                parent = None;
-            } else {
-                current_target = p;
-                if is_activation
-                    && activation_target.is_none()
-                    && let Some(pn) = p.node()
-                    && host.has_activation_behavior(dom, pn)
-                {
-                    activation_target = Some(pn);
-                }
-                dom.append_to_path(event, p, Some(p), related, slot_in_closed_tree);
+        }
+        Self {
+            activation_target: None,
+            legacy_state: LegacyActivationState::None,
+            clear_targets: false,
+            built: false,
+            stage: Stage::Done,
+            listeners: Vec::new(),
+            position: 0,
+            current: None,
+            invoke_phase: EventPhase::None,
+            found: false,
+            legacy: None,
+        }
+    }
+
+    /// The next listener callback to call, with the event's phase, target, current target
+    /// and passive flag set for it; `None` when every listener ran (or propagation
+    /// stopped). Listeners registered with `once` are removed before they are handed out.
+    pub fn next_listener(&mut self, dom: &mut Dom, event: &mut Event) -> Option<ListenerCallback> {
+        event.in_passive_listener = false;
+        loop {
+            if event.stop_immediate_propagation {
+                self.position = self.listeners.len();
             }
-            if parent.is_some() {
-                parent = dom.event_parent(p, event);
-            }
-            slot_in_closed_tree = false;
-        }
-        if let Some(clear) = event
-            .path
-            .iter()
-            .rev()
-            .find(|e| e.shadow_adjusted_target.is_some())
-        {
-            clear_targets = dom.root_is_shadow(clear.shadow_adjusted_target)
-                || dom.root_is_shadow(clear.related_target);
-        }
-        let legacy_state = activation_target.map_or(LegacyActivationState::None, |at| {
-            host.legacy_pre_activation(dom, at)
-        });
-        for index in (0..event.path.len()).rev() {
-            event.phase = if event.path[index].shadow_adjusted_target.is_some() {
-                EventPhase::AtTarget
-            } else {
-                EventPhase::Capturing
-            };
-            invoke(dom, host, event, index, EventPhase::Capturing);
-        }
-        for index in 0..event.path.len() {
-            if event.path[index].shadow_adjusted_target.is_some() {
-                event.phase = EventPhase::AtTarget;
-            } else {
-                if !event.bubbles {
+            while let Some(listener) = self.listeners.get(self.position).cloned() {
+                self.position += 1;
+                let Some(current) = self.current else {
+                    break;
+                };
+                if !dom.listener_alive(current, listener.id)
+                    || listener.event_type != event.event_type
+                {
                     continue;
                 }
-                event.phase = EventPhase::Bubbling;
+                self.found = true;
+                if (self.invoke_phase == EventPhase::Capturing && !listener.capture)
+                    || (self.invoke_phase == EventPhase::Bubbling && listener.capture)
+                {
+                    continue;
+                }
+                if listener.once {
+                    dom.remove_listener_by_id(current, listener.id);
+                }
+                event.in_passive_listener = listener.passive;
+                return Some(listener.callback);
             }
-            invoke(dom, host, event, index, EventPhase::Bubbling);
+            // The current entry's listeners are done: try the legacy type once, then move
+            // on to the next entry.
+            if let Some(original) = self.legacy.take() {
+                event.event_type = original;
+            } else if !self.found
+                && event.is_trusted
+                && self.current.is_some()
+                && let Some(legacy) = legacy_type(&event.event_type)
+            {
+                self.legacy = Some(std::mem::replace(&mut event.event_type, legacy.to_string()));
+                self.position = 0;
+                continue;
+            }
+            if !self.advance(dom, event) {
+                return None;
+            }
+        }
+    }
+
+    /// Move to the next path entry that is visited, loading its listeners. Returns `false`
+    /// when the passes are over.
+    fn advance(&mut self, dom: &Dom, event: &mut Event) -> bool {
+        self.listeners.clear();
+        self.position = 0;
+        self.found = false;
+        self.current = None;
+        loop {
+            let (index, phase) = match self.stage {
+                Stage::Done => return false,
+                Stage::Capture(0) => {
+                    self.stage = Stage::Bubble(0);
+                    continue;
+                }
+                Stage::Capture(next) => {
+                    let index = next - 1;
+                    self.stage = Stage::Capture(index);
+                    event.phase = if event.path[index].shadow_adjusted_target.is_some() {
+                        EventPhase::AtTarget
+                    } else {
+                        EventPhase::Capturing
+                    };
+                    (index, EventPhase::Capturing)
+                }
+                Stage::Bubble(index) => {
+                    if index >= event.path.len() {
+                        self.stage = Stage::Done;
+                        return false;
+                    }
+                    self.stage = Stage::Bubble(index + 1);
+                    if event.path[index].shadow_adjusted_target.is_some() {
+                        event.phase = EventPhase::AtTarget;
+                    } else {
+                        if !event.bubbles {
+                            continue;
+                        }
+                        event.phase = EventPhase::Bubbling;
+                    }
+                    (index, EventPhase::Bubbling)
+                }
+            };
+            event.target = event.path[..=index]
+                .iter()
+                .rev()
+                .find_map(|e| e.shadow_adjusted_target);
+            event.related_target = event.path[index].related_target;
+            if event.stop_propagation {
+                continue;
+            }
+            let current = event.path[index].invocation_target;
+            event.current_target = Some(current);
+            self.current = Some(current);
+            self.invoke_phase = phase;
+            self.listeners = dom.listeners.get(&current).cloned().unwrap_or_default();
+            return true;
+        }
+    }
+
+    /// The last steps of *dispatch*: reset the event's dispatch state and run the
+    /// activation behaviour (or the legacy-canceled-activation behaviour). Returns `false`
+    /// when the event was canceled.
+    pub fn finish<H: EventHost + ?Sized>(
+        self,
+        dom: &mut Dom,
+        host: &mut H,
+        event: &mut Event,
+    ) -> bool {
+        if let Some(original) = self.legacy {
+            event.event_type = original;
         }
         event.phase = EventPhase::None;
         event.current_target = None;
@@ -901,100 +1098,37 @@ pub fn dispatch<H: EventHost + ?Sized>(
         event.dispatching = false;
         event.stop_propagation = false;
         event.stop_immediate_propagation = false;
-        if clear_targets {
+        event.in_passive_listener = false;
+        if !self.built {
+            return !event.canceled;
+        }
+        if self.clear_targets {
             event.target = None;
             event.related_target = None;
         }
-        if let Some(at) = activation_target
+        if let Some(at) = self.activation_target
             && dom.is_alive(at)
         {
             if event.canceled {
-                host.legacy_canceled_activation(dom, at, legacy_state);
+                host.legacy_canceled_activation(dom, at, self.legacy_state);
             } else {
                 host.activation_behavior(dom, at, event);
             }
         }
-        return !event.canceled;
-    }
-    event.phase = EventPhase::None;
-    event.current_target = None;
-    event.path.clear();
-    event.dispatching = false;
-    event.stop_propagation = false;
-    event.stop_immediate_propagation = false;
-    !event.canceled
-}
-
-fn invoke<H: EventHost + ?Sized>(
-    dom: &mut Dom,
-    host: &mut H,
-    event: &mut Event,
-    index: usize,
-    phase: EventPhase,
-) {
-    event.target = event.path[..=index]
-        .iter()
-        .rev()
-        .find_map(|e| e.shadow_adjusted_target);
-    event.related_target = event.path[index].related_target;
-    if event.stop_propagation {
-        return;
-    }
-    let current = event.path[index].invocation_target;
-    event.current_target = Some(current);
-    let listeners = dom.listeners.get(&current).cloned().unwrap_or_default();
-    let found = inner_invoke(dom, host, event, current, &listeners, phase);
-    if !found && event.is_trusted {
-        let legacy = match event.event_type.as_str() {
-            "animationend" => Some("webkitAnimationEnd"),
-            "animationiteration" => Some("webkitAnimationIteration"),
-            "animationstart" => Some("webkitAnimationStart"),
-            "transitionend" => Some("webkitTransitionEnd"),
-            _ => None,
-        };
-        if let Some(legacy) = legacy {
-            let original = std::mem::replace(&mut event.event_type, legacy.to_string());
-            inner_invoke(dom, host, event, current, &listeners, phase);
-            event.event_type = original;
-        }
+        !event.canceled
     }
 }
 
-fn inner_invoke<H: EventHost + ?Sized>(
-    dom: &mut Dom,
-    host: &mut H,
-    event: &mut Event,
-    current: EventTarget,
-    listeners: &[Listener],
-    phase: EventPhase,
-) -> bool {
-    let mut found = false;
-    for listener in listeners {
-        if !dom.listener_alive(current, listener.id) {
-            continue;
-        }
-        if listener.event_type != event.event_type {
-            continue;
-        }
-        found = true;
-        if (phase == EventPhase::Capturing && !listener.capture)
-            || (phase == EventPhase::Bubbling && listener.capture)
-        {
-            continue;
-        }
-        if listener.once {
-            dom.remove_listener_by_id(current, listener.id);
-        }
-        if listener.passive {
-            event.in_passive_listener = true;
-        }
-        host.call_listener(dom, listener.callback, event);
-        event.in_passive_listener = false;
-        if event.stop_immediate_propagation {
-            break;
-        }
+/// The legacy type a trusted animation or transition event falls back to when nothing
+/// listens for its own type.
+fn legacy_type(event_type: &str) -> Option<&'static str> {
+    match event_type {
+        "animationend" => Some("webkitAnimationEnd"),
+        "animationiteration" => Some("webkitAnimationIteration"),
+        "animationstart" => Some("webkitAnimationStart"),
+        "transitionend" => Some("webkitTransitionEnd"),
+        _ => None,
     }
-    found
 }
 
 /// `dispatchEvent(event)` as scripts call it: the event becomes untrusted, and dispatching
@@ -1696,5 +1830,53 @@ mod tests {
         assert!(key.get_modifier_state("Shift"));
         assert!(!key.get_modifier_state("Control"));
         assert_eq!(key.data.interface(), "KeyboardEvent");
+    }
+
+    #[test]
+    fn dispatcher_steps_let_the_host_mutate_between_listeners() {
+        let mut dom = Dom::new();
+        let doc = dom.document();
+        let html = dom.create_element(doc, "html").unwrap();
+        dom.append_child(doc, html).unwrap();
+        let div = dom.create_element(doc, "div").unwrap();
+        dom.append_child(html, div).unwrap();
+        let opts = |capture, once| ListenerOptions {
+            capture,
+            passive: None,
+            once,
+        };
+        let html_t = EventTarget::Node(html);
+        let div_t = EventTarget::Node(div);
+        dom.add_event_listener(html_t, "x", ListenerCallback(1), opts(true, false));
+        dom.add_event_listener(div_t, "x", ListenerCallback(2), opts(false, true));
+        dom.add_event_listener(html_t, "x", ListenerCallback(3), opts(false, false));
+        let mut event = Event::new(
+            "x",
+            EventInit {
+                bubbles: true,
+                ..EventInit::default()
+            },
+        );
+        let mut dispatcher =
+            Dispatcher::begin(&mut dom, &mut Recorder::default(), div_t, &mut event);
+        let mut seen = Vec::new();
+        while let Some(callback) = dispatcher.next_listener(&mut dom, &mut event) {
+            seen.push((callback.0, event.event_phase()));
+            if callback.0 == 2 {
+                // The host removes a listener later in the path between calls.
+                dom.remove_event_listener(html_t, "x", ListenerCallback(3), false);
+                event.prevent_default();
+            }
+        }
+        assert!(dispatcher.finish(&mut dom, &mut Recorder::default(), &mut event));
+        assert_eq!(
+            seen,
+            vec![(1, EventPhase::Capturing), (2, EventPhase::AtTarget)]
+        );
+        // `once` removed the target listener; a second dispatch reaches only the capture one.
+        let mut recorder = Recorder::default();
+        let mut again = Event::new("x", EventInit::default());
+        dispatch(&mut dom, &mut recorder, div_t, &mut again);
+        assert_eq!(recorder.log.len(), 1);
     }
 }

@@ -15,8 +15,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::models::{
-    Activation, CellPoint, CellRect, ComputedStyle, ConsoleMessage, Dirty, ErrorKind, HtmlError,
-    IslandId, LayoutSnapshot, NodeId, PixelSize, RasterImage, Viewport,
+    Activation, CellPoint, CellRect, ComputedStyle, ConsoleMessage, Dirty, DispatchFlags,
+    DispatchInit, DispatchStep, ErrorKind, EventTargetId, HtmlError, IslandId, LayoutSnapshot,
+    ListenOptions, NodeId, PixelSize, RasterImage, Viewport,
 };
 pub use crate::models::{DomEvent, EventDetail};
 
@@ -370,6 +371,57 @@ pub trait Page: StyleEngine + LayoutEngine {
     /// The pointer moved over `node` (for `:hover` styling).
     fn hover_changed(&mut self, node: Option<NodeId>) {
         let _ = node;
+    }
+
+    /// Whether the document keeps event listener lists and dispatches events itself
+    /// ([`Self::listen`], [`Self::dispatch_begin`]); script engines keep their own lists
+    /// otherwise (the default).
+    fn hosts_events(&self) -> bool {
+        false
+    }
+
+    /// Register a script listener (`callback` is the script engine's handle for it) on
+    /// `target`. Returns `false` when it was already registered or the document does not
+    /// host events.
+    fn listen(
+        &mut self,
+        target: EventTargetId,
+        event_type: &str,
+        callback: u64,
+        options: ListenOptions,
+    ) -> bool {
+        let _ = (target, event_type, callback, options);
+        false
+    }
+
+    /// Remove a script listener.
+    fn unlisten(&mut self, target: EventTargetId, event_type: &str, callback: u64, capture: bool) {
+        let _ = (target, event_type, callback, capture);
+    }
+
+    /// Start dispatching an event at `target` through the document's own dispatch (event
+    /// path with shadow retargeting, capture / target / bubble). Returns a handle and the
+    /// event path (for `composedPath()`), or `None` when the document does not host events.
+    fn dispatch_begin(
+        &mut self,
+        target: EventTargetId,
+        init: &DispatchInit,
+    ) -> Option<(u64, Vec<EventTargetId>)> {
+        let _ = (target, init);
+        None
+    }
+
+    /// The next listener call of a dispatch, given the script engine's propagation state
+    /// after the previous call; `None` when the dispatch has no more listeners to call.
+    fn dispatch_next(&mut self, handle: u64, flags: DispatchFlags) -> Option<DispatchStep> {
+        let _ = (handle, flags);
+        None
+    }
+
+    /// End a dispatch. Returns whether its default action should run (not canceled).
+    fn dispatch_finish(&mut self, handle: u64, flags: DispatchFlags) -> bool {
+        let _ = handle;
+        !flags.canceled
     }
 
     /// The islands a [`Self::screenshot`] at `scale` draws, with their size in device

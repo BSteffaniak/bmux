@@ -4,7 +4,9 @@
 
 use std::rc::Rc;
 
-use bmux_html_models::{ColorScheme, ConsoleLevel, NodeId};
+use bmux_html_models::{
+    ColorScheme, ConsoleLevel, DispatchFlags, DispatchInit, EventTargetId, ListenOptions, NodeId,
+};
 
 use crate::host::UrlChange;
 use crate::platform::{self, State};
@@ -64,6 +66,43 @@ pub fn content_type(url: &str) -> &'static str {
         "csv" => "text/csv",
         "xml" => "application/xml",
         _ => "text/plain",
+    }
+}
+
+/// A script event target number (a node id, or -2 for the window).
+fn event_target(value: f64) -> Option<EventTargetId> {
+    if (value - -2.0).abs() < f64::EPSILON {
+        return Some(EventTargetId::Window);
+    }
+    node(value).map(EventTargetId::Node)
+}
+
+/// The script number of an event target.
+const fn target_number(target: EventTargetId) -> f64 {
+    match target {
+        EventTargetId::Window => -2.0,
+        EventTargetId::Node(id) => number(id),
+    }
+}
+
+/// A listener or dispatch handle from a script number.
+fn callback(value: f64) -> u64 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // Handles are non-negative integers below 2^53 (checked first).
+    let handle = if (0.0..9_007_199_254_740_992.0).contains(&value) {
+        value as u64
+    } else {
+        0
+    };
+    handle
+}
+
+/// Propagation flags from a dispatch native's arguments 1..=3.
+fn dispatch_flags<'js, R: JsRuntime<'js>>(a: &Args<'_, 'js, R>) -> DispatchFlags {
+    DispatchFlags {
+        stop: a.boolean(1),
+        stop_immediate: a.boolean(2),
+        canceled: a.boolean(3),
     }
 }
 
@@ -511,6 +550,78 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
                 &format!("'{selector}' is not a valid selector"),
             )
         })
+    });
+
+    // ---- events ----
+    // Targets are node ids, with -2 for the window.
+    native!("hostsEvents", |s, rt, a| JsResult::Ok(
+        s.host.hosts_events()
+    ));
+    native!("listen", |s, rt, a| {
+        let Some(target) = event_target(a.number(0)?) else {
+            return Ok(false);
+        };
+        let options = ListenOptions {
+            capture: a.boolean(3),
+            once: a.boolean(4),
+            passive: a.opt_string(5)?.map(|value| value == "true"),
+        };
+        JsResult::Ok(
+            s.host
+                .listen(target, &a.string(1)?, callback(a.number(2)?), options),
+        )
+    });
+    native!("unlisten", |s, rt, a| {
+        if let Some(target) = event_target(a.number(0)?) {
+            s.host
+                .unlisten(target, &a.string(1)?, callback(a.number(2)?), a.boolean(3));
+        }
+        JsResult::Ok(())
+    });
+    native!("dispatchBegin", |s, rt, a| {
+        let Some(target) = event_target(a.number(0)?) else {
+            return Ok(None);
+        };
+        let init = DispatchInit {
+            event_type: a.string(1)?,
+            bubbles: a.boolean(2),
+            cancelable: a.boolean(3),
+            composed: a.boolean(4),
+            trusted: a.boolean(5),
+            related: event_target(a.number(6)?),
+        };
+        JsResult::Ok(s.host.dispatch_begin(target, &init).map(|(handle, path)| {
+            #[allow(clippy::cast_precision_loss)]
+            // Handles count dispatches, far below 2^53.
+            let handle = handle as f64;
+            std::iter::once(handle)
+                .chain(path.into_iter().map(target_number))
+                .collect::<Vec<f64>>()
+        }))
+    });
+    native!("dispatchNext", |s, rt, a| {
+        let flags = dispatch_flags(&a);
+        JsResult::Ok(
+            s.host
+                .dispatch_next(callback(a.number(0)?), flags)
+                .map(|step| {
+                    #[allow(clippy::cast_precision_loss)]
+                    // Callback handles count listeners, far below 2^53.
+                    let callback = step.callback as f64;
+                    vec![
+                        target_number(step.current),
+                        step.target.map_or(-1.0, target_number),
+                        step.related.map_or(-1.0, target_number),
+                        f64::from(step.phase),
+                        callback,
+                        f64::from(u8::from(step.passive)),
+                    ]
+                }),
+        )
+    });
+    native!("dispatchFinish", |s, rt, a| {
+        let flags = dispatch_flags(&a);
+        JsResult::Ok(s.host.dispatch_finish(callback(a.number(0)?), flags))
     });
 
     // ---- shadow DOM ----

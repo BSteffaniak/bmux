@@ -54,8 +54,8 @@ pub mod traversal;
 pub use dom::{Activation, Dom};
 pub use error::{DomError, DomResult};
 pub use events::{
-    Event, EventData, EventHost, EventInit, EventPhase, EventTarget, ListenerCallback, ListenerId,
-    ListenerOptions, dispatch, dispatch_event, fire_event,
+    Dispatcher, Event, EventData, EventHost, EventInit, EventPhase, EventTarget, ListenerCallback,
+    ListenerId, ListenerOptions, dispatch, dispatch_event, fire_event,
 };
 pub use mutation::{AdjacentPosition, NodeOrText};
 pub use node::{

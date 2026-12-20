@@ -483,6 +483,79 @@ impl DomEvent {
     }
 }
 
+/// An event target in a document's own event dispatch: a node, or the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum EventTargetId {
+    /// A node.
+    Node(NodeId),
+    /// The window.
+    Window,
+}
+
+/// `addEventListener` options for a document that keeps listener lists itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ListenOptions {
+    /// `capture`.
+    pub capture: bool,
+    /// `once`.
+    pub once: bool,
+    /// `passive`; `None` takes the default passive value (scroll-blocking events on the
+    /// window, document and body are passive).
+    pub passive: Option<bool>,
+}
+
+/// An event a script engine asks the document to dispatch through its own listener lists.
+// The Event constructor's independent flags, as `EventInit` has them.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DispatchInit {
+    /// The event type.
+    pub event_type: String,
+    /// `bubbles`.
+    pub bubbles: bool,
+    /// `cancelable`.
+    pub cancelable: bool,
+    /// `composed` (crosses shadow boundaries).
+    pub composed: bool,
+    /// Whether the user agent (not a script) dispatches it.
+    pub trusted: bool,
+    /// The related target (`relatedTarget`), retargeted per listener.
+    pub related: Option<EventTargetId>,
+}
+
+/// The propagation state a script engine reports between listener calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DispatchFlags {
+    /// `stopPropagation()` was called.
+    pub stop: bool,
+    /// `stopImmediatePropagation()` was called.
+    pub stop_immediate: bool,
+    /// The event was canceled (`preventDefault()` outside passive listeners).
+    pub canceled: bool,
+}
+
+/// One listener call of a dispatch: who to call and what the event looks like to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DispatchStep {
+    /// `currentTarget`.
+    pub current: EventTargetId,
+    /// `target`, retargeted for the current target (`None` when hidden).
+    pub target: Option<EventTargetId>,
+    /// `relatedTarget`, retargeted.
+    pub related: Option<EventTargetId>,
+    /// `eventPhase` (1 capturing, 2 at target, 3 bubbling).
+    pub phase: u8,
+    /// The callback the listener was registered with.
+    pub callback: u64,
+    /// Whether the listener is passive.
+    pub passive: bool,
+}
+
 /// A pointer button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

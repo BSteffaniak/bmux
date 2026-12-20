@@ -42,8 +42,9 @@ use self::parse::PausingParser;
 use self::style::{Generated, Styles, generated_key};
 use crate::assets::AssetLoader;
 use crate::models::{
-    CellPoint, CellRect, ComputedStyle, Dirty, ErrorKind, HtmlError, IslandId, LayoutSnapshot,
-    NodeId, PixelSize, RasterImage, Rgba, Viewport,
+    CellPoint, CellRect, ComputedStyle, Dirty, DispatchFlags, DispatchInit, DispatchStep,
+    ErrorKind, EventTargetId, HtmlError, IslandId, LayoutSnapshot, ListenOptions, NodeId,
+    PixelSize, RasterImage, Rgba, Viewport,
 };
 use crate::seams::{Dom, IslandContent, LayoutEngine, NodeKind, Page, StyleEngine};
 use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
@@ -82,6 +83,9 @@ pub struct NativePage {
     built_structure: Option<(u64, CellSize)>,
     /// How many times the box tree was built from scratch.
     rebuilds: u64,
+    /// Script event dispatches in progress, by handle.
+    dispatches: BTreeMap<u64, (bmux_dom::Dispatcher, bmux_dom::Event)>,
+    next_dispatch: u64,
     laid: Option<Laid>,
     /// What the latest layout showed: DOM version, style generation, image loads, viewport.
     laid_key: Option<(u64, u64, u64, Viewport)>,
@@ -123,6 +127,8 @@ impl NativePage {
             built: None,
             built_structure: None,
             rebuilds: 0,
+            dispatches: BTreeMap::new(),
+            next_dispatch: 1,
             laid: None,
             laid_key: None,
             viewport: Viewport::new(80, 24),
@@ -468,6 +474,13 @@ impl NativePage {
             viewport,
         ));
         Ok(snapshot)
+    }
+
+    fn event_target(&self, target: EventTargetId) -> Option<bmux_dom::EventTarget> {
+        match target {
+            EventTargetId::Window => Some(bmux_dom::EventTarget::Window),
+            EventTargetId::Node(node) => self.id(node).map(bmux_dom::EventTarget::Node),
+        }
     }
 
     fn title(&self) -> Option<String> {
@@ -977,6 +990,103 @@ impl Page for NativePage {
         self.native.dom.set_hovered(document, id);
     }
 
+    fn hosts_events(&self) -> bool {
+        true
+    }
+
+    fn listen(
+        &mut self,
+        target: EventTargetId,
+        event_type: &str,
+        callback: u64,
+        options: ListenOptions,
+    ) -> bool {
+        let Some(target) = self.event_target(target) else {
+            return false;
+        };
+        self.native
+            .dom
+            .add_event_listener(
+                target,
+                event_type,
+                bmux_dom::ListenerCallback(callback),
+                bmux_dom::ListenerOptions {
+                    capture: options.capture,
+                    passive: options.passive,
+                    once: options.once,
+                },
+            )
+            .is_some()
+    }
+
+    fn unlisten(&mut self, target: EventTargetId, event_type: &str, callback: u64, capture: bool) {
+        if let Some(target) = self.event_target(target) {
+            self.native.dom.remove_event_listener(
+                target,
+                event_type,
+                bmux_dom::ListenerCallback(callback),
+                capture,
+            );
+        }
+    }
+
+    fn dispatch_begin(
+        &mut self,
+        target: EventTargetId,
+        init: &DispatchInit,
+    ) -> Option<(u64, Vec<EventTargetId>)> {
+        let target = self.event_target(target)?;
+        let mut event = bmux_dom::Event::new(
+            &init.event_type,
+            bmux_dom::EventInit {
+                bubbles: init.bubbles,
+                cancelable: init.cancelable,
+                composed: init.composed,
+            },
+        );
+        event.is_trusted = init.trusted;
+        event.set_related_target(init.related.and_then(|related| self.event_target(related)));
+        let dispatcher = bmux_dom::Dispatcher::begin(
+            &mut self.native.dom,
+            &mut ScriptEvents,
+            target,
+            &mut event,
+        );
+        let path = event
+            .path()
+            .iter()
+            .map(|entry| ext_target(entry.invocation_target))
+            .collect();
+        let handle = self.next_dispatch;
+        self.next_dispatch += 1;
+        self.dispatches.insert(handle, (dispatcher, event));
+        Some((handle, path))
+    }
+
+    fn dispatch_next(&mut self, handle: u64, flags: DispatchFlags) -> Option<DispatchStep> {
+        let (dispatcher, event) = self.dispatches.get_mut(&handle)?;
+        apply_flags(event, flags);
+        let callback = dispatcher.next_listener(&mut self.native.dom, event)?;
+        Some(DispatchStep {
+            current: event
+                .current_target()
+                .map_or(EventTargetId::Window, ext_target),
+            target: event.target().map(ext_target),
+            related: event.related_target().map(ext_target),
+            phase: event.event_phase() as u8,
+            callback: callback.0,
+            passive: event.in_passive_listener(),
+        })
+    }
+
+    fn dispatch_finish(&mut self, handle: u64, flags: DispatchFlags) -> bool {
+        let Some((dispatcher, mut event)) = self.dispatches.remove(&handle) else {
+            return !flags.canceled;
+        };
+        apply_flags(&mut event, flags);
+        dispatcher.finish(&mut self.native.dom, &mut ScriptEvents, &mut event)
+    }
+
     fn screenshot_islands(&self, scale: f32) -> Vec<(IslandId, PixelSize)> {
         let Some(laid) = self.laid.as_ref() else {
             return Vec::new();
@@ -1025,6 +1135,44 @@ impl Page for NativePage {
             size: PixelSize::new(width, height),
             rgba: pixmap.to_straight().into(),
         })
+    }
+}
+
+/// The event host of script dispatches: the script engine calls the listeners between
+/// `Dispatcher` steps, and the document runs default actions itself afterwards.
+struct ScriptEvents;
+
+impl bmux_dom::EventHost for ScriptEvents {
+    fn call_listener(
+        &mut self,
+        _: &mut bmux_dom::Dom,
+        _: bmux_dom::ListenerCallback,
+        _: &mut bmux_dom::Event,
+    ) {
+    }
+
+    fn has_activation_behavior(&self, _: &bmux_dom::Dom, _: Id) -> bool {
+        false
+    }
+}
+
+/// The propagation state a script engine reported, applied to the dispatch's event.
+const fn apply_flags(event: &mut bmux_dom::Event, flags: DispatchFlags) {
+    if flags.stop {
+        event.stop_propagation();
+    }
+    if flags.stop_immediate {
+        event.stop_immediate_propagation();
+    }
+    if flags.canceled {
+        event.set_canceled();
+    }
+}
+
+const fn ext_target(target: bmux_dom::EventTarget) -> EventTargetId {
+    match target {
+        bmux_dom::EventTarget::Node(id) => EventTargetId::Node(ext(id)),
+        _ => EventTargetId::Window,
     }
 }
 

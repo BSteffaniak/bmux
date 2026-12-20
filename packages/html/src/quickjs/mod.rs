@@ -19,8 +19,9 @@ use bmux_web_api::{LoadedImage, Stopped, TextMetrics, UrlChange, WebHost, WebPla
 
 use crate::assets::AssetLoader;
 use crate::models::{
-    Activation, CellPoint, ConsoleLevel, ConsoleMessage, Dirty, ErrorKind, HtmlError, NodeId,
-    PixelSize, RasterImage, ResourceLimits, Viewport,
+    Activation, CellPoint, ConsoleLevel, ConsoleMessage, Dirty, DispatchFlags, DispatchInit,
+    DispatchStep, ErrorKind, EventTargetId, HtmlError, ListenOptions, NodeId, PixelSize,
+    RasterImage, ResourceLimits, Viewport,
 };
 use crate::script::ScriptHooks;
 use crate::seams::{DomEvent, NodeKind, ScriptEngine, ScriptRequest, SharedPage, script_stopped};
@@ -283,6 +284,44 @@ impl WebHost for PageHost {
             .borrow()
             .matches(node, selector)
             .map_err(|error| error.message)
+    }
+
+    fn hosts_events(&self) -> bool {
+        self.page.borrow().hosts_events()
+    }
+
+    fn listen(
+        &self,
+        target: EventTargetId,
+        event_type: &str,
+        callback: u64,
+        options: ListenOptions,
+    ) -> bool {
+        self.page
+            .borrow_mut()
+            .listen(target, event_type, callback, options)
+    }
+
+    fn unlisten(&self, target: EventTargetId, event_type: &str, callback: u64, capture: bool) {
+        self.page
+            .borrow_mut()
+            .unlisten(target, event_type, callback, capture);
+    }
+
+    fn dispatch_begin(
+        &self,
+        target: EventTargetId,
+        init: &DispatchInit,
+    ) -> Option<(u64, Vec<EventTargetId>)> {
+        self.page.borrow_mut().dispatch_begin(target, init)
+    }
+
+    fn dispatch_next(&self, handle: u64, flags: DispatchFlags) -> Option<DispatchStep> {
+        self.page.borrow_mut().dispatch_next(handle, flags)
+    }
+
+    fn dispatch_finish(&self, handle: u64, flags: DispatchFlags) -> bool {
+        self.page.borrow_mut().dispatch_finish(handle, flags)
     }
 
     fn attach_shadow(&self, host: NodeId, mode: &str) -> Result<NodeId, String> {
