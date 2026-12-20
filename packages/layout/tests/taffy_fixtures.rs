@@ -296,15 +296,27 @@ fn compact_line(exp: &Expectations) -> String {
     line
 }
 
+/// How geometry is compared.
+#[derive(Debug, Clone, Copy)]
+struct Check {
+    tolerance: f32,
+    /// Whether edges are rounded (Taffy's `use-rounding`).
+    rounding: bool,
+}
+
 fn compare(
     exp: &Expectations,
     keys: &[NodeKey],
     next: &mut usize,
     tree: &bmux_layout::tree::FragmentTree,
     parent_abs: (f32, f32),
-    tolerance: f32,
+    check: Check,
     errors: &mut Vec<String>,
 ) {
+    let Check {
+        tolerance,
+        rounding,
+    } = check;
     let index = *next;
     *next += 1;
     let Some(&key) = keys.get(index) else {
@@ -316,7 +328,16 @@ fn compare(
         .first()
         .and_then(|&i| tree.get(i))
         .map_or(Rect::new(parent_abs.0, parent_abs.1, 0.0, 0.0), |f| f.rect);
-    let actual = round_rect(rect, parent_abs);
+    let actual = if rounding {
+        round_rect(rect, parent_abs)
+    } else {
+        (
+            rect.x - parent_abs.0,
+            rect.y - parent_abs.1,
+            rect.width,
+            rect.height,
+        )
+    };
     let expected = exp.rects[index];
     let close = |a: f32, b: f32| (a - b).abs() <= tolerance + 0.001;
     if !(close(actual.0, expected.0)
@@ -329,7 +350,7 @@ fn compare(
         ));
     }
     for _ in 0..exp.children[index] {
-        compare(exp, keys, next, tree, (rect.x, rect.y), tolerance, errors);
+        compare(exp, keys, next, tree, (rect.x, rect.y), check, errors);
     }
 }
 
@@ -355,10 +376,11 @@ fn run(test: &XmlNode, variant: Variant, exp: &Expectations) -> Vec<String> {
     );
     let fragments = layout.layout(viewport, &MonospaceMeasurer::ahem());
     let mut errors = Vec::new();
+    let rounding = test.attr("use-rounding") != Some("false");
     let tolerance = input
         .attr("fit-tolerance")
         .and_then(|v| v.parse().ok())
-        .unwrap_or(0.0);
+        .unwrap_or(if rounding { 0.0 } else { 0.1 });
     if !exp.rects.is_empty() {
         let mut next = 0;
         compare(
@@ -367,7 +389,10 @@ fn run(test: &XmlNode, variant: Variant, exp: &Expectations) -> Vec<String> {
             &mut next,
             &fragments,
             (0.0, 0.0),
-            tolerance,
+            Check {
+                tolerance,
+                rounding,
+            },
             &mut errors,
         );
     }
