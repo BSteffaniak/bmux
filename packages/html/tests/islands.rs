@@ -204,8 +204,6 @@ fn blitz_percentage_width_viewbox_svg_keeps_its_aspect_ratio() {
 
 #[cfg(all(feature = "native", feature = "svg-raster"))]
 #[test]
-#[ignore = "bmux_layout derives a replaced element's auto height from its unclamped percentage \
-            width (max-width applies to the width only); see the README"]
 fn native_percentage_width_viewbox_svg_keeps_its_aspect_ratio() {
     percentage_width_viewbox_svg_keeps_its_aspect_ratio(HtmlEngine::native());
 }

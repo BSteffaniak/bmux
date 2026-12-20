@@ -94,15 +94,8 @@ Every suite runs on the simulator, Blitz and native: facade conformance,
 scripts, the web platform essentials, libraries (Chart.js, D3, Mermaid) and the
 framework gates (React 18, Preact and Vue TodoMVC, the router app), plus the
 layout policy, islands and streaming tests on Blitz and native, and
-native-only tests (`native_dom.rs`, `native_cssom.rs`, `native_input.rs`). All
-pass, except:
-
-* `islands.rs`: `native_percentage_width_viewbox_svg_keeps_its_aspect_ratio` is
-  ignored. `bmux_layout` derives a replaced element's `auto` height from its
-  unclamped percentage width (`width: 100%; max-width: 400px` keeps the height
-  of the full-width box), which this backend cannot correct from outside the
-  layout engine (`engine/replaced.rs`, the `(Some(w), None)` case should clamp
-  `w` before using the ratio).
+native-only tests (`native_dom.rs`, `native_cssom.rs`, `native_input.rs`,
+`native_paint.rs`). All pass.
 
 Script-visible geometry intentionally differs from the cell backends: the
 library and script suites take each backend's geometry (the native backend
