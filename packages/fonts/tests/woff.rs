@@ -1,54 +1,27 @@
-//! WOFF 1.0 and WOFF 2.0 decoding. The WOFF2 fixture is the upstream Source Code Pro WOFF2
-//! (transformed `glyf` / `loca`) with its Brotli stream re-encoded as uncompressed
-//! meta-blocks, so it decodes with the small stored-block decoder below until the owned
-//! Brotli decoder is wired in.
+//! WOFF 1.0 and WOFF 2.0 decoding. Both fixtures are the same upstream Source Code Pro
+//! release: the WOFF2 one has transformed `glyf` / `loca` and a real Brotli stream, so it
+//! goes through `switchy_brotli`, the `glyf` / `hmtx` reconstruction and `decode_font`.
 
 use bmux_fonts::{Face, FontError, Path};
 
 const FONTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fonts");
+const WOFF2: &str = "SourceCodePro-Regular.ttf.woff2";
 
-/// Decode a Brotli stream made only of uncompressed meta-blocks.
-fn stored_brotli(input: &[u8], expected: usize) -> Option<Vec<u8>> {
-    let mut bit = 0usize;
-    let read = |bit: &mut usize, n: usize| -> Option<u32> {
-        let mut v = 0u32;
-        for i in 0..n {
-            let byte = *input.get(*bit / 8)?;
-            v |= u32::from((byte >> (*bit % 8)) & 1) << i;
-            *bit += 1;
-        }
-        Some(v)
-    };
-    if read(&mut bit, 1)? != 0 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(expected);
-    loop {
-        if read(&mut bit, 1)? == 1 {
-            return (read(&mut bit, 1)? == 1).then_some(out);
-        }
-        if read(&mut bit, 2)? != 0 {
-            return None;
-        }
-        let len = read(&mut bit, 16)? as usize + 1;
-        if read(&mut bit, 1)? != 1 {
-            return None;
-        }
-        bit = bit.next_multiple_of(8);
-        let start = bit / 8;
-        out.extend_from_slice(input.get(start..start + len)?);
-        bit += len * 8;
-    }
+fn read(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{FONTS}/{name}")).unwrap()
+}
+
+/// The built-in decoder through the callback entry point, to exercise `decode_with`.
+fn brotli(input: &[u8], expected: usize) -> Option<Vec<u8>> {
+    switchy_brotli::decompress(input, expected).ok()
 }
 
 fn woff1() -> Vec<u8> {
-    let data = std::fs::read(format!("{FONTS}/SourceCodePro-Regular.ttf.woff")).unwrap();
-    bmux_fonts::woff::decode(&data, 1 << 24).unwrap()
+    bmux_fonts::woff::decode(&read("SourceCodePro-Regular.ttf.woff"), 1 << 24).unwrap()
 }
 
 fn woff2() -> Vec<u8> {
-    let data = std::fs::read(format!("{FONTS}/SourceCodePro-Regular.stored-brotli.woff2")).unwrap();
-    bmux_fonts::woff2::decode_with(&data, 0, 1 << 24, &stored_brotli).unwrap()
+    bmux_fonts::woff2::decode(&read(WOFF2), 1 << 24).unwrap()
 }
 
 #[test]
@@ -86,18 +59,55 @@ fn woff2_glyf_transform_matches_the_woff1_font() {
 }
 
 #[test]
-fn woff2_without_a_decoder_is_unsupported() {
-    let data = std::fs::read(format!("{FONTS}/SourceCodePro-Regular.stored-brotli.woff2")).unwrap();
+fn woff2_decodes_through_decode_font_and_every_entry_point() {
+    let data = read(WOFF2);
+    let sfnt = woff2();
+    assert_eq!(
+        bmux_fonts::decode_font(&data, 1 << 24).unwrap().as_ref(),
+        sfnt.as_slice()
+    );
+    assert_eq!(
+        bmux_fonts::woff2::decode_face(&data, 0, 1 << 24).unwrap(),
+        sfnt
+    );
+    assert_eq!(
+        bmux_fonts::woff2::decode_with(&data, 0, 1 << 24, &brotli).unwrap(),
+        sfnt
+    );
+    let face = Face::parse(&sfnt, 0).unwrap();
+    assert_eq!(face.family_name().as_deref(), Some("Source Code Pro"));
+    let mask = face.rasterize(face.glyph_index('g'), 32.0, 0.0, 24.0);
+    assert!(mask.total() > 0, "the decoded glyph renders");
+}
+
+#[test]
+fn woff2_limits_and_bad_input_are_errors() {
+    let data = read(WOFF2);
+    assert_eq!(
+        bmux_fonts::woff2::decode(&data, 1000),
+        Err(FontError::LimitExceeded)
+    );
+    assert_eq!(
+        bmux_fonts::woff2::decode_face(&data, 1, 1 << 24),
+        Err(FontError::FaceIndexOutOfRange)
+    );
+    assert_eq!(
+        bmux_fonts::woff2::decode(b"not a font", 1 << 24),
+        Err(FontError::UnknownFormat)
+    );
+    // A Brotli stream cut short does not decompress to the declared size.
+    let mut cut = data.clone();
+    cut.truncate(data.len() - 64);
     assert!(matches!(
-        bmux_fonts::woff2::decode(&data, 1 << 24),
-        Err(FontError::Unsupported(_))
+        bmux_fonts::woff2::decode(&cut, 1 << 24),
+        Err(FontError::Malformed(_))
     ));
 }
 
 #[test]
 fn corrupted_woff_data_is_an_error_not_a_panic() {
     let w1 = std::fs::read(format!("{FONTS}/SourceCodePro-Regular.ttf.woff")).unwrap();
-    let w2 = std::fs::read(format!("{FONTS}/SourceCodePro-Regular.stored-brotli.woff2")).unwrap();
+    let w2 = read(WOFF2);
     let mut state = 0x1234_5678u32;
     let mut next = || {
         state ^= state << 13;
@@ -107,8 +117,7 @@ fn corrupted_woff_data_is_an_error_not_a_panic() {
     };
     for cut in [0, 10, 44, 48, 100, 1000, w1.len() / 2] {
         let _ = bmux_fonts::woff::decode(&w1[..cut.min(w1.len())], 1 << 24);
-        let _ =
-            bmux_fonts::woff2::decode_with(&w2[..cut.min(w2.len())], 0, 1 << 24, &stored_brotli);
+        let _ = bmux_fonts::woff2::decode(&w2[..cut.min(w2.len())], 1 << 24);
     }
     for _ in 0..60 {
         let mut a = w1.clone();
@@ -124,7 +133,7 @@ fn corrupted_woff_data_is_an_error_not_a_panic() {
         {
             let _ = face.glyph_path(face.glyph_index('a'));
         }
-        if let Ok(sfnt) = bmux_fonts::woff2::decode_with(&b, 0, 1 << 24, &stored_brotli)
+        if let Ok(sfnt) = bmux_fonts::woff2::decode(&b, 1 << 24)
             && let Ok(face) = Face::parse(&sfnt, 0)
         {
             for g in 0..face.glyph_count().min(50) {

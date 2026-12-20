@@ -11,7 +11,7 @@ replaces `ab_glyph`, `fontdb` and `skrifa` in the workspace.
 | (always) | Parsing, outlines, variations, colour glyphs, shaping, rasterization |
 | `bundled-nerd-fonts` | Embedded JetBrainsMono Nerd Font faces for `FontPreset::GhosttyNerd` |
 | `woff` | WOFF 1.0 decoding (zlib through `switchy_deflate`) |
-| `woff2` | WOFF 2.0 decoding (Brotli through a callback; see below) |
+| `woff2` | WOFF 2.0 decoding (Brotli through `switchy_brotli`) |
 | `system` | Platform font discovery and CSS font matching (`system::FontDatabase`) |
 | `text` | `bmux_text::font::ShapingFont` for `text::TextFace` |
 
@@ -79,11 +79,12 @@ bytes plus placement) for the caller to decode.
 
 ## WOFF and WOFF2
 
-`woff::decode` inflates WOFF 1.0 tables. `woff2::decode_with` parses WOFF 2.0
-table and collection directories and rebuilds the transformed `glyf` / `loca`
-and `hmtx` tables, taking the Brotli decompressor as a callback.
-TODO: plug in `switchy_brotli` (MoosicBox) as the default in `woff2::decode`
-once it lands; until then `decode` returns `FontError::Unsupported`.
+`woff::decode` inflates WOFF 1.0 tables with `switchy_deflate`. `woff2::decode`
+(the first face) and `woff2::decode_face` (any face of a collection) decompress
+the WOFF 2.0 table stream with `switchy_brotli`, parse the table and collection
+directories, and rebuild the transformed `glyf` / `loca` and `hmtx` tables;
+`woff2::decode_with` does the same with a caller's Brotli decompressor.
+`decode_font` handles both containers.
 
 ## System fonts (`system`)
 
@@ -109,7 +110,7 @@ diagram face shared by Mermaid measurement and SVG painting.
 `tests/fonts/` holds small OFL / Apache test fonts with their licenses:
 Fira Code VF and Fira Code Symbol (OFL; variable `glyf` / `gvar` / `HVAR` /
 `MVAR` / `avar`, and CFF), Noto Sans Arabic (OFL), Source Code Pro as WOFF and
-as WOFF2 with its Brotli stream re-encoded as uncompressed meta-blocks (OFL),
+as WOFF2 (OFL; the same release, the WOFF2 with transformed `glyf` / `loca`),
 and `colr_1.ttf` from the COLR v1 test fonts (Apache-2.0). `tests/golden/`
 pins a rasterized coverage mask and a COLR render checksum (regenerate with
 `UPDATE_GOLDEN=1`). Unicode joining data lives in `data/17.0.0/` with a Rust

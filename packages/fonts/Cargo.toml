@@ -14,6 +14,7 @@ version     = { workspace = true }
 bmux_raster     = { workspace = true, features = ["vector"] }
 bmux_text       = { workspace = true, optional = true }
 libm            = { workspace = true }
+switchy_brotli  = { workspace = true, optional = true }
 switchy_deflate = { workspace = true, optional = true }
 
 [features]
@@ -24,10 +25,11 @@ default = []
 fail-on-warnings = [
     "bmux_raster/fail-on-warnings",
     "bmux_text?/fail-on-warnings",
+    "switchy_brotli?/fail-on-warnings",
     "switchy_deflate?/fail-on-warnings",
 ]
 woff = ["dep:switchy_deflate"]
-woff2 = []
+woff2 = ["dep:switchy_brotli"]
 # The bmux_text ShapingFont implementation.
 text = ["dep:bmux_text"]
 # Platform font directory scanning and CSS font matching (reads the filesystem).

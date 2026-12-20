@@ -1,10 +1,8 @@
 //! WOFF 2.0 decoding: the table directory, collection directories, and the `glyf` /
 //! `loca` and `hmtx` transforms, reassembled into SFNT.
 //!
-//! The compressed stream is Brotli. Decompression happens behind a function boundary:
-//! [`decode_with`] takes a `decompress(input, expected_len)` callback.
-//! TODO: plug in `switchy_brotli` (the owned decoder in `MoosicBox`) as the default once it
-//! lands; until then [`decode`] reports [`FontError::Unsupported`].
+//! The compressed stream is Brotli. [`decode`] and [`decode_face`] decompress it with
+//! `switchy_brotli`; [`decode_with`] takes any `decompress(input, expected_len)` callback.
 
 use crate::reader::{Reader, Tag};
 use crate::sfnt::{FontError, build_sfnt};
@@ -60,17 +58,30 @@ struct Entry {
     transform: bool,
 }
 
-/// Decode WOFF2 `data` using the built-in Brotli decoder.
+/// Decode WOFF2 `data` (the first face of a collection) into SFNT bytes, refusing output
+/// larger than `limit`.
 ///
 /// # Errors
 ///
-/// Always [`FontError::Unsupported`] until `switchy_brotli` is wired in; use
-/// [`decode_with`] with a decompressor meanwhile.
-pub const fn decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FontError> {
-    let _ = (data, limit);
-    Err(FontError::Unsupported(
-        "WOFF2 needs a Brotli decoder (use decode_with)",
-    ))
+/// As [`decode_with`].
+pub fn decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FontError> {
+    decode_face(data, 0, limit)
+}
+
+/// Decode face `index` of WOFF2 `data` into SFNT bytes with the built-in Brotli decoder
+/// (`switchy_brotli`), refusing output larger than `limit`.
+///
+/// # Errors
+///
+/// As [`decode_with`].
+pub fn decode_face(data: &[u8], index: u32, limit: usize) -> Result<Vec<u8>, FontError> {
+    decode_with(data, index, limit, &brotli)
+}
+
+/// The table data stream decompresses to exactly `expected` bytes: anything more fails at
+/// the limit, anything less fails the length check in [`finish`].
+fn brotli(input: &[u8], expected: usize) -> Option<Vec<u8>> {
+    switchy_brotli::decompress(input, expected).ok()
 }
 
 /// Decode face `index` of WOFF2 `data` into SFNT bytes (a collection decodes to one face),

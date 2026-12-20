@@ -5945,6 +5945,7 @@ dependencies = [
  "bmux_raster",
  "bmux_text",
  "libm",
+ "switchy_brotli",
  "switchy_deflate",
 ]
 
@@ -14290,7 +14291,7 @@ dependencies = [
  "pin-project-lite",
  "rustc-hash 2.1.3",
  "rustls 0.23.46",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
@@ -14334,7 +14335,7 @@ checksum = "716df6621d528211d75608903c0dd54bee78745444cdcbb791bcfbc55717a29f"
 dependencies = [
  "cfg_aliases",
  "libc",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -16210,7 +16211,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.12.1",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -16322,7 +16323,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash 2.1.3",
  "rustls 0.23.46",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -16361,7 +16362,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -19971,6 +19972,11 @@ source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2
 dependencies = [
  "switchy_macro_toolkit 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
 ]
+
+[[package]]
+name = "switchy_brotli"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
 
 [[package]]
 name = "switchy_connect"
