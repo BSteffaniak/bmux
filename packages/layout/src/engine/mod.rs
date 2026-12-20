@@ -378,6 +378,18 @@ impl Engine<'_> {
         if max.width.is_none() {
             max.width = self.width_keyword(id, &reset.max_width, available, cb.width);
         }
+        // `stretch` fills the containing block (less margins).
+        let margins = style.margin_or_zero(cb.width);
+        if matches!(reset.width, CssSize::Stretch) && preferred.width.is_none() {
+            let space = available.or(cb.width);
+            preferred.width = space.map(|w| {
+                let w = (w - margins.horizontal()).max(0.0);
+                if style.is_border_box() { w } else { w.max(style.padding_border(cb.width).horizontal()) }
+            });
+        }
+        if matches!(reset.height, CssSize::Stretch) && preferred.height.is_none() {
+            preferred.height = cb.height.map(|h| (h - margins.vertical()).max(style.padding_border(cb.width).vertical()));
+        }
         // Heights in a size keyword behave as auto (block sizes are content based).
         if let Some(ratio) = style.ratio() {
             let pb = style.padding_border(cb.width).sums();

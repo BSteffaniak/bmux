@@ -148,7 +148,8 @@ pub(crate) fn distribute(keyword: AlignKeyword, free: f32, count: usize, safe: b
     #[allow(clippy::cast_precision_loss)]
     // Item counts are small.
     let n = count as f32;
-    if free < 0.0 && safe {
+    let spacing = matches!(keyword, AlignKeyword::SpaceBetween | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly);
+    if free < 0.0 && (safe || spacing) {
         return (0.0, 0.0);
     }
     match keyword {

@@ -315,7 +315,19 @@ fn layout_flow_block(e: &mut Engine<'_>, id: BoxId, bfc: &mut Bfc, cb: FlowCb, o
     let (width, ml, mr) = resolve_flow_width(e, id, cb.width, cb.height, cb.width, true);
     let margin_sides = style.margin_or_zero(Some(cb.width));
     let (mt, mb) = (margin_sides.top, margin_sides.bottom);
-    let (preferred_h, min_h, max_h) = vertical_sizes(style, cb_size);
+    let (mut preferred_h, mut min_h, max_h) = vertical_sizes(style, cb_size);
+    if preferred_h.is_none() {
+        if matches!(style.reset.height, CssSize::Stretch) {
+            preferred_h = cb.height.map(|h| (h - style.margin_or_zero(Some(cb.width)).vertical()).max(pb.vertical()));
+        } else if let Some(ratio) = style.ratio() {
+            let content_w = if style.is_border_box() { width } else { width - pb.horizontal() };
+            let h = content_w / ratio;
+            // The ratio gives a minimum: content may still make the box taller.
+            let h = if style.is_border_box() { h } else { h + pb.vertical() };
+            let h = clamp_opt(h, None, max_h);
+            min_h = Some(min_h.map_or(h, |m| m.max(h)));
+        }
+    }
     let x = cb.x + ml;
 
     let before = bfc.margin;
