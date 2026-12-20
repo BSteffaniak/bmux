@@ -143,6 +143,7 @@ members = [
     "packages/dom",
     "packages/svg",
     "packages/layout",
+    "packages/js",
     "packages/toml",
     "packages/connections-admin",
     "packages/recording-bootstrap",
@@ -258,6 +259,7 @@ arc-swap = { version = "1.9", default-features = false }
 bmux_bench = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bench" }
 bmux_bench_cli = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bench-cli" }
 bmux_frontend_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/frontend-runtime" }
+bmux_js = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js" }
 bmux_replay_marker = { version = "0.0.1-alpha.5", default-features = false, path = "packages/replay-marker" }
 bmux_test_support = { version = "0.0.1-alpha.5", default-features = false, path = "packages/test-support" }
 bmux_test_tmp = { version = "0.0.1-alpha.5", default-features = false, path = "packages/test-tmp" }

@@ -1,0 +1,21 @@
+[package]
+authors     = { workspace = true }
+categories  = ["parser-implementations", "web-programming"]
+description = "An owned ECMAScript engine: lexer, parser, bytecode VM, garbage collector and builtins for BMUX"
+edition     = { workspace = true }
+keywords    = ["bmux", "ecmascript", "interpreter", "javascript"]
+license     = { workspace = true }
+name        = "bmux_js"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+# The conformance data and generators are not part of the published crate.
+exclude     = ["tests/", "tools/"]
+
+[features]
+default          = []
+fail-on-warnings = []
+
+[[test]]
+name = "generate_unicode"
+path = "tools/generate_unicode.rs"
