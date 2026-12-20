@@ -12,6 +12,11 @@ use bmux_dom::{Dom as Arena, DomError, NodeData, NodeId as Id};
 pub struct NativeDom {
     /// The arena; its main document is the page.
     pub dom: Arena,
+    /// Adopted stylesheet text of shadow roots (`adoptedStyleSheets`), by shadow root id
+    /// bits.
+    pub adopted: std::collections::BTreeMap<u64, Vec<String>>,
+    /// Bumped whenever `adopted` changes.
+    pub adopted_generation: u64,
 }
 
 impl NativeDom {
@@ -206,9 +211,42 @@ impl Dom for NativeDom {
         })
     }
 
+    fn attach_shadow(&mut self, host: NodeId, open: bool) -> Result<NodeId, HtmlError> {
+        let id = self.require(host)?;
+        let init = bmux_dom::AttachShadowInit {
+            mode: if open {
+                bmux_dom::ShadowRootMode::Open
+            } else {
+                bmux_dom::ShadowRootMode::Closed
+            },
+            ..bmux_dom::AttachShadowInit::default()
+        };
+        self.dom
+            .attach_shadow(id, init)
+            .map(ext)
+            .map_err(|error| HtmlError::new(ErrorKind::NotFound, error.name()))
+    }
+
+    fn shadow_root(&self, host: NodeId) -> Option<NodeId> {
+        self.id(host)
+            .and_then(|id| self.dom.shadow_root(id))
+            .map(ext)
+    }
+
+    fn set_adopted_style_sheets(&mut self, root: NodeId, sheets: Vec<String>) {
+        if self.adopted.get(&root.0) != Some(&sheets) {
+            if sheets.is_empty() {
+                self.adopted.remove(&root.0);
+            } else {
+                self.adopted.insert(root.0, sheets);
+            }
+            self.adopted_generation += 1;
+        }
+    }
+
     fn set_inner_html(&mut self, node: NodeId, html: &str) -> Result<(), HtmlError> {
         let id = self.require(node)?;
-        if !self.dom.node(id).is_element() {
+        if !self.dom.node(id).is_element() && !self.dom.node(id).is_shadow_root() {
             return Err(error(DomError::InvalidNodeType));
         }
         self.dom.set_inner_html(id, html).map_err(error)

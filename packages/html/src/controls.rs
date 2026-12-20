@@ -204,6 +204,7 @@ pub fn format_number(value: f64) -> String {
 /// What a range input paints `width` cells wide: the track filled up to a thumb at the
 /// current value.
 #[must_use]
+#[cfg(any(feature = "simulator", feature = "blitz"))]
 pub fn range_text(range: &Range, width: u32) -> String {
     if width == 0 {
         return String::new();

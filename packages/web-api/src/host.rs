@@ -142,6 +142,33 @@ pub trait WebHost {
     /// * The selector is invalid.
     fn matches(&self, node: NodeId, selector: &str) -> Result<bool, String>;
 
+    // ---- shadow DOM ----
+
+    /// Attach a shadow root to `host` (`attachShadow({ mode })`, `mode` being `open` or
+    /// `closed`). The error is a `DOMException` name: `NotSupportedError` when the element
+    /// cannot host one (or the host has no shadow DOM, the default), `InvalidStateError` when
+    /// it already has one.
+    ///
+    /// # Errors
+    ///
+    /// * The element cannot host a shadow root.
+    fn attach_shadow(&self, host: NodeId, mode: &str) -> Result<NodeId, String> {
+        let _ = (host, mode);
+        Err("NotSupportedError".into())
+    }
+
+    /// The shadow root of `host`, open or closed (scripts expose only open ones).
+    fn shadow_root(&self, host: NodeId) -> Option<NodeId> {
+        let _ = host;
+        None
+    }
+
+    /// Replace the adopted stylesheets (`adoptedStyleSheets`) of a shadow root with these
+    /// CSS texts. The default ignores them.
+    fn set_adopted_style_sheets(&self, root: NodeId, sheets: Vec<String>) {
+        let _ = (root, sheets);
+    }
+
     // ---- style and layout ----
 
     /// A connected element's border box in CSS pixels (`[x, y, width,

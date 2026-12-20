@@ -493,7 +493,7 @@ fn repeated_sheets_cascade_at_their_last_position() {
     let mut s = Stylist::without_user_agent_sheet(Device::default());
     s.set_stylesheets(vec![a.clone(), b.clone()]);
     assert_eq!(rgb(&style(&s, &tree, "p")), [0, 0, 255, 255]);
-    s.set_stylesheets(vec![a.clone(), b.clone(), a.clone()]);
+    s.set_stylesheets(vec![a.clone(), b.clone(), a]);
     assert_eq!(rgb(&style(&s, &tree, "p")), [255, 0, 0, 255]);
     assert_eq!(s.rule_count(), 2, "the earlier copy is not indexed");
     // Layer order follows first appearance, so sheets declaring layers keep every copy.

@@ -35,6 +35,47 @@ pub trait StyledElement: Element {
     fn presentational_hints(&self) -> Option<Arc<PropertyDeclarationBlock>> {
         None
     }
+
+    /// The elements that inherit from this one, styled after it: its children in the flat
+    /// tree (a host's shadow tree, a slot's assigned elements). The default is the element
+    /// children.
+    fn style_children(&self, out: &mut Vec<Self>) {
+        let mut child = self.first_child_element();
+        while let Some(current) = child {
+            child = current.next_sibling_element();
+            out.push(current);
+        }
+    }
+
+    /// The opaque id of the shadow root the element is in (`None` in a document tree); its
+    /// author rules come from that shadow root's stylesheets
+    /// ([`Stylist::set_scoped_stylesheets`]).
+    fn shadow_scope(&self) -> Option<u64> {
+        None
+    }
+
+    /// The opaque id of the element's own shadow root, when it is a shadow host (its `:host`
+    /// rules come from there).
+    fn own_shadow_scope(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// Tree contexts (CSS Cascade 4, 6.1 "Context"), ordered for normal declarations: rules
+/// from an inner shadow tree lose to the element's own tree, which loses to an outer tree
+/// (`::part()`); `!important` reverses the order.
+const CONTEXT_INNER: u32 = 0;
+const CONTEXT_OWN: u32 = 1;
+const CONTEXT_OUTER: u32 = 2;
+
+/// A cascade rank with the tree context between origin / importance and layers.
+const fn with_context(rank: u32, important: bool, context: u32) -> u32 {
+    let context = if important {
+        CONTEXT_OUTER - context
+    } else {
+        context
+    };
+    ((rank >> 16) << 18) | (context << 16) | (rank & 0xFFFF)
 }
 
 /// Supplies query container sizes (from layout) for container queries and units.
@@ -199,6 +240,21 @@ struct InvalidationMap {
 }
 
 impl InvalidationMap {
+    fn merge(&mut self, other: &Self) {
+        for (target, source) in [
+            (&mut self.ids, &other.ids),
+            (&mut self.classes, &other.classes),
+            (&mut self.attributes, &other.attributes),
+        ] {
+            for (key, hint) in source {
+                let entry = target.entry(key.clone()).or_default();
+                *entry = entry.union(*hint);
+            }
+        }
+        self.states.extend(other.states.iter().copied());
+        self.structural = self.structural.union(other.structural);
+    }
+
     fn add_selector(&mut self, selector: &Selector, outer: RestyleHint) {
         let mut position = RestyleHint::SELF;
         for (index, compound) in selector.compounds.iter().enumerate() {
@@ -291,6 +347,12 @@ struct CascadeData {
     entries: Vec<RuleEntry>,
     rules: RuleMap,
     pseudo_rules: BTreeMap<PseudoElement, RuleMap>,
+    /// Rules whose subject is the shadow host (`:host`, `:host()`, `:host-context()`).
+    host_rules: Vec<u32>,
+    /// `::slotted()` rules.
+    slotted_rules: Vec<u32>,
+    /// `::part()` rules.
+    part_rules: Vec<u32>,
     invalidation: InvalidationMap,
     layers: Vec<LayerNode>,
     font_faces: Vec<FontFaceRule>,
@@ -462,14 +524,27 @@ impl Collector<'_> {
             self.data
                 .invalidation
                 .add_selector(selector, RestyleHint::NONE);
-            match &selector.pseudo_element {
-                Some(pseudo) => self
+            let shadow = selector.subject().iter().find_map(|simple| match simple {
+                SimpleSelector::Slotted(_) => Some(0),
+                SimpleSelector::Part(_) => Some(1),
+                SimpleSelector::PseudoClass(PseudoClass::Host(_) | PseudoClass::HostContext(_)) => {
+                    Some(2)
+                }
+                _ => None,
+            });
+            match (shadow, &selector.pseudo_element) {
+                // Pseudo-elements of shadow subjects are not generated.
+                (Some(_), Some(_)) => {}
+                (Some(0), None) => self.data.slotted_rules.push(index),
+                (Some(1), None) => self.data.part_rules.push(index),
+                (Some(_), None) => self.data.host_rules.push(index),
+                (None, Some(pseudo)) => self
                     .data
                     .pseudo_rules
                     .entry(pseudo.clone())
                     .or_default()
                     .insert(selector, index, self.quirks),
-                None => self.data.rules.insert(selector, index, self.quirks),
+                (None, None) => self.data.rules.insert(selector, index, self.quirks),
             }
             self.data.entries.push(RuleEntry {
                 selector: selector.clone(),
@@ -521,6 +596,20 @@ impl Collector<'_> {
             });
         }
     }
+}
+
+/// The shadow trees an element's rules come from (see `Stylist::shadow_inputs`).
+struct ShadowInputs<'a> {
+    /// Whether the element is in a shadow tree (document author rules do not reach it).
+    in_shadow: bool,
+    /// Its shadow tree's own author rules.
+    tree: Option<&'a CascadeData>,
+    /// Its own shadow root's rules, with `:host` rules.
+    host: Option<&'a CascadeData>,
+    /// Its slot's tree's rules, with `::slotted()` rules.
+    slotted: Option<&'a CascadeData>,
+    /// Its host's tree's rules, with `::part()` rules.
+    parts: Option<&'a CascadeData>,
 }
 
 /// A shared pseudo-element style's inputs: the pseudo-element, the originating style's
@@ -623,6 +712,10 @@ pub struct Stylist {
     sheets: Vec<Arc<Stylesheet>>,
     include_user_agent: bool,
     data: CascadeData,
+    /// Author stylesheets of shadow trees, by shadow root opaque id.
+    scoped_sheets: BTreeMap<u64, Vec<Arc<Stylesheet>>>,
+    /// Cascade data of each shadow tree's stylesheets.
+    scoped: BTreeMap<u64, CascadeData>,
     font_metrics: Option<Arc<dyn FontMetricsProvider + Send + Sync>>,
 }
 
@@ -646,6 +739,8 @@ impl Stylist {
             sheets: Vec::new(),
             include_user_agent: true,
             data: CascadeData::default(),
+            scoped_sheets: BTreeMap::new(),
+            scoped: BTreeMap::new(),
             font_metrics: None,
         };
         stylist.rebuild();
@@ -706,6 +801,25 @@ impl Stylist {
         self.rebuild();
     }
 
+    /// Replaces the author stylesheets of shadow trees: for each shadow root (by the opaque
+    /// id its elements report as [`StyledElement::shadow_scope`]), its `<style>` and adopted
+    /// sheets in order. They style only that tree, its host (`:host`) and elements slotted
+    /// into it (`::slotted()`); its `::part()` rules reach into nested shadow trees.
+    /// Returns whether they changed (the caller should then restyle everything).
+    pub fn set_scoped_stylesheets(&mut self, sheets: BTreeMap<u64, Vec<Arc<Stylesheet>>>) -> bool {
+        let same = sheets.len() == self.scoped_sheets.len()
+            && sheets.iter().zip(&self.scoped_sheets).all(|(a, b)| {
+                a.0 == b.0
+                    && a.1.len() == b.1.len()
+                    && a.1.iter().zip(b.1).all(|(x, y)| Arc::ptr_eq(x, y))
+            });
+        if !same {
+            self.scoped_sheets = sheets;
+            self.rebuild();
+        }
+        !same
+    }
+
     /// The `@font-face` rules in effect.
     #[must_use]
     pub fn font_faces(&self) -> &[FontFaceRule] {
@@ -755,7 +869,26 @@ impl Stylist {
             collector.rules(&sheet.rules, sheet.origin, None, None);
         }
         collector.finish_layers();
+        let mut scoped = BTreeMap::new();
+        for (&scope, sheets) in &self.scoped_sheets {
+            let mut tree = CascadeData::default();
+            let mut collector = Collector {
+                data: &mut tree,
+                device: &self.device,
+                quirks,
+                order: 0,
+                anonymous_layers: 0,
+            };
+            for sheet in sheets {
+                collector.rules(&sheet.rules, Origin::Author, None, None);
+            }
+            collector.finish_layers();
+            data.invalidation.merge(&tree.invalidation);
+            data.has_container_rules |= tree.has_container_rules;
+            scoped.insert(scope, tree);
+        }
         self.data = data;
+        self.scoped = scoped;
     }
 
     /// The restyle hint for a class added to or removed from an element.
@@ -833,6 +966,17 @@ impl Stylist {
         bloom: Option<&BloomFilter>,
         containers: &dyn Fn(&RuleEntry) -> bool,
     ) -> Vec<u32> {
+        self.matched_in(&self.data, element, map, bloom, containers)
+    }
+
+    fn matched_in<E: StyledElement>(
+        &self,
+        data: &CascadeData,
+        element: &E,
+        map: &RuleMap,
+        bloom: Option<&BloomFilter>,
+        containers: &dyn Fn(&RuleEntry) -> bool,
+    ) -> Vec<u32> {
         let quirks = self.quirks_mode == QuirksMode::Quirks;
         let mut candidates = Vec::new();
         map.candidates(element, quirks, &mut candidates);
@@ -841,7 +985,7 @@ impl Stylist {
             |bloom| MatchingContext::with_bloom(self.quirks_mode, bloom),
         );
         candidates.retain(|&index| {
-            let entry = &self.data.entries[index as usize];
+            let entry = &data.entries[index as usize];
             matches_selector(&entry.selector, element, &context)
                 && (entry.containers.is_none() || containers(entry))
         });
@@ -856,30 +1000,47 @@ impl Stylist {
         style_attribute: Option<&Arc<PropertyDeclarationBlock>>,
         hints: Option<&Arc<PropertyDeclarationBlock>>,
     ) -> Vec<ApplicableDeclaration> {
+        let entries: Vec<(&RuleEntry, u32)> = matched
+            .iter()
+            .map(|&index| (&self.data.entries[index as usize], CONTEXT_OWN))
+            .collect();
+        Self::applicable_entries(&entries, style_attribute, hints)
+    }
+
+    fn applicable_entries(
+        matched: &[(&RuleEntry, u32)],
+        style_attribute: Option<&Arc<PropertyDeclarationBlock>>,
+        hints: Option<&Arc<PropertyDeclarationBlock>>,
+    ) -> Vec<ApplicableDeclaration> {
         let mut out = Vec::with_capacity(matched.len() * 2 + 4);
-        let mut push =
-            |block: &Arc<PropertyDeclarationBlock>, origin, position, specificity, order| {
-                if block.has_normal() {
+        let mut push = |block: &Arc<PropertyDeclarationBlock>,
+                        origin,
+                        position,
+                        specificity,
+                        order,
+                        context| {
+            for important in [false, true] {
+                let present = if important {
+                    block.has_important()
+                } else {
+                    block.has_normal()
+                };
+                if present {
                     out.push(ApplicableDeclaration {
                         block: block.clone(),
-                        important: false,
+                        important,
                         origin,
-                        rank: cascade_rank(origin, false, position),
+                        rank: with_context(
+                            cascade_rank(origin, important, position),
+                            important,
+                            context,
+                        ),
                         specificity,
                         order,
                     });
                 }
-                if block.has_important() {
-                    out.push(ApplicableDeclaration {
-                        block: block.clone(),
-                        important: true,
-                        origin,
-                        rank: cascade_rank(origin, true, position),
-                        specificity,
-                        order,
-                    });
-                }
-            };
+            }
+        };
         if let Some(hints) = hints {
             push(
                 hints,
@@ -887,16 +1048,17 @@ impl Stylist {
                 LayerPosition::PresentationalHint,
                 0,
                 0,
+                CONTEXT_OWN,
             );
         }
-        for &index in matched {
-            let entry = &self.data.entries[index as usize];
+        for &(entry, context) in matched {
             push(
                 &entry.declarations,
                 entry.origin,
                 entry.layer,
                 entry.specificity,
                 entry.order,
+                context,
             );
         }
         if let Some(style) = style_attribute {
@@ -906,6 +1068,7 @@ impl Stylist {
                 LayerPosition::StyleAttribute,
                 0,
                 u32::MAX,
+                CONTEXT_OWN,
             );
         }
         out.sort_by_key(ApplicableDeclaration::sort_key);
@@ -980,7 +1143,24 @@ impl Stylist {
         if matched.is_empty() {
             return None;
         }
-        let declarations = self.applicable(matched, None, None);
+        let entries: Vec<(&RuleEntry, u32)> = matched
+            .iter()
+            .map(|&index| (&self.data.entries[index as usize], CONTEXT_OWN))
+            .collect();
+        self.pseudo_from_entries(pseudo, &entries, element_style, root)
+    }
+
+    fn pseudo_from_entries(
+        &self,
+        pseudo: &PseudoElement,
+        matched: &[(&RuleEntry, u32)],
+        element_style: &ComputedValues,
+        root: Option<&ComputedValues>,
+    ) -> Option<ComputedValues> {
+        if matched.is_empty() {
+            return None;
+        }
+        let declarations = Self::applicable_entries(matched, None, None);
         let style = cascade(
             &declarations,
             &self.inputs(Some(element_style), root, false, true, None),
@@ -1011,7 +1191,9 @@ impl Stylist {
         containers: &dyn ContainerSizes<E>,
     ) -> RestyleStats {
         enum Frame<E> {
-            Enter(E, bool),
+            /// An element, whether its subtree is forced to restyle, and the element it
+            /// inherits from (its flat tree parent).
+            Enter(E, bool, Option<u64>),
             Exit(E),
         }
         let mut stats = RestyleStats::default();
@@ -1035,7 +1217,8 @@ impl Stylist {
         for ancestor in ancestors.iter().rev() {
             push_hashes(&mut bloom, ancestor, true);
         }
-        let mut stack = vec![Frame::Enter(root.clone(), full)];
+        let root_parent = root.parent_element().map(|parent| parent.opaque_id());
+        let mut stack = vec![Frame::Enter(root.clone(), full, root_parent)];
         let root_id = {
             let mut top = root.clone();
             while let Some(parent) = top.parent_element() {
@@ -1044,12 +1227,12 @@ impl Stylist {
             top.opaque_id()
         };
         while let Some(frame) = stack.pop() {
-            let (element, forced) = match frame {
+            let (element, forced, parent) = match frame {
                 Frame::Exit(element) => {
                     push_hashes(&mut bloom, &element, false);
                     continue;
                 }
-                Frame::Enter(element, forced) => (element, forced),
+                Frame::Enter(element, forced, parent) => (element, forced, parent),
             };
             let id = element.opaque_id();
             let hint = map.pending.remove(&id).unwrap_or_default();
@@ -1061,10 +1244,8 @@ impl Stylist {
                     sibling = next.next_sibling_element();
                 }
             }
-            let parent = element.parent_element();
             let parent_style = parent
-                .as_ref()
-                .and_then(|p| map.styles.get(&p.opaque_id()))
+                .and_then(|p| map.styles.get(&p))
                 .map(|s| s.primary.clone());
             let root_style = if id == root_id {
                 None
@@ -1079,15 +1260,62 @@ impl Stylist {
                 let container_check = |entry: &RuleEntry| {
                     self.container_rules_match(entry, &element, map, containers)
                 };
+                let style_attribute = element.style_attribute();
+                let hints = element.presentational_hints();
+                let is_root = parent.is_none();
+                if let Some(shadow) = self.shadow_inputs(&element) {
+                    // Shadow trees, hosts with `:host` rules, slotted elements and parts:
+                    // rules come from several trees, so these styles are not shared.
+                    stats.cascaded += 1;
+                    let context = MatchingContext::with_bloom(self.quirks_mode, &bloom);
+                    let entries =
+                        self.shadow_entries(&element, &shadow, &bloom, &context, &container_check);
+                    let declarations = Self::applicable_entries(
+                        &entries,
+                        style_attribute.as_ref(),
+                        hints.as_ref(),
+                    );
+                    let container = Self::nearest_container_size(&element, map, containers);
+                    let primary = Arc::new(cascade(
+                        &declarations,
+                        &self.inputs(
+                            parent_style.as_deref(),
+                            root_style.as_deref(),
+                            is_root,
+                            false,
+                            container,
+                        ),
+                    ));
+                    let pseudos = self.shadow_pseudos(
+                        &element,
+                        &shadow,
+                        &bloom,
+                        &primary,
+                        root_style.as_deref(),
+                    );
+                    if old.as_ref().is_none_or(|old| {
+                        !Arc::ptr_eq(&old.inherited, &primary.inherited)
+                            && old.inherited != primary.inherited
+                            || old.reset.display != primary.reset.display
+                    }) {
+                        children_forced = true;
+                    }
+                    map.styles.insert(id, ElementStyles { primary, pseudos });
+                    stack.push(Frame::Exit(element.clone()));
+                    push_hashes(&mut bloom, &element, true);
+                    let mut children = Vec::new();
+                    element.style_children(&mut children);
+                    for child in children.into_iter().rev() {
+                        stack.push(Frame::Enter(child, children_forced, Some(id)));
+                    }
+                    continue;
+                }
                 let matched = self.matched_entries(
                     &element,
                     &self.data.rules,
                     Some(&bloom),
                     &container_check,
                 );
-                let style_attribute = element.style_attribute();
-                let hints = element.presentational_hints();
-                let is_root = parent.is_none();
                 let key: SharingKey = (
                     parent_style.as_ref().map_or(0, |p| Arc::as_ptr(p) as usize),
                     matched.iter().map(|&i| (i, false)).collect(),
@@ -1188,16 +1416,156 @@ impl Stylist {
             stack.push(Frame::Exit(element.clone()));
             push_hashes(&mut bloom, &element, true);
             let mut children = Vec::new();
-            let mut child = element.first_child_element();
-            while let Some(current) = child {
-                child = current.next_sibling_element();
-                children.push(current);
-            }
+            element.style_children(&mut children);
             for child in children.into_iter().rev() {
-                stack.push(Frame::Enter(child, children_forced));
+                stack.push(Frame::Enter(child, children_forced, Some(id)));
             }
         }
         stats
+    }
+
+    /// Where an element's rules come from when shadow trees are involved: its own shadow
+    /// tree, its own shadow root's `:host` rules, its slot's tree's `::slotted()` rules, its
+    /// host's tree's `::part()` rules. `None` for the common case of a document element none
+    /// of these reach.
+    fn shadow_inputs<E: StyledElement>(&self, element: &E) -> Option<ShadowInputs<'_>> {
+        let scope = element.shadow_scope();
+        let tree = scope.and_then(|scope| self.scoped.get(&scope));
+        let host = element
+            .own_shadow_scope()
+            .and_then(|scope| self.scoped.get(&scope))
+            .filter(|data| !data.host_rules.is_empty());
+        let slotted = element
+            .assigned_slot()
+            .and_then(|slot| slot.shadow_scope())
+            .and_then(|scope| self.scoped.get(&scope))
+            .filter(|data| !data.slotted_rules.is_empty());
+        let parts = scope
+            .and_then(|_| element.containing_shadow_host())
+            .and_then(|host| {
+                host.shadow_scope()
+                    .map_or(Some(&self.data), |outer| self.scoped.get(&outer))
+            })
+            .filter(|data| !data.part_rules.is_empty());
+        (scope.is_some() || host.is_some() || slotted.is_some() || parts.is_some()).then_some(
+            ShadowInputs {
+                in_shadow: scope.is_some(),
+                tree,
+                host,
+                slotted,
+                parts,
+            },
+        )
+    }
+
+    /// The rules matching an element with shadow inputs, each with its tree context.
+    fn shadow_entries<'a, E: StyledElement>(
+        &'a self,
+        element: &E,
+        shadow: &ShadowInputs<'a>,
+        bloom: &BloomFilter,
+        context: &MatchingContext<'_, E>,
+        containers: &dyn Fn(&RuleEntry) -> bool,
+    ) -> Vec<(&'a RuleEntry, u32)> {
+        let mut out = Vec::new();
+        // User-agent and user rules reach every tree; document author rules only the
+        // document tree.
+        for index in self.matched_in(
+            &self.data,
+            element,
+            &self.data.rules,
+            Some(bloom),
+            containers,
+        ) {
+            let entry = &self.data.entries[index as usize];
+            if !shadow.in_shadow || entry.origin != Origin::Author {
+                out.push((entry, CONTEXT_OWN));
+            }
+        }
+        if let Some(tree) = shadow.tree {
+            for index in self.matched_in(tree, element, &tree.rules, Some(bloom), containers) {
+                out.push((&tree.entries[index as usize], CONTEXT_OWN));
+            }
+        }
+        let mut add = |data: &'a CascadeData, rules: &[u32], target: &E, tree_context: u32| {
+            for &index in rules {
+                let entry = &data.entries[index as usize];
+                if matches_selector(&entry.selector, target, context) {
+                    out.push((entry, tree_context));
+                }
+            }
+        };
+        if let Some(host) = shadow.host {
+            add(
+                host,
+                &host.host_rules,
+                &element.with_featureless(true),
+                CONTEXT_INNER,
+            );
+        }
+        if let Some(slotted) = shadow.slotted {
+            add(slotted, &slotted.slotted_rules, element, CONTEXT_INNER);
+        }
+        if let Some(parts) = shadow.parts {
+            add(parts, &parts.part_rules, element, CONTEXT_OUTER);
+        }
+        out
+    }
+
+    /// Pseudo-element styles of an element with shadow inputs: user-agent and user rules,
+    /// and author rules from its own tree.
+    fn shadow_pseudos<E: StyledElement>(
+        &self,
+        element: &E,
+        shadow: &ShadowInputs<'_>,
+        bloom: &BloomFilter,
+        primary: &Arc<ComputedValues>,
+        root: Option<&ComputedValues>,
+    ) -> BTreeMap<PseudoElement, Arc<ComputedValues>> {
+        let mut pseudos = BTreeMap::new();
+        let author: Option<&CascadeData> = if shadow.in_shadow {
+            shadow.tree
+        } else {
+            Some(&self.data)
+        };
+        let mut kinds: Vec<&PseudoElement> = self.data.pseudo_rules.keys().collect();
+        if let Some(tree) = shadow.tree {
+            kinds.extend(tree.pseudo_rules.keys());
+        }
+        kinds.sort();
+        kinds.dedup();
+        for pseudo in kinds {
+            if !pseudo_applies(pseudo, element, primary) {
+                continue;
+            }
+            let mut entries: Vec<(&RuleEntry, u32)> = Vec::new();
+            if let Some(map) = self.data.pseudo_rules.get(pseudo) {
+                for index in self.matched_in(&self.data, element, map, Some(bloom), &|_| true) {
+                    let entry = &self.data.entries[index as usize];
+                    if entry.origin != Origin::Author || !shadow.in_shadow {
+                        entries.push((entry, CONTEXT_OWN));
+                    }
+                }
+            }
+            if shadow.in_shadow
+                && let Some(tree) = author
+                && let Some(map) = tree.pseudo_rules.get(pseudo)
+            {
+                for index in self.matched_in(tree, element, map, Some(bloom), &|_| true) {
+                    entries.push((&tree.entries[index as usize], CONTEXT_OWN));
+                }
+            }
+            if matches!(pseudo, PseudoElement::Before | PseudoElement::After)
+                && !entries.iter().any(|(entry, _)| entry.sets_content)
+            {
+                continue;
+            }
+            entries.sort_by_key(|(entry, _)| entry.order);
+            if let Some(style) = self.pseudo_from_entries(pseudo, &entries, primary, root) {
+                pseudos.insert(pseudo.clone(), Arc::new(style));
+            }
+        }
+        pseudos
     }
 
     fn nearest_container_size<E: StyledElement>(

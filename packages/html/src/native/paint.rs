@@ -77,8 +77,11 @@ impl PaintSource for PageSource<'_> {
     }
 
     fn parent(&self, node: NodeKey) -> Option<NodeKey> {
+        // The flat tree: slotted nodes take their slot's decorations and backgrounds, and
+        // shadow trees their host's.
         let id = Self::element(node)?;
-        self.dom().parent(id).map(key)
+        let dom = self.dom();
+        dom.flat_tree_parent(id).or_else(|| dom.parent(id)).map(key)
     }
 
     fn style(&self, element: NodeKey) -> Option<&ComputedValues> {

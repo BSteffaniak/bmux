@@ -285,6 +285,23 @@ impl WebHost for PageHost {
             .map_err(|error| error.message)
     }
 
+    fn attach_shadow(&self, host: NodeId, mode: &str) -> Result<NodeId, String> {
+        self.page
+            .borrow_mut()
+            .attach_shadow(host, mode != "closed")
+            .map_err(|error| error.message)
+    }
+
+    fn shadow_root(&self, host: NodeId) -> Option<NodeId> {
+        self.page.borrow().shadow_root(host)
+    }
+
+    fn set_adopted_style_sheets(&self, root: NodeId, sheets: Vec<String>) {
+        self.page
+            .borrow_mut()
+            .set_adopted_style_sheets(root, sheets);
+    }
+
     fn node_rect(&self, node: NodeId) -> Option<[f64; 4]> {
         let viewport = self.viewport.get();
         let mut page = self.page.borrow_mut();

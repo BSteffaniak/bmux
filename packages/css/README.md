@@ -67,14 +67,27 @@ Notes on the suites:
 To refresh: replace the JSON files with those of a newer upstream commit and
 update the commit above.
 
+## Shadow DOM
+
+`Stylist::set_scoped_stylesheets` gives each shadow tree its own author sheets
+(by the shadow root's opaque id). Elements report their tree through
+`StyledElement::shadow_scope` / `own_shadow_scope`, `style_children` (flat-tree
+order, so slotted elements inherit from their slot) and the `Element` hooks
+`is_featureless`, `assigned_slot`, `containing_shadow_host` and `has_part`.
+A shadow tree's rules style only that tree; user-agent rules reach every tree.
+`:host`, `:host()` and `:host-context()` match the featureless host (from its
+own tree's sheets), `::slotted()` slotted elements (from the slot's tree) and
+`::part()` parts of nested trees (from the outer tree), with the CSS Cascade 4
+tree contexts deciding between trees (outer wins for normal declarations,
+inner for `!important`).
+
 ## Known gaps
 
 - Stylesheet decoding supports UTF-8, UTF-16LE/BE, windows-1252 (and its
   latin1 / ascii labels), ISO-8859-2 and ISO-8859-5; other WHATWG labels are
   treated as unknown.
-- Not modelled: `@scope`, `@counter-style`, `@font-feature-values`, shadow DOM
-  selectors (`:host`, `::part`, `::slotted` parse but never match),
-  animations and transitions (keyframes are parsed but not applied),
+- Not modelled: `@scope`, `@counter-style`, `@font-feature-values`,
+  `exportparts`, pseudo-elements of `::slotted()` / `::part()` subjects, animations and transitions (keyframes are parsed but not applied),
   relative colour syntax, typed `@property` values (only `inherits` and
   `initial-value` are honoured), `filter`, `clip-path`, masks, multi-column
   rules, and the individual `translate` / `rotate` / `scale` properties.

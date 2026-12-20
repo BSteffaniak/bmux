@@ -44,6 +44,8 @@
   const ceInstances = new Map();
 
   // ---------- wrappers ----------
+  // Shadow roots by id: their wrappers carry the mode, host and adopted sheets.
+  const shadowRoots = new Map();
   const cache = new Map(); // id -> WeakRef(wrapper)
   const pinned = new Set(); // connected wrappers with listeners
   const listened = new Set(); // WeakRefs to wrappers that have listeners
@@ -70,6 +72,8 @@
 
   function wrap(id) {
     if (id === null || id === undefined || id < 0) return null;
+    const shadow = shadowRoots.get(id);
+    if (shadow) return shadow;
     const instance = ceInstances.get(id);
     if (instance) return instance;
     const entry = cache.get(id);
@@ -1075,8 +1079,23 @@
     scroll() {}
     focus() { focusElement(this); }
     blur() { if (activeId === this[ID]) focusElement(null); }
-    get slot() { return ""; }
-    attachShadow() { throw new DOMException("shadow roots are not supported", "NotSupportedError"); }
+    get slot() { return this.getAttribute("slot") || ""; }
+    set slot(v) { this.setAttribute("slot", String(v)); }
+    attachShadow(init) {
+      if (!init || (init.mode !== "open" && init.mode !== "closed")) {
+        throw new TypeError("attachShadow needs a mode of open or closed");
+      }
+      const id = H.attachShadow(this[ID], init.mode);
+      const root = new ShadowRoot(id, this, init.mode);
+      shadowRoots.set(id, root);
+      return root;
+    }
+    get shadowRoot() {
+      const id = H.shadowRoot(this[ID]);
+      if (id < 0) return null;
+      const root = shadowRoots.get(id);
+      return root && root.mode === "open" ? root : null;
+    }
     animate() { return { finished: Promise.resolve(), cancel() {}, play() {}, pause() {}, onfinish: null }; }
     getAnimations() { return []; }
   }
@@ -2030,6 +2049,52 @@
     append(...nodes) { for (const n of nodes) this.appendChild(toNode(n)); }
     prepend(...nodes) { const first = this.firstChild; for (const n of nodes) this.insertBefore(toNode(n), first); }
     replaceChildren(...nodes) { for (const c of this.childNodes) removeNode(c); this.append(...nodes); }
+  }
+
+  // Constructable stylesheets: their text is what a shadow root adopts.
+  const SHEET_TEXT = Symbol("sheetText");
+  class CSSStyleSheet {
+    constructor() { this[SHEET_TEXT] = ""; this.disabled = false; this.media = []; }
+    replaceSync(text) { this[SHEET_TEXT] = String(text); adoptersChanged(this); }
+    replace(text) { this.replaceSync(text); return Promise.resolve(this); }
+    get cssRules() { return []; }
+    insertRule(rule, index) { this[SHEET_TEXT] = String(rule) + "\n" + this[SHEET_TEXT]; adoptersChanged(this); return index || 0; }
+    deleteRule() {}
+  }
+  function adoptersChanged(sheet) {
+    for (const root of shadowRoots.values()) {
+      if (root[ADOPTED].includes(sheet)) root.adoptedStyleSheets = root[ADOPTED];
+    }
+  }
+
+  const ADOPTED = Symbol("adopted");
+  class ShadowRoot extends DocumentFragment {
+    constructor(id, host, mode) {
+      super(id);
+      Object.defineProperty(this, "host", { value: host, enumerable: true });
+      Object.defineProperty(this, "mode", { value: mode, enumerable: true });
+      this[ADOPTED] = [];
+    }
+    get nodeName() { return "#document-fragment"; }
+    get parentNode() { return null; }
+    get innerHTML() { const out = []; for (const c of childIds(this)) serialize(c, out); return out.join(""); }
+    set innerHTML(v) {
+      const removed = this.childNodes;
+      htmlFragmentInto(this, v === null || v === undefined ? "" : String(v));
+      mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
+      repin();
+    }
+    get adoptedStyleSheets() { return this[ADOPTED].slice(); }
+    set adoptedStyleSheets(sheets) {
+      const list = Array.from(sheets || []);
+      for (const sheet of list) {
+        if (!(sheet instanceof CSSStyleSheet)) throw new TypeError("adoptedStyleSheets takes CSSStyleSheet objects");
+      }
+      this[ADOPTED] = list;
+      H.adoptSheets(this[ID], list.filter((sheet) => !sheet.disabled).map((sheet) => sheet[SHEET_TEXT]));
+    }
+    getElementById(id) { return this.querySelector("#" + CSS.escape(id)); }
+    get activeElement() { return null; }
   }
 
   function firstTag(tag) {
@@ -3430,6 +3495,7 @@
     MessageEvent, CompositionEvent, StorageEvent, AbortController, AbortSignal, DOMException,
     Node, CharacterData, Text, Comment, Element, HTMLElement, SVGElement, SVGGraphicsElement, SVGSVGElement,
     SVGTextContentElement, SVGForeignObjectElement, Document, HTMLDocument: Document, DocumentFragment, Range,
+    ShadowRoot, CSSStyleSheet,
     CSSStyleDeclaration, DOMTokenList, DOMRect, DOMRectReadOnly, DOMPoint, DOMMatrix, SVGMatrix: DOMMatrix,
     WebKitCSSMatrix: DOMMatrix, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, ImageData,
     MutationObserver, ResizeObserver, IntersectionObserver, TextEncoder, TextDecoder, URL, URLSearchParams,

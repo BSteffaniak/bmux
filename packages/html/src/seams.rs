@@ -212,6 +212,29 @@ pub trait Dom {
         }
         Ok(self.query_selector_all_in(root, selector)?.contains(&node))
     }
+
+    /// Attach a shadow root to `host` (`attachShadow`), open or closed.
+    ///
+    /// # Errors
+    ///
+    /// * The element cannot host a shadow root (its error message is the `DOMException`
+    ///   name), or the backend has no shadow DOM (the default).
+    fn attach_shadow(&mut self, host: NodeId, open: bool) -> Result<NodeId, HtmlError> {
+        let _ = (host, open);
+        Err(HtmlError::new(ErrorKind::NotFound, "NotSupportedError"))
+    }
+
+    /// The shadow root of `host` (open or closed), if it has one.
+    fn shadow_root(&self, host: NodeId) -> Option<NodeId> {
+        let _ = host;
+        None
+    }
+
+    /// Replace a shadow root's adopted stylesheets with these CSS texts. The default
+    /// ignores them.
+    fn set_adopted_style_sheets(&mut self, root: NodeId, sheets: Vec<String>) {
+        let _ = (root, sheets);
+    }
 }
 
 /// The cascade over a [`Dom`].

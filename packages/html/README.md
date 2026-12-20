@@ -82,6 +82,13 @@ engine crates, with no third-party engine code (`src/native/`):
   cascaded values with proportional font metrics (`LayoutEngine::node_rect_px`),
   built lazily when scripts ask: unsnapped CSS px as a browser reports them,
   not the cell grid that is painted. Cell hit tests use fragment hit testing.
+* **Shadow DOM.** Scripts attach shadow roots (`Dom::attach_shadow`) and adopt
+  constructed sheets (`Dom::set_adopted_style_sheets`). Shadow trees style with
+  their own `<style>` and adopted sheets (`bmux_css` scoped stylesheets with
+  `:host`, `:host()`, `:host-context()`, `::slotted()` and `::part()`), and lay
+  out and paint in the flat tree (slots replaced by their assigned nodes or
+  fallback). `tests/native_shadow.rs` renders a custom element with slots and
+  adopted styles.
 * **Incremental relayout.** Restyled elements (`Styles::take_changes`), changed
   generated text, and `bmux_dom`'s layout dirty bits (text nodes whose data changed,
   elements whose attributes changed) update the box tree in place with
@@ -142,9 +149,6 @@ quieter machine. Relayouts stay 1.0–1.5× Blitz.
   `colspan` or `open`) rebuild the whole box tree: `bmux_layout` has no subtree
   rebuild yet. Within one block formatting context, in-flow blocks relay out
   together (`bmux_layout` caches formatting context roots only).
-* Shadow trees lay out through flat-tree children, but `bmux_css` does not
-  match shadow selectors, and scripts cannot attach shadow roots (the `Dom`
-  seam has none).
 * Events go to script listeners through `bmux_web_api`, not `bmux_dom`'s
   listener lists; parse-time scripts report errors without stack traces.
 * Video and frames are placeholders; SVG and canvas pixels still use resvg and

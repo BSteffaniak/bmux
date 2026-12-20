@@ -92,6 +92,36 @@ pub trait Element: Clone + PartialEq {
         None
     }
 
+    /// Whether this is a shadow host seen from inside its shadow tree, where it is
+    /// featureless: only `:host`, `:host()` and `:host-context()` match it.
+    fn is_featureless(&self) -> bool {
+        false
+    }
+
+    /// This element, featureless (a shadow host seen from inside its shadow tree) or not.
+    #[must_use]
+    fn with_featureless(&self, featureless: bool) -> Self {
+        let _ = featureless;
+        self.clone()
+    }
+
+    /// The slot this element is assigned to (for `::slotted()`).
+    fn assigned_slot(&self) -> Option<Self> {
+        None
+    }
+
+    /// The host of the shadow tree this element is in (for `::part()` and
+    /// `:host-context()`).
+    fn containing_shadow_host(&self) -> Option<Self> {
+        None
+    }
+
+    /// Whether the element's `part` attribute lists `name`.
+    fn has_part(&self, name: &str) -> bool {
+        let _ = name;
+        false
+    }
+
     /// The element's directionality (`:dir()`), inherited from ancestors' `dir`.
     fn direction(&self) -> Direction {
         let mut current = Some(self.clone());
@@ -176,6 +206,36 @@ pub fn matches_selector<E: Element>(
     {
         return false;
     }
+    // `::slotted()` and `::part()` move the rest of the selector to the slot or the host.
+    for simple in selector.subject() {
+        match simple {
+            SimpleSelector::Slotted(list) => {
+                if element.is_featureless() {
+                    return false;
+                }
+                let nested = context.nested();
+                if !matches_selector_list(list, element, &nested) {
+                    return false;
+                }
+                let Some(slot) = element.assigned_slot() else {
+                    return false;
+                };
+                return match_complex(&selector.compounds, 0, &slot, context)
+                    == MatchResult::Matched;
+            }
+            SimpleSelector::Part(names) => {
+                if element.is_featureless() || !names.iter().all(|name| element.has_part(name)) {
+                    return false;
+                }
+                let Some(host) = element.containing_shadow_host() else {
+                    return false;
+                };
+                return match_complex(&selector.compounds, 0, &host, context)
+                    == MatchResult::Matched;
+            }
+            _ => {}
+        }
+    }
     match_complex(&selector.compounds, 0, element, context) == MatchResult::Matched
 }
 
@@ -197,10 +257,22 @@ fn match_complex<E: Element>(
     context: &MatchingContext<'_, E>,
 ) -> MatchResult {
     let compound = &compounds[index];
-    if !compound
-        .simple
-        .iter()
-        .all(|simple| match_simple(simple, element, context))
+    // A featureless host matches only compounds made of `:host` pseudo-classes (and the
+    // `::slotted()` / `::part()` markers, handled by the caller).
+    let featureless_ok = !element.is_featureless()
+        || compound.simple.iter().all(|simple| {
+            matches!(
+                simple,
+                SimpleSelector::PseudoClass(PseudoClass::Host(_) | PseudoClass::HostContext(_))
+                    | SimpleSelector::Slotted(_)
+                    | SimpleSelector::Part(_)
+            )
+        });
+    if !featureless_ok
+        || !compound
+            .simple
+            .iter()
+            .all(|simple| match_simple(simple, element, context))
     {
         return MatchResult::NotMatchedAndRestartFromClosestLaterSibling;
     }
@@ -278,6 +350,8 @@ fn match_simple<E: Element>(
         SimpleSelector::PseudoClass(pseudo) => match_pseudo_class(pseudo, element, context),
         SimpleSelector::Nesting => is_scope(element, context),
         SimpleSelector::RelativeAnchor => context.relative_anchor.as_ref() == Some(element),
+        // Checked by `matches_selector` before the subject moves to the slot or host.
+        SimpleSelector::Slotted(_) | SimpleSelector::Part(_) => true,
     }
 }
 
@@ -514,6 +588,29 @@ fn match_pseudo_class<E: Element>(
             !matches_selector_list(list, element, &nested)
         }
         PseudoClass::Has(relatives) => match_has(relatives, element, context),
+        PseudoClass::Host(list) => {
+            element.is_featureless()
+                && list.as_ref().is_none_or(|list| {
+                    let nested = context.nested();
+                    matches_selector_list(list, &element.with_featureless(false), &nested)
+                })
+        }
+        PseudoClass::HostContext(list) => {
+            if !element.is_featureless() {
+                return false;
+            }
+            let nested = context.nested();
+            let mut current = Some(element.with_featureless(false));
+            while let Some(candidate) = current {
+                if matches_selector_list(list, &candidate, &nested) {
+                    return true;
+                }
+                current = candidate
+                    .parent_element()
+                    .or_else(|| candidate.containing_shadow_host());
+            }
+            false
+        }
         PseudoClass::Nth(nth) => {
             nth_index(nth, element, context).is_some_and(|i| nth.matches_index(i))
         }

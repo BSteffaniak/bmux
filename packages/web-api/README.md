@@ -81,8 +81,13 @@ template compiler), and a React Router-style app that navigates with
 
 ## Known gaps
 
-- Shadow DOM: `attachShadow` throws `NotSupportedError` (the `Dom` seam has no
-  shadow trees).
+- Shadow DOM: `attachShadow` (open and closed), `shadowRoot`, `ShadowRoot`
+  (`innerHTML`, queries, `host`, `mode`) and constructable `CSSStyleSheet`
+  (`replace` / `replaceSync`) with `adoptedStyleSheets` go through the host
+  (`WebHost::attach_shadow`, `shadow_root`, `set_adopted_style_sheets`); hosts
+  without shadow DOM throw `NotSupportedError`. `cssRules` of constructed sheets
+  are empty, and `delegatesFocus`, `slotAssignment: "manual"` and declarative
+  `ShadowRoot.setHTMLUnsafe` are not exposed.
 - `fetch` and `XMLHttpRequest` send only `GET` and `HEAD` (the host's asset
   loader fetches nothing else); bodies are text, without streams, `Blob` or
   `FormData`.

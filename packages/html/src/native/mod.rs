@@ -153,8 +153,12 @@ impl NativePage {
     /// Bring styles up to date for `viewport`.
     fn restyle(&mut self, viewport: Viewport) {
         self.finish_parsing();
-        self.styles
-            .update(&mut self.native.dom, &self.assets, viewport);
+        self.styles.update(
+            &mut self.native.dom,
+            (&self.native.adopted, self.native.adopted_generation),
+            &self.assets,
+            viewport,
+        );
     }
 
     /// Natural sizes of replaced elements (loading images on first use).
@@ -739,6 +743,18 @@ impl Dom for NativePage {
 
     fn matches(&self, node: NodeId, selector: &str) -> Result<bool, HtmlError> {
         self.native.matches(node, selector)
+    }
+
+    fn attach_shadow(&mut self, host: NodeId, open: bool) -> Result<NodeId, HtmlError> {
+        self.native.attach_shadow(host, open)
+    }
+
+    fn shadow_root(&self, host: NodeId) -> Option<NodeId> {
+        self.native.shadow_root(host)
+    }
+
+    fn set_adopted_style_sheets(&mut self, root: NodeId, sheets: Vec<String>) {
+        self.native.set_adopted_style_sheets(root, sheets);
     }
 }
 

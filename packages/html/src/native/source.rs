@@ -35,7 +35,7 @@ fn closed_details(dom: &Arena, element: Id) -> bool {
 
 /// The children of `element` that generate boxes, in flat-tree order.
 pub fn box_children(dom: &Arena, element: Id, out: &mut Vec<Id>) {
-    let children: Vec<Id> = if dom.shadow_root(element).is_some() {
+    let children: Vec<Id> = if dom.shadow_root(element).is_some() || dom.is_slot(element) {
         dom.flat_tree_children(element)
     } else {
         dom.children(element).collect()

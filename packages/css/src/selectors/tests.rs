@@ -364,3 +364,32 @@ fn hostile_nesting_is_bounded() {
     // Deep nesting either parses within the component value limit or fails cleanly.
     let _ = parse_selectors(&text, &Namespaces::default());
 }
+
+#[test]
+fn shadow_selectors_parse_with_their_specificity() {
+    assert_eq!(spec(":host"), (0, 1, 0));
+    assert_eq!(spec(":host(.a)"), (0, 2, 0));
+    assert_eq!(spec(":host-context(#x)"), (1, 1, 0));
+    assert_eq!(spec("::slotted(span)"), (0, 0, 2));
+    assert_eq!(spec("x-card::part(label)"), (0, 0, 2));
+    assert!(invalid(":host(.a .b)"), "arguments are compounds");
+    assert!(invalid("::slotted(a b)"));
+    assert!(invalid("::part()"));
+    assert!(invalid("::slotted(a)::slotted(b)"));
+    let selector = &list("::part(a b)").0[0];
+    assert!(selector.flags.contains(SelectorFlags::SHADOW));
+    assert!(matches!(
+        &selector.subject()[0],
+        SimpleSelector::Part(names) if names.len() == 2
+    ));
+}
+
+#[test]
+fn shadow_selectors_never_match_outside_shadow_trees() {
+    let tree = Tree::parse("html#root { body#body { div#a.x { span#s } } }");
+    assert!(!matches(&tree, ":host", "a"));
+    assert!(!matches(&tree, ":host(.x)", "a"));
+    assert!(!matches(&tree, "::slotted(span)", "s"));
+    assert!(!matches(&tree, "div::part(x)", "s"));
+    assert!(matches(&tree, ":is(:host, span)", "s"));
+}

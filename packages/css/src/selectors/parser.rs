@@ -300,6 +300,11 @@ pub enum PseudoClass {
     Dir(Direction),
     /// A state flag pseudo-class (`:hover`, `:checked`, ...).
     State(ElementState),
+    /// `:host` or `:host(selector)`: the shadow host, from inside its shadow tree.
+    Host(Option<SelectorList>),
+    /// `:host-context(selector)`: the shadow host when it or a shadow-including ancestor
+    /// matches.
+    HostContext(SelectorList),
     /// A pseudo-class that never matches here (for example `:host` outside shadow trees or
     /// unsupported vendor pseudo-classes kept for forgiving lists).
     Never,
@@ -374,6 +379,12 @@ pub enum SimpleSelector {
     Nesting,
     /// The anchor element of a relative selector (internal to `:has()`).
     RelativeAnchor,
+    /// `::slotted(compound)`: the subject is an element slotted into the slot this compound
+    /// describes, and matches the argument.
+    Slotted(SelectorList),
+    /// `::part(names)`: the subject is an element of the host's shadow tree exposing every
+    /// part name; the compound describes the host.
+    Part(Arc<[Arc<str>]>),
 }
 
 /// A compound selector and the combinator to its left.
@@ -404,6 +415,9 @@ impl SelectorFlags {
     pub const NESTING: Self = Self(1 << 5);
     /// Uses `:scope`.
     pub const SCOPE: Self = Self(1 << 6);
+    /// Uses a shadow DOM selector (`:host`, `:host()`, `:host-context()`, `::slotted()`,
+    /// `::part()`).
+    pub const SHADOW: Self = Self(1 << 7);
 
     /// Whether every flag of `other` is set.
     #[must_use]
@@ -734,7 +748,7 @@ fn simple_specificity(simple: &SimpleSelector) -> Specificity {
         SimpleSelector::Universal(_) | SimpleSelector::RelativeAnchor | SimpleSelector::Nesting => {
             Specificity::default()
         }
-        SimpleSelector::Type { .. } => Specificity::new(0, 0, 1),
+        SimpleSelector::Type { .. } | SimpleSelector::Part(_) => Specificity::new(0, 0, 1),
         SimpleSelector::Id(_) => Specificity::new(1, 0, 0),
         SimpleSelector::Class(_) | SimpleSelector::Attribute(_) => Specificity::new(0, 1, 0),
         SimpleSelector::PseudoClass(pseudo) => match pseudo {
@@ -751,8 +765,15 @@ fn simple_specificity(simple: &SimpleSelector) -> Specificity {
                     .map(SelectorList::max_specificity)
                     .unwrap_or_default(),
             ),
+            PseudoClass::Host(list) => Specificity::new(0, 1, 0).add(
+                list.as_ref()
+                    .map(SelectorList::max_specificity)
+                    .unwrap_or_default(),
+            ),
+            PseudoClass::HostContext(list) => Specificity::new(0, 1, 0).add(list.max_specificity()),
             _ => Specificity::new(0, 1, 0),
         },
+        SimpleSelector::Slotted(list) => Specificity::new(0, 0, 1).add(list.max_specificity()),
     }
 }
 
@@ -786,8 +807,14 @@ fn simple_flags(simple: &SimpleSelector, flags: &mut SelectorFlags) {
             PseudoClass::Empty => flags.insert(SelectorFlags::EMPTY),
             PseudoClass::State(_) | PseudoClass::Link => flags.insert(SelectorFlags::STATE),
             PseudoClass::Scope => flags.insert(SelectorFlags::SCOPE),
+            PseudoClass::Host(_) | PseudoClass::HostContext(_) => {
+                flags.insert(SelectorFlags::SHADOW);
+            }
             _ => {}
         },
+        SimpleSelector::Slotted(_) | SimpleSelector::Part(_) => {
+            flags.insert(SelectorFlags::SHADOW);
+        }
         _ => {}
     }
 }
@@ -937,6 +964,15 @@ fn parse_compound(
                     {
                         return Err(ParseError::new(span, "pseudo-element not allowed here"));
                     }
+                    if let Some(shadow) = parse_shadow_pseudo_element(cursor, context)? {
+                        if simple.iter().any(|s| {
+                            matches!(s, SimpleSelector::Slotted(_) | SimpleSelector::Part(_))
+                        }) {
+                            return Err(ParseError::new(span, "one ::slotted() or ::part() only"));
+                        }
+                        simple.push(shadow);
+                        continue;
+                    }
                     pseudo_element = Some(parse_pseudo_element(cursor, span)?);
                     continue;
                 }
@@ -976,6 +1012,65 @@ fn parse_compound(
         return Err(ParseError::new(start_span, "expected a selector"));
     }
     Ok((simple, pseudo_element))
+}
+
+/// `::slotted(compound)` or `::part(ident+)`, when the cursor is at one (after `::`).
+fn parse_shadow_pseudo_element(
+    cursor: &mut Cursor<'_>,
+    context: SelectorContext<'_>,
+) -> ParseResult<Option<SimpleSelector>> {
+    let Some(ComponentValue::Function(function)) = cursor.peek_including_whitespace() else {
+        return Ok(None);
+    };
+    let lower = function.name.to_ascii_lowercase();
+    if !matches!(lower.as_str(), "slotted" | "part") {
+        return Ok(None);
+    }
+    let function = function.clone();
+    cursor.next_including_whitespace();
+    let mut args = Cursor::of_function(&function);
+    if lower == "slotted" {
+        return Ok(Some(SimpleSelector::Slotted(parse_compound_argument(
+            &mut args,
+            context.nested(),
+        )?)));
+    }
+    let mut names = Vec::new();
+    loop {
+        args.skip_whitespace();
+        match args.next() {
+            Some(ComponentValue::Token(Token::Ident(name), _)) => {
+                names.push(Arc::from(name.as_str()));
+            }
+            None if !names.is_empty() => break,
+            _ => return Err(ParseError::new(function.span, "expected part names")),
+        }
+    }
+    Ok(Some(SimpleSelector::Part(names.into())))
+}
+
+/// A single compound selector argument (`:host()`, `:host-context()`, `::slotted()`).
+fn parse_compound_argument(
+    args: &mut Cursor<'_>,
+    context: SelectorContext<'_>,
+) -> ParseResult<SelectorList> {
+    args.skip_whitespace();
+    let (simple, pseudo) = parse_compound(args, context)?;
+    if pseudo.is_some() {
+        return Err(args.error("a pseudo-element is not allowed here"));
+    }
+    args.skip_whitespace();
+    args.expect_exhausted()?;
+    Ok(SelectorList(
+        vec![Selector::from_compounds(
+            vec![Compound {
+                simple,
+                combinator: None,
+            }],
+            None,
+        )]
+        .into(),
+    ))
 }
 
 fn parse_pseudo_element(cursor: &mut Cursor<'_>, span: Span) -> ParseResult<PseudoElement> {
@@ -1187,9 +1282,8 @@ fn parse_pseudo_class(
                 "scope" => PseudoClass::Scope,
                 "link" => PseudoClass::Link,
                 "any-link" | "-webkit-any-link" => PseudoClass::AnyLink,
-                "host" | "local-link" | "current" | "past" | "future" | "blank" => {
-                    PseudoClass::Never
-                }
+                "host" => PseudoClass::Host(None),
+                "local-link" | "current" | "past" | "future" | "blank" => PseudoClass::Never,
                 _ => return Err(ParseError::new(span, "unknown pseudo-class")),
             })
         }
@@ -1266,8 +1360,14 @@ fn parse_pseudo_class(
                         _ => return Err(args.error("expected ltr or rtl")),
                     }
                 }
-                "host" | "host-context" | "state" => {
-                    // Shadow DOM and custom states are not modelled; parse but never match.
+                "host" => {
+                    PseudoClass::Host(Some(parse_compound_argument(&mut args, context.nested())?))
+                }
+                "host-context" => {
+                    PseudoClass::HostContext(parse_compound_argument(&mut args, context.nested())?)
+                }
+                "state" => {
+                    // Custom states are not modelled; parse but never match.
                     PseudoClass::Never
                 }
                 _ => {

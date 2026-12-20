@@ -513,6 +513,30 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         })
     });
 
+    // ---- shadow DOM ----
+    native!("attachShadow", |s, rt, a| {
+        let mode = a.string(1)?;
+        let Some(host) = a.node(0)? else {
+            return Err(rt.throw_dom_exception("NotSupportedError", "no such element"));
+        };
+        s.host
+            .attach_shadow(host, &mode)
+            .map(number)
+            .map_err(|name| rt.throw_dom_exception(&name, "cannot attach a shadow root"))
+    });
+    native!("shadowRoot", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.shadow_root(n))
+            .map_or(-1.0, number)
+    ));
+    native!("adoptSheets", |s, rt, a| {
+        let sheets = a.strings(1)?;
+        if let Some(root) = a.node(0)? {
+            s.host.set_adopted_style_sheets(root, sheets);
+        }
+        JsResult::Ok(())
+    });
+
     // ---- style and layout ----
     native!("rect", |s, rt, a| JsResult::Ok(
         a.node(0)?.and_then(|n| s.host.node_rect(n)).map(Vec::from)

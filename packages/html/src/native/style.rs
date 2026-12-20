@@ -141,8 +141,10 @@ pub struct Styles {
     sheets: Vec<(u64, Arc<Stylesheet>)>,
     /// Parsed linked stylesheets by URL, with whether they depend on the viewport.
     linked: BTreeMap<String, Option<(Arc<Stylesheet>, bool)>>,
-    /// The DOM version the sheets were collected at.
-    version: Option<u64>,
+    /// The DOM version and adopted sheet generation the sheets were collected at.
+    version: Option<(u64, u64)>,
+    /// Parsed shadow tree sheets by text fingerprint.
+    scoped_parsed: BTreeMap<u64, Arc<Stylesheet>>,
     /// The DOM version styles were last prepared at.
     prepared: Option<u64>,
     /// Whether any author sheet may depend on the viewport size (media or container
@@ -229,6 +231,7 @@ impl Styles {
             sheets: Vec::new(),
             linked: BTreeMap::new(),
             version: None,
+            scoped_parsed: BTreeMap::new(),
             viewport_dependent: false,
             prepared: None,
             nodes: BTreeMap::new(),
@@ -259,6 +262,7 @@ impl Styles {
     pub fn update(
         &mut self,
         dom: &mut Arena,
+        adopted: (&BTreeMap<u64, Vec<String>>, u64),
         assets: &AssetLoader,
         viewport: crate::models::Viewport,
     ) -> bool {
@@ -280,9 +284,13 @@ impl Styles {
             )));
             sheets_changed = true;
         }
-        if self.version != Some(dom.version()) {
-            self.version = Some(dom.version());
+        if self.version != Some((dom.version(), adopted.1)) {
+            self.version = Some((dom.version(), adopted.1));
             sheets_changed |= self.collect_sheets(dom, assets);
+            let scoped = self.collect_scoped(dom, adopted.0);
+            if self.stylist.set_scoped_stylesheets(scoped) {
+                self.map.invalidate_all();
+            }
         }
         if sheets_changed {
             let mut all: Vec<Arc<Stylesheet>> = self.cell_sheet.iter().cloned().collect();
@@ -310,6 +318,49 @@ impl Styles {
         }
         self.prepared = Some(dom.version());
         self.prepare(dom, root)
+    }
+
+    /// The stylesheets of every shadow tree: its `<style>` elements in tree order, then its
+    /// adopted sheets.
+    fn collect_scoped(
+        &mut self,
+        dom: &Arena,
+        adopted: &BTreeMap<u64, Vec<String>>,
+    ) -> BTreeMap<u64, Vec<Arc<Stylesheet>>> {
+        let mut out = BTreeMap::new();
+        let mut parsed = BTreeMap::new();
+        let mut parse = |text: &str, cache: &BTreeMap<u64, Arc<Stylesheet>>| {
+            let key = fingerprint(text);
+            let sheet = cache.get(&key).cloned().unwrap_or_else(|| {
+                Arc::new(Stylesheet::parse(
+                    text,
+                    Origin::Author,
+                    &mut ParseOptions::default(),
+                ))
+            });
+            parsed.insert(key, Arc::clone(&sheet));
+            sheet
+        };
+        for node in dom.shadow_including_inclusive_descendants(dom.document()) {
+            let Some(shadow) = dom.shadow_root(node) else {
+                continue;
+            };
+            let mut sheets = Vec::new();
+            for child in dom.descendants(shadow) {
+                if dom.is_html_element(child, "style") {
+                    let text = dom.descendant_text_content(child);
+                    sheets.push(parse(&text, &self.scoped_parsed));
+                }
+            }
+            for text in adopted.get(&shadow.to_bits()).into_iter().flatten() {
+                sheets.push(parse(text, &self.scoped_parsed));
+            }
+            if !sheets.is_empty() {
+                out.insert(shadow.to_bits(), sheets);
+            }
+        }
+        self.scoped_parsed = parsed;
+        out
     }
 
     /// Collect `<style>` and `<link rel=stylesheet>` sheets in document order. Returns whether
@@ -475,7 +526,7 @@ impl Styles {
             if primary.reset.display.is_none() {
                 continue;
             }
-            let children: Vec<Id> = if dom.shadow_root(element).is_some() {
+            let children: Vec<Id> = if dom.shadow_root(element).is_some() || dom.is_slot(element) {
                 dom.flat_tree_children(element)
             } else {
                 dom.children(element).collect()
@@ -976,6 +1027,8 @@ pub struct Hinted<'a> {
     el: ElementRef<'a>,
     dom: &'a Arena,
     id: Id,
+    /// A shadow host seen from inside its shadow tree.
+    featureless: bool,
 }
 
 impl PartialEq for Hinted<'_> {
@@ -987,7 +1040,12 @@ impl PartialEq for Hinted<'_> {
 impl<'a> Hinted<'a> {
     /// The element `id`, if it is one.
     pub fn new(dom: &'a Arena, id: Id) -> Option<Self> {
-        dom.element_ref(id).map(|el| Self { el, dom, id })
+        dom.element_ref(id).map(|el| Self {
+            el,
+            dom,
+            id,
+            featureless: false,
+        })
     }
 
     fn wrap(&self, el: Option<ElementRef<'a>>) -> Option<Self> {
@@ -996,7 +1054,18 @@ impl<'a> Hinted<'a> {
             el,
             dom: self.dom,
             id: el.id(),
+            featureless: false,
         })
+    }
+
+    fn element(&self, id: Option<Id>) -> Option<Self> {
+        Self::new(self.dom, id?)
+    }
+
+    /// The shadow root this element's tree is rooted at, if any.
+    fn containing_shadow_root(&self) -> Option<Id> {
+        let root = self.dom.root(self.id);
+        self.dom.shadow_host(root).map(|_| root)
     }
 
     fn attr(&self, name: &str) -> Option<String> {
@@ -1179,19 +1248,63 @@ impl<'a> Hinted<'a> {
 
 impl Element for Hinted<'_> {
     fn parent_element(&self) -> Option<Self> {
-        self.wrap(self.el.parent_element())
+        if self.featureless {
+            return None;
+        }
+        // Top-level elements of a shadow tree see its host (featureless) as their parent.
+        self.wrap(self.el.parent_element()).or_else(|| {
+            let parent = self.dom.parent(self.id)?;
+            let host = self.dom.shadow_host(parent)?;
+            self.element(Some(host))
+                .map(|host| host.with_featureless(true))
+        })
     }
 
     fn prev_sibling_element(&self) -> Option<Self> {
+        if self.featureless {
+            return None;
+        }
         self.wrap(self.el.prev_sibling_element())
     }
 
     fn next_sibling_element(&self) -> Option<Self> {
+        if self.featureless {
+            return None;
+        }
         self.wrap(self.el.next_sibling_element())
     }
 
     fn first_child_element(&self) -> Option<Self> {
+        if self.featureless {
+            return None;
+        }
         self.wrap(self.el.first_child_element())
+    }
+
+    fn is_featureless(&self) -> bool {
+        self.featureless
+    }
+
+    fn with_featureless(&self, featureless: bool) -> Self {
+        Self {
+            featureless,
+            ..*self
+        }
+    }
+
+    fn assigned_slot(&self) -> Option<Self> {
+        self.element(self.dom.assigned_slot_of(self.id))
+    }
+
+    fn containing_shadow_host(&self) -> Option<Self> {
+        let root = self.containing_shadow_root()?;
+        self.element(self.dom.shadow_host(root))
+    }
+
+    fn has_part(&self, name: &str) -> bool {
+        self.el
+            .attribute(Some(""), "part")
+            .is_some_and(|parts| parts.split_ascii_whitespace().any(|part| part == name))
     }
 
     fn local_name(&self) -> &str {
@@ -1250,6 +1363,31 @@ impl Element for Hinted<'_> {
 impl StyledElement for Hinted<'_> {
     fn opaque_id(&self) -> u64 {
         self.el.opaque_id()
+    }
+
+    fn style_children(&self, out: &mut Vec<Self>) {
+        // The flat tree: a host's shadow tree, a slot's assigned (or fallback) elements.
+        if self.dom.shadow_root(self.id).is_some() || self.dom.is_slot(self.id) {
+            for child in self.dom.flat_tree_children(self.id) {
+                if let Some(child) = self.element(Some(child)) {
+                    out.push(child);
+                }
+            }
+            return;
+        }
+        let mut child = self.first_child_element();
+        while let Some(current) = child {
+            child = current.next_sibling_element();
+            out.push(current);
+        }
+    }
+
+    fn shadow_scope(&self) -> Option<u64> {
+        self.containing_shadow_root().map(Id::to_bits)
+    }
+
+    fn own_shadow_scope(&self) -> Option<u64> {
+        self.dom.shadow_root(self.id).map(Id::to_bits)
     }
 
     fn style_attribute(&self) -> Option<Arc<PropertyDeclarationBlock>> {
