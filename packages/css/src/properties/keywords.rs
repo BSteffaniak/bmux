@@ -297,9 +297,69 @@ keyword_enum! {
 }
 
 keyword_enum! {
-    /// `flex-wrap`.
-    FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" }
+    /// `flex-wrap` (with the `balance` keyword of CSS Flexbox 2: `balance` alone or with
+    /// `wrap` is [`FlexWrap::Balance`], with `wrap-reverse` [`FlexWrap::BalanceReverse`]).
+    FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse", Balance = "balance", BalanceReverse = "wrap-reverse balance" }
     default Nowrap
+}
+
+impl FlexWrap {
+    /// Parses `[ nowrap | wrap | wrap-reverse ] || balance`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no `flex-wrap` keyword follows.
+    pub fn parse_value(cursor: &mut Cursor<'_>) -> ParseResult<Self> {
+        let mut wrap = None;
+        let mut balance = false;
+        for _ in 0..2 {
+            if !balance
+                && cursor
+                    .try_parse(|c| c.expect_ident_matching("balance"))
+                    .is_ok()
+            {
+                balance = true;
+                continue;
+            }
+            if wrap.is_none()
+                && let Ok(value) = cursor.try_parse(|c| {
+                    let ident = c.expect_ident()?;
+                    match Self::from_ident(ident) {
+                        Some(v @ (Self::Nowrap | Self::Wrap | Self::WrapReverse)) => Ok(v),
+                        _ => Err(c.error("unexpected keyword")),
+                    }
+                })
+            {
+                wrap = Some(value);
+                continue;
+            }
+            break;
+        }
+        match (wrap, balance) {
+            (None, false) => Err(cursor.error("flex-wrap")),
+            (Some(Self::WrapReverse), true) => Ok(Self::BalanceReverse),
+            (_, true) => Ok(Self::Balance),
+            (Some(value), false) => Ok(value),
+        }
+    }
+
+    /// Whether items wrap onto multiple lines.
+    #[must_use]
+    pub const fn is_multi_line(self) -> bool {
+        !matches!(self, Self::Nowrap)
+    }
+
+    /// Whether lines stack from the cross end.
+    #[must_use]
+    pub const fn is_reverse(self) -> bool {
+        matches!(self, Self::WrapReverse | Self::BalanceReverse)
+    }
+
+    /// Whether lines are balanced.
+    #[must_use]
+    pub const fn is_balance(self) -> bool {
+        matches!(self, Self::Balance | Self::BalanceReverse)
+    }
 }
 
 keyword_enum! {

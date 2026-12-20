@@ -3379,6 +3379,19 @@ pub fn parse_auto_or_positive_integer(cursor: &mut Cursor<'_>) -> ParseResult<Op
     Ok(Some(u32::try_from(value).unwrap_or(1)))
 }
 
+/// Parses `<integer [1,∞]>` (`flex-line-count`).
+///
+/// # Errors
+///
+/// Fails on invalid input.
+pub fn parse_positive_integer(cursor: &mut Cursor<'_>) -> ParseResult<u32> {
+    let value = parse_integer(cursor)?;
+    if value < 1 {
+        return Err(cursor.error("expected a positive integer"));
+    }
+    Ok(u32::try_from(value).unwrap_or(1))
+}
+
 /// Parses `auto | <length [0,∞]>` (`column-width`).
 ///
 /// # Errors

@@ -880,7 +880,9 @@ properties! {
         FlexDirection, "flex-direction", flex_direction: FlexDirection => FlexDirection = FlexDirection::Row,
             parse FlexDirection::parse, compute same;
         FlexWrap, "flex-wrap", flex_wrap: FlexWrap => FlexWrap = FlexWrap::Nowrap,
-            parse FlexWrap::parse, compute same;
+            parse FlexWrap::parse_value, compute same;
+        FlexLineCount, "flex-line-count", flex_line_count: u32 => u32 = 1,
+            parse super::values::parse_positive_integer, compute same;
         FlexGrow, "flex-grow", flex_grow: f32 => f32 = 0.0,
             parse super::values::parse_non_negative_f32, compute same;
         FlexShrink, "flex-shrink", flex_shrink: f32 => f32 = 1.0,

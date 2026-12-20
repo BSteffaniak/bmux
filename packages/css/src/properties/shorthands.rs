@@ -999,7 +999,7 @@ impl ShorthandId {
                         continue;
                     }
                     if wrap.is_none()
-                        && let Ok(value) = cursor.try_parse(FlexWrap::parse)
+                        && let Ok(value) = cursor.try_parse(FlexWrap::parse_value)
                     {
                         wrap = Some(value);
                         continue;
