@@ -10,6 +10,10 @@ readme      = "README.md"
 repository  = { workspace = true }
 version     = { workspace = true }
 
+[[bench]]
+harness = false
+name    = "line_breaking"
+
 [dependencies]
 bmux_cell_geometry        = { workspace = true }
 bmux_unicode_segmentation = { workspace = true }
@@ -17,13 +21,18 @@ bmux_unicode_segmentation = { workspace = true }
 [features]
 default = ["dictionaries"]
 # Word lists for dictionary-based segmentation (about 1 MB in total; see
-# src/dictionary/README.md). Without one, text in that script only breaks at
-# grapheme clusters when nothing else allows a break.
-dictionaries     = ["dictionary-khmer", "dictionary-lao", "dictionary-myanmar", "dictionary-thai"]
-dictionary-khmer   = []
-dictionary-lao     = []
+# src/dictionary/README.md). Without one, runs of that script only break at
+# script changes, or anywhere under word-break: break-all and overflow-wrap.
+dictionaries = [
+    "dictionary-khmer",
+    "dictionary-lao",
+    "dictionary-myanmar",
+    "dictionary-thai",
+]
+dictionary-khmer = []
+dictionary-lao = []
 dictionary-myanmar = []
-dictionary-thai    = []
+dictionary-thai = []
 fail-on-warnings = [
     "bmux_cell_geometry/fail-on-warnings",
     "bmux_unicode_segmentation/fail-on-warnings",

@@ -8,7 +8,7 @@ the ICU word break dictionaries
 | File | Source | Words | Upstream licence |
 | --- | --- | --- | --- |
 | `thai.dict` | `thaidict.txt` | 26k | Unicode License v3 (ICU) |
-| `lao.dict` | `laodict.txt` | 30k | BSD-3-Clause (Lao dictionary project, via ICU `LICENSE`) |
+| `lao.dict` | `laodict.txt` | 30k | BSD-2-Clause (Lao dictionary project, via ICU `LICENSE`) |
 | `khmer.dict` | `khmerdict.txt` | 81k | Unicode License v3 (ICU) |
 | `myanmar.dict` | `burmesedict.txt` | 41k | BSD-3-Clause (Myanmar Karen Word Lists, via ICU `LICENSE`) |
 
