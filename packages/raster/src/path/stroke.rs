@@ -1,9 +1,10 @@
 //! Path to path stroking: the outline of a stroke as a path to fill with
 //! [`FillRule::NonZero`](super::FillRule::NonZero).
 //!
-//! The stroke is built as a union of positively oriented pieces (one quadrilateral per
+//! The stroke is built as a union of positively oriented pieces (two triangles per
 //! flattened segment, plus join and cap shapes), so a non-zero fill of the result paints
-//! exactly the stroked area. Curves are flattened at the given tolerance first.
+//! exactly the stroked area. Curves are sampled at the given tolerance with their exact
+//! tangents, so stroke edges and caps follow the true curve normals.
 
 use super::{Path, PathSink, Point};
 
@@ -127,17 +128,209 @@ fn segments_for_arc(r: f32, tolerance: f32) -> usize {
     n
 }
 
-/// Split polylines into dashes.
-fn dash(polys: Vec<(Vec<Point>, bool)>, dashes: &[f32], offset: f32) -> Vec<(Vec<Point>, bool)> {
+/// A flattened subpath with the exact tangents of the source geometry at each vertex.
+#[derive(Debug, Clone, Default)]
+struct Polyline {
+    points: Vec<Point>,
+    /// Unit direction arriving at each vertex.
+    tin: Vec<Point>,
+    /// Unit direction leaving each vertex.
+    tout: Vec<Point>,
+    /// Whether the vertex lies inside a curve (no join is drawn there).
+    smooth: Vec<bool>,
+    closed: bool,
+}
+
+impl Polyline {
+    fn push(&mut self, p: Point, tin: Point, smooth: bool) {
+        self.points.push(p);
+        self.tin.push(tin);
+        self.tout.push(tin);
+        self.smooth.push(smooth);
+    }
+
+    fn len(&self) -> usize {
+        self.points.len()
+    }
+}
+
+fn unit(d: Point) -> Option<Point> {
+    let l = len(d);
+    (l > 1e-9 && l.is_finite()).then(|| scale(d, 1.0 / l))
+}
+
+fn lerp(a: Point, b: Point, t: f32) -> Point {
+    Point::new((b.x - a.x).mul_add(t, a.x), (b.y - a.y).mul_add(t, a.y))
+}
+
+/// Samples needed so the offset curves stay within `tolerance` of the true stroke edges.
+fn curve_segments(dd: f32, chord: f32, half: f32, tolerance: f32) -> usize {
+    let curvature = if chord > 1e-6 {
+        6.0 * dd / (chord * chord)
+    } else {
+        0.0
+    };
+    let factor = half.mul_add(curvature, 1.0).min(1e4);
+    let n = (dd * factor / (8.0 * tolerance)).sqrt().ceil() * 1.5;
+    if n.is_finite() {
+        // Bounded to 1..=1024 before conversion.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let n = n.clamp(1.0, 1024.0) as usize;
+        n
+    } else {
+        1
+    }
+}
+
+/// Flatten `path` into polylines that remember curve tangents. Zero-length segments are
+/// dropped.
+#[allow(clippy::too_many_lines)] // One arm per command.
+fn flatten(path: &Path, half: f32, tolerance: f32) -> Vec<Polyline> {
+    use super::PathCommand;
+    let mut out: Vec<Polyline> = Vec::new();
+    let mut current = Point::default();
+    let mut start = Point::default();
+    let begin = |out: &mut Vec<Polyline>, p: Point| {
+        let mut poly = Polyline::default();
+        poly.push(p, Point::default(), false);
+        out.push(poly);
+    };
+    for command in &path.commands {
+        match *command {
+            PathCommand::MoveTo(p) => {
+                begin(&mut out, p);
+                current = p;
+                start = p;
+            }
+            PathCommand::LineTo(p) => {
+                if out.last().is_none_or(|poly| poly.closed) {
+                    begin(&mut out, current);
+                }
+                if let (Some(d), Some(poly)) = (unit(sub(p, current)), out.last_mut()) {
+                    let last = poly.len() - 1;
+                    poly.tout[last] = d;
+                    poly.push(p, d, false);
+                }
+                current = p;
+            }
+            PathCommand::QuadTo(c, e) => {
+                if out.last().is_none_or(|poly| poly.closed) {
+                    begin(&mut out, current);
+                }
+                let p0 = current;
+                let dd = len(sub(add(p0, e), scale(c, 2.0)));
+                let n = curve_segments(dd, len(sub(e, p0)), half, tolerance);
+                let deriv = |t: f32| add(scale(sub(c, p0), 1.0 - t), scale(sub(e, c), t));
+                if let Some(poly) = out.last_mut() {
+                    let fallback = unit(sub(e, p0));
+                    let last = poly.len() - 1;
+                    if let Some(d) = unit(deriv(0.0)).or(fallback) {
+                        poly.tout[last] = d;
+                    }
+                    for i in 1..=n {
+                        #[allow(clippy::cast_precision_loss)] // n is at most 1024.
+                        let t = i as f32 / n as f32;
+                        let p = lerp(lerp(p0, c, t), lerp(c, e, t), t);
+                        let Some(d) = unit(deriv(t)).or(fallback) else {
+                            continue;
+                        };
+                        if len(sub(p, poly.points[poly.len() - 1])) <= 1e-6 {
+                            continue;
+                        }
+                        poly.push(p, d, i < n);
+                    }
+                }
+                current = e;
+            }
+            PathCommand::CurveTo(c1, c2, e) => {
+                if out.last().is_none_or(|poly| poly.closed) {
+                    begin(&mut out, current);
+                }
+                let p0 = current;
+                let d1 = len(sub(add(p0, c2), scale(c1, 2.0)));
+                let d2 = len(sub(add(c1, e), scale(c2, 2.0)));
+                let n = curve_segments(d1.max(d2), len(sub(e, p0)), half, tolerance);
+                let deriv = |t: f32| {
+                    let a = lerp(sub(c1, p0), sub(c2, c1), t);
+                    let b = lerp(sub(c2, c1), sub(e, c2), t);
+                    lerp(a, b, t)
+                };
+                if let Some(poly) = out.last_mut() {
+                    let fallback = unit(sub(c2, p0)).or_else(|| unit(sub(e, p0)));
+                    let end_fallback = unit(sub(e, c1)).or_else(|| unit(sub(e, p0)));
+                    let last = poly.len() - 1;
+                    if let Some(d) = unit(deriv(0.0)).or(fallback) {
+                        poly.tout[last] = d;
+                    }
+                    for i in 1..=n {
+                        #[allow(clippy::cast_precision_loss)] // n is at most 1024.
+                        let t = i as f32 / n as f32;
+                        let a = lerp(p0, c1, t);
+                        let b = lerp(c1, c2, t);
+                        let cc = lerp(c2, e, t);
+                        let p = lerp(lerp(a, b, t), lerp(b, cc, t), t);
+                        let Some(d) =
+                            unit(deriv(t)).or(if i == n { end_fallback } else { fallback })
+                        else {
+                            continue;
+                        };
+                        if len(sub(p, poly.points[poly.len() - 1])) <= 1e-6 {
+                            continue;
+                        }
+                        poly.push(p, d, i < n);
+                    }
+                }
+                current = e;
+            }
+            PathCommand::Close => {
+                if let Some(poly) = out.last_mut()
+                    && !poly.closed
+                {
+                    poly.closed = true;
+                    let n = poly.len();
+                    if n > 1 && len(sub(poly.points[n - 1], poly.points[0])) <= 1e-6 {
+                        // The last vertex coincides with the first: merge them.
+                        poly.tin[0] = poly.tin[n - 1];
+                        poly.points.pop();
+                        poly.tin.pop();
+                        poly.tout.pop();
+                        poly.smooth.pop();
+                    } else if let Some(d) = unit(sub(poly.points[0], poly.points[n - 1])) {
+                        poly.tout[n - 1] = d;
+                        poly.tin[0] = d;
+                    }
+                }
+                current = start;
+            }
+        }
+    }
+    for poly in &mut out {
+        if !poly.closed && poly.len() > 0 {
+            poly.tin[0] = poly.tout[0];
+            let last = poly.len() - 1;
+            poly.tout[last] = poly.tin[last];
+        }
+        if poly.closed && poly.len() < 2 {
+            poly.closed = false;
+        }
+    }
+    out
+}
+
+/// Split polylines into dashes, keeping tangents (cut points take their segment's
+/// direction).
+fn dash(polys: Vec<Polyline>, dashes: &[f32], offset: f32) -> Vec<Polyline> {
     let total: f32 = dashes.iter().sum();
     if dashes.is_empty() || total <= 0.0 || dashes.iter().any(|d| *d < 0.0 || !d.is_finite()) {
         return polys;
     }
     let mut out = Vec::new();
-    for (mut poly, closed) in polys {
-        if closed && let Some(&first) = poly.first() {
-            poly.push(first);
+    for poly in polys {
+        let n = poly.len();
+        if n < 2 {
+            continue;
         }
+        let segs = if poly.closed { n } else { n - 1 };
         let mut index = 0usize;
         let mut remaining = dashes[0];
         let mut phase = offset.rem_euclid(total);
@@ -151,29 +344,36 @@ fn dash(polys: Vec<(Vec<Point>, bool)>, dashes: &[f32], offset: f32) -> Vec<(Vec
                 phase = 0.0;
             }
         }
-        let mut current: Vec<Point> = Vec::new();
         let mut on = index.is_multiple_of(2);
+        let mut current = Polyline::default();
         if on {
-            current.push(poly[0]);
+            current.push(poly.points[0], poly.tout[0], false);
         }
-        for w in poly.windows(2) {
-            let (mut a, b) = (w[0], w[1]);
+        for i in 0..segs {
+            let j = (i + 1) % n;
+            let (mut a, b) = (poly.points[i], poly.points[j]);
+            let dir = unit(sub(b, a)).unwrap_or(poly.tout[i]);
             let mut seg = len(sub(b, a));
             while seg > 0.0 {
                 if seg < remaining {
                     remaining -= seg;
                     if on {
-                        current.push(b);
+                        let last = current.len() - 1;
+                        current.tout[last] = poly.tout[i];
+                        current.push(b, poly.tin[j], poly.smooth[j]);
                     }
                     seg = 0.0;
                 } else {
-                    let t = remaining / seg;
-                    let p = add(a, scale(sub(b, a), t));
+                    let p = add(a, scale(sub(b, a), remaining / seg));
                     if on {
-                        current.push(p);
-                        out.push((std::mem::take(&mut current), false));
+                        current.push(p, dir, false);
+                        let last = current.len() - 1;
+                        current.tout[last] = dir;
+                        current.tin[0] = current.tout[0];
+                        out.push(std::mem::take(&mut current));
                     } else {
-                        current = vec![p];
+                        current = Polyline::default();
+                        current.push(p, dir, false);
                     }
                     on = !on;
                     seg -= remaining;
@@ -184,13 +384,38 @@ fn dash(polys: Vec<(Vec<Point>, bool)>, dashes: &[f32], offset: f32) -> Vec<(Vec
             }
         }
         if on && current.len() > 1 {
-            out.push((current, false));
+            let last = current.len() - 1;
+            current.tout[last] = current.tin[last];
+            current.tin[0] = current.tout[0];
+            out.push(current);
         }
     }
     out
 }
 
+/// The proper intersection of segments `p1p2` and `q1q2`, if any.
+fn crossing(p1: Point, p2: Point, q1: Point, q2: Point) -> Option<Point> {
+    let r = sub(p2, p1);
+    let s = sub(q2, q1);
+    let denom = r.x.mul_add(s.y, -(r.y * s.x));
+    if denom.abs() < 1e-12 {
+        return None;
+    }
+    let qp = sub(q1, p1);
+    let t = qp.x.mul_add(s.y, -(qp.y * s.x)) / denom;
+    let u = qp.x.mul_add(r.y, -(qp.y * r.x)) / denom;
+    (t > 0.0 && t < 1.0 && u > 0.0 && u < 1.0).then(|| add(p1, scale(r, t)))
+}
+
+fn perp(d: Point, half: f32) -> Point {
+    Point::new(-d.y * half, d.x * half)
+}
+
 /// The outline of `path` stroked with `style`, flattening curves within `tolerance`.
+///
+/// Curves are sampled with their exact normals, so caps and the stroke edges follow the
+/// true tangents; joins are drawn only where segments meet at corners (not inside curves).
+/// A closed subpath of two distinct points strokes as a there-and-back line with joins.
 #[must_use]
 pub fn stroke(path: &Path, style: &Stroke, tolerance: f32) -> Path {
     let mut out = Path::new();
@@ -200,34 +425,34 @@ pub fn stroke(path: &Path, style: &Stroke, tolerance: f32) -> Path {
     }
     let tolerance = tolerance.max(1e-3);
     let polys = dash(
-        path.flatten_subpaths(tolerance),
+        flatten(path, half, tolerance),
         &style.dashes,
         style.dash_offset,
     );
-    for (raw, closed) in polys {
-        let mut poly: Vec<Point> = Vec::with_capacity(raw.len());
-        for p in raw {
-            if poly.last().is_none_or(|&q| len(sub(p, q)) > 1e-6) {
-                poly.push(p);
-            }
+    for poly in polys {
+        let n = poly.len();
+        if n == 0 {
+            continue;
         }
-        if closed && poly.len() > 1 && len(sub(poly[0], poly[poly.len() - 1])) <= 1e-6 {
-            poly.pop();
-        }
-        let closed = closed && poly.len() >= 3;
-        if poly.len() == 1 {
+        if n == 1 {
             // A zero-length subpath draws only round or square caps.
+            let p = poly.points[0];
             match style.cap {
-                LineCap::Round => circle(&mut out, poly[0], half, tolerance),
+                LineCap::Round => circle(&mut out, p, half, tolerance),
                 LineCap::Square => {
-                    let p = poly[0];
+                    let d = if len(poly.tout[0]) > 0.5 {
+                        poly.tout[0]
+                    } else {
+                        Point::new(1.0, 0.0)
+                    };
+                    let (along, across) = (scale(d, half), perp(d, half));
                     emit(
                         &mut out,
                         &[
-                            Point::new(p.x - half, p.y - half),
-                            Point::new(p.x + half, p.y - half),
-                            Point::new(p.x + half, p.y + half),
-                            Point::new(p.x - half, p.y + half),
+                            add(sub(p, along), across),
+                            add(add(p, along), across),
+                            sub(add(p, along), across),
+                            sub(sub(p, along), across),
                         ],
                     );
                 }
@@ -235,18 +460,22 @@ pub fn stroke(path: &Path, style: &Stroke, tolerance: f32) -> Path {
             }
             continue;
         }
-        let n = poly.len();
+        let closed = poly.closed;
         let segs = if closed { n } else { n - 1 };
-        let normal = |i: usize| {
-            let (a, b) = (poly[i], poly[(i + 1) % n]);
-            let d = sub(b, a);
-            let l = len(d);
-            Point::new(-d.y / l * half, d.x / l * half)
-        };
         for i in 0..segs {
-            let (a, b) = (poly[i], poly[(i + 1) % n]);
-            let nv = normal(i);
-            emit(&mut out, &[add(a, nv), add(b, nv), sub(b, nv), sub(a, nv)]);
+            let j = (i + 1) % n;
+            let (a, b) = (poly.points[i], poly.points[j]);
+            let (na, nb) = (perp(poly.tout[i], half), perp(poly.tin[j], half));
+            let (a1, b1, b2, a2) = (add(a, na), add(b, nb), sub(b, nb), sub(a, na));
+            // Where the stroke is wider than the curvature radius the end edges cross and
+            // the piece is a bow tie: emit its two lobes, each oriented positively, so
+            // nothing cancels.
+            if let Some(x) = crossing(b1, b2, a2, a1) {
+                emit(&mut out, &[a1, b1, x]);
+                emit(&mut out, &[x, b2, a2]);
+            } else {
+                emit(&mut out, &[a1, b1, b2, a2]);
+            }
         }
         // Joins.
         let joins: Vec<usize> = if closed {
@@ -255,9 +484,11 @@ pub fn stroke(path: &Path, style: &Stroke, tolerance: f32) -> Path {
             (1..n - 1).collect()
         };
         for v in joins {
-            let prev = (v + segs - 1) % segs;
-            let (n1, n2) = (normal(prev), normal(v % segs));
-            let p = poly[v];
+            if poly.smooth[v] {
+                continue;
+            }
+            let (n1, n2) = (perp(poly.tin[v], half), perp(poly.tout[v], half));
+            let p = poly.points[v];
             let cross = n1.x.mul_add(n2.y, -(n1.y * n2.x));
             if cross.abs() < 1e-9 && n1.x.mul_add(n2.x, n1.y * n2.y) > 0.0 {
                 continue;
@@ -291,10 +522,11 @@ pub fn stroke(path: &Path, style: &Stroke, tolerance: f32) -> Path {
         }
         // Caps.
         if !closed {
-            for (end, toward) in [(poly[0], poly[1]), (poly[n - 1], poly[n - 2])] {
-                let d = sub(end, toward);
-                let l = len(d);
-                let dir = scale(d, half / l);
+            for (end, d) in [
+                (poly.points[0], scale(poly.tout[0], -1.0)),
+                (poly.points[n - 1], poly.tin[n - 1]),
+            ] {
+                let dir = scale(d, half);
                 let nv = Point::new(-dir.y, dir.x);
                 match style.cap {
                     LineCap::Butt => {}
@@ -396,5 +628,45 @@ mod tests {
         assert_eq!((m.left, m.top, m.width, m.height), (1, 1, 8, 8));
         assert_eq!(m.get(0, 0), 255);
         assert_eq!(m.get(4, 4), 0);
+    }
+
+    #[test]
+    fn curve_caps_follow_the_true_tangent() {
+        // A half circle (two quarter cubics) ending on the x axis, stroked wide with butt
+        // caps: nothing may be painted above the end points' tangent line y = 50.
+        let k = 0.552_284_8_f32 * 50.0;
+        let mut p = Path::new();
+        p.move_to(100.0, 50.0);
+        p.curve_to(100.0, 50.0 + k, 50.0 + k, 100.0, 50.0, 100.0);
+        p.curve_to(50.0 - k, 100.0, 0.0, 50.0 + k, 0.0, 50.0);
+        let style = Stroke {
+            width: 50.0,
+            ..Stroke::default()
+        };
+        let m = rasterize(
+            &stroke(&p, &style, 0.1),
+            &Transform::IDENTITY,
+            FillRule::NonZero,
+        );
+        assert!(m.top >= 49, "stroke reaches y = {}", m.top);
+    }
+
+    #[test]
+    fn closed_two_point_subpaths_draw_joins_not_caps() {
+        let mut p = line(10.0, 10.0, 20.0, 10.0);
+        p.close();
+        let style = Stroke {
+            width: 4.0,
+            cap: LineCap::Square,
+            join: LineJoin::Bevel,
+            ..Stroke::default()
+        };
+        let m = rasterize(
+            &stroke(&p, &style, 0.1),
+            &Transform::IDENTITY,
+            FillRule::NonZero,
+        );
+        // Bevel joins at a 180-degree turn add nothing: the outline stays within the line.
+        assert_eq!((m.left, m.width), (10, 10));
     }
 }

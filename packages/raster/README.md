@@ -32,10 +32,14 @@ against ImageMagick and giflib.
   fill, sub-pixel positioning through the transform, and optional clipping to
   a pixel rectangle. Output is a coverage `Mask`.
 - `stroke`: path to path stroking with miter / round / bevel joins, butt /
-  round / square caps, a miter limit and dash patterns. The result is a union
-  of positively oriented pieces to fill with non-zero.
+  round / square caps, a miter limit and dash patterns. Curves are sampled
+  with their exact tangents (caps and edges follow the true normals, and no
+  joins are drawn inside a curve); strokes wider than the curvature radius
+  emit the folded inner side as separate lobes. The result is a union of
+  positively oriented pieces to fill with non-zero.
 - `composite`: premultiplied RGBA8 `Pixmap`, solid or shader `Paint`, clip
-  masks and the Porter-Duff operators (`fill_path`, `fill_mask`).
+  masks, the Porter-Duff operators and the separable and non-separable blend
+  modes of Compositing and Blending Level 1 (`fill_path`, `fill_mask`).
 
-Blend modes beyond Porter-Duff, gradients as paints and hinting are left to
-the callers for now (`bmux_fonts` implements the COLR v1 blend modes itself).
+Gradients as paints and hinting are left to the callers (`bmux_canvas`
+evaluates gradients and patterns as shaders).
