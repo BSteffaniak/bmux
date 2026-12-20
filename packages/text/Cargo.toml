@@ -42,4 +42,4 @@ fail-on-warnings = [
 
 [dev-dependencies]
 # The vendored Unicode conformance suites are stored gzip-compressed.
-bmux_deflate = { workspace = true }
+switchy_deflate = { workspace = true }

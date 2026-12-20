@@ -1220,9 +1220,9 @@ mod kitty_intake {
 
     #[test]
     fn compressed_transmissions_are_inflated() {
-        let compressed = bmux_deflate::compress(
-            bmux_deflate::Format::Zlib,
-            bmux_deflate::Level::Balanced,
+        let compressed = switchy_deflate::compress(
+            switchy_deflate::Format::Zlib,
+            switchy_deflate::Level::Balanced,
             &[9_u8; 2 * 2 * 4],
         );
         let mut registry = ImageRegistry::default();

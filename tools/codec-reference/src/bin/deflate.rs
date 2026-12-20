@@ -2,7 +2,7 @@
 //! fixture stream and from deterministic corruptions of them.
 //!
 //! `deflate fixtures DIR` writes `flate2-*` streams, `expected.tsv` and `mutations.tsv`.
-//! `deflate bench FILE...` times compression and decompression against bmux_deflate.
+//! `deflate bench FILE...` times compression and decompression against switchy_deflate.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -127,11 +127,11 @@ fn bench(paths: &[String]) {
         let data = std::fs::read(path).unwrap();
         println!("== {path} ({} bytes)", data.len());
         for (label, level, ours) in [
-            ("fast", Compression::fast(), bmux_deflate::Level::Fast),
+            ("fast", Compression::fast(), switchy_deflate::Level::Fast),
             (
                 "default",
                 Compression::default(),
-                bmux_deflate::Level::Balanced,
+                switchy_deflate::Level::Balanced,
             ),
         ] {
             let theirs = time(&format!("flate2 zlib {label}"), data.len(), || {
@@ -139,8 +139,8 @@ fn bench(paths: &[String]) {
                 z.write_all(&data).unwrap();
                 z.finish().unwrap()
             });
-            let mine = time(&format!("bmux_deflate zlib {ours:?}"), data.len(), || {
-                bmux_deflate::compress(bmux_deflate::Format::Zlib, ours, &data)
+            let mine = time(&format!("switchy_deflate zlib {ours:?}"), data.len(), || {
+                switchy_deflate::compress(switchy_deflate::Format::Zlib, ours, &data)
             });
             println!(
                 "  size flate2 {} bmux {} ({:+.2}%)",
@@ -152,8 +152,8 @@ fn bench(paths: &[String]) {
             time("flate2 inflate", data.len(), || {
                 decode("x.zz", &theirs).unwrap()
             });
-            time("bmux_deflate inflate", data.len(), || {
-                bmux_deflate::decompress(bmux_deflate::Format::Zlib, &theirs, usize::MAX).unwrap()
+            time("switchy_deflate inflate", data.len(), || {
+                switchy_deflate::decompress(switchy_deflate::Format::Zlib, &theirs, usize::MAX).unwrap()
             });
         }
     }

@@ -11,9 +11,9 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_deflate = { workspace = true }
-bmux_gif     = { workspace = true, optional = true }
-libm         = { workspace = true }
+bmux_gif        = { workspace = true, optional = true }
+libm            = { workspace = true }
+switchy_deflate = { workspace = true }
 # PNG encoding until the owned encoder matches its speed.
 png = { workspace = true }
 
@@ -25,7 +25,7 @@ switchy_digest = { workspace = true }
 default = []
 fail-on-warnings = [
     "bmux_gif?/fail-on-warnings",
-    "bmux_deflate/fail-on-warnings",
+    "switchy_deflate/fail-on-warnings",
 ]
 formats = ["gif", "jpeg"]
 # GIF decoding, compositing and encoding (bmux_gif).

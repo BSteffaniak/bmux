@@ -24,10 +24,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bmux_deflate"
-version = "0.0.1-alpha.5"
-
-[[package]]
 name = "bmux_gif"
 version = "0.0.1-alpha.5"
 
@@ -35,10 +31,10 @@ version = "0.0.1-alpha.5"
 name = "bmux_raster"
 version = "0.0.1-alpha.5"
 dependencies = [
- "bmux_deflate",
  "bmux_gif",
  "libm",
  "png",
+ "switchy_deflate",
 ]
 
 [[package]]
@@ -51,12 +47,12 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "codec-reference"
 version = "0.0.0"
 dependencies = [
- "bmux_deflate",
  "bmux_raster",
  "flate2",
  "gif",
  "png",
  "sha2",
+ "switchy_deflate",
  "zune-core",
  "zune-jpeg",
 ]
@@ -204,6 +200,11 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "switchy_deflate"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
 
 [[package]]
 name = "typenum"

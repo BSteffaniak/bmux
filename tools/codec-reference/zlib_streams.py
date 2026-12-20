@@ -1,6 +1,6 @@
 """Write streams made by the reference zlib (CPython's) into the deflate fixtures.
 
-Run once from this directory: python3 -I zlib_streams.py ../../packages/deflate/tests/fixtures
+Run once from this directory: python3 -I zlib_streams.py PATH/TO/MoosicBox/packages/switchy/deflate/tests/fixtures
 """
 import pathlib
 import random

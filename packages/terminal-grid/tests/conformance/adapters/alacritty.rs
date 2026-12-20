@@ -173,7 +173,7 @@ fn load_case(dir: &Path, loader: &mut Loader) -> Result<Case, String> {
     let recording = loader.read(&dir.join(RECORDING))?;
     let compressed = loader.read(&dir.join(GRID))?;
     let grid_json =
-        bmux_deflate::decompress(bmux_deflate::Format::Gzip, &compressed, GRID_LIMIT_BYTES)
+        switchy_deflate::decompress(switchy_deflate::Format::Gzip, &compressed, GRID_LIMIT_BYTES)
             .map_err(|err| format!("{GRID}: {err:?}"))?;
     let grid: Grid = json(&grid_json, GRID)?;
 

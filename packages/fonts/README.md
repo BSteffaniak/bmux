@@ -10,7 +10,7 @@ replaces `ab_glyph`, `fontdb` and `skrifa` in the workspace.
 | --- | --- |
 | (always) | Parsing, outlines, variations, colour glyphs, shaping, rasterization |
 | `bundled-nerd-fonts` | Embedded JetBrainsMono Nerd Font faces for `FontPreset::GhosttyNerd` |
-| `woff` | WOFF 1.0 decoding (zlib through `bmux_deflate`) |
+| `woff` | WOFF 1.0 decoding (zlib through `switchy_deflate`) |
 | `woff2` | WOFF 2.0 decoding (Brotli through a callback; see below) |
 | `system` | Platform font discovery and CSS font matching (`system::FontDatabase`) |
 | `text` | `bmux_text::font::ShapingFont` for `text::TextFace` |

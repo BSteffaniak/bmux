@@ -11,7 +11,8 @@ pub fn gunzip(name: &str) -> String {
         .join("tests/data")
         .join(name);
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let data = bmux_deflate::decompress(bmux_deflate::Format::Gzip, &bytes, 64 << 20).unwrap();
+    let data =
+        switchy_deflate::decompress(switchy_deflate::Format::Gzip, &bytes, 64 << 20).unwrap();
     String::from_utf8(data).unwrap()
 }
 

@@ -137,7 +137,6 @@ members = [
     "packages/image",
     "packages/raster",
     "packages/gif",
-    "packages/deflate",
     "packages/css",
     "packages/text",
     "packages/dom",
@@ -321,7 +320,6 @@ bmux_config_doc = { version = "0.0.1-alpha.5", default-features = false, path = 
 bmux_config_doc_derive = { version = "0.0.1-alpha.5", default-features = false, path = "packages/config-doc-derive" }
 bmux_context_state = { version = "0.0.1-alpha.5", default-features = false, path = "packages/context-state" }
 bmux_css = { version = "0.0.1-alpha.5", default-features = false, path = "packages/css" }
-bmux_deflate = { version = "0.0.1-alpha.5", default-features = false, path = "packages/deflate" }
 bmux_diagnostic_log = { version = "0.0.1-alpha.5", default-features = false, path = "packages/diagnostic-log" }
 bmux_dom = { version = "0.0.1-alpha.5", default-features = false, path = "packages/dom" }
 bmux_env = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bmux-env" }
@@ -498,7 +496,9 @@ moosicbox_log_watch   = { git = "https://github.com/MoosicBox/MoosicBox", branch
 simvar_observer       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_async         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_async_cargo   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_brotli        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_connect       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_deflate       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_digest        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_env           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_error_derive  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }

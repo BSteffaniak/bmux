@@ -3,8 +3,8 @@
 
 use std::borrow::Cow;
 
-use bmux_deflate::checksum::crc32;
-use bmux_deflate::{Format, Inflater, Status, inflate::HISTORY};
+use switchy_deflate::checksum::crc32;
+use switchy_deflate::{Format, Inflater, Status, inflate::HISTORY};
 
 use super::filter::unfilter;
 use super::{ColorType, SIGNATURE};
@@ -71,8 +71,8 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl From<bmux_deflate::InflateError> for Error {
-    fn from(_: bmux_deflate::InflateError) -> Self {
+impl From<switchy_deflate::InflateError> for Error {
+    fn from(_: switchy_deflate::InflateError) -> Self {
         Self::Format("corrupt compressed image data")
     }
 }
@@ -611,7 +611,7 @@ fn icc_profile(data: &[u8], budget: &mut Budget) {
         return;
     }
     let limit = usize::try_from(budget.remaining).unwrap_or(usize::MAX);
-    if let Ok(profile) = bmux_deflate::decompress(Format::Zlib, &data[name_end + 2..], limit) {
+    if let Ok(profile) = switchy_deflate::decompress(Format::Zlib, &data[name_end + 2..], limit) {
         let _ = budget.reserve(profile.len() as u64);
     }
 }

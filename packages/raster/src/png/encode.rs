@@ -1,7 +1,7 @@
 //! PNG encoding: whole-byte samples, adaptive row filters, one IDAT run.
 
-use bmux_deflate::checksum::Crc32;
-use bmux_deflate::{Deflater, Format, Level};
+use switchy_deflate::checksum::Crc32;
+use switchy_deflate::{Deflater, Format, Level};
 
 use super::filter::filter_adaptive;
 use super::{Layout, SIGNATURE};
@@ -211,7 +211,7 @@ pub fn encode(
     // Signature, IHDR, one IDAT chunk's framing and IEND.
     let image_data = compressed.len() - (8 + 25 + 12 + 12);
     let raw = (width as usize * layout.bytes_per_pixel() + 1) * height as usize;
-    if image_data > bmux_deflate::stored_size(Format::Zlib, raw) {
+    if image_data > switchy_deflate::stored_size(Format::Zlib, raw) {
         return encode_rows(width, height, layout, samples, Mode::Stored);
     }
     Ok(compressed)

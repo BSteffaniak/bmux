@@ -181,12 +181,12 @@ fn read_shared_memory(
 
 /// Decompress zlib `bytes`, at most `limit` bytes of output.
 fn inflate(bytes: &[u8], limit: usize) -> Result<Vec<u8>, &'static str> {
-    bmux_deflate::decompress(bmux_deflate::Format::Zlib, bytes, limit).map_err(
-        |error| match error {
-            bmux_deflate::InflateError::Limit => "EFBIG: image data too large",
+    switchy_deflate::decompress(switchy_deflate::Format::Zlib, bytes, limit).map_err(|error| {
+        match error {
+            switchy_deflate::InflateError::Limit => "EFBIG: image data too large",
             _ => "EINVAL: bad zlib data",
-        },
-    )
+        }
+    })
 }
 
 #[cfg(test)]
@@ -217,9 +217,9 @@ mod tests {
             Ok(b"abc".to_vec())
         );
         assert!(load(b"abcd".to_vec(), &details(KittyMedium::Direct), 3).is_err());
-        let compressed = bmux_deflate::compress(
-            bmux_deflate::Format::Zlib,
-            bmux_deflate::Level::Balanced,
+        let compressed = switchy_deflate::compress(
+            switchy_deflate::Format::Zlib,
+            switchy_deflate::Level::Balanced,
             &[7; 100],
         );
         let zlib = KittyTransmitDetails {

@@ -1676,6 +1676,12 @@ verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
 
 [[audit]]
+name = "switchy_deflate"
+version = "*"
+verdict = "pure"
+reason = "DEFLATE, zlib and gzip compression and decompression with CRC-32 and Adler-32 (replacing the local bmux_deflate): pure functions of their input and the caller's buffers, with no dependencies; it reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+
+[[audit]]
 name = "switchy_digest"
 version = "*"
 verdict = "pure"

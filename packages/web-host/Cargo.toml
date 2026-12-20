@@ -26,7 +26,7 @@ bmux_plugin_runtime = { workspace = true }
 bmux_tui            = { workspace = true, optional = true }
 bmux_web_renderer   = { workspace = true, optional = true }
 switchy_async       = { workspace = true, features = ["tokio"] }
-# gzip compression until bmux_deflate matches its speed on every payload.
+# gzip compression until switchy_deflate matches its speed on every payload.
 bmux_toml = { workspace = true }
 flate2 = { workspace = true }
 libc = { workspace = true }
@@ -78,6 +78,6 @@ ignored = ["switchy_async"]
 
 [dev-dependencies]
 # Tests read the gzip responses back.
-bmux_deflate = { workspace = true }
+switchy_deflate = { workspace = true }
 # Shared waits on test conditions (a deadline is only a hang guard).
 bmux_test_support = { workspace = true }

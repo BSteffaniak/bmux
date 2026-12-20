@@ -32,7 +32,7 @@ async fn fetch(host: &HostHandle, path: &str, encoding: &str) -> (String, Vec<u8
 fn decoded(headers: &str, body: &[u8]) -> Vec<u8> {
     assert!(headers.contains("Vary: Accept-Encoding\r\n"));
     assert!(headers.contains("Content-Encoding: gzip\r\n"));
-    bmux_deflate::decompress(bmux_deflate::Format::Gzip, body, usize::MAX).unwrap()
+    switchy_deflate::decompress(switchy_deflate::Format::Gzip, body, usize::MAX).unwrap()
 }
 
 #[tokio::test]

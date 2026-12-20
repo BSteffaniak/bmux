@@ -12,15 +12,15 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_attach_image_protocol = { workspace = true }
-bmux_deflate               = { workspace = true, optional = true }
 bmux_ipc                   = { workspace = true }
 bmux_raster                = { workspace = true, features = ["formats"] }
 bmux_tui                   = { workspace = true }
 memchr                     = { workspace = true }
 # PNG encoding until bmux_raster's own encoder matches its speed.
-png          = { workspace = true }
-serde        = { workspace = true, features = ["derive", "std"] }
-switchy_uuid = { workspace = true }
+png             = { workspace = true }
+serde           = { workspace = true, features = ["derive", "std"] }
+switchy_deflate = { workspace = true, optional = true }
+switchy_uuid    = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }
@@ -35,8 +35,8 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 # The PNG cancellation tests build their fixtures with it under `iterm2` too.
-bmux_deflate      = { workspace = true }
 bmux_test_support = { workspace = true }
+switchy_deflate   = { workspace = true }
 
 [[test]]
 name              = "fuzz_image_protocols"
@@ -55,9 +55,9 @@ fail-on-warnings = [
     "bmux_attach_image_protocol/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
-    "bmux_deflate?/fail-on-warnings",
     "bmux_raster/fail-on-warnings",
+    "switchy_deflate?/fail-on-warnings",
 ]
 iterm2 = []
-kitty = ["dep:bmux_deflate"]
+kitty = ["dep:switchy_deflate"]
 sixel = []

@@ -219,7 +219,7 @@ mod tests {
             .unwrap();
         assert!(selected.gzip);
         let decoded =
-            bmux_deflate::decompress(bmux_deflate::Format::Gzip, selected.bytes, usize::MAX)
+            switchy_deflate::decompress(switchy_deflate::Format::Gzip, selected.bytes, usize::MAX)
                 .unwrap();
         assert_eq!(decoded, bytes);
         let cloned = cache.clone();

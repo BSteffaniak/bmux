@@ -1,5 +1,5 @@
 use super::*;
-use bmux_deflate::checksum::crc32;
+use switchy_deflate::checksum::crc32;
 
 /// A PNG from raw parts: IHDR fields, extra chunks before the image data, and scanlines
 /// (each with its filter byte).
@@ -23,9 +23,9 @@ pub(crate) fn assemble(
     for (kind, data) in chunks {
         put(kind, data);
     }
-    let zlib = bmux_deflate::compress(
-        bmux_deflate::Format::Zlib,
-        bmux_deflate::Level::Fast,
+    let zlib = switchy_deflate::compress(
+        switchy_deflate::Format::Zlib,
+        switchy_deflate::Level::Fast,
         scanlines,
     );
     put(b"IDAT", &zlib);

@@ -94,14 +94,14 @@ mod png_cancellation_tests {
             let mut body = kind.to_vec();
             body.extend_from_slice(data);
             png.extend_from_slice(&body);
-            png.extend_from_slice(&bmux_deflate::checksum::crc32(&body).to_be_bytes());
+            png.extend_from_slice(&switchy_deflate::checksum::crc32(&body).to_be_bytes());
         };
         chunk(b"IHDR", &[0, 0, 0, 3, 0, 0, 0, 1, 8, 3, 0, 0, 0]);
         chunk(b"PLTE", &[255, 0, 0, 0, 255, 0, 0, 0, 255]);
         chunk(b"tRNS", &[0, 127, 255]);
-        let image_data = bmux_deflate::compress(
-            bmux_deflate::Format::Zlib,
-            bmux_deflate::Level::Balanced,
+        let image_data = switchy_deflate::compress(
+            switchy_deflate::Format::Zlib,
+            switchy_deflate::Level::Balanced,
             &[0, 0, 1, 2],
         );
         chunk(b"IDAT", &image_data);

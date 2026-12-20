@@ -1,4 +1,4 @@
-//! WOFF 1.0 decoding: zlib-compressed tables (via `bmux_deflate`) reassembled into SFNT.
+//! WOFF 1.0 decoding: zlib-compressed tables (via `switchy_deflate`) reassembled into SFNT.
 
 use crate::reader::{Reader, Tag};
 use crate::sfnt::{FontError, build_sfnt};
@@ -41,7 +41,7 @@ pub fn decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FontError> {
             .ok_or(FontError::Malformed("WOFF table out of range"))?;
         let bytes = match comp.cmp(&orig) {
             std::cmp::Ordering::Less => {
-                let out = bmux_deflate::decompress(bmux_deflate::Format::Zlib, stored, orig)
+                let out = switchy_deflate::decompress(switchy_deflate::Format::Zlib, stored, orig)
                     .map_err(|_| FontError::Malformed("WOFF table does not inflate"))?;
                 if out.len() != orig {
                     return Err(FontError::Malformed(

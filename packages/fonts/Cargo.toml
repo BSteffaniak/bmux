@@ -11,27 +11,27 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_raster  = { workspace = true, features = ["vector"] }
-bmux_deflate = { workspace = true, optional = true }
-libm         = { workspace = true }
-bmux_text    = { workspace = true, optional = true }
+bmux_raster     = { workspace = true, features = ["vector"] }
+bmux_text       = { workspace = true, optional = true }
+libm            = { workspace = true }
+switchy_deflate = { workspace = true, optional = true }
 
 [features]
-bundled-fonts         = []
+bundled-fonts = []
 bundled-ghostty-fonts = ["bundled-nerd-fonts"]
-bundled-nerd-fonts    = ["bundled-fonts"]
-default               = []
-fail-on-warnings      = [
-    "bmux_deflate?/fail-on-warnings",
+bundled-nerd-fonts = ["bundled-fonts"]
+default = []
+fail-on-warnings = [
     "bmux_raster/fail-on-warnings",
     "bmux_text?/fail-on-warnings",
+    "switchy_deflate?/fail-on-warnings",
 ]
-woff                  = ["dep:bmux_deflate"]
-woff2                 = []
+woff = ["dep:switchy_deflate"]
+woff2 = []
 # The bmux_text ShapingFont implementation.
-text                  = ["dep:bmux_text"]
+text = ["dep:bmux_text"]
 # Platform font directory scanning and CSS font matching (reads the filesystem).
-system                = []
+system = []
 
 [[example]]
 name = "font_info"
@@ -46,9 +46,9 @@ name = "layout_dump"
 name = "render"
 
 [[test]]
-name = "woff"
+name              = "woff"
 required-features = ["woff", "woff2"]
 
 [[example]]
-name = "font_query"
+name              = "font_query"
 required-features = ["system"]
