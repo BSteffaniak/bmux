@@ -6,6 +6,7 @@ pub mod flex;
 pub mod float;
 pub mod grid;
 pub mod inline;
+pub mod multicol;
 pub mod positioned;
 pub mod replaced;
 pub mod table;

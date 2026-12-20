@@ -96,6 +96,9 @@ pub struct Fragment {
     pub flags: FragmentFlags,
     /// Children with their offsets from this fragment's border-box origin.
     pub children: Vec<Child>,
+    /// Column rule rectangles of a multi-column container, relative to the border-box
+    /// origin (painted with the box's `column-rule-*` style).
+    pub column_rules: Vec<Rect>,
 }
 
 /// A positioned child fragment.
@@ -123,6 +126,7 @@ impl Fragment {
             overflow: Rect::from_origin_size(Point::ZERO, size),
             flags: FragmentFlags::default(),
             children: Vec::new(),
+            column_rules: Vec::new(),
         }
     }
 

@@ -995,13 +995,20 @@ pub fn layout_independent_block(e: &mut Engine<'_>, id: BoxId, input: Input) -> 
         height: content_cb_h,
         mode: input.mode,
     };
-    let mut inner = FlowOut::default();
-    if b.inline_content {
-        inline::layout_inline_content(e, id, &mut bfc, cb, &mut inner);
+    let multicol = style.reset.column_count.is_some() || style.reset.column_width.is_some();
+    let (mut inner, end, column_rules) = if multicol {
+        let out = super::multicol::layout_multicol(e, id, cb, content_cb_h);
+        (out.inner, out.end, out.rules)
     } else {
-        layout_flow_children(e, id, &mut bfc, cb, &mut inner);
-    }
-    let end = bfc.commit().max(bfc.floats.bottom().unwrap_or(0.0));
+        let mut inner = FlowOut::default();
+        if b.inline_content {
+            inline::layout_inline_content(e, id, &mut bfc, cb, &mut inner);
+        } else {
+            layout_flow_children(e, id, &mut bfc, cb, &mut inner);
+        }
+        let end = bfc.commit().max(bfc.floats.bottom().unwrap_or(0.0));
+        (inner, end, Vec::new())
+    };
     let height = fixed_h.unwrap_or_else(|| {
         clamp_opt(
             end + pb.vertical() + gutter.height,
@@ -1046,6 +1053,10 @@ pub fn layout_independent_block(e: &mut Engine<'_>, id: BoxId, input: Input) -> 
     fragment.baseline = first;
     fragment.flags.scroll_container = style.is_scroll_container();
     add_outside_marker(e, id, &mut fragment, first);
+    fragment.column_rules = column_rules
+        .into_iter()
+        .map(|r| r.translate(Point::new(-origin.x, -origin.y)))
+        .collect();
     let remaining = positioned::layout_hoisted(e, id, &mut fragment, hoisted);
     fragment.compute_overflow();
     Output {
