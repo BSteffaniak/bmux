@@ -14,7 +14,6 @@ use crate::layout::Metrics;
 #[cfg(feature = "layout")]
 use crate::layout::graph::{Endpoint, GraphEdge, GraphNode, GraphSpec, layout_graph};
 use crate::model::Direction;
-#[cfg(feature = "layout")]
 use crate::model::Marker;
 #[cfg(feature = "layout")]
 use crate::model::{LineKind, NodeShape, Role};
@@ -40,7 +39,6 @@ pub enum Cardinality {
 }
 
 impl Cardinality {
-    #[cfg(feature = "layout")]
     pub(crate) const fn marker(self) -> Marker {
         match self {
             Self::ZeroOrOne => Marker::ZeroOrOne,

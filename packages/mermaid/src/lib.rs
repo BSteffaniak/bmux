@@ -3,7 +3,8 @@
 //! - [`parse`] (always available) runs shared preprocessing ([`source`]: front matter,
 //!   `%%{init}%%` directives, comments, accessibility statements, type detection) and the
 //!   diagram's own hand-written parser, producing a typed AST ([`Diagram`]) with source spans
-//!   and [`ParseError`]s that point at the problem.
+//!   and [`ParseError`]s that point at the problem. [`ParsedDiagram::graph`] gives the
+//!   diagram-neutral [`graph::Graph`] of graph-shaped diagrams.
 //! - Feature `layout`: `ParsedDiagram::layout` turns the AST into a backend-neutral
 //!   `scene::Scene` using owned algorithms (layered Sugiyama layout for graphs, linear layout
 //!   for sequences, axis / chart layout for the rest). Text is measured through
@@ -25,6 +26,7 @@ pub mod diagrams;
 pub mod error;
 #[cfg(feature = "layout")]
 pub mod geometry;
+pub mod graph;
 #[cfg(feature = "layout")]
 pub mod layout;
 pub mod model;
@@ -305,6 +307,33 @@ impl ParsedDiagram {
             .clone_from(&self.accessibility.description);
         add_title(&mut scene, self.config.title.as_deref(), &metrics);
         scene
+    }
+
+    /// The diagram-neutral [`graph::Graph`] of a graph-shaped diagram (flowchart, class,
+    /// state, ER, mindmap, gitGraph and the other node / edge types), with the title and
+    /// accessibility metadata filled in; `None` for sequence, gantt, chart and other
+    /// non-graph diagrams.
+    #[must_use]
+    pub fn graph(&self) -> Option<graph::Graph> {
+        let mut graph = match &self.diagram {
+            Diagram::Flowchart(d) => graph::Graph::from(d),
+            Diagram::Class(d) => graph::Graph::from(d),
+            Diagram::State(d) => graph::Graph::from(d),
+            Diagram::Er(d) => graph::Graph::from(d),
+            Diagram::Mindmap(d) => graph::Graph::from(d),
+            Diagram::GitGraph(d) => graph::Graph::from(d),
+            Diagram::Requirement(d) => graph::Graph::from(d),
+            Diagram::C4(d) => graph::Graph::from(d),
+            Diagram::Architecture(d) => graph::Graph::from(d),
+            Diagram::Block(d) => graph::Graph::from(d),
+            Diagram::Kanban(d) => graph::Graph::from(d),
+            Diagram::Sankey(d) => graph::Graph::from(d),
+            _ => return None,
+        };
+        graph.title = self.config.title.clone().or(graph.title);
+        graph.accessibility = self.accessibility.clone();
+        graph.curve = self.config.curve;
+        Some(graph)
     }
 
     /// The theme the configuration selects.
