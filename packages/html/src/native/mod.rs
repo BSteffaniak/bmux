@@ -14,6 +14,7 @@
 //! so scripts see real pixel geometry.
 
 mod dom;
+mod fonts;
 mod images;
 mod paint;
 mod parse;
@@ -520,16 +521,8 @@ impl NativePage {
                 geometry: true,
             };
             let mut boxes = LayoutTree::new(&source);
-            // Proportional metrics: half-em advances and a one-em content area, scaled by
-            // each font size, as a typical text face lays out.
-            let font = MonospaceFont::default();
-            let font = MonospaceFont {
-                advance: 0.5,
-                ..font
-            };
-            let measurer = Measurer {
-                inner: TextEngineMeasurer::new(&font),
-            };
+            // Real font metrics: each style's system font, as a browser here would use.
+            let measurer = fonts::SystemFontMeasurer;
             let cell = viewport.cell_px;
             let size = Size::new(
                 AvailableSpace::Definite(f32::from(viewport.cols) * f32::from(cell.width)),

@@ -79,7 +79,11 @@ engine crates, with no third-party engine code (`src/native/`):
   anchors.
 * **Script geometry.** `getBoundingClientRect` and the metrics derived from it,
   and used sizes in `getComputedStyle`, come from a layout of the page's own
-  cascaded values with proportional font metrics (`LayoutEngine::node_rect_px`),
+  cascaded values with real font metrics (`LayoutEngine::node_rect_px`): each
+  style's font is matched in the system font database (`bmux_fonts`, CSS font
+  matching, the bundled diagram face without system fonts) and text is shaped
+  with it, so widths and `line-height: normal` follow the fonts a browser here
+  uses (`src/native/fonts.rs`),
   built lazily when scripts ask: unsnapped CSS px as a browser reports them,
   not the cell grid that is painted. Cell hit tests use fragment hit testing.
 * **Shadow DOM.** Scripts attach shadow roots (`Dom::attach_shadow`) and adopt

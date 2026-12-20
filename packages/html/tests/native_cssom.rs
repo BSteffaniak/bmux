@@ -254,3 +254,34 @@ fn user_agent_defaults_match_current_browsers() {
     );
     assert_eq!(computed(page, "i", "outline-width").as_deref(), Some("0px"));
 }
+
+fn rect_px(source: &str, id: &str) -> [f64; 4] {
+    let document = HtmlEngine::native()
+        .load(source, None, PagePolicy::default())
+        .unwrap();
+    let _ = document.layout(Viewport::new(80, 24));
+    let id = id.to_string();
+    document
+        .with_page(move |hosted| {
+            let page = hosted.page.borrow();
+            let node = page.element_by_id(&id).expect("element");
+            page.node_rect_px(node).expect("rect")
+        })
+        .unwrap()
+}
+
+#[test]
+fn script_geometry_uses_real_font_metrics() {
+    // `line-height: normal` follows the font's ascent, descent and line gap (browsers give
+    // 18px or so for 16px text), not the font size.
+    let height = rect_px("<p id=p>x</p>", "p")[3];
+    assert!(height > 16.5 && height < 24.0, "{height}");
+    // Proportional advances: narrow and wide letters differ.
+    let page = "<span id=i>iiiiiiii</span><br><span id=m>MMMMMMMM</span>";
+    let (narrow, wide) = (rect_px(page, "i")[2], rect_px(page, "m")[2]);
+    assert!(narrow * 2.0 < wide, "{narrow} {wide}");
+    // Monospace text has equal advances.
+    let page = "<code id=i>iiii</code><br><code id=m>MMMM</code>";
+    let (narrow, wide) = (rect_px(page, "i")[2], rect_px(page, "m")[2]);
+    assert!((narrow - wide).abs() < 0.5, "{narrow} {wide}");
+}

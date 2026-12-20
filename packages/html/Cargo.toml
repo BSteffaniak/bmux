@@ -92,6 +92,8 @@ native = [
     "dep:bmux_dom",
     "dep:bmux_html_parser",
     "dep:bmux_fonts",
+    "bmux_fonts/system",
+    "bmux_fonts/text",
     "dep:bmux_layout",
     "dep:bmux_paint",
     "dep:bmux_raster",

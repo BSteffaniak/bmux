@@ -343,9 +343,16 @@ macro_rules! script_suite {
                 let cell = viewport.cell_px;
                 let rect = eval(&document, "JSON.stringify(document.getElementById('box').getBoundingClientRect())");
                 let expected = if PIXEL_GEOMETRY {
-                    // The 240px viewport less the body's 8px margins; one 16px line between
-                    // 1px borders.
-                    "{\"x\":8,\"y\":8,\"width\":224,\"height\":18,".to_string()
+                    // The 240px viewport less the body's 8px margins; one line of the
+                    // system serif font (line-height: normal) between 1px borders.
+                    let height: f64 = rect
+                        .split("\"height\":")
+                        .nth(1)
+                        .and_then(|rest| rest.split(',').next())
+                        .and_then(|value| value.parse().ok())
+                        .expect("height");
+                    assert!((18.0..=26.0).contains(&height), "{rect}");
+                    format!("{{\"x\":8,\"y\":8,\"width\":224,\"height\":{height},")
                 } else {
                     format!(
                         "{{\"x\":{},\"y\":{},\"width\":{},\"height\":{},",
