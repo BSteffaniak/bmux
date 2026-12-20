@@ -25,6 +25,8 @@ pub mod raster {
 pub mod reader;
 pub mod sfnt;
 pub mod shape;
+#[cfg(feature = "system")]
+pub mod system;
 pub mod tables;
 #[cfg(feature = "woff")]
 pub mod woff;
