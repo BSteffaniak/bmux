@@ -1466,7 +1466,7 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
             }),
         };
         if is_cb {
-            let (offset, child, nested) = positioned::layout_absolute(e, &h, cb);
+            let (offset, child, nested) = positioned::layout_absolute_in(e, &h, cb, Some(id));
             fragment.children.push(Child {
                 offset,
                 fragment: child,

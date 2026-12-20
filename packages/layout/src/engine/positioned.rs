@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use bmux_css::properties::keywords::Position;
+use bmux_css::properties::keywords::{Overflow, Position};
 use bmux_css::properties::values::Contain;
 
-use super::{Engine, Hoisted, Input, Sizing};
+use super::{Engine, Hoisted, Input, Sizing, apply_ratio};
 use crate::boxtree::{BoxId, BoxKind};
 use crate::fragment::{Child, Fragment, FragmentKind};
 use crate::geom::{AvailableSpace, Point, Rect, Sides, Size, clamp_opt};
@@ -56,7 +56,7 @@ pub fn layout_hoisted(
     let cb_rect = scrollport_rect(e, cb, fragment);
     while let Some(h) = queue.pop() {
         if is_containing_block_for(e, cb, h.id) {
-            let (offset, child, nested) = layout_absolute(e, &h, cb_rect);
+            let (offset, child, nested) = layout_absolute_in(e, &h, cb_rect, Some(cb));
             fragment.children.push(Child {
                 offset,
                 fragment: child,
@@ -70,160 +70,522 @@ pub fn layout_hoisted(
     }
     remaining
 }
-
 /// Lays out one absolutely positioned box against a containing block rectangle (the padding
 /// box, in the coordinates of the fragment that will hold it). Returns the border-box
 /// offset, the fragment and nested hoisted boxes (relative to the new fragment).
-#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
-// The horizontal and vertical constraint equations read best side by side.
 pub fn layout_absolute(
     e: &mut Engine<'_>,
     h: &Hoisted,
     cb: Rect,
+) -> (Point, Arc<Fragment>, Vec<Hoisted>) {
+    layout_absolute_in(e, h, cb, None)
+}
+
+/// An edge of a static-position area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Start,
+    Center,
+    End,
+}
+
+/// Self-alignment of an absolutely positioned box in one axis (CSS Align 3 §6.2 / CSS
+/// Position 3 §4.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OofAlign {
+    Normal,
+    Stretch,
+    Start,
+    Center,
+    End,
+}
+
+impl OofAlign {
+    const fn edge(self, reversed: bool) -> Edge {
+        match (self, reversed) {
+            (Self::Center, _) => Edge::Center,
+            (Self::End, false) | (Self::Normal | Self::Stretch | Self::Start, true) => Edge::End,
+            (Self::End, true) | (Self::Normal | Self::Stretch | Self::Start, false) => Edge::Start,
+        }
+    }
+}
+
+/// The static-position area and alignment along one axis (relative to the containing block).
+#[derive(Debug, Clone, Copy)]
+struct StaticAxis {
+    start: f32,
+    end: f32,
+    edge: Edge,
+    fallback: Option<Edge>,
+}
+
+fn align_in(start: f32, end: f32, size: f32, edge: Edge) -> f32 {
+    match edge {
+        Edge::Start => start,
+        Edge::End => end - size,
+        Edge::Center => (start + end - size) / 2.0,
+    }
+}
+
+/// One axis of the absolute positioning model.
+#[derive(Debug, Clone, Copy)]
+struct OofAxis {
+    cb: f32,
+    inset: (Option<f32>, Option<f32>),
+    margin: (Option<f32>, Option<f32>),
+    sp: StaticAxis,
+    align: OofAlign,
+    /// `None` default, `Some(true)` safe, `Some(false)` unsafe.
+    safe: Option<bool>,
+    inline: bool,
+    reversed: bool,
+    scroll: bool,
+}
+
+impl OofAxis {
+    const fn start_edge(&self) -> Edge {
+        if self.reversed {
+            Edge::End
+        } else {
+            Edge::Start
+        }
+    }
+
+    const fn end_edge(&self) -> Edge {
+        if self.reversed {
+            Edge::Start
+        } else {
+            Edge::End
+        }
+    }
+
+    /// The inset-modified containing block (CSS Position 3 §4.1).
+    fn imcb(&self) -> (f32, f32) {
+        let (mut range, weaker) = match self.inset {
+            (Some(start), Some(end)) => ((start, self.cb - end), self.end_edge()),
+            (Some(start), None) => ((start, self.cb), Edge::End),
+            (None, Some(end)) => ((0.0, self.cb - end), Edge::Start),
+            (None, None) => {
+                let sp = self.sp;
+                let range = match sp.edge {
+                    Edge::Start => (sp.start, self.cb),
+                    Edge::End => (0.0, sp.end),
+                    Edge::Center => {
+                        let center = f32::midpoint(sp.start, sp.end);
+                        let end_distance = self.cb - center;
+                        if center.abs() <= end_distance.abs() {
+                            (0.0, 2.0 * center)
+                        } else {
+                            (2.0f32.mul_add(-end_distance, self.cb), self.cb)
+                        }
+                    }
+                };
+                (range, self.end_edge())
+            }
+        };
+        if range.1 < range.0 {
+            if weaker == Edge::Start {
+                range.0 = range.1;
+            } else {
+                range.1 = range.0;
+            }
+        }
+        range
+    }
+
+    fn stretch_fit(&self) -> f32 {
+        let (start, end) = self.imcb();
+        (end - start - self.margin.0.unwrap_or(0.0) - self.margin.1.unwrap_or(0.0)).max(0.0)
+    }
+
+    const fn is_stretch_sized(&self, replaced: bool, table: bool) -> bool {
+        self.inset.0.is_some()
+            && self.inset.1.is_some()
+            && match self.align {
+                OofAlign::Stretch => true,
+                OofAlign::Normal => !replaced && !table,
+                _ => false,
+            }
+    }
+
+    fn margins(&self, size: f32) -> (f32, f32) {
+        let both = self.inset.0.is_some() && self.inset.1.is_some();
+        let (start, end) = self.imcb();
+        let free = end - start - size;
+        match self.margin {
+            (Some(s), Some(e)) => (s, e),
+            _ if !both => (self.margin.0.unwrap_or(0.0), self.margin.1.unwrap_or(0.0)),
+            (Some(s), None) => (s, free - s),
+            (None, Some(e)) => (free - e, e),
+            (None, None) => {
+                if free < 0.0 && self.inline {
+                    if self.reversed {
+                        (free, 0.0)
+                    } else {
+                        (0.0, free)
+                    }
+                } else {
+                    (free / 2.0, free / 2.0)
+                }
+            }
+        }
+    }
+
+    fn position(&self, size: f32, margin: (f32, f32)) -> f32 {
+        let (start, end) = self.imcb();
+        let outer = size + margin.0 + margin.1;
+        match self.inset {
+            (None, None) => {
+                let sp = self.sp;
+                let offset = if sp.fallback.is_some() && outer > end - start {
+                    align_in(start, end, outer, self.start_edge())
+                } else {
+                    align_in(sp.start, sp.end, outer, sp.edge)
+                };
+                offset + margin.0
+            }
+            (Some(_), None) => start + margin.0,
+            (None, Some(_)) => end - size - margin.1,
+            (Some(_), Some(_)) => {
+                if self.margin.0.is_none() || self.margin.1.is_none() {
+                    return start + margin.0;
+                }
+                let edge = self.align.edge(self.reversed);
+                let available = end - start;
+                let box_start = match self.safe {
+                    Some(false) => align_in(start, end, outer, edge),
+                    Some(true) => {
+                        let edge = if outer > available {
+                            self.start_edge()
+                        } else {
+                            edge
+                        };
+                        align_in(start, end, outer, edge)
+                    }
+                    None => {
+                        if outer <= available || self.align == OofAlign::Normal {
+                            align_in(start, end, outer, edge)
+                        } else {
+                            let mut limit = (start.min(0.0), end.max(self.cb));
+                            if self.scroll {
+                                if self.reversed {
+                                    limit.0 = f32::NEG_INFINITY;
+                                } else {
+                                    limit.1 = f32::INFINITY;
+                                }
+                            }
+                            if outer <= limit.1 - limit.0 {
+                                align_in(start, end, outer, edge)
+                                    .min(limit.1 - outer)
+                                    .max(limit.0)
+                            } else {
+                                align_in(limit.0, limit.1, outer, self.start_edge())
+                            }
+                        }
+                    }
+                };
+                box_start + margin.0
+            }
+        }
+    }
+}
+
+/// `justify-self` / `align-self` of an absolutely positioned box (`auto` is `normal`).
+const fn oof_align(
+    alignment: bmux_css::properties::values::Alignment,
+    flip: bool,
+    inline: bool,
+    cb_rtl: bool,
+) -> (OofAlign, Option<bool>) {
+    use bmux_css::properties::values::AlignKeyword as K;
+    let align = match alignment.keyword {
+        K::Auto | K::Normal | K::Legacy => OofAlign::Normal,
+        K::Stretch => OofAlign::Stretch,
+        K::Center | K::AnchorCenter => OofAlign::Center,
+        K::End | K::FlexEnd | K::LastBaseline => OofAlign::End,
+        K::SelfStart => {
+            if flip {
+                OofAlign::End
+            } else {
+                OofAlign::Start
+            }
+        }
+        K::SelfEnd => {
+            if flip {
+                OofAlign::Start
+            } else {
+                OofAlign::End
+            }
+        }
+        K::Left if inline => {
+            if cb_rtl {
+                OofAlign::End
+            } else {
+                OofAlign::Start
+            }
+        }
+        K::Right if inline => {
+            if cb_rtl {
+                OofAlign::Start
+            } else {
+                OofAlign::End
+            }
+        }
+        _ => OofAlign::Start,
+    };
+    let safe = if alignment.safe { Some(true) } else { None };
+    (align, safe)
+}
+
+/// Converts a hoisted static position into per-axis areas relative to the containing block.
+fn static_axes(h: &Hoisted, cb: Rect, cb_rtl: bool) -> (StaticAxis, StaticAxis) {
+    let edge_of = |fraction: f32| {
+        if fraction <= 0.25 {
+            Edge::Start
+        } else if fraction >= 0.75 {
+            Edge::End
+        } else {
+            Edge::Center
+        }
+    };
+    let x0 = h.static_pos.x - cb.x;
+    let y0 = h.static_pos.y - cb.y;
+    h.align.map_or_else(
+        || {
+            let _ = cb_rtl;
+            (
+                StaticAxis {
+                    start: x0,
+                    end: x0,
+                    edge: Edge::Start,
+                    fallback: None,
+                },
+                StaticAxis {
+                    start: y0,
+                    end: y0,
+                    edge: Edge::Start,
+                    fallback: None,
+                },
+            )
+        },
+        |a| {
+            let fallback = a.fallback;
+            let x_fallback = fallback
+                .map(|f| edge_of(f.0))
+                .filter(|&f| f != edge_of(a.x));
+            let y_fallback = fallback
+                .map(|f| edge_of(f.1))
+                .filter(|&f| f != edge_of(a.y));
+            (
+                StaticAxis {
+                    start: x0,
+                    end: x0 + a.area.width,
+                    edge: edge_of(a.x),
+                    fallback: x_fallback,
+                },
+                StaticAxis {
+                    start: y0,
+                    end: y0 + a.area.height,
+                    edge: edge_of(a.y),
+                    fallback: y_fallback,
+                },
+            )
+        },
+    )
+}
+
+/// Lays out an absolutely positioned box whose containing block is `cb_box` (or the initial
+/// containing block).
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+// Sizing follows CSS Position 3 §4–5 in order.
+pub fn layout_absolute_in(
+    e: &mut Engine<'_>,
+    h: &Hoisted,
+    cb: Rect,
+    cb_box: Option<BoxId>,
 ) -> (Point, Arc<Fragment>, Vec<Hoisted>) {
     let tree = e.tree;
     let id = h.id;
     let b = tree.get(id);
     let style = &b.style;
     let replaced = matches!(b.kind, BoxKind::Replaced(_));
-    let cb_size = Size::new(Some(cb.width), Some(cb.height));
-    let margin = style.margin(Some(cb.width));
-    let m0 = margin.map(|m| m.unwrap_or(0.0));
-    let inset = style.inset(cb_size);
-    let static_pos = h.static_pos - cb.origin();
-    let probe = Input::layout(
-        Size::NONE,
-        cb_size,
-        Size::new(
-            AvailableSpace::Definite(cb.width),
-            AvailableSpace::Definite(cb.height),
-        ),
-    );
-    let own = e.own_sizes(id, &probe);
-    let has_ratio = style.ratio().is_some();
-
-    // Width.
-    let stretch_width = match (inset.left, inset.right) {
-        (Some(l), Some(r)) if !replaced => Some(cb.width - l - r - m0.horizontal()),
-        _ => None,
+    let table = matches!(b.kind, BoxKind::Table);
+    let cb_style = cb_box.map(|c| &tree.get(c).style);
+    let cb_rtl = cb_style.is_some_and(StyleExt::is_rtl);
+    let scroll = |x: bool| {
+        cb_style.is_some_and(|s| {
+            let o = if x {
+                s.reset.overflow_x
+            } else {
+                s.reset.overflow_y
+            };
+            matches!(o, Overflow::Hidden | Overflow::Scroll | Overflow::Auto)
+        })
     };
-    let mut width = own.preferred.width;
-    if width.is_none() && !(has_ratio && own.preferred.height.is_some()) {
-        width = stretch_width.map(|w| clamp_opt(w, own.min.width, own.max.width));
-    }
-    if width.is_none() && !replaced {
-        let available = match (inset.left, inset.right) {
-            (Some(l), Some(r)) => cb.width - l - r,
-            (Some(l), None) => cb.width - l,
-            (None, Some(r)) => cb.width - r,
-            (None, None) => cb.width - static_pos.x.max(0.0),
-        } - m0.horizontal();
-        let input = Input::layout(
-            Size::NONE,
-            cb_size,
-            Size::new(
-                AvailableSpace::Definite(available.max(0.0) + m0.horizontal()),
-                AvailableSpace::Definite(cb.height),
-            ),
+    let area = Size::new(Some(cb.width), Some(cb.height));
+    let ratio = style.ratio();
+    let margin = style.margin(Some(cb.width));
+    let pb = style.padding_border(Some(cb.width)).sums();
+    let border_box = style.is_border_box();
+    let inset = style.inset(area);
+    let preferred = apply_ratio(style.preferred_size(area), ratio, pb, border_box);
+    let min = apply_ratio(style.min_size(area), ratio, pb, border_box);
+    let mut min = Size::new(
+        Some(min.width.unwrap_or(pb.width).max(pb.width)),
+        Some(min.height.unwrap_or(pb.height).max(pb.height)),
+    );
+    let max = apply_ratio(style.max_size(area), ratio, pb, border_box);
+    let clamp = |s: Size<Option<f32>>, min: Size<Option<f32>>| {
+        Size::new(
+            s.width.map(|w| clamp_opt(w, min.width, max.width)),
+            s.height.map(|h| clamp_opt(h, min.height, max.height)),
+        )
+    };
+    let mut known = clamp(preferred, min);
+    let flip = style.is_rtl() != cb_rtl;
+    let (justify, justify_safe) = oof_align(style.reset.justify_self, flip, true, cb_rtl);
+    let (align, align_safe) = oof_align(style.reset.align_self, false, false, cb_rtl);
+    let (sp_x, sp_y) = static_axes(h, cb, cb_rtl);
+    let horizontal = OofAxis {
+        cb: cb.width,
+        inset: (inset.left, inset.right),
+        margin: (margin.left, margin.right),
+        sp: sp_x,
+        align: justify,
+        safe: justify_safe,
+        inline: true,
+        reversed: cb_rtl,
+        scroll: scroll(true),
+    };
+    let vertical = OofAxis {
+        cb: cb.height,
+        inset: (inset.top, inset.bottom),
+        margin: (margin.top, margin.bottom),
+        sp: sp_y,
+        align,
+        safe: align_safe,
+        inline: false,
+        reversed: false,
+        scroll: scroll(false),
+    };
+    let stretch = Size::new(horizontal.stretch_fit(), vertical.stretch_fit());
+    let mut available = stretch;
+    if table {
+        let m = margin.map(|m| m.unwrap_or(0.0));
+        available = Size::new(
+            available.width.min((cb.width - m.horizontal()).max(0.0)),
+            available.height.min((cb.height - m.vertical()).max(0.0)),
         );
-        let own_probe = e.own_sizes(id, &input);
-        if own_probe.preferred.width.is_none() {
-            let w = e.resolve_inline_size(id, &input, &own_probe);
-            width = Some(w);
+    }
+    let available = Size::new(
+        clamp_opt(available.width, min.width, max.width),
+        clamp_opt(available.height, min.height, max.height),
+    );
+    // Sizing keywords.
+    let r = &style.reset;
+    if known.width.is_none()
+        && let Some(k) =
+            crate::engine::flex::sizing_keyword(&r.width, Some(stretch.width), Some(cb.width))
+    {
+        known.width = Some(match k {
+            crate::engine::flex::KeywordSize::Exact(v) => v,
+            crate::engine::flex::KeywordSize::Measure(_) => {
+                let input = Input::size(
+                    Size::NONE,
+                    area,
+                    Size::new(
+                        AvailableSpace::Definite(
+                            stretch.width + margin.map(|m| m.unwrap_or(0.0)).horizontal(),
+                        ),
+                        AvailableSpace::Definite(cb.height),
+                    ),
+                );
+                let own = e.own_sizes(id, &input);
+                own.preferred
+                    .width
+                    .unwrap_or_else(|| e.resolve_inline_size(id, &input, &own))
+            }
+        });
+        known = clamp(apply_ratio(known, ratio, pb, border_box), min);
+    }
+    if known.height.is_none()
+        && let Some(crate::engine::flex::KeywordSize::Exact(v)) =
+            crate::engine::flex::sizing_keyword(&r.height, Some(stretch.height), Some(cb.height))
+    {
+        known.height = Some(v);
+        known = clamp(apply_ratio(known, ratio, pb, border_box), min);
+    }
+    let stretch_width = known.width.is_none() && horizontal.is_stretch_sized(replaced, table);
+    let stretch_height = known.height.is_none() && vertical.is_stretch_sized(replaced, table);
+    let both_explicit =
+        horizontal.align == OofAlign::Stretch && vertical.align == OofAlign::Stretch;
+    let stretch_ratio = if stretch_width && stretch_height && both_explicit {
+        None
+    } else {
+        ratio
+    };
+    if stretch_width {
+        if table {
+            min.width = Some(min.width.unwrap_or(0.0).max(stretch.width));
         } else {
-            width = own_probe.preferred.width;
+            known.width = Some(stretch.width);
+            known = clamp(apply_ratio(known, stretch_ratio, pb, border_box), min);
         }
     }
-
-    // Height.
-    let stretch_height = match (inset.top, inset.bottom) {
-        (Some(t), Some(bt)) if !replaced => Some(cb.height - t - bt - m0.vertical()),
-        _ => None,
-    };
-    let mut height = own.preferred.height;
-    if height.is_none() && !(has_ratio && width.is_some() && own.preferred.width.is_some()) {
-        height = stretch_height.map(|v| clamp_opt(v, own.min.height, own.max.height));
-    }
-    if let (Some(ratio), None, Some(w)) = (style.ratio(), height, width)
-        && own.preferred.width.is_some()
-    {
-        let pb = style.padding_border(Some(cb.width)).sums();
-        let content_w = if style.is_border_box() {
-            w
+    if known.height.is_none() && stretch_height {
+        if table {
+            min.height = Some(min.height.unwrap_or(0.0).max(stretch.height));
         } else {
-            w - pb.width
-        };
-        let h = content_w / ratio
-            + if style.is_border_box() {
-                0.0
-            } else {
-                pb.height
-            };
-        height = Some(clamp_opt(h, own.min.height, own.max.height));
+            known.height = Some(stretch.height);
+            known = clamp(apply_ratio(known, stretch_ratio, pb, border_box), min);
+        }
     }
-    if let (Some(ratio), Some(hh), None) = (style.ratio(), height, own.preferred.width)
-        && stretch_width.is_none()
-    {
-        let pb = style.padding_border(Some(cb.width)).sums();
-        let content_h = if style.is_border_box() {
-            hh
-        } else {
-            hh - pb.height
-        };
-        let w = f32::mul_add(
-            content_h,
-            ratio,
-            if style.is_border_box() { 0.0 } else { pb.width },
-        );
-        width = Some(clamp_opt(w, own.min.width, own.max.width));
-    }
-    let width = width.map(|w| clamp_opt(w, own.min.width, own.max.width));
-
-    let input = Input {
-        known: Size::new(
-            width,
-            height.map(|v| clamp_opt(v, own.min.height, own.max.height)),
-        ),
-        parent: cb_size,
-        available: Size::new(
-            width.map_or(AvailableSpace::Definite(cb.width), AvailableSpace::Definite),
-            AvailableSpace::Definite(cb.height),
-        ),
-        mode: super::Mode::Layout,
-        sizing: Sizing::Inherent,
-        definite: crate::geom::Size::new(true, true),
+    let height_definite = known.height.is_some();
+    let margins = margin.map(|m| m.unwrap_or(0.0)).sums();
+    let space = Size::new(
+        AvailableSpace::Definite(available.width + margins.width),
+        AvailableSpace::Definite(available.height + margins.height),
+    );
+    let final_size = if let (Some(w), Some(h)) = (known.width, known.height) {
+        Size::new(w, h)
+    } else {
+        {
+            let measured = e
+                .layout_box(
+                    id,
+                    Input {
+                        known,
+                        parent: area,
+                        available: space,
+                        mode: super::Mode::Size,
+                        sizing: Sizing::Content,
+                        definite: Size::new(true, true),
+                    },
+                )
+                .size;
+            known.unwrap_or(measured)
+        }
     };
-    let output = e.layout_box(id, input);
+    let final_size = Size::new(
+        clamp_opt(final_size.width, min.width, max.width),
+        clamp_opt(final_size.height, min.height, max.height),
+    );
+    let output = e.layout_box(
+        id,
+        Input {
+            known: Size::new(Some(final_size.width), Some(final_size.height)),
+            parent: area,
+            available: space,
+            mode: super::Mode::Layout,
+            sizing: Sizing::Content,
+            definite: Size::new(true, height_definite),
+        },
+    );
     let size = output.size;
-
-    // Horizontal position.
-    let rtl = style.is_rtl();
-    let (x, ml, mr) = solve_axis(&AxisSolve {
-        start: inset.left,
-        end: inset.right,
-        margin_start: margin.left,
-        margin_end: margin.right,
-        size: size.width,
-        cb: cb.width,
-        static_pos: static_pos.x,
-        static_align: h
-            .align
-            .map(|a| (a.area.width, a.x, a.fallback.map_or(a.x, |f| f.0))),
-        reverse: rtl,
-    });
-    let (y, mt, mb) = solve_axis(&AxisSolve {
-        start: inset.top,
-        end: inset.bottom,
-        margin_start: margin.top,
-        margin_end: margin.bottom,
-        size: size.height,
-        cb: cb.height,
-        static_pos: static_pos.y,
-        static_align: h
-            .align
-            .map(|a| (a.area.height, a.y, a.fallback.map_or(a.y, |f| f.1))),
-        reverse: false,
-    });
+    let (ml, mr) = horizontal.margins(size.width);
+    let (mt, mb) = vertical.margins(size.height);
+    let x = horizontal.position(size.width, (ml, mr));
+    let y = vertical.position(size.height, (mt, mb));
     let mut fragment = output
         .fragment
         .map_or_else(|| Fragment::new(FragmentKind::Box, size), |f| (*f).clone());
@@ -236,102 +598,48 @@ pub fn layout_absolute(
     )
 }
 
-struct AxisSolve {
-    start: Option<f32>,
-    end: Option<f32>,
-    margin_start: Option<f32>,
-    margin_end: Option<f32>,
-    size: f32,
-    cb: f32,
-    static_pos: f32,
-    /// (area size, alignment fraction, fraction when overflowing).
-    static_align: Option<(f32, f32, f32)>,
-    reverse: bool,
-}
-
-/// Solves one axis of the absolute positioning constraint equation. Returns the border-box
-/// offset and the used margins.
-fn solve_axis(a: &AxisSolve) -> (f32, f32, f32) {
-    let ms = a.margin_start.unwrap_or(0.0);
-    let me = a.margin_end.unwrap_or(0.0);
-    match (a.start, a.end) {
-        (None, None) => {
-            let pos = match a.static_align {
-                Some((area, fraction, fallback)) => {
-                    let free = area - (a.size + ms + me);
-                    let fraction = if free < 0.0 { fallback } else { fraction };
-                    free.mul_add(fraction, a.static_pos)
-                }
-                None => a.static_pos,
-            };
-            (pos + ms, ms, me)
-        }
-        (Some(start), None) => (start + ms, ms, me),
-        (None, Some(end)) => (a.cb - end - me - a.size, ms, me),
-        (Some(start), Some(end)) => {
-            let free = a.cb - start - end - a.size;
-            match (a.margin_start, a.margin_end) {
-                (None, None) => {
-                    if free >= 0.0 {
-                        (start + free / 2.0, free / 2.0, free / 2.0)
-                    } else if a.reverse {
-                        (start + free, free, 0.0)
-                    } else {
-                        (start, 0.0, free)
-                    }
-                }
-                (None, Some(me)) => (start + free - me, free - me, me),
-                (Some(ms), None) => (start + ms, ms, free - ms),
-                (Some(ms), Some(me)) => {
-                    if a.reverse {
-                        (a.cb - end - me - a.size, free - me, me)
-                    } else {
-                        (start + ms, ms, free - ms)
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn axis(
-        start: Option<f32>,
-        end: Option<f32>,
-        ms: Option<f32>,
-        me: Option<f32>,
-    ) -> (f32, f32, f32) {
-        solve_axis(&AxisSolve {
-            start,
-            end,
-            margin_start: ms,
-            margin_end: me,
-            size: 20.0,
+    fn axis(inset: (Option<f32>, Option<f32>), margin: (Option<f32>, Option<f32>)) -> OofAxis {
+        OofAxis {
             cb: 100.0,
-            static_pos: 7.0,
-            static_align: None,
-            reverse: false,
-        })
+            inset,
+            margin,
+            sp: StaticAxis {
+                start: 7.0,
+                end: 7.0,
+                edge: Edge::Start,
+                fallback: None,
+            },
+            align: OofAlign::Normal,
+            safe: None,
+            inline: true,
+            reversed: false,
+            scroll: false,
+        }
     }
 
     #[test]
     fn static_position_when_both_insets_auto() {
-        assert_eq!(axis(None, None, Some(3.0), Some(0.0)), (10.0, 3.0, 0.0));
+        let a = axis((None, None), (Some(3.0), Some(0.0)));
+        let m = a.margins(20.0);
+        assert!((a.position(20.0, m) - 10.0).abs() < 0.01);
     }
 
     #[test]
     fn end_inset_aligns_to_end() {
-        assert_eq!(
-            axis(None, Some(10.0), Some(0.0), Some(5.0)),
-            (65.0, 0.0, 5.0)
-        );
+        let a = axis((None, Some(10.0)), (Some(0.0), Some(5.0)));
+        let m = a.margins(20.0);
+        assert!((a.position(20.0, m) - 65.0).abs() < 0.01);
     }
 
     #[test]
     fn auto_margins_center_between_insets() {
-        assert_eq!(axis(Some(0.0), Some(0.0), None, None), (40.0, 40.0, 40.0));
+        let a = axis((Some(0.0), Some(0.0)), (None, None));
+        let m = a.margins(20.0);
+        assert_eq!(m, (40.0, 40.0));
+        assert!((a.position(20.0, m) - 40.0).abs() < 0.01);
     }
 }
