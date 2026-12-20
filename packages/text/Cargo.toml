@@ -1,0 +1,34 @@
+[package]
+authors     = { workspace = true }
+categories  = ["text-processing", "internationalization"]
+description = "Owned text engine for BMUX: bidi, line breaking, segmentation, shaping and CSS inline layout"
+edition     = { workspace = true }
+keywords    = ["bmux", "text", "bidi", "line-breaking", "layout"]
+license     = { workspace = true }
+name        = "bmux_text"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_cell_geometry        = { workspace = true }
+bmux_unicode_segmentation = { workspace = true }
+
+[features]
+default = ["dictionaries"]
+# Word lists for dictionary-based segmentation (about 1 MB in total; see
+# src/dictionary/README.md). Without one, text in that script only breaks at
+# grapheme clusters when nothing else allows a break.
+dictionaries     = ["dictionary-khmer", "dictionary-lao", "dictionary-myanmar", "dictionary-thai"]
+dictionary-khmer   = []
+dictionary-lao     = []
+dictionary-myanmar = []
+dictionary-thai    = []
+fail-on-warnings = [
+    "bmux_cell_geometry/fail-on-warnings",
+    "bmux_unicode_segmentation/fail-on-warnings",
+]
+
+[dev-dependencies]
+# The vendored Unicode conformance suites are stored gzip-compressed.
+bmux_deflate = { workspace = true }

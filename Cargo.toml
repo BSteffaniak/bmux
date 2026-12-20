@@ -139,6 +139,7 @@ members = [
     "packages/gif",
     "packages/deflate",
     "packages/css",
+    "packages/text",
     "packages/toml",
     "packages/connections-admin",
     "packages/recording-bootstrap",
@@ -405,6 +406,7 @@ bmux_syntax_render = { version = "0.0.1-alpha.5", default-features = false, path
 bmux_terminal = { version = "0.0.1-alpha.5", default-features = false, path = "packages/terminal" }
 bmux_terminal_grid = { version = "0.0.1-alpha.5", default-features = false, path = "packages/terminal-grid" }
 bmux_terminal_protocol = { version = "0.0.1-alpha.5", default-features = false, path = "packages/terminal_protocol" }
+bmux_text = { version = "0.0.1-alpha.5", default-features = false, path = "packages/text" }
 bmux_text_edit = { version = "0.0.1-alpha.5", default-features = false, path = "packages/text-edit" }
 bmux_toml = { version = "0.0.1-alpha.5", default-features = false, path = "packages/toml" }
 bmux_tui = { version = "0.0.1-alpha.5", default-features = false, path = "packages/tui" }

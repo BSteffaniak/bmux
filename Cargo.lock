@@ -7480,6 +7480,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_text"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_cell_geometry",
+ "bmux_deflate",
+ "bmux_unicode_segmentation",
+]
+
+[[package]]
 name = "bmux_text_edit"
 version = "0.0.1-alpha.5"
 dependencies = [
