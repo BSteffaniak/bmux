@@ -3,12 +3,14 @@ authors     = { workspace = true }
 categories  = ["text-processing", "internationalization"]
 description = "Owned text engine for BMUX: bidi, line breaking, segmentation, shaping and CSS inline layout"
 edition     = { workspace = true }
-keywords    = ["bmux", "text", "bidi", "line-breaking", "layout"]
-license     = { workspace = true }
-name        = "bmux_text"
-readme      = "README.md"
-repository  = { workspace = true }
-version     = { workspace = true }
+# The UCD sources only feed the table generator and conformance tests.
+exclude    = ["data/", "tests/"]
+keywords   = ["bmux", "text", "bidi", "line-breaking", "layout"]
+license    = { workspace = true }
+name       = "bmux_text"
+readme     = "README.md"
+repository = { workspace = true }
+version    = { workspace = true }
 
 [[bench]]
 harness = false
