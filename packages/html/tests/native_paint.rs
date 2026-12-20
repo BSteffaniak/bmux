@@ -41,3 +41,40 @@ fn screenshots_paint_backgrounds_and_text() {
         .any(|(x, y)| pixel(x, y)[0] < 128);
     assert!(ink, "no glyph ink");
 }
+
+#[test]
+fn off_canvas_content_is_not_painted() {
+    let document = HtmlEngine::native()
+        .load(
+            r#"<a href="/main" style="position:absolute;left:-9999px">Skip</a><p>x</p>
+            <div style="position:absolute;top:-500px">Above</div>"#,
+            None,
+            PagePolicy::default(),
+        )
+        .unwrap();
+    let snapshot = document.layout(Viewport::new(40, 10));
+    assert!(!snapshot.runs.iter().any(|run| run.text.contains("Skip")));
+    assert!(!snapshot.runs.iter().any(|run| run.text.contains("Above")));
+    assert!(snapshot.links.is_empty(), "{:?}", snapshot.links);
+    let x = snapshot.runs.iter().find(|run| run.text == "x").expect("x");
+    assert_eq!(x.origin.col, 0);
+}
+
+#[test]
+fn line_breaks_have_boxes() {
+    let document = HtmlEngine::native()
+        .load("<p>ab<br id=br>cd</p>", None, PagePolicy::default())
+        .unwrap();
+    let _ = document.layout(Viewport::new(40, 10));
+    let (cells, px) = document
+        .with_page(|hosted| {
+            let page = hosted.page.borrow();
+            let br = page.element_by_id("br").expect("br");
+            (page.node_rect(br), page.node_rect_px(br))
+        })
+        .unwrap();
+    let cells = cells.expect("cell rect");
+    assert_eq!((cells.col, cells.width), (2, 0));
+    let px = px.expect("px rect");
+    assert!(px[2].abs() < 0.01 && px[3] > 0.0, "{px:?}");
+}

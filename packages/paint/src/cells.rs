@@ -115,6 +115,11 @@ impl Projector<'_> {
         Some(mapped)
     }
 
+    /// Whether a snapped rectangle lies entirely left of or above the canvas.
+    const fn off_canvas(rect: bmux_layout::snap::CellRect) -> bool {
+        rect.col_end() <= 0 || rect.row_end() <= 0
+    }
+
     fn cells(&self, rect: Rect) -> CellRect {
         to_cells(snap_rect(rect, self.cell))
     }
@@ -127,6 +132,11 @@ impl Projector<'_> {
     }
 
     fn element(&mut self, item: &BoxItem) {
+        // Boxes entirely off the canvas (left of or above it) are not painted.
+        let snapped = snap_rect(item.rect, self.cell);
+        if snapped.col_end() <= 0 || snapped.row_end() <= 0 {
+            return;
+        }
         let rect = self.cells(item.rect);
         let clip = self.clip(item.fragment);
         let node = item.node;
@@ -351,15 +361,17 @@ impl Projector<'_> {
         let Some(row) = self.snapped.get(item.fragment).and_then(|s| s.text_row) else {
             return;
         };
-        let row = u32::try_from(row.max(0)).unwrap_or(0);
-        let link = self.link(item.link);
+        // Text above the canvas is not painted (off-screen positioned content).
+        let Ok(row) = u32::try_from(row) else {
+            return;
+        };
         let clip = self.clip(item.fragment);
         let context = self.cells(item.context_content);
         let (content_right, context_left) = (context.right(), context.col);
         let cw = self.cell.width;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        // A non-negative document position in columns.
-        let start_col = (item.rect.x / cw).round().max(0.0) as u32;
+        #[allow(clippy::cast_possible_truncation)]
+        // A document position in columns (negative left of the canvas).
+        let start_col = (item.rect.x / cw).round() as i64;
         let slice = item.as_str();
         let mut clusters: Vec<(usize, &str)> = Vec::new();
         let mut offset = 0;
@@ -376,7 +388,7 @@ impl Projector<'_> {
         for (byte, grapheme) in clusters {
             let source = item.range.start + byte..item.range.start + byte + grapheme.len();
             if grapheme == "\t" {
-                let tab = 8 - (col.saturating_sub(context_left)) % 8;
+                let tab = 8 - (col - i64::from(context_left)).rem_euclid(8);
                 if let Some(run) = pending.take() {
                     runs.push(run);
                 }
@@ -389,24 +401,32 @@ impl Projector<'_> {
                 || grapheme == "\r\n"
                 || grapheme == "\u{FFFC}"
                 || grapheme == "\u{AD}"
-                || (space && col >= content_right);
+                || (space && col >= i64::from(content_right))
+                // Clusters left of the canvas are not painted.
+                || col < 0;
             let width = u8::try_from(bmux_cell_geometry::display_width(grapheme)).unwrap_or(2);
             if skip {
                 if let Some(run) = pending.take() {
                     runs.push(run);
                 }
                 if !(grapheme == "\u{AD}" || grapheme == "\n") {
-                    col += u32::from(width);
+                    col += i64::from(width);
                 }
                 continue;
             }
-            let run = pending.get_or_insert_with(|| Pending::new(col));
+            let start = u32::try_from(col).unwrap_or(u32::MAX);
+            let run = pending.get_or_insert_with(|| Pending::new(start));
             run.push(grapheme, width, source);
-            col += u32::from(width);
+            col += i64::from(width);
         }
         if let Some(run) = pending.take() {
             runs.push(run);
         }
+        let link = if runs.is_empty() {
+            None
+        } else {
+            self.link(item.link)
+        };
         for run in runs {
             let text_run = TextRun {
                 node: item.node,
@@ -474,6 +494,9 @@ impl Projector<'_> {
 
     /// A form control's (or placeholder's) generated text, cut to its content box.
     fn control(&mut self, item: &ControlItem) {
+        if Self::off_canvas(snap_rect(item.rect, self.cell)) {
+            return;
+        }
         let clip = self.clip(item.fragment);
         let rect = self.cells(item.rect);
         let (text, content) = match &item.text {
@@ -518,6 +541,9 @@ impl Projector<'_> {
     }
 
     fn island(&mut self, item: &IslandItem) {
+        if Self::off_canvas(snap_rect(item.rect, self.cell)) {
+            return;
+        }
         let rect = self.cells(item.rect);
         let clip = self.clip(item.fragment);
         let link = self.link(item.link);

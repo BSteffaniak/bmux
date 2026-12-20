@@ -136,3 +136,16 @@ fn snapping_preserves_containment_for_every_fragment() {
     let texts = snapped.iter().filter(|s| s.text_row.is_some()).count();
     assert!(texts > 0);
 }
+
+#[test]
+fn line_breaks_have_a_zero_width_box_at_the_end_of_their_line() {
+    let doc = layout(
+        r#"<div style="font-size:10px;line-height:10px">ab<br/>cd</div>"#,
+        300.0,
+    );
+    let br = doc.rect(1);
+    assert_xywh((br.x, br.y, br.width, br.height), (20.0, 0.0, 0.0, 10.0));
+    // The second line still starts at the left edge.
+    let div = doc.rect(0);
+    assert!((div.height - 20.0).abs() < 0.01, "{div:?}");
+}

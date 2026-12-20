@@ -561,6 +561,9 @@ fn layout_atomic(e: &mut Engine<'_>, id: BoxId, cb: FlowCb) -> AtomicLayout {
 }
 
 /// A piece placed on a line.
+/// Marks a placed `Abs` item as a forced line break (`<br>`) of the item in the low bits.
+const BREAK_ITEM: usize = 1 << (usize::BITS - 1);
+
 #[derive(Debug, Clone)]
 enum Placed {
     Text {
@@ -699,9 +702,10 @@ pub fn layout_inline_content(
             let avail = right - left;
             match piece.kind {
                 PieceKind::Break { item } => {
-                    let _ = item;
+                    // A `<br>` keeps a zero-width box at the end of its line (for geometry
+                    // queries), marked in the item index.
                     placed.push(Placed::Abs {
-                        item: usize::MAX,
+                        item: BREAK_ITEM | item,
                         x: width,
                     });
                     state.cursor += 1;
@@ -1301,6 +1305,29 @@ pub fn layout_inline_content(
                 }
                 Placed::Abs { item, x } => {
                     if *item == usize::MAX {
+                        continue;
+                    }
+                    if *item & BREAK_ITEM != 0 {
+                        let id = prepared.items[*item & !BREAK_ITEM].box_id;
+                        let frame_box = frames.last().map_or(0, |f| f.0);
+                        let metrics = boxes[frame_box].metrics;
+                        let baseline_y = boxes[frame_box].baseline;
+                        let mut fragment = Fragment::new(
+                            FragmentKind::Box,
+                            Size::new(0.0, metrics.content_height()),
+                        );
+                        fragment.box_id = Some(id);
+                        fragment.node = tree.get(id).node;
+                        let abs =
+                            Point::new(line_x0 + *x + shifts[pi], baseline_y - metrics.ascent);
+                        push_frame_child(
+                            &mut frames,
+                            &boxes,
+                            line_x0,
+                            abs,
+                            Arc::new(fragment),
+                            &shift_at,
+                        );
                         continue;
                     }
                     let id = prepared.items[*item].box_id;
