@@ -391,10 +391,23 @@ pub fn layout_flow_child(
     if b.style.is_absolutely_positioned() {
         let margin_top = b.style.margin_or_zero(Some(cb.width)).top;
         let y = bfc.pos + bfc.margin.adjoined(margin_top).solve() - margin_top;
+        // The static position is the content box edge given by `justify-self` (the inline
+        // end in rtl containers).
+        let rtl = b.parent.is_some_and(|p| tree.get(p).style.is_rtl());
+        let x = match block_justify(tree, child).map(|j| j.0) {
+            Some(AlignKeyword::Center) => 0.5,
+            Some(AlignKeyword::End) => f32::from(u8::from(!rtl)),
+            _ => f32::from(u8::from(rtl)),
+        };
         out.hoisted.push(Hoisted {
             id: child,
             static_pos: Point::new(cb.x, y),
-            align: None,
+            align: Some(super::StaticAlign {
+                area: Size::new(cb.width, 0.0),
+                x,
+                y: 0.0,
+                fallback: None,
+            }),
         });
         return;
     }

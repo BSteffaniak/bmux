@@ -1,6 +1,5 @@
 # Taffy fixtures (border_box_ltr) bmux_layout does not pass yet (suite/test). Regenerate with
 # TAFFY_WRITE_FAILURES=1 cargo test -p bmux_layout --test taffy_fixtures.
-block/block_absolute_rtl__border_box_ltr
 block/block_absolute_safe_static_outer_cb_tentative__border_box_ltr
 block/block_aspect_ratio_fill_max_width__border_box_ltr
 block/block_aspect_ratio_stretch_width_max_height__border_box_ltr

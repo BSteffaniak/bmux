@@ -1,289 +1,289 @@
-absolute_correct_cross_child_size_with_percentage 0,0,300,110/1 50,40,200,30/3 0,0,200,10/0 0,10,200,10/0 0,20,200,10/1 190,0,10,10/0
-block_absolute_aspect_ratio_aspect_ratio_overrides_height_of_full_inset 0,0,400,300/1 20,15,360,120/0
-block_absolute_aspect_ratio_fill_height 0,0,400,300/1 20,15,200,67/0
-block_absolute_aspect_ratio_fill_height_from_inset 0,0,400,300/1 40,15,320,107/0
-block_absolute_aspect_ratio_fill_max_height 0,0,400,300/1 350,0,50,17/0
-block_absolute_aspect_ratio_fill_max_width 0,0,400,300/1 375,0,25,50/0
-block_absolute_aspect_ratio_fill_min_height 0,0,400,300/1 350,0,50,17/0
-block_absolute_aspect_ratio_fill_min_width 0,0,400,300/1 375,0,25,50/0
-block_absolute_aspect_ratio_fill_width 0,0,400,300/1 20,15,180,60/0
-block_absolute_aspect_ratio_fill_width_from_inset 0,0,400,300/1 220,90,180,60/0
-block_absolute_aspect_ratio_height_overrides_inset 0,0,400,300/1 310,90,90,30/0
-block_absolute_aspect_ratio_width_overrides_inset 0,0,400,300/1 200,15,160,53/0
-block_absolute_auto_height_column_flex_with_flex_1_children 0,0,200,400/1 100,0,100,80/2 0,0,100,30/1 0,0,100,30/0 0,30,100,50/1 0,0,100,50/0
-block_absolute_child_with_margin_x 0,0,20,37/3 11,0,9,9/0 4,0,9,9/0 6,0,9,9/0
-block_absolute_child_with_margin_y 0,0,20,37/3 11,7,9,9/0 11,0,9,9/0 11,10,9,9/0
-block_absolute_child_with_max_height 0,0,100,200/1 0,80,100,100/1 0,0,100,150/0
-block_absolute_layout_child_order 0,0,110,100/3 50,0,60,40/0 50,40,60,40/0 50,40,60,40/0
-block_absolute_layout_no_size 0,0,100,100/1 100,0,0,0/0
-block_absolute_layout_percentage_bottom_based_on_parent_height 0,0,100,200/3 90,100,10,10/0 90,90,10,10/0 90,20,10,160/0
-block_absolute_layout_percentage_height 0,0,200,100/1 10,10,10,50/0
-block_absolute_layout_row_width_height_end_bottom 0,0,100,100/1 80,80,10,10/0
-block_absolute_layout_start_top_end_bottom 0,0,100,100/1 10,10,80,80/0
-block_absolute_layout_width_height_end_bottom 0,0,100,100/1 80,80,10,10/0
-block_absolute_layout_width_height_start_top 0,0,100,100/1 10,10,10,10/0
-block_absolute_layout_width_height_start_top_end_bottom 0,0,100,100/1 80,10,10,10/0
-block_absolute_layout_within_border 0,0,140,140/4 10,10,50,50/0 80,80,50,50/0 20,20,50,50/0 70,70,50,50/0
-block_absolute_margin_auto_bottom_and_top_with_inset 0,0,200,200/1 150,70,50,50/0
-block_absolute_margin_auto_bottom_and_top_without_inset 0,0,200,200/1 150,0,50,50/0
-block_absolute_margin_auto_bottom_only_inset 0,0,200,200/1 150,130,50,50/0
-block_absolute_margin_auto_bottom_with_inset 0,0,200,200/1 150,10,50,50/0
-block_absolute_margin_auto_bottom_without_inset 0,0,200,200/1 150,0,50,50/0
-block_absolute_margin_auto_left_and_right_max_width 0,0,200,100/1 50,20,100,40/0
-block_absolute_margin_auto_left_and_right_with_inset 0,0,200,200/1 70,0,50,50/0
-block_absolute_margin_auto_left_and_right_without_inset 0,0,200,200/1 150,0,50,50/0
-block_absolute_margin_auto_left_child_bigger_than_parent_with_inset 0,0,52,52/1 -40,0,72,72/0
-block_absolute_margin_auto_left_child_bigger_than_parent_without_inset 0,0,52,52/1 -20,0,72,72/0
-block_absolute_margin_auto_left_fix_right_child_bigger_than_parent_with_inset 0,0,52,52/1 -50,0,72,72/0
-block_absolute_margin_auto_left_fix_right_child_bigger_than_parent_without_inset 0,0,52,52/1 -30,0,72,72/0
-block_absolute_margin_auto_left_only_inset 0,0,200,200/1 20,0,50,50/0
-block_absolute_margin_auto_left_right_child_bigger_than_parent_with_inset 0,0,52,52/1 -40,0,72,72/0
-block_absolute_margin_auto_left_right_child_bigger_than_parent_without_inset 0,0,52,52/1 -20,0,72,72/0
-block_absolute_margin_auto_left_with_inset 0,0,200,200/1 130,0,50,50/0
-block_absolute_margin_auto_left_without_inset 0,0,200,200/1 150,0,50,50/0
-block_absolute_margin_auto_multiple_children_with_inset 0,0,200,200/2 10,0,100,50/0 20,0,50,50/0
-block_absolute_margin_auto_multiple_children_without_inset 0,0,200,200/2 100,0,100,50/0 150,0,50,50/0
-block_absolute_margin_auto_right_only_inset 0,0,200,200/1 130,0,50,50/0
-block_absolute_margin_auto_right_with_inset 0,0,200,200/1 10,0,50,50/0
-block_absolute_margin_auto_right_without_inset 0,0,200,200/1 150,0,50,50/0
-block_absolute_margin_auto_top_and_bottom_max_height 0,0,200,100/1 20,30,100,40/0
-block_absolute_margin_auto_top_only_inset 0,0,200,200/1 150,20,50,50/0
-block_absolute_margin_auto_top_with_inset 0,0,200,200/1 150,140,50,50/0
-block_absolute_margin_auto_top_without_inset 0,0,200,200/1 150,0,50,50/0
-block_absolute_margin_bottom_left_with_inset 0,0,100,100/1 80,10,10,10/0
-block_absolute_margin_bottom_left_without_inset 0,0,100,100/1 90,0,10,10/0
-block_absolute_minmax_bottom_right_max 0,0,100,100/1 50,60,40,30/0
-block_absolute_minmax_bottom_right_min_max 0,0,100,100/1 40,30,50,60/0
-block_absolute_minmax_bottom_right_min_max_preferred 0,0,100,100/1 40,30,50,60/0
-block_absolute_minmax_top_left_bottom_right_max 0,0,100,100/1 50,10,40,30/0
-block_absolute_minmax_top_left_bottom_right_min_max 0,0,100,100/1 40,10,50,60/0
-block_absolute_no_styles 0,0,50,10/2 0,0,50,10/0 50,10,0,0/0
-block_absolute_padding_border_overrides_max_size 0,0,0,0/1 -22,0,22,14/0
-block_absolute_padding_border_overrides_size 0,0,0,0/1 -34,0,34,26/0
-block_absolute_percent_child_of_auto_height_clamped_by_min_height_is_auto 0,0,200,400/1 100,0,100,300/1 0,0,100,100/1 0,0,100,100/0
-block_absolute_percent_child_of_auto_height_is_auto 0,0,200,400/1 100,0,100,100/1 0,0,100,100/1 0,0,100,100/0
-block_absolute_percent_child_of_auto_height_row_flex_is_auto 0,0,200,400/1 100,0,100,100/1 80,0,20,100/1 0,0,20,100/0
-block_absolute_percent_child_of_fit_content_height_is_auto 0,0,200,400/1 100,0,100,100/1 0,0,100,100/1 0,0,100,100/0
-block_absolute_percent_child_of_inset_stretched_height_resolves 0,0,200,400/1 100,0,100,400/1 0,0,100,200/1 0,0,100,100/0
-block_absolute_percent_child_of_max_content_height_is_auto 0,0,200,400/1 100,0,100,100/1 0,0,100,100/1 0,0,100,100/0
-block_absolute_percent_child_of_min_content_height_is_auto 0,0,200,400/1 100,0,100,100/1 0,0,100,100/1 0,0,100,100/0
-block_absolute_resolved_insets 0,0,810,270/3 540,0,270,270/6 235,35,0,0/0 20,20,0,0/0 250,250,0,0/0 20,20,0,0/0 50,50,0,0/0 20,20,230,230/0 270,0,270,270/6 235,35,0,0/0 35,20,0,0/0 250,235,0,0/0 35,20,0,0/0 65,50,0,0/0 35,20,215,215/0 0,0,270,270/2 185,35,50,10/0 235,45,0,0/0
-block_absolute_rtl 0,0,100,100/3 10,10,20,20/0 70,40,20,20/0 80,70,20,20/0
-block_absolute_safe_static_outer_cb_tentative 0,0,206,206/2 169,3,34,31/4 158,6,45,35/0 171,6,15,10/0 154,8,45,35/0 171,6,45,35/0 169,34,34,31/2 -12,3,45,35/0 2,3,15,10/0
-block_absolute_shrink_to_fit_excludes_inset 0,0,100,400/4 0,0,100,100/1 60,0,40,30/3 10,0,30,10/0 10,10,30,10/0 10,20,30,10/0 0,100,100,100/1 0,0,40,30/3 10,0,30,10/0 10,10,30,10/0 10,20,30,10/0 0,200,100,100/1 60,0,40,30/3 10,0,30,10/0 10,10,30,10/0 10,20,30,10/0 0,300,100,100/1 60,0,40,30/3 10,0,30,10/0 10,10,30,10/0 10,20,30,10/0
-block_absolute_shrink_to_fit_excludes_inset_vertical 0,0,100,300/3 0,0,100,100/1 90,60,10,90/3 0,0,10,30/0 0,30,10,30/0 0,60,10,30/0 0,100,100,100/1 90,-50,10,90/3 0,0,10,30/0 0,30,10,30/0 0,60,10,30/0 0,200,100,100/1 90,60,10,90/3 0,0,10,30/0 0,30,10,30/0 0,60,10,30/0
-block_absolute_shrink_to_fit_excludes_margin 0,0,100,400/4 0,0,100,100/1 20,0,80,30/0 0,100,100,100/1 20,0,80,30/10 60,0,20,10/0 40,0,20,10/0 20,0,20,10/0 0,0,20,10/0 60,10,20,10/0 40,10,20,10/0 20,10,20,10/0 0,10,20,10/0 60,20,20,10/0 40,20,20,10/0 0,200,100,100/1 20,0,80,30/1 0,0,80,30/0 0,300,100,100/1 20,0,80,30/1 0,0,80,30/0
-block_absolute_shrink_to_fit_negative_inset 0,0,100,300/3 0,0,100,100/1 -50,0,150,20/5 110,0,40,10/0 70,0,40,10/0 30,0,40,10/0 110,10,40,10/0 70,10,40,10/0 0,100,100,100/1 0,0,150,20/5 110,0,40,10/0 70,0,40,10/0 30,0,40,10/0 110,10,40,10/0 70,10,40,10/0 0,200,100,100/1 -50,0,150,20/5 110,0,40,10/0 70,0,40,10/0 30,0,40,10/0 110,10,40,10/0 70,10,40,10/0
-block_absolute_width_keywords 0,0,120,120/4 0,0,120,10/0 80,30,40,10/0 100,60,20,20/0 80,90,40,10/0
-block_absolute_width_stretch_inset_margin 0,0,120,120/3 10,0,105,10/0 0,40,100,10/0 10,0,20,120/0
-block_align_baseline_child 0,0,100,100/2 50,0,50,50/0 0,30,50,20/1 0,0,50,10/0
-block_align_baseline_child_margin 0,0,100,100/2 55,5,40,50/0 0,35,50,20/1 -5,5,50,10/0
-block_align_baseline_child_margin_percent 0,0,100,100/2 55,5,40,50/0 0,35,50,20/1 0,1,50,10/0
-block_align_baseline_child_padding 0,0,110,110/2 65,5,40,50/0 5,25,60,30/1 5,5,50,10/0
-block_align_baseline_child_top2 0,0,100,100/2 50,0,50,50/0 0,35,50,20/1 0,0,50,10/0
-block_align_baseline_child_top 0,0,100,100/2 50,10,50,50/0 0,30,50,20/1 0,0,50,10/0
-block_align_baseline_double_nested_child 0,0,100,100/2 50,0,50,50/1 0,0,50,20/0 0,30,50,20/1 0,0,50,15/0
-block_align_content_center 0,0,100,120/3 50,30,50,20/0 50,50,50,20/0 50,70,50,20/0
-block_align_content_end 0,0,100,120/3 50,60,50,20/0 50,80,50,20/0 50,100,50,20/0
-block_align_content_nested_independent 0,0,100,100/2 0,0,100,60/1 50,25,50,20/0 50,70,50,10/0
-block_align_content_safe_end_overflow 0,0,100,100/2 50,0,50,80/0 50,80,50,80/0
-block_align_content_space_around 0,0,100,120/3 50,30,50,20/0 50,50,50,20/0 50,70,50,20/0
-block_align_content_space_between 0,0,100,120/3 50,0,50,20/0 50,20,50,20/0 50,40,50,20/0
-block_align_content_space_evenly 0,0,100,120/3 50,30,50,20/0 50,50,50,20/0 50,70,50,20/0
-block_align_content_start 0,0,100,120/3 50,0,50,20/0 50,20,50,20/0 50,40,50,20/0
-block_align_content_stretch_single_child 0,0,100,120/1 50,0,50,20/0
-block_align_content_with_abs_child 0,0,100,120/2 50,100,50,20/0 10,5,30,30/0
-block_aspect_ratio_fill_height 0,0,100,100/1 60,0,40,20/0
-block_aspect_ratio_fill_max_height 0,0,100,100/1 60,0,40,60/0
-block_aspect_ratio_fill_max_width 0,0,100,100/1 60,0,40,20/0
-block_aspect_ratio_fill_min_height 0,0,100,100/1 0,0,100,50/0
-block_aspect_ratio_fill_min_width 0,0,100,100/1 0,0,100,50/0
-block_aspect_ratio_fill_width 0,0,100,100/1 20,0,80,40/0
-block_aspect_ratio_stretch_width 0,0,100,200/1 0,0,100,100/1 0,0,100,0/0
-block_aspect_ratio_stretch_width_max_height 0,0,100,200/1 60,0,40,40/1 0,0,40,0/0
-block_aspect_ratio_stretch_width_percentage_child 0,0,100,200/1 0,0,100,50/1 0,0,100,50/0
-block_basic 0,0,50,20/2 0,0,50,10/0 0,10,50,10/0
-block_border_fixed_size 0,0,62,58/2 8,2,50,10/0 8,12,50,10/0
-block_border_intrinsic_size 0,0,62,28/2 8,2,50,10/0 8,12,50,10/0
-block_border_percentage_fixed_size 0,0,50,50/1 0,0,50,10/1 0,0,50,10/0
-block_border_percentage_intrinsic_size 0,0,0,10/1 0,0,0,10/1 0,0,0,10/0
-block_container_baseline_ignores_relative_offset 0,0,200,100/2 100,0,100,50/1 70,7,30,30/1 0,0,30,20/0 90,10,10,10/0
-block_direction_rtl 0,0,100,20/2 80,0,20,10/0 50,10,50,10/0
-block_display_none 0,0,50,20/3 0,0,50,10/0 0,0,0,0/0 0,10,50,10/0
-block_display_none_with_child 0,0,100,100/3 0,0,100,10/0 0,0,0,0/1 0,0,0,0/0 0,10,100,10/0
-block_display_none_with_inset 0,0,100,100/2 0,0,100,10/0 0,0,0,0/0
-block_display_none_with_margin 0,0,100,100/2 0,0,0,0/0 0,0,100,10/0
-block_display_none_with_position_absolute 0,0,100,100/1 0,0,0,0/0
-block_flow_root_avoids_sibling_float 0,0,100,20/2 0,0,30,20/0 30,0,70,10/1 0,0,70,10/0
-block_flow_root_contains_float 0,0,100,30/1 0,0,20,30/0
-block_flow_root_margin_non_collapse 0,0,200,120/2 100,20,100,10/1 60,0,40,10/0 100,60,100,60/1 60,20,40,10/0
-block_height_stretch 0,0,100,80/1 0,5,100,65/0
-block_height_stretch_margins_bfc_root 0,0,100,100/1 10,10,80,80/0
-block_height_stretch_margins_border 0,0,106,106/1 13,13,80,80/0
-block_height_stretch_margins_border_bottom_only 0,0,100,115/1 0,10,100,105/1 10,0,80,90/0
-block_height_stretch_margins_flex_item_container 0,0,100,100/1 0,0,100,100/1 10,10,80,80/0
-block_height_stretch_margins_float_child 0,0,100,100/1 0,0,100,100/1 10,10,30,80/0
-block_height_stretch_margins_flow_root 0,0,100,100/1 0,0,100,100/1 10,10,80,80/0
-block_height_stretch_margins_flow_root_child 0,0,100,110/1 0,10,100,100/1 10,0,80,100/0
-block_height_stretch_margins_next_to_float 0,0,100,150/1 0,50,100,100/2 0,0,30,30/0 4,0,96,100/0
-block_height_stretch_margins_next_to_float_clear 0,0,100,100/1 0,0,100,100/2 0,0,30,30/0 4,30,96,100/0
-block_height_stretch_margins_next_to_float_flow_root 0,0,100,100/1 0,0,100,100/2 0,0,30,30/0 4,30,96,100/0
-block_height_stretch_margins_no_border 0,0,100,110/1 0,10,100,100/1 10,0,80,100/0
-block_height_stretch_margins_overflow_hidden 0,0,100,100/1 0,0,100,100/1 10,10,80,80/0
-block_height_stretch_margins_padding_top_only 0,0,100,105/1 0,0,100,105/1 10,15,80,90/0
-block_height_stretch_margins_siblings 0,0,100,100/1 0,0,100,100/5 0,0,100,0/0 0,0,100,0/0 10,10,80,100/0 0,120,100,0/0 0,120,100,0/0
-block_inset_direction_rtl 0,0,100,100/2 70,0,40,20/0 50,20,40,20/0
-block_inset_fixed 0,0,50,30/3 2,4,50,10/0 -6,2,50,10/0 -6,24,50,10/0
-block_inset_percentage 0,0,50,30/3 1,0,50,10/0 -3,10,50,10/0 -3,20,50,10/0
-block_intrinsic_width 0,0,50,20/2 0,0,50,10/0 0,10,50,10/0
-block_item_max_width 0,0,200,200/2 100,0,100,50/0 0,50,200,50/0
-block_item_min_width_overrides_max_width 0,0,100,100/1 -100,0,200,50/0
-block_item_text_align_center 0,0,200,200/2 50,0,100,50/0 0,50,200,50/0
-block_item_text_align_left 0,0,200,200/2 0,0,100,50/0 0,50,200,50/0
-block_item_text_align_right 0,0,200,200/2 100,0,100,50/0 0,50,200,50/0
-block_justify_items_end 0,0,200,100/3 0,0,50,20/0 75,20,50,20/0 0,40,50,20/0
-block_justify_self_auto_margins_precedence 0,0,200,100/3 0,0,50,20/0 150,20,50,20/0 75,40,50,20/0
-block_justify_self_center 0,0,200,100/3 75,0,50,20/0 0,20,50,20/0 150,40,50,20/0
-block_justify_self_fit_content_width 0,0,200,100/3 70,0,60,20/1 0,0,60,20/0 0,20,70,30/1 5,5,60,10/0 0,50,200,20/1 140,0,60,20/0
-block_justify_self_safe_center_overflow 0,0,100,100/4 -50,0,150,20/0 -25,20,150,20/0 -50,40,150,20/0 0,60,150,20/0
-block_justify_self_self_end 0,0,200,100/2 0,0,50,20/0 150,20,50,20/0
-block_justify_self_text_align_precedence 0,0,200,100/3 150,0,50,20/0 75,20,50,20/0 150,40,50,20/0
-block_justify_self_with_margins 0,0,200,100/3 65,0,50,20/0 0,20,50,20/0 150,40,50,20/0
-block_margin_auto_bottom_and_top 0,0,200,200/2 150,0,50,50/0 150,50,50,50/0
-block_margin_auto_bottom 0,0,200,200/2 150,0,50,50/0 150,50,50,50/0
-block_margin_auto_left_and_right 0,0,200,200/2 75,0,50,50/0 150,50,50,50/0
-block_margin_auto_left_and_right_with_auto_width 0,0,200,200/1 50,0,100,50/0
-block_margin_auto_left 0,0,200,200/2 150,0,50,50/0 150,50,50,50/0
-block_margin_auto_left_child_bigger_than_parent 0,0,52,52/1 -20,0,72,72/0
-block_margin_auto_left_fix_right_child_bigger_than_parent 0,0,52,52/1 -30,0,72,72/0
-block_margin_auto_left_right_child_bigger_than_parent 0,0,52,52/1 -20,0,72,72/0
-block_margin_auto_multiple_children 0,0,200,200/3 0,0,100,50/0 0,50,50,50/0 150,100,50,50/0
-block_margin_auto_right 0,0,200,200/2 0,0,50,50/0 150,50,50,50/0
-block_margin_auto_rtl 0,0,100,30/3 80,0,20,10/0 0,10,20,10/0 40,20,20,10/0
-block_margin_auto_top 0,0,200,200/2 150,0,50,50/0 150,50,50,50/0
-block_margin_x_exceeds_container_width 0,0,20,20/2 10,0,0,10/0 10,10,0,10/1 0,0,0,10/0
-block_margin_x_fixed_auto_bottom 0,0,50,20/2 30,0,20,10/0 0,10,50,10/0
-block_margin_x_fixed_auto_left_and_right 0,0,50,20/2 15,0,20,10/0 0,10,50,10/0
-block_margin_x_fixed_auto_left 0,0,50,20/2 30,0,20,10/0 0,10,50,10/0
-block_margin_x_fixed_auto_right 0,0,50,20/2 0,0,20,10/0 0,10,50,10/0
-block_margin_x_fixed_auto_top 0,0,50,20/2 30,0,20,10/0 0,10,50,10/0
-block_margin_x_fixed_size_negative 0,0,50,20/2 -10,0,65,10/0 0,10,50,10/0
-block_margin_x_fixed_size_positive 0,0,50,20/2 10,0,35,10/0 0,10,50,10/0
-block_margin_x_intrinsic_size_negative 0,0,0,20/2 -10,0,15,10/0 0,10,0,10/0
-block_margin_x_intrinsic_size_positive 0,0,15,20/2 10,0,0,10/0 0,10,15,10/0
-block_margin_x_percentage_fixed_size_negative 0,0,50,20/2 -10,0,65,10/0 0,10,50,10/0
-block_margin_x_percentage_fixed_size_positive 0,0,50,20/2 10,0,35,10/0 0,10,50,10/0
-block_margin_x_percentage_intrinsic_size_other_negative 0,0,100,20/2 -20,0,130,10/0 0,10,100,10/0
-block_margin_x_percentage_intrinsic_size_other_positive 0,0,100,20/2 20,0,70,10/0 0,10,100,10/0
-block_margin_x_percentage_intrinsic_size_self_negative 0,0,100,10/1 10,0,100,10/0
-block_margin_x_percentage_intrinsic_size_self_positive 0,0,100,10/1 -10,0,100,10/0
-block_margin_y_collapse_complex 0,0,50,0/4 0,-10,50,10/0 0,-10,50,10/3 50,-5,0,10/0 50,7,0,10/0 50,-6,0,10/0 0,-10,50,10/0 0,-10,50,10/0
-block_margin_y_collapse_through_blocked_by_aspect_ratio 0,0,50,65/3 0,0,50,10/0 0,20,50,25/0 0,55,50,10/0
-block_margin_y_collapse_through_blocked_by_border_bottom 0,0,50,30/3 0,0,50,10/0 0,20,50,0/0 0,20,50,10/0
-block_margin_y_collapse_through_blocked_by_border_top 0,0,50,30/3 0,0,50,10/0 0,20,50,0/0 0,20,50,10/0
-block_margin_y_collapse_through_blocked_by_height 0,0,50,41/3 0,0,50,10/0 0,20,50,1/0 0,31,50,10/0
-block_margin_y_collapse_through_blocked_by_line_box 0,0,50,50/3 0,0,50,10/0 0,20,50,10/0 0,40,50,10/0
-block_margin_y_collapse_through_blocked_by_line_box_with_height_zero 0,0,50,40/3 0,0,50,10/0 0,20,50,0/0 0,30,50,10/0
-block_margin_y_collapse_through_blocked_by_line_box_with_max_height_zero 0,0,50,40/3 0,0,50,10/0 0,20,50,0/0 0,30,50,10/0
-block_margin_y_collapse_through_blocked_by_min_height 0,0,50,41/3 0,0,50,10/0 0,20,50,1/0 0,31,50,10/0
-block_margin_y_collapse_through_blocked_by_overflow_x_hidden 0,0,50,40/3 0,0,50,10/0 0,20,50,0/0 0,30,50,10/0
-block_margin_y_collapse_through_blocked_by_overflow_x_scroll 0,0,50,55/3 0,0,50,10/0 0,20,50,15/0 0,45,50,10/0
-block_margin_y_collapse_through_blocked_by_overflow_y_hidden 0,0,50,40/3 0,0,50,10/0 0,20,50,0/0 0,30,50,10/0
-block_margin_y_collapse_through_blocked_by_overflow_y_scroll 0,0,50,40/3 0,0,50,10/0 0,20,50,0/0 0,30,50,10/0
-block_margin_y_collapse_through_blocked_by_padding_bottom 0,0,50,41/3 0,0,50,10/0 0,20,50,1/0 0,31,50,10/0
-block_margin_y_collapse_through_blocked_by_padding_top 0,0,50,41/3 0,0,50,10/0 0,20,50,1/0 0,31,50,10/0
-block_margin_y_collapse_through_blocked_by_percentage_height 0,0,50,100/3 0,0,50,10/0 0,20,50,10/1 0,0,50,0/0 0,40,50,10/0
-block_margin_y_collapse_through_child_blocked_by_parent_min_height 0,0,50,60/2 0,20,50,30/1 0,0,50,0/0 0,50,50,10/0
-block_margin_y_collapse_through_height_clamped_by_max_height 0,0,50,30/3 0,0,50,10/0 0,20,50,0/1 0,0,50,0/0 0,20,50,10/0
-block_margin_y_collapse_through_negative 0,0,50,13/3 0,0,50,10/0 0,3,50,0/0 0,3,50,10/0
-block_margin_y_collapse_through_percentage_min_height_indefinite_parent 0,0,50,30/3 0,0,50,10/0 0,20,50,0/1 0,0,50,0/0 0,20,50,10/0
-block_margin_y_collapse_through_positive_and_negative 0,0,50,17/3 0,0,50,10/0 0,5,50,0/0 0,7,50,10/0
-block_margin_y_collapse_through_positive 0,0,50,30/3 0,0,50,10/0 0,20,50,0/0 0,20,50,10/0
-block_margin_y_collapse_through_with_absolute_child 0,0,50,30/3 0,0,50,10/0 0,20,50,0/1 30,0,20,10/0 0,20,50,10/0
-block_margin_y_first_child_collapse_blocked_by_border_top 0,0,50,20/1 0,10,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_blocked_by_overflow_x_hidden 0,0,50,30/1 0,10,50,20/1 0,10,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_blocked_by_overflow_x_scroll 0,0,50,45/1 0,10,50,35/1 0,10,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_blocked_by_overflow_y_hidden 0,0,50,30/1 0,10,50,20/1 0,10,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_blocked_by_overflow_y_scroll 0,0,50,30/1 0,10,50,20/1 15,10,35,10/1 0,0,35,10/0
-block_margin_y_first_child_collapse_blocked_by_padding_top 0,0,50,31/1 0,10,50,21/1 0,11,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_negative_equal 0,0,50,0/1 0,-10,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_negative_parent_larger 0,0,50,0/1 0,-10,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_negative_parent_smaller 0,0,50,0/1 0,-10,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_not_blocked_by_border_bottom 0,0,50,20/1 0,10,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_not_blocked_by_padding_bottom 0,0,50,21/1 0,10,50,11/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_positive_and_negative 0,0,50,30/3 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0 0,5,50,10/1 0,0,50,10/1 0,0,50,10/0 0,20,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_positive_equal 0,0,50,20/1 0,10,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_positive_parent_larger 0,0,50,20/1 0,10,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_positive_parent_smaller 0,0,50,20/1 0,10,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_first_child_collapse_through_with_border_bottom 0,0,50,20/1 0,10,50,10/1 0,0,50,0/0
-block_margin_y_first_granchild_collapse_positive_and_negative 0,0,50,30/3 0,0,50,10/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0 0,5,50,10/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0 0,20,50,10/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_first_granchild_collapse_positive_equal 0,0,50,20/1 0,10,50,10/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_blocked_by_border_bottom 0,0,50,20/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_blocked_by_min_height 0,0,50,60/2 0,0,50,40/1 0,0,50,10/0 0,50,50,10/0
-block_margin_y_last_child_collapse_blocked_by_overflow_x_hidden 0,0,50,30/1 0,0,50,20/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_blocked_by_overflow_x_scroll 0,0,50,45/1 0,0,50,35/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_blocked_by_overflow_y_hidden 0,0,50,30/1 0,0,50,20/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_blocked_by_overflow_y_scroll 0,0,50,30/1 0,0,50,20/1 15,0,35,10/1 0,0,35,10/0
-block_margin_y_last_child_collapse_blocked_by_padding_bottom 0,0,50,31/1 0,0,50,21/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_negative_equal 0,0,50,0/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_negative_parent_larger 0,0,50,0/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_negative_parent_smaller 0,0,50,0/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_not_blocked_by_border_top 0,0,50,20/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_not_blocked_by_padding_top 0,0,50,21/1 0,0,50,11/1 0,1,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_not_blocked_by_smaller_min_height 0,0,50,60/2 0,0,50,20/1 0,0,50,20/0 0,50,50,10/0
-block_margin_y_last_child_collapse_positive_and_negative 0,0,50,30/3 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0 0,10,50,10/1 0,0,50,10/1 0,0,50,10/0 0,15,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_positive_equal 0,0,50,20/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_positive_parent_larger 0,0,50,20/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_child_collapse_positive_parent_smaller 0,0,50,20/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_last_granchild_collapse_positive_equal 0,0,50,20/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
-block_margin_y_sibling_collapse_negative 0,0,50,0/4 0,-10,50,10/0 0,-10,50,10/0 0,-10,50,10/0 0,-10,50,10/0
-block_margin_y_sibling_collapse_negative_percentage 0,0,50,15/4 0,-5,50,10/0 0,0,50,10/0 0,5,50,10/0 0,10,50,10/0
-block_margin_y_sibling_collapse_positive_and_negative 0,0,50,90/7 0,10,50,10/0 0,20,50,10/0 0,35,50,10/0 0,40,50,10/0 0,50,50,10/0 0,55,50,10/0 0,70,50,10/0
-block_margin_y_sibling_collapse_positive_and_negative_percentage 0,0,50,80/7 0,5,50,10/0 0,15,50,10/0 0,28,50,10/0 0,35,50,10/0 0,45,50,10/0 0,53,50,10/0 0,65,50,10/0
-block_margin_y_sibling_collapse_positive 0,0,50,90/4 0,10,50,10/0 0,30,50,10/0 0,50,50,10/0 0,70,50,10/0
-block_margin_y_sibling_collapse_positive_percentage 0,0,50,65/4 0,5,50,10/0 0,20,50,10/0 0,35,50,10/0 0,50,50,10/0
-block_margin_y_simple_negative 0,0,50,0/2 0,-10,50,10/0 0,-10,50,10/0
-block_margin_y_simple_negative_percentage_other 0,0,50,10/2 0,-5,50,10/0 0,0,50,10/0
-block_margin_y_simple_negative_percentage_self 0,0,50,10/2 0,-5,50,10/0 0,0,50,10/0
-block_margin_y_simple_positive 0,0,50,40/2 0,10,50,10/0 0,30,50,10/0
-block_margin_y_simple_positive_percentage_other 0,0,50,30/2 0,5,50,10/0 0,20,50,10/0
-block_margin_y_simple_positive_percentage_self 0,0,50,30/2 0,5,50,10/0 0,20,50,10/0
-block_margin_y_total_collapse 0,0,50,30/1 0,10,50,10/3 0,0,50,10/0 0,20,50,0/0 0,20,50,10/0
-block_margin_y_total_collapse_complex 0,0,50,0/4 0,-10,50,10/0 0,-10,50,10/3 50,-5,0,10/0 50,7,0,10/0 50,-6,0,10/0 0,-10,50,10/0 0,-10,50,10/0
-block_nested_direction_rtl 0,0,200,20/1 100,0,100,20/1 50,0,50,20/0
-block_overflow_scrollbars_overridden_by_available_space 0,0,2,4/1 0,0,2,15/1 2,0,0,0/0
-block_overflow_scrollbars_overridden_by_max_size 0,0,2,4/1 2,0,0,0/0
-block_overflow_scrollbars_overridden_by_size 0,0,2,4/1 2,0,0,0/0
-block_overflow_scrollbars_take_up_space_both_axis 0,0,50,50/1 15,0,35,35/0
-block_overflow_scrollbars_take_up_space_cross_axis 0,0,50,50/1 15,0,35,50/0
-block_overflow_scrollbars_take_up_space_main_axis 0,0,50,50/1 0,0,50,35/0
-block_overflow_scroll_container_padding 0,0,320,240/1 210,20,100,1000/0
-block_overflow_scroll_direction_rtl 0,0,200,200/1 150,0,50,20/0
-block_overflow_start_edge_absolute_child 0,0,100,100/1 60,0,40,20/1 -40,0,80,40/0
-block_padding_border_fixed_size 0,0,72,64/2 15,3,50,10/0 15,13,50,10/0
-block_padding_border_intrinsic_size 0,0,72,34/2 15,3,50,10/0 15,13,50,10/0
-block_padding_border_overrides_max_size 0,0,22,14/1 0,0,22,14/1 15,3,0,0/0
-block_padding_border_overrides_min_size 0,0,22,14/1 0,0,22,14/1 15,3,0,0/0
-block_padding_border_overrides_size 0,0,34,26/1 0,0,34,26/1 15,3,12,0/0
-block_padding_border_percentage_fixed_size 0,0,50,50/1 0,0,50,12/1 2,1,47,10/0
-block_padding_border_percentage_intrinsic_size 0,0,0,10/1 0,0,0,10/1 0,0,0,10/0
-block_padding_exceeds_container_width 0,0,40,20/2 20,0,0,10/0 20,10,0,10/0
-block_padding_fixed_size 0,0,62,58/2 8,2,50,10/0 8,12,50,10/0
-block_padding_intrinsic_size 0,0,62,28/2 8,2,50,10/0 8,12,50,10/0
-block_padding_percentage_fixed_size 0,0,50,50/1 0,0,50,12/1 2,1,47,10/0
-block_padding_percentage_intrinsic_size 0,0,0,10/1 0,0,0,10/1 0,0,0,10/0
-block_padding_percentage_nonstretch_width 0,0,40,18/1 -68,0,108,18/1 4,4,100,10/0
-block_padding_percentage_vertical_indefinite_container_height 0,0,100,50/1 0,0,100,50/1 15,10,80,10/0
-block_padding_rtl 0,0,150,10/1 95,0,20,10/0
-block_percentage_height_with_min_height_parent 0,0,100,80/1 0,0,100,20/1 80,0,20,20/0
-block_relative_inset_percentage_auto_height 0,0,100,20/1 80,0,20,20/0
-block_relative_inset_percentage_definite_height 0,0,100,200/1 90,100,20,20/0
-block_root_absolute_inset_all 50,20,320,240/1 0,0,320,10/0
-block_root_absolute_inset_left_top 30,30,110,60/1 5,5,100,10/0
-block_root_absolute_inset_right_bottom 250,225,100,50/1 0,0,100,10/0
-block_root_absolute_shrink_to_fit 330,0,70,20/1 5,5,60,10/0
-block_root_relative_inset 305,-5,110,60/2 5,5,100,10/0 85,25,20,20/0
-block_root_shrink_to_fit_excludes_margin 20,0,80,30/1 0,0,80,30/0
-block_scrollbar_rtl 0,0,100,100/1 15,0,85,200/0
-block_text_align_center_rtl 0,0,200,50/1 50,0,100,50/0
-block_width_keywords 0,0,120,50/4 0,0,120,10/0 80,10,40,10/0 100,20,20,20/0 80,40,40,10/0
+absolute_correct_cross_child_size_with_percentage dirs=rrrrrr 0,0,300,110/1 50,40,200,30/3 0,0,200,10/0 0,10,200,10/0 0,20,200,10/1 190,0,10,10/0
+block_absolute_aspect_ratio_aspect_ratio_overrides_height_of_full_inset dirs=rr 0,0,400,300/1 20,15,360,120/0
+block_absolute_aspect_ratio_fill_height dirs=rr 0,0,400,300/1 20,15,200,67/0
+block_absolute_aspect_ratio_fill_height_from_inset dirs=rr 0,0,400,300/1 40,15,320,107/0
+block_absolute_aspect_ratio_fill_max_height dirs=rr 0,0,400,300/1 350,0,50,17/0
+block_absolute_aspect_ratio_fill_max_width dirs=rr 0,0,400,300/1 375,0,25,50/0
+block_absolute_aspect_ratio_fill_min_height dirs=rr 0,0,400,300/1 350,0,50,17/0
+block_absolute_aspect_ratio_fill_min_width dirs=rr 0,0,400,300/1 375,0,25,50/0
+block_absolute_aspect_ratio_fill_width dirs=rr 0,0,400,300/1 20,15,180,60/0
+block_absolute_aspect_ratio_fill_width_from_inset dirs=rr 0,0,400,300/1 220,90,180,60/0
+block_absolute_aspect_ratio_height_overrides_inset dirs=rr 0,0,400,300/1 310,90,90,30/0
+block_absolute_aspect_ratio_width_overrides_inset dirs=rr 0,0,400,300/1 200,15,160,53/0
+block_absolute_auto_height_column_flex_with_flex_1_children dirs=rrrrrr 0,0,200,400/1 100,0,100,80/2 0,0,100,30/1 0,0,100,30/0 0,30,100,50/1 0,0,100,50/0
+block_absolute_child_with_margin_x dirs=rrrr 0,0,20,37/3 11,0,9,9/0 4,0,9,9/0 6,0,9,9/0
+block_absolute_child_with_margin_y dirs=rrrr 0,0,20,37/3 11,7,9,9/0 11,0,9,9/0 11,10,9,9/0
+block_absolute_child_with_max_height dirs=rrr 0,0,100,200/1 0,80,100,100/1 0,0,100,150/0
+block_absolute_layout_child_order dirs=rrrr 0,0,110,100/3 50,0,60,40/0 50,40,60,40/0 50,40,60,40/0
+block_absolute_layout_no_size dirs=rr 0,0,100,100/1 100,0,0,0/0
+block_absolute_layout_percentage_bottom_based_on_parent_height dirs=rrrr 0,0,100,200/3 90,100,10,10/0 90,90,10,10/0 90,20,10,160/0
+block_absolute_layout_percentage_height dirs=rr 0,0,200,100/1 10,10,10,50/0
+block_absolute_layout_row_width_height_end_bottom dirs=rr 0,0,100,100/1 80,80,10,10/0
+block_absolute_layout_start_top_end_bottom dirs=rr 0,0,100,100/1 10,10,80,80/0
+block_absolute_layout_width_height_end_bottom dirs=rr 0,0,100,100/1 80,80,10,10/0
+block_absolute_layout_width_height_start_top dirs=rr 0,0,100,100/1 10,10,10,10/0
+block_absolute_layout_width_height_start_top_end_bottom dirs=rr 0,0,100,100/1 80,10,10,10/0
+block_absolute_layout_within_border dirs=rrrrr 0,0,140,140/4 10,10,50,50/0 80,80,50,50/0 20,20,50,50/0 70,70,50,50/0
+block_absolute_margin_auto_bottom_and_top_with_inset dirs=rr 0,0,200,200/1 150,70,50,50/0
+block_absolute_margin_auto_bottom_and_top_without_inset dirs=rr 0,0,200,200/1 150,0,50,50/0
+block_absolute_margin_auto_bottom_only_inset dirs=rr 0,0,200,200/1 150,130,50,50/0
+block_absolute_margin_auto_bottom_with_inset dirs=rr 0,0,200,200/1 150,10,50,50/0
+block_absolute_margin_auto_bottom_without_inset dirs=rr 0,0,200,200/1 150,0,50,50/0
+block_absolute_margin_auto_left_and_right_max_width dirs=rr 0,0,200,100/1 50,20,100,40/0
+block_absolute_margin_auto_left_and_right_with_inset dirs=rr 0,0,200,200/1 70,0,50,50/0
+block_absolute_margin_auto_left_and_right_without_inset dirs=rr 0,0,200,200/1 150,0,50,50/0
+block_absolute_margin_auto_left_child_bigger_than_parent_with_inset dirs=rr 0,0,52,52/1 -40,0,72,72/0
+block_absolute_margin_auto_left_child_bigger_than_parent_without_inset dirs=rr 0,0,52,52/1 -20,0,72,72/0
+block_absolute_margin_auto_left_fix_right_child_bigger_than_parent_with_inset dirs=rr 0,0,52,52/1 -50,0,72,72/0
+block_absolute_margin_auto_left_fix_right_child_bigger_than_parent_without_inset dirs=rr 0,0,52,52/1 -30,0,72,72/0
+block_absolute_margin_auto_left_only_inset dirs=rr 0,0,200,200/1 20,0,50,50/0
+block_absolute_margin_auto_left_right_child_bigger_than_parent_with_inset dirs=rr 0,0,52,52/1 -40,0,72,72/0
+block_absolute_margin_auto_left_right_child_bigger_than_parent_without_inset dirs=rr 0,0,52,52/1 -20,0,72,72/0
+block_absolute_margin_auto_left_with_inset dirs=rr 0,0,200,200/1 130,0,50,50/0
+block_absolute_margin_auto_left_without_inset dirs=rr 0,0,200,200/1 150,0,50,50/0
+block_absolute_margin_auto_multiple_children_with_inset dirs=rrr 0,0,200,200/2 10,0,100,50/0 20,0,50,50/0
+block_absolute_margin_auto_multiple_children_without_inset dirs=rrr 0,0,200,200/2 100,0,100,50/0 150,0,50,50/0
+block_absolute_margin_auto_right_only_inset dirs=rr 0,0,200,200/1 130,0,50,50/0
+block_absolute_margin_auto_right_with_inset dirs=rr 0,0,200,200/1 10,0,50,50/0
+block_absolute_margin_auto_right_without_inset dirs=rr 0,0,200,200/1 150,0,50,50/0
+block_absolute_margin_auto_top_and_bottom_max_height dirs=rr 0,0,200,100/1 20,30,100,40/0
+block_absolute_margin_auto_top_only_inset dirs=rr 0,0,200,200/1 150,20,50,50/0
+block_absolute_margin_auto_top_with_inset dirs=rr 0,0,200,200/1 150,140,50,50/0
+block_absolute_margin_auto_top_without_inset dirs=rr 0,0,200,200/1 150,0,50,50/0
+block_absolute_margin_bottom_left_with_inset dirs=rr 0,0,100,100/1 80,10,10,10/0
+block_absolute_margin_bottom_left_without_inset dirs=rr 0,0,100,100/1 90,0,10,10/0
+block_absolute_minmax_bottom_right_max dirs=rr 0,0,100,100/1 50,60,40,30/0
+block_absolute_minmax_bottom_right_min_max dirs=rr 0,0,100,100/1 40,30,50,60/0
+block_absolute_minmax_bottom_right_min_max_preferred dirs=rr 0,0,100,100/1 40,30,50,60/0
+block_absolute_minmax_top_left_bottom_right_max dirs=rr 0,0,100,100/1 50,10,40,30/0
+block_absolute_minmax_top_left_bottom_right_min_max dirs=rr 0,0,100,100/1 40,10,50,60/0
+block_absolute_no_styles dirs=rrr 0,0,50,10/2 0,0,50,10/0 50,10,0,0/0
+block_absolute_padding_border_overrides_max_size dirs=rr 0,0,0,0/1 -22,0,22,14/0
+block_absolute_padding_border_overrides_size dirs=rr 0,0,0,0/1 -34,0,34,26/0
+block_absolute_percent_child_of_auto_height_clamped_by_min_height_is_auto dirs=rrrr 0,0,200,400/1 100,0,100,300/1 0,0,100,100/1 0,0,100,100/0
+block_absolute_percent_child_of_auto_height_is_auto dirs=rrrr 0,0,200,400/1 100,0,100,100/1 0,0,100,100/1 0,0,100,100/0
+block_absolute_percent_child_of_auto_height_row_flex_is_auto dirs=rrrr 0,0,200,400/1 100,0,100,100/1 80,0,20,100/1 0,0,20,100/0
+block_absolute_percent_child_of_fit_content_height_is_auto dirs=rrrr 0,0,200,400/1 100,0,100,100/1 0,0,100,100/1 0,0,100,100/0
+block_absolute_percent_child_of_inset_stretched_height_resolves dirs=rrrr 0,0,200,400/1 100,0,100,400/1 0,0,100,200/1 0,0,100,100/0
+block_absolute_percent_child_of_max_content_height_is_auto dirs=rrrr 0,0,200,400/1 100,0,100,100/1 0,0,100,100/1 0,0,100,100/0
+block_absolute_percent_child_of_min_content_height_is_auto dirs=rrrr 0,0,200,400/1 100,0,100,100/1 0,0,100,100/1 0,0,100,100/0
+block_absolute_resolved_insets dirs=rrrrrrrrrrrrrrrrrr 0,0,810,270/3 540,0,270,270/6 235,35,0,0/0 20,20,0,0/0 250,250,0,0/0 20,20,0,0/0 50,50,0,0/0 20,20,230,230/0 270,0,270,270/6 235,35,0,0/0 35,20,0,0/0 250,235,0,0/0 35,20,0,0/0 65,50,0,0/0 35,20,215,215/0 0,0,270,270/2 185,35,50,10/0 235,45,0,0/0
+block_absolute_rtl dirs=rrrr 0,0,100,100/3 10,10,20,20/0 70,40,20,20/0 80,70,20,20/0
+block_absolute_safe_static_outer_cb_tentative dirs=rrrrrrrrr 0,0,206,206/2 169,3,34,31/4 158,6,45,35/0 171,6,15,10/0 154,8,45,35/0 171,6,45,35/0 169,34,34,31/2 -12,3,45,35/0 2,3,15,10/0
+block_absolute_shrink_to_fit_excludes_inset dirs=rrrrrrrrrrrrrrrrrrrrr 0,0,100,400/4 0,0,100,100/1 60,0,40,30/3 10,0,30,10/0 10,10,30,10/0 10,20,30,10/0 0,100,100,100/1 0,0,40,30/3 10,0,30,10/0 10,10,30,10/0 10,20,30,10/0 0,200,100,100/1 60,0,40,30/3 10,0,30,10/0 10,10,30,10/0 10,20,30,10/0 0,300,100,100/1 60,0,40,30/3 10,0,30,10/0 10,10,30,10/0 10,20,30,10/0
+block_absolute_shrink_to_fit_excludes_inset_vertical dirs=rrrrrrrrrrrrrrrr 0,0,100,300/3 0,0,100,100/1 90,60,10,90/3 0,0,10,30/0 0,30,10,30/0 0,60,10,30/0 0,100,100,100/1 90,-50,10,90/3 0,0,10,30/0 0,30,10,30/0 0,60,10,30/0 0,200,100,100/1 90,60,10,90/3 0,0,10,30/0 0,30,10,30/0 0,60,10,30/0
+block_absolute_shrink_to_fit_excludes_margin dirs=rrrrrrrrrrrrrrrrrrrrr 0,0,100,400/4 0,0,100,100/1 20,0,80,30/0 0,100,100,100/1 20,0,80,30/10 60,0,20,10/0 40,0,20,10/0 20,0,20,10/0 0,0,20,10/0 60,10,20,10/0 40,10,20,10/0 20,10,20,10/0 0,10,20,10/0 60,20,20,10/0 40,20,20,10/0 0,200,100,100/1 20,0,80,30/1 0,0,80,30/0 0,300,100,100/1 20,0,80,30/1 0,0,80,30/0
+block_absolute_shrink_to_fit_negative_inset dirs=rrrrrrrrrrrrrrrrrrrrrr 0,0,100,300/3 0,0,100,100/1 -50,0,150,20/5 110,0,40,10/0 70,0,40,10/0 30,0,40,10/0 110,10,40,10/0 70,10,40,10/0 0,100,100,100/1 0,0,150,20/5 110,0,40,10/0 70,0,40,10/0 30,0,40,10/0 110,10,40,10/0 70,10,40,10/0 0,200,100,100/1 -50,0,150,20/5 110,0,40,10/0 70,0,40,10/0 30,0,40,10/0 110,10,40,10/0 70,10,40,10/0
+block_absolute_width_keywords dirs=rrrrr 0,0,120,120/4 0,0,120,10/0 80,30,40,10/0 100,60,20,20/0 80,90,40,10/0
+block_absolute_width_stretch_inset_margin dirs=rrrr 0,0,120,120/3 10,0,105,10/0 0,40,100,10/0 10,0,20,120/0
+block_align_baseline_child dirs=rrrr 0,0,100,100/2 50,0,50,50/0 0,30,50,20/1 0,0,50,10/0
+block_align_baseline_child_margin dirs=rrrr 0,0,100,100/2 55,5,40,50/0 0,35,50,20/1 -5,5,50,10/0
+block_align_baseline_child_margin_percent dirs=rrrr 0,0,100,100/2 55,5,40,50/0 0,35,50,20/1 0,1,50,10/0
+block_align_baseline_child_padding dirs=rrrr 0,0,110,110/2 65,5,40,50/0 5,25,60,30/1 5,5,50,10/0
+block_align_baseline_child_top2 dirs=rrrr 0,0,100,100/2 50,0,50,50/0 0,35,50,20/1 0,0,50,10/0
+block_align_baseline_child_top dirs=rrrr 0,0,100,100/2 50,10,50,50/0 0,30,50,20/1 0,0,50,10/0
+block_align_baseline_double_nested_child dirs=rrrrr 0,0,100,100/2 50,0,50,50/1 0,0,50,20/0 0,30,50,20/1 0,0,50,15/0
+block_align_content_center dirs=rrrr 0,0,100,120/3 50,30,50,20/0 50,50,50,20/0 50,70,50,20/0
+block_align_content_end dirs=rrrr 0,0,100,120/3 50,60,50,20/0 50,80,50,20/0 50,100,50,20/0
+block_align_content_nested_independent dirs=rrrr 0,0,100,100/2 0,0,100,60/1 50,25,50,20/0 50,70,50,10/0
+block_align_content_safe_end_overflow dirs=rrr 0,0,100,100/2 50,0,50,80/0 50,80,50,80/0
+block_align_content_space_around dirs=rrrr 0,0,100,120/3 50,30,50,20/0 50,50,50,20/0 50,70,50,20/0
+block_align_content_space_between dirs=rrrr 0,0,100,120/3 50,0,50,20/0 50,20,50,20/0 50,40,50,20/0
+block_align_content_space_evenly dirs=rrrr 0,0,100,120/3 50,30,50,20/0 50,50,50,20/0 50,70,50,20/0
+block_align_content_start dirs=rrrr 0,0,100,120/3 50,0,50,20/0 50,20,50,20/0 50,40,50,20/0
+block_align_content_stretch_single_child dirs=rr 0,0,100,120/1 50,0,50,20/0
+block_align_content_with_abs_child dirs=rrr 0,0,100,120/2 50,100,50,20/0 10,5,30,30/0
+block_aspect_ratio_fill_height dirs=rr 0,0,100,100/1 60,0,40,20/0
+block_aspect_ratio_fill_max_height dirs=rr 0,0,100,100/1 60,0,40,60/0
+block_aspect_ratio_fill_max_width dirs=rr 0,0,100,100/1 60,0,40,20/0
+block_aspect_ratio_fill_min_height dirs=rr 0,0,100,100/1 0,0,100,50/0
+block_aspect_ratio_fill_min_width dirs=rr 0,0,100,100/1 0,0,100,50/0
+block_aspect_ratio_fill_width dirs=rr 0,0,100,100/1 20,0,80,40/0
+block_aspect_ratio_stretch_width dirs=rrr 0,0,100,200/1 0,0,100,100/1 0,0,100,0/0
+block_aspect_ratio_stretch_width_max_height dirs=rrr 0,0,100,200/1 60,0,40,40/1 0,0,40,0/0
+block_aspect_ratio_stretch_width_percentage_child dirs=rrr 0,0,100,200/1 0,0,100,50/1 0,0,100,50/0
+block_basic dirs=rrr 0,0,50,20/2 0,0,50,10/0 0,10,50,10/0
+block_border_fixed_size dirs=rrr 0,0,62,58/2 8,2,50,10/0 8,12,50,10/0
+block_border_intrinsic_size dirs=rrr 0,0,62,28/2 8,2,50,10/0 8,12,50,10/0
+block_border_percentage_fixed_size dirs=rrr 0,0,50,50/1 0,0,50,10/1 0,0,50,10/0
+block_border_percentage_intrinsic_size dirs=rrr 0,0,0,10/1 0,0,0,10/1 0,0,0,10/0
+block_container_baseline_ignores_relative_offset dirs=rrrrr 0,0,200,100/2 100,0,100,50/1 70,7,30,30/1 0,0,30,20/0 90,10,10,10/0
+block_direction_rtl dirs=rrr 0,0,100,20/2 80,0,20,10/0 50,10,50,10/0
+block_display_none dirs=rrrr 0,0,50,20/3 0,0,50,10/0 0,0,0,0/0 0,10,50,10/0
+block_display_none_with_child dirs=rrrrr 0,0,100,100/3 0,0,100,10/0 0,0,0,0/1 0,0,0,0/0 0,10,100,10/0
+block_display_none_with_inset dirs=rrr 0,0,100,100/2 0,0,100,10/0 0,0,0,0/0
+block_display_none_with_margin dirs=rrr 0,0,100,100/2 0,0,0,0/0 0,0,100,10/0
+block_display_none_with_position_absolute dirs=rr 0,0,100,100/1 0,0,0,0/0
+block_flow_root_avoids_sibling_float dirs=rrrr 0,0,100,20/2 0,0,30,20/0 30,0,70,10/1 0,0,70,10/0
+block_flow_root_contains_float dirs=rr 0,0,100,30/1 0,0,20,30/0
+block_flow_root_margin_non_collapse dirs=rrrrr 0,0,200,120/2 100,20,100,10/1 60,0,40,10/0 100,60,100,60/1 60,20,40,10/0
+block_height_stretch dirs=rr 0,0,100,80/1 0,5,100,65/0
+block_height_stretch_margins_bfc_root dirs=rr 0,0,100,100/1 10,10,80,80/0
+block_height_stretch_margins_border dirs=rr 0,0,106,106/1 13,13,80,80/0
+block_height_stretch_margins_border_bottom_only dirs=rrr 0,0,100,115/1 0,10,100,105/1 10,0,80,90/0
+block_height_stretch_margins_flex_item_container dirs=rrr 0,0,100,100/1 0,0,100,100/1 10,10,80,80/0
+block_height_stretch_margins_float_child dirs=rrr 0,0,100,100/1 0,0,100,100/1 10,10,30,80/0
+block_height_stretch_margins_flow_root dirs=rrr 0,0,100,100/1 0,0,100,100/1 10,10,80,80/0
+block_height_stretch_margins_flow_root_child dirs=rrr 0,0,100,110/1 0,10,100,100/1 10,0,80,100/0
+block_height_stretch_margins_next_to_float dirs=rrrr 0,0,100,150/1 0,50,100,100/2 0,0,30,30/0 4,0,96,100/0
+block_height_stretch_margins_next_to_float_clear dirs=rrrr 0,0,100,100/1 0,0,100,100/2 0,0,30,30/0 4,30,96,100/0
+block_height_stretch_margins_next_to_float_flow_root dirs=rrrr 0,0,100,100/1 0,0,100,100/2 0,0,30,30/0 4,30,96,100/0
+block_height_stretch_margins_no_border dirs=rrr 0,0,100,110/1 0,10,100,100/1 10,0,80,100/0
+block_height_stretch_margins_overflow_hidden dirs=rrr 0,0,100,100/1 0,0,100,100/1 10,10,80,80/0
+block_height_stretch_margins_padding_top_only dirs=rrr 0,0,100,105/1 0,0,100,105/1 10,15,80,90/0
+block_height_stretch_margins_siblings dirs=rrrrrrr 0,0,100,100/1 0,0,100,100/5 0,0,100,0/0 0,0,100,0/0 10,10,80,100/0 0,120,100,0/0 0,120,100,0/0
+block_inset_direction_rtl dirs=rrr 0,0,100,100/2 70,0,40,20/0 50,20,40,20/0
+block_inset_fixed dirs=rrrr 0,0,50,30/3 2,4,50,10/0 -6,2,50,10/0 -6,24,50,10/0
+block_inset_percentage dirs=rrrr 0,0,50,30/3 1,0,50,10/0 -3,10,50,10/0 -3,20,50,10/0
+block_intrinsic_width dirs=rrr 0,0,50,20/2 0,0,50,10/0 0,10,50,10/0
+block_item_max_width dirs=rrr 0,0,200,200/2 100,0,100,50/0 0,50,200,50/0
+block_item_min_width_overrides_max_width dirs=rr 0,0,100,100/1 -100,0,200,50/0
+block_item_text_align_center dirs=rrr 0,0,200,200/2 50,0,100,50/0 0,50,200,50/0
+block_item_text_align_left dirs=rrr 0,0,200,200/2 0,0,100,50/0 0,50,200,50/0
+block_item_text_align_right dirs=rrr 0,0,200,200/2 100,0,100,50/0 0,50,200,50/0
+block_justify_items_end dirs=rrrr 0,0,200,100/3 0,0,50,20/0 75,20,50,20/0 0,40,50,20/0
+block_justify_self_auto_margins_precedence dirs=rrrr 0,0,200,100/3 0,0,50,20/0 150,20,50,20/0 75,40,50,20/0
+block_justify_self_center dirs=rrrr 0,0,200,100/3 75,0,50,20/0 0,20,50,20/0 150,40,50,20/0
+block_justify_self_fit_content_width dirs=rrrrrrr 0,0,200,100/3 70,0,60,20/1 0,0,60,20/0 0,20,70,30/1 5,5,60,10/0 0,50,200,20/1 140,0,60,20/0
+block_justify_self_safe_center_overflow dirs=rrrrr 0,0,100,100/4 -50,0,150,20/0 -25,20,150,20/0 -50,40,150,20/0 0,60,150,20/0
+block_justify_self_self_end dirs=rrr 0,0,200,100/2 0,0,50,20/0 150,20,50,20/0
+block_justify_self_text_align_precedence dirs=rrrr 0,0,200,100/3 150,0,50,20/0 75,20,50,20/0 150,40,50,20/0
+block_justify_self_with_margins dirs=rrrr 0,0,200,100/3 65,0,50,20/0 0,20,50,20/0 150,40,50,20/0
+block_margin_auto_bottom_and_top dirs=rrr 0,0,200,200/2 150,0,50,50/0 150,50,50,50/0
+block_margin_auto_bottom dirs=rrr 0,0,200,200/2 150,0,50,50/0 150,50,50,50/0
+block_margin_auto_left_and_right dirs=rrr 0,0,200,200/2 75,0,50,50/0 150,50,50,50/0
+block_margin_auto_left_and_right_with_auto_width dirs=rr 0,0,200,200/1 50,0,100,50/0
+block_margin_auto_left dirs=rrr 0,0,200,200/2 150,0,50,50/0 150,50,50,50/0
+block_margin_auto_left_child_bigger_than_parent dirs=rr 0,0,52,52/1 -20,0,72,72/0
+block_margin_auto_left_fix_right_child_bigger_than_parent dirs=rr 0,0,52,52/1 -30,0,72,72/0
+block_margin_auto_left_right_child_bigger_than_parent dirs=rr 0,0,52,52/1 -20,0,72,72/0
+block_margin_auto_multiple_children dirs=rrrr 0,0,200,200/3 0,0,100,50/0 0,50,50,50/0 150,100,50,50/0
+block_margin_auto_right dirs=rrr 0,0,200,200/2 0,0,50,50/0 150,50,50,50/0
+block_margin_auto_rtl dirs=rrrr 0,0,100,30/3 80,0,20,10/0 0,10,20,10/0 40,20,20,10/0
+block_margin_auto_top dirs=rrr 0,0,200,200/2 150,0,50,50/0 150,50,50,50/0
+block_margin_x_exceeds_container_width dirs=rrrr 0,0,20,20/2 10,0,0,10/0 10,10,0,10/1 0,0,0,10/0
+block_margin_x_fixed_auto_bottom dirs=rrr 0,0,50,20/2 30,0,20,10/0 0,10,50,10/0
+block_margin_x_fixed_auto_left_and_right dirs=rrr 0,0,50,20/2 15,0,20,10/0 0,10,50,10/0
+block_margin_x_fixed_auto_left dirs=rrr 0,0,50,20/2 30,0,20,10/0 0,10,50,10/0
+block_margin_x_fixed_auto_right dirs=rrr 0,0,50,20/2 0,0,20,10/0 0,10,50,10/0
+block_margin_x_fixed_auto_top dirs=rrr 0,0,50,20/2 30,0,20,10/0 0,10,50,10/0
+block_margin_x_fixed_size_negative dirs=rrr 0,0,50,20/2 -10,0,65,10/0 0,10,50,10/0
+block_margin_x_fixed_size_positive dirs=rrr 0,0,50,20/2 10,0,35,10/0 0,10,50,10/0
+block_margin_x_intrinsic_size_negative dirs=rrr 0,0,0,20/2 -10,0,15,10/0 0,10,0,10/0
+block_margin_x_intrinsic_size_positive dirs=rrr 0,0,15,20/2 10,0,0,10/0 0,10,15,10/0
+block_margin_x_percentage_fixed_size_negative dirs=rrr 0,0,50,20/2 -10,0,65,10/0 0,10,50,10/0
+block_margin_x_percentage_fixed_size_positive dirs=rrr 0,0,50,20/2 10,0,35,10/0 0,10,50,10/0
+block_margin_x_percentage_intrinsic_size_other_negative dirs=rrr 0,0,100,20/2 -20,0,130,10/0 0,10,100,10/0
+block_margin_x_percentage_intrinsic_size_other_positive dirs=rrr 0,0,100,20/2 20,0,70,10/0 0,10,100,10/0
+block_margin_x_percentage_intrinsic_size_self_negative dirs=rr 0,0,100,10/1 10,0,100,10/0
+block_margin_x_percentage_intrinsic_size_self_positive dirs=rr 0,0,100,10/1 -10,0,100,10/0
+block_margin_y_collapse_complex dirs=rrrrrrrr 0,0,50,0/4 0,-10,50,10/0 0,-10,50,10/3 50,-5,0,10/0 50,7,0,10/0 50,-6,0,10/0 0,-10,50,10/0 0,-10,50,10/0
+block_margin_y_collapse_through_blocked_by_aspect_ratio dirs=rrrr 0,0,50,65/3 0,0,50,10/0 0,20,50,25/0 0,55,50,10/0
+block_margin_y_collapse_through_blocked_by_border_bottom dirs=rrrr 0,0,50,30/3 0,0,50,10/0 0,20,50,0/0 0,20,50,10/0
+block_margin_y_collapse_through_blocked_by_border_top dirs=rrrr 0,0,50,30/3 0,0,50,10/0 0,20,50,0/0 0,20,50,10/0
+block_margin_y_collapse_through_blocked_by_height dirs=rrrr 0,0,50,41/3 0,0,50,10/0 0,20,50,1/0 0,31,50,10/0
+block_margin_y_collapse_through_blocked_by_line_box dirs=rrrr 0,0,50,50/3 0,0,50,10/0 0,20,50,10/0 0,40,50,10/0
+block_margin_y_collapse_through_blocked_by_line_box_with_height_zero dirs=rrrr 0,0,50,40/3 0,0,50,10/0 0,20,50,0/0 0,30,50,10/0
+block_margin_y_collapse_through_blocked_by_line_box_with_max_height_zero dirs=rrrr 0,0,50,40/3 0,0,50,10/0 0,20,50,0/0 0,30,50,10/0
+block_margin_y_collapse_through_blocked_by_min_height dirs=rrrr 0,0,50,41/3 0,0,50,10/0 0,20,50,1/0 0,31,50,10/0
+block_margin_y_collapse_through_blocked_by_overflow_x_hidden dirs=rrrr 0,0,50,40/3 0,0,50,10/0 0,20,50,0/0 0,30,50,10/0
+block_margin_y_collapse_through_blocked_by_overflow_x_scroll dirs=rrrr 0,0,50,55/3 0,0,50,10/0 0,20,50,15/0 0,45,50,10/0
+block_margin_y_collapse_through_blocked_by_overflow_y_hidden dirs=rrrr 0,0,50,40/3 0,0,50,10/0 0,20,50,0/0 0,30,50,10/0
+block_margin_y_collapse_through_blocked_by_overflow_y_scroll dirs=rrrr 0,0,50,40/3 0,0,50,10/0 0,20,50,0/0 0,30,50,10/0
+block_margin_y_collapse_through_blocked_by_padding_bottom dirs=rrrr 0,0,50,41/3 0,0,50,10/0 0,20,50,1/0 0,31,50,10/0
+block_margin_y_collapse_through_blocked_by_padding_top dirs=rrrr 0,0,50,41/3 0,0,50,10/0 0,20,50,1/0 0,31,50,10/0
+block_margin_y_collapse_through_blocked_by_percentage_height dirs=rrrrr 0,0,50,100/3 0,0,50,10/0 0,20,50,10/1 0,0,50,0/0 0,40,50,10/0
+block_margin_y_collapse_through_child_blocked_by_parent_min_height dirs=rrrr 0,0,50,60/2 0,20,50,30/1 0,0,50,0/0 0,50,50,10/0
+block_margin_y_collapse_through_height_clamped_by_max_height dirs=rrrrr 0,0,50,30/3 0,0,50,10/0 0,20,50,0/1 0,0,50,0/0 0,20,50,10/0
+block_margin_y_collapse_through_negative dirs=rrrr 0,0,50,13/3 0,0,50,10/0 0,3,50,0/0 0,3,50,10/0
+block_margin_y_collapse_through_percentage_min_height_indefinite_parent dirs=rrrrr 0,0,50,30/3 0,0,50,10/0 0,20,50,0/1 0,0,50,0/0 0,20,50,10/0
+block_margin_y_collapse_through_positive_and_negative dirs=rrrr 0,0,50,17/3 0,0,50,10/0 0,5,50,0/0 0,7,50,10/0
+block_margin_y_collapse_through_positive dirs=rrrr 0,0,50,30/3 0,0,50,10/0 0,20,50,0/0 0,20,50,10/0
+block_margin_y_collapse_through_with_absolute_child dirs=rrrrr 0,0,50,30/3 0,0,50,10/0 0,20,50,0/1 30,0,20,10/0 0,20,50,10/0
+block_margin_y_first_child_collapse_blocked_by_border_top dirs=rrrr 0,0,50,20/1 0,10,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_blocked_by_overflow_x_hidden dirs=rrrr 0,0,50,30/1 0,10,50,20/1 0,10,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_blocked_by_overflow_x_scroll dirs=rrrr 0,0,50,45/1 0,10,50,35/1 0,10,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_blocked_by_overflow_y_hidden dirs=rrrr 0,0,50,30/1 0,10,50,20/1 0,10,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_blocked_by_overflow_y_scroll dirs=rrrr 0,0,50,30/1 0,10,50,20/1 15,10,35,10/1 0,0,35,10/0
+block_margin_y_first_child_collapse_blocked_by_padding_top dirs=rrrr 0,0,50,31/1 0,10,50,21/1 0,11,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_negative_equal dirs=rrrr 0,0,50,0/1 0,-10,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_negative_parent_larger dirs=rrrr 0,0,50,0/1 0,-10,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_negative_parent_smaller dirs=rrrr 0,0,50,0/1 0,-10,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_not_blocked_by_border_bottom dirs=rrrr 0,0,50,20/1 0,10,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_not_blocked_by_padding_bottom dirs=rrrr 0,0,50,21/1 0,10,50,11/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_positive_and_negative dirs=rrrrrrrrrr 0,0,50,30/3 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0 0,5,50,10/1 0,0,50,10/1 0,0,50,10/0 0,20,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_positive_equal dirs=rrrr 0,0,50,20/1 0,10,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_positive_parent_larger dirs=rrrr 0,0,50,20/1 0,10,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_positive_parent_smaller dirs=rrrr 0,0,50,20/1 0,10,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_first_child_collapse_through_with_border_bottom dirs=rrr 0,0,50,20/1 0,10,50,10/1 0,0,50,0/0
+block_margin_y_first_granchild_collapse_positive_and_negative dirs=rrrrrrrrrrrrr 0,0,50,30/3 0,0,50,10/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0 0,5,50,10/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0 0,20,50,10/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_first_granchild_collapse_positive_equal dirs=rrrrr 0,0,50,20/1 0,10,50,10/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_blocked_by_border_bottom dirs=rrrr 0,0,50,20/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_blocked_by_min_height dirs=rrrr 0,0,50,60/2 0,0,50,40/1 0,0,50,10/0 0,50,50,10/0
+block_margin_y_last_child_collapse_blocked_by_overflow_x_hidden dirs=rrrr 0,0,50,30/1 0,0,50,20/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_blocked_by_overflow_x_scroll dirs=rrrr 0,0,50,45/1 0,0,50,35/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_blocked_by_overflow_y_hidden dirs=rrrr 0,0,50,30/1 0,0,50,20/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_blocked_by_overflow_y_scroll dirs=rrrr 0,0,50,30/1 0,0,50,20/1 15,0,35,10/1 0,0,35,10/0
+block_margin_y_last_child_collapse_blocked_by_padding_bottom dirs=rrrr 0,0,50,31/1 0,0,50,21/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_negative_equal dirs=rrrr 0,0,50,0/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_negative_parent_larger dirs=rrrr 0,0,50,0/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_negative_parent_smaller dirs=rrrr 0,0,50,0/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_not_blocked_by_border_top dirs=rrrr 0,0,50,20/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_not_blocked_by_padding_top dirs=rrrr 0,0,50,21/1 0,0,50,11/1 0,1,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_not_blocked_by_smaller_min_height dirs=rrrr 0,0,50,60/2 0,0,50,20/1 0,0,50,20/0 0,50,50,10/0
+block_margin_y_last_child_collapse_positive_and_negative dirs=rrrrrrrrrr 0,0,50,30/3 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0 0,10,50,10/1 0,0,50,10/1 0,0,50,10/0 0,15,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_positive_equal dirs=rrrr 0,0,50,20/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_positive_parent_larger dirs=rrrr 0,0,50,20/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_child_collapse_positive_parent_smaller dirs=rrrr 0,0,50,20/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_last_granchild_collapse_positive_equal dirs=rrrrr 0,0,50,20/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/1 0,0,50,10/0
+block_margin_y_sibling_collapse_negative dirs=rrrrr 0,0,50,0/4 0,-10,50,10/0 0,-10,50,10/0 0,-10,50,10/0 0,-10,50,10/0
+block_margin_y_sibling_collapse_negative_percentage dirs=rrrrr 0,0,50,15/4 0,-5,50,10/0 0,0,50,10/0 0,5,50,10/0 0,10,50,10/0
+block_margin_y_sibling_collapse_positive_and_negative dirs=rrrrrrrr 0,0,50,90/7 0,10,50,10/0 0,20,50,10/0 0,35,50,10/0 0,40,50,10/0 0,50,50,10/0 0,55,50,10/0 0,70,50,10/0
+block_margin_y_sibling_collapse_positive_and_negative_percentage dirs=rrrrrrrr 0,0,50,80/7 0,5,50,10/0 0,15,50,10/0 0,28,50,10/0 0,35,50,10/0 0,45,50,10/0 0,53,50,10/0 0,65,50,10/0
+block_margin_y_sibling_collapse_positive dirs=rrrrr 0,0,50,90/4 0,10,50,10/0 0,30,50,10/0 0,50,50,10/0 0,70,50,10/0
+block_margin_y_sibling_collapse_positive_percentage dirs=rrrrr 0,0,50,65/4 0,5,50,10/0 0,20,50,10/0 0,35,50,10/0 0,50,50,10/0
+block_margin_y_simple_negative dirs=rrr 0,0,50,0/2 0,-10,50,10/0 0,-10,50,10/0
+block_margin_y_simple_negative_percentage_other dirs=rrr 0,0,50,10/2 0,-5,50,10/0 0,0,50,10/0
+block_margin_y_simple_negative_percentage_self dirs=rrr 0,0,50,10/2 0,-5,50,10/0 0,0,50,10/0
+block_margin_y_simple_positive dirs=rrr 0,0,50,40/2 0,10,50,10/0 0,30,50,10/0
+block_margin_y_simple_positive_percentage_other dirs=rrr 0,0,50,30/2 0,5,50,10/0 0,20,50,10/0
+block_margin_y_simple_positive_percentage_self dirs=rrr 0,0,50,30/2 0,5,50,10/0 0,20,50,10/0
+block_margin_y_total_collapse dirs=rrrrr 0,0,50,30/1 0,10,50,10/3 0,0,50,10/0 0,20,50,0/0 0,20,50,10/0
+block_margin_y_total_collapse_complex dirs=rrrrrrrr 0,0,50,0/4 0,-10,50,10/0 0,-10,50,10/3 50,-5,0,10/0 50,7,0,10/0 50,-6,0,10/0 0,-10,50,10/0 0,-10,50,10/0
+block_nested_direction_rtl dirs=rrr 0,0,200,20/1 100,0,100,20/1 50,0,50,20/0
+block_overflow_scrollbars_overridden_by_available_space dirs=rrr 0,0,2,4/1 0,0,2,15/1 2,0,0,0/0
+block_overflow_scrollbars_overridden_by_max_size dirs=rr 0,0,2,4/1 2,0,0,0/0
+block_overflow_scrollbars_overridden_by_size dirs=rr 0,0,2,4/1 2,0,0,0/0
+block_overflow_scrollbars_take_up_space_both_axis dirs=rr 0,0,50,50/1 15,0,35,35/0
+block_overflow_scrollbars_take_up_space_cross_axis dirs=rr 0,0,50,50/1 15,0,35,50/0
+block_overflow_scrollbars_take_up_space_main_axis dirs=rr 0,0,50,50/1 0,0,50,35/0
+block_overflow_scroll_container_padding dirs=rr 0,0,320,240/1 210,20,100,1000/0
+block_overflow_scroll_direction_rtl dirs=rr 0,0,200,200/1 150,0,50,20/0
+block_overflow_start_edge_absolute_child dirs=rrr 0,0,100,100/1 60,0,40,20/1 -40,0,80,40/0
+block_padding_border_fixed_size dirs=rrr 0,0,72,64/2 15,3,50,10/0 15,13,50,10/0
+block_padding_border_intrinsic_size dirs=rrr 0,0,72,34/2 15,3,50,10/0 15,13,50,10/0
+block_padding_border_overrides_max_size dirs=rrr 0,0,22,14/1 0,0,22,14/1 15,3,0,0/0
+block_padding_border_overrides_min_size dirs=rrr 0,0,22,14/1 0,0,22,14/1 15,3,0,0/0
+block_padding_border_overrides_size dirs=rrr 0,0,34,26/1 0,0,34,26/1 15,3,12,0/0
+block_padding_border_percentage_fixed_size dirs=rrr 0,0,50,50/1 0,0,50,12/1 2,1,47,10/0
+block_padding_border_percentage_intrinsic_size dirs=rrr 0,0,0,10/1 0,0,0,10/1 0,0,0,10/0
+block_padding_exceeds_container_width dirs=rrr 0,0,40,20/2 20,0,0,10/0 20,10,0,10/0
+block_padding_fixed_size dirs=rrr 0,0,62,58/2 8,2,50,10/0 8,12,50,10/0
+block_padding_intrinsic_size dirs=rrr 0,0,62,28/2 8,2,50,10/0 8,12,50,10/0
+block_padding_percentage_fixed_size dirs=rrr 0,0,50,50/1 0,0,50,12/1 2,1,47,10/0
+block_padding_percentage_intrinsic_size dirs=rrr 0,0,0,10/1 0,0,0,10/1 0,0,0,10/0
+block_padding_percentage_nonstretch_width dirs=rrr 0,0,40,18/1 -68,0,108,18/1 4,4,100,10/0
+block_padding_percentage_vertical_indefinite_container_height dirs=rrr 0,0,100,50/1 0,0,100,50/1 15,10,80,10/0
+block_padding_rtl dirs=rr 0,0,150,10/1 95,0,20,10/0
+block_percentage_height_with_min_height_parent dirs=rrr 0,0,100,80/1 0,0,100,20/1 80,0,20,20/0
+block_relative_inset_percentage_auto_height dirs=rr 0,0,100,20/1 80,0,20,20/0
+block_relative_inset_percentage_definite_height dirs=rr 0,0,100,200/1 90,100,20,20/0
+block_root_absolute_inset_all dirs=rr 50,20,320,240/1 0,0,320,10/0
+block_root_absolute_inset_left_top dirs=rr 30,30,110,60/1 5,5,100,10/0
+block_root_absolute_inset_right_bottom dirs=rr 250,225,100,50/1 0,0,100,10/0
+block_root_absolute_shrink_to_fit dirs=rr 330,0,70,20/1 5,5,60,10/0
+block_root_relative_inset dirs=rrr 305,-5,110,60/2 5,5,100,10/0 85,25,20,20/0
+block_root_shrink_to_fit_excludes_margin dirs=rr 20,0,80,30/1 0,0,80,30/0
+block_scrollbar_rtl dirs=rr 0,0,100,100/1 15,0,85,200/0
+block_text_align_center_rtl dirs=rr 0,0,200,50/1 50,0,100,50/0
+block_width_keywords dirs=rrrrr 0,0,120,50/4 0,0,120,10/0 80,10,40,10/0 100,20,20,20/0 80,40,40,10/0

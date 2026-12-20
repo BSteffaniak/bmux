@@ -1297,10 +1297,21 @@ pub fn layout_inline_content(
                     }
                     let id = prepared.items[*item].box_id;
                     let static_pos = Point::new(cb.x + line_x0 + *x + shifts[pi], line_top);
+                    // In rtl lines the hypothetical box ends at the static position.
+                    let rtl = e
+                        .tree
+                        .get(id)
+                        .parent
+                        .is_some_and(|p| e.tree.get(p).style.is_rtl());
                     out.hoisted.push(Hoisted {
                         id,
                         static_pos,
-                        align: None,
+                        align: Some(super::StaticAlign {
+                            area: Size::ZERO,
+                            x: f32::from(u8::from(rtl)),
+                            y: 0.0,
+                            fallback: None,
+                        }),
                     });
                 }
             }

@@ -171,7 +171,7 @@ impl Variant {
     }
 }
 
-fn css_for(node: &XmlNode, root: bool, variant: Variant) -> String {
+fn css_for(node: &XmlNode, root: bool, variant: Variant, dir: Option<u8>) -> String {
     let mut css = String::from(BASE);
     if variant.content_box() {
         css.push_str("box-sizing:content-box;");
@@ -194,9 +194,11 @@ fn css_for(node: &XmlNode, root: bool, variant: Variant) -> String {
         if root && property == "position" {
             continue;
         }
-        let value = match (property.as_str(), value.as_str(), variant.rtl()) {
-            ("direction", "ltr", true) => "rtl",
-            ("direction", "rtl", true) => "ltr",
+        let value = match (property.as_str(), value.as_str(), variant.rtl(), dir) {
+            ("direction", _, _, Some(b'r')) => "rtl",
+            ("direction", _, _, Some(b'l')) => "ltr",
+            ("direction", "ltr", true, None) => "rtl",
+            ("direction", "rtl", true, None) => "ltr",
             _ => value.as_str(),
         };
         let _ = write!(css, "{property}:{value};");
@@ -205,14 +207,26 @@ fn css_for(node: &XmlNode, root: bool, variant: Variant) -> String {
     css
 }
 
+/// How fixture inputs are built for a variant.
+#[derive(Debug, Clone, Copy)]
+struct Build<'a> {
+    variant: Variant,
+    /// Per-node `direction` values (`l` / `r`, `-` for none) in pre-order.
+    dirs: Option<&'a [u8]>,
+}
+
 fn build(
     node: &XmlNode,
     parent: Option<(NodeKey, &ComputedValues)>,
-    variant: Variant,
+    how: Build<'_>,
     tree: &mut SimpleTree,
     keys: &mut Vec<NodeKey>,
 ) {
-    let css = css_for(node, parent.is_none(), variant);
+    let dir = how
+        .dirs
+        .and_then(|d| d.get(keys.len()).copied())
+        .filter(|&c| c != b'-');
+    let css = css_for(node, parent.is_none(), how.variant, dir);
     let style = style_from_css(parent.map(|(_, s)| s), &css);
     let key = tree.element(parent.map(|(k, _)| k), style.clone());
     keys.push(key);
@@ -223,7 +237,7 @@ fn build(
         }
     }
     for child in &node.children {
-        build(child, Some((key, &style)), variant, tree, keys);
+        build(child, Some((key, &style)), how, tree, keys);
     }
 }
 
@@ -235,6 +249,18 @@ fn space(value: Option<&str>) -> AvailableSpace {
             .map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
         Some("min-content") => AvailableSpace::MinContent,
         _ => AvailableSpace::MaxContent,
+    }
+}
+
+/// The `direction` attribute of every input node in pre-order.
+fn input_directions(node: &XmlNode, out: &mut Vec<u8>) {
+    out.push(match node.attr("direction") {
+        Some("rtl") => b'r',
+        Some("ltr") => b'l',
+        _ => b'-',
+    });
+    for child in &node.children {
+        input_directions(child, out);
     }
 }
 
@@ -254,6 +280,8 @@ type Expected = (f32, f32, f32, f32);
 struct Expectations {
     rects: Vec<Expected>,
     children: Vec<usize>,
+    /// Input `direction` values per node for variants that do not simply swap them.
+    dirs: Option<Vec<u8>>,
 }
 
 fn expectations_from_xml(node: &XmlNode, out: &mut Expectations) {
@@ -270,6 +298,10 @@ fn expectations_from_xml(node: &XmlNode, out: &mut Expectations) {
 fn expectations_from_line(fields: &str) -> Expectations {
     let mut out = Expectations::default();
     for item in fields.split_whitespace() {
+        if let Some(dirs) = item.strip_prefix("dirs=") {
+            out.dirs = Some(dirs.as_bytes().to_vec());
+            continue;
+        }
         let (rect, children) = item.split_once('/').unwrap_or((item, "0"));
         let mut nums = rect.split(',').map(|v| v.parse().unwrap_or(0.0));
         let mut next = || nums.next().unwrap_or(0.0);
@@ -281,6 +313,9 @@ fn expectations_from_line(fields: &str) -> Expectations {
 
 fn compact_line(exp: &Expectations) -> String {
     let mut line = String::new();
+    if let Some(dirs) = &exp.dirs {
+        let _ = write!(line, " dirs={}", String::from_utf8_lossy(dirs));
+    }
     for (rect, children) in exp.rects.iter().zip(&exp.children) {
         let _ = write!(
             line,
@@ -357,7 +392,11 @@ fn run(test: &XmlNode, variant: Variant, exp: &Expectations) -> Vec<String> {
     let scrollbar = test_scrollbar(input);
     let mut tree = SimpleTree::new();
     let mut keys = Vec::new();
-    build(input, None, variant, &mut tree, &mut keys);
+    let how = Build {
+        variant,
+        dirs: exp.dirs.as_deref(),
+    };
+    build(input, None, how, &mut tree, &mut keys);
     let viewport = test.child("viewport");
     let viewport = Size::new(
         space(viewport.and_then(|v| v.attr("width"))),
@@ -595,6 +634,15 @@ fn generate_variant_expectations() {
                     };
                     let mut exp = Expectations::default();
                     expectations_from_xml(node, &mut exp);
+                    if let Some(input) = parsed
+                        .first()
+                        .and_then(|t| t.child("input"))
+                        .and_then(|i| i.children.first())
+                    {
+                        let mut dirs = Vec::new();
+                        input_directions(input, &mut dirs);
+                        exp.dirs = Some(dirs);
+                    }
                     let _ = writeln!(out, "{base}{}", compact_line(&exp));
                 }
             }
