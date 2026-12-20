@@ -20,3 +20,6 @@ bundled-ghostty-fonts = ["bundled-nerd-fonts"]
 bundled-nerd-fonts    = ["bundled-fonts"]
 default               = []
 fail-on-warnings      = []
+
+[[example]]
+name = "font_info"

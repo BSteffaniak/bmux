@@ -1,3 +1,28 @@
+//! Owned font handling for BMUX: bundled font presets, OpenType / TrueType parsing
+//! (TrueType and CFF / CFF2 outlines, variations, colour glyph tables), an OpenType
+//! shaper, an anti-aliased glyph rasterizer, WOFF / WOFF2 decoding and system font
+//! discovery with CSS font matching.
+//!
+//! Everything below is pure Rust with no third-party dependencies; see the README for the
+//! supported tables and known gaps.
+
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+pub mod face;
+pub mod outline;
+pub mod raster;
+pub mod reader;
+pub mod sfnt;
+pub mod tables;
+
+pub use face::{Face, FontMetrics, OutlineFormat};
+pub use outline::{OutlineSink, Path, PathCommand, Point, Transform};
+pub use raster::{FillRule, Mask};
+pub use reader::Tag;
+pub use sfnt::{FontError, FontRef, face_count};
+
 /// Font shared by Mermaid measurement and SVG painting. Deliberately regular:
 /// the guest measures advances without style-dependent font selection.
 pub const DIAGRAM_FONT_FAMILY: &str = "BMUX Diagram";
@@ -26,6 +51,7 @@ pub struct EmbeddedFont {
     pub data: &'static [u8],
 }
 
+#[must_use]
 pub fn default_families_for_preset(preset: FontPreset) -> Vec<String> {
     match preset {
         FontPreset::GhosttyNerd => vec![
@@ -66,7 +92,8 @@ pub fn load_preset_fonts_for_ab_glyph(preset: FontPreset) -> Vec<FontArc> {
         .collect()
 }
 
-pub fn bundled_fonts_for_preset(preset: FontPreset) -> &'static [EmbeddedFont] {
+#[must_use]
+pub const fn bundled_fonts_for_preset(preset: FontPreset) -> &'static [EmbeddedFont] {
     match preset {
         FontPreset::GhosttyNerd => nerd_jetbrains_fonts(),
         FontPreset::SystemMonospace => &[],
@@ -100,6 +127,6 @@ fn nerd_jetbrains_fonts() -> &'static [EmbeddedFont] {
 }
 
 #[cfg(not(feature = "bundled-nerd-fonts"))]
-fn nerd_jetbrains_fonts() -> &'static [EmbeddedFont] {
+const fn nerd_jetbrains_fonts() -> &'static [EmbeddedFont] {
     &[]
 }
