@@ -65,8 +65,8 @@ arrange's refined stages (network simplex, barycenter with transposition, Brande
 styles, classes and the theme (with card interiors showing labels, members and fields),
 connectors inked from `linkStyle` or the theme, and zones for groups;
 `MermaidPlane::set_folded` folds groups and re-arranges close to the previous arrangement.
-Planes keep groups in the graph's flow (`ArrangeOptions::plane()` turns
-`group_directions` off), since a plane draws every connector in one flow.
+Planes draw all four directions (`LR`, `RL`, `TB`, `BT`), and a group with its own
+`direction` keeps it: its zone and the connectors inside it are drawn in that flow.
 
 ### One layered layout
 

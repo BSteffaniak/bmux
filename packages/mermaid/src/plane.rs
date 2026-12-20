@@ -397,4 +397,88 @@ mod tests {
         let parsed = crate::parse("pie\n  \"a\" : 1").unwrap();
         assert!(MermaidPlane::from_parsed(&parsed).is_none());
     }
+
+    const ARROWS: [char; 4] = ['⠗', '⡤', '⠺', '⠓'];
+
+    /// `text`'s arrowheads: how many of each of [`ARROWS`].
+    fn arrowheads(text: &str) -> [usize; 4] {
+        ARROWS.map(|arrow| text.matches(arrow).count())
+    }
+
+    #[test]
+    fn bottom_to_top_and_right_to_left_flowcharts_point_arrowheads_against_the_axis() {
+        use bmux_tui_components::plane::ConnectorFlow;
+        for (source, flow, counts) in [
+            (
+                "flowchart BT\n  a[Alpha] --> b[Beta]\n  b --> c[Gamma]",
+                ConnectorFlow::BottomToTop,
+                [0, 0, 0, 2],
+            ),
+            (
+                "flowchart RL\n  a[Alpha] --> b[Beta]\n  b --> c[Gamma]",
+                ConnectorFlow::RightToLeft,
+                [0, 0, 2, 0],
+            ),
+        ] {
+            let plane = MermaidPlane::from_parsed(&crate::parse(source).unwrap()).unwrap();
+            assert_eq!(plane.options().flow, flow);
+            let rect = |id: &str| {
+                plane
+                    .plane
+                    .index
+                    .rect(item_id(plane.graph.node_index(id).unwrap()))
+                    .unwrap()
+            };
+            let (a, c) = (rect("a"), rect("c"));
+            if flow == ConnectorFlow::BottomToTop {
+                assert!(c.bottom() <= a.y, "{a:?} {c:?}");
+            } else {
+                assert!(c.right() <= a.x, "{a:?} {c:?}");
+            }
+            let text = paint(&plane);
+            assert_eq!(arrowheads(&text), counts, "{source}\n{text}");
+            assert!(text.contains("Gam"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_subgraph_with_its_own_direction_draws_its_connectors_in_it() {
+        use bmux_tui_components::plane::ConnectorFlow;
+        let parsed = crate::parse(
+            "flowchart LR\n  subgraph s [Stage]\n    direction TB\n    a[Alpha] --> b[Beta]\n  end\n  c[Gamma] --> d[Delta]",
+        )
+        .unwrap();
+        let plane = MermaidPlane::from_parsed(&parsed).unwrap();
+        assert!(plane.options.group_directions);
+        assert_eq!(plane.options().flow, ConnectorFlow::LeftToRight);
+        let zones = plane.zones();
+        assert_eq!(zones.len(), 1);
+        assert_eq!(zones[0].flow, Some(ConnectorFlow::TopToBottom));
+        let node = |id: &str| item_id(plane.graph.node_index(id).unwrap());
+        let flows: Vec<_> = plane
+            .plane
+            .routes()
+            .iter()
+            .map(|route| (route.from, route.flow))
+            .collect();
+        assert!(flows.contains(&(node("a"), Some(ConnectorFlow::TopToBottom))));
+        assert!(flows.contains(&(node("c"), None)));
+        let connectors = plane.connectors();
+        assert!(
+            connectors
+                .iter()
+                .any(|c| c.flow == Some(ConnectorFlow::TopToBottom))
+        );
+        let (a, b) = (
+            plane.plane.index.rect(node("a")).unwrap(),
+            plane.plane.index.rect(node("b")).unwrap(),
+        );
+        assert!(
+            a.bottom() <= b.y,
+            "the group runs top to bottom: {a:?} {b:?}"
+        );
+        // One downward arrowhead inside the group, one rightward outside it.
+        let text = paint(&plane);
+        assert_eq!(arrowheads(&text), [1, 1, 0, 0], "{text}");
+    }
 }

@@ -43,8 +43,7 @@ pub struct ArrangeOptions {
     pub font_size: f64,
     /// Group ids to fold: each is drawn as one item standing for its members.
     pub folded: BTreeSet<String>,
-    /// Lay groups with their own direction out in it (arrange zone flows). Off for planes,
-    /// which draw every connector in the plane's one flow.
+    /// Lay groups with their own direction out in it (arrange zone flows).
     pub group_directions: bool,
 }
 
@@ -68,13 +67,12 @@ impl ArrangeOptions {
 
 impl ArrangeOptions {
     /// Options for `bmux_tui_components` planes: cell units with a row of padding, so a
-    /// one-line node is four rows tall, the smallest card that shows its label. Groups flow
-    /// with the graph (a plane draws every connector in one flow).
+    /// one-line node is four rows tall, the smallest card that shows its label. Groups with a
+    /// direction of their own keep it: the plane draws their connectors in that flow.
     #[must_use]
     pub fn plane() -> Self {
         Self {
             pad_y: 0.5,
-            group_directions: false,
             ..Self::cells()
         }
     }
@@ -366,8 +364,12 @@ mod tests {
             arranged.arrangement.zone_flows.get(&vec!["s".to_owned()]),
             Some(&Flow::TopToBottom)
         );
+        // Planes keep the group's direction too (they draw its connectors in it).
         let plane = arrange_graph(&g, &CellMeasurer, &ArrangeOptions::plane());
-        assert!(plane.arrangement.zone_flows.is_empty());
+        assert_eq!(
+            plane.arrangement.zone_flows.get(&vec!["s".to_owned()]),
+            Some(&Flow::TopToBottom)
+        );
     }
 
     #[test]
