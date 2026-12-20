@@ -287,7 +287,7 @@ pub fn detect(body: &str) -> ParseResult<(DiagramKind, Span)> {
         "pie" => DiagramKind::Pie,
         "mindmap" => DiagramKind::Mindmap,
         "timeline" => DiagramKind::Timeline,
-        "gitGraph" => DiagramKind::GitGraph,
+        "gitGraph" | "gitGraph:" => DiagramKind::GitGraph,
         "journey" => DiagramKind::Journey,
         "quadrantChart" => DiagramKind::Quadrant,
         "xychart-beta" | "xychart" => DiagramKind::XyChart,

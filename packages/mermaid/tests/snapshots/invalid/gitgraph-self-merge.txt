@@ -1,0 +1,3 @@
+line 3, column 9: cannot merge a branch into itself
+  |   merge main
+  |         ^^^^

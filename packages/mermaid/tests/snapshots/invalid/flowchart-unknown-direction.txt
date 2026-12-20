@@ -1,0 +1,4 @@
+line 1, column 11: unknown direction `XY`
+  | flowchart XY
+  |           ^^
+  = help: use TB, TD, BT, LR or RL

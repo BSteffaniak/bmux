@@ -440,7 +440,8 @@ impl Writer<'_> {
             return;
         }
         let colors = self.theme.role(edge.role);
-        let stroke = pick(&edge.style, "stroke", Some(colors.stroke));
+        let line_color = if matches!(edge.role, Role::Series(_)) { colors.fill.or(Some(colors.stroke)) } else { Some(colors.stroke) };
+        let stroke = pick(&edge.style, "stroke", line_color);
         let thick = edge.line == LineKind::Thick;
         let base_width = if thick { 3.5 } else { 1.5 };
         let width = stroke_width(&edge.style, base_width);

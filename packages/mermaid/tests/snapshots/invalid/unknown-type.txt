@@ -1,0 +1,4 @@
+line 1, column 1: unknown diagram type `mystery`
+  | mystery
+  | ^^^^^^^
+  = help: start with flowchart, graph, sequenceDiagram, classDiagram, stateDiagram-v2, erDiagram, gantt, pie, mindmap, timeline, gitGraph, journey, quadrantChart or xychart-beta

@@ -1,0 +1,4 @@
+line 3, column 3: a mindmap has exactly one root
+  |   another root
+  |   ^^^^^^^^^^^^
+  = help: indent this node under the root

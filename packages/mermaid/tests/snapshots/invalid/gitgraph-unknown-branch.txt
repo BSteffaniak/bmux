@@ -1,0 +1,4 @@
+line 3, column 12: branch `nope` does not exist
+  |   checkout nope
+  |            ^^^^
+  = help: create it first with `branch <name>`

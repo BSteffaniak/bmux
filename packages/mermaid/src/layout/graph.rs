@@ -503,7 +503,8 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
                     return None;
                 }
                 if let Some(top) = top_isolated(&cluster_chain[c]) {
-                    Some((layout_of_compound[top], true, Some(top)))
+                    // `via_inner` (the bool) is true only for clusters strictly inside `top`.
+                    Some((layout_of_compound[top], top != c, Some(top)))
                 } else {
                     representative(c, outgoing).map(|v| (v, true, Some(c)))
                 }
@@ -521,7 +522,11 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
             continue;
         };
         // Both ends inside the same isolated cluster: drawn by the recursion.
-        if from.2.is_some() && from.2 == to.2 && matches!(edge.from, Endpoint::Node(_)) && matches!(edge.to, Endpoint::Node(_)) {
+        let inner = |end: (usize, bool, Option<usize>), original: Endpoint| match original {
+            Endpoint::Node(_) => end.2.is_some(),
+            Endpoint::Cluster(_) => end.1,
+        };
+        if from.2.is_some() && from.2 == to.2 && from.0 == to.0 && inner(from, edge.from) && inner(to, edge.to) {
             edge_map.push(None);
             continue;
         }
@@ -623,7 +628,7 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
         let clip_for = |end: (usize, bool, Option<usize>), original: Endpoint| -> Clip {
             match (original, end.2) {
                 (Endpoint::Cluster(c), _) if cluster_rect[c].width > 0.0 => Clip::Box(cluster_rect[c]),
-                (_, Some(c)) if end.1 => Clip::Box(cluster_rect[c]),
+                (_, Some(c)) => Clip::Box(cluster_rect[c]),
                 (Endpoint::Node(i), _) => Clip::Shape(spec.nodes[i].shape, rect_of(end.0)),
                 _ => Clip::Box(rect_of(end.0)),
             }
@@ -792,12 +797,19 @@ fn allocate_ports(routes: &mut [Route], vertical: bool) {
             groups.entry((key(rect), side)).or_default().push((along, index, at_start));
         }
     }
+    let mut looped: std::collections::BTreeSet<(i64, i64, i64, i64)> = std::collections::BTreeSet::new();
+    for route in routes.iter() {
+        if route.4 {
+            looped.insert(key(route.2.rect()));
+        }
+    }
     for ((rect_key, side), mut requests) in groups {
         let rect = rects[&rect_key];
+        let reserve = if looped.contains(&rect_key) { 1.0 } else { 0.0 };
         requests.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
         let (lo, hi) = match side {
-            Side::Top | Side::Bottom => (rect.x + 1.0, rect.x + rect.width - 2.0),
-            Side::Left | Side::Right => (rect.y + 1.0, rect.y + rect.height - 2.0),
+            Side::Top | Side::Bottom => (rect.x + 1.0, rect.x + rect.width - 2.0 - reserve),
+            Side::Left | Side::Right => (rect.y + 1.0, rect.y + rect.height - 2.0 - reserve),
         };
         #[allow(clippy::cast_possible_truncation)] // Grid coordinates are small integers.
         let (lo, hi) = (lo as i64, (hi as i64).max(lo as i64));

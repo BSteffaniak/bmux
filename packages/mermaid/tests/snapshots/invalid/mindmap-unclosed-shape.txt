@@ -1,0 +1,4 @@
+line 2, column 3: node shape `((` is not closed
+  |   root((oops
+  |   ^^^^^^^^^^
+  = help: end the node with `))`

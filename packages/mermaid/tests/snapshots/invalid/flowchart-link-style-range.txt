@@ -1,0 +1,3 @@
+line 3, column 5: linkStyle index 3 is out of range (there are 1 links)
+  |     linkStyle 3 stroke:red
+  |     ^^^^^^^^^^^^^^^^^^^^^^

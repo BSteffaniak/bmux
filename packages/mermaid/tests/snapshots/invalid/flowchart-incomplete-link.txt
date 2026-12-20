@@ -1,0 +1,4 @@
+line 2, column 9: link text is not closed with `--...`
+  |     A -- B
+  |         ^^
+  = help: write links with text as A -- text --> B

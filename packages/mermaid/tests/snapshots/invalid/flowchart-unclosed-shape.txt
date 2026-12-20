@@ -1,0 +1,4 @@
+line 2, column 12: node shape `[` is not closed
+  |     A --> B[oops
+  |            ^
+  = help: close it with `]`

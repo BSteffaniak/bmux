@@ -234,6 +234,12 @@ impl Parser<'_> {
             let rest = self.rest_of_statement();
             let (ids, classes) = parse_class_assign(&rest).ok_or_else(|| ParseError::new(Span::new(start, self.cursor.pos), "expected `class <ids> <className>`"))?;
             for id in ids {
+                if let Some(&edge) = self.edge_ids.get(&id) {
+                    if classes.iter().any(|c| c == "animate") {
+                        self.chart.edges[edge].animate = true;
+                    }
+                    continue;
+                }
                 let index = self.node_index(&id, Span::new(start, self.cursor.pos));
                 self.chart.nodes[index].classes.extend(classes.iter().cloned());
             }

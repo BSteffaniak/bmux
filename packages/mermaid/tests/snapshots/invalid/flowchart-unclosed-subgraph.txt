@@ -1,0 +1,4 @@
+line 2, column 5: subgraph is not closed
+  |     subgraph one
+  |     ^^^^^^^^^^^^
+  = help: add `end` after the subgraph's statements

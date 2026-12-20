@@ -1,0 +1,2 @@
+line 1, column 1: diagram is empty
+  = help: start with a diagram type such as `flowchart TD`

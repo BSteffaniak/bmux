@@ -1,0 +1,4 @@
+line 1, column 1: front matter is not closed
+  | ---
+  | ^^^
+  = help: end the front matter with a line containing only ---

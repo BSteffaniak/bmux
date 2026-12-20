@@ -1,0 +1,4 @@
+line 2, column 13: unexpected `C`
+  |     A --> B C
+  |             ^
+  = help: each statement is a node, an edge chain, or a keyword such as subgraph / classDef / style

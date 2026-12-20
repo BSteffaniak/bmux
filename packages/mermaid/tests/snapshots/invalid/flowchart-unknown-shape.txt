@@ -1,0 +1,4 @@
+line 2, column 6: unknown shape `blob`
+  |     A@{ shape: blob }
+  |      ^^^^^^^^^^^^^^^^
+  = help: see the Mermaid docs for v11 shape names, such as rect, rounded, diam, cyl, hex

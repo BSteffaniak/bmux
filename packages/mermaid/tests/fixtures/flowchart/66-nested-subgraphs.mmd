@@ -1,0 +1,9 @@
+flowchart TB
+    subgraph outer [Outer]
+        subgraph inner [Inner]
+            x --> y
+        end
+        z --> x
+    end
+    start --> z
+    y --> finish
