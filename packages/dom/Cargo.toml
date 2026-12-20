@@ -1,0 +1,27 @@
+[package]
+authors     = { workspace = true }
+categories  = ["web-programming"]
+description = "Owned arena DOM for the BMUX web engine: nodes, mutation, events, shadow DOM, ranges"
+edition     = { workspace = true }
+keywords    = ["bmux", "dom", "html", "shadow-dom", "whatwg"]
+license     = { workspace = true }
+name        = "bmux_dom"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_css         = { workspace = true }
+bmux_html_parser = { workspace = true }
+
+[dev-dependencies]
+# The `bmux_html::Dom` seam adapter lives in the tests (bmux_html's native backend will
+# depend on bmux_dom, so bmux_dom cannot depend on bmux_html).
+bmux_html = { workspace = true }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_css/fail-on-warnings",
+    "bmux_html_parser/fail-on-warnings",
+]

@@ -1,0 +1,770 @@
+//! The bridge to `bmux_css`.
+//!
+//! [`ElementRef`] implements `selectors::Element` and
+//! `stylist::StyledElement`, element state flags are computed from attributes, form state and
+//! host-set user-action flags, and mutations queue [`Invalidation`]s that
+//! [`Dom::flush_invalidations`] turns into dirty bits and restyle hints with the stylist's
+//! invalidation maps.
+
+use std::sync::Arc;
+
+use bmux_css::properties::PropertyDeclarationBlock;
+use bmux_css::selectors::{Element, ElementState, QuirksMode as CssQuirks};
+use bmux_css::stylist::{RestyleHint, StyleMap, StyledElement, Stylist};
+
+use crate::dom::Dom;
+use crate::names;
+use crate::node::{Atom, NodeData, NodeFlags, NodeId, Ns, QuirksMode};
+
+/// A pending style invalidation recorded by a mutation of a connected node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Invalidation {
+    /// A subtree was inserted (it needs styling, and its parent's child list changed).
+    Inserted(NodeId),
+    /// A child was removed from this parent.
+    ChildrenChanged(NodeId),
+    /// A text node's data changed (`:empty` of its parent may change).
+    TextChanged(NodeId),
+    /// An attribute (by local name) changed.
+    Attribute(NodeId, Atom),
+    /// The id changed.
+    Id {
+        /// The element.
+        node: NodeId,
+        /// The old id.
+        old: Option<String>,
+        /// The new id.
+        new: Option<String>,
+    },
+    /// The class attribute changed.
+    Class {
+        /// The element.
+        node: NodeId,
+        /// The old value.
+        old: String,
+        /// The new value.
+        new: String,
+    },
+    /// State flags flipped.
+    State {
+        /// The element.
+        node: NodeId,
+        /// The flags that changed.
+        changed: ElementState,
+    },
+}
+
+/// The restyle hints a style engine derives from its selectors. `bmux_css::Stylist`
+/// implements it; [`ConservativeHints`] restyles everything a change could touch.
+pub trait InvalidationHints {
+    /// The hint for a class change.
+    fn hint_for_class_change(&self, old: &[&str], new: &[&str]) -> RestyleHint;
+    /// The hint for an id change.
+    fn hint_for_id(&self, id: &str) -> RestyleHint;
+    /// The hint for an attribute change.
+    fn hint_for_attribute(&self, local_name: &str) -> RestyleHint;
+    /// The hint for a state change.
+    fn hint_for_state(&self, changed: ElementState) -> RestyleHint;
+    /// The hint for the parent of a child list change.
+    fn hint_for_children_changed(&self) -> RestyleHint;
+}
+
+impl InvalidationHints for Stylist {
+    fn hint_for_class_change(&self, old: &[&str], new: &[&str]) -> RestyleHint {
+        Self::hint_for_class_change(self, old, new)
+    }
+
+    fn hint_for_id(&self, id: &str) -> RestyleHint {
+        Self::hint_for_id(self, id)
+    }
+
+    fn hint_for_attribute(&self, local_name: &str) -> RestyleHint {
+        Self::hint_for_attribute(self, local_name)
+    }
+
+    fn hint_for_state(&self, changed: ElementState) -> RestyleHint {
+        Self::hint_for_state(self, changed)
+    }
+
+    fn hint_for_children_changed(&self) -> RestyleHint {
+        Self::hint_for_children_changed(self)
+    }
+}
+
+/// Hints that assume every selector could depend on every change.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ConservativeHints;
+
+const ALL: RestyleHint =
+    RestyleHint(RestyleHint::SELF.0 | RestyleHint::DESCENDANTS.0 | RestyleHint::LATER_SIBLINGS.0);
+
+impl InvalidationHints for ConservativeHints {
+    fn hint_for_class_change(&self, _: &[&str], _: &[&str]) -> RestyleHint {
+        ALL
+    }
+
+    fn hint_for_id(&self, _: &str) -> RestyleHint {
+        ALL
+    }
+
+    fn hint_for_attribute(&self, _: &str) -> RestyleHint {
+        ALL
+    }
+
+    fn hint_for_state(&self, _: ElementState) -> RestyleHint {
+        ALL
+    }
+
+    fn hint_for_children_changed(&self) -> RestyleHint {
+        ALL
+    }
+}
+
+/// An element as `bmux_css` sees it.
+#[derive(Debug, Clone, Copy)]
+pub struct ElementRef<'a> {
+    dom: &'a Dom,
+    id: NodeId,
+}
+
+impl PartialEq for ElementRef<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl<'a> ElementRef<'a> {
+    /// The element `id` of `dom` (`None` when it is not a live element).
+    #[must_use]
+    pub fn new(dom: &'a Dom, id: NodeId) -> Option<Self> {
+        dom.get(id)?.is_element().then_some(Self { dom, id })
+    }
+
+    /// The node id.
+    #[must_use]
+    pub const fn id(&self) -> NodeId {
+        self.id
+    }
+
+    /// The DOM.
+    #[must_use]
+    pub const fn dom(&self) -> &'a Dom {
+        self.dom
+    }
+
+    fn wrap(&self, id: Option<NodeId>) -> Option<Self> {
+        let dom = self.dom;
+        id.map(|id| Self { dom, id })
+    }
+}
+
+impl Element for ElementRef<'_> {
+    fn parent_element(&self) -> Option<Self> {
+        self.wrap(self.dom.parent_element(self.id))
+    }
+
+    fn prev_sibling_element(&self) -> Option<Self> {
+        self.wrap(self.dom.previous_element_sibling(self.id))
+    }
+
+    fn next_sibling_element(&self) -> Option<Self> {
+        self.wrap(self.dom.next_element_sibling(self.id))
+    }
+
+    fn first_child_element(&self) -> Option<Self> {
+        self.wrap(self.dom.first_element_child(self.id))
+    }
+
+    fn local_name(&self) -> &str {
+        self.dom.local_name(self.id).unwrap_or("")
+    }
+
+    fn namespace(&self) -> &str {
+        self.dom
+            .element_data(self.id)
+            .map_or("", |d| d.name.ns.url(&self.dom.atoms))
+    }
+
+    fn id(&self) -> Option<&str> {
+        self.dom
+            .element_data(self.id)
+            .and_then(|d| d.id)
+            .map(|a| self.dom.atom(a))
+    }
+
+    fn has_class(&self, class: &str, case_sensitive: bool) -> bool {
+        let Some(data) = self.dom.element_data(self.id) else {
+            return false;
+        };
+        if case_sensitive {
+            return self
+                .dom
+                .lookup_atom(class)
+                .is_some_and(|atom| data.classes.contains(&atom));
+        }
+        data.classes
+            .iter()
+            .any(|&c| self.dom.atom(c).eq_ignore_ascii_case(class))
+    }
+
+    fn for_each_class(&self, f: &mut dyn FnMut(&str)) {
+        if let Some(data) = self.dom.element_data(self.id) {
+            for &c in &data.classes {
+                f(self.dom.atom(c));
+            }
+        }
+    }
+
+    fn attribute(&self, namespace: Option<&str>, local_name: &str) -> Option<&str> {
+        let data = self.dom.element_data(self.id)?;
+        let local = self.dom.lookup_atom(local_name)?;
+        let ns = match namespace {
+            None => None,
+            Some(url) => Some(Ns::lookup_url(url, &self.dom.atoms)?),
+        };
+        data.attrs
+            .iter()
+            .find(|a| a.name.local == local && ns.is_none_or(|ns| a.name.ns == ns))
+            .map(|a| a.value.as_str())
+    }
+
+    fn state(&self) -> ElementState {
+        self.dom.element_state(self.id)
+    }
+
+    fn is_html_element_in_html_document(&self) -> bool {
+        self.dom.is_html_namespace(self.id) && self.dom.in_html_document(self.id)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.dom
+            .children(self.id)
+            .all(|c| match &self.dom.node(c).data {
+                NodeData::Element(_) => false,
+                NodeData::Text(t) | NodeData::CData(t) => t.is_empty(),
+                _ => true,
+            })
+    }
+
+    fn is_root(&self) -> bool {
+        self.dom
+            .parent(self.id)
+            .is_some_and(|p| self.dom.node(p).is_document())
+    }
+}
+
+impl StyledElement for ElementRef<'_> {
+    fn opaque_id(&self) -> u64 {
+        self.id.to_bits()
+    }
+
+    fn style_attribute(&self) -> Option<Arc<PropertyDeclarationBlock>> {
+        self.dom.element_data(self.id).and_then(|d| d.style.clone())
+    }
+}
+
+impl Dom {
+    /// The element `id` as a `bmux_css` element.
+    #[must_use]
+    pub fn element_ref(&self, id: NodeId) -> Option<ElementRef<'_>> {
+        ElementRef::new(self, id)
+    }
+
+    /// The `bmux_css` quirks mode of `node`'s document.
+    #[must_use]
+    pub fn css_quirks_mode(&self, node: NodeId) -> CssQuirks {
+        match self
+            .document_data(self.node(node).owner)
+            .map_or(QuirksMode::NoQuirks, |d| d.quirks_mode)
+        {
+            QuirksMode::NoQuirks => CssQuirks::NoQuirks,
+            QuirksMode::LimitedQuirks => CssQuirks::LimitedQuirks,
+            QuirksMode::Quirks => CssQuirks::Quirks,
+        }
+    }
+
+    /// The selector-visible state of an element: host-set user-action flags plus the form,
+    /// link and definition states computed from the DOM.
+    #[must_use]
+    pub fn element_state(&self, element: NodeId) -> ElementState {
+        let Some(data) = self.element_data(element) else {
+            return ElementState::EMPTY;
+        };
+        let mut state = data.user_state.0;
+        let mut add = |flag: ElementState| state |= flag.0;
+        if data.defined {
+            add(ElementState::DEFINED);
+        }
+        if data.name.ns != Ns::Html {
+            add(ElementState::READ_ONLY);
+            return ElementState(state);
+        }
+        let local = self.atom(data.name.local);
+        let form_control = matches!(
+            local,
+            "button" | "input" | "select" | "textarea" | "fieldset" | "optgroup" | "option"
+        );
+        if form_control {
+            if self.is_actually_disabled(element) {
+                add(ElementState::DISABLED);
+            } else {
+                add(ElementState::ENABLED);
+            }
+        }
+        if self.is_read_write(element) {
+            add(ElementState::READ_WRITE);
+        } else {
+            add(ElementState::READ_ONLY);
+        }
+        match local {
+            "input" => self.add_input_states(element, &mut state),
+            "textarea" => {
+                self.add_validity_states(element, &mut state);
+                if self.placeholder_shown(element) {
+                    state |= ElementState::PLACEHOLDER_SHOWN.0;
+                }
+            }
+            "select" => self.add_validity_states(element, &mut state),
+            "option" => {
+                if self.selectedness(element) {
+                    add(ElementState::CHECKED);
+                }
+                if self.has_attr(element, "selected") {
+                    add(ElementState::DEFAULT);
+                }
+            }
+            "button" => {
+                if self.is_default_button(element) {
+                    add(ElementState::DEFAULT);
+                }
+            }
+            "progress" => {
+                if !self.has_attr(element, "value") {
+                    add(ElementState::INDETERMINATE);
+                }
+            }
+            "details" | "dialog" => {
+                if self.has_attr(element, "open") {
+                    add(ElementState::OPEN);
+                }
+            }
+            "form" | "fieldset" => {
+                let invalid = self.descendants(element).any(|d| {
+                    self.element_data(d).is_some_and(|e| e.form.is_some())
+                        && !self.is_html_element(d, "option")
+                        && self.is_invalid(d)
+                });
+                state |= if invalid {
+                    ElementState::INVALID.0
+                } else {
+                    ElementState::VALID.0
+                };
+            }
+            _ => {}
+        }
+        ElementState(state)
+    }
+
+    fn add_input_states(&self, element: NodeId, state: &mut u32) {
+        let mut add = |flag: ElementState| *state |= flag.0;
+        let kind = self.input_type(element);
+        let checkable = matches!(kind.as_str(), "checkbox" | "radio");
+        if checkable && self.checkedness(element) {
+            add(ElementState::CHECKED);
+        }
+        if checkable && self.has_attr(element, "checked") {
+            add(ElementState::DEFAULT);
+        }
+        if kind == "checkbox" && self.indeterminate(element) {
+            add(ElementState::INDETERMINATE);
+        }
+        if kind == "radio"
+            && !self
+                .radio_group(element)
+                .iter()
+                .any(|&r| self.checkedness(r))
+        {
+            add(ElementState::INDETERMINATE);
+        }
+        if matches!(kind.as_str(), "submit" | "image") && self.is_default_button(element) {
+            add(ElementState::DEFAULT);
+        }
+        if self.placeholder_shown(element) {
+            add(ElementState::PLACEHOLDER_SHOWN);
+        }
+        if self.has_range_limitations(element) {
+            add(if self.is_out_of_range(element) {
+                ElementState::OUT_OF_RANGE
+            } else {
+                ElementState::IN_RANGE
+            });
+        }
+        self.add_validity_states(element, state);
+    }
+
+    fn add_validity_states(&self, element: NodeId, state: &mut u32) {
+        let invalid = self.is_invalid(element);
+        *state |= if invalid {
+            ElementState::INVALID.0
+        } else {
+            ElementState::VALID.0
+        };
+        if self
+            .element_data(element)
+            .and_then(|d| d.form.as_deref())
+            .is_some_and(|f| f.user_interacted)
+        {
+            *state |= if invalid {
+                ElementState::USER_INVALID.0
+            } else {
+                ElementState::USER_VALID.0
+            };
+        }
+        let required = self.has_attr(element, "required");
+        *state |= if required {
+            ElementState::REQUIRED.0
+        } else {
+            ElementState::OPTIONAL.0
+        };
+    }
+
+    fn is_default_button(&self, element: NodeId) -> bool {
+        let Some(form) = self.form_owner(element) else {
+            return false;
+        };
+        let root = self.root(form);
+        self.descendants(root).find(|&d| {
+            let submit = (self.is_html_element(d, "button")
+                && self.attr(d, "type").is_none_or(|t| {
+                    names::trim_ascii_whitespace(t).eq_ignore_ascii_case("submit")
+                        || !matches!(t.to_ascii_lowercase().as_str(), "reset" | "button")
+                }))
+                || (self.is_html_element(d, "input")
+                    && matches!(self.input_type(d).as_str(), "submit" | "image"));
+            submit && self.form_owner(d) == Some(form)
+        }) == Some(element)
+    }
+
+    // ----- Dirty bits -------------------------------------------------------------------
+
+    /// Mark `node` as needing layout and its shadow-including ancestors as having dirty
+    /// descendants.
+    pub(crate) fn mark_layout_dirty(&mut self, node: NodeId) {
+        self.node_mut(node).flags.set(NodeFlags::LAYOUT_DIRTY, true);
+        let mut current = self.shadow_including_parent(node);
+        while let Some(n) = current {
+            let flags = &mut self.node_mut(n).flags;
+            if flags.contains(NodeFlags::DESCENDANT_LAYOUT_DIRTY) {
+                break;
+            }
+            flags.set(NodeFlags::DESCENDANT_LAYOUT_DIRTY, true);
+            current = self.shadow_including_parent(n);
+        }
+    }
+
+    fn mark_style_dirty(&mut self, node: NodeId, subtree: bool) {
+        let flags = &mut self.node_mut(node).flags;
+        flags.set(NodeFlags::STYLE_DIRTY, true);
+        if subtree {
+            flags.set(NodeFlags::SUBTREE_STYLE_DIRTY, true);
+        }
+        let mut current = self.shadow_including_parent(node);
+        while let Some(n) = current {
+            let flags = &mut self.node_mut(n).flags;
+            if flags.contains(NodeFlags::DESCENDANT_STYLE_DIRTY) {
+                break;
+            }
+            flags.set(NodeFlags::DESCENDANT_STYLE_DIRTY, true);
+            current = self.shadow_including_parent(n);
+        }
+        self.mark_layout_dirty(node);
+    }
+
+    /// A node's dirty flags.
+    #[must_use]
+    pub fn dirty_flags(&self, node: NodeId) -> NodeFlags {
+        self.node(node).flags
+    }
+
+    /// Whether `node` (or, with `SUBTREE_STYLE_DIRTY`, an ancestor) needs restyle.
+    #[must_use]
+    pub fn needs_restyle(&self, node: NodeId) -> bool {
+        if self.node(node).flags.contains(NodeFlags::STYLE_DIRTY) {
+            return true;
+        }
+        let mut current = self.shadow_including_parent(node);
+        while let Some(n) = current {
+            if self.node(n).flags.contains(NodeFlags::SUBTREE_STYLE_DIRTY) {
+                return true;
+            }
+            current = self.shadow_including_parent(n);
+        }
+        false
+    }
+
+    /// Whether anything under `root` (inclusive) needs restyle.
+    #[must_use]
+    pub fn has_style_dirt(&self, root: NodeId) -> bool {
+        self.node(root).flags.intersects(NodeFlags(
+            NodeFlags::STYLE_DIRTY.0
+                | NodeFlags::SUBTREE_STYLE_DIRTY.0
+                | NodeFlags::DESCENDANT_STYLE_DIRTY.0,
+        ))
+    }
+
+    /// Whether anything under `root` (inclusive) needs layout.
+    #[must_use]
+    pub fn has_layout_dirt(&self, root: NodeId) -> bool {
+        self.node(root).flags.intersects(NodeFlags(
+            NodeFlags::LAYOUT_DIRTY.0 | NodeFlags::DESCENDANT_LAYOUT_DIRTY.0,
+        ))
+    }
+
+    fn clear_flags(&mut self, root: NodeId, mask: u16) {
+        for n in self.shadow_including_inclusive_descendants(root) {
+            self.node_mut(n).flags.0 &= !mask;
+        }
+    }
+
+    /// Clear the style dirty bits of `root`'s shadow-including subtree (after a restyle).
+    pub fn clear_style_dirty(&mut self, root: NodeId) {
+        self.clear_flags(
+            root,
+            NodeFlags::STYLE_DIRTY.0
+                | NodeFlags::SUBTREE_STYLE_DIRTY.0
+                | NodeFlags::DESCENDANT_STYLE_DIRTY.0,
+        );
+    }
+
+    /// Clear the layout dirty bits of `root`'s shadow-including subtree (after a layout).
+    pub fn clear_layout_dirty(&mut self, root: NodeId) {
+        self.clear_flags(
+            root,
+            NodeFlags::LAYOUT_DIRTY.0 | NodeFlags::DESCENDANT_LAYOUT_DIRTY.0,
+        );
+    }
+
+    /// Whether invalidations are pending.
+    #[must_use]
+    pub const fn has_pending_invalidations(&self) -> bool {
+        !self.invalidations.is_empty()
+    }
+
+    /// Turn pending invalidations into dirty bits using `hints`, returning `(opaque id,
+    /// hint)` pairs for a [`StyleMap`].
+    pub fn flush_invalidations(
+        &mut self,
+        hints: &dyn InvalidationHints,
+    ) -> Vec<(u64, RestyleHint)> {
+        let pending = std::mem::take(&mut self.invalidations);
+        let mut out: Vec<(NodeId, RestyleHint)> = Vec::new();
+        let children_hint = hints.hint_for_children_changed();
+        for invalidation in pending {
+            match invalidation {
+                Invalidation::Inserted(node) => {
+                    if self.is_alive(node) && self.is_connected(node) {
+                        if self.node(node).is_element() {
+                            out.push((
+                                node,
+                                RestyleHint(RestyleHint::SELF.0 | RestyleHint::DESCENDANTS.0),
+                            ));
+                        } else {
+                            out.extend(self.element_children(node).map(|c| {
+                                (
+                                    c,
+                                    RestyleHint(RestyleHint::SELF.0 | RestyleHint::DESCENDANTS.0),
+                                )
+                            }));
+                        }
+                        if let Some(parent) = self.parent(node) {
+                            out.push((parent, children_hint));
+                        }
+                    }
+                }
+                Invalidation::ChildrenChanged(node) => out.push((node, children_hint)),
+                Invalidation::TextChanged(node) => {
+                    if self.is_alive(node)
+                        && let Some(parent) = self.parent(node)
+                    {
+                        out.push((parent, children_hint));
+                    }
+                }
+                Invalidation::Attribute(node, local) => {
+                    let hint = hints.hint_for_attribute(self.atom(local));
+                    out.push((node, hint));
+                }
+                Invalidation::Id { node, old, new } => {
+                    let mut hint = hints.hint_for_attribute("id");
+                    for id in [old, new].into_iter().flatten() {
+                        hint = hint.union(hints.hint_for_id(&id));
+                    }
+                    out.push((node, hint));
+                }
+                Invalidation::Class { node, old, new } => {
+                    let old: Vec<&str> = names::split_ascii_whitespace(&old).collect();
+                    let new: Vec<&str> = names::split_ascii_whitespace(&new).collect();
+                    out.push((node, hints.hint_for_class_change(&old, &new)));
+                }
+                Invalidation::State { node, changed } => {
+                    out.push((node, hints.hint_for_state(changed)));
+                }
+            }
+        }
+        let mut result = Vec::new();
+        for (node, hint) in out {
+            if hint.is_empty() || !self.is_alive(node) || !self.is_connected(node) {
+                continue;
+            }
+            self.apply_hint(node, hint);
+            result.push((node.to_bits(), hint));
+        }
+        result
+    }
+
+    fn apply_hint(&mut self, node: NodeId, hint: RestyleHint) {
+        if hint.intersects(RestyleHint::DOCUMENT) {
+            let document = self.node(node).owner;
+            if let Some(root) = self.document_element(document) {
+                self.mark_style_dirty(root, true);
+            }
+            return;
+        }
+        if self.node(node).is_element() {
+            self.mark_style_dirty(node, hint.intersects(RestyleHint::DESCENDANTS));
+        } else if hint.intersects(RestyleHint::DESCENDANTS) {
+            let mut child = self.first_element_child(node);
+            while let Some(c) = child {
+                self.mark_style_dirty(c, true);
+                child = self.next_element_sibling(c);
+            }
+        }
+        if hint.intersects(RestyleHint::LATER_SIBLINGS) {
+            let mut next = self.next_element_sibling(node);
+            while let Some(sibling) = next {
+                self.mark_style_dirty(sibling, true);
+                next = self.next_element_sibling(sibling);
+            }
+        }
+    }
+
+    /// [`Dom::flush_invalidations`] straight into a stylist's [`StyleMap`].
+    pub fn flush_invalidations_into(&mut self, stylist: &Stylist, map: &mut StyleMap) {
+        for (id, hint) in self.flush_invalidations(stylist) {
+            map.invalidate(id, hint);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bmux_css::Device;
+    use bmux_css::stylesheet::{Origin, ParseOptions, Stylesheet};
+    use bmux_css::stylist::NoContainers;
+
+    fn styled() -> (Dom, NodeId, NodeId) {
+        let mut dom = Dom::new();
+        let doc = dom.document();
+        let html = dom.create_element(doc, "html").unwrap();
+        dom.append_child(doc, html).unwrap();
+        let div = dom.create_element(doc, "div").unwrap();
+        dom.append_child(html, div).unwrap();
+        (dom, html, div)
+    }
+
+    #[test]
+    fn element_trait_basics() {
+        let (mut dom, html, div) = styled();
+        dom.set_attribute(div, "class", "a B").unwrap();
+        dom.set_attribute(div, "id", "x").unwrap();
+        let e = dom.element_ref(div).unwrap();
+        assert_eq!(e.local_name(), "div");
+        assert_eq!(e.namespace(), crate::node::HTML_NS);
+        assert_eq!(Element::id(&e), Some("x"));
+        assert!(e.has_class("B", true));
+        assert!(!e.has_class("b", true));
+        assert!(e.has_class("b", false));
+        assert_eq!(e.attribute(Some(""), "class"), Some("a B"));
+        assert_eq!(e.attribute(None, "id"), Some("x"));
+        assert!(Element::is_empty(&e));
+        assert!(!e.is_root());
+        assert!(dom.element_ref(html).unwrap().is_root());
+        assert!(e.is_html_element_in_html_document());
+        assert_eq!(e.parent_element().map(|p| p.id()), Some(html));
+    }
+
+    #[test]
+    fn element_states() {
+        let (mut dom, html, _) = styled();
+        let doc = dom.document();
+        let input = dom.create_element(doc, "input").unwrap();
+        dom.set_attribute(input, "type", "checkbox").unwrap();
+        dom.append_child(html, input).unwrap();
+        assert!(dom.element_state(input).contains(ElementState::ENABLED));
+        dom.set_checked(input, true);
+        assert!(dom.element_state(input).contains(ElementState::CHECKED));
+        dom.set_attribute(input, "disabled", "").unwrap();
+        assert!(dom.element_state(input).contains(ElementState::DISABLED));
+        let details = dom.create_element(doc, "details").unwrap();
+        dom.set_attribute(details, "open", "").unwrap();
+        assert!(dom.element_state(details).contains(ElementState::OPEN));
+        let custom = dom.create_element(doc, "my-el").unwrap();
+        assert!(!dom.element_state(custom).contains(ElementState::DEFINED));
+        dom.set_defined(custom, true);
+        assert!(dom.element_state(custom).contains(ElementState::DEFINED));
+    }
+
+    #[test]
+    fn stylist_hints_drive_dirty_bits() {
+        let (mut dom, html, div) = styled();
+        let sheet = Stylesheet::parse(
+            ".on { color: red } #x { color: blue }",
+            Origin::Author,
+            &mut ParseOptions::default(),
+        );
+        let mut stylist = Stylist::without_user_agent_sheet(Device::default());
+        stylist.add_stylesheet(Arc::new(sheet));
+        let mut map = StyleMap::new();
+        let root = dom.element_ref(html).unwrap();
+        stylist.restyle(&root, &mut map, &NoContainers);
+        let _ = dom.flush_invalidations(&stylist);
+        dom.clear_style_dirty(dom.document());
+        dom.set_attribute(div, "class", "off").unwrap();
+        let hints = dom.flush_invalidations(&stylist);
+        assert!(
+            hints.iter().all(|(_, h)| !h.intersects(RestyleHint::SELF))
+                || hints.is_empty()
+                || !dom.needs_restyle(div)
+        );
+        dom.set_attribute(div, "class", "on").unwrap();
+        let hints = dom.flush_invalidations(&stylist);
+        assert!(
+            hints
+                .iter()
+                .any(|&(id, h)| id == div.to_bits() && h.intersects(RestyleHint::SELF))
+        );
+        assert!(dom.needs_restyle(div));
+        assert!(dom.has_style_dirt(html));
+        dom.clear_style_dirty(dom.document());
+        assert!(!dom.needs_restyle(div));
+        dom.set_attribute(div, "id", "x").unwrap();
+        dom.flush_invalidations_into(&stylist, &mut map);
+        assert!(map.has_pending());
+        assert!(dom.needs_restyle(div));
+    }
+
+    #[test]
+    fn insertion_marks_layout_dirty() {
+        let (mut dom, html, div) = styled();
+        let doc = dom.document();
+        dom.clear_layout_dirty(doc);
+        let p = dom.create_element(doc, "p").unwrap();
+        dom.append_child(div, p).unwrap();
+        assert!(dom.has_layout_dirt(doc));
+        assert!(dom.dirty_flags(div).contains(NodeFlags::LAYOUT_DIRTY));
+        let hints = dom.flush_invalidations(&ConservativeHints);
+        assert!(hints.iter().any(|&(id, _)| id == p.to_bits()));
+        assert!(dom.needs_restyle(p));
+        let _ = html;
+    }
+}

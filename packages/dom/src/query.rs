@@ -1,0 +1,378 @@
+//! Queries: `querySelector(All)`, `matches`, `closest` with `bmux_css` selectors, and
+//! `getElementsByTagName(NS)` / `getElementsByClassName` with live collections.
+
+use bmux_css::selectors::{
+    MatchingContext, Namespaces, SelectorList, matches_selector, parse_selectors,
+};
+
+use crate::dom::Dom;
+use crate::error::{DomError, DomResult};
+use crate::names;
+use crate::node::{NodeId, Ns};
+use crate::style::ElementRef;
+
+/// What a live collection selects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CollectionFilter {
+    /// `getElementsByTagName(qualifiedName)`.
+    TagName(String),
+    /// `getElementsByTagNameNS(namespace, localName)` (`None` namespace means `"*"`).
+    TagNameNs {
+        /// The namespace URL, `Some("")` for none, `None` for any.
+        namespace: Option<String>,
+        /// The local name or `"*"`.
+        local: String,
+    },
+    /// `getElementsByClassName(classNames)`.
+    ClassNames(Vec<String>),
+    /// Element children (`children`).
+    Children,
+    /// All child nodes (`childNodes`).
+    ChildNodes,
+}
+
+/// A live `HTMLCollection` / `NodeList`: it re-evaluates its filter when the DOM's version
+/// changed since the last read.
+#[derive(Debug, Clone)]
+pub struct LiveCollection {
+    root: NodeId,
+    filter: CollectionFilter,
+    cache: Vec<NodeId>,
+    version: Option<u64>,
+}
+
+impl LiveCollection {
+    /// A collection over `root`.
+    #[must_use]
+    pub const fn new(root: NodeId, filter: CollectionFilter) -> Self {
+        Self {
+            root,
+            filter,
+            cache: Vec::new(),
+            version: None,
+        }
+    }
+
+    /// The root.
+    #[must_use]
+    pub const fn root(&self) -> NodeId {
+        self.root
+    }
+
+    /// The current items.
+    pub fn items(&mut self, dom: &Dom) -> &[NodeId] {
+        if self.version != Some(dom.version()) {
+            self.cache = dom.evaluate_collection(self.root, &self.filter);
+            self.version = Some(dom.version());
+        }
+        &self.cache
+    }
+
+    /// `length`.
+    pub fn len(&mut self, dom: &Dom) -> usize {
+        self.items(dom).len()
+    }
+
+    /// Whether the collection is empty.
+    pub fn is_empty(&mut self, dom: &Dom) -> bool {
+        self.items(dom).is_empty()
+    }
+
+    /// `item(index)`.
+    pub fn item(&mut self, dom: &Dom, index: usize) -> Option<NodeId> {
+        self.items(dom).get(index).copied()
+    }
+
+    /// `namedItem(name)`: the first element whose id is `name`, or (HTML elements) whose
+    /// `name` attribute is `name`.
+    pub fn named_item(&mut self, dom: &Dom, name: &str) -> Option<NodeId> {
+        if name.is_empty() {
+            return None;
+        }
+        self.items(dom).iter().copied().find(|&e| {
+            dom.element_id(e) == name
+                || (dom.is_html_namespace(e) && dom.attr(e, "name") == Some(name))
+        })
+    }
+}
+
+impl Dom {
+    /// Parse a selector list for `querySelector` and friends.
+    ///
+    /// # Errors
+    ///
+    /// * [`DomError::Syntax`] when the selectors do not parse.
+    pub fn parse_selector_list(selectors: &str) -> DomResult<SelectorList> {
+        parse_selectors(selectors, &Namespaces::default()).map_err(|_| DomError::Syntax)
+    }
+
+    fn matches_list(&self, list: &SelectorList, element: NodeId, scope: Option<NodeId>) -> bool {
+        let Some(e) = self.element_ref(element) else {
+            return false;
+        };
+        let mut context = MatchingContext::new(self.css_quirks_mode(element));
+        context.scope = scope.and_then(|s| self.element_ref(s));
+        list.selectors()
+            .iter()
+            .any(|s| s.pseudo_element.is_none() && matches_selector(s, &e, &context))
+    }
+
+    fn scope_for(&self, root: NodeId) -> Option<NodeId> {
+        self.node(root).is_element().then_some(root)
+    }
+
+    /// `querySelector(selectors)` on a document, fragment or element.
+    ///
+    /// # Errors
+    ///
+    /// * [`DomError::Syntax`] when the selectors do not parse.
+    pub fn query_selector(&self, root: NodeId, selectors: &str) -> DomResult<Option<NodeId>> {
+        self.check(root)?;
+        let list = Self::parse_selector_list(selectors)?;
+        let scope = self.scope_for(root);
+        Ok(self
+            .descendants(root)
+            .find(|&d| self.matches_list(&list, d, scope)))
+    }
+
+    /// `querySelectorAll(selectors)` (a static list in tree order).
+    ///
+    /// # Errors
+    ///
+    /// * [`DomError::Syntax`] when the selectors do not parse.
+    pub fn query_selector_all(&self, root: NodeId, selectors: &str) -> DomResult<Vec<NodeId>> {
+        self.check(root)?;
+        let list = Self::parse_selector_list(selectors)?;
+        let scope = self.scope_for(root);
+        Ok(self
+            .descendants(root)
+            .filter(|&d| self.matches_list(&list, d, scope))
+            .collect())
+    }
+
+    /// `matches(selectors)`.
+    ///
+    /// # Errors
+    ///
+    /// * [`DomError::Syntax`] when the selectors do not parse.
+    pub fn matches(&self, element: NodeId, selectors: &str) -> DomResult<bool> {
+        self.check(element)?;
+        let list = Self::parse_selector_list(selectors)?;
+        Ok(self.matches_list(&list, element, Some(element)))
+    }
+
+    /// `closest(selectors)`.
+    ///
+    /// # Errors
+    ///
+    /// * [`DomError::Syntax`] when the selectors do not parse.
+    pub fn closest(&self, element: NodeId, selectors: &str) -> DomResult<Option<NodeId>> {
+        self.check(element)?;
+        let list = Self::parse_selector_list(selectors)?;
+        Ok(self
+            .inclusive_ancestors(element)
+            .filter(|&a| self.node(a).is_element())
+            .find(|&a| self.matches_list(&list, a, Some(element))))
+    }
+
+    /// `getElementsByTagName(qualifiedName)` (a snapshot; use [`LiveCollection`] for a live
+    /// one).
+    #[must_use]
+    pub fn get_elements_by_tag_name(&self, root: NodeId, qualified: &str) -> Vec<NodeId> {
+        self.evaluate_collection(root, &CollectionFilter::TagName(qualified.to_string()))
+    }
+
+    /// `getElementsByTagNameNS(namespace, localName)`.
+    #[must_use]
+    pub fn get_elements_by_tag_name_ns(
+        &self,
+        root: NodeId,
+        namespace: Option<&str>,
+        local: &str,
+    ) -> Vec<NodeId> {
+        self.evaluate_collection(
+            root,
+            &CollectionFilter::TagNameNs {
+                namespace: match namespace {
+                    Some("*") => None,
+                    Some(ns) => Some(ns.to_string()),
+                    None => Some(String::new()),
+                },
+                local: local.to_string(),
+            },
+        )
+    }
+
+    /// `getElementsByClassName(classNames)`.
+    #[must_use]
+    pub fn get_elements_by_class_name(&self, root: NodeId, class_names: &str) -> Vec<NodeId> {
+        let mut classes: Vec<String> = Vec::new();
+        for token in names::split_ascii_whitespace(class_names) {
+            if !classes.iter().any(|c| c == token) {
+                classes.push(token.to_string());
+            }
+        }
+        self.evaluate_collection(root, &CollectionFilter::ClassNames(classes))
+    }
+
+    /// Evaluate a collection filter over `root`'s descendants.
+    #[must_use]
+    pub fn evaluate_collection(&self, root: NodeId, filter: &CollectionFilter) -> Vec<NodeId> {
+        if !self.is_alive(root) {
+            return Vec::new();
+        }
+        match filter {
+            CollectionFilter::Children => self.element_children(root).collect(),
+            CollectionFilter::ChildNodes => self.children(root).collect(),
+            CollectionFilter::TagName(qualified) => {
+                if qualified == "*" {
+                    return self
+                        .descendants(root)
+                        .filter(|&d| self.node(d).is_element())
+                        .collect();
+                }
+                let lower = qualified.to_ascii_lowercase();
+                self.descendants(root)
+                    .filter(|&d| {
+                        let Some(data) = self.element_data(d) else {
+                            return false;
+                        };
+                        let html_in_html = data.name.ns == Ns::Html && self.in_html_document(d);
+                        let name = self.qualified_name(d).unwrap_or_default();
+                        if html_in_html {
+                            name == lower
+                        } else {
+                            name == *qualified
+                        }
+                    })
+                    .collect()
+            }
+            CollectionFilter::TagNameNs { namespace, local } => self
+                .descendants(root)
+                .filter(|&d| {
+                    let Some(data) = self.element_data(d) else {
+                        return false;
+                    };
+                    let ns_ok = namespace
+                        .as_deref()
+                        .is_none_or(|ns| data.name.ns.url(&self.atoms) == ns);
+                    let local_ok = local == "*" || self.atom(data.name.local) == local;
+                    ns_ok && local_ok
+                })
+                .collect(),
+            CollectionFilter::ClassNames(classes) => {
+                if classes.is_empty() {
+                    return Vec::new();
+                }
+                let quirks = self.css_quirks_mode(root) == bmux_css::selectors::QuirksMode::Quirks;
+                self.descendants(root)
+                    .filter(|&d| {
+                        let Some(data) = self.element_data(d) else {
+                            return false;
+                        };
+                        classes.iter().all(|class| {
+                            data.classes.iter().any(|&c| {
+                                let have = self.atom(c);
+                                if quirks {
+                                    have.eq_ignore_ascii_case(class)
+                                } else {
+                                    have == class
+                                }
+                            })
+                        })
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    /// An `ElementRef` for every element in `root`'s subtree, for callers that run their own
+    /// matching.
+    #[must_use]
+    pub fn element_refs(&self, root: NodeId) -> Vec<ElementRef<'_>> {
+        self.descendants(root)
+            .filter_map(|d| self.element_ref(d))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page() -> (Dom, NodeId, Vec<NodeId>) {
+        let mut dom = Dom::new();
+        let doc = dom.document();
+        let html = dom.create_element(doc, "html").unwrap();
+        dom.append_child(doc, html).unwrap();
+        let mut els = Vec::new();
+        for (tag, class) in [("div", "a"), ("p", "a b"), ("div", "b"), ("span", "")] {
+            let e = dom.create_element(doc, tag).unwrap();
+            if !class.is_empty() {
+                dom.set_attribute(e, "class", class).unwrap();
+            }
+            dom.append_child(html, e).unwrap();
+            els.push(e);
+        }
+        (dom, html, els)
+    }
+
+    #[test]
+    fn query_selectors() {
+        let (dom, html, els) = page();
+        let doc = dom.document();
+        assert_eq!(dom.query_selector(doc, "div").unwrap(), Some(els[0]));
+        assert_eq!(
+            dom.query_selector_all(doc, ".a").unwrap(),
+            vec![els[0], els[1]]
+        );
+        assert_eq!(
+            dom.query_selector_all(doc, "div.b, span").unwrap(),
+            vec![els[2], els[3]]
+        );
+        assert_eq!(dom.query_selector(doc, "["), Err(DomError::Syntax));
+        assert!(dom.matches(els[1], "html > p.a.b").unwrap());
+        assert!(!dom.matches(els[1], "div").unwrap());
+        assert_eq!(dom.closest(els[1], "html").unwrap(), Some(html));
+        assert_eq!(dom.closest(els[1], "p").unwrap(), Some(els[1]));
+        assert_eq!(
+            dom.query_selector_all(html, ":scope > div").unwrap(),
+            vec![els[0], els[2]]
+        );
+        assert_eq!(dom.query_selector_all(doc, "p::before").unwrap().len(), 0);
+        assert_eq!(dom.query_selector_all(doc, ":root").unwrap(), vec![html]);
+    }
+
+    #[test]
+    fn collections() {
+        let (mut dom, html, els) = page();
+        let doc = dom.document();
+        assert_eq!(
+            dom.get_elements_by_tag_name(doc, "DIV"),
+            vec![els[0], els[2]]
+        );
+        assert_eq!(dom.get_elements_by_tag_name(doc, "*").len(), 5);
+        assert_eq!(dom.get_elements_by_class_name(doc, "b a"), vec![els[1]]);
+        assert_eq!(dom.get_elements_by_class_name(doc, "  ").len(), 0);
+        assert_eq!(
+            dom.get_elements_by_tag_name_ns(doc, Some(crate::node::HTML_NS), "span"),
+            vec![els[3]]
+        );
+        assert_eq!(
+            dom.get_elements_by_tag_name_ns(doc, Some("*"), "*").len(),
+            5
+        );
+        let mut live = LiveCollection::new(doc, CollectionFilter::ClassNames(vec!["b".into()]));
+        assert_eq!(live.len(&dom), 2);
+        dom.remove_attribute(els[2], "class");
+        assert_eq!(live.len(&dom), 1);
+        let extra = dom.create_element(doc, "b").unwrap();
+        dom.set_attribute(extra, "class", "b").unwrap();
+        dom.set_attribute(extra, "id", "named").unwrap();
+        dom.append_child(html, extra).unwrap();
+        assert_eq!(live.items(&dom), &[els[1], extra]);
+        assert_eq!(live.named_item(&dom, "named"), Some(extra));
+        let mut children = LiveCollection::new(html, CollectionFilter::Children);
+        assert_eq!(children.len(&dom), 5);
+    }
+}
