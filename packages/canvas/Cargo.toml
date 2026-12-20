@@ -1,0 +1,30 @@
+[package]
+authors     = { workspace = true }
+categories  = ["graphics", "multimedia::images"]
+description = "Owned HTML Canvas 2D rendering context model (drawing state machine) for BMUX"
+edition     = { workspace = true }
+keywords    = ["bmux", "canvas", "2d", "raster", "vector"]
+license     = { workspace = true }
+name        = "bmux_canvas"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_css    = { workspace = true }
+bmux_fonts  = { workspace = true }
+bmux_raster = { workspace = true, features = ["vector"] }
+libm        = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = [
+    "bmux_css/fail-on-warnings",
+    "bmux_fonts/fail-on-warnings",
+    "bmux_raster/fail-on-warnings",
+]
+# JPEG, GIF and BMP decoding for `Image::decode` (PNG is always available).
+formats = ["bmux_raster/formats"]
+# System font discovery and CSS font matching for `SystemFonts`.
+system = ["bmux_fonts/system"]
+

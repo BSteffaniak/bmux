@@ -1,0 +1,719 @@
+new	800	400
+call	resetTransform		
+call	clearRect	0.0,0.0,800.0,400.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	29.0,371.5	
+call	lineTo	795.0,371.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	20.40000057220459,371.5	
+call	lineTo	28.0,371.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	29.0,337.5	
+call	lineTo	795.0,337.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	20.40000057220459,337.5	
+call	lineTo	28.0,337.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	29.0,303.5	
+call	lineTo	795.0,303.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	20.40000057220459,303.5	
+call	lineTo	28.0,303.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	29.0,269.5	
+call	lineTo	795.0,269.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	20.40000057220459,269.5	
+call	lineTo	28.0,269.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	29.0,235.5	
+call	lineTo	795.0,235.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	20.40000057220459,235.5	
+call	lineTo	28.0,235.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	29.0,201.5	
+call	lineTo	795.0,201.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	20.40000057220459,201.5	
+call	lineTo	28.0,201.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	29.0,167.5	
+call	lineTo	795.0,167.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	20.40000057220459,167.5	
+call	lineTo	28.0,167.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	29.0,133.5	
+call	lineTo	795.0,133.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	20.40000057220459,133.5	
+call	lineTo	28.0,133.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	29.0,99.5	
+call	lineTo	795.0,99.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	20.40000057220459,99.5	
+call	lineTo	28.0,99.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	29.0,65.5	
+call	lineTo	795.0,65.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	20.40000057220459,65.5	
+call	lineTo	28.0,65.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	29.0,32.5	
+call	lineTo	795.0,32.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	20.40000057220459,32.5	
+call	lineTo	28.0,32.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	28.5,32.0	
+call	lineTo	28.5,371.0	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	28.5,372.0	
+call	lineTo	28.5,379.6	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	156.5,32.0	
+call	lineTo	156.5,371.0	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	156.5,372.0	
+call	lineTo	156.5,379.6	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	283.5,32.0	
+call	lineTo	283.5,371.0	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	283.5,372.0	
+call	lineTo	283.5,379.6	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	411.5,32.0	
+call	lineTo	411.5,371.0	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	411.5,372.0	
+call	lineTo	411.5,379.6	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	539.5,32.0	
+call	lineTo	539.5,371.0	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	539.5,372.0	
+call	lineTo	539.5,379.6	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	667.5,32.0	
+call	lineTo	667.5,371.0	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	667.5,372.0	
+call	lineTo	667.5,379.6	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+set	lineDashOffset	T	0
+call	beginPath		
+call	moveTo	795.5,32.0	
+call	lineTo	795.5,371.0	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	setLineDash		
+call	beginPath		
+call	moveTo	795.5,372.0	
+call	lineTo	795.5,379.6	
+call	stroke	0.0	
+call	restore		
+call	save		
+call	beginPath		
+call	rect	0.0,0.0,800.0,32.0	
+call	clip	0.0	
+set	textAlign	T	left
+set	textBaseline	T	middle
+set	lineWidth	T	0.5
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+set	strokeStyle	T	#666
+set	fillStyle	T	#666
+call	save		
+set	fillStyle	T	rgba(54, 162, 235, 0.5)
+set	lineCap	T	butt
+set	lineDashOffset	T	0
+set	lineJoin	T	miter
+set	lineWidth	T	1
+set	strokeStyle	T	rgb(54, 162, 235)
+call	setLineDash		
+call	beginPath		
+call	rect	313.0,10.0,40.0,12.0	
+call	fill	0.0	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	fillText	359.0,16.0	Votes
+call	restore		
+set	strokeStyle	T	#666
+set	fillStyle	T	#666
+call	save		
+set	fillStyle	T	rgba(255, 99, 132, 0.5)
+set	lineCap	T	butt
+set	lineDashOffset	T	0
+set	lineJoin	T	miter
+set	lineWidth	T	3
+set	strokeStyle	T	rgb(255, 99, 132)
+call	setLineDash		
+call	beginPath		
+call	rect	405.0,10.0,40.0,12.0	
+call	fill	0.0	
+call	stroke	0.0	
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	fillText	451.0,16.0	Trend
+call	restore		
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	beginPath		
+call	moveTo	28.5,32.0	
+call	lineTo	28.5,372.0	
+call	stroke	0.0	
+call	restore		
+call	save		
+call	beginPath		
+call	rect	0.0,0.0,28.40000057220459,400.0	
+call	clip	0.0	
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	17.40000057220459,371.6	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	right
+set	textBaseline	T	middle
+call	fillText	0.0,0.0	0
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	17.40000057220459,337.64000000000004	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	right
+set	textBaseline	T	middle
+call	fillText	0.0,0.0	2
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	17.40000057220459,303.68	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	right
+set	textBaseline	T	middle
+call	fillText	0.0,0.0	4
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	17.40000057220459,269.72	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	right
+set	textBaseline	T	middle
+call	fillText	0.0,0.0	6
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	17.40000057220459,235.76000000000002	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	right
+set	textBaseline	T	middle
+call	fillText	0.0,0.0	8
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	17.40000057220459,201.8	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	right
+set	textBaseline	T	middle
+call	fillText	0.0,0.0	10
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	17.40000057220459,167.84	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	right
+set	textBaseline	T	middle
+call	fillText	0.0,0.0	12
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	17.40000057220459,133.88000000000002	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	right
+set	textBaseline	T	middle
+call	fillText	0.0,0.0	14
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	17.40000057220459,99.91999999999999	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	right
+set	textBaseline	T	middle
+call	fillText	0.0,0.0	16
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	17.40000057220459,65.96	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	right
+set	textBaseline	T	middle
+call	fillText	0.0,0.0	18
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	17.40000057220459,32.0	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	right
+set	textBaseline	T	middle
+call	fillText	0.0,0.0	20
+call	restore		
+call	restore		
+call	save		
+set	lineWidth	T	1
+set	strokeStyle	T	rgba(0,0,0,0.1)
+call	beginPath		
+call	moveTo	28.0,371.5	
+call	lineTo	796.0,371.5	
+call	stroke	0.0	
+call	restore		
+call	save		
+call	beginPath		
+call	rect	0.0,371.6,800.0,28.399999999999977	
+call	clip	0.0	
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	92.2833338578542,382.6	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	center
+set	textBaseline	T	middle
+call	fillText	0.0,7.199999999999999	Red
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	220.05000042915344,382.6	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	center
+set	textBaseline	T	middle
+call	fillText	0.0,7.199999999999999	Blue
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	347.8166670004527,382.6	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	center
+set	textBaseline	T	middle
+call	fillText	0.0,7.199999999999999	Yellow
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	475.58333357175195,382.6	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	center
+set	textBaseline	T	middle
+call	fillText	0.0,7.199999999999999	Green
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	603.3500001430511,382.6	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	center
+set	textBaseline	T	middle
+call	fillText	0.0,7.199999999999999	Purple
+call	restore		
+call	save		
+set	font	T	normal 12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif
+call	translate	731.1166667143503,382.6	
+call	rotate	-0.0	
+set	fillStyle	T	#666
+set	textAlign	T	center
+set	textBaseline	T	middle
+call	fillText	0.0,7.199999999999999	Orange
+call	restore		
+call	restore		
+call	save		
+call	beginPath		
+call	rect	23.40000057220459,27.0,776.5999994277954,349.6	
+call	clip	0.0	
+call	save		
+set	lineCap	T	butt
+call	setLineDash		
+set	lineDashOffset	T	0
+set	lineJoin	T	miter
+set	lineWidth	T	3
+set	strokeStyle	T	rgb(255, 99, 132)
+call	beginPath		
+call	moveTo	92.2833338578542,286.70000000000005	
+call	lineTo	92.2833338578542,286.70000000000005	
+call	lineTo	220.05000042915344,218.78000000000003	
+call	lineTo	347.8166670004527,252.74	
+call	lineTo	475.58333357175195,269.72	
+call	lineTo	603.3500001430511,303.68	
+call	lineTo	731.1166667143503,235.76000000000002	
+call	stroke	0.0	
+call	restore		
+set	strokeStyle	T	rgb(255, 99, 132)
+set	lineWidth	T	1
+set	fillStyle	T	rgba(255, 99, 132, 0.5)
+call	beginPath		
+call	arc	92.2833338578542,286.70000000000005,3.0,0.0,6.283185307179586	
+call	closePath		
+call	fill	0.0	
+call	stroke	0.0	
+set	strokeStyle	T	rgb(255, 99, 132)
+set	lineWidth	T	1
+set	fillStyle	T	rgba(255, 99, 132, 0.5)
+call	beginPath		
+call	arc	220.05000042915344,218.78000000000003,3.0,0.0,6.283185307179586	
+call	closePath		
+call	fill	0.0	
+call	stroke	0.0	
+set	strokeStyle	T	rgb(255, 99, 132)
+set	lineWidth	T	1
+set	fillStyle	T	rgba(255, 99, 132, 0.5)
+call	beginPath		
+call	arc	347.8166670004527,252.74,3.0,0.0,6.283185307179586	
+call	closePath		
+call	fill	0.0	
+call	stroke	0.0	
+set	strokeStyle	T	rgb(255, 99, 132)
+set	lineWidth	T	1
+set	fillStyle	T	rgba(255, 99, 132, 0.5)
+call	beginPath		
+call	arc	475.58333357175195,269.72,3.0,0.0,6.283185307179586	
+call	closePath		
+call	fill	0.0	
+call	stroke	0.0	
+set	strokeStyle	T	rgb(255, 99, 132)
+set	lineWidth	T	1
+set	fillStyle	T	rgba(255, 99, 132, 0.5)
+call	beginPath		
+call	arc	603.3500001430511,303.68,3.0,0.0,6.283185307179586	
+call	closePath		
+call	fill	0.0	
+call	stroke	0.0	
+set	strokeStyle	T	rgb(255, 99, 132)
+set	lineWidth	T	1
+set	fillStyle	T	rgba(255, 99, 132, 0.5)
+call	beginPath		
+call	arc	731.1166667143503,235.76000000000002,3.0,0.0,6.283185307179586	
+call	closePath		
+call	fill	0.0	
+call	stroke	0.0	
+call	restore		
+call	save		
+call	beginPath		
+call	rect	28.40000057220459,32.0,766.5999994277954,339.6	
+call	clip	0.0	
+call	save		
+call	beginPath		
+call	rect	46.28733389218649,167.84,91.99199993133541,203.26000000000002	
+call	clip	0.0	
+call	rect	47.28733389218649,168.84,89.99199993133541,202.26000000000002	
+set	fillStyle	T	rgb(54, 162, 235)
+call	fill	1.0	
+call	beginPath		
+call	rect	47.28733389218649,168.84,89.99199993133541,202.26000000000002	
+set	fillStyle	T	rgba(54, 162, 235, 0.5)
+call	fill	0.0	
+call	restore		
+call	save		
+call	beginPath		
+call	rect	174.05400046348572,48.98000000000002,91.99199993133541,322.12	
+call	clip	0.0	
+call	rect	175.05400046348572,49.98000000000002,89.99199993133541,321.12	
+set	fillStyle	T	rgb(54, 162, 235)
+call	fill	1.0	
+call	beginPath		
+call	rect	175.05400046348572,49.98000000000002,89.99199993133541,321.12	
+set	fillStyle	T	rgba(54, 162, 235, 0.5)
+call	fill	0.0	
+call	restore		
+call	save		
+call	beginPath		
+call	rect	301.820667034785,320.66,91.99199993133539,50.44	
+call	clip	0.0	
+call	rect	302.820667034785,321.66,89.99199993133539,49.44	
+set	fillStyle	T	rgb(54, 162, 235)
+call	fill	1.0	
+call	beginPath		
+call	rect	302.820667034785,321.66,89.99199993133539,49.44	
+set	fillStyle	T	rgba(54, 162, 235, 0.5)
+call	fill	0.0	
+call	restore		
+call	save		
+call	beginPath		
+call	rect	429.58733360608426,286.70000000000005,91.99199993133539,84.39999999999998	
+call	clip	0.0	
+call	rect	430.58733360608426,287.70000000000005,89.99199993133539,83.39999999999998	
+set	fillStyle	T	rgb(54, 162, 235)
+call	fill	1.0	
+call	beginPath		
+call	rect	430.58733360608426,287.70000000000005,89.99199993133539,83.39999999999998	
+set	fillStyle	T	rgba(54, 162, 235, 0.5)
+call	fill	0.0	
+call	restore		
+call	save		
+call	beginPath		
+call	rect	557.3540001773835,337.64000000000004,91.99199993133539,33.45999999999998	
+call	clip	0.0	
+call	rect	558.3540001773835,338.64000000000004,89.99199993133539,32.45999999999998	
+set	fillStyle	T	rgb(54, 162, 235)
+call	fill	1.0	
+call	beginPath		
+call	rect	558.3540001773835,338.64000000000004,89.99199993133539,32.45999999999998	
+set	fillStyle	T	rgba(54, 162, 235, 0.5)
+call	fill	0.0	
+call	restore		
+call	save		
+call	beginPath		
+call	rect	685.1206667486827,320.66,91.99199993133539,50.44	
+call	clip	0.0	
+call	rect	686.1206667486827,321.66,89.99199993133539,49.44	
+set	fillStyle	T	rgb(54, 162, 235)
+call	fill	1.0	
+call	beginPath		
+call	rect	686.1206667486827,321.66,89.99199993133539,49.44	
+set	fillStyle	T	rgba(54, 162, 235, 0.5)
+call	fill	0.0	
+call	restore		
+call	restore		

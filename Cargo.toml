@@ -136,6 +136,7 @@ members = [
     "packages/mobile-ffi",
     "packages/image",
     "packages/raster",
+    "packages/canvas",
     "packages/gif",
     "packages/css",
     "packages/text",
@@ -298,6 +299,7 @@ bmux_attach_token_state = { version = "0.0.1-alpha.5", default-features = false,
 bmux_attach_view_protocol = { version = "0.0.1-alpha.5", default-features = false, path = "packages/attach-view-protocol" }
 bmux_broadcast_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/broadcast-plugin" }
 bmux_broadcast_plugin_api = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/broadcast-plugin-api" }
+bmux_canvas = { version = "0.0.1-alpha.5", default-features = false, path = "packages/canvas" }
 bmux_cell_geometry = { version = "0.0.1-alpha.5", default-features = false, path = "packages/cell-geometry" }
 bmux_cli = { version = "0.0.1-alpha.5", default-features = false, path = "packages/cli" }
 bmux_cli_args = { version = "0.0.1-alpha.5", default-features = false, path = "packages/cli-args" }

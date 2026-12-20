@@ -1,0 +1,67 @@
+new	320	200
+set	fillStyle	T	#f4f4f8
+call	fillRect	0,0,320,200	
+gradient	linear	0,0,160,0	0.0=#ff0000|0.5=#ffff00|1.0=rgba(0,0,255,0.5)
+set	fillStyle	G	0
+call	fillRect	10,10,140,40	
+gradient	radial	230,40,5,230,40,40	0.0=white|1.0=#336699
+set	fillStyle	G	1
+call	beginPath		
+call	arc	230,40,38,0,6.283185307179586,0	
+call	fill	0	
+set	strokeStyle	T	#202020
+set	lineWidth	T	6
+set	lineJoin	T	round
+set	lineCap	T	round
+call	beginPath		
+call	moveTo	20,70	
+call	lineTo	60,110	
+call	lineTo	100,70	
+call	bezierCurveTo	120,50,150,130,170,80	
+call	stroke		
+set	lineJoin	T	miter
+set	lineCap	T	butt
+set	lineWidth	T	3
+set	strokeStyle	T	hsl(120, 60%, 35%)
+call	setLineDash	8,4	
+call	beginPath		
+call	moveTo	190,90	
+call	quadraticCurveTo	250,40,300,110	
+call	stroke		
+call	setLineDash		
+call	save		
+call	translate	60,150	
+call	rotate	0.4	
+set	globalAlpha	T	0.6
+set	fillStyle	T	rgb(200, 30, 120)
+call	fillRect	-30,-15,60,30	
+call	restore		
+call	save		
+call	beginPath		
+call	rect	120,120,80,60	
+call	clip	0	
+set	fillStyle	T	orange
+call	beginPath		
+call	ellipse	160,150,50,20,0.3,0,6.283185307179586,0	
+call	fill	0	
+call	restore		
+set	fillStyle	T	#000
+set	font	T	16px sans-serif
+set	textAlign	T	center
+set	textBaseline	T	middle
+call	fillText	260,160	Canvas 2D
+set	textAlign	T	left
+set	textBaseline	T	alphabetic
+set	font	T	bold 12px serif
+call	fillText	220,190	Hello
+set	strokeStyle	T	navy
+set	lineWidth	T	2
+call	strokeRect	215.5,120.5,90,20	
+call	clearRect	300,0,20,20	
+set	fillStyle	T	rgba(0,128,0,0.5)
+call	beginPath		
+call	moveTo	10,190	
+call	arcTo	60,120,110,190,30	
+call	lineTo	110,190	
+call	closePath		
+call	fill	1	

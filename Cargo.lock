@@ -5086,6 +5086,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_canvas"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_css",
+ "bmux_fonts",
+ "bmux_raster",
+ "libm",
+]
+
+[[package]]
 name = "bmux_cell_geometry"
 version = "0.0.1-alpha.5"
 dependencies = [
