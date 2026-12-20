@@ -61,3 +61,117 @@ done
 sha256sum -c ../packages/js/tools/ucd-SHA256SUMS
 cd .. && BMUX_JS_UCD_DIR=$PWD/ucd cargo test -p bmux_js --test generate_unicode -- --ignored
 ```
+
+## test262
+
+`tests/test262.bundle.gz` holds a curated subset of [test262](https://github.com/tc39/test262)
+(BSD license in `tests/test262-LICENSE`) at commit `3bdf15a6e251c469fea90cc613486b84272785a7`:
+the harness, `test/language`, and the built-ins directories listed in
+`tools/bundle_test262.rs`. Tests that need features beyond ES2024 (or host hooks such as
+`$262.createRealm`) are dropped by feature, and procedurally generated tests are sampled one in
+four by sorted path. The bundle is one gzip-compressed length-prefixed archive (24 581 files,
+3.3 MB) so the repository stays small. To rebuild it:
+
+```sh
+git clone https://github.com/tc39/test262 /tmp/test262
+git -C /tmp/test262 checkout 3bdf15a6e251c469fea90cc613486b84272785a7
+BMUX_JS_TEST262_DIR=/tmp/test262 cargo test -p bmux_js --release --test bundle_test262 -- --ignored
+```
+
+The runner handles `includes`, `flags` (`onlyStrict`, `noStrict`, `raw`, `module`, `async`)
+and `negative` metadata, and fails when a test listed in the committed baseline stops
+passing. `--update-baseline` rewrites the baseline and summary from a full run. A plain
+`cargo test` runs a deterministic 1-in-16 sample against the baseline; pass `--all` (or set
+`BMUX_JS_TEST262_ALL=1`) for the full suite, ideally with `--release` (about 7 minutes).
+
+## Conformance
+
+Full run of the vendored subset (release build, `--all`), 24 254 tests after excluding
+post-ES2024 features. Strict and sloppy modes must both pass where a test allows both.
+
+```text
+built-ins/Array                                 2886 / 2979     96.9%
+built-ins/BigInt                                  76 / 76      100.0%
+built-ins/Boolean                                 50 / 50      100.0%
+built-ins/Date                                   591 / 603      98.0%
+built-ins/Error                                   45 / 45      100.0%
+built-ins/Function                               472 / 496      95.2%
+built-ins/JSON                                   142 / 143      99.3%
+built-ins/Map                                    172 / 173      99.4%
+built-ins/Math                                   312 / 312     100.0%
+built-ins/NativeErrors                            88 / 88      100.0%
+built-ins/Number                                 338 / 339      99.7%
+built-ins/Object                                3389 / 3409     99.4%
+built-ins/Promise                                631 / 631     100.0%
+built-ins/Proxy                                  274 / 274     100.0%
+built-ins/Reflect                                153 / 153     100.0%
+built-ins/RegExp                                1633 / 1706     95.7%
+built-ins/Set                                    196 / 197      99.5%
+built-ins/String                                1205 / 1233     97.7%
+built-ins/Symbol                                  77 / 77      100.0%
+built-ins/WeakMap                                101 / 101     100.0%
+built-ins/WeakSet                                 84 / 84      100.0%
+language/arguments-object                        134 / 136      98.5%
+language/asi                                     102 / 102     100.0%
+language/block-scope                              74 / 74      100.0%
+language/comments                                 52 / 52      100.0%
+language/computed-property-names                  48 / 48      100.0%
+language/destructuring                            17 / 19       89.5%
+language/directive-prologue                       62 / 62      100.0%
+language/eval-code                               160 / 202      79.2%
+language/export                                    3 / 3       100.0%
+language/expressions                            4719 / 4868     96.9%
+language/function-code                           217 / 217     100.0%
+language/future-reserved-words                    55 / 55      100.0%
+language/global-code                              39 / 39      100.0%
+language/identifier-resolution                    13 / 14       92.9%
+language/identifiers                             268 / 268     100.0%
+language/import                                    4 / 4       100.0%
+language/keywords                                 25 / 25      100.0%
+language/line-terminators                         41 / 41      100.0%
+language/literals                                449 / 453      99.1%
+language/module-code                             396 / 427      92.7%
+language/punctuators                              11 / 11      100.0%
+language/reserved-words                           27 / 27      100.0%
+language/rest-parameters                          21 / 21      100.0%
+language/source-text                               1 / 1       100.0%
+language/statementList                            20 / 20      100.0%
+language/statements                             3665 / 3737     98.1%
+language/types                                   111 / 111     100.0%
+language/white-space                              48 / 48      100.0%
+TOTAL                                          23697 / 24254    97.7%
+```
+
+Known gaps (failing categories):
+
+- Typed arrays, `ArrayBuffer` and `DataView` are not implemented; most remaining `Array`
+  failures and the `subclass-builtins` failures use them.
+- RegExp: `v`-mode properties of strings (`\p{RGI_Emoji}` and friends), case-insensitive
+  class string disjunctions, and `Changes_When_NFKC_Casefolded` (normalization data is not
+  bundled). `String.prototype.normalize` returns its input unchanged.
+- `eval`: declaring `arguments` from parameter-expression `eval`, and source strings with lone
+  surrogates (source text is handled as UTF-8, so lone surrogates become U+FFFD).
+- A few destructuring evaluation-order and iterator-closing corner cases, some
+  `Function.prototype.toString` forms, Date parsing edge cases, and module cycle /
+  top-level-await ordering cases.
+- Atoms (interned property names) and hidden-class shapes are never freed; dictionary mode
+  keeps hash-map-like objects from growing the shape tree.
+
+## Performance smoke benchmark
+
+`cargo test -p bmux_js --release --test perf_smoke -- --ignored --nocapture` (one run on the
+development machine, release build, wall time including compilation of the script):
+
+```text
+fib(27)                      81.8 ms
+object property loop        201.7 ms
+string building              23.5 ms
+array push + reduce          96.3 ms
+closures + calls            118.3 ms
+regexp + json                 9.3 ms
+```
+
+Math functions (`sin`, `exp`, `pow`, ...) currently delegate to the Rust standard library
+behind `src/math.rs`, so results may differ in the last bit across platforms; an owned
+fdlibm-style implementation can replace that module without touching callers.
+
