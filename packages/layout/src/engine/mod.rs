@@ -183,6 +183,7 @@ impl CacheKey {
     }
 }
 
+thread_local! { static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 const CACHE_ENTRIES: usize = 8;
 
 /// Per-box layout cache.
@@ -256,6 +257,7 @@ impl Engine<'_> {
             return output.clone();
         }
         self.stats.layouts += 1;
+        DEPTH.with(|d| { d.set(d.get() + 1); if d.get() > 300 { d.set(0); panic!("deep recursion at {id:?} {:?} {input:?}", self.tree.get(id).kind); } });
         let tree = self.tree;
         let b = tree.get(id);
         let output = match b.kind {
@@ -274,6 +276,7 @@ impl Engine<'_> {
             | BoxKind::Column
             | BoxKind::ColumnGroup => Output::sized(input.known.unwrap_or(Size::ZERO)),
         };
+        DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
         self.cache[id.index()].store(key, output.clone());
         output
     }
@@ -291,11 +294,11 @@ impl Engine<'_> {
         let tree = self.tree;
         let b = tree.get(id);
         let value = match b.kind {
-            BoxKind::Block | BoxKind::Cell | BoxKind::Caption => {
+            BoxKind::Block | BoxKind::Cell | BoxKind::Caption | BoxKind::Grid | BoxKind::Table => {
                 block::intrinsic_block(self, id, constraint)
             }
             BoxKind::Replaced(_) => replaced::intrinsic_replaced(self, id, constraint),
-            BoxKind::Flex | BoxKind::Grid | BoxKind::Table => {
+            BoxKind::Flex => {
                 let space = match constraint {
                     Constraint::Min => AvailableSpace::MinContent,
                     Constraint::Max => AvailableSpace::MaxContent,
