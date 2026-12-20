@@ -806,6 +806,10 @@ impl ScriptEngine for QuickJs {
         self.platform.next_wake()
     }
 
+    fn location(&self) -> Option<String> {
+        self.host.url.borrow().clone()
+    }
+
     fn collect_garbage(&mut self) {
         self.platform.collect_garbage();
         self.host.sweep_canvases();

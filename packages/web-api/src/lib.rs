@@ -25,6 +25,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 mod host;
+mod modules;
 mod natives;
 mod platform;
 #[cfg(feature = "quickjs")]

@@ -20,6 +20,7 @@
   const HS = Symbol("handlers");
   const ID = Symbol("node");
   const STYLE = Symbol("style");
+  const CE = Symbol("customElement");
 
   function reportError(error) {
     let text;
@@ -33,6 +34,14 @@
       if (typeof G.onerror === "function") G.onerror(String(error), "", 0, 0, error);
     } catch (e) {}
   }
+
+  // Custom element definitions by name and by constructor, and the element
+  // an upgrade is constructing.
+  const ceDefinitions = new Map();
+  const ceByConstructor = new Map();
+  let ceUpgrading = null;
+  // Connected custom elements keep their wrappers (their identity and state).
+  const ceInstances = new Map();
 
   // ---------- wrappers ----------
   const cache = new Map(); // id -> WeakRef(wrapper)
@@ -61,6 +70,8 @@
 
   function wrap(id) {
     if (id === null || id === undefined || id < 0) return null;
+    const instance = ceInstances.get(id);
+    if (instance) return instance;
     const entry = cache.get(id);
     const hit = entry && entry.deref();
     if (hit) return hit;
@@ -83,7 +94,13 @@
     if (tag === "bmux-fragment") return new DocumentFragment(id);
     if (ns === SVGNS) return new (SVG_CLASSES[tag] || SVGGraphicsElement)(id);
     const cls = HTML_CLASSES[tag];
-    return new (cls || HTMLElement)(id);
+    const obj = new (cls || HTMLElement)(id);
+    const definition = ceDefinitions.get(tag);
+    if (definition) {
+      cache.set(id, new WeakRef(obj));
+      upgradeElement(obj, definition);
+    }
+    return obj;
   }
 
   function idOf(node) {
@@ -287,6 +304,32 @@
   class ErrorEvent extends Event {
     constructor(type, init) { super(type, init); init = init || {}; this.message = init.message || ""; this.error = init.error; }
   }
+  class PopStateEvent extends Event {
+    constructor(type, init) { super(type, init); this.state = init && init.state !== undefined ? init.state : null; this.hasUAVisualTransition = false; }
+  }
+  class HashChangeEvent extends Event {
+    constructor(type, init) { super(type, init); init = init || {}; this.oldURL = init.oldURL === undefined ? "" : String(init.oldURL); this.newURL = init.newURL === undefined ? "" : String(init.newURL); }
+  }
+  class PageTransitionEvent extends Event {
+    constructor(type, init) { super(type, init); this.persisted = !!(init && init.persisted); }
+  }
+  class MessageEvent extends Event {
+    constructor(type, init) {
+      super(type, init);
+      init = init || {};
+      this.data = init.data === undefined ? null : init.data;
+      this.origin = init.origin === undefined ? "" : String(init.origin);
+      this.lastEventId = init.lastEventId === undefined ? "" : String(init.lastEventId);
+      this.source = init.source || null;
+      this.ports = init.ports ? Array.from(init.ports) : [];
+    }
+  }
+  class CompositionEvent extends UIEvent {
+    constructor(type, init) { super(type, init); this.data = (init && init.data) || ""; }
+  }
+  class StorageEvent extends Event {
+    constructor(type, init) { super(type, init); init = init || {}; this.key = init.key === undefined ? null : init.key; this.oldValue = init.oldValue === undefined ? null : init.oldValue; this.newValue = init.newValue === undefined ? null : init.newValue; this.url = init.url || ""; this.storageArea = init.storageArea || null; }
+  }
   class ProgressEvent extends Event {
     constructor(type, init) { super(type, init); init = init || {}; this.loaded = init.loaded || 0; this.total = init.total || 0; this.lengthComputable = !!init.lengthComputable; }
   }
@@ -310,6 +353,28 @@
     return fn;
   }
 
+  // The HTML event loop performs a microtask checkpoint whenever a callback
+  // returns to an empty JavaScript stack: after each listener of a host
+  // event, each timer, each animation frame callback.
+  let hostTask = false;
+  let callbackDepth = 0;
+  function callback(fn, thisArg, args) {
+    callbackDepth++;
+    try {
+      return fn.apply(thisArg, args);
+    } finally {
+      callbackDepth--;
+      if (callbackDepth === 0 && hostTask) H.checkpoint();
+    }
+  }
+  function hostEntry(fn) {
+    return function (...args) {
+      const outer = hostTask;
+      hostTask = true;
+      try { return fn.apply(this, args); } finally { hostTask = outer; }
+    };
+  }
+
   function invoke(node, ev, phase) {
     ev.currentTarget = node;
     ev.eventPhase = phase;
@@ -322,8 +387,8 @@
         if (l.once) removeListener(node, ev.type, l);
         ev._passive = l.passive;
         try {
-          if (typeof l.fn === "function") l.fn.call(node, ev);
-          else if (l.fn && typeof l.fn.handleEvent === "function") l.fn.handleEvent(ev);
+          if (typeof l.fn === "function") callback(l.fn, node, [ev]);
+          else if (l.fn && typeof l.fn.handleEvent === "function") callback(l.fn.handleEvent, l.fn, [ev]);
         } catch (e) {
           reportError(e);
         }
@@ -337,7 +402,7 @@
         : Object.prototype.hasOwnProperty.call(node, "on" + ev.type) ? node["on" + ev.type] : attributeHandler(node, ev.type);
       if (typeof handler === "function") {
         try {
-          const result = handler.call(node, ev);
+          const result = callback(handler, node, [ev]);
           if (result === false) ev.preventDefault();
         } catch (e) {
           reportError(e);
@@ -493,11 +558,14 @@
       if (a === cid) throw new DOMException("The new child element contains the parent.", "HierarchyRequestError");
     }
     const oldParent = H.parent(cid);
+    const leaving = ceDefinitions.size && H.connected(cid) ? customIn(cid) : null;
     if (oldParent >= 0) mutated(wrap(oldParent), "childList", { removedNodes: [node] });
     H.insert(pid, cid, ref ? ref[ID] : -1);
+    if (leaving) for (const el of leaving) if (el[CE]) { ceInstances.delete(el[ID]); ceReaction(el, "disconnectedCallback", []); }
     mutated(parent, "childList", { addedNodes: [node], nextSibling: ref || null });
     if (H.connected(cid)) {
       repin();
+      if (ceDefinitions.size) connectCustom(cid);
       runInsertedScripts(cid);
     }
     return node;
@@ -508,8 +576,10 @@
     const p = H.parent(id);
     if (p < 0) return node;
     const parent = wrap(p);
+    const leaving = ceDefinitions.size && H.connected(id) ? customIn(id) : null;
     H.remove(id);
     mutated(parent, "childList", { removedNodes: [node] });
+    if (leaving) for (const el of leaving) if (el[CE]) { ceInstances.delete(el[ID]); ceReaction(el, "disconnectedCallback", []); }
     repin();
     return node;
   }
@@ -915,6 +985,7 @@
       const old = this.getAttribute(k);
       H.setAttr(this[ID], k, String(v));
       mutated(this, "attributes", { attributeName: k, oldValue: old });
+      if (this[CE]) attributeChanged(this, k.toLowerCase(), old, String(v));
     }
     setAttributeNS(ns, k, v) { const colon = String(k).indexOf(":"); this.setAttribute(colon >= 0 && ns !== "http://www.w3.org/1999/xlink" && ns !== "http://www.w3.org/XML/1998/namespace" ? String(k).slice(colon + 1) : k, v); }
     removeAttribute(k) {
@@ -922,6 +993,7 @@
       if (old === null) return;
       H.removeAttr(this[ID], String(k));
       mutated(this, "attributes", { attributeName: String(k), oldValue: old });
+      if (this[CE]) attributeChanged(this, String(k).toLowerCase(), old, null);
     }
     removeAttributeNS(ns, k) { this.removeAttribute(k); }
     toggleAttribute(k, force) {
@@ -1010,6 +1082,27 @@
   Object.assign(Element.prototype, ChildNodeMethods);
 
   class HTMLElement extends Element {
+    constructor(id) {
+      if (id === undefined) {
+        // `new MyElement()`, `document.createElement("my-element")`, or an
+        // upgrade of an existing element.
+        const definition = ceByConstructor.get(new.target);
+        if (!definition) throw new TypeError("Illegal constructor");
+        if (ceUpgrading) {
+          const el = ceUpgrading;
+          ceUpgrading = null;
+          Object.setPrototypeOf(el, new.target.prototype);
+          return el;
+        }
+        const nodeId = H.create(definition.name);
+        super(nodeId);
+        cache.set(nodeId, new WeakRef(this));
+        registry.register(this, nodeId);
+        this[CE] = definition;
+        return;
+      }
+      super(id);
+    }
     get hidden() { return this.hasAttribute("hidden"); }
     set hidden(v) { this.toggleAttribute("hidden", !!v); }
     get title() { return this.getAttribute("title") || ""; }
@@ -1060,10 +1153,26 @@
     }
   }
 
-  class HTMLAnchorElement extends HTMLElement {
-    get href() { const h = this.getAttribute("href"); return h === null ? "" : H.resolve(h); }
-    set href(v) { this.setAttribute("href", v); }
+  // URL decomposition (`link.pathname`, `link.hash`, ...) of an `href`.
+  const URL_PARTS = ["protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"];
+  function hyperlinkParts(cls) {
+    for (const part of URL_PARTS) {
+      Object.defineProperty(cls.prototype, part, {
+        configurable: true,
+        get() { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, locationHref)[part]; } catch (e) { return ""; } },
+        set(v) { const h = this.getAttribute("href"); let u; try { u = new URL(h === null ? "" : h, locationHref); } catch (e) { return; } u[part] = v; this.setAttribute("href", u.href); },
+      });
+    }
+    Object.defineProperty(cls.prototype, "origin", { configurable: true, get() { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, locationHref).origin; } catch (e) { return ""; } } });
   }
+  class HTMLAnchorElement extends HTMLElement {
+    get href() { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, locationHref).href; } catch (e) { return h; } }
+    set href(v) { this.setAttribute("href", v); }
+    get text() { return this.textContent; }
+    set text(v) { this.textContent = v; }
+    toString() { return this.href; }
+  }
+  hyperlinkParts(HTMLAnchorElement);
   reflect(HTMLAnchorElement, ["target", "rel", "download", "hreflang", "type"]);
   htmlClass("a", HTMLAnchorElement);
 
@@ -1334,7 +1443,6 @@
   htmlClass("script", HTMLScriptElement);
   const ran = new Set();
   function runInsertedScripts(rootId) {
-    if (!loaded) return;
     const ids = H.kind(rootId) === 1 && H.tag(rootId) === "script" ? [rootId] : H.qsa(rootId, "script");
     for (const id of ids) {
       if (ran.has(id)) continue;
@@ -1344,9 +1452,12 @@
   }
   function runScriptElement(script) {
     const type = (script.getAttribute("type") || "").trim().toLowerCase();
-    if (type && !/^(text|application)\/(x-)?(java|ecma)script$|^module$/.test(type)) return;
+    if (type === "importmap" || (type && type !== "module" && !/^(text|application)\/(x-)?(java|ecma|j|live)script[\d.]*$/.test(type))) {
+      if (type === "importmap") H.runScript(script[ID]);
+      return;
+    }
     const prev = G.document.currentScript;
-    currentScript = script;
+    currentScript = type === "module" ? null : script;
     let ok = true;
     try {
       ok = H.runScript(script[ID]);
@@ -1924,8 +2035,8 @@
     get characterSet() { return "UTF-8"; }
     get charset() { return "UTF-8"; }
     get contentType() { return "text/html"; }
-    get URL() { return H.resolve(""); }
-    get documentURI() { return H.resolve(""); }
+    get URL() { return locationHref; }
+    get documentURI() { return locationHref; }
     get location() { return G.location; }
     get referrer() { return ""; }
     get cookie() { return ""; }
@@ -1944,7 +2055,14 @@
     get scripts() { return this.querySelectorAll("script"); }
     get dir() { const d = this.documentElement; return d ? d.getAttribute("dir") || "" : ""; }
     hasFocus() { return true; }
-    createElement(tag) { return wrap(H.create(String(tag).toLowerCase())); }
+    createElement(tag, options) {
+      const name = String(tag).toLowerCase();
+      const definition = ceDefinitions.get(name);
+      if (definition) return new definition.ctor();
+      const el = wrap(H.create(name));
+      if (options && typeof options === "object" && options.is) H.setAttr(el[ID], "is", String(options.is));
+      return el;
+    }
     createElementNS(ns, tag) {
       tag = String(tag);
       const colon = tag.indexOf(":");
@@ -2043,6 +2161,8 @@
       if (checkable) el.checked = before;
       return;
     }
+    const link = linkOf(el);
+    if (link && followSameDocument(link)) return;
     H.activate(el[ID], checkable && before !== el.checked);
   }
 
@@ -2069,7 +2189,10 @@
   G.cancelAnimationFrame = function (id) { frames = frames.filter((f) => f.id !== id); };
   G.requestIdleCallback = function (fn) { return G.setTimeout(() => fn({ didTimeout: false, timeRemaining: () => 16 }), 1); };
   G.cancelIdleCallback = G.clearTimeout;
-  if (typeof G.queueMicrotask !== "function") G.queueMicrotask = (fn) => Promise.resolve().then(fn);
+  G.queueMicrotask = function queueMicrotask(fn) {
+    if (typeof fn !== "function") throw new TypeError("Failed to execute 'queueMicrotask': parameter 1 is not of type 'Function'.");
+    H.queueMicrotask(fn);
+  };
 
   // Wall-clock time follows document time, so animations timed with
   // Date.now() advance with ticks like those timed with performance.now().
@@ -2091,8 +2214,8 @@
       const [id, t] = due;
       if (t.interval) { t.at = Math.max(t.at + t.interval, now); t.seq = nextTimer++; } else timers.delete(id);
       try {
-        if (typeof t.fn === "function") t.fn.apply(G, t.args);
-        else (0, eval)(String(t.fn));
+        if (typeof t.fn === "function") callback(t.fn, G, t.args);
+        else callback(() => (0, eval)(String(t.fn)), G, []);
       } catch (e) {
         reportError(e);
       }
@@ -2104,26 +2227,125 @@
   G.removeEventListener = function (t, f, o) { return listenersWindow.removeEventListener.call(G, t, f, o); };
   G.dispatchEvent = function (ev) { return listenersWindow.dispatchEvent.call(G, ev); };
 
+  // ---------- location and session history ----------
+  // The document's entries of the session history. Cross-document
+  // navigations (and traversal past this document's entries) belong to the
+  // host; same-document ones (fragments, pushState) happen here and are
+  // reported to the host as URL changes.
   let locationHref = H.resolve("");
+  const entries = [{ url: locationHref, state: null }];
+  let entryIndex = 0;
+  const URL_PUSH = 0, URL_REPLACE = 1, URL_TRAVERSE = 2;
+
+  function withoutFragment(href) { const i = href.indexOf("#"); return i < 0 ? href : href.slice(0, i); }
+  function isFragmentNavigation(href) {
+    return href.indexOf("#") >= 0 && withoutFragment(href) === withoutFragment(locationHref);
+  }
+  function setLocation(href, change) {
+    locationHref = href;
+    H.setDocumentUrl(href, change);
+  }
+  function queueHashChange(oldURL, newURL) {
+    setTimeout(() => fire(G, new HashChangeEvent("hashchange", { oldURL, newURL })), 0);
+  }
+  function navigateFragment(href, replace) {
+    const old = locationHref;
+    if (replace) entries[entryIndex] = { url: href, state: null };
+    else {
+      entries.splice(entryIndex + 1);
+      entries.push({ url: href, state: null });
+      entryIndex++;
+    }
+    setLocation(href, replace ? URL_REPLACE : URL_PUSH);
+    const id = decodeURIComponent(href.slice(href.indexOf("#") + 1));
+    if (id) { const target = G.document.getElementById(id); if (target) target.scrollIntoView(); }
+    if (old !== href) queueHashChange(old, href);
+  }
+  function navigate(href, replace) {
+    let url;
+    try { url = new URL(String(href), locationHref).href; } catch (e) {
+      throw new DOMException("Failed to navigate: '" + href + "' is not a valid URL.", "SyntaxError");
+    }
+    if (isFragmentNavigation(url)) navigateFragment(url, replace);
+    else H.navigate(url);
+  }
+  function traverse(delta) {
+    const target = entryIndex + delta;
+    if (target < 0 || target >= entries.length || delta === 0) return;
+    const old = locationHref;
+    entryIndex = target;
+    const entry = entries[target];
+    setLocation(entry.url, URL_TRAVERSE);
+    fire(G, new PopStateEvent("popstate", { state: entry.state }));
+    if (withoutFragment(old) === withoutFragment(entry.url) && old !== entry.url) queueHashChange(old, entry.url);
+  }
+
+  function urlPart(part) { return new URL(locationHref)[part]; }
+  function setPart(part, value) { const u = new URL(locationHref); u[part] = value; navigate(u.href, false); }
   const location = {
     get href() { return locationHref; },
-    set href(v) { H.navigate(String(v)); },
-    get protocol() { return new URL(locationHref).protocol; },
-    get host() { return new URL(locationHref).host; },
-    get hostname() { return new URL(locationHref).hostname; },
-    get port() { return new URL(locationHref).port; },
-    get pathname() { return new URL(locationHref).pathname; },
-    get search() { return new URL(locationHref).search; },
-    get hash() { return new URL(locationHref).hash; },
-    set hash(v) { const u = new URL(locationHref); u.hash = v; locationHref = u.href; fire(G, new Event("hashchange")); },
-    get origin() { return new URL(locationHref).origin; },
-    assign(v) { H.navigate(String(v)); },
-    replace(v) { H.navigate(String(v)); },
-    reload() {},
+    set href(v) { navigate(v, false); },
+    get protocol() { return urlPart("protocol"); }, set protocol(v) { setPart("protocol", v); },
+    get host() { return urlPart("host"); }, set host(v) { setPart("host", v); },
+    get hostname() { return urlPart("hostname"); }, set hostname(v) { setPart("hostname", v); },
+    get port() { return urlPart("port"); }, set port(v) { setPart("port", v); },
+    get pathname() { return urlPart("pathname"); }, set pathname(v) { setPart("pathname", v); },
+    get search() { return urlPart("search"); }, set search(v) { setPart("search", v); },
+    get hash() { return urlPart("hash"); },
+    set hash(v) {
+      const u = new URL(locationHref);
+      v = String(v);
+      u.hash = v.startsWith("#") ? v.slice(1) : v;
+      navigate(u.href.indexOf("#") < 0 ? u.href + "#" : u.href, false);
+    },
+    get origin() { return urlPart("origin"); },
+    get ancestorOrigins() { return []; },
+    assign(v) { navigate(v, false); },
+    replace(v) { navigate(v, true); },
+    reload() { H.navigate(locationHref); },
     toString() { return locationHref; },
+    valueOf() { return this; },
   };
-  Object.defineProperty(G, "location", { get: () => location, set: (v) => H.navigate(String(v)), configurable: false });
-  G.history = { length: 1, state: null, pushState(s) { this.state = s; }, replaceState(s) { this.state = s; }, back() {}, forward() {}, go() {} };
+  Object.defineProperty(G, "location", { get: () => location, set: (v) => navigate(v, false), configurable: false });
+
+  const history = {
+    get length() { return entries.length; },
+    get state() { return entries[entryIndex].state; },
+    scrollRestoration: "auto",
+    pushState(state, unused, url) { changeHistory(state, url, false); },
+    replaceState(state, unused, url) { changeHistory(state, url, true); },
+    back() { this.go(-1); },
+    forward() { this.go(1); },
+    go(delta) {
+      delta = Math.trunc(Number(delta)) || 0;
+      if (delta === 0) { H.navigate(locationHref); return; }
+      // Traversal is a task: popstate fires after the calling script.
+      setTimeout(() => traverse(delta), 0);
+    },
+  };
+  function changeHistory(state, url, replace) {
+    const serialized = state === undefined ? null : G.structuredClone(state);
+    let href = locationHref;
+    if (url !== undefined && url !== null) {
+      let parsed;
+      try { parsed = new URL(String(url), locationHref); } catch (e) {
+        throw new DOMException("Failed to execute '" + (replace ? "replaceState" : "pushState") + "' on 'History': '" + url + "' is not a valid URL.", "SyntaxError");
+      }
+      const current = new URL(locationHref);
+      if (parsed.origin !== current.origin || (parsed.origin === "null" && withoutFragment(parsed.href).split("?")[0] !== withoutFragment(current.href).split("?")[0])) {
+        throw new DOMException("Failed to execute '" + (replace ? "replaceState" : "pushState") + "' on 'History': a history state object with URL '" + parsed.href + "' cannot be created in a document with origin '" + current.origin + "'.", "SecurityError");
+      }
+      href = parsed.href;
+    }
+    if (replace) entries[entryIndex] = { url: href, state: serialized };
+    else {
+      entries.splice(entryIndex + 1);
+      entries.push({ url: href, state: serialized });
+      entryIndex++;
+    }
+    setLocation(href, replace ? URL_REPLACE : URL_PUSH);
+  }
+  Object.defineProperty(G, "history", { get: () => history, configurable: true });
   G.navigator = {
     userAgent: "Mozilla/5.0 (BMUX; Terminal) bmux_html",
     appName: "Netscape", appVersion: "5.0", product: "Gecko", vendor: "", platform: "BMUX",
@@ -2144,7 +2366,10 @@
   G.focus = G.blur = function () {};
   G.print = function () {};
   G.stop = function () {};
-  G.postMessage = function () {};
+  G.postMessage = function (message, options) {
+    const data = G.structuredClone(message);
+    setTimeout(() => fire(G, new MessageEvent("message", { data, origin: location.origin, source: G })), 0);
+  };
   G.open = function (url) { if (url) H.navigate(String(url)); return null; };
   G.close = function () {};
   G.alert = function (msg) { H.log(1, "alert: " + String(msg)); };
@@ -2337,72 +2562,231 @@
     }
     return out;
   };
+  // UTF-8 per the Encoding Standard: lone surrogates encode as U+FFFD and
+  // invalid sequences decode as U+FFFD (or throw when `fatal`).
+  function utf8Encode(str) {
+    const out = [];
+    for (let i = 0; i < str.length; i++) {
+      let c = str.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+        const d = str.charCodeAt(i + 1);
+        if (d >= 0xdc00 && d <= 0xdfff) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; }
+        else c = 0xfffd;
+      } else if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return out;
+  }
+  function utf8Decode(bytes, fatal) {
+    let out = "";
+    const push = (cp) => { out += cp < 0x10000 ? String.fromCharCode(cp) : String.fromCharCode(0xd800 + ((cp - 0x10000) >> 10), 0xdc00 + ((cp - 0x10000) & 0x3ff)); };
+    const bad = () => { if (fatal) throw new TypeError("The encoded data was not valid for encoding utf-8"); push(0xfffd); };
+    let i = 0;
+    const n = bytes.length;
+    while (i < n) {
+      const b = bytes[i];
+      if (b < 0x80) { out += String.fromCharCode(b); i++; continue; }
+      let need, cp, lower = 0x80, upper = 0xbf;
+      if (b >= 0xc2 && b <= 0xdf) { need = 1; cp = b & 0x1f; }
+      else if (b >= 0xe0 && b <= 0xef) { need = 2; cp = b & 0xf; if (b === 0xe0) lower = 0xa0; if (b === 0xed) upper = 0x9f; }
+      else if (b >= 0xf0 && b <= 0xf4) { need = 3; cp = b & 0x7; if (b === 0xf0) lower = 0x90; if (b === 0xf4) upper = 0x8f; }
+      else { bad(); i++; continue; }
+      let j = 1;
+      for (; j <= need; j++) {
+        const c = bytes[i + j];
+        if (c === undefined || c < lower || c > upper) break;
+        lower = 0x80; upper = 0xbf;
+        cp = (cp << 6) | (c & 0x3f);
+      }
+      if (j <= need) { bad(); i += j; continue; }
+      push(cp);
+      i += need + 1;
+    }
+    return out;
+  }
+  function bytesOf(input) {
+    if (input === undefined || input === null) return new Uint8Array(0);
+    if (input instanceof ArrayBuffer) return new Uint8Array(input);
+    if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    throw new TypeError("The provided value is not of type '(ArrayBuffer or ArrayBufferView)'");
+  }
+  const ENCODING_LABELS = {
+    "utf-8": ["unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "utf-8", "utf8", "x-unicode20utf8"],
+    "utf-16le": ["csunicode", "iso-10646-ucs-2", "ucs-2", "unicode", "unicodefeff", "utf-16", "utf-16le"],
+    "utf-16be": ["unicodefffe", "utf-16be"],
+    "windows-1252": ["ansi_x3.4-1968", "ascii", "cp1252", "cp819", "csisolatin1", "ibm819", "iso-8859-1", "iso-ir-100", "iso8859-1", "iso88591", "iso_8859-1", "iso_8859-1:1987", "l1", "latin1", "us-ascii", "windows-1252", "x-cp1252"],
+  };
+  const W1252 = [0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f, 0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178];
+  function encodingFor(label) {
+    const l = String(label).trim().toLowerCase();
+    for (const name in ENCODING_LABELS) if (ENCODING_LABELS[name].includes(l)) return name;
+    return null;
+  }
   class TextEncoder {
     get encoding() { return "utf-8"; }
-    encode(s) {
-      const str = unescape(encodeURIComponent(String(s === undefined ? "" : s)));
-      const out = new Uint8Array(str.length);
-      for (let i = 0; i < str.length; i++) out[i] = str.charCodeAt(i);
-      return out;
+    encode(s) { return new Uint8Array(utf8Encode(String(s === undefined ? "" : s))); }
+    encodeInto(s, dest) {
+      s = String(s);
+      let read = 0, written = 0;
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        const pair = c >= 0xd800 && c <= 0xdbff && i + 1 < s.length && s.charCodeAt(i + 1) >= 0xdc00 && s.charCodeAt(i + 1) <= 0xdfff;
+        const bytes = utf8Encode(pair ? s.slice(i, i + 2) : s[i]);
+        if (written + bytes.length > dest.length) break;
+        for (const b of bytes) dest[written++] = b;
+        read += pair ? 2 : 1;
+        if (pair) i++;
+      }
+      return { read, written };
     }
   }
   class TextDecoder {
-    constructor(label) { this.encoding = (label || "utf-8").toLowerCase(); }
-    decode(buf) {
-      if (!buf) return "";
-      const bytes = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength === undefined ? buf.length : buf.byteLength);
-      let s = "";
-      for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-      try { return decodeURIComponent(escape(s)); } catch (e) { return s; }
+    constructor(label, options) {
+      const encoding = encodingFor(label === undefined ? "utf-8" : label);
+      if (!encoding) throw new RangeError("Failed to construct 'TextDecoder': The encoding label provided ('" + label + "') is invalid.");
+      this._encoding = encoding;
+      this._fatal = !!(options && options.fatal);
+      this._ignoreBOM = !!(options && options.ignoreBOM);
+    }
+    get encoding() { return this._encoding; }
+    get fatal() { return this._fatal; }
+    get ignoreBOM() { return this._ignoreBOM; }
+    decode(input) {
+      let bytes = bytesOf(input);
+      if (this._encoding === "utf-8") {
+        if (!this._ignoreBOM && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bytes = bytes.subarray(3);
+        return utf8Decode(bytes, this._fatal);
+      }
+      if (this._encoding === "windows-1252") {
+        let out = "";
+        for (const b of bytes) out += String.fromCharCode(b >= 0x80 && b < 0xa0 ? W1252[b - 0x80] : b);
+        return out;
+      }
+      const le = this._encoding === "utf-16le";
+      let start = 0;
+      if (!this._ignoreBOM && bytes.length >= 2 && ((le && bytes[0] === 0xff && bytes[1] === 0xfe) || (!le && bytes[0] === 0xfe && bytes[1] === 0xff))) start = 2;
+      let out = "";
+      for (let i = start; i + 1 < bytes.length; i += 2) out += String.fromCharCode(le ? bytes[i] | (bytes[i + 1] << 8) : (bytes[i] << 8) | bytes[i + 1]);
+      if ((bytes.length - start) % 2) {
+        if (this._fatal) throw new TypeError("The encoded data was not valid for encoding " + this._encoding);
+        out += "�";
+      }
+      return out;
     }
   }
 
-  // URL parsing is done natively (WHATWG rules).
+  // ---------- message channels ----------
+  class MessagePort extends EventTarget {
+    constructor() { super(); this._other = null; this._closed = false; }
+    postMessage(message) {
+      const other = this._other;
+      if (!other || this._closed) return;
+      const data = G.structuredClone(message);
+      setTimeout(() => { if (!other._closed) fire(other, new MessageEvent("message", { data })); }, 0);
+    }
+    start() {}
+    close() { this._closed = true; }
+  }
+  Object.defineProperty(MessagePort.prototype, "onmessage", {
+    configurable: true,
+    get() { return this[HS] && this[HS].has("message") ? this[HS].get("message") : null; },
+    set(fn) { if (!this[HS]) Object.defineProperty(this, HS, { value: new Map(), configurable: true }); this[HS].set("message", typeof fn === "function" ? fn : null); },
+  });
+  class MessageChannel {
+    constructor() {
+      this.port1 = new MessagePort();
+      this.port2 = new MessagePort();
+      this.port1._other = this.port2;
+      this.port2._other = this.port1;
+    }
+  }
+
+  // URL parsing, setters and application/x-www-form-urlencoded are native
+  // (switchy_url, the WHATWG URL Standard).
+  const pairsOf = (flat) => { const out = []; for (let i = 0; i + 1 < flat.length; i += 2) out.push([flat[i], flat[i + 1]]); return out; };
+  const usv = (v) => String(v);
   class URLSearchParams {
     constructor(init) {
       this._list = [];
-      if (typeof init === "string") {
-        for (const part of init.replace(/^\?/, "").split("&")) {
-          if (!part) continue;
-          const eq = part.indexOf("=");
-          const dec = (x) => decodeURIComponent(x.replace(/\+/g, " "));
-          this._list.push(eq < 0 ? [dec(part), ""] : [dec(part.slice(0, eq)), dec(part.slice(eq + 1))]);
+      this._url = null;
+      if (init === undefined || init === null) return;
+      if (init instanceof URLSearchParams) {
+        this._list = init._list.map((e) => [e[0], e[1]]);
+      } else if (typeof init === "object" || typeof init === "function") {
+        if (typeof init[Symbol.iterator] === "function") {
+          for (const pair of init) {
+            const p = Array.from(pair);
+            if (p.length !== 2) throw new TypeError("Failed to construct 'URLSearchParams': each pair must have exactly two items");
+            this._list.push([usv(p[0]), usv(p[1])]);
+          }
+        } else {
+          for (const k of Object.keys(init)) this._list.push([usv(k), usv(init[k])]);
         }
-      } else if (init && typeof init === "object") {
-        const entries = Symbol.iterator in init ? Array.from(init) : Object.entries(init);
-        for (const [k, v] of entries) this._list.push([String(k), String(v)]);
+      } else {
+        this._list = pairsOf(H.formParse(usv(init)));
       }
     }
-    _changed() { if (this._url) this._url._setSearch(this.toString()); }
-    append(k, v) { this._list.push([String(k), String(v)]); this._changed(); }
-    delete(k) { this._list = this._list.filter((e) => e[0] !== k); this._changed(); }
-    get(k) { const e = this._list.find((x) => x[0] === k); return e ? e[1] : null; }
-    getAll(k) { return this._list.filter((x) => x[0] === k).map((x) => x[1]); }
-    has(k) { return this._list.some((x) => x[0] === k); }
-    set(k, v) { const i = this._list.findIndex((x) => x[0] === k); if (i < 0) this._list.push([String(k), String(v)]); else { this._list[i][1] = String(v); this._list = this._list.filter((x, j) => j <= i || x[0] !== k); } this._changed(); }
-    sort() { this._list.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)); this._changed(); }
-    forEach(cb, thisArg) { for (const [k, v] of this._list) cb.call(thisArg, v, k, this); }
+    _changed() {
+      if (!this._url) return;
+      const s = this.toString();
+      this._url._replace("search", s === "" ? "" : "?" + s, true);
+    }
+    _reset(search) { this._list = pairsOf(H.formParse(search)); }
+    append(k, v) { this._list.push([usv(k), usv(v)]); this._changed(); }
+    delete(k, v) { k = usv(k); this._list = this._list.filter((e) => e[0] !== k || (v !== undefined && e[1] !== usv(v))); this._changed(); }
+    get(k) { k = usv(k); const e = this._list.find((x) => x[0] === k); return e ? e[1] : null; }
+    getAll(k) { k = usv(k); return this._list.filter((x) => x[0] === k).map((x) => x[1]); }
+    has(k, v) { k = usv(k); return this._list.some((x) => x[0] === k && (v === undefined || x[1] === usv(v))); }
+    set(k, v) {
+      k = usv(k); v = usv(v);
+      const i = this._list.findIndex((x) => x[0] === k);
+      if (i < 0) this._list.push([k, v]);
+      else { this._list[i][1] = v; this._list = this._list.filter((x, j) => j <= i || x[0] !== k); }
+      this._changed();
+    }
+    sort() {
+      // Stable, by UTF-16 code units.
+      const indexed = this._list.map((e, i) => [e, i]);
+      indexed.sort((a, b) => (a[0][0] < b[0][0] ? -1 : a[0][0] > b[0][0] ? 1 : a[1] - b[1]));
+      this._list = indexed.map((x) => x[0]);
+      this._changed();
+    }
+    forEach(cb, thisArg) { for (let i = 0; i < this._list.length; i++) { const [k, v] = this._list[i]; cb.call(thisArg, v, k, this); } }
     keys() { return this._list.map((e) => e[0])[Symbol.iterator](); }
     values() { return this._list.map((e) => e[1])[Symbol.iterator](); }
-    entries() { return this._list.map((e) => e.slice())[Symbol.iterator](); }
+    entries() { return this._list.map((e) => [e[0], e[1]])[Symbol.iterator](); }
     [Symbol.iterator]() { return this.entries(); }
     get size() { return this._list.length; }
-    toString() { const enc = (x) => encodeURIComponent(x).replace(/%20/g, "+"); return this._list.map(([k, v]) => enc(k) + "=" + enc(v)).join("&"); }
+    toString() { const flat = []; for (const [k, v] of this._list) flat.push(k, v); return H.formSerialize(flat); }
+    get [Symbol.toStringTag]() { return "URLSearchParams"; }
   }
   class URL {
     constructor(url, base) {
-      const parts = H.parseUrl(String(url), base === undefined ? null : String(base instanceof URL ? base.href : base));
-      if (!parts) throw new TypeError("Invalid URL: " + url);
+      if (arguments.length === 0) throw new TypeError("Failed to construct 'URL': 1 argument required");
+      const parts = H.parseUrl(usv(url), base === undefined ? null : usv(base));
+      if (!parts) throw new TypeError("Failed to construct 'URL': Invalid URL");
+      this._params = new URLSearchParams();
+      this._params._url = this;
       this._set(parts);
     }
     _set(p) {
       [this._href, this._protocol, this._username, this._password, this._host, this._hostname, this._port, this._pathname, this._search, this._hash, this._origin] = p;
-      this._params = new URLSearchParams(this._search);
-      this._params._url = this;
+      if (this._params) this._params._reset(this._search);
     }
-    _replace(part, value) { const p = H.setUrl(this._href, part, String(value)); if (p) this._set(p); }
-    _setSearch(s) { this._replace("search", s); this._params._url = this; }
-    get href() { return this._href; } set href(v) { const p = H.parseUrl(String(v), null); if (!p) throw new TypeError("Invalid URL"); this._set(p); }
+    _replace(part, value, fromParams) {
+      const p = H.setUrl(this._href, part, usv(value));
+      if (!p) return false;
+      const params = this._params;
+      if (fromParams) this._params = null;
+      this._set(p);
+      this._params = params;
+      return true;
+    }
+    get href() { return this._href; }
+    set href(v) { if (!this._replace("href", v)) throw new TypeError("Failed to set 'href' on 'URL': Invalid URL"); }
     get protocol() { return this._protocol; } set protocol(v) { this._replace("protocol", v); }
     get username() { return this._username; } set username(v) { this._replace("username", v); }
     get password() { return this._password; } set password(v) { this._replace("password", v); }
@@ -2416,76 +2800,160 @@
     get searchParams() { return this._params; }
     toString() { return this._href; }
     toJSON() { return this._href; }
-    static canParse(u, b) { try { new URL(u, b); return true; } catch (e) { return false; } }
+    get [Symbol.toStringTag]() { return "URL"; }
+    static canParse(u, b) { return !!H.parseUrl(usv(u), b === undefined ? null : usv(b)); }
+    static parse(u, b) { try { return new URL(u, b); } catch (e) { return null; } }
     static createObjectURL() { return "blob:bmux/unsupported"; }
     static revokeObjectURL() {}
   }
 
   // ---------- network (policy-gated natively) ----------
+  const FORBIDDEN_HEADER = /^(accept-charset|accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|cookie|cookie2|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te|trailer|transfer-encoding|upgrade|via)$|^(proxy-|sec-)/;
+  const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
   class Headers {
     constructor(init) {
       this._map = new Map();
-      if (init) {
-        const entries = init instanceof Headers ? Array.from(init._map) : Symbol.iterator in Object(init) ? Array.from(init) : Object.entries(init);
-        for (const [k, v] of entries) this.append(k, v);
-      }
+      if (init === undefined || init === null) return;
+      if (init instanceof Headers) { for (const [k, v] of init._map) this._map.set(k, v); return; }
+      if (typeof init !== "object") throw new TypeError("Failed to construct 'Headers': The provided value is not of type 'HeadersInit'.");
+      if (typeof init[Symbol.iterator] === "function") {
+        for (const pair of init) {
+          const p = Array.from(pair);
+          if (p.length !== 2) throw new TypeError("Failed to construct 'Headers': Invalid value");
+          this.append(p[0], p[1]);
+        }
+      } else for (const k of Object.keys(init)) this.append(k, init[k]);
     }
-    append(k, v) { k = String(k).toLowerCase(); const old = this._map.get(k); this._map.set(k, old ? old + ", " + v : String(v)); }
-    set(k, v) { this._map.set(String(k).toLowerCase(), String(v)); }
-    get(k) { const v = this._map.get(String(k).toLowerCase()); return v === undefined ? null : v; }
-    has(k) { return this._map.has(String(k).toLowerCase()); }
-    delete(k) { this._map.delete(String(k).toLowerCase()); }
-    forEach(cb, t) { for (const [k, v] of this._map) cb.call(t, v, k, this); }
-    entries() { return this._map.entries(); }
-    keys() { return this._map.keys(); }
-    values() { return this._map.values(); }
-    [Symbol.iterator]() { return this._map.entries(); }
+    _name(k) { k = String(k); if (!TOKEN.test(k)) throw new TypeError("Invalid header name: '" + k + "'"); return k.toLowerCase(); }
+    append(k, v) { k = this._name(k); v = String(v).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, ""); const old = this._map.get(k); this._map.set(k, old === undefined ? v : old + ", " + v); }
+    set(k, v) { this._map.set(this._name(k), String(v).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "")); }
+    get(k) { const v = this._map.get(this._name(k)); return v === undefined ? null : v; }
+    getSetCookie() { return []; }
+    has(k) { return this._map.has(this._name(k)); }
+    delete(k) { this._map.delete(this._name(k)); }
+    _sorted() { return Array.from(this._map).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)); }
+    forEach(cb, t) { for (const [k, v] of this._sorted()) cb.call(t, v, k, this); }
+    entries() { return this._sorted()[Symbol.iterator](); }
+    keys() { return this._sorted().map((e) => e[0])[Symbol.iterator](); }
+    values() { return this._sorted().map((e) => e[1])[Symbol.iterator](); }
+    [Symbol.iterator]() { return this.entries(); }
+    get [Symbol.toStringTag]() { return "Headers"; }
   }
+
+  // Bodies are held as text or bytes; streams are not supported.
+  function bodyText(body) {
+    if (body === undefined || body === null) return null;
+    if (typeof body === "string") return body;
+    if (body instanceof URLSearchParams) return body.toString();
+    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return new TextDecoder().decode(body);
+    return String(body);
+  }
+  function bodyType(body) {
+    if (typeof body === "string") return "text/plain;charset=UTF-8";
+    if (body instanceof URLSearchParams) return "application/x-www-form-urlencoded;charset=UTF-8";
+    return null;
+  }
+  const BodyMethods = {
+    _take() {
+      if (this.bodyUsed) return Promise.reject(new TypeError("Failed to execute: body stream already read"));
+      this._used = true;
+      return Promise.resolve(this._body === null ? "" : this._body);
+    },
+    text() { return this._take(); },
+    json() { return this._take().then((t) => JSON.parse(t)); },
+    arrayBuffer() { return this._take().then((t) => new TextEncoder().encode(t).buffer); },
+    bytes() { return this._take().then((t) => new TextEncoder().encode(t)); },
+    blob() { return Promise.reject(new TypeError("Blob bodies are not supported")); },
+    formData() { return Promise.reject(new TypeError("FormData bodies are not supported")); },
+  };
   class Response {
     constructor(body, init) {
       init = init || {};
-      this._body = body === undefined || body === null ? "" : String(body);
-      this.status = init.status === undefined ? 200 : init.status;
-      this.statusText = init.statusText || "";
+      const status = init.status === undefined ? 200 : Number(init.status);
+      if (!(status >= 200 && status <= 599)) throw new RangeError("Failed to construct 'Response': The status provided (" + status + ") is outside the range [200, 599].");
+      this._body = bodyText(body);
+      this.status = status;
+      this.statusText = init.statusText === undefined ? "" : String(init.statusText);
       this.headers = new Headers(init.headers);
+      if (this._body !== null && !this.headers.has("content-type") && bodyType(body)) this.headers.set("content-type", bodyType(body));
       this.url = init.url || "";
-      this.ok = this.status >= 200 && this.status < 300;
       this.redirected = false;
-      this.type = "basic";
-      this.bodyUsed = false;
+      this.type = init._type || "default";
+      this._used = false;
     }
-    _take() { if (this.bodyUsed) return Promise.reject(new TypeError("body already used")); this.bodyUsed = true; return Promise.resolve(this._body); }
-    text() { return this._take(); }
-    json() { return this._take().then((t) => JSON.parse(t)); }
-    arrayBuffer() { return this._take().then((t) => new TextEncoder().encode(t).buffer); }
-    blob() { return Promise.reject(new TypeError("Blob is not supported")); }
-    clone() { return new Response(this._body, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url }); }
+    get ok() { return this.status >= 200 && this.status < 300; }
+    get bodyUsed() { return this._used; }
+    get body() { return null; }
+    clone() {
+      if (this.bodyUsed) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
+      return new Response(this._body, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url, _type: this.type });
+    }
+    static json(data, init) {
+      const r = new Response(JSON.stringify(data), init);
+      r.headers.set("content-type", "application/json");
+      return r;
+    }
+    static error() { const r = new Response(null, { status: 200 }); r.status = 0; r.type = "error"; return r; }
+    static redirect(url, status) { const r = new Response(null, { status: status || 302 }); r.headers.set("location", new URL(url, locationHref).href); return r; }
   }
+  Object.assign(Response.prototype, BodyMethods);
   class Request {
-    constructor(input, init) { this.url = input instanceof Request ? input.url : String(input); this.method = ((init && init.method) || "GET").toUpperCase(); this.headers = new Headers(init && init.headers); }
+    constructor(input, init) {
+      init = init || {};
+      const base = input instanceof Request ? input : null;
+      this.url = base ? base.url : new URL(String(input), locationHref).href;
+      this.method = String(init.method || (base ? base.method : "GET")).toUpperCase();
+      this.headers = new Headers(init.headers || (base ? base.headers : undefined));
+      this.signal = init.signal || (base ? base.signal : null) || new AbortController().signal;
+      this.mode = init.mode || (base ? base.mode : "cors");
+      this.credentials = init.credentials || (base ? base.credentials : "same-origin");
+      this.cache = init.cache || (base ? base.cache : "default");
+      this.redirect = init.redirect || (base ? base.redirect : "follow");
+      this.referrer = "about:client";
+      this.integrity = init.integrity || "";
+      const body = init.body !== undefined ? init.body : base ? base._body : null;
+      if (body !== null && body !== undefined && (this.method === "GET" || this.method === "HEAD")) throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
+      this._body = bodyText(body);
+      this._used = false;
+    }
+    get bodyUsed() { return this._used; }
+    get body() { return null; }
+    clone() { return new Request(this); }
   }
+  Object.assign(Request.prototype, BodyMethods);
   function fetchNow(url) {
     // [status, contentType, body, finalUrl]; throws when the policy denies it
     const r = H.fetch(String(url));
     return [Number(r[0]), r[1], r[2], r[3]];
   }
+  function abortReason(signal) {
+    return signal && signal.reason !== undefined ? signal.reason : new DOMException("The operation was aborted.", "AbortError");
+  }
   G.fetch = function (input, init) {
-    const url = input instanceof Request ? input.url : String(input);
-    const method = ((init && init.method) || (input instanceof Request ? input.method : "GET")).toUpperCase();
+    let request;
+    try { request = new Request(input, init); } catch (e) { return Promise.reject(e); }
+    const signal = request.signal;
+    if (signal.aborted) return Promise.reject(abortReason(signal));
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => { if (!settled) { settled = true; reject(abortReason(signal)); } };
+      signal.addEventListener("abort", onAbort);
       setTimeout(() => {
-        if (method !== "GET" && method !== "HEAD") {
-          reject(new TypeError("fetch: only GET requests are supported"));
+        signal.removeEventListener("abort", onAbort);
+        if (settled) return;
+        settled = true;
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          reject(new TypeError("Failed to fetch: only GET and HEAD requests are supported"));
           return;
         }
         let r;
         try {
-          r = fetchNow(url);
+          r = fetchNow(request.url);
         } catch (e) {
           reject(new TypeError("Failed to fetch: " + (e && e.message ? e.message : String(e))));
           return;
         }
-        resolve(new Response(method === "HEAD" ? "" : r[2], { status: r[0], headers: { "content-type": r[1] }, url: r[3] }));
+        resolve(new Response(request.method === "HEAD" ? null : r[2], { status: r[0], headers: { "content-type": r[1] }, url: r[3], _type: "basic" }));
       }, 0);
     });
   };
@@ -2493,33 +2961,72 @@
     constructor() {
       super();
       this.readyState = 0; this.status = 0; this.statusText = ""; this.responseText = ""; this.response = "";
-      this.responseType = ""; this.responseURL = ""; this.timeout = 0; this.withCredentials = false;
+      this.responseType = ""; this.responseURL = ""; this.timeout = 0; this.withCredentials = false; this.responseXML = null;
       this.onreadystatechange = null; this.onload = null; this.onerror = null; this.onloadend = null;
+      this.onabort = null; this.onloadstart = null; this.onprogress = null; this.ontimeout = null;
       this.upload = new EventTarget();
       this._headers = {};
+      this._send = 0;
     }
-    open(method, url, async) { this._method = String(method).toUpperCase(); this._url = String(url); this._async = async !== false; this.readyState = 1; }
-    setRequestHeader() {}
-    overrideMimeType() {}
-    getAllResponseHeaders() { return this._type ? "content-type: " + this._type + "\r\n" : ""; }
-    getResponseHeader(n) { return String(n).toLowerCase() === "content-type" ? this._type || null : null; }
-    abort() { this.readyState = 0; }
-    send() {
+    open(method, url, async) {
+      this._method = String(method).toUpperCase();
+      this._url = new URL(String(url), locationHref).href;
+      this._async = async !== false;
+      this._headers = {};
+      this._send++;
+      this.status = 0; this.statusText = ""; this.responseText = ""; this.response = ""; this.responseURL = "";
+      this._state(1);
+    }
+    _state(n) { this.readyState = n; fire(this, new Event("readystatechange")); }
+    setRequestHeader(k, v) {
+      if (this.readyState !== 1) throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.", "InvalidStateError");
+      const name = String(k).toLowerCase();
+      if (FORBIDDEN_HEADER.test(name)) return;
+      this._headers[name] = this._headers[name] === undefined ? String(v) : this._headers[name] + ", " + v;
+    }
+    overrideMimeType(m) { this._mime = String(m); }
+    getAllResponseHeaders() { return this._type && this.readyState >= 2 ? "content-type: " + this._type + "\r\n" : ""; }
+    getResponseHeader(n) { return this.readyState >= 2 && String(n).toLowerCase() === "content-type" ? this._type || null : null; }
+    abort() {
+      this._send++;
+      if (this.readyState === 1 && this._sending || this.readyState === 2 || this.readyState === 3) {
+        this._sending = false;
+        this._state(4);
+        fire(this, new ProgressEvent("abort"));
+        fire(this, new ProgressEvent("loadend"));
+      }
+      this.readyState = 0;
+      this.status = 0;
+    }
+    send(body) {
+      if (this.readyState !== 1) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", "InvalidStateError");
+      const generation = this._send;
+      this._sending = true;
+      fire(this, new ProgressEvent("loadstart"));
       const finish = () => {
+        if (generation !== this._send) return;
+        this._sending = false;
         let ok = true;
         try {
-          if (this._method !== "GET" && this._method !== "HEAD") throw new TypeError("only GET requests are supported");
+          if (this._method !== "GET" && this._method !== "HEAD") throw new TypeError("only GET and HEAD requests are supported");
           const r = fetchNow(this._url);
-          this.status = r[0]; this.statusText = r[0] === 200 ? "OK" : ""; this._type = r[1];
-          this.responseText = r[2]; this.responseURL = r[3];
-          this.response = this.responseType === "json" ? (() => { try { return JSON.parse(r[2]); } catch (e) { return null; } })() : r[2];
+          this.status = r[0]; this.statusText = r[0] === 200 ? "OK" : ""; this._type = this._mime || r[1];
+          this.responseURL = r[3];
+          this._state(2);
+          this._state(3);
+          const text = this._method === "HEAD" ? "" : r[2];
+          this.responseText = this.responseType === "" || this.responseType === "text" ? text : "";
+          if (this.responseType === "json") { try { this.response = JSON.parse(text); } catch (e) { this.response = null; } }
+          else if (this.responseType === "arraybuffer") this.response = new TextEncoder().encode(text).buffer;
+          else this.response = text;
         } catch (e) {
           ok = false;
           this.status = 0;
+          this.response = this.responseType === "" || this.responseType === "text" ? "" : null;
           H.log(2, "XMLHttpRequest failed: " + (e && e.message ? e.message : String(e)));
         }
-        this.readyState = 4;
-        fire(this, new Event("readystatechange"));
+        this._state(4);
+        if (ok) fire(this, new ProgressEvent("progress", { lengthComputable: true, loaded: this.responseText.length, total: this.responseText.length }));
         fire(this, new ProgressEvent(ok ? "load" : "error"));
         fire(this, new ProgressEvent("loadend"));
       };
@@ -2559,6 +3066,21 @@
 
   // ---------- console ----------
   function format(args) {
+    // printf-style substitutions in a leading format string
+    if (typeof args[0] === "string" && args.length > 1 && /%[sdifoOjc%]/.test(args[0])) {
+      const rest = args.slice(1);
+      const head = args[0].replace(/%([sdifoOjc%])/g, (m, k) => {
+        if (k === "%") return "%";
+        if (!rest.length) return m;
+        const v = rest.shift();
+        if (k === "s") return typeof v === "string" ? v : format([v]);
+        if (k === "d" || k === "i") return typeof v === "symbol" ? "NaN" : String(parseInt(v, 10));
+        if (k === "f") return typeof v === "symbol" ? "NaN" : String(parseFloat(v));
+        if (k === "c") return "";
+        return format([v]);
+      });
+      args = [head, ...rest];
+    }
     return args.map((a) => {
       if (typeof a === "string") return a;
       if (a instanceof Error) return String(a) + (a.stack ? "\n" + a.stack : "");
@@ -2773,7 +3295,103 @@
     subtle: {},
   };
   G.NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 };
-  G.customElements = { define() {}, get() { return undefined; }, whenDefined() { return Promise.resolve(); }, upgrade() {} };
+  // ---------- custom elements ----------
+  function customIn(rootId) {
+    const out = [];
+    const visit = (id) => {
+      if (H.kind(id) === 1 && ceDefinitions.has(H.tag(id))) out.push(wrap(id));
+    };
+    visit(rootId);
+    for (const id of H.subtree(rootId)) visit(id);
+    return out.filter(Boolean);
+  }
+  function connectCustom(rootId) {
+    for (const el of customIn(rootId)) {
+      ceInstances.set(el[ID], el);
+      if (el[CE]) ceReaction(el, "connectedCallback", []);
+      else upgradeElement(el, ceDefinitions.get(H.tag(el[ID])));
+    }
+  }
+  function ceReaction(el, name, args) {
+    const fn = el[name];
+    if (typeof fn !== "function") return;
+    try { fn.apply(el, args); } catch (e) { reportError(e); }
+  }
+  function attributeChanged(el, name, old, value) {
+    const definition = el[CE];
+    if (definition && definition.observed.includes(name)) ceReaction(el, "attributeChangedCallback", [name, old, value, null]);
+  }
+  function upgradeElement(el, definition) {
+    if (el[CE]) return;
+    ceUpgrading = el;
+    try {
+      const made = new definition.ctor();
+      if (made !== el) throw new TypeError("custom element constructors must call super() first and return nothing");
+    } catch (e) {
+      ceUpgrading = null;
+      reportError(e);
+      return;
+    } finally {
+      ceUpgrading = null;
+    }
+    Object.defineProperty(el, CE, { value: definition, configurable: true });
+    for (const name of definition.observed) {
+      const v = H.getAttr(el[ID], name);
+      if (v !== undefined && v !== null) ceReaction(el, "attributeChangedCallback", [name, null, v, null]);
+    }
+    if (H.connected(el[ID])) {
+      ceInstances.set(el[ID], el);
+      ceReaction(el, "connectedCallback", []);
+    }
+  }
+  const VALID_CE = /^[a-z][.0-9_a-z\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u203f\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd-]*-[.0-9_a-z\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u203f\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd-]*$/;
+  const RESERVED_CE = new Set(["annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri", "font-face-format", "font-face-name", "missing-glyph"]);
+  const ceWaiting = new Map();
+  G.customElements = {
+    define(name, ctor, options) {
+      name = String(name);
+      if (typeof ctor !== "function") throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': parameter 2 is not a constructor.");
+      if (!VALID_CE.test(name) || RESERVED_CE.has(name)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + "\" is not a valid custom element name", "SyntaxError");
+      if (ceDefinitions.has(name)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': the name \"" + name + "\" has already been used with this registry", "NotSupportedError");
+      if (ceByConstructor.has(ctor)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry", "NotSupportedError");
+      const observed = ctor.observedAttributes ? Array.from(ctor.observedAttributes, (a) => String(a).toLowerCase()) : [];
+      const definition = { name, ctor, observed, extends: options && options.extends ? String(options.extends) : null };
+      ceDefinitions.set(name, definition);
+      ceByConstructor.set(ctor, definition);
+      for (const id of H.qsa(G.document[ID], name)) {
+        const el = wrap(id);
+        if (el && !el[CE]) upgradeElement(el, definition);
+      }
+      const waiting = ceWaiting.get(name);
+      if (waiting) { ceWaiting.delete(name); waiting.resolve(ctor); }
+    },
+    get(name) { const d = ceDefinitions.get(String(name)); return d ? d.ctor : undefined; },
+    getName(ctor) { const d = ceByConstructor.get(ctor); return d ? d.name : null; },
+    whenDefined(name) {
+      name = String(name);
+      if (!VALID_CE.test(name)) return Promise.reject(new DOMException("\"" + name + "\" is not a valid custom element name", "SyntaxError"));
+      const d = ceDefinitions.get(name);
+      if (d) return Promise.resolve(d.ctor);
+      let waiting = ceWaiting.get(name);
+      if (!waiting) {
+        let resolve;
+        const promise = new Promise((r) => { resolve = r; });
+        waiting = { promise, resolve };
+        ceWaiting.set(name, waiting);
+      }
+      return waiting.promise;
+    },
+    upgrade(root) {
+      if (!root || root[ID] === undefined) return;
+      for (const id of [root[ID], ...H.subtree(root[ID])]) {
+        if (H.kind(id) !== 1) continue;
+        const d = ceDefinitions.get(H.tag(id));
+        const el = d && wrap(id);
+        if (el && !el[CE]) upgradeElement(el, d);
+      }
+    },
+  };
+  G.CustomElementRegistry = function CustomElementRegistry() { throw new TypeError("Illegal constructor"); };
 
   // Host bridge objects, configured by the host (see HostBridge).
   for (const entry of H.bridges()) {
@@ -2793,13 +3411,14 @@
 
   Object.assign(G, {
     EventTarget, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent,
-    InputEvent, SubmitEvent, ErrorEvent, ProgressEvent, AbortController, AbortSignal, DOMException,
+    InputEvent, SubmitEvent, ErrorEvent, ProgressEvent, PopStateEvent, HashChangeEvent, PageTransitionEvent,
+    MessageEvent, CompositionEvent, StorageEvent, AbortController, AbortSignal, DOMException,
     Node, CharacterData, Text, Comment, Element, HTMLElement, SVGElement, SVGGraphicsElement, SVGSVGElement,
     SVGTextContentElement, SVGForeignObjectElement, Document, HTMLDocument: Document, DocumentFragment, Range,
     CSSStyleDeclaration, DOMTokenList, DOMRect, DOMRectReadOnly, DOMPoint, DOMMatrix, SVGMatrix: DOMMatrix,
     WebKitCSSMatrix: DOMMatrix, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, ImageData,
     MutationObserver, ResizeObserver, IntersectionObserver, TextEncoder, TextDecoder, URL, URLSearchParams,
-    Headers, Request, Response, XMLHttpRequest, Window: function Window() {},
+    Headers, Request, Response, XMLHttpRequest, MessageChannel, MessagePort, Window: function Window() {},
   });
 
   G.document = wrap(H.document());
@@ -2837,44 +3456,78 @@
     return ev;
   }
 
+  // The link (or image map area) a click on `target` follows, if any.
+  function linkOf(target) {
+    for (let el = target; el && el[ID] !== undefined; el = el.parentElement) {
+      if (H.kind(el[ID]) !== 1) continue;
+      const tag = H.tag(el[ID]);
+      if ((tag === "a" || tag === "area") && H.getAttr(el[ID], "href") !== undefined) return el;
+    }
+    return null;
+  }
+
+  // Follow a fragment link within the document (the host is told the URL
+  // changed); returns false when the link leaves the document, which the
+  // host's default action then follows.
+  function followSameDocument(link) {
+    const t = H.getAttr(link[ID], "target");
+    if (t && t.toLowerCase() !== "_self") return false;
+    if (H.getAttr(link[ID], "download") !== undefined) return false;
+    let url;
+    try { url = new URL(H.getAttr(link[ID], "href"), locationHref); } catch (e) { return false; }
+    if (!isFragmentNavigation(url.href)) return false;
+    navigateFragment(url.href, false);
+    return true;
+  }
+
   const engine = {
-    dispatch(type, id, bubbles, cancelable, detail) {
+    dispatch: hostEntry(function (type, id, bubbles, cancelable, detail) {
       const target = wrap(id);
       if (!target) return true;
       if (type === "focus") activeId = id;
       if (type === "blur" && activeId === id) activeId = -1;
       const ev = hostEvent(type, target, bubbles, cancelable, detail);
       G.event = ev;
-      const ok = fire(target, ev);
+      let ok = fire(target, ev);
       G.event = undefined;
+      if (ok && type === "click") {
+        const link = linkOf(target);
+        if (link && followSameDocument(link)) ok = false;
+      }
       return ok;
-    },
-    tick(ms) {
+    }),
+    tick: hostEntry(function (ms) {
       now = Math.max(now, ms);
       runTimers(now);
       const due = frames;
       frames = [];
       for (const f of due) {
-        try { f.fn.call(G, now); } catch (e) { reportError(e); }
+        try { callback(f.fn, G, [now]); } catch (e) { reportError(e); }
       }
-    },
-    laidOut(resized) {
+    }),
+    laidOut: hostEntry(function (resized) {
       if (resized) {
         fire(G, new UIEvent("resize", { view: G }));
         notifyMedia();
       }
       deliverResizes();
-    },
-    loaded() {
-      loaded = true;
+    }),
+    interactive: hostEntry(function () {
       readyState = "interactive";
       fire(G.document, new Event("readystatechange"));
+    }),
+    loaded: hostEntry(function () {
+      loaded = true;
+      if (readyState === "loading") {
+        readyState = "interactive";
+        fire(G.document, new Event("readystatechange"));
+      }
       fire(G.document, new Event("DOMContentLoaded", { bubbles: true }));
       readyState = "complete";
       fire(G.document, new Event("readystatechange"));
       fire(G, new Event("load"));
-      fire(G, new Event("pageshow"));
-    },
+      fire(G, new PageTransitionEvent("pageshow", { persisted: false }));
+    }),
     nextWake() {
       if (frames.length) return now;
       let next = -1;
@@ -2883,6 +3536,10 @@
     },
     setCurrentScript(id) { currentScript = id < 0 ? null : wrap(id); },
     markRun(id) { ran.add(id); },
+    scriptDone(id, ok, external) {
+      const script = wrap(id);
+      if (script && external) setTimeout(() => fire(script, new Event(ok ? "load" : "error")), 0);
+    },
     nodeId(node) { return node && node[ID] !== undefined ? node[ID] : -1; },
     wrapperCount() { return cache.size; },
   };

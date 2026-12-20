@@ -12,6 +12,7 @@ use bmux_html_models::{
 };
 
 use crate::host::WebHost;
+use crate::modules::PageModules;
 use crate::natives::{self, number};
 use crate::runtime::{EngineLimits, JsEngine, JsError, JsResult, JsRuntime, ValueKind};
 
@@ -41,10 +42,36 @@ pub struct State {
     /// A bound a nested evaluation hit (memory or CPU), for the turn to act
     /// on.
     pub fault: RefCell<Option<String>>,
+    /// Module resolution and loading (import maps).
+    pub modules: Rc<PageModules>,
+    /// The document URL once a same-document navigation changed it.
+    pub document_url: RefCell<Option<String>>,
 }
 
 impl State {
-    fn report(&self, text: String) {
+    /// The document's current URL.
+    #[must_use]
+    pub fn url(&self) -> String {
+        self.document_url
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| self.host.resolve(""))
+    }
+
+    /// Resolve `href` against the current document URL.
+    #[must_use]
+    pub fn resolve(&self, href: &str) -> String {
+        let Some(url) = self.document_url.borrow().clone() else {
+            return self.host.resolve(href);
+        };
+        switchy_url::Url::parse(&url)
+            .ok()
+            .and_then(|base| base.join(href.trim()).ok())
+            .map_or_else(|| self.host.resolve(href), |url| url.href().to_string())
+    }
+
+    /// Report an uncaught exception (or record a bound for the turn).
+    pub fn report(&self, text: String) {
         if is_bound(&text) {
             // A resource bound: the turn reports it.
             *self.fault.borrow_mut() = Some(text);
@@ -146,48 +173,161 @@ pub fn display<'js, R: JsRuntime<'js>>(rt: &R, value: &R::Value) -> String {
     }
 }
 
-/// Run one script element: its `src` (fetched under the page policy) or its
-/// text. Returns whether it ran without an uncaught exception.
-pub fn run_script_element<'js, R: JsRuntime<'js>>(rt: &R, state: &State, node: NodeId) -> bool {
-    let host = &state.host;
-    let src = host.attribute(node, "src");
+/// What a `<script>` element holds, by its `type`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptKind {
+    /// A classic script.
+    Classic,
+    /// A module script.
+    Module,
+    /// An import map.
+    ImportMap,
+    /// A data block (any other type) or a `nomodule` script: never run.
+    Data,
+}
+
+/// The kind of a script element.
+pub fn script_kind(host: &dyn WebHost, node: NodeId) -> ScriptKind {
     let kind = host
         .attribute(node, "type")
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    if kind == "module" {
-        host.log(
-            ConsoleLevel::Warn,
-            "module scripts are not supported; the script did not run".to_string(),
-        );
-        return false;
+        .map(|t| t.trim().to_ascii_lowercase());
+    let language = host
+        .attribute(node, "language")
+        .map(|l| l.trim().to_ascii_lowercase());
+    let classic = match (&kind, &language) {
+        (Some(t), _) if !t.is_empty() => is_javascript_mime(t),
+        (_, Some(l)) if !l.is_empty() => is_javascript_mime(&format!("text/{l}")),
+        _ => true,
+    };
+    if classic {
+        if host.attribute(node, "nomodule").is_some() {
+            return ScriptKind::Data;
+        }
+        return ScriptKind::Classic;
     }
-    let (source, name) = match src {
-        Some(src) => {
-            let url = host.resolve(&src);
-            match host.fetch(&url) {
-                Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), url),
+    match kind.as_deref() {
+        Some("module") => ScriptKind::Module,
+        Some("importmap") => ScriptKind::ImportMap,
+        _ => ScriptKind::Data,
+    }
+}
+
+fn is_javascript_mime(mime: &str) -> bool {
+    let essence = mime.split(';').next().unwrap_or("").trim();
+    matches!(
+        essence,
+        "application/ecmascript"
+            | "application/javascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    )
+}
+
+/// A script's source and URL: its `src` (fetched under the page policy) or
+/// its text.
+fn script_source(state: &State, node: NodeId) -> Option<(String, String)> {
+    let host = &state.host;
+    let Some(src) = host.attribute(node, "src") else {
+        return Some((
+            host.text_content(node),
+            format!("{}#inline-{}", state.url(), node.0),
+        ));
+    };
+    let url = state.resolve(&src);
+    match host.fetch(&url) {
+        Ok(bytes) => Some((String::from_utf8_lossy(&bytes).into_owned(), url)),
+        Err(message) => {
+            host.log(
+                ConsoleLevel::Error,
+                format!("cannot load script {url}: {message}"),
+            );
+            None
+        }
+    }
+}
+
+/// Run one script element by its kind: a classic script, a module (with its
+/// imports), or an import map. Returns whether it ran without an uncaught
+/// exception (a module's later rejection is reported when it happens).
+pub fn run_script_element<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>, node: NodeId) -> bool {
+    match script_kind(&*state.host, node) {
+        ScriptKind::Data => false,
+        ScriptKind::ImportMap => {
+            let text = state.host.text_content(node);
+            match state.modules.add_import_map(&text, &state.url()) {
+                Ok(()) => true,
                 Err(message) => {
-                    host.log(
-                        ConsoleLevel::Error,
-                        format!("cannot load script {url}: {message}"),
-                    );
-                    return false;
+                    state.host.log(ConsoleLevel::Error, message);
+                    false
                 }
             }
         }
-        None => (
-            host.text_content(node),
-            format!("{}#inline-{}", host.base_url(), node.0),
-        ),
-    };
-    match rt.eval_script(&source, &name) {
-        Ok(_) => true,
-        Err(error) => {
-            state.report(exception_text(rt, error));
-            false
+        ScriptKind::Classic => {
+            let Some((source, name)) = script_source(state, node) else {
+                return false;
+            };
+            match rt.eval_script(&source, &name) {
+                Ok(_) => true,
+                Err(error) => {
+                    state.report(exception_text(rt, error));
+                    false
+                }
+            }
         }
+        ScriptKind::Module => {
+            let Some((source, name)) = script_source(state, node) else {
+                return false;
+            };
+            match rt.eval_module(&source, &name) {
+                Ok(promise) => {
+                    watch_rejection(rt, state, &promise);
+                    true
+                }
+                Err(error) => {
+                    state.report(exception_text(rt, error));
+                    false
+                }
+            }
+        }
+    }
+}
+
+/// Report a module evaluation promise's rejection when it settles.
+fn watch_rejection<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>, promise: &R::Value) {
+    let reporter = Rc::clone(state);
+    let on_reject = rt.new_function(
+        "reportModuleError",
+        1,
+        Box::new(move |rt: &R, call| {
+            let reason = call.arg(0).cloned().unwrap_or_else(|| rt.undefined());
+            let mut text = value_text(rt, &reason);
+            if let Ok(stack) = rt.get(&reason, "stack")
+                && rt.kind(&stack) == ValueKind::String
+                && let Ok(stack) = rt.to_string(&stack)
+            {
+                let lines: Vec<&str> = stack.lines().take(8).collect();
+                if !lines.is_empty() {
+                    text = format!("{text}\n{}", lines.join("\n"));
+                }
+            }
+            reporter.report(text);
+            Ok(rt.undefined())
+        }),
+    );
+    if let (Ok(on_reject), Ok(then)) = (on_reject, rt.get(promise, "then")) {
+        let _ = rt.call(&then, promise.clone(), vec![rt.undefined(), on_reject]);
     }
 }
 
@@ -298,9 +438,13 @@ impl<E: JsEngine> WebPlatform<E> {
             memory_bytes: limits.script_memory_bytes,
             stack_bytes: MAX_STACK_BYTES,
         })?;
+        let modules = Rc::new(PageModules::new(Rc::clone(&host)));
+        engine.set_module_loader(Rc::clone(&modules) as Rc<dyn crate::runtime::ModuleLoader>);
         let state = Rc::new(State {
             host,
             fault: RefCell::new(None),
+            modules,
+            document_url: RefCell::new(None),
         });
         engine.enter(|rt| -> Result<(), String> {
             natives::install(rt, &state).map_err(|error| exception_text(rt, error))?;
@@ -405,8 +549,11 @@ impl<E: JsEngine> WebPlatform<E> {
         Ok(result)
     }
 
-    /// Run the document's scripts in order, then fire `DOMContentLoaded` and
-    /// `load`.
+    /// Run the document's scripts as a parser would: classic scripts in
+    /// document order (each one's `src` fetched first), then `async` scripts,
+    /// then deferred classic and module scripts in order, then
+    /// `DOMContentLoaded` and `load`. `document.currentScript` is set for
+    /// classic scripts only. Import maps apply to the modules after them.
     ///
     /// # Errors
     ///
@@ -418,17 +565,70 @@ impl<E: JsEngine> WebPlatform<E> {
             host.query_selector_all(host.document(), "script")
                 .unwrap_or_default()
         };
+        // Every parser-inserted script is started by this pass alone, so a
+        // script moving another does not run it twice.
+        let ids: Vec<f64> = scripts.iter().copied().map(number).collect();
+        self.turn(|rt, _| {
+            for id in ids {
+                engine_call(rt, "markRun", vec![rt.number(id)])?;
+            }
+            Ok(())
+        })?;
+        let mut asynchronous = Vec::new();
+        let mut deferred = Vec::new();
         for node in scripts {
-            self.turn(|rt, state| {
-                let id = rt.number(number(node));
-                engine_call(rt, "markRun", vec![id.clone()])?;
-                engine_call(rt, "setCurrentScript", vec![id])?;
-                run_script_element(rt, state, node);
-                engine_call(rt, "setCurrentScript", vec![rt.number(-1.0)])?;
-                Ok(())
-            })?;
+            let host = &self.state.host;
+            let kind = script_kind(&**host, node);
+            let external = host.attribute(node, "src").is_some();
+            let is_async = host.attribute(node, "async").is_some();
+            let is_defer = host.attribute(node, "defer").is_some();
+            match kind {
+                ScriptKind::Data => {}
+                ScriptKind::ImportMap => self.run_script(node, false)?,
+                ScriptKind::Module if is_async => asynchronous.push((node, false)),
+                ScriptKind::Module => deferred.push((node, false)),
+                ScriptKind::Classic if external && is_async => asynchronous.push((node, true)),
+                ScriptKind::Classic if external && is_defer => deferred.push((node, true)),
+                ScriptKind::Classic => self.run_script(node, true)?,
+            }
+        }
+        for (node, classic) in asynchronous {
+            self.run_script(node, classic)?;
+        }
+        self.turn(|rt, _| engine_call(rt, "interactive", Vec::new()).map(|_| ()))?;
+        for (node, classic) in deferred {
+            self.run_script(node, classic)?;
         }
         self.turn(|rt, _| engine_call(rt, "loaded", Vec::new()).map(|_| ()))
+    }
+
+    /// Run one script element in its own turn (with `currentScript` set for
+    /// a classic script).
+    fn run_script(&mut self, node: NodeId, classic: bool) -> Result<(), Stopped> {
+        self.turn(|rt, state| {
+            let id = rt.number(number(node));
+            if classic {
+                engine_call(rt, "setCurrentScript", vec![id])?;
+            }
+            let ok = run_script_element(rt, state, node);
+            if classic {
+                engine_call(rt, "setCurrentScript", vec![rt.number(-1.0)])?;
+            }
+            let src = state.host.attribute(node, "src").is_some();
+            engine_call(
+                rt,
+                "scriptDone",
+                vec![rt.number(number(node)), rt.boolean(ok), rt.boolean(src)],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The document's current URL (it changes with same-document
+    /// navigations).
+    #[must_use]
+    pub fn url(&self) -> String {
+        self.state.url()
     }
 
     /// Evaluate `source` as a classic script; the completion value as text,

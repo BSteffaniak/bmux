@@ -524,6 +524,7 @@ switchy_simulation    = { git = "https://github.com/MoosicBox/MoosicBox", branch
 switchy_thread        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_time          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_uuid          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_url           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 
 # Bcode's session bridge, for the feedback plugin, and the Bcode it embeds.
 bcode_bundled_plugins         = { git = "https://github.com/BSteffaniak/bcode", branch = "master", default-features = false }

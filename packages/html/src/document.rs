@@ -423,6 +423,25 @@ impl Document {
         self.with_page(|hosted| std::mem::take(&mut hosted.console))
     }
 
+    /// The document's current URL: the URL it loaded with, or where a
+    /// same-document navigation (`history.pushState`, a fragment link,
+    /// `location.hash`) moved it. Cross-document navigations are reported as
+    /// [`Activation::Navigate`] instead.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn location(&self) -> Result<String, HtmlError> {
+        self.with_page(|hosted| {
+            hosted
+                .script
+                .as_ref()
+                .and_then(|engine| catch_unwind(AssertUnwindSafe(|| engine.location())).ok())
+                .flatten()
+                .unwrap_or_else(|| hosted.assets.base().to_string())
+        })
+    }
+
     /// When the document next needs [`Self::tick`] (a timer or animation
     /// frame is due), in document time; `None` when nothing is scheduled.
     ///

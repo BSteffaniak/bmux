@@ -1,0 +1,414 @@
+//! The SPA essentials of `bmux_web_api`, run against every enabled DOM
+//! backend: script ordering and modules, microtask checkpoints, the event
+//! model, the history API and location, `URL`, encoding, custom elements,
+//! fetch and XHR with abort, and message channels.
+
+#![cfg(all(feature = "quickjs", any(feature = "simulator", feature = "blitz")))]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bmux_html::models::{Activation, CellPoint, InputEvent, PagePolicy, Viewport};
+use bmux_html::{AssetRequest, HtmlEngine};
+
+const BASE: &str = "https://app.test/site/";
+
+fn assets(request: &AssetRequest) -> Option<Vec<u8>> {
+    let body: &str = match request.url.as_str() {
+        "https://app.test/site/order/external.js" => {
+            "window.order.push('external:' + (document.currentScript && document.currentScript.id));"
+        }
+        "https://app.test/site/order/async.js" => "window.order.push('async');",
+        "https://app.test/site/order/defer.js" => {
+            "window.order.push('defer:' + document.readyState);"
+        }
+        "https://app.test/site/order/module.js" => {
+            "import { tag } from './lib/tag.js'; window.order.push(tag('module') + ':' + (document.currentScript === null));"
+        }
+        "https://app.test/site/order/lib/tag.js" => "export const tag = (x) => '[' + x + ']';",
+        "https://app.test/site/vendor/greet.mjs" => {
+            "export default function greet(n) { return 'hi ' + n; }"
+        }
+        "https://app.test/site/vendor/util/pad.mjs" => "export const pad = (s) => '<' + s + '>';",
+        "https://app.test/site/late.mjs" => "export const late = 'late';",
+        "https://app.test/site/data.json" => r#"{"items":[1,2,3]}"#,
+        _ => return None,
+    };
+    Some(body.as_bytes().to_vec())
+}
+
+fn eval(document: &bmux_html::Document, source: &str) -> String {
+    document.evaluate(source).expect("evaluate")
+}
+
+/// Run due timers until nothing is scheduled (document time advances 1 ms per
+/// round).
+fn settle(document: &bmux_html::Document) {
+    for ms in 1..200 {
+        document.tick(Duration::from_millis(ms)).unwrap();
+        if document.next_wake().unwrap().is_none() {
+            break;
+        }
+    }
+}
+
+fn cell_of(document: &bmux_html::Document, id: &str) -> CellPoint {
+    let id = id.to_string();
+    document
+        .with_page(move |hosted| {
+            let page = hosted.page.borrow();
+            let node = page.element_by_id(&id).expect("element");
+            let rect = page.node_rect(node).expect("laid out");
+            CellPoint::new(rect.col, rect.row)
+        })
+        .unwrap()
+}
+
+macro_rules! web_platform_suite {
+    ($name:ident, $engine:expr) => {
+        mod $name {
+            use super::*;
+
+            fn load(source: &str) -> bmux_html::Document {
+                let engine: HtmlEngine = $engine;
+                engine
+                    .with_resolver(Arc::new(assets))
+                    .load(source, Some(BASE), PagePolicy::default())
+                    .expect("load")
+            }
+
+            #[test]
+            fn scripts_run_in_parser_order_with_async_defer_and_modules() {
+                let document = load(
+                    r#"<!doctype html><html><head><script>
+                        window.order = [];
+                        document.addEventListener('readystatechange', () => order.push('state:' + document.readyState));
+                        document.addEventListener('DOMContentLoaded', () => order.push('dcl'));
+                        window.addEventListener('load', () => order.push('load'));
+                    </script>
+                    <script type="module">window.order.push('inline-module');</script>
+                    <script defer src="order/defer.js"></script>
+                    <script async src="order/async.js"></script>
+                    <script type="module" src="order/module.js"></script>
+                    <script id="ext" src="order/external.js"></script>
+                    <script type="text/x-template">window.order.push('never');</script>
+                    <script nomodule>window.order.push('nomodule');</script>
+                    <script id="last">window.order.push('inline:' + document.currentScript.id + ':' + document.readyState);</script>
+                    </head><body></body></html>"#,
+                );
+                let _ = document.layout(Viewport::new(40, 10));
+                assert_eq!(
+                    eval(&document, "order.join(' ')"),
+                    "external:ext inline:last:loading async state:interactive inline-module \
+                     defer:interactive [module]:true dcl state:complete load"
+                );
+            }
+
+            #[test]
+            fn import_maps_map_bare_specifiers_and_dynamic_import_loads_later() {
+                let document = load(
+                    r#"<body><script type="importmap">
+                        {"imports": {"greet": "./vendor/greet.mjs", "util/": "./vendor/util/"}}
+                    </script>
+                    <script type="module">
+                        import greet from 'greet';
+                        import { pad } from 'util/pad.mjs';
+                        window.result = pad(greet('there'));
+                        window.dynamic = 'pending';
+                        import('./late.mjs').then((m) => { window.dynamic = m.late; });
+                        import('nowhere').catch((e) => { window.failed = e.constructor.name; });
+                    </script>
+                    <script>
+                        window.fromClassic = 'pending';
+                        import('greet').then((m) => { window.fromClassic = m.default('classic'); });
+                    </script></body>"#,
+                );
+                let _ = document.layout(Viewport::new(40, 10));
+                assert_eq!(
+                    eval(&document, "[result, dynamic, failed, fromClassic].join(',')"),
+                    "<hi there>,late,TypeError,hi classic"
+                );
+                // A module that throws is reported, and the page goes on.
+                eval(&document, "document.body.append(Object.assign(document.createElement('script'), { type: 'module', textContent: 'throw new Error(\"module boom\")' }))");
+                let console = document.take_console().unwrap();
+                assert!(
+                    console.iter().any(|m| m.text.contains("module boom")),
+                    "{console:?}"
+                );
+            }
+
+            #[test]
+            fn microtasks_run_after_each_listener_of_a_host_event() {
+                let document = load(
+                    r#"<body><button id="b">go</button><script>
+                        window.log = [];
+                        const b = document.getElementById('b');
+                        b.addEventListener('click', () => { log.push('one'); Promise.resolve().then(() => log.push('micro-one')); });
+                        b.addEventListener('click', () => { log.push('two'); queueMicrotask(() => log.push('micro-two')); });
+                    </script></body>"#,
+                );
+                let _ = document.layout(Viewport::new(40, 10));
+                document
+                    .dispatch(InputEvent::Click { point: cell_of(&document, "b") })
+                    .unwrap();
+                assert_eq!(eval(&document, "log.join(',')"), "one,micro-one,two,micro-two");
+                // A script-dispatched event runs its listeners with the script still on
+                // the stack: microtasks wait until it returns.
+                assert_eq!(
+                    eval(&document, "log = []; b.click(); log.push('after'); log.join(',')"),
+                    "one,two,after"
+                );
+                assert_eq!(eval(&document, "log.join(',')"), "one,two,after,micro-one,micro-two");
+            }
+
+            #[test]
+            fn events_support_options_constructors_and_custom_events() {
+                let document = load(
+                    r#"<body><div id="outer"><span id="inner">x</span></div><script>
+                        window.seen = [];
+                        const outer = document.getElementById('outer');
+                        const inner = document.getElementById('inner');
+                        const ac = new AbortController();
+                        outer.addEventListener('ping', (e) => seen.push('capture:' + e.eventPhase), { capture: true });
+                        outer.addEventListener('ping', (e) => seen.push('once'), { once: true });
+                        outer.addEventListener('ping', (e) => { e.preventDefault(); seen.push('passive:' + e.defaultPrevented); }, { passive: true });
+                        outer.addEventListener('ping', () => seen.push('aborted'), { signal: ac.signal });
+                        ac.abort();
+                        outer.addEventListener('ping', { handleEvent(e) { seen.push('object:' + e.detail.n); } });
+                        const ev = new CustomEvent('ping', { bubbles: true, cancelable: true, detail: { n: 7 } });
+                        window.first = inner.dispatchEvent(ev);
+                        inner.dispatchEvent(new CustomEvent('ping', { bubbles: true, detail: { n: 8 } }));
+                        window.kinds = [
+                          new MouseEvent('click', { clientX: 3, button: 2 }).button,
+                          new KeyboardEvent('keydown', { key: 'a' }).code === '',
+                          new FocusEvent('focus').relatedTarget,
+                          new InputEvent('input', { data: 'z', inputType: 'insertText' }).inputType,
+                          new Event('x') instanceof Event,
+                          new WheelEvent('wheel', { deltaY: 3 }).deltaY,
+                        ].join('|');
+                    </script></body>"#,
+                );
+                let _ = document.layout(Viewport::new(40, 10));
+                assert_eq!(
+                    eval(&document, "seen.join(',')"),
+                    "capture:1,once,passive:false,object:7,capture:1,passive:false,object:8"
+                );
+                assert_eq!(eval(&document, "first"), "true");
+                assert_eq!(eval(&document, "kinds"), "2|true||insertText|true|3");
+            }
+
+            #[test]
+            fn history_push_replace_and_traversal_fire_popstate_and_hashchange() {
+                let document = load(
+                    r##"<body><a id="frag" href="#/active">active</a> <a id="away" href="/elsewhere">away</a><script>
+                        window.events = [];
+                        addEventListener('popstate', (e) => events.push('pop:' + JSON.stringify(e.state) + ':' + location.pathname));
+                        addEventListener('hashchange', (e) => events.push('hash:' + new URL(e.oldURL).hash + '>' + new URL(e.newURL).hash));
+                    </script></body>"##,
+                );
+                let _ = document.layout(Viewport::new(60, 10));
+                assert_eq!(eval(&document, "location.href"), BASE);
+                eval(&document, "history.pushState({ page: 1 }, '', 'one?x=1')");
+                assert_eq!(eval(&document, "[location.pathname, location.search, history.length, history.state.page].join(',')"), "/site/one,?x=1,2,1");
+                assert_eq!(document.location().unwrap(), "https://app.test/site/one?x=1");
+                eval(&document, "history.replaceState({ page: 2 }, '', '/site/two')");
+                assert_eq!(eval(&document, "[document.URL, history.length].join(',')"), "https://app.test/site/two,2");
+                assert_eq!(
+                    eval(&document, "try { history.pushState(null, '', 'https://other.test/'); 'pushed' } catch (e) { e.name }"),
+                    "SecurityError"
+                );
+                eval(&document, "history.back()");
+                assert_eq!(eval(&document, "events.length"), "0", "traversal is a task");
+                settle(&document);
+                assert_eq!(eval(&document, "events.join(' ')"), "pop:null:/site/");
+                eval(&document, "history.forward()");
+                settle(&document);
+                assert_eq!(eval(&document, "events.at(-1)"), "pop:{\"page\":2}:/site/two");
+                // Fragment navigations stay in the document.
+                eval(&document, "events = []; location.hash = 'top'");
+                settle(&document);
+                assert_eq!(eval(&document, "events.join(' ')"), "hash:>#top");
+                let outcome = document
+                    .dispatch(InputEvent::Click { point: cell_of(&document, "frag") })
+                    .unwrap();
+                assert!(outcome.activations.is_empty(), "{outcome:?}");
+                settle(&document);
+                assert_eq!(eval(&document, "[location.hash, events.at(-1)].join(' ')"), "#/active hash:#top>#/active");
+                assert_eq!(document.location().unwrap(), "https://app.test/site/two#/active");
+                eval(&document, "history.back()");
+                settle(&document);
+                assert_eq!(eval(&document, "location.hash"), "#top");
+                // Other documents are the host's to load.
+                let outcome = document
+                    .dispatch(InputEvent::Click { point: cell_of(&document, "away") })
+                    .unwrap();
+                assert!(
+                    outcome.activations.iter().any(|a| matches!(a, Activation::Link { href, .. } if href.ends_with("/elsewhere"))),
+                    "{outcome:?}"
+                );
+                eval(&document, "location.assign('page.html?q=1')");
+                assert_eq!(
+                    document.take_activations().unwrap(),
+                    vec![Activation::Navigate { href: "https://app.test/site/page.html?q=1".into() }]
+                );
+            }
+
+            #[test]
+            fn urls_follow_the_whatwg_standard() {
+                let document = load("<body></body>");
+                assert_eq!(
+                    eval(&document, "const u = new URL('../a/./b/../c?x=1 2#f', 'https://user:pw@EXAMPLE.org:443/p/q'); [u.href, u.host, u.username, u.origin].join(' ')"),
+                    "https://user:pw@example.org/a/c?x=1%202#f example.org user https://example.org"
+                );
+                assert_eq!(eval(&document, "new URL('http://B\u{fc}cher.de/').hostname"), "xn--bcher-kva.de");
+                assert_eq!(eval(&document, "[URL.canParse('nope'), URL.canParse('/x', 'https://a.test'), URL.parse('::') === null].join()"), "false,true,true");
+                assert_eq!(
+                    eval(&document, "const v = new URL('https://a.test/?b=2&a=1&a=3'); v.searchParams.sort(); v.searchParams.append('c', 'x y'); [v.search, v.searchParams.getAll('a')].join(' ')"),
+                    "?a=1&a=3&b=2&c=x+y 1,3"
+                );
+                assert_eq!(
+                    eval(&document, "const w = new URL('https://a.test/p'); const sp = w.searchParams; w.search = '?k=v'; [sp.get('k'), sp === w.searchParams, String(new URLSearchParams({ a: 'é&' }))].join(' ')"),
+                    "v true a=%C3%A9%26"
+                );
+                assert_eq!(
+                    eval(&document, "const x = new URL('https://a.test:8080/'); x.port = '443'; x.protocol = 'http'; x.hash = 'h'; x.href"),
+                    "http://a.test/#h"
+                );
+                assert_eq!(eval(&document, "try { new URL('relative') } catch (e) { e.name }"), "TypeError");
+            }
+
+            #[test]
+            fn encoding_cloning_and_message_channels_work() {
+                let document = load("<body></body>");
+                assert_eq!(
+                    eval(&document, "Array.from(new TextEncoder().encode('é😀\\ud800')).join(',')"),
+                    "195,169,240,159,152,128,239,191,189"
+                );
+                assert_eq!(
+                    eval(&document, "new TextDecoder().decode(new Uint8Array([0xef,0xbb,0xbf,104,0xc3,0xa9,0xff,0xf0,0x9f,0x98,0x80]))"),
+                    "hé\u{fffd}😀"
+                );
+                assert_eq!(
+                    eval(&document, "try { new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xc3])) } catch (e) { e.name }"),
+                    "TypeError"
+                );
+                assert_eq!(eval(&document, "new TextDecoder('latin1').decode(new Uint8Array([0x80, 0xe9]))"), "€é");
+                assert_eq!(
+                    eval(&document, "const r = new TextEncoder().encodeInto('aé', new Uint8Array(2)); r.read + ':' + r.written"),
+                    "1:1"
+                );
+                assert_eq!(
+                    eval(&document, "const src = { d: new Date(0), m: new Map([[1, { deep: true }]]), s: new Set([2]) }; src.self = src; const c = structuredClone(src); [c !== src, c.self === c, c.m.get(1).deep, c.s.has(2), c.d.getTime()].join()"),
+                    "true,true,true,true,0"
+                );
+                assert_eq!(eval(&document, "try { structuredClone(() => 1) } catch (e) { e.name }"), "DataCloneError");
+                eval(&document, "window.got = []; const ch = new MessageChannel(); ch.port1.onmessage = (e) => got.push(e.data.n); ch.port2.postMessage({ n: 5 }); addEventListener('message', (e) => got.push('win:' + e.data)); postMessage('w', '*');");
+                assert_eq!(eval(&document, "got.length"), "0");
+                settle(&document);
+                assert_eq!(eval(&document, "got.join(',')"), "5,win:w");
+            }
+
+            #[test]
+            fn custom_elements_upgrade_and_get_lifecycle_callbacks() {
+                let document = load(
+                    r#"<body><x-greeting id="early" name="early"></x-greeting><script>
+                        window.calls = [];
+                        class Greeting extends HTMLElement {
+                          static get observedAttributes() { return ['name']; }
+                          constructor() { super(); this.made = true; }
+                          connectedCallback() { calls.push('connected:' + this.getAttribute('name')); this.textContent = 'Hello ' + this.getAttribute('name'); }
+                          disconnectedCallback() { calls.push('disconnected:' + this.getAttribute('name')); }
+                          attributeChangedCallback(n, o, v) { calls.push('attr:' + n + ':' + o + '>' + v); }
+                          get greeting() { return this.textContent; }
+                        }
+                        customElements.whenDefined('x-greeting').then((c) => calls.push('defined:' + (c === Greeting)));
+                        customElements.define('x-greeting', Greeting);
+                        const late = document.createElement('x-greeting');
+                        late.setAttribute('name', 'late');
+                        document.body.appendChild(late);
+                        late.setAttribute('ignored', '1');
+                        late.setAttribute('name', 'later');
+                        late.remove();
+                        window.checks = [
+                          document.getElementById('early') instanceof Greeting,
+                          document.getElementById('early').made,
+                          late instanceof Greeting,
+                          customElements.get('x-greeting') === Greeting,
+                          customElements.getName(Greeting),
+                          new Greeting().localName,
+                          (() => { try { customElements.define('nodash', class extends HTMLElement {}); } catch (e) { return e.name; } })(),
+                          (() => { try { customElements.define('x-greeting', class extends HTMLElement {}); } catch (e) { return e.name; } })(),
+                        ].join(',');
+                    </script></body>"#,
+                );
+                let snapshot = document.layout(Viewport::new(40, 10));
+                assert_eq!(
+                    eval(&document, "calls.join(' ')"),
+                    "attr:name:null>early connected:early attr:name:null>late connected:late \
+                     attr:name:late>later disconnected:later defined:true"
+                );
+                assert_eq!(
+                    eval(&document, "checks"),
+                    "true,true,true,true,x-greeting,x-greeting,SyntaxError,NotSupportedError"
+                );
+                let text: String = snapshot.runs.iter().map(|run| run.text.as_str()).collect();
+                assert!(text.contains("Hello early"), "{text}");
+            }
+
+            #[test]
+            fn fetch_xhr_and_abort_controllers_follow_the_policy() {
+                let document = load(
+                    r#"<body><script>
+                        window.out = [];
+                        fetch('data.json').then((r) => { out.push('status:' + r.status + ':' + r.ok + ':' + r.headers.get('Content-Type')); return r.json(); }).then((d) => out.push('items:' + d.items.length));
+                        const ac = new AbortController();
+                        fetch('data.json', { signal: ac.signal }).then(() => out.push('not aborted'), (e) => out.push('abort:' + e.name));
+                        ac.abort();
+                        fetch(new Request('data.json', { method: 'POST', body: 'x' })).catch((e) => out.push('post:' + e.name));
+                        fetch('missing.json').catch((e) => out.push('missing:' + e.name));
+                        const xhr = new XMLHttpRequest();
+                        const states = [];
+                        xhr.onreadystatechange = () => states.push(xhr.readyState);
+                        xhr.open('GET', 'data.json');
+                        xhr.responseType = 'json';
+                        xhr.onload = () => out.push('xhr:' + xhr.status + ':' + xhr.response.items.join('') + ':' + states.join(''));
+                        xhr.send();
+                        const aborted = new XMLHttpRequest();
+                        aborted.open('GET', 'data.json');
+                        aborted.onabort = () => out.push('xhr-abort');
+                        aborted.onload = () => out.push('xhr-abort-loaded');
+                        aborted.send();
+                        aborted.abort();
+                        const h = new Headers([['X-A', '1']]);
+                        h.append('x-a', '2');
+                        out.push('headers:' + h.get('x-a') + ':' + [...h.keys()].join());
+                        Response.json({ ok: 1 }).json().then((v) => out.push('json:' + v.ok));
+                    </script></body>"#,
+                );
+                let _ = document.layout(Viewport::new(40, 10));
+                settle(&document);
+                let mut out: Vec<String> = eval(&document, "out.join('|')").split('|').map(String::from).collect();
+                out.sort();
+                assert_eq!(
+                    out,
+                    [
+                        "abort:AbortError",
+                        "headers:1, 2:x-a",
+                        "items:3",
+                        "json:1",
+                        "missing:TypeError",
+                        "post:TypeError",
+                        "status:200:true:application/json",
+                        "xhr-abort",
+                        "xhr:200:123:1234",
+                    ]
+                );
+            }
+        }
+    };
+}
+
+#[cfg(feature = "simulator")]
+web_platform_suite!(simulator, HtmlEngine::simulator());
+#[cfg(feature = "blitz")]
+web_platform_suite!(blitz, HtmlEngine::blitz());

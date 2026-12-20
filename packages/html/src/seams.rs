@@ -413,6 +413,12 @@ pub trait ScriptEngine {
         false
     }
 
+    /// The document URL after same-document navigations (the history API or
+    /// fragment links); `None` while it is still the URL it loaded with.
+    fn location(&self) -> Option<String> {
+        None
+    }
+
     /// When the next timer or animation frame is due, if any.
     fn next_wake(&self) -> Option<Duration>;
 

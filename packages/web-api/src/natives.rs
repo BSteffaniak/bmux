@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use bmux_html_models::{ColorScheme, ConsoleLevel, NodeId};
 
+use crate::host::UrlChange;
 use crate::platform::{self, State};
 use crate::runtime::{Call, JsResult, JsRuntime, ValueKind};
 
@@ -235,6 +236,15 @@ impl<'a, 'js, R: JsRuntime<'js>> Args<'a, 'js, R> {
             .collect()
     }
 
+    /// The raw argument (`undefined` when absent).
+    #[must_use]
+    pub fn value(&self, index: usize) -> R::Value {
+        self.call
+            .arg(index)
+            .cloned()
+            .unwrap_or_else(|| self.rt.undefined())
+    }
+
     /// The argument as bytes: a typed array or `ArrayBuffer`, or an array of
     /// numbers (each truncated to a byte).
     ///
@@ -259,67 +269,69 @@ impl<'a, 'js, R: JsRuntime<'js>> Args<'a, 'js, R> {
     }
 }
 
-fn url_parts(url: &url::Url) -> Vec<String> {
-    let host = url.host_str().unwrap_or("").to_string();
-    let port = url.port().map(|port| port.to_string()).unwrap_or_default();
+fn url_parts(url: &switchy_url::Url) -> Vec<String> {
     vec![
-        url.to_string(),
-        format!("{}:", url.scheme()),
+        url.href().to_string(),
+        url.protocol().to_string(),
         url.username().to_string(),
-        url.password().unwrap_or("").to_string(),
-        if port.is_empty() {
-            host.clone()
-        } else {
-            format!("{host}:{port}")
-        },
-        host,
-        port,
-        url.path().to_string(),
-        url.query().map(|q| format!("?{q}")).unwrap_or_default(),
-        url.fragment().map(|f| format!("#{f}")).unwrap_or_default(),
+        url.password().to_string(),
+        url.host_str().to_string(),
+        url.hostname().to_string(),
+        url.port_str().to_string(),
+        url.pathname().to_string(),
+        url.search().to_string(),
+        url.hash().to_string(),
         url.origin().ascii_serialization(),
     ]
 }
 
+/// `new URL(href, base)`: the parsed URL's parts, `None` when either fails
+/// to parse.
 fn parse_url(href: &str, base: Option<&str>) -> Option<Vec<String>> {
-    let parsed = match base {
-        Some(base) => url::Url::parse(base).ok()?.join(href).ok()?,
-        None => url::Url::parse(href).ok()?,
+    let base = match base {
+        Some(base) => Some(switchy_url::Url::parse(base).ok()?),
+        None => None,
     };
-    Some(url_parts(&parsed))
+    switchy_url::Url::parse_with_base(href, base.as_ref())
+        .ok()
+        .map(|url| url_parts(&url))
 }
 
+/// A `URL` setter applied to `href` (`href` itself fails on invalid input).
 fn set_url(href: &str, part: &str, value: &str) -> Option<Vec<String>> {
-    let mut url = url::Url::parse(href).ok()?;
+    let mut url = switchy_url::Url::parse(href).ok()?;
     match part {
-        "protocol" => {
-            let _ = url.set_scheme(value.trim_end_matches(':'));
-        }
-        "username" => {
-            let _ = url.set_username(value);
-        }
-        "password" => {
-            let _ = url.set_password(Some(value));
-        }
-        "host" => {
-            let _ = url.set_host(Some(value.split(':').next().unwrap_or("")));
-        }
-        "hostname" => {
-            let _ = url.set_host(Some(value));
-        }
-        "port" => {
-            let _ = url.set_port(value.parse().ok());
-        }
-        "pathname" => url.set_path(value),
-        "search" => {
-            url.set_query(Some(value.trim_start_matches('?')).filter(|q| !q.is_empty()));
-        }
-        "hash" => {
-            url.set_fragment(Some(value.trim_start_matches('#')).filter(|f| !f.is_empty()));
-        }
+        "href" => url.set_href(value).ok()?,
+        "protocol" => url.set_protocol(value),
+        "username" => url.set_username(value),
+        "password" => url.set_password(value),
+        "host" => url.set_host(value),
+        "hostname" => url.set_hostname(value),
+        "port" => url.set_port(value),
+        "pathname" => url.set_pathname(value),
+        "search" => url.set_search(value),
+        "hash" => url.set_hash(value),
         _ => {}
     }
     Some(url_parts(&url))
+}
+
+/// `application/x-www-form-urlencoded` pairs, flattened (`[name, value, ...]`).
+fn form_parse(input: &str) -> Vec<String> {
+    let input = input.strip_prefix('?').unwrap_or(input);
+    switchy_url::form_urlencoded_parse(input.as_bytes())
+        .into_iter()
+        .flat_map(<[String; 2]>::from)
+        .collect()
+}
+
+/// Serialize flattened pairs (`[name, value, ...]`) as
+/// `application/x-www-form-urlencoded`.
+fn form_serialize(flat: &[String]) -> String {
+    switchy_url::form_urlencoded_serialize(
+        flat.chunks(2)
+            .map(|pair| (pair[0].as_str(), pair.get(1).map_or("", String::as_str))),
+    )
 }
 
 /// Install the natives as the `__host` global, which the prelude removes
@@ -565,9 +577,39 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         &a.string(1)?,
         &a.string(2)?
     )));
+    native!("formParse", |s, rt, a| JsResult::Ok(form_parse(
+        &a.string(0)?
+    )));
+    native!("formSerialize", |s, rt, a| JsResult::Ok(form_serialize(
+        &a.strings(0)?
+    )));
     native!("navigate", |s, rt, a| {
-        s.host.navigate(&a.string(0)?);
+        let href = s.resolve(&a.string(0)?);
+        s.host.navigate(&href);
         JsResult::Ok(())
+    });
+    native!("setDocumentUrl", |s, rt, a| {
+        let href = a.string(0)?;
+        #[allow(clippy::cast_possible_truncation)]
+        // A small change code from the prelude.
+        let change = match a.number(1)? as i32 {
+            1 => UrlChange::Replace,
+            2 => UrlChange::Traverse,
+            _ => UrlChange::Push,
+        };
+        *s.document_url.borrow_mut() = Some(href.clone());
+        s.host.url_changed(&href, change);
+        JsResult::Ok(())
+    });
+    native!("checkpoint", |s, rt, a| {
+        for thrown in rt.perform_microtask_checkpoint() {
+            s.report(platform::value_text(rt, &thrown));
+        }
+        JsResult::Ok(())
+    });
+    native!("queueMicrotask", |s, rt, a| {
+        let callback = a.value(0);
+        rt.enqueue_microtask(&callback)
     });
     native!("focus", |s, rt, a| {
         s.host.focus(a.node(0)?);
@@ -604,7 +646,7 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
 
     // ---- network (policy-gated by the host) ----
     native!("fetch", |s, rt, a| {
-        let url = s.host.resolve(&a.string(0)?);
+        let url = s.resolve(&a.string(0)?);
         match s.host.fetch(&url) {
             Ok(bytes) => Ok(vec![
                 "200".to_string(),
@@ -616,7 +658,7 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         }
     });
     native!("loadImage", |s, rt, a| {
-        let url = s.host.resolve(&a.string(0)?);
+        let url = s.resolve(&a.string(0)?);
         let image = s
             .host
             .load_image(&url)
