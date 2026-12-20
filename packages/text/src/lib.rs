@@ -9,5 +9,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 pub mod bidi;
+pub mod dictionary;
 pub mod props;
 mod tables;
+pub mod word;
