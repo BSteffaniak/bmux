@@ -539,9 +539,13 @@ impl<'a> Painter<'a> {
                 && let Some(entry) = self.input.styles.get(node)
             {
                 let decoration = entry.layout.reset.text_decoration_line.0;
-                text.underline |= decoration & bmux_css::properties::values::TextDecorationLine::UNDERLINE.0 != 0;
-                text.strikethrough |= decoration & bmux_css::properties::values::TextDecorationLine::LINE_THROUGH.0 != 0;
-                text.overline |= decoration & bmux_css::properties::values::TextDecorationLine::OVERLINE.0 != 0;
+                text.underline |=
+                    decoration & bmux_css::properties::values::TextDecorationLine::UNDERLINE.0 != 0;
+                text.strikethrough |= decoration
+                    & bmux_css::properties::values::TextDecorationLine::LINE_THROUGH.0
+                    != 0;
+                text.overline |=
+                    decoration & bmux_css::properties::values::TextDecorationLine::OVERLINE.0 != 0;
             }
             if matches!(
                 dom.local_name(node),

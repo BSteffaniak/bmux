@@ -123,8 +123,9 @@ pub const fn split_key(key: u64) -> (Option<Id>, Option<Generated>) {
 /// The computed styles of one element prepared for layout and paint.
 #[derive(Debug, Clone)]
 pub struct NodeStyle {
-    /// The cascaded style the entry was built from (to detect changes).
-    source: Arc<ComputedValues>,
+    /// The cascaded style the entry was built from (the page's values; script geometry
+    /// lays out with it).
+    pub source: Arc<ComputedValues>,
     /// The style layout uses: lengths normalized to whole cells.
     pub layout: ComputedValues,
     /// Per border edge (top, right, bottom, left): whether the page drew it thick.
@@ -386,8 +387,11 @@ impl Styles {
                 .get(&bits)
                 .is_none_or(|entry| !Arc::ptr_eq(&entry.source, &primary));
             if fresh {
-                let (layout, heavy, bar) = normalize(&primary, cell);
-                let pseudo = |kind: &PseudoElement| styles.pseudos.get(kind).map(|s| (**s).clone());
+                let body = dom.is_html_element(element, "body");
+                let (layout, heavy, bar) = normalize(&primary, cell, body);
+                let pseudo = |kind: &PseudoElement| {
+                    styles.pseudos.get(kind).map(|s| normalize_pseudo(s, cell))
+                };
                 let before = pseudo(&PseudoElement::Before);
                 let after = pseudo(&PseudoElement::After);
                 let marker =
@@ -663,21 +667,43 @@ fn snap_length(value: &mut ComputedLengthPercentage, cell: f32, horizontal: bool
 /// The layout copy of a style: padding, margins and gaps in whole cells, visible border
 /// edges exactly one cell (remembering which the page drew thick), and thin filled boxes
 /// one row tall (drawn as lines).
+/// Every font takes one row and whole cells per grapheme (the text measurer's metrics are
+/// fixed); the cascade keeps the page's own values.
+fn cell_metrics(style: &mut ComputedValues, cell: CellPixels) {
+    let inherited = Arc::make_mut(&mut style.inherited);
+    inherited.line_height =
+        bmux_css::properties::values::ComputedLineHeight::Length(f32::from(cell.height));
+    inherited.letter_spacing = 0.0;
+    inherited.word_spacing = 0.0;
+}
+
+/// A pseudo-element's layout style: cell font metrics.
+fn normalize_pseudo(style: &ComputedValues, cell: CellPixels) -> ComputedValues {
+    let mut out = style.clone();
+    cell_metrics(&mut out, cell);
+    out
+}
+
 fn normalize(
     style: &ComputedValues,
     cell: CellPixels,
+    body: bool,
 ) -> (ComputedValues, [bool; 4], Option<bool>) {
     let (width, height) = (f32::from(cell.width), f32::from(cell.height));
     let mut out = style.clone();
-    {
-        // Every font takes one row and whole cells per grapheme (the text measurer's
-        // metrics are fixed); the cascade keeps the page's own values.
-        let inherited = Arc::make_mut(&mut out.inherited);
-        inherited.line_height = bmux_css::properties::values::ComputedLineHeight::Length(height);
-        inherited.letter_spacing = 0.0;
-        inherited.word_spacing = 0.0;
-    }
+    cell_metrics(&mut out, cell);
     let reset = Arc::make_mut(&mut out.reset);
+    if body {
+        // The terminal is the page's margin.
+        for margin in [
+            &mut reset.margin_top,
+            &mut reset.margin_right,
+            &mut reset.margin_bottom,
+            &mut reset.margin_left,
+        ] {
+            *margin = bmux_css::properties::values::ComputedLengthPercentageOrAuto::ZERO;
+        }
+    }
     snap_length(&mut reset.padding_top, height, false);
     snap_length(&mut reset.padding_bottom, height, false);
     snap_length(&mut reset.padding_left, width, true);

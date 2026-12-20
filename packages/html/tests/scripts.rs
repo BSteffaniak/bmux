@@ -162,9 +162,13 @@ const FORM: &str = r#"<!doctype html><html><body>
 </body></html>"#;
 
 macro_rules! script_suite {
-    ($name:ident, $engine:expr) => {
+    // `$pixels`: whether scripts see browser geometry in CSS px (native) rather than the
+    // painted cell grid (simulator, Blitz).
+    ($name:ident, $engine:expr, $pixels:expr) => {
         mod $name {
             use super::*;
+
+            const PIXEL_GEOMETRY: bool = $pixels;
 
             fn engine() -> HtmlEngine {
                 $engine
@@ -338,18 +342,26 @@ macro_rules! script_suite {
                     .expect("box painted");
                 let cell = viewport.cell_px;
                 let rect = eval(&document, "JSON.stringify(document.getElementById('box').getBoundingClientRect())");
-                let expected = format!(
-                    "{{\"x\":{},\"y\":{},\"width\":{},\"height\":{},",
-                    painted.col * u32::from(cell.width),
-                    painted.row * u32::from(cell.height),
-                    painted.width * u32::from(cell.width),
-                    painted.height * u32::from(cell.height)
-                );
+                let expected = if PIXEL_GEOMETRY {
+                    // The 240px viewport less the body's 8px margins; one 16px line between
+                    // 1px borders.
+                    "{\"x\":8,\"y\":8,\"width\":224,\"height\":18,".to_string()
+                } else {
+                    format!(
+                        "{{\"x\":{},\"y\":{},\"width\":{},\"height\":{},",
+                        painted.col * u32::from(cell.width),
+                        painted.row * u32::from(cell.height),
+                        painted.width * u32::from(cell.width),
+                        painted.height * u32::from(cell.height)
+                    )
+                };
                 assert!(rect.starts_with(&expected), "{rect} vs {expected}");
-                assert_eq!(
-                    eval(&document, "observed.join(',')"),
-                    (painted.width * u32::from(cell.width)).to_string()
-                );
+                let width = if PIXEL_GEOMETRY {
+                    224
+                } else {
+                    painted.width * u32::from(cell.width)
+                };
+                assert_eq!(eval(&document, "observed.join(',')"), width.to_string());
                 let _ = document.layout(Viewport::new(20, 10));
                 assert_eq!(eval(&document, "observed.length"), "2");
                 eval(&document, "document.getElementById('box').setAttribute('data-x', '1'); document.body.appendChild(document.createElement('p'));");
@@ -674,9 +686,9 @@ macro_rules! script_suite {
 }
 
 #[cfg(feature = "simulator")]
-script_suite!(simulator, HtmlEngine::simulator());
+script_suite!(simulator, HtmlEngine::simulator(), false);
 #[cfg(feature = "blitz")]
-script_suite!(blitz, HtmlEngine::blitz());
+script_suite!(blitz, HtmlEngine::blitz(), false);
 
 #[cfg(feature = "native")]
-script_suite!(native, HtmlEngine::native());
+script_suite!(native, HtmlEngine::native(), true);

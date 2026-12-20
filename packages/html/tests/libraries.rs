@@ -79,9 +79,13 @@ const MERMAID: &str = r#"<!doctype html><html><body>
 </script></body></html>"#;
 
 macro_rules! library_suite {
-    ($name:ident, $engine:expr) => {
+    // `$margin`: the body margin scripts see on each side, in px (the native backend reports
+    // browser geometry, with the default 8px margin; the others lay out the terminal's).
+    ($name:ident, $engine:expr, $margin:expr) => {
         mod $name {
             use super::*;
+
+            const MARGIN: u32 = $margin;
 
             fn load(source: &str) -> bmux_html::Document {
                 $engine
@@ -105,8 +109,8 @@ macro_rules! library_suite {
                     .expect("canvas island");
                 assert_eq!(island.source, IslandSource::Lazy, "{:?}", document.take_console());
                 let size = island.intrinsic.expect("canvas size");
-                assert_eq!(size.width, 800, "{size:?}");
-                assert_eq!(eval(&document, "chart.width"), "800");
+                assert_eq!(size.width, 800 - 2 * MARGIN, "{size:?}");
+                assert_eq!(eval(&document, "chart.width"), (800 - 2 * MARGIN).to_string());
                 let pixels = document.rasterize(island.id, size).unwrap();
                 let painted = pixels.rgba.chunks(4).filter(|p| p[3] > 0).count();
                 assert!(painted > 2000, "only {painted} painted pixels");
@@ -122,8 +126,8 @@ macro_rules! library_suite {
                     .iter()
                     .find(|island| island.kind == IslandKind::Canvas)
                     .unwrap();
-                assert_eq!(island.intrinsic.map(|s| s.width), Some(400));
-                assert_eq!(island.rect.width, 50);
+                assert_eq!(island.intrinsic.map(|s| s.width), Some(400 - 2 * MARGIN));
+                assert_eq!(island.rect.width, (400 - 2 * MARGIN) / 8);
                 let errors: Vec<_> = document
                     .take_console()
                     .unwrap()
@@ -193,9 +197,9 @@ macro_rules! library_suite {
 }
 
 #[cfg(feature = "simulator")]
-library_suite!(simulator, HtmlEngine::simulator());
+library_suite!(simulator, HtmlEngine::simulator(), 0);
 #[cfg(feature = "blitz")]
-library_suite!(blitz, HtmlEngine::blitz());
+library_suite!(blitz, HtmlEngine::blitz(), 0);
 
 #[cfg(feature = "native")]
-library_suite!(native, HtmlEngine::native());
+library_suite!(native, HtmlEngine::native(), 8);

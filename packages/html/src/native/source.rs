@@ -23,6 +23,9 @@ pub struct Source<'a> {
     pub replaced: &'a BTreeMap<u64, ReplacedContent>,
     /// The style of nodes that have none (they generate no boxes).
     pub hidden: &'a ComputedValues,
+    /// Lay out with the page's cascaded values instead of the cell-normalized ones (script
+    /// geometry in CSS px).
+    pub geometry: bool,
 }
 
 /// Whether an element's children are hidden by a closed `<details>` (all but its summary).
@@ -111,7 +114,12 @@ impl LayoutSource for Source<'_> {
                 let Some(entry) = self.styles.get(id) else {
                     return NodeData::Element(ElementData::new(self.hidden));
                 };
-                let mut data = ElementData::new(&entry.layout);
+                let style = if self.geometry {
+                    &*entry.source
+                } else {
+                    &entry.layout
+                };
+                let mut data = ElementData::new(style);
                 if let Some(content) = self.replaced.get(&id.to_bits()) {
                     data.kind = ElementKind::Replaced(*content);
                 } else if self.dom.is_html_element(id, "br") {

@@ -47,6 +47,13 @@ use crate::models::{
 use crate::seams::{Dom, IslandContent, LayoutEngine, NodeKind, Page, StyleEngine};
 use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
 
+/// The page laid out with its own (not cell-normalized) values and proportional font
+/// metrics, for script geometry: what a browser would report, in CSS px.
+struct Geometry {
+    key: (u64, u64, u64, Viewport),
+    tree: FragmentTree,
+}
+
 /// The latest layout.
 struct Laid {
     tree: FragmentTree,
@@ -72,6 +79,7 @@ pub struct NativePage {
     /// What the latest layout showed: DOM version, style generation, image loads, viewport.
     laid_key: Option<(u64, u64, u64, Viewport)>,
     viewport: Viewport,
+    geometry: std::cell::RefCell<Option<Geometry>>,
 }
 
 impl std::fmt::Debug for NativePage {
@@ -109,6 +117,7 @@ impl NativePage {
             laid: None,
             laid_key: None,
             viewport: Viewport::new(80, 24),
+            geometry: std::cell::RefCell::new(None),
         };
         if !scripting {
             page.finish_parsing();
@@ -259,6 +268,7 @@ impl NativePage {
                 styles: &self.styles,
                 replaced: &self.replaced,
                 hidden: &self.hidden,
+                geometry: false,
             };
             self.boxes = Some(LayoutTree::new(&source));
             self.built = Some(key);
@@ -346,11 +356,45 @@ impl NativePage {
         }
     }
 
-    /// A node's border box in CSS px from the latest (unsnapped) layout.
+    /// Run `query` on the script geometry layout of the latest layout's state, laying it
+    /// out first when the document changed.
+    fn with_geometry<R>(&self, query: impl FnOnce(&FragmentTree) -> R) -> Option<R> {
+        let (version, generation, images, viewport) = self.laid_key?;
+        let key = (version, generation, images, viewport);
+        let mut geometry = self.geometry.borrow_mut();
+        if geometry.as_ref().is_none_or(|g| g.key != key) {
+            let source = source::Source {
+                dom: &self.native.dom,
+                styles: &self.styles,
+                replaced: &self.replaced,
+                hidden: &self.hidden,
+                geometry: true,
+            };
+            let mut boxes = LayoutTree::new(&source);
+            // Proportional metrics: half-em advances and a one-em content area, scaled by
+            // each font size, as a typical text face lays out.
+            let font = MonospaceFont::default();
+            let font = MonospaceFont {
+                advance: 0.5,
+                ..font
+            };
+            let measurer = TextEngineMeasurer::new(&font);
+            let cell = viewport.cell_px;
+            let size = Size::new(
+                AvailableSpace::Definite(f32::from(viewport.cols) * f32::from(cell.width)),
+                AvailableSpace::Definite(f32::from(viewport.rows.max(1)) * f32::from(cell.height)),
+            );
+            let tree = boxes.layout(size, &measurer);
+            *geometry = Some(Geometry { key, tree });
+        }
+        geometry.as_ref().map(|g| query(&g.tree))
+    }
+
+    /// A node's border box in CSS px from the script geometry layout.
     fn rect_px(&self, node: NodeId) -> Option<bmux_layout::geom::Rect> {
         let id = self.id(node)?;
-        let laid = self.laid.as_ref()?;
-        laid.tree.bounding_client_rect(NodeKey(id.to_bits()))
+        self.with_geometry(|tree| tree.bounding_client_rect(NodeKey(id.to_bits())))
+            .flatten()
     }
 }
 
@@ -516,19 +560,20 @@ impl StyleEngine for NativePage {
         let property_lower = property.trim().to_ascii_lowercase();
         let used = if matches!(property_lower.as_str(), "width" | "height") {
             self.ensure_layout();
-            self.laid.as_ref().and_then(|laid| {
-                let index = *laid.tree.fragments_of(NodeKey(id.to_bits())).first()?;
-                let flat = laid.tree.get(index)?;
-                let style = self.styles.cascaded(id)?;
-                let rect = if style.reset.box_sizing
-                    == bmux_css::properties::keywords::BoxSizing::BorderBox
-                {
+            let border_box = self.styles.cascaded(id).is_some_and(|style| {
+                style.reset.box_sizing == bmux_css::properties::keywords::BoxSizing::BorderBox
+            });
+            self.with_geometry(|tree| {
+                let index = *tree.fragments_of(NodeKey(id.to_bits())).first()?;
+                let flat = tree.get(index)?;
+                let rect = if border_box {
                     flat.rect
                 } else {
                     flat.content_rect()
                 };
                 Some((rect.width, rect.height))
             })
+            .flatten()
         } else {
             self.restyle(self.viewport);
             None

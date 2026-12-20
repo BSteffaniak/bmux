@@ -27,6 +27,12 @@ pub fn cell_stylesheet(cell: CellPixels, family: Option<&str>, force_metrics: bo
     } else {
         String::new()
     };
+    // Without forced metrics the backend zeroes the body margin for layout itself.
+    let body = if force_metrics {
+        "body { margin: 0; }\n"
+    } else {
+        ""
+    };
     format!(
         "*, *::before, *::after, *::marker {{
 {family}{metrics}  font-variant-ligatures: none !important;
@@ -90,8 +96,7 @@ ul[type=\"square\" i], li[type=\"square\" i] {{ list-style-type: square; }}
 /* A legend is as wide as its text, as in browsers (it interrupts the
    fieldset's top edge; see `walk`). */
 legend {{ width: fit-content; max-width: 100%; }}
-body {{ margin: 0; }}
-img, svg, canvas, video {{ max-width: 100%; }}
+{body}img, svg, canvas, video {{ max-width: 100%; }}
 /* Form controls paint their state as text (see `controls`): boxes and
    radios take three cells, selects show their choice in a box. */
 input[type=checkbox i], input[type=radio i] {{
