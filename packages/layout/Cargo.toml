@@ -12,7 +12,10 @@ version     = { workspace = true }
 
 [features]
 default          = []
-fail-on-warnings = ["bmux_css/fail-on-warnings"]
+fail-on-warnings = ["bmux_css/fail-on-warnings", "bmux_text?/fail-on-warnings"]
+# A TextMeasurer backed by bmux_text (UAX #14 line breaking, UAX #9 bidi, shaping).
+text = ["dep:bmux_text"]
 
 [dependencies]
-bmux_css = { workspace = true }
+bmux_css  = { workspace = true }
+bmux_text = { workspace = true, optional = true }

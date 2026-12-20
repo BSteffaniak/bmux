@@ -31,6 +31,8 @@ pub mod simple;
 pub mod snap;
 pub mod style;
 pub mod text;
+#[cfg(feature = "text")]
+pub mod text_engine;
 pub mod tree;
 
 use std::sync::Arc;

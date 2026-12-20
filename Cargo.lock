@@ -6119,6 +6119,7 @@ name = "bmux_layout"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_css",
+ "bmux_text",
 ]
 
 [[package]]

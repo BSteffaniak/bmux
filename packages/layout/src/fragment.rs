@@ -22,6 +22,8 @@ pub struct TextFragment {
     pub source_range: Range<usize>,
     /// The baseline, from the fragment's top.
     pub baseline: f32,
+    /// Whether the text runs right to left (an odd bidi level): glyphs paint in reverse.
+    pub rtl: bool,
 }
 
 impl TextFragment {

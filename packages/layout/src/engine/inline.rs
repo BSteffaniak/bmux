@@ -93,6 +93,8 @@ struct Piece {
 
 /// The prepared content of one inline formatting context.
 struct Prepared {
+    /// Bidi levels per byte of `text`, when any text is right-to-left.
+    levels: Option<Vec<u8>>,
     text: Arc<str>,
     items: Vec<Item>,
     maps: Vec<SourceMap>,
@@ -419,6 +421,7 @@ fn prepare(e: &Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Prepared 
         }
     }
     Prepared {
+        levels: None,
         text: Arc::from(text),
         items,
         maps,
@@ -584,10 +587,12 @@ pub(crate) fn layout_inline_content(
     let tree = e.tree;
     let container_box = tree.get(container);
     let style = &container_box.style;
-    let prepared = prepare(e, container, Some(cb.width));
+    let mut prepared = prepare(e, container, Some(cb.width));
     if prepared.pieces.is_empty() {
         return;
     }
+    prepared.levels = e.measurer.bidi_levels(&prepared.text, style.is_rtl());
+    let prepared = prepared;
     let root_metrics = e.measurer.metrics(style);
     let root_bounds = strut_bounds(style, &root_metrics);
     let strut_height = root_bounds.bottom - root_bounds.top;
@@ -819,6 +824,11 @@ pub(crate) fn layout_inline_content(
             }
         }
         let content_width = width - trailing;
+        if let Some(levels) = &prepared.levels {
+            let base = u8::from(rtl);
+            let end = trailing_end(&placed, &prepared);
+            reorder_line(&mut placed, levels, base, &prepared, e, &state.atomics, end);
+        }
 
         // Vertical alignment.
         let mut boxes: Vec<LineBox> = vec![LineBox {
@@ -1069,6 +1079,10 @@ pub(crate) fn layout_inline_content(
                             range: *start..*end,
                             source_range: map.source(*start)..map.source(*end),
                             baseline: metrics.ascent,
+                            rtl: prepared
+                                .levels
+                                .as_ref()
+                                .is_some_and(|l| l.get(*start).is_some_and(|v| v & 1 == 1)),
                         }),
                         Size::new(*w + grown[pi], metrics.content_height()),
                     );
@@ -1159,6 +1173,114 @@ pub(crate) fn layout_inline_content(
     }
 }
 
+/// Reorders the text and atomic inlines of a line visually (UAX #9 L2) between inline box
+/// boundaries, keeping the line's horizontal extent.
+fn reorder_line(
+    placed: &mut Vec<Placed>,
+    levels: &[u8],
+    base: u8,
+    prepared: &Prepared,
+    e: &Engine<'_>,
+    atomics: &[Option<AtomicLayout>],
+    trailing_end: usize,
+) {
+    let tree = e.tree;
+    let mut out: Vec<Placed> = Vec::with_capacity(placed.len());
+    let mut group: Vec<(Placed, u8, f32)> = Vec::new();
+    let flush = |group: &mut Vec<(Placed, u8, f32)>, out: &mut Vec<Placed>| {
+        if group.is_empty() {
+            return;
+        }
+        let start_x = match &group[0].0 {
+            Placed::Text { x, .. } | Placed::Atomic { x, .. } => *x,
+            _ => 0.0,
+        };
+        let unit_levels: Vec<u8> = group.iter().map(|g| g.1).collect();
+        let order = visual_order(&unit_levels);
+        let mut x = start_x;
+        for index in order {
+            let (piece, _, width) = &group[index];
+            let mut piece = piece.clone();
+            match &mut piece {
+                Placed::Text { x: px, .. } | Placed::Atomic { x: px, .. } => *px = x,
+                _ => {}
+            }
+            x += width;
+            out.push(piece);
+        }
+        group.clear();
+    };
+    for piece in placed.drain(..) {
+        match piece {
+            Placed::Text { item, start, end, width, .. } => {
+                let style = &tree.get(prepared.items[item].box_id).style;
+                let level_at = |i: usize| -> u8 {
+                    if i >= trailing_end && prepared.text.as_bytes().get(i) == Some(&b' ') {
+                        base
+                    } else {
+                        levels.get(i).copied().unwrap_or(base)
+                    }
+                };
+                let mut run_start = start;
+                let mut current = level_at(start);
+                let mut runs = Vec::new();
+                for (offset, _) in prepared.text[start..end].char_indices() {
+                    let i = start + offset;
+                    let level = level_at(i);
+                    if level != current {
+                        runs.push((run_start, i, current));
+                        run_start = i;
+                        current = level;
+                    }
+                }
+                runs.push((run_start, end, current));
+                let single = runs.len() == 1;
+                for (a, b, level) in runs {
+                    let w = if single { width } else { e.measurer.width(&prepared.text[a..b], style) };
+                    group.push((Placed::Text { item, start: a, end: b, x: 0.0, width: w }, level, w));
+                }
+            }
+            Placed::Atomic { item, x } => {
+                let w = atomics[item].as_ref().map_or(0.0, |a| a.outer.width);
+                let level = group.last().map_or(base, |g| g.1);
+                group.push((Placed::Atomic { item, x }, level, w));
+            }
+            other => {
+                flush(&mut group, &mut out);
+                out.push(other);
+            }
+        }
+    }
+    flush(&mut group, &mut out);
+    *placed = out;
+}
+
+/// UAX #9 rule L2: the visual order of units with the given levels.
+fn visual_order(levels: &[u8]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..levels.len()).collect();
+    let Some(&max) = levels.iter().max() else {
+        return order;
+    };
+    let min_odd = levels.iter().copied().filter(|l| l & 1 == 1).min().unwrap_or(max + 1);
+    let mut level = max;
+    while level >= min_odd && level > 0 {
+        let mut i = 0;
+        while i < order.len() {
+            if levels[order[i]] >= level {
+                let start = i;
+                while i < order.len() && levels[order[i]] >= level {
+                    i += 1;
+                }
+                order[start..i].reverse();
+            } else {
+                i += 1;
+            }
+        }
+        level -= 1;
+    }
+    order
+}
+
 /// Widths of the `Close` pieces directly after piece `index` (they stay on its line).
 fn trailing_close_width(pieces: &[Piece], index: usize) -> f32 {
     let mut total = 0.0;
@@ -1189,6 +1311,7 @@ fn merge_text(frames: &mut [(usize, Vec<Child>)], fragment: &Fragment, abs: Poin
         return false;
     };
     if previous.fragment.box_id != fragment.box_id
+        || prev.rtl != next.rtl
         || prev.range.end != next.range.start
         || (previous.offset.y - abs.y).abs() > EPSILON
         || (previous.offset.x + previous.fragment.size.width - abs.x).abs() > EPSILON
@@ -1494,6 +1617,12 @@ pub(crate) fn intrinsic_inline(e: &mut Engine<'_>, container: BoxId, constraint:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visual_order_reverses_odd_runs() {
+        assert_eq!(visual_order(&[0, 1, 1, 0]), vec![0, 2, 1, 3]);
+        assert_eq!(visual_order(&[1, 1, 2, 2, 1]), vec![4, 2, 3, 1, 0]);
+    }
 
     #[test]
     fn source_map_tracks_collapsed_runs() {

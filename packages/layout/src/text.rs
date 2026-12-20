@@ -73,6 +73,13 @@ pub trait TextMeasurer {
     /// (`overflow-wrap: anywhere / break-word`).
     fn clusters(&self, text: &str, style: &ComputedValues, out: &mut Vec<(usize, f32)>);
 
+    /// Bidi embedding levels for every byte of an inline formatting context's text (UAX #9),
+    /// with a right-to-left base direction when `rtl`. `None` (the default) means all text
+    /// is at the base level and lines are not reordered.
+    fn bidi_levels(&self, _text: &str, _rtl: bool) -> Option<Vec<u8>> {
+        None
+    }
+
     /// The advance width of `text`.
     fn width(&self, text: &str, style: &ComputedValues) -> f32 {
         let mut clusters = Vec::new();
