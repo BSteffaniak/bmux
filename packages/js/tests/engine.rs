@@ -136,6 +136,36 @@ fn generators_and_async() {
 }
 
 #[test]
+fn typed_arrays_and_buffers() {
+    check("const a = new Uint8Array([1, 2, 300]); a.join()", "1,2,44");
+    check(
+        "new Uint8ClampedArray([-5, 2.5, 3.5, 999]).join()",
+        "0,2,4,255",
+    );
+    check(
+        "const f = new Float64Array(2); f[1] = 0.5; f[5] = 1; [f.length, f[1], f[5]].join()",
+        "2,0.5,",
+    );
+    check(
+        "const b = new ArrayBuffer(8); const v = new DataView(b); v.setUint16(0, 0x1234); \
+         [new Uint8Array(b)[0], v.getUint16(0, true)].join()",
+        "18,13330",
+    );
+    check(
+        "const r = new ArrayBuffer(4, { maxByteLength: 8 }); const t = new Int8Array(r); \
+         r.resize(8); const n = t.length; r.transfer(); [n, t.length, r.detached].join()",
+        "8,0,true",
+    );
+    check("typeof new BigInt64Array([-1n]).subarray(0)[0]", "bigint");
+    check(
+        "const i = new Int32Array(new SharedArrayBuffer(8)); Atomics.add(i, 1, 5); \
+         [Atomics.load(i, 1), Atomics.compareExchange(i, 1, 5, 7), i[1]].join()",
+        "5,5,7",
+    );
+    check("Object.keys(new Int16Array(3)).join()", "0,1,2");
+}
+
+#[test]
 fn limits() {
     let mut rt = Runtime::new(RuntimeOptions {
         max_steps: Some(10_000),

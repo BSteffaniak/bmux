@@ -82,7 +82,7 @@ fn object_size(o: &Object) -> usize {
         | ObjectKind::WeakMap(m)
         | ObjectKind::WeakSet(m) => m.entries.len() * 64,
         ObjectKind::Generator(g) => g.frame.as_ref().map_or(0, |f| f.regs.len() * 16 + 128),
-        ObjectKind::ArrayBuffer(b) => b.len(),
+        ObjectKind::ArrayBuffer(b) => b.bytes.len(),
         _ => 0,
     };
     OBJECT_BASE + props + elems + kind
@@ -411,6 +411,8 @@ impl Heap {
                     | ObjectKind::RegExp(_)
                     | ObjectKind::StringIterator { .. }
                     | ObjectKind::ArrayBuffer(_) => {}
+                    ObjectKind::TypedArray(t) => refs.push(t.buffer),
+                    ObjectKind::DataView(v) => refs.push(v.buffer),
                 }
             }
         }

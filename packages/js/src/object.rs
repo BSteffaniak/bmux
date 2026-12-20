@@ -441,6 +441,118 @@ pub struct ForInData {
     pub loaded: bool,
 }
 
+/// `ArrayBuffer` / `SharedArrayBuffer` storage.
+#[derive(Debug, Clone, Default)]
+pub struct BufferData {
+    /// The bytes (empty once detached).
+    pub bytes: Vec<u8>,
+    /// Detached (transferred or detached by the host).
+    pub detached: bool,
+    /// `maxByteLength` for resizable / growable buffers.
+    pub max_len: Option<usize>,
+    /// A `SharedArrayBuffer`.
+    pub shared: bool,
+}
+
+/// Typed array element types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum TaKind {
+    Int8,
+    Uint8,
+    Uint8Clamped,
+    Int16,
+    Uint16,
+    Int32,
+    Uint32,
+    BigInt64,
+    BigUint64,
+    Float32,
+    Float64,
+}
+
+impl TaKind {
+    /// Every kind, in constructor order.
+    pub const ALL: [Self; 11] = [
+        Self::Int8,
+        Self::Uint8,
+        Self::Uint8Clamped,
+        Self::Int16,
+        Self::Uint16,
+        Self::Int32,
+        Self::Uint32,
+        Self::BigInt64,
+        Self::BigUint64,
+        Self::Float32,
+        Self::Float64,
+    ];
+
+    /// Bytes per element.
+    #[must_use]
+    pub const fn size(self) -> usize {
+        match self {
+            Self::Int8 | Self::Uint8 | Self::Uint8Clamped => 1,
+            Self::Int16 | Self::Uint16 => 2,
+            Self::Int32 | Self::Uint32 | Self::Float32 => 4,
+            Self::BigInt64 | Self::BigUint64 | Self::Float64 => 8,
+        }
+    }
+
+    /// The constructor name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Int8 => "Int8Array",
+            Self::Uint8 => "Uint8Array",
+            Self::Uint8Clamped => "Uint8ClampedArray",
+            Self::Int16 => "Int16Array",
+            Self::Uint16 => "Uint16Array",
+            Self::Int32 => "Int32Array",
+            Self::Uint32 => "Uint32Array",
+            Self::BigInt64 => "BigInt64Array",
+            Self::BigUint64 => "BigUint64Array",
+            Self::Float32 => "Float32Array",
+            Self::Float64 => "Float64Array",
+        }
+    }
+
+    /// Whether elements are `BigInt`s.
+    #[must_use]
+    pub const fn is_bigint(self) -> bool {
+        matches!(self, Self::BigInt64 | Self::BigUint64)
+    }
+
+    /// Index into [`Self::ALL`].
+    #[must_use]
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|k| *k == self).unwrap_or(0)
+    }
+}
+
+/// A typed array's view onto its buffer.
+#[derive(Debug, Clone)]
+pub struct TypedArrayData {
+    /// Element type.
+    pub kind: TaKind,
+    /// The buffer.
+    pub buffer: Gc,
+    /// Byte offset into the buffer.
+    pub offset: usize,
+    /// Element count, or `None` when tracking a resizable buffer's length.
+    pub length: Option<usize>,
+}
+
+/// A `DataView`'s window onto its buffer.
+#[derive(Debug, Clone)]
+pub struct ViewData {
+    /// The buffer.
+    pub buffer: Gc,
+    /// Byte offset.
+    pub offset: usize,
+    /// Byte length, or `None` when tracking a resizable buffer.
+    pub length: Option<usize>,
+}
+
 /// Exotic and internal object kinds.
 #[derive(Debug, Clone)]
 pub enum ObjectKind {
@@ -545,8 +657,12 @@ pub enum ObjectKind {
     ForIn(Box<ForInData>),
     /// A module namespace object.
     Namespace(Box<crate::module::NamespaceData>),
-    /// An `ArrayBuffer`.
-    ArrayBuffer(Box<Vec<u8>>),
+    /// An `ArrayBuffer` or `SharedArrayBuffer`.
+    ArrayBuffer(Box<BufferData>),
+    /// A typed array view.
+    TypedArray(Box<TypedArrayData>),
+    /// A `DataView`.
+    DataView(Box<ViewData>),
 }
 
 /// An object.

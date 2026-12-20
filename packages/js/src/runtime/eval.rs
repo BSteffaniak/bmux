@@ -330,8 +330,12 @@ impl Runtime {
             rt.gc();
             Ok(Value::Undefined)
         });
-        self.define_function(host, "detachArrayBuffer", 1, |rt, _, _| {
-            rt.type_error("detachArrayBuffer is not supported")
+        self.define_function(host, "detachArrayBuffer", 1, |rt, _, args| {
+            match args.first() {
+                Some(Value::Object(b)) => rt.detach_buffer(*b)?,
+                _ => return rt.type_error("detachArrayBuffer requires an ArrayBuffer"),
+            }
+            Ok(Value::Null)
         });
         let gk = self.atoms.key_str("global");
         self.define_value(host, gk, Value::Object(g), crate::shape::WEC);

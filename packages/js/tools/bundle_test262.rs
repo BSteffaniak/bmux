@@ -39,8 +39,6 @@ const EXCLUDED_FEATURES: &[&str] = &[
     "promise-try",
     "regexp-duplicate-named-groups",
     "json-modules",
-    "Atomics",
-    "SharedArrayBuffer",
     "ShadowRealm",
     "Math.sumPrecise",
     "Error.isError",
@@ -62,11 +60,40 @@ const EXCLUDED_FEATURES: &[&str] = &[
     "Atomics.pause",
 ];
 
+/// Directories and features added after the first bundle. Generated tests are sampled in
+/// groups, the original subset and each later addition separately, so extending the bundle
+/// never reshuffles which generated tests an existing group keeps.
+const ADDED_LATER: &[(&str, &[&str], &[&str])] = &[(
+    "typed arrays and shared memory",
+    &[
+        "test/built-ins/ArrayBuffer",
+        "test/built-ins/Atomics",
+        "test/built-ins/DataView",
+        "test/built-ins/SharedArrayBuffer",
+        "test/built-ins/TypedArray",
+        "test/built-ins/TypedArrayConstructors",
+    ],
+    &["Atomics", "SharedArrayBuffer"],
+)];
+
+/// The sampling group of a test: 0 for the original subset, else 1 + its `ADDED_LATER` index.
+fn group(dir: &str, feats: &[String]) -> usize {
+    ADDED_LATER
+        .iter()
+        .position(|(_, dirs, features)| {
+            dirs.contains(&dir) || feats.iter().any(|f| features.contains(&f.as_str()))
+        })
+        .map_or(0, |i| i + 1)
+}
+
 /// Directories taken from the checkout.
 const VENDORED_DIRS: &[&str] = &[
     "test/built-ins/Array",
+    "test/built-ins/ArrayBuffer",
+    "test/built-ins/Atomics",
     "test/built-ins/BigInt",
     "test/built-ins/Boolean",
+    "test/built-ins/DataView",
     "test/built-ins/Date",
     "test/built-ins/Error",
     "test/built-ins/Function",
@@ -81,8 +108,11 @@ const VENDORED_DIRS: &[&str] = &[
     "test/built-ins/Reflect",
     "test/built-ins/RegExp",
     "test/built-ins/Set",
+    "test/built-ins/SharedArrayBuffer",
     "test/built-ins/String",
     "test/built-ins/Symbol",
+    "test/built-ins/TypedArray",
+    "test/built-ins/TypedArrayConstructors",
     "test/built-ins/WeakMap",
     "test/built-ins/WeakSet",
     "test/language",
@@ -170,37 +200,46 @@ fn bundle_test262() {
     let mut harness = Vec::new();
     collect(&from.join("harness"), &mut harness);
     let mut keep: Vec<PathBuf> = harness;
-    let mut generated = Vec::new();
+    let mut generated: Vec<Vec<PathBuf>> = vec![Vec::new(); ADDED_LATER.len() + 1];
     let mut tests = Vec::new();
     for dir in VENDORED_DIRS {
         let mut files = Vec::new();
         collect(&from.join(dir), &mut files);
         for f in files {
             let src = std::fs::read_to_string(&f).unwrap_or_default();
-            if features(&src)
+            let feats = features(&src);
+            if feats
                 .iter()
                 .any(|x| EXCLUDED_FEATURES.contains(&x.as_str()))
             {
                 continue;
             }
+            // Shared memory runs single-threaded: tests that need other agents, or that
+            // require the main agent to refuse blocking, do not apply.
+            if src.contains("$262.agent") || src.contains("CanBlockIsFalse") {
+                continue;
+            }
             if src.contains("procedurally generated") && !is_fixture(&f) {
-                generated.push(f.clone());
+                generated[group(dir, &feats)].push(f.clone());
             }
             tests.push(f);
         }
     }
-    generated.sort();
-    let dropped: std::collections::BTreeSet<&PathBuf> = generated
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| i % 4 != 0)
-        .map(|(_, f)| f)
-        .collect();
+    let mut dropped = std::collections::BTreeSet::new();
+    for g in &mut generated {
+        g.sort();
+        dropped.extend(
+            g.iter()
+                .enumerate()
+                .filter(|(i, _)| i % 4 != 0)
+                .map(|(_, f)| f.clone()),
+        );
+    }
     // Tests in execution order: the sorted traversal of the whole `test/` tree.
     let mut all = Vec::new();
     collect(&from.join("test"), &mut all);
     let selected: std::collections::BTreeSet<&PathBuf> =
-        tests.iter().filter(|f| !dropped.contains(f)).collect();
+        tests.iter().filter(|f| !dropped.contains(*f)).collect();
     keep.extend(all.iter().filter(|f| selected.contains(f)).cloned());
     let mut raw = Vec::new();
     for f in &keep {

@@ -225,7 +225,14 @@ fn array_iterator_next(
     let Value::Object(tg) = t else {
         return Ok(rt.iter_result(Value::Undefined, true));
     };
-    let len = rt.length_of_array_like(tg)?;
+    let len = if matches!(rt.heap.obj(tg).kind, ObjectKind::TypedArray(_)) {
+        match rt.ta_length(tg) {
+            Some(l) => l as u64,
+            None => return rt.type_error("typed array is detached or out of bounds"),
+        }
+    } else {
+        rt.length_of_array_like(tg)?
+    };
     if u64::from(index) >= len {
         if let ObjectKind::ArrayIterator { target, .. } = &mut rt.heap.obj_mut(g).kind {
             *target = None;

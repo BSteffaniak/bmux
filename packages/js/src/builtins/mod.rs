@@ -1,6 +1,7 @@
 //! Standard built-in objects.
 
 mod array;
+mod buffer;
 mod collections;
 mod date;
 mod error;
@@ -16,6 +17,7 @@ mod reflect;
 mod regexp;
 mod string;
 mod symbol;
+pub mod typed_array;
 
 use crate::atoms::names;
 use crate::object::NativeFnPtr;
@@ -81,6 +83,8 @@ pub fn install(rt: &mut Runtime) {
     global::install(rt);
     date::install(rt);
     regexp::install(rt);
+    buffer::install(rt);
+    typed_array::install(rt);
 }
 
 /// Throws a `TypeError` naming the method when `this` has the wrong type.

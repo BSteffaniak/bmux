@@ -1157,6 +1157,11 @@ impl Runtime {
             let i = *n as u32;
             if f64::from(i) == *n {
                 let o = self.heap.obj(*g);
+                if matches!(o.kind, ObjectKind::TypedArray(_)) {
+                    return Ok(self
+                        .ta_valid_index(*g, *n)
+                        .map_or(Value::Undefined, |i| self.ta_get(*g, i)));
+                }
                 if let Some(d) = o.dense()
                     && !matches!(
                         o.kind,

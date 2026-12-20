@@ -381,6 +381,13 @@ impl Runtime {
     pub(crate) fn ordinary_get_own_property(&self, g: Gc, key: PropertyKey) -> Option<PropDesc> {
         let o = self.heap.obj(g);
         match &o.kind {
+            ObjectKind::TypedArray(_) => {
+                if let Some(n) = self.numeric_key(key) {
+                    return self
+                        .ta_valid_index(g, n)
+                        .map(|i| PropDesc::data(self.ta_get(g, i), WEC));
+                }
+            }
             ObjectKind::Array {
                 length,
                 length_writable,
@@ -492,6 +499,9 @@ impl Runtime {
     ) -> JsResult<bool> {
         if let Some((t, h)) = self.proxy_parts(g)? {
             return self.proxy_define(t, h, key, desc);
+        }
+        if let Some(n) = self.ta_numeric(g, key) {
+            return self.ta_define(g, n, &desc);
         }
         match &self.heap.obj(g).kind {
             ObjectKind::Array { .. } => self.array_define(g, key, desc),
@@ -810,6 +820,9 @@ impl Runtime {
                 }
                 return Ok(r);
             }
+            if let Some(n) = self.ta_numeric(cur, key) {
+                return Ok(self.ta_valid_index(cur, n).is_some());
+            }
             if self.ordinary_get_own_property(cur, key).is_some() {
                 return Ok(true);
             }
@@ -860,7 +873,8 @@ impl Runtime {
                     ObjectKind::Proxy(_)
                     | ObjectKind::String(_)
                     | ObjectKind::Arguments { env: Some(_), .. }
-                    | ObjectKind::Namespace(_),
+                    | ObjectKind::Namespace(_)
+                    | ObjectKind::TypedArray(_),
                     _,
                 )
                 | (ObjectKind::Array { .. }, PropertyKey::Atom(names::LENGTH)) => None,
@@ -887,6 +901,11 @@ impl Runtime {
             }
             if let Some((t, h)) = self.proxy_parts(cur)? {
                 return self.proxy_get(t, h, key, receiver);
+            }
+            if let Some(n) = self.ta_numeric(cur, key) {
+                return Ok(self
+                    .ta_valid_index(cur, n)
+                    .map_or(Value::Undefined, |i| self.ta_get(cur, i)));
             }
             match self.ordinary_get_own_property(cur, key) {
                 Some(d) => {
@@ -1043,6 +1062,15 @@ impl Runtime {
             if let Some((t, h)) = self.proxy_parts(cur)? {
                 return self.proxy_set(t, h, key, v, receiver);
             }
+            if let Some(n) = self.ta_numeric(cur, key) {
+                if matches!(receiver, Value::Object(r) if *r == cur) {
+                    self.ta_set_element(cur, n, &v)?;
+                    return Ok(true);
+                }
+                if self.ta_valid_index(cur, n).is_none() {
+                    return Ok(true);
+                }
+            }
             if let Some(d) = self.ordinary_get_own_property(cur, key) {
                 break Some(d);
             }
@@ -1194,6 +1222,9 @@ impl Runtime {
         if matches!(self.heap.obj(g).kind, ObjectKind::Namespace(_)) {
             return Ok(self.namespace_get_own(g, key).is_none());
         }
+        if let Some(n) = self.ta_numeric(g, key) {
+            return Ok(self.ta_valid_index(g, n).is_none());
+        }
         let Some(d) = self.ordinary_get_own_property(g, key) else {
             return Ok(true);
         };
@@ -1244,6 +1275,11 @@ impl Runtime {
             return out;
         }
         let mut out = Vec::new();
+        if matches!(o.kind, ObjectKind::TypedArray(_)) {
+            for i in 0..self.ta_length(g).unwrap_or(0) {
+                out.push(PropertyKey::Index(u32::try_from(i).unwrap_or(u32::MAX)));
+            }
+        }
         if let ObjectKind::String(s) = &o.kind {
             for i in 0..s.len() {
                 out.push(PropertyKey::Index(u32::try_from(i).unwrap_or(u32::MAX)));

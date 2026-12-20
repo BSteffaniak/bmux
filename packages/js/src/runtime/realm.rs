@@ -13,17 +13,23 @@ macro_rules! intrinsics {
         #[allow(missing_docs)]
         pub struct Intrinsics {
             $(pub $field: Gc,)*
+            /// `(constructor, prototype)` per typed array kind, in [`crate::object::TaKind::ALL`] order.
+            pub typed_arrays: [(Gc, Gc); 11],
         }
 
         impl Default for Intrinsics {
             fn default() -> Self {
-                Self { $($field: Gc(0),)* }
+                Self { $($field: Gc(0),)* typed_arrays: [(Gc(0), Gc(0)); 11] }
             }
         }
 
         impl Intrinsics {
             pub(crate) fn mark(&self, heap: &mut Heap) {
                 $(heap.mark(self.$field);)*
+                for (c, p) in self.typed_arrays {
+                    heap.mark(c);
+                    heap.mark(p);
+                }
             }
         }
     };
@@ -100,6 +106,12 @@ intrinsics! {
     throw_type_error,
     array_buffer,
     array_buffer_prototype,
+    shared_array_buffer,
+    shared_array_buffer_prototype,
+    data_view,
+    data_view_prototype,
+    typed_array,
+    typed_array_prototype,
 }
 
 /// Creates all intrinsics and the global object.
