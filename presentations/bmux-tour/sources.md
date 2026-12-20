@@ -64,19 +64,14 @@ converge on one retained compositor. Arrows summarize relationships, not
 individual IPC calls or Rust dependencies; execution requests may pass through
 foundational plugin services and generic host dispatch.
 
-The exact Mermaid source was rendered successfully with BMUX’s existing
-`compare wasm-warm` example and its SVG was visually inspected. An initial
+The exact Mermaid source was rendered successfully with BMUX’s former WASM
+Mermaid renderer (`bmux_mermaid_render`, since replaced by `bmux_mermaid`) and its SVG was visually inspected. An initial
 left-to-right layout was too wide; the final layout uses two horizontal groups
 stacked vertically. Short edge labels avoid overlapping nodes. This is
 diagram-level inspection, not a full-slide or venue-legibility acceptance.
 
-Renderer validation build: `nix develop --command cargo build -p
-bmux_mermaid_render --example compare --release --quiet`.
-Explicit test artifact:
-`target/nix/jk0hczvfqqk0cm5wwjc521c868lcwqj8-rust-default-1.96.0/release/examples/compare`.
-SHA-256: `b14b5db539ce75799ad60c5929b5dcb618cde709110b004da51b6d75fc991b4e`.
-The driver ran in a dedicated process with temporary input/output files, without
-session or daemon control.
+To re-check it with the current renderer: `cargo run -p bmux_mermaid --example
+render -- FILE --svg`.
 
 ## Simplified code walkthroughs
 

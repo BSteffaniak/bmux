@@ -1,15 +1,30 @@
 //! Bounded local Markdown loader. Local assets stay beneath a caller-selected root;
 //! no network fetches, shell execution, or viewer-supplied Rust activation.
 use crate::{Asset, HostError, Limits};
-use bmux_mermaid_render::{
-    MermaidCancellationToken, MermaidRenderRequest, MermaidRenderedOutput, WasmMermaidRenderer,
-};
+use bmux_mermaid::{Metrics, SvgOptions, text::MonospaceMeasurer};
 use bmux_presenter::{Block, BlockKind, Deck, TextFormat, parse_markdown};
 use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
 };
+
+/// Largest Mermaid diagram the loader renders, in nodes, edges, messages, tasks and so on.
+const MERMAID_MAX_ELEMENTS: usize = 2000;
+
+/// Font Mermaid diagrams are measured and painted with.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DiagramFont {
+    /// The diagram theme's proportional family, measured heuristically.
+    ThemeDefault,
+    /// A monospace family the rasterizer has loaded, measured exactly by its advance.
+    Monospace {
+        /// SVG `font-family`.
+        family: String,
+        /// Advance of one narrow character, in ems.
+        advance_em: f64,
+    },
+}
 
 pub struct LoadedDeck {
     pub deck: Deck,
@@ -18,7 +33,8 @@ pub struct LoadedDeck {
 pub struct SourceLoader {
     pub root: PathBuf,
     pub limits: Limits,
-    pub mermaid: Option<WasmMermaidRenderer>,
+    /// Renders Mermaid blocks with this font when set; `None` rejects decks with diagrams.
+    pub mermaid: Option<DiagramFont>,
 }
 impl SourceLoader {
     pub fn load_markdown(&self, path: &Path) -> Result<LoadedDeck, HostError> {
@@ -89,17 +105,18 @@ impl SourceLoader {
                             })?;
                     }
                     BlockKind::Mermaid { source, rows } => {
-                        let renderer = loader.mermaid.as_ref().ok_or(HostError::NotFound)?;
-                        let mut request = MermaidRenderRequest::svg(source.clone(), 1280, 720);
-                        request.limits.max_source_bytes = loader.limits.action_bytes.min(64 * 1024);
-                        request.limits.max_output_bytes =
-                            loader.limits.asset_bytes.min(4 * 1024 * 1024);
-                        let rendered = renderer
-                            .render(&request, &MermaidCancellationToken::default())
-                            .map_err(|error| HostError::Diagram {
-                                message: error.to_string(),
-                            })?;
-                        let MermaidRenderedOutput::Svg(bytes) = rendered.output;
+                        let font = loader.mermaid.as_ref().ok_or(HostError::NotFound)?;
+                        let bytes = render_mermaid_svg(
+                            source,
+                            &DiagramRender {
+                                font,
+                                max_width: 1280,
+                                max_height: 720,
+                                max_source_bytes: loader.limits.action_bytes.min(64 * 1024),
+                                max_output_bytes: loader.limits.asset_bytes.min(4 * 1024 * 1024),
+                            },
+                        )
+                        .map_err(|message| HostError::Diagram { message })?;
                         let id = switchy_uuid::Uuid::new_v4().to_string();
                         push_asset(
                             loader,
@@ -196,6 +213,77 @@ fn normalize_image(bytes: &[u8], limit: usize) -> Result<Vec<u8>, HostError> {
         return Err(HostError::Limit);
     }
     Ok(output)
+}
+
+/// Bounds and font for [`render_mermaid_svg`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiagramRender<'a> {
+    /// Font to measure and paint with.
+    pub font: &'a DiagramFont,
+    /// Output is scaled down (never up) to fit this many pixels wide.
+    pub max_width: u32,
+    /// Output is scaled down (never up) to fit this many pixels high.
+    pub max_height: u32,
+    /// Largest accepted source.
+    pub max_source_bytes: usize,
+    /// Largest accepted SVG.
+    pub max_output_bytes: usize,
+}
+
+/// Render a Mermaid diagram to SVG bytes, bounded in source bytes, element count, size and
+/// output bytes.
+///
+/// # Errors
+/// Returns a readable message when the source is too large or invalid, or the diagram or
+/// its output is too large.
+pub fn render_mermaid_svg(source: &str, options: &DiagramRender<'_>) -> Result<Vec<u8>, String> {
+    let DiagramRender {
+        font,
+        max_width,
+        max_height,
+        max_source_bytes,
+        max_output_bytes,
+    } = *options;
+    if source.len() > max_source_bytes {
+        return Err(format!(
+            "Mermaid source is {} bytes; maximum is {max_source_bytes}",
+            source.len()
+        ));
+    }
+    let parsed =
+        bmux_mermaid::parse(source).map_err(|error| format!("invalid Mermaid diagram: {error}"))?;
+    if parsed.diagram.element_count() > MERMAID_MAX_ELEMENTS {
+        return Err(format!(
+            "Mermaid diagram has more than {MERMAID_MAX_ELEMENTS} elements; split it into smaller diagrams"
+        ));
+    }
+    let mut theme = parsed.theme();
+    let scene = match font {
+        DiagramFont::ThemeDefault => parsed.layout(&Metrics::pixels()),
+        DiagramFont::Monospace { family, advance_em } => {
+            theme.font_family.clone_from(family);
+            let measurer = MonospaceMeasurer {
+                advance_em: *advance_em,
+            };
+            parsed.layout(&Metrics::pixels_with(&measurer, theme.font_size))
+        }
+    };
+    let svg = bmux_mermaid::render::svg::render_svg(
+        &scene,
+        &theme,
+        &SvgOptions {
+            max_width: Some(f64::from(max_width)),
+            max_height: Some(f64::from(max_height)),
+            ..SvgOptions::default()
+        },
+    );
+    if svg.len() > max_output_bytes {
+        return Err(format!(
+            "Mermaid output is {} bytes; maximum is {max_output_bytes}",
+            svg.len()
+        ));
+    }
+    Ok(svg.into_bytes())
 }
 
 #[cfg(test)]

@@ -345,9 +345,6 @@ jobs:
           toolchain: ${{ needs.rust-version.outputs.version }}
           # llvm-profdata reads the coverage-instrumented builds' units of work.
           components: llvm-tools-preview
-          # The surface bench links bmux_mermaid_render, whose build script compiles its
-          # guest for wasm32.
-          targets: wasm32-unknown-unknown
 
       - name: Render metrics, units of work and memory soak
         shell: bash
@@ -685,9 +682,6 @@ jobs:
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
           components: rustfmt, clippy, llvm-tools-preview
-          # bmux_mermaid_render's build script compiles its guest for wasm32, in every
-          # package that links it (the CLI, markdown, the presenter, the docs site...).
-          targets: wasm32-unknown-unknown
 
       - name: Download cargo-machete
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

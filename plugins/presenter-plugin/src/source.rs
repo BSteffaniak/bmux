@@ -15,7 +15,7 @@ pub(crate) fn loaded(path: &Path) -> Result<bmux_presenter_runtime::loader::Load
     let loader = bmux_presenter_runtime::loader::SourceLoader {
         root: base.to_owned(),
         limits: bmux_presenter_runtime::Limits::default(),
-        mermaid: Some(bmux_mermaid_render::WasmMermaidRenderer::new()?),
+        mermaid: Some(mermaid_font()),
     };
     ensure!(
         path.extension().is_none_or(|ext| ext != "rs"),
@@ -33,6 +33,16 @@ pub(crate) fn loaded(path: &Path) -> Result<bmux_presenter_runtime::loader::Load
     let loaded = loader.load_markdown(&path)?;
     ensure!(!loaded.deck.slides.is_empty(), "deck contains no slides");
     Ok(loaded)
+}
+
+/// Diagrams are measured and painted with the bundled monospace diagram font, which the
+/// rasterizer loads, so boxes fit their labels without host fonts.
+pub(crate) fn mermaid_font() -> bmux_presenter_runtime::loader::DiagramFont {
+    bmux_presenter_runtime::loader::DiagramFont::Monospace {
+        family: bmux_fonts::DIAGRAM_FONT_FAMILY.into(),
+        // JetBrains Mono, the font's base, advances 600 of 1000 units per character.
+        advance_em: 0.6,
+    }
 }
 
 pub(crate) fn credential(path: &Path) -> Result<String> {
@@ -81,20 +91,29 @@ mod tests {
     fn mermaid_failures_preserve_actionable_diagnostics_and_source() {
         let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = dir.path().join("deck.md");
-        let source = "# Diagram\n\n```mermaid\n%%{init: {}}%%\nflowchart LR\nA --> B\n```\n";
+        let source = "# Diagram\n\n```mermaid\nflowchart LR\nA -->\n```\n";
         std::fs::write(&path, source).unwrap();
-        let error = match loaded(&path) {
-            Ok(_) => panic!("directive must be rejected"),
-            Err(error) => error,
-        };
-        assert!(error.to_string().contains("remove the directive"));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
-        std::fs::write(&path, "# Diagram\n\n```mermaid\nflowchart LR\nA -->\n```\n").unwrap();
         let error = match loaded(&path) {
             Ok(_) => panic!("invalid syntax must fail"),
             Err(error) => error,
         };
         assert!(error.to_string().contains("invalid Mermaid diagram"));
+        assert!(error.to_string().contains("line 2"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    }
+
+    #[test]
+    fn mermaid_directives_render_with_the_diagram_font() {
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = dir.path().join("deck.md");
+        std::fs::write(
+            &path,
+            "# Diagram\n\n```mermaid\n%%{init: {'theme': 'dark'}}%%\nflowchart LR\nA --> B\n```\n",
+        )
+        .unwrap();
+        let loaded = loaded(&path).unwrap();
+        let svg = String::from_utf8_lossy(&loaded.assets[0].bytes);
+        assert!(svg.contains(bmux_fonts::DIAGRAM_FONT_FAMILY));
     }
 
     #[test]

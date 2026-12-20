@@ -451,6 +451,34 @@ impl TextMeasurer for HeuristicFontMeasurer {
     }
 }
 
+/// Fixed-advance (monospace) font metrics, in pixels: every narrow character advances
+/// `advance_em` ems and every wide (CJK, emoji) character twice that.
+#[derive(Debug, Clone, Copy)]
+pub struct MonospaceMeasurer {
+    /// Advance of one narrow character, in ems (0.6 for most monospace fonts).
+    pub advance_em: f64,
+}
+
+impl Default for MonospaceMeasurer {
+    fn default() -> Self {
+        Self { advance_em: 0.6 }
+    }
+}
+
+impl TextMeasurer for MonospaceMeasurer {
+    fn width(&self, text: &str, font: FontStyle) -> f64 {
+        let size = if font.size > 0.0 { font.size } else { 16.0 };
+        #[allow(clippy::cast_precision_loss)] // Cell widths are small integers.
+        let cells = str_cells(text) as f64;
+        cells * self.advance_em * size
+    }
+
+    fn line_height(&self, font: FontStyle) -> f64 {
+        let size = if font.size > 0.0 { font.size } else { 16.0 };
+        size * 1.5
+    }
+}
+
 fn char_em(ch: char) -> f64 {
     match ch {
         'i' | 'j' | 'l' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' | '`' => 0.28,

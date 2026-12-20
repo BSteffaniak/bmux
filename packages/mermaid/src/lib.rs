@@ -12,8 +12,7 @@
 //!   layout serves pixels ([`Metrics::pixels`]) and terminal cells ([`Metrics::cells`]).
 //! - [`render::svg::render_svg`] and [`render::cells::render_cells`] draw a scene.
 //!
-//! [`render_svg`] and [`render_cells`] do all of it in one call. The [`compat`] module mirrors
-//! the old `bmux_mermaid_render` API for drop-in replacement.
+//! [`render_svg`] and [`render_cells`] do all of it in one call.
 //!
 //! There is no JavaScript, WASM, or third-party code. Untrusted input is safe: text is
 //! sanitized (no control characters or escape sequences reach a terminal), SVG output is
@@ -24,7 +23,6 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-pub mod compat;
 pub mod config;
 pub mod diagrams;
 pub mod error;
@@ -37,11 +35,6 @@ pub mod source;
 pub mod style;
 pub mod text;
 
-pub use compat::{
-    MermaidCancellationToken, MermaidDiagnostic, MermaidDiagnosticSeverity, MermaidRenderCache,
-    MermaidRenderError, MermaidRenderLimits, MermaidRenderRequest, MermaidRendered,
-    MermaidRenderedOutput, MermaidSource, render_mermaid,
-};
 pub use config::Config;
 pub use error::{ParseError, Span};
 pub use layout::Metrics;

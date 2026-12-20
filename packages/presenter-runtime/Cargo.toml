@@ -14,7 +14,7 @@ version     = { workspace = true }
 # Tokio's runtime (switchy_async's Tokio backend), which this crate's Tokio-based libraries
 # need; it takes precedence over the native runtime in any build that links this crate.
 bmux_cell_geometry = { workspace = true }
-bmux_mermaid_render = { workspace = true }
+bmux_mermaid = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
 bmux_presenter = { workspace = true }
 bmux_raster = { workspace = true, features = ["formats"] }
@@ -44,7 +44,7 @@ rcgen = { workspace = true }
 [features]
 default = []
 fail-on-warnings = [
-    "bmux_mermaid_render/fail-on-warnings",
+    "bmux_mermaid/fail-on-warnings",
     "bmux_presenter/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_cell_geometry/fail-on-warnings",

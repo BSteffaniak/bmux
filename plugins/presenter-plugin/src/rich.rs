@@ -369,26 +369,28 @@ mod tests {
 
     #[test]
     fn technical_corpus_has_matching_font_and_visible_labels_without_system_fonts() {
-        let renderer = bmux_mermaid_render::WasmMermaidRenderer::new().unwrap();
         let mut options = diagram_svg_options();
         let db = options.fontdb_mut();
         *db = resvg::usvg::fontdb::Database::new();
         db.load_font_data(bmux_fonts::DIAGRAM_FONT.to_vec());
         db.set_sans_serif_family(bmux_fonts::DIAGRAM_FONT_FAMILY);
         for source in [
-            include_str!("../../../packages/mermaid-render/bench-corpus/long-labels.mmd"),
-            include_str!("../../../packages/mermaid-render/bench-corpus/symbols.mmd"),
+            "flowchart LR\n    A[Read customer configuration and validate required fields] --> B{Was the configuration accepted?}\n    B -->|yes: continue with validated settings| C[Connect to the production service]\n    B -->|no: show a useful error| D[Keep the original source for correction]",
+            "flowchart TD\n    A[\"✅ Validate configuration\"] --> B[\"🚀 Deploy service\"]\n    B --> C[\"⚠ Review alerts and retry\"]\n    C --> D[\"❌ Failed or ✓ Complete\"]",
             "flowchart TD\nA[\"First line<br/>Second line\"] --> B[Done]",
             "classDiagram\nclass Service {\n+String configuration\n+connect()\n}",
         ] {
-            let request = bmux_mermaid_render::MermaidRenderRequest::svg(source, 800, 600);
-            let result = renderer
-                .render(
-                    &request,
-                    &bmux_mermaid_render::MermaidCancellationToken::default(),
-                )
-                .unwrap();
-            let bmux_mermaid_render::MermaidRenderedOutput::Svg(bytes) = result.output;
+            let bytes = bmux_presenter_runtime::loader::render_mermaid_svg(
+                source,
+                &bmux_presenter_runtime::loader::DiagramRender {
+                    font: &crate::source::mermaid_font(),
+                    max_width: 800,
+                    max_height: 600,
+                    max_source_bytes: 64 * 1024,
+                    max_output_bytes: 4 * 1024 * 1024,
+                },
+            )
+            .unwrap();
             assert!(String::from_utf8_lossy(&bytes).contains(bmux_fonts::DIAGRAM_FONT_FAMILY));
             let tree = resvg::usvg::Tree::from_data(&bytes, &options).unwrap();
             assert!(tree.size().width() <= 800.0 && tree.size().height() <= 600.0);
@@ -398,20 +400,18 @@ mod tests {
     }
 
     #[test]
-    fn wasm_corpus_rasterizes_with_visible_labels() {
-        let renderer = bmux_mermaid_render::WasmMermaidRenderer::new().unwrap();
-        let request = bmux_mermaid_render::MermaidRenderRequest::svg(
+    fn diagram_rasterizes_with_visible_labels() {
+        let bytes = bmux_presenter_runtime::loader::render_mermaid_svg(
             "flowchart LR\nA[Hello] --> B[World]",
-            800,
-            600,
-        );
-        let result = renderer
-            .render(
-                &request,
-                &bmux_mermaid_render::MermaidCancellationToken::default(),
-            )
-            .unwrap();
-        let bmux_mermaid_render::MermaidRenderedOutput::Svg(bytes) = result.output;
+            &bmux_presenter_runtime::loader::DiagramRender {
+                font: &crate::source::mermaid_font(),
+                max_width: 800,
+                max_height: 600,
+                max_source_bytes: 64 * 1024,
+                max_output_bytes: 4 * 1024 * 1024,
+            },
+        )
+        .unwrap();
         let options = diagram_svg_options();
         let tree = resvg::usvg::Tree::from_data(&bytes, &options).unwrap();
         let unlabelled =

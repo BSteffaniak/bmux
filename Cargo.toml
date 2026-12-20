@@ -72,7 +72,6 @@ members = [
     "packages/html-view",
     "packages/syntax-render",
     "packages/mermaid",
-    "packages/mermaid-render",
     "packages/presenter",
     "packages/playbook",
     "packages/presenter-runtime",
@@ -265,9 +264,6 @@ bmux_wipe = { version = "0.0.1-alpha.5", default-features = false, path = "packa
 bterm_native_platform = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bterm-native-platform" }
 bterm_native_renderer = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bterm-native-renderer" }
 bytemuck = { version = "1.25", default-features = false }
-cranelift-codegen = { version = "0.138.0", default-features = false, features = [
-    "all-native-arch",
-] }
 raw-window-handle = { version = "0.6.2", default-features = false, features = [
     "std",
 ] }
@@ -276,12 +272,6 @@ swash = { version = "0.2", default-features = false, features = [
     "render",
     "std",
 ] }
-wasmtime = { version = "51.0.1", default-features = false, features = [
-    "cranelift",
-    "runtime",
-    "std",
-] }
-wat = "1"
 wgpu = { version = "30.0.2", default-features = false, features = [
     "std",
     "wgsl",
@@ -357,7 +347,6 @@ bmux_layout = { version = "0.0.1-alpha.5", default-features = false, path = "pac
 bmux_local_terminal = { version = "0.0.1-alpha.5", default-features = false, path = "packages/local-terminal" }
 bmux_markdown = { version = "0.0.1-alpha.5", default-features = false, path = "packages/markdown" }
 bmux_mermaid = { version = "0.0.1-alpha.5", default-features = false, path = "packages/mermaid" }
-bmux_mermaid_render = { version = "0.0.1-alpha.5", default-features = false, path = "packages/mermaid-render" }
 bmux_mobile_core = { version = "0.0.1-alpha.5", default-features = false, path = "packages/mobile-core" }
 bmux_mobile_ffi = { version = "0.0.1-alpha.5", default-features = false, path = "packages/mobile-ffi" }
 bmux_named_pipe = { version = "0.0.1-alpha.5", default-features = false, path = "packages/named-pipe" }
@@ -589,7 +578,6 @@ rcgen = { version = "0.14.10", default-features = false, features = [
     "ring",
 ] }
 resvg = { version = "0.50.0", default-features = true }
-roxmltree = "0.21.2"
 rustc-demangle = { version = "0.1.28", default-features = false }
 rustls = { version = "0.23.46", default-features = false, features = [
     "std",

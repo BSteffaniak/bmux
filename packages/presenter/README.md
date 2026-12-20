@@ -16,7 +16,7 @@ cargo run -p bmux_cli -- present play packages/presenter/examples/quickstart.md
 Add `--presenter` to playback to show speaker notes. The quickstart includes
 code, columns, reveals, and live reload without images, Mermaid, or custom
 component registration. For the richer image/Mermaid deck, check and play in
-the development shell (including the WASM guest target):
+the development shell:
 
 ```sh
 cargo run -p bmux_cli -- present check packages/presenter/examples/deck.md
@@ -25,7 +25,8 @@ cargo run -p bmux_cli -- present play packages/presenter/examples/deck.md
 
 `examples/deck.md` uses the bundled `architecture.png` beside it and requires no
 custom component registration. Keep that image beside the deck when copying it.
-Mermaid uses embedded WASM and needs no helper executable. Images need a
+Mermaid is rendered by the owned, pure-Rust `bmux_mermaid` and needs no helper
+executable. Images need a
 terminal with a supported image protocol to display graphically.
 
 `cargo run -p bmux_presenter --example linked_deck` is a headless Rust
@@ -164,7 +165,7 @@ linked components need an explicitly reviewed public configuration projection.
 
 `examples/deck.md` is a runnable CLI deck covering metadata, reveals, notes,
 code,
-tables, columns, a bundled image, and embedded WASM Mermaid. No helper binary
+tables, columns, a bundled image, and Mermaid (rendered by `bmux_mermaid`). No helper binary
 or custom registration is needed.
 `examples/linked_deck.rs` builds a Rust
 deck, registers a canonical interactive button with caller-owned state, injects

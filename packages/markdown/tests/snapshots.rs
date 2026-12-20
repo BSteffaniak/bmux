@@ -417,17 +417,26 @@ fn mermaid_contribution_renders_svg_or_keeps_source_with_diagnostic() {
         } if source.contains("A --> B") && String::from_utf8_lossy(svg).contains("<svg")
     )));
 
-    let rejected = render_markdown(
-        "```mermaid\n%%{init: {}}%%\nflowchart LR\nA --> B\n```",
+    let themed = render_markdown(
+        "```mermaid\n%%{init: {'theme': 'dark'}}%%\nflowchart LR\nA --> B\n```",
         &enabled,
     );
+    assert!(themed.contributions.iter().any(|item| matches!(
+        &item.kind,
+        MarkdownContributionKind::Mermaid {
+            rendering: MermaidContributionRendering::Svg(_),
+            ..
+        }
+    )));
+
+    let rejected = render_markdown("```mermaid\nflowchart LR\nA --> B[\n```", &enabled);
     assert!(rejected.contributions.iter().any(|item| matches!(
         &item.kind,
         MarkdownContributionKind::Mermaid {
             source,
             rendering: MermaidContributionRendering::Failed(message),
             ..
-        } if source.contains("%%{init") && message.contains("remove the directive")
+        } if source.contains("B[") && message.contains("invalid Mermaid diagram") && message.contains("line 2")
     )));
     let visible = rejected
         .lines
@@ -435,7 +444,7 @@ fn mermaid_contribution_renders_svg_or_keeps_source_with_diagnostic() {
         .flat_map(|line| &line.spans)
         .map(|span| span.content.as_str())
         .collect::<String>();
-    assert!(visible.contains("%%{init"));
+    assert!(visible.contains("B["));
     assert!(visible.contains("flowchart LR"));
 }
 

@@ -60,9 +60,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use bmux_mermaid_render::{
-    MermaidCancellationToken, MermaidRenderRequest, MermaidRenderedOutput, render_mermaid,
-};
+use bmux_mermaid::{Metrics, SvgOptions};
 use bmux_syntax_render::{SyntaxHighlighter, SyntaxPalette};
 use bmux_tui::prelude::{Color, Line, Modifier, Span, Style};
 use hyperchad_color::Color as HyperChadColor;
@@ -84,6 +82,13 @@ mod html;
 pub use html::{MarkdownColorScheme, MarkdownHtmlMode};
 
 /// Container data key holding the contribution identity a raw HTML element owns.
+/// Largest Mermaid source rendered inline, in bytes.
+const MERMAID_MAX_SOURCE_BYTES: usize = 64 * 1024;
+/// Largest Mermaid diagram rendered inline, in nodes, edges, messages, tasks and so on.
+const MERMAID_MAX_ELEMENTS: usize = 2000;
+/// Version of [`mermaid_cache_key`]; bump it whenever rendered output changes.
+const MERMAID_CACHE_VERSION: u16 = 3;
+
 const HTML_CONTRIBUTION: &str = "bmux-contribution";
 /// Container data key holding a raw HTML block alignment (`center` or `right`).
 const HTML_ALIGN: &str = "bmux-html-align";
@@ -4060,15 +4065,11 @@ fn finish_mermaid_contribution(
         Some(ContributionContainer::Mermaid { .. })
     ) && let Some(ContributionContainer::Mermaid { source_range, text }) = containers.pop()
     {
-        let request =
-            MermaidRenderRequest::svg(text.clone(), options.mermaid_width, options.mermaid_height);
-        let cache_key = request.cache_key();
+        let cache_key = mermaid_cache_key(&text, options.mermaid_width, options.mermaid_height);
         let rendering = if matches!(options.mermaid, MermaidRenderMode::Inline) {
-            match render_mermaid(&request, &MermaidCancellationToken::default()) {
-                Ok(rendered) => match rendered.output {
-                    MermaidRenderedOutput::Svg(svg) => MermaidContributionRendering::Svg(svg),
-                },
-                Err(error) => MermaidContributionRendering::Failed(error.to_string()),
+            match render_mermaid_svg(&text, options.mermaid_width, options.mermaid_height) {
+                Ok(svg) => MermaidContributionRendering::Svg(svg),
+                Err(message) => MermaidContributionRendering::Failed(message),
             }
         } else {
             MermaidContributionRendering::Disabled
@@ -4083,6 +4084,52 @@ fn finish_mermaid_contribution(
             },
         ));
     }
+}
+
+/// A stable key for a Mermaid render: the cache version, the size bounds and a hash of
+/// the source.
+fn mermaid_cache_key(source: &str, width: u32, height: u32) -> String {
+    const OFFSET: u64 = 14_695_981_039_346_656_037;
+    const PRIME: u64 = 1_099_511_628_211;
+    let hash = source.as_bytes().iter().fold(OFFSET, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(PRIME)
+    });
+    format!("mermaid-v{MERMAID_CACHE_VERSION}:svg:{width}x{height}:{hash}")
+}
+
+/// Render Mermaid source to SVG bytes scaled down to fit `width` x `height` pixels, with
+/// bounded source size and element count.
+fn render_mermaid_svg(source: &str, width: u32, height: u32) -> Result<Vec<u8>, String> {
+    if source.trim().is_empty() {
+        return Err("Mermaid source is empty".to_owned());
+    }
+    if source.len() > MERMAID_MAX_SOURCE_BYTES {
+        return Err(format!(
+            "Mermaid source is {} bytes; maximum is {MERMAID_MAX_SOURCE_BYTES}",
+            source.len()
+        ));
+    }
+    if width == 0 || height == 0 {
+        return Err("Mermaid dimensions must be non-zero".to_owned());
+    }
+    let parsed =
+        bmux_mermaid::parse(source).map_err(|error| format!("invalid Mermaid diagram: {error}"))?;
+    if parsed.diagram.element_count() > MERMAID_MAX_ELEMENTS {
+        return Err(format!(
+            "Mermaid diagram has more than {MERMAID_MAX_ELEMENTS} elements; split it into smaller diagrams"
+        ));
+    }
+    let scene = parsed.layout(&Metrics::pixels());
+    let svg = bmux_mermaid::render::svg::render_svg(
+        &scene,
+        &parsed.theme(),
+        &SvgOptions {
+            max_width: Some(f64::from(width)),
+            max_height: Some(f64::from(height)),
+            ..SvgOptions::default()
+        },
+    );
+    Ok(svg.into_bytes())
 }
 
 #[derive(Debug)]

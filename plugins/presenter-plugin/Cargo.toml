@@ -18,7 +18,6 @@ bmux_error                = { workspace = true }
 bmux_fonts                = { workspace = true, features = ["bundled-nerd-fonts"] }
 bmux_image                = { workspace = true }
 bmux_keyboard             = { workspace = true }
-bmux_mermaid_render       = { workspace = true }
 bmux_playbook             = { workspace = true }
 bmux_playbook_plugin_api  = { workspace = true }
 bmux_plugin               = { workspace = true }
@@ -113,7 +112,6 @@ fail-on-warnings = [
     "bmux_config/fail-on-warnings",
     "bmux_image/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
-    "bmux_mermaid_render/fail-on-warnings",
     "bmux_playbook/fail-on-warnings",
     "bmux_playbook_plugin_api/fail-on-warnings",
     "bmux_plugin/fail-on-warnings",

@@ -6,9 +6,8 @@ source, lays it out with owned algorithms, and renders SVG text or a terminal ce
 grid. There is no JavaScript, no WASM guest, and no third-party runtime dependency
 (`proptest` is a dev-dependency for tests only).
 
-It replaces `bmux_mermaid_render`, the embedded WASM guest. The `compat` module mirrors
-that crate's API, so call sites can switch by changing the import. See
-[Migrating from `bmux_mermaid_render`](#migrating-from-bmux_mermaid_render).
+It replaced `bmux_mermaid_render`, an embedded WASM guest running mermaid.js, which has
+been removed.
 
 ## Pipeline
 
@@ -230,30 +229,6 @@ Safety for untrusted input:
   dropped.
 - Layout is deterministic: no clocks, threads, hash maps, or platform math library
   (trigonometry is owned, in `geometry::{sine, cosine}`).
-
-## Migrating from `bmux_mermaid_render`
-
-`bmux_mermaid::compat` (re-exported at the crate root) has the same names and shapes:
-
-| `bmux_mermaid_render` | `bmux_mermaid` | Notes |
-| --- | --- | --- |
-| `render_mermaid(&request, &token)` | `render_mermaid(&request, &token)` | Synchronous, deterministic, owned renderer |
-| `MermaidRenderRequest::svg(src, w, h)` | same | |
-| `MermaidRenderRequest::cache_key()` | same | Key prefix is `mermaid-v3`: the contract version was bumped because the output differs |
-| `MermaidRenderLimits` | same, plus `max_elements` | `timeout` and `max_concurrent_renders` are validated (must be non-zero) but not enforced |
-| `MermaidRendered { output, cache_key, diagnostics }` | same | An `Info` diagnostic reports down-scaling |
-| `MermaidRenderedOutput::Svg(Vec<u8>)` | same | |
-| `MermaidRenderCache` (LRU, 64 entries / 32 MiB) | same | |
-| `MermaidCancellationToken` | same | Checked before and after layout |
-| `MermaidRenderError::*` | same variants | `InvalidDiagram.message` now includes line, column and a snippet. `TimedOut` means `max_elements` was exceeded. `DirectiveNotAllowed`, `RendererUnavailable` and `InvalidGuestResponse` are never returned |
-| `MermaidSource`, `MermaidOutputPreference`, `MAX_CACHE_*`, `RENDER_CONTRACT_VERSION` | same | |
-| `WasmMermaidRenderer` | none | Use `parse` + `layout`, or `render_mermaid` |
-
-`bmux_markdown` imports `MermaidCancellationToken`, `MermaidRenderRequest`,
-`MermaidRenderedOutput` and `render_mermaid`. To migrate it, change
-`use bmux_mermaid_render::{…}` to `use bmux_mermaid::{…}`; nothing else changes.
-Terminal consumers can additionally use `render_cells` for native box-drawing output
-instead of rasterized SVG.
 
 ## Tests
 
