@@ -261,3 +261,15 @@ impl Element for Node<'_> {
         self.data().children.is_empty() && !self.data().has_text
     }
 }
+
+impl crate::stylist::StyledElement for Node<'_> {
+    fn opaque_id(&self) -> u64 {
+        self.index as u64
+    }
+
+    fn style_attribute(&self) -> Option<std::sync::Arc<crate::properties::PropertyDeclarationBlock>> {
+        self.data().attributes.get("style").map(|text| {
+            std::sync::Arc::new(crate::properties::PropertyDeclarationBlock::parse_style_attribute(text))
+        })
+    }
+}

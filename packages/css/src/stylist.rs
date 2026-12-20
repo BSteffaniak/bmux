@@ -1,0 +1,1124 @@
+//! The stylist: indexes rules from stylesheets, matches elements, runs the cascade for whole
+//! trees, invalidates on DOM changes, and shares styles between elements with identical
+//! inputs.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crate::cascade::{
+    ApplicableDeclaration, CascadeInputs, FontMetricsProvider, LayerPosition, cascade, cascade_rank,
+};
+use crate::media::{ContainerCondition, Device, Kleene, QueryContainer, evaluate_container};
+use crate::properties::values::{Content, ContainerType};
+use crate::properties::{ComputedValues, PropertyDeclarationBlock};
+use crate::selectors::bloom::{class_hash, id_hash, type_hash};
+use crate::selectors::{
+    BloomFilter, Element, ElementState, MatchingContext, PseudoClass, PseudoElement, QuirksMode,
+    Selector, SelectorList, SimpleSelector, matches_selector,
+};
+use crate::stylesheet::{
+    CssRule, FontFaceRule, KeyframesRule, LayerName, Origin, PropertyRule, Stylesheet,
+};
+use crate::values::length::ContainerSize;
+
+/// An element the stylist can style: selector matching plus style inputs.
+pub trait StyledElement: Element {
+    /// A stable identity for the element, used as the key in a [`StyleMap`].
+    fn opaque_id(&self) -> u64;
+
+    /// The parsed `style` attribute, if any.
+    fn style_attribute(&self) -> Option<Arc<PropertyDeclarationBlock>> {
+        None
+    }
+
+    /// Presentational hints from HTML attributes (`bgcolor`, `width`, ...), if any.
+    fn presentational_hints(&self) -> Option<Arc<PropertyDeclarationBlock>> {
+        None
+    }
+}
+
+/// Supplies query container sizes (from layout) for container queries and units.
+pub trait ContainerSizes<E> {
+    /// The content-box size of a container element, per axis when it has size containment.
+    fn container_size(&self, element: &E) -> Option<ContainerSize>;
+}
+
+/// No container sizes: container queries are unknown (false).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoContainers;
+
+impl<E> ContainerSizes<E> for NoContainers {
+    fn container_size(&self, _: &E) -> Option<ContainerSize> {
+        None
+    }
+}
+
+/// The container conditions a rule is nested in.
+type ContainerConditions = Arc<[(Option<Arc<str>>, Arc<ContainerCondition>)]>;
+
+#[derive(Debug, Clone)]
+struct RuleEntry {
+    selector: Selector,
+    declarations: Arc<PropertyDeclarationBlock>,
+    specificity: u32,
+    order: u32,
+    origin: Origin,
+    layer: LayerPosition,
+    layer_node: Option<usize>,
+    containers: Option<ContainerConditions>,
+}
+
+/// Rules bucketed by the most selective key of their subject compound.
+#[derive(Debug, Clone, Default)]
+struct RuleMap {
+    by_id: BTreeMap<Arc<str>, Vec<u32>>,
+    by_class: BTreeMap<Arc<str>, Vec<u32>>,
+    by_name: BTreeMap<Arc<str>, Vec<u32>>,
+    universal: Vec<u32>,
+}
+
+impl RuleMap {
+    fn is_empty(&self) -> bool {
+        self.by_id.is_empty() && self.by_class.is_empty() && self.by_name.is_empty() && self.universal.is_empty()
+    }
+
+    fn insert(&mut self, selector: &Selector, index: u32, quirks: bool) {
+        let key = |s: &str| -> Arc<str> {
+            if quirks {
+                Arc::from(s.to_ascii_lowercase().as_str())
+            } else {
+                Arc::from(s)
+            }
+        };
+        let subject = selector.subject();
+        if let Some(id) = subject.iter().find_map(|s| match s {
+            SimpleSelector::Id(id) => Some(id),
+            _ => None,
+        }) {
+            self.by_id.entry(key(id)).or_default().push(index);
+        } else if let Some(class) = subject.iter().find_map(|s| match s {
+            SimpleSelector::Class(class) => Some(class),
+            _ => None,
+        }) {
+            self.by_class.entry(key(class)).or_default().push(index);
+        } else if let Some(name) = subject.iter().find_map(|s| match s {
+            SimpleSelector::Type { lower_name, .. } => Some(lower_name.clone()),
+            _ => None,
+        }) {
+            self.by_name.entry(name).or_default().push(index);
+        } else {
+            self.universal.push(index);
+        }
+    }
+
+    fn candidates<E: Element>(&self, element: &E, quirks: bool, out: &mut Vec<u32>) {
+        let lookup = |s: &str| -> String {
+            if quirks {
+                s.to_ascii_lowercase()
+            } else {
+                s.to_string()
+            }
+        };
+        if let Some(id) = element.id()
+            && let Some(list) = self.by_id.get(lookup(id).as_str())
+        {
+            out.extend_from_slice(list);
+        }
+        if !self.by_class.is_empty() {
+            element.for_each_class(&mut |class| {
+                if let Some(list) = self.by_class.get(lookup(class).as_str()) {
+                    out.extend_from_slice(list);
+                }
+            });
+        }
+        let name = element.local_name().to_ascii_lowercase();
+        if let Some(list) = self.by_name.get(name.as_str()) {
+            out.extend_from_slice(list);
+        }
+        out.extend_from_slice(&self.universal);
+    }
+}
+
+/// What a selector dependency invalidates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct RestyleHint(pub u8);
+
+impl RestyleHint {
+    /// Nothing.
+    pub const NONE: Self = Self(0);
+    /// The element itself.
+    pub const SELF: Self = Self(1);
+    /// The element's descendants.
+    pub const DESCENDANTS: Self = Self(2);
+    /// The element's later siblings and their descendants.
+    pub const LATER_SIBLINGS: Self = Self(4);
+    /// Everything (used for `:has()` dependencies).
+    pub const DOCUMENT: Self = Self(8);
+
+    /// The union.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether any flag of `other` is set.
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// Whether no flag is set.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// Dependencies of selectors on ids, classes, attributes and states.
+#[derive(Debug, Clone, Default)]
+struct InvalidationMap {
+    ids: BTreeMap<Arc<str>, RestyleHint>,
+    classes: BTreeMap<Arc<str>, RestyleHint>,
+    attributes: BTreeMap<Arc<str>, RestyleHint>,
+    states: Vec<(ElementState, RestyleHint)>,
+    /// Hint for child list changes (structural pseudo-classes, sibling combinators, `:empty`).
+    structural: RestyleHint,
+}
+
+impl InvalidationMap {
+    fn add_selector(&mut self, selector: &Selector, outer: RestyleHint) {
+        let mut position = RestyleHint::SELF;
+        for (index, compound) in selector.compounds.iter().enumerate() {
+            let hint = if outer.is_empty() { position } else { outer.union(position) };
+            for simple in &compound.simple {
+                self.add_simple(simple, hint);
+            }
+            if let Some(combinator) = compound.combinator {
+                let next = if combinator.is_sibling() {
+                    RestyleHint::LATER_SIBLINGS
+                } else {
+                    RestyleHint::DESCENDANTS
+                };
+                position = if index == 0 { next } else { position.union(next) };
+                if combinator.is_sibling() {
+                    self.structural = self.structural.union(RestyleHint::DESCENDANTS);
+                }
+            }
+        }
+    }
+
+    fn add_simple(&mut self, simple: &SimpleSelector, hint: RestyleHint) {
+        let merge = |map: &mut BTreeMap<Arc<str>, RestyleHint>, key: Arc<str>| {
+            let entry = map.entry(key).or_default();
+            *entry = entry.union(hint);
+        };
+        match simple {
+            SimpleSelector::Id(id) => merge(&mut self.ids, id.clone()),
+            SimpleSelector::Class(class) => merge(&mut self.classes, class.clone()),
+            SimpleSelector::Attribute(attribute) => merge(&mut self.attributes, attribute.lower_name.clone()),
+            SimpleSelector::PseudoClass(pseudo) => match pseudo {
+                PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
+                    for selector in list.selectors() {
+                        self.add_selector(selector, hint);
+                    }
+                }
+                PseudoClass::Has(relatives) => {
+                    for relative in relatives.iter() {
+                        self.add_selector(&relative.selector, RestyleHint::DOCUMENT);
+                    }
+                    self.structural = self.structural.union(RestyleHint::DOCUMENT);
+                }
+                PseudoClass::Nth(nth) => {
+                    self.structural = self.structural.union(RestyleHint::DESCENDANTS);
+                    if let Some(of) = &nth.of {
+                        for selector in of.selectors() {
+                            self.add_selector(selector, hint.union(RestyleHint::LATER_SIBLINGS));
+                        }
+                    }
+                }
+                PseudoClass::OnlyChild | PseudoClass::OnlyOfType | PseudoClass::Empty => {
+                    self.structural = self.structural.union(RestyleHint::DESCENDANTS);
+                }
+                PseudoClass::State(state) => self.states.push((*state, hint)),
+                PseudoClass::Link | PseudoClass::AnyLink => {
+                    self.states.push((ElementState::VISITED, hint));
+                    merge(&mut self.attributes, Arc::from("href"));
+                }
+                PseudoClass::Lang(_) => merge(&mut self.attributes, Arc::from("lang")),
+                PseudoClass::Dir(_) => merge(&mut self.attributes, Arc::from("dir")),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+/// A node of the cascade layer tree.
+#[derive(Debug, Clone)]
+struct LayerNode {
+    origin: Origin,
+    name: Option<Arc<str>>,
+    children: Vec<usize>,
+    order: u16,
+}
+
+/// Everything derived from the stylesheets for one device.
+#[derive(Debug, Clone, Default)]
+struct CascadeData {
+    entries: Vec<RuleEntry>,
+    rules: RuleMap,
+    pseudo_rules: BTreeMap<PseudoElement, RuleMap>,
+    invalidation: InvalidationMap,
+    layers: Vec<LayerNode>,
+    font_faces: Vec<FontFaceRule>,
+    keyframes: BTreeMap<Arc<str>, Arc<KeyframesRule>>,
+    registered: BTreeMap<Arc<str>, Arc<PropertyRule>>,
+    has_container_rules: bool,
+}
+
+struct Collector<'a> {
+    data: &'a mut CascadeData,
+    device: &'a Device,
+    quirks: bool,
+    order: u32,
+    anonymous_layers: u32,
+}
+
+impl Collector<'_> {
+    fn layer_root(&mut self, origin: Origin) -> usize {
+        if let Some(index) = self
+            .data
+            .layers
+            .iter()
+            .position(|node| node.origin == origin && node.name.is_none())
+        {
+            return index;
+        }
+        self.data.layers.push(LayerNode {
+            origin,
+            name: None,
+            children: Vec::new(),
+            order: 0,
+        });
+        self.data.layers.len() - 1
+    }
+
+    fn layer_child(&mut self, parent: usize, name: &Arc<str>) -> usize {
+        let origin = self.data.layers[parent].origin;
+        if let Some(index) = self.data.layers[parent]
+            .children
+            .iter()
+            .copied()
+            .find(|&child| self.data.layers[child].name.as_ref() == Some(name))
+        {
+            return index;
+        }
+        self.data.layers.push(LayerNode {
+            origin,
+            name: Some(name.clone()),
+            children: Vec::new(),
+            order: 0,
+        });
+        let index = self.data.layers.len() - 1;
+        self.data.layers[parent].children.push(index);
+        index
+    }
+
+    fn layer_path(&mut self, parent: usize, name: &LayerName) -> usize {
+        let mut node = parent;
+        for part in name {
+            node = self.layer_child(node, part);
+        }
+        node
+    }
+
+    fn anonymous_layer(&mut self, parent: usize) -> usize {
+        self.anonymous_layers += 1;
+        let name: Arc<str> = Arc::from(format!("\u{0}anonymous{}", self.anonymous_layers).as_str());
+        self.layer_child(parent, &name)
+    }
+
+    /// `layer` is the current layer node; `None` means unlayered at the origin root.
+    fn rules(
+        &mut self,
+        rules: &[CssRule],
+        origin: Origin,
+        layer: Option<usize>,
+        containers: Option<&ContainerConditions>,
+    ) {
+        for rule in rules {
+            match rule {
+                CssRule::Style(style) => {
+                    self.style_rule(&style.selectors, &style.declarations, origin, layer, containers);
+                    self.rules(&style.rules, origin, layer, containers);
+                }
+                CssRule::Media(queries, rules) => {
+                    if queries.matches(self.device) {
+                        self.rules(rules, origin, layer, containers);
+                    }
+                }
+                CssRule::Supports(enabled, rules) => {
+                    if *enabled {
+                        self.rules(rules, origin, layer, containers);
+                    }
+                }
+                CssRule::Import(import) => {
+                    if import.supports == Some(false) || !import.media.matches(self.device) {
+                        continue;
+                    }
+                    let Some(sheet) = &import.stylesheet else {
+                        continue;
+                    };
+                    let parent = layer.unwrap_or_else(|| self.layer_root(origin));
+                    let target = match &import.layer {
+                        None => layer,
+                        Some(None) => Some(self.anonymous_layer(parent)),
+                        Some(Some(name)) => Some(self.layer_path(parent, name)),
+                    };
+                    self.rules(&sheet.rules, origin, target, containers);
+                }
+                CssRule::LayerBlock(name, rules) => {
+                    let parent = layer.unwrap_or_else(|| self.layer_root(origin));
+                    let node = match name {
+                        Some(name) => self.layer_path(parent, name),
+                        None => self.anonymous_layer(parent),
+                    };
+                    self.rules(rules, origin, Some(node), containers);
+                }
+                CssRule::LayerStatement(names) => {
+                    let parent = layer.unwrap_or_else(|| self.layer_root(origin));
+                    for name in names {
+                        self.layer_path(parent, name);
+                    }
+                }
+                CssRule::Container(name, condition, rules) => {
+                    self.data.has_container_rules = true;
+                    let mut list: Vec<(Option<Arc<str>>, Arc<ContainerCondition>)> =
+                        containers.map(|c| c.to_vec()).unwrap_or_default();
+                    list.push((name.clone(), condition.clone()));
+                    let list: ContainerConditions = list.into();
+                    self.rules(rules, origin, layer, Some(&list));
+                }
+                CssRule::FontFace(face) => self.data.font_faces.push((**face).clone()),
+                CssRule::Keyframes(keyframes) => {
+                    self.data.keyframes.insert(keyframes.name.clone(), keyframes.clone());
+                }
+                CssRule::Property(property) => {
+                    self.data.registered.insert(property.name.clone(), property.clone());
+                }
+                CssRule::Page(_) | CssRule::StartingStyle(_) => {}
+            }
+        }
+    }
+
+    fn style_rule(
+        &mut self,
+        selectors: &SelectorList,
+        declarations: &Arc<PropertyDeclarationBlock>,
+        origin: Origin,
+        layer: Option<usize>,
+        containers: Option<&ContainerConditions>,
+    ) {
+        if declarations.is_empty() {
+            return;
+        }
+        let root = self.layer_root(origin);
+        let layer_node = layer.filter(|&node| node != root);
+        for selector in selectors.selectors() {
+            let index = u32::try_from(self.data.entries.len()).unwrap_or(u32::MAX);
+            self.data.invalidation.add_selector(selector, RestyleHint::NONE);
+            match &selector.pseudo_element {
+                Some(pseudo) => self
+                    .data
+                    .pseudo_rules
+                    .entry(pseudo.clone())
+                    .or_default()
+                    .insert(selector, index, self.quirks),
+                None => self.data.rules.insert(selector, index, self.quirks),
+            }
+            self.data.entries.push(RuleEntry {
+                selector: selector.clone(),
+                declarations: declarations.clone(),
+                specificity: selector.specificity.0,
+                order: self.order,
+                origin,
+                layer: LayerPosition::Unlayered,
+                layer_node,
+                containers: containers.cloned(),
+            });
+            self.order += 1;
+        }
+    }
+
+    /// Assigns layer orders by post-order traversal (sub-layers before their parent's own
+    /// rules) and resolves each entry's layer position.
+    fn finish_layers(&mut self) {
+        let roots: Vec<usize> = self
+            .data
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.name.is_none())
+            .map(|(index, _)| index)
+            .collect();
+        for root in roots {
+            let mut counter = 0u16;
+            let mut stack: Vec<(usize, bool)> = vec![(root, false)];
+            while let Some((node, visited)) = stack.pop() {
+                if visited {
+                    self.data.layers[node].order = counter;
+                    counter = counter.saturating_add(1);
+                    continue;
+                }
+                stack.push((node, true));
+                for &child in self.data.layers[node].children.iter().rev() {
+                    stack.push((child, false));
+                }
+            }
+        }
+        let layers = &self.data.layers;
+        for entry in &mut self.data.entries {
+            entry.layer = entry
+                .layer_node
+                .map_or(LayerPosition::Unlayered, |node| LayerPosition::Layer(layers[node].order));
+        }
+    }
+}
+
+/// A style cached for sharing between elements with identical cascade inputs.
+type SharingKey = (usize, Vec<(u32, bool)>, usize, usize, bool);
+
+/// The computed styles of an element.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ElementStyles {
+    /// The element's own style.
+    pub primary: Arc<ComputedValues>,
+    /// Styles of pseudo-elements that rules target.
+    pub pseudos: BTreeMap<PseudoElement, Arc<ComputedValues>>,
+}
+
+/// Computed styles of a tree, keyed by [`StyledElement::opaque_id`], with pending
+/// invalidations.
+#[derive(Debug, Clone, Default)]
+pub struct StyleMap {
+    styles: BTreeMap<u64, ElementStyles>,
+    pending: BTreeMap<u64, RestyleHint>,
+    full: bool,
+}
+
+impl StyleMap {
+    /// An empty map.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The styles of an element.
+    #[must_use]
+    pub fn get(&self, id: u64) -> Option<&ElementStyles> {
+        self.styles.get(&id)
+    }
+
+    /// The primary style of an element.
+    #[must_use]
+    pub fn primary(&self, id: u64) -> Option<&Arc<ComputedValues>> {
+        self.styles.get(&id).map(|s| &s.primary)
+    }
+
+    /// Records an invalidation for an element.
+    pub fn invalidate(&mut self, id: u64, hint: RestyleHint) {
+        if hint.intersects(RestyleHint::DOCUMENT) {
+            self.full = true;
+            return;
+        }
+        if hint.is_empty() {
+            return;
+        }
+        let entry = self.pending.entry(id).or_default();
+        *entry = entry.union(hint);
+    }
+
+    /// Forgets an element (after it is removed from the tree).
+    pub fn remove(&mut self, id: u64) {
+        self.styles.remove(&id);
+        self.pending.remove(&id);
+    }
+
+    /// Requests a full restyle.
+    pub const fn invalidate_all(&mut self) {
+        self.full = true;
+    }
+
+    /// Whether any invalidation is pending.
+    #[must_use]
+    pub fn has_pending(&self) -> bool {
+        self.full || !self.pending.is_empty()
+    }
+}
+
+/// Counters from a restyle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RestyleStats {
+    /// Elements whose rules were matched and cascaded.
+    pub cascaded: usize,
+    /// Elements that reused a cached style with identical inputs.
+    pub shared: usize,
+    /// Elements left untouched.
+    pub skipped: usize,
+}
+
+/// Indexes stylesheets and computes styles.
+pub struct Stylist {
+    device: Device,
+    quirks_mode: QuirksMode,
+    sheets: Vec<Arc<Stylesheet>>,
+    include_user_agent: bool,
+    data: CascadeData,
+    font_metrics: Option<Arc<dyn FontMetricsProvider + Send + Sync>>,
+}
+
+impl std::fmt::Debug for Stylist {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stylist")
+            .field("device", &self.device)
+            .field("sheets", &self.sheets.len())
+            .field("rules", &self.data.entries.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Stylist {
+    /// A stylist with the default HTML user-agent stylesheet.
+    #[must_use]
+    pub fn new(device: Device) -> Self {
+        let mut stylist = Self {
+            device,
+            quirks_mode: QuirksMode::NoQuirks,
+            sheets: Vec::new(),
+            include_user_agent: true,
+            data: CascadeData::default(),
+            font_metrics: None,
+        };
+        stylist.rebuild();
+        stylist
+    }
+
+    /// A stylist without the user-agent stylesheet.
+    #[must_use]
+    pub fn without_user_agent_sheet(device: Device) -> Self {
+        let mut stylist = Self::new(device);
+        stylist.include_user_agent = false;
+        stylist.rebuild();
+        stylist
+    }
+
+    /// The device.
+    #[must_use]
+    pub const fn device(&self) -> &Device {
+        &self.device
+    }
+
+    /// Changes the device, re-evaluating media queries. Returns whether matched rules may
+    /// have changed (the caller should then restyle everything).
+    pub fn set_device(&mut self, device: Device) -> bool {
+        if device == self.device {
+            return false;
+        }
+        self.device = device;
+        self.rebuild();
+        true
+    }
+
+    /// Sets the quirks mode.
+    pub fn set_quirks_mode(&mut self, mode: QuirksMode) {
+        if mode != self.quirks_mode {
+            self.quirks_mode = mode;
+            self.rebuild();
+        }
+    }
+
+    /// Sets the font metrics provider for font-relative units.
+    pub fn set_font_metrics(&mut self, provider: Option<Arc<dyn FontMetricsProvider + Send + Sync>>) {
+        self.font_metrics = provider;
+    }
+
+    /// Adds a stylesheet (user or author, in document order).
+    pub fn add_stylesheet(&mut self, sheet: Arc<Stylesheet>) {
+        self.sheets.push(sheet);
+        self.rebuild();
+    }
+
+    /// Replaces all non-user-agent stylesheets.
+    pub fn set_stylesheets(&mut self, sheets: Vec<Arc<Stylesheet>>) {
+        self.sheets = sheets;
+        self.rebuild();
+    }
+
+    /// The `@font-face` rules in effect.
+    #[must_use]
+    pub fn font_faces(&self) -> &[FontFaceRule] {
+        &self.data.font_faces
+    }
+
+    /// A `@keyframes` rule by name.
+    #[must_use]
+    pub fn keyframes(&self, name: &str) -> Option<&Arc<KeyframesRule>> {
+        self.data.keyframes.get(name)
+    }
+
+    /// The number of indexed selectors.
+    #[must_use]
+    pub fn rule_count(&self) -> usize {
+        self.data.entries.len()
+    }
+
+    fn rebuild(&mut self) {
+        let mut data = CascadeData::default();
+        let quirks = self.quirks_mode == QuirksMode::Quirks;
+        let mut collector = Collector {
+            data: &mut data,
+            device: &self.device,
+            quirks,
+            order: 0,
+            anonymous_layers: 0,
+        };
+        if self.include_user_agent {
+            let ua = crate::ua::user_agent_stylesheet();
+            collector.rules(&ua.rules, Origin::UserAgent, None, None);
+        }
+        let mut sheets = self.sheets.clone();
+        sheets.sort_by_key(|sheet| sheet.origin);
+        for sheet in &sheets {
+            collector.rules(&sheet.rules, sheet.origin, None, None);
+        }
+        collector.finish_layers();
+        self.data = data;
+    }
+
+    /// The restyle hint for a class added to or removed from an element.
+    #[must_use]
+    pub fn hint_for_class(&self, class: &str) -> RestyleHint {
+        self.data.invalidation.classes.get(class).copied().unwrap_or_default()
+    }
+
+    /// The restyle hint for an id change.
+    #[must_use]
+    pub fn hint_for_id(&self, id: &str) -> RestyleHint {
+        self.data.invalidation.ids.get(id).copied().unwrap_or_default()
+    }
+
+    /// The restyle hint for an attribute change (`class` and `id` changes should also use the
+    /// class and id hints).
+    #[must_use]
+    pub fn hint_for_attribute(&self, local_name: &str) -> RestyleHint {
+        let lower = local_name.to_ascii_lowercase();
+        let mut hint = self
+            .data
+            .invalidation
+            .attributes
+            .get(lower.as_str())
+            .copied()
+            .unwrap_or_default();
+        if lower == "style" {
+            hint = hint.union(RestyleHint::SELF);
+        }
+        hint
+    }
+
+    /// The restyle hint for a class list change from `old` to `new`.
+    #[must_use]
+    pub fn hint_for_class_change(&self, old: &[&str], new: &[&str]) -> RestyleHint {
+        old.iter()
+            .filter(|c| !new.contains(c))
+            .chain(new.iter().filter(|c| !old.contains(c)))
+            .fold(self.hint_for_attribute("class"), |hint, class| hint.union(self.hint_for_class(class)))
+    }
+
+    /// The restyle hint for a state change (`changed` holds the flags that flipped).
+    #[must_use]
+    pub fn hint_for_state(&self, changed: ElementState) -> RestyleHint {
+        self.data
+            .invalidation
+            .states
+            .iter()
+            .filter(|(state, _)| state.intersects(changed))
+            .fold(RestyleHint::NONE, |hint, (_, h)| hint.union(*h))
+    }
+
+    /// The restyle hint for the parent of a child list change (insertion or removal).
+    #[must_use]
+    pub fn hint_for_children_changed(&self) -> RestyleHint {
+        self.data.invalidation.structural
+    }
+
+    fn matched_entries<E: StyledElement>(
+        &self,
+        element: &E,
+        map: &RuleMap,
+        bloom: Option<&BloomFilter>,
+        containers: &dyn Fn(&RuleEntry) -> bool,
+    ) -> Vec<u32> {
+        let quirks = self.quirks_mode == QuirksMode::Quirks;
+        let mut candidates = Vec::new();
+        map.candidates(element, quirks, &mut candidates);
+        let mut context = match bloom {
+            Some(bloom) => MatchingContext::with_bloom(self.quirks_mode, bloom),
+            None => MatchingContext::new(self.quirks_mode),
+        };
+        candidates.retain(|&index| {
+            let entry = &self.data.entries[index as usize];
+            matches_selector(&entry.selector, element, &mut context)
+                && (entry.containers.is_none() || containers(entry))
+        });
+        candidates.sort_unstable();
+        candidates.dedup();
+        candidates
+    }
+
+    fn applicable(
+        &self,
+        matched: &[u32],
+        style_attribute: Option<&Arc<PropertyDeclarationBlock>>,
+        hints: Option<&Arc<PropertyDeclarationBlock>>,
+    ) -> Vec<ApplicableDeclaration> {
+        let mut out = Vec::with_capacity(matched.len() * 2 + 4);
+        let mut push = |block: &Arc<PropertyDeclarationBlock>, origin, position, specificity, order| {
+            if block.has_normal() {
+                out.push(ApplicableDeclaration {
+                    block: block.clone(),
+                    important: false,
+                    origin,
+                    rank: cascade_rank(origin, false, position),
+                    specificity,
+                    order,
+                });
+            }
+            if block.has_important() {
+                out.push(ApplicableDeclaration {
+                    block: block.clone(),
+                    important: true,
+                    origin,
+                    rank: cascade_rank(origin, true, position),
+                    specificity,
+                    order,
+                });
+            }
+        };
+        if let Some(hints) = hints {
+            push(hints, Origin::Author, LayerPosition::PresentationalHint, 0, 0);
+        }
+        for &index in matched {
+            let entry = &self.data.entries[index as usize];
+            push(&entry.declarations, entry.origin, entry.layer, entry.specificity, entry.order);
+        }
+        if let Some(style) = style_attribute {
+            push(style, Origin::Author, LayerPosition::StyleAttribute, 0, u32::MAX);
+        }
+        out.sort_by_key(ApplicableDeclaration::sort_key);
+        out
+    }
+
+    fn inputs<'a>(
+        &'a self,
+        parent: Option<&'a ComputedValues>,
+        root: Option<&'a ComputedValues>,
+        is_root: bool,
+        is_pseudo: bool,
+        container: Option<ContainerSize>,
+    ) -> CascadeInputs<'a> {
+        CascadeInputs {
+            device: &self.device,
+            parent,
+            root,
+            is_root,
+            is_pseudo,
+            font_metrics: self.font_metrics.as_deref().map(|p| p as &dyn FontMetricsProvider),
+            container,
+            registered: &self.data.registered,
+        }
+    }
+
+    /// Computes one element's style without a tree traversal (no bloom filter, no container
+    /// queries). `parent` is the parent's style and `root` the root element's.
+    #[must_use]
+    pub fn compute_style<E: StyledElement>(
+        &self,
+        element: &E,
+        parent: Option<&ComputedValues>,
+        root: Option<&ComputedValues>,
+    ) -> ComputedValues {
+        let matched = self.matched_entries(element, &self.data.rules, None, &|_| false);
+        let style = element.style_attribute();
+        let hints = element.presentational_hints();
+        let declarations = self.applicable(&matched, style.as_ref(), hints.as_ref());
+        let is_root = element.is_root();
+        cascade(&declarations, &self.inputs(parent, root, is_root, false, None))
+    }
+
+    /// Computes the style of a pseudo-element given its originating element's style, or
+    /// `None` when no rule targets it (or `::before` / `::after` generate no content).
+    #[must_use]
+    pub fn compute_pseudo_style<E: StyledElement>(
+        &self,
+        element: &E,
+        pseudo: &PseudoElement,
+        element_style: &ComputedValues,
+        root: Option<&ComputedValues>,
+    ) -> Option<ComputedValues> {
+        let map = self.data.pseudo_rules.get(pseudo)?;
+        let matched = self.matched_entries(element, map, None, &|_| false);
+        self.pseudo_from_matched(pseudo, &matched, element_style, root)
+    }
+
+    fn pseudo_from_matched(
+        &self,
+        pseudo: &PseudoElement,
+        matched: &[u32],
+        element_style: &ComputedValues,
+        root: Option<&ComputedValues>,
+    ) -> Option<ComputedValues> {
+        if matched.is_empty() {
+            return None;
+        }
+        let declarations = self.applicable(matched, None, None);
+        let style = cascade(&declarations, &self.inputs(Some(element_style), root, false, true, None));
+        if matches!(pseudo, PseudoElement::Before | PseudoElement::After | PseudoElement::Marker)
+            && matches!(style.reset.content, Content::None)
+        {
+            return None;
+        }
+        if matches!(pseudo, PseudoElement::Before | PseudoElement::After)
+            && matches!(style.reset.content, Content::Normal)
+        {
+            return None;
+        }
+        Some(style)
+    }
+
+    /// Styles (or restyles) the tree under `root`, honouring pending invalidations in `map`
+    /// and sharing styles between elements with identical inputs.
+    pub fn restyle<E: StyledElement>(
+        &self,
+        root: &E,
+        map: &mut StyleMap,
+        containers: &dyn ContainerSizes<E>,
+    ) -> RestyleStats {
+        enum Frame<E> {
+            Enter(E, bool),
+            Exit(E),
+        }
+        let mut stats = RestyleStats::default();
+        let full = std::mem::take(&mut map.full);
+        let mut bloom = BloomFilter::new();
+        let mut cache: Vec<(SharingKey, Arc<ComputedValues>)> = Vec::new();
+        // Seed the bloom filter with the root's ancestors.
+        let mut ancestors = Vec::new();
+        let mut current = root.parent_element();
+        while let Some(element) = current {
+            current = element.parent_element();
+            ancestors.push(element);
+        }
+        for ancestor in ancestors.iter().rev() {
+            push_hashes(&mut bloom, ancestor, true);
+        }
+        let mut stack = vec![Frame::Enter(root.clone(), full)];
+        let root_id = {
+            let mut top = root.clone();
+            while let Some(parent) = top.parent_element() {
+                top = parent;
+            }
+            top.opaque_id()
+        };
+        while let Some(frame) = stack.pop() {
+            let (element, forced) = match frame {
+                Frame::Exit(element) => {
+                    push_hashes(&mut bloom, &element, false);
+                    continue;
+                }
+                Frame::Enter(element, forced) => (element, forced),
+            };
+            let id = element.opaque_id();
+            let hint = map.pending.remove(&id).unwrap_or_default();
+            if hint.intersects(RestyleHint::LATER_SIBLINGS) {
+                let mut sibling = element.next_sibling_element();
+                while let Some(next) = sibling {
+                    let entry = map.pending.entry(next.opaque_id()).or_default();
+                    *entry = entry.union(RestyleHint::SELF.union(RestyleHint::DESCENDANTS));
+                    sibling = next.next_sibling_element();
+                }
+            }
+            let parent = element.parent_element();
+            let parent_style = parent
+                .as_ref()
+                .and_then(|p| map.styles.get(&p.opaque_id()))
+                .map(|s| s.primary.clone());
+            let root_style = if id == root_id {
+                None
+            } else {
+                map.styles.get(&root_id).map(|s| s.primary.clone())
+            };
+            let needs = forced || hint.intersects(RestyleHint::SELF) || !map.styles.contains_key(&id);
+            let mut children_forced = forced || hint.intersects(RestyleHint::DESCENDANTS);
+            if needs {
+                let old = map.styles.get(&id).map(|s| s.primary.clone());
+                let container_check = |entry: &RuleEntry| {
+                    self.container_rules_match(entry, &element, map, containers)
+                };
+                let matched = self.matched_entries(&element, &self.data.rules, Some(&bloom), &container_check);
+                let style_attribute = element.style_attribute();
+                let hints = element.presentational_hints();
+                let is_root = parent.is_none();
+                let key: SharingKey = (
+                    parent_style.as_ref().map_or(0, |p| Arc::as_ptr(p) as usize),
+                    matched.iter().map(|&i| (i, false)).collect(),
+                    style_attribute.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize),
+                    hints.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize),
+                    is_root,
+                );
+                let cacheable = style_attribute.is_none() && hints.is_none() && !self.data.has_container_rules;
+                let cached = if cacheable {
+                    cache.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
+                } else {
+                    None
+                };
+                let primary = if let Some(style) = cached {
+                    stats.shared += 1;
+                    style
+                } else {
+                    stats.cascaded += 1;
+                    let declarations = self.applicable(&matched, style_attribute.as_ref(), hints.as_ref());
+                    let container = self.nearest_container_size(&element, map, containers);
+                    let style = Arc::new(cascade(
+                        &declarations,
+                        &self.inputs(parent_style.as_deref(), root_style.as_deref(), is_root, false, container),
+                    ));
+                    if cacheable {
+                        if cache.len() >= 32 {
+                            cache.remove(0);
+                        }
+                        cache.push((key, style.clone()));
+                    }
+                    style
+                };
+                let mut pseudos = BTreeMap::new();
+                for (pseudo, pseudo_map) in &self.data.pseudo_rules {
+                    if pseudo_map.is_empty() {
+                        continue;
+                    }
+                    let matched = self.matched_entries(&element, pseudo_map, Some(&bloom), &|_| true);
+                    if let Some(style) =
+                        self.pseudo_from_matched(pseudo, &matched, &primary, root_style.as_deref())
+                    {
+                        pseudos.insert(pseudo.clone(), Arc::new(style));
+                    }
+                }
+                // Children must recompute when anything they inherit changed.
+                if old.as_ref().is_none_or(|old| {
+                    !Arc::ptr_eq(&old.inherited, &primary.inherited) && old.inherited != primary.inherited
+                        || old.reset.display != primary.reset.display
+                        || old.reset.container_type != primary.reset.container_type
+                }) {
+                    children_forced = true;
+                }
+                if id == root_id
+                    && old.as_ref().is_none_or(|old| old.inherited.font_size != primary.inherited.font_size)
+                {
+                    // rem units everywhere depend on the root font size.
+                    children_forced = true;
+                }
+                map.styles.insert(id, ElementStyles { primary, pseudos });
+            } else {
+                stats.skipped += 1;
+            }
+            stack.push(Frame::Exit(element.clone()));
+            push_hashes(&mut bloom, &element, true);
+            let mut children = Vec::new();
+            let mut child = element.first_child_element();
+            while let Some(current) = child {
+                child = current.next_sibling_element();
+                children.push(current);
+            }
+            for child in children.into_iter().rev() {
+                stack.push(Frame::Enter(child, children_forced));
+            }
+        }
+        stats
+    }
+
+    fn nearest_container_size<E: StyledElement>(
+        &self,
+        element: &E,
+        map: &StyleMap,
+        containers: &dyn ContainerSizes<E>,
+    ) -> Option<ContainerSize> {
+        let mut current = element.parent_element();
+        while let Some(ancestor) = current {
+            if let Some(styles) = map.styles.get(&ancestor.opaque_id())
+                && styles.primary.reset.container_type != ContainerType::Normal
+            {
+                return containers.container_size(&ancestor);
+            }
+            current = ancestor.parent_element();
+        }
+        None
+    }
+
+    fn container_rules_match<E: StyledElement>(
+        &self,
+        entry: &RuleEntry,
+        element: &E,
+        map: &StyleMap,
+        containers: &dyn ContainerSizes<E>,
+    ) -> bool {
+        let Some(conditions) = &entry.containers else {
+            return true;
+        };
+        conditions.iter().all(|(name, condition)| {
+            let mut current = element.parent_element();
+            while let Some(ancestor) = current {
+                if let Some(styles) = map.styles.get(&ancestor.opaque_id()) {
+                    let style = &styles.primary;
+                    let kind = style.reset.container_type;
+                    let named = name.as_ref().is_none_or(|name| {
+                        style.reset.container_name.0.iter().any(|n| n == name)
+                    });
+                    if kind != ContainerType::Normal && named {
+                        let size = containers.container_size(&ancestor);
+                        let container = QueryContainer {
+                            width: size.and_then(|s| s.width),
+                            height: if kind == ContainerType::Size {
+                                size.and_then(|s| s.height)
+                            } else {
+                                None
+                            },
+                            vertical: style.inherited.writing_mode.is_vertical(),
+                        };
+                        let context = self.device.media_length_context();
+                        let custom = |n: &str| style.custom_property(n);
+                        return evaluate_container(condition, &container, &context, &custom) == Kleene::True;
+                    }
+                }
+                current = ancestor.parent_element();
+            }
+            false
+        })
+    }
+}
+
+fn push_hashes<E: Element>(bloom: &mut BloomFilter, element: &E, insert: bool) {
+    let mut apply = |hash: u32| {
+        if insert {
+            bloom.insert_hash(hash);
+        } else {
+            bloom.remove_hash(hash);
+        }
+    };
+    apply(type_hash(&element.local_name().to_ascii_lowercase()));
+    if let Some(id) = element.id() {
+        apply(id_hash(id));
+    }
+    element.for_each_class(&mut |class| apply(class_hash(class)));
+}
+
+#[cfg(test)]
+mod tests;
