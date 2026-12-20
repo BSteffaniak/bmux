@@ -1,0 +1,19 @@
+[package]
+authors     = { workspace = true }
+categories  = ["parser-implementations", "web-programming"]
+description = "WHATWG HTML parser (encoding sniffing, tokenizer, tree builder, serializer) for BMUX"
+edition     = { workspace = true }
+keywords    = ["bmux", "html", "parser", "whatwg"]
+license     = { workspace = true }
+name        = "bmux_html_parser"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []
+
+[dev-dependencies]
+# The html5lib tokenizer tests and the WHATWG entity / encoding tables are JSON.
+serde_json = { workspace = true }

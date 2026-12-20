@@ -6027,6 +6027,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_html_parser"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "bmux_html_view"
 version = "0.0.1-alpha.5"
 dependencies = [

@@ -124,6 +124,7 @@ members = [
     "packages/cell-geometry",
     "packages/arrange",
     "packages/unicode-segmentation",
+    "packages/html-parser",
     "packages/text-edit",
     "packages/wipe",
     "packages/tui",
@@ -338,6 +339,7 @@ bmux_example_watcher_plugin = { version = "0.0.1-alpha.5", default-features = fa
 bmux_fonts = { version = "0.0.1-alpha.5", default-features = false, path = "packages/fonts" }
 bmux_gif = { version = "0.0.1-alpha.5", default-features = false, path = "packages/gif" }
 bmux_html = { version = "0.0.1-alpha.5", default-features = false, path = "packages/html" }
+bmux_html_parser = { version = "0.0.1-alpha.5", default-features = false, path = "packages/html-parser" }
 bmux_html_models = { version = "0.0.1-alpha.5", default-features = false, path = "packages/html/models" }
 bmux_html_view = { version = "0.0.1-alpha.5", default-features = false, path = "packages/html-view" }
 bmux_image = { version = "0.0.1-alpha.5", default-features = false, path = "packages/image" }
