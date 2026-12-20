@@ -63,6 +63,10 @@ pub struct Bfc {
     pub margin: CollapsedMargin,
     /// Border-top positions of open blocks whose top margin is still collapsing.
     slots: Vec<Option<f32>>,
+    /// Floats were placed while the position was still provisional (inside blocks whose top
+    /// margins are collapsing): a following formatting context root or cleared box fixes
+    /// that position instead of collapsing its own margin through.
+    adjoining_floats: bool,
 }
 
 impl Bfc {
@@ -70,6 +74,7 @@ impl Bfc {
     pub fn commit(&mut self) -> f32 {
         self.pos += self.margin.solve();
         self.margin = CollapsedMargin::ZERO;
+        self.adjoining_floats = false;
         for slot in self.slots.iter_mut().rev() {
             if slot.is_some() {
                 break;
@@ -82,6 +87,11 @@ impl Bfc {
     /// The position content would start at if committed now.
     pub fn current(&self) -> f32 {
         self.pos + self.margin.solve()
+    }
+
+    /// Whether the current position is provisional.
+    fn provisional(&self) -> bool {
+        self.slots.iter().any(Option::is_none)
     }
 
     fn push_slot(&mut self) {
@@ -439,23 +449,31 @@ fn push_child(out: &mut FlowOut, origin: Point, fragment: Arc<Fragment>, hoisted
 
 /// Applies `clear` before a block whose top margin has just been adjoined. Returns whether
 /// clearance was introduced.
-fn apply_clearance(
-    bfc: &mut Bfc,
-    clear: Clear,
-    rtl: bool,
-    before: CollapsedMargin,
-    margin_top: f32,
-) -> bool {
+/// Before a formatting context root or a cleared box, floats placed while the position was
+/// provisional fix it, unless the box's own margin pulls the position up (then the
+/// margins still collapse).
+fn resolve_adjoining(bfc: &mut Bfc, margin_top: f32) {
+    if !bfc.adjoining_floats {
+        return;
+    }
+    let without = bfc.current();
+    let with = bfc.pos + bfc.margin.adjoined(margin_top).solve();
+    if with + EPSILON >= without {
+        bfc.commit();
+    }
+}
+
+/// Clearance past floats adjoining the pending margins is forced (`force`).
+fn apply_clearance(bfc: &mut Bfc, clear: Clear, rtl: bool, force: bool) -> bool {
     let Some(clear_y) = bfc.floats.clear_position(clear, rtl) else {
         return false;
     };
     let hypothetical = bfc.current();
-    if hypothetical + EPSILON >= clear_y {
+    if !force && hypothetical + EPSILON >= clear_y {
         return false;
     }
     // Clearance places the border edge at the float bottom; margins above no longer
     // collapse with the box's own top margin.
-    let _ = before.solve() + margin_top;
     bfc.pos = clear_y;
     bfc.margin = CollapsedMargin::ZERO;
     bfc.commit();
@@ -501,10 +519,14 @@ fn layout_flow_block(e: &mut Engine<'_>, id: BoxId, bfc: &mut Bfc, cb: FlowCb, o
     }
     let x = cb.x + ml;
 
-    let before = bfc.margin;
-    bfc.margin.adjoin(mt);
     let rtl = style.is_rtl();
-    let cleared = apply_clearance(bfc, style.reset.clear, rtl, before, mt);
+    // Clearance past floats adjoining the pending margins is forced and fixes their position.
+    let force = bfc.adjoining_floats && bfc.floats.clear_position(style.reset.clear, rtl).is_some();
+    if force {
+        resolve_adjoining(bfc, mt);
+    }
+    bfc.margin.adjoin(mt);
+    let cleared = apply_clearance(bfc, style.reset.clear, rtl, force);
     let separated_top = pb.top > 0.0 || cleared;
     let mut border_top = None;
     if separated_top {
@@ -699,9 +721,14 @@ fn layout_flow_root(e: &mut Engine<'_>, id: BoxId, bfc: &mut Bfc, cb: FlowCb, ou
     let style = &b.style;
     let cb_size = Size::new(Some(cb.width), cb.height);
     let m0 = style.margin_or_zero(Some(cb.width));
-    let before = bfc.margin;
+    let force = bfc.adjoining_floats
+        && bfc
+            .floats
+            .clear_position(style.reset.clear, style.is_rtl())
+            .is_some();
+    resolve_adjoining(bfc, m0.top);
     bfc.margin.adjoin(m0.top);
-    let _ = apply_clearance(bfc, style.reset.clear, style.is_rtl(), before, m0.top);
+    let _ = apply_clearance(bfc, style.reset.clear, style.is_rtl(), force);
     let top = bfc.commit();
     let stretch = !matches!(b.kind, BoxKind::Table | BoxKind::Replaced(_));
     let rtl = b
@@ -926,6 +953,9 @@ pub fn layout_float(
         output.size.height + margin.vertical(),
     );
     let origin = bfc.floats.place(outer, side, min_y, cb.x, cb.x + cb.width);
+    if bfc.provisional() {
+        bfc.adjoining_floats = true;
+    }
     let border_origin = Point::new(origin.x + margin.left, origin.y + margin.top);
     let relative = style.relative_offset(cb_size);
     let mut fragment = output.fragment.map_or_else(

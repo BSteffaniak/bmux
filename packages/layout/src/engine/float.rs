@@ -49,11 +49,21 @@ pub struct BfcSlot {
 }
 
 /// The floats placed so far in one block formatting context.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct FloatContext {
     floats: Vec<PlacedFloat>,
     /// No float may be placed above this (rule 5: not higher than earlier floats).
     ceiling: f32,
+}
+
+impl Default for FloatContext {
+    fn default() -> Self {
+        Self {
+            floats: Vec::new(),
+            // Floats may sit above the context's top (in boxes pulled up by negative margins).
+            ceiling: f32::NEG_INFINITY,
+        }
+    }
 }
 
 const EPSILON: f32 = 0.01;
@@ -176,7 +186,7 @@ impl FloatContext {
             }
             match f.side {
                 Side::Left => {
-                    left = Some(left.map_or_else(|| f.rect.right(), |l| l.max(f.rect.right())))
+                    left = Some(left.map_or_else(|| f.rect.right(), |l| l.max(f.rect.right())));
                 }
                 Side::Right => right = Some(right.map_or(f.rect.x, |r| r.min(f.rect.x))),
             }
