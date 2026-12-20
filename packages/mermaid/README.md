@@ -4,10 +4,82 @@ A pure-Rust Mermaid implementation written from the
 [Mermaid syntax documentation](https://mermaid.js.org/syntax/). It parses diagram
 source, lays it out with owned algorithms, and renders SVG text or a terminal cell
 grid. There is no JavaScript, no WASM guest, and no third-party runtime dependency
-(`proptest` is a dev-dependency for tests only).
+(`proptest` is a dev-dependency for tests only). The optional `arrange` and `plane`
+features use the workspace's own `bmux_arrange` and `bmux_tui_components`.
 
 It replaced `bmux_mermaid_render`, an embedded WASM guest running mermaid.js, which has
 been removed.
+
+## Layers and features
+
+The crate does not dictate how a diagram is displayed. Parsing and the data it produces
+are the core; layout and rendering backends are opt-in Cargo features (no feature is on by
+default).
+
+```text
+                        ┌─▶ typed AST (diagrams::*)  ── every diagram type
+source ─▶ parse ─▶ ParsedDiagram
+                        └─▶ graph::Graph  ── graph-shaped types, diagram-neutral
+                                 │
+        ┌────────────────────────┼──────────────────────────────┐
+  layout: Scene            arrange: bmux_arrange          plane: bmux_tui_components
+  ├─ svg: SVG text          (zones, folds, stable          plane items, connectors
+  └─ cells: cell grids       relayout)                     and zones
+```
+
+- **Core** (no features): `parse` / `parse_with` → `ParsedDiagram` with the typed,
+  documented AST of every type (`diagrams::*`), `Config`, `Accessibility`, `Theme`
+  (colours for semantic `model::Role`s), `style`, `text` (labels and measurers) and
+  `ParsedDiagram::graph()`. The core has no layout, scene, SVG or cell code.
+- **`graph::Graph`** is a diagram-neutral model of every graph-shaped type (flowchart,
+  class, state, ER, mindmap, gitGraph, requirement, C4, architecture, block, kanban and
+  sankey), built by `ParsedDiagram::graph()` or `Graph::from(&ast)`:
+  - nodes with stable ids, rich-text labels, a semantic `Shape`, a `NodeKind`, classes,
+    the resolved style, `click` links and typed `NodeData` (class members, ER attributes,
+    commit details, ordered fields);
+  - edges with ids, endpoints on nodes or groups (optionally through a `Port`),
+    arrowheads on both ends, a `LineKind`, labels, a weight (sankey) and a length hint;
+  - nested groups of any depth (subgraphs, namespaces, composite states and regions, C4
+    boundaries, architecture groups, block groups, kanban columns, git branches) with
+    their own direction, plus the graph's direction, title and accessibility.
+  Sequence, gantt, timeline, journey, pie, quadrant, XY, packet, radar and treemap
+  diagrams are not graphs; their typed ASTs are the display-neutral model.
+
+| Feature | Adds | Implies |
+| --- | --- | --- |
+| *(none)* | parsing, typed ASTs, `graph::Graph`, `Theme`, `Config`, text measurers | |
+| `layout` | `ParsedDiagram::layout` → `scene::Scene`, `layout::{graph, sugiyama}`, `Metrics` | |
+| `svg` | `render::svg`, `render_svg`, `ParsedDiagram::to_svg` | `layout` |
+| `cells` | `render::cells`, `render_cells`, `render_text`, `ParsedDiagram::to_cells` | `layout` |
+| `arrange` | `arrange::arrange_graph` / `arrange_graph_with`: a `Graph` laid out by `bmux_arrange` | |
+| `plane` | `plane::MermaidPlane`: any graph as `bmux_tui_components` plane input | `arrange` |
+
+`arrange` maps groups to arrange zones (foldable by group id), the graph direction to
+arrange's flow (mirrored afterwards for `BT` / `RL`), and sizes nodes with a caller-supplied
+`TextMeasurer`; `GraphArrangement` maps placements and connectors back to graph ids.
+`plane` turns that into an `ArrangedPlane`, plane items labelled and toned from Mermaid
+styles, classes and the theme (with card interiors showing labels, members and fields),
+connectors inked from `linkStyle` or the theme, and zones for groups;
+`MermaidPlane::set_folded` folds groups and re-arranges close to the previous arrangement.
+
+### The two layered layouts
+
+`layout::sugiyama` (this crate) and `bmux_arrange` both lay out layered graphs. They are
+not merged yet; a follow-up should unify them into one layered layout in `bmux_arrange`.
+
+| | `layout::sugiyama` | `bmux_arrange` |
+| --- | --- | --- |
+| Layering | network simplex per component, seeded by longest path | longest path, sources pulled next to their first dependent |
+| Edge length | per-edge `min_len`, Dagre-style length doubling for label ranks | one layer per link |
+| Ordering | barycenter sweeps with adjacent transposition | median sweeps, keeping the ordering with the fewest crossings |
+| Coordinates | Brandes–Köpf (four alignments, type-1 conflicts, compaction, balancing) | pull-to-neighbours sweeps plus weighted isotonic regression |
+| Directions | TB, BT, LR, RL | left to right, top to bottom |
+| Groups | clusters with border dummies; recursive layout of subgraphs with their own direction | nested zones kept contiguous per layer, reported as per-layer region spans |
+| Folding | none | folded zones drawn as one item, links merged |
+| Changing input | none (from scratch each time) | `Hints`: previous layers, order and component positions stay; pinned items |
+| Components | laid out side by side | shelf-packed toward a target aspect ratio; unlinked items share a grid |
+| Edges | routed through dummies, edge labels, self loops, node ports in cells | connectors alternating gap and layer segments; no labels or self loops |
+| Extras | | `Input::key` digests, reachability and lineage queries, unique suffix labels |
 
 ## Pipeline
 
@@ -239,13 +311,16 @@ ZenUML is recognised but not supported: it returns a clear "not supported yet"
 ## Public API
 
 ```rust
-// One call.
+// Core (no features): the data.
+let parsed: ParsedDiagram = bmux_mermaid::parse(source)?;   // or parse_with(source, &ParseOptions { today })
+let graph: Option<graph::Graph> = parsed.graph();          // graph-shaped types only
+
+// `svg` / `cells`: one call.
 let svg: String = bmux_mermaid::render_svg(source, &SvgOptions::default())?;
 let grid: CellGrid = bmux_mermaid::render_cells(source, &CellOptions::default())?;
 let text: String = bmux_mermaid::render_text(source)?; // box-drawing text
 
-// Step by step.
-let parsed: ParsedDiagram = bmux_mermaid::parse(source)?; // AST + Config + Accessibility
+// `layout` + `svg` / `cells`: step by step.
 let scene: Scene = parsed.layout(&Metrics::cells());      // or Metrics::pixels()
 let theme: Theme = parsed.theme();                        // from config / themeVariables
 let svg = render::svg::render_svg(&scene, &theme, &SvgOptions::default());
@@ -259,8 +334,8 @@ Key types:
     `Diagram::Flowchart(diagrams::flowchart::Flowchart)`.
   - `config: Config`.
   - `accessibility: Accessibility`.
-  - Methods: `layout`, `theme`, `to_svg`, `to_cells`, and
-    `diagram.element_count()` for resource limits.
+  - Methods: `graph`, `theme`, `layout` (feature `layout`), `to_svg` / `to_cells`
+    (features `svg` / `cells`), and `diagram.element_count()` for resource limits.
 - `ParseError { message, span, line, column, help, snippet }` implements `Display`
   with a caret snippet.
 - `Metrics`: a text measurer plus spacing. Use `Metrics::pixels()`,
@@ -300,12 +375,14 @@ Safety for untrusted input:
 
 ## Tests
 
-- `cargo test -p bmux_mermaid`:
+- `cargo test -p bmux_mermaid --all-features` (and `--no-default-features` for the core):
   - Unit tests in every module.
   - `tests/snapshots.rs`: every `tests/fixtures/<type>/*.mmd` must parse as that
     type, and its cell rendering (`.txt`) and SVG (`.svg`) must match
     `tests/snapshots/<type>/`. Every `tests/fixtures/invalid/*.mmd` must fail, with
     the error text matching `tests/snapshots/invalid/`.
+  - `tests/graph.rs` (no features): every graph-shaped fixture converts to a consistent
+    `graph::Graph`, and the other types have none.
   - `tests/edge_clearance.rs`: in every flowchart, class, state and ER fixture laid out
     in pixels, no edge route crosses a node other than its two ends.
   - `tests/properties.rs` (proptest, fixed seed): the layered layout never panics,
@@ -317,10 +394,10 @@ Safety for untrusted input:
     fixtures never panic. Anything that parses renders, with no control characters
     in cells and no `<script` in SVG.
 - Update snapshots after an intended change with
-  `BMUX_UPDATE_MERMAID_SNAPSHOTS=1 cargo test -p bmux_mermaid --test snapshots`, then
+  `BMUX_UPDATE_MERMAID_SNAPSHOTS=1 cargo test -p bmux_mermaid --features svg,cells --test snapshots`, then
   review the diff.
 - **Refreshing fixtures:** the fixtures are the syntax examples from
   <https://mermaid.js.org/syntax/>, reproduced by hand, one file per example. To add
   one, save the example as `tests/fixtures/<type>/<nn>-<name>.mmd` and regenerate the
   snapshots. Visual comparison against mermaid.js is an offline reference only.
-- `cargo run -p bmux_mermaid --example render -- FILE [--svg|--ascii]` renders a file.
+- `cargo run -p bmux_mermaid --features svg,cells --example render -- FILE [--svg|--ascii]` renders a file.
