@@ -13,7 +13,7 @@ use proptest::test_runner::{Config, RngSeed};
 fn config(cases: u32) -> Config {
     Config {
         cases,
-        rng_seed: RngSeed::Fixed(0x6d65_726d_6169_64),
+        rng_seed: RngSeed::Fixed(0x006d_6572_6d61_6964),
         failure_persistence: None,
         ..Config::default()
     }
@@ -29,8 +29,23 @@ fn case() -> impl Strategy<Value = Case> {
     (1usize..20, 0usize..4)
         .prop_flat_map(|(n, clusters)| {
             (
-                prop::collection::vec((4.0f64..80.0, 4.0f64..40.0, prop::option::of(0..clusters.max(1))), n),
-                prop::collection::vec((0..n, 0..n, 1usize..3, prop::option::of((4.0f64..40.0, 4.0f64..20.0))), 0..(n * 2 + 2)),
+                prop::collection::vec(
+                    (
+                        4.0f64..80.0,
+                        4.0f64..40.0,
+                        prop::option::of(0..clusters.max(1)),
+                    ),
+                    n,
+                ),
+                prop::collection::vec(
+                    (
+                        0..n,
+                        0..n,
+                        1usize..3,
+                        prop::option::of((4.0f64..40.0, 4.0f64..20.0)),
+                    ),
+                    0..(n * 2 + 2),
+                ),
                 prop::collection::vec(prop::option::of(0usize..4), clusters),
                 0u8..4,
             )
@@ -155,12 +170,40 @@ proptest! {
 }
 
 fn flowchart_source() -> impl Strategy<Value = String> {
-    let shapes = prop::sample::select(vec!["[@]", "(@)", "([@])", "[[@]]", "[(@)]", "((@))", ">@]", "{@}", "{{@}}", "[/@/]", "[\\@\\]", "@{ shape: hex, label: \"@\" }"]);
-    let links = prop::sample::select(vec!["-->", "---", "-.->", "==>", "--o", "--x", "<-->", "~~~", "--->", "-->|yes|", "-- no -->"]);
+    let shapes = prop::sample::select(vec![
+        "[@]",
+        "(@)",
+        "([@])",
+        "[[@]]",
+        "[(@)]",
+        "((@))",
+        ">@]",
+        "{@}",
+        "{{@}}",
+        "[/@/]",
+        "[\\@\\]",
+        "@{ shape: hex, label: \"@\" }",
+    ]);
+    let links = prop::sample::select(vec![
+        "-->",
+        "---",
+        "-.->",
+        "==>",
+        "--o",
+        "--x",
+        "<-->",
+        "~~~",
+        "--->",
+        "-->|yes|",
+        "-- no -->",
+    ]);
     let directions = prop::sample::select(vec!["TD", "LR", "BT", "RL"]);
     (
         directions,
-        prop::collection::vec((0usize..12, links, 0usize..12, prop::option::of(shapes)), 1..24),
+        prop::collection::vec(
+            (0usize..12, links, 0usize..12, prop::option::of(shapes)),
+            1..24,
+        ),
         0usize..3,
     )
         .prop_map(|(direction, statements, subgraphs)| {
@@ -169,18 +212,33 @@ fn flowchart_source() -> impl Strategy<Value = String> {
                 if subgraphs > 0 && i % 7 == 0 {
                     source.push_str(&format!("subgraph s{i} [Group {i}]\n"));
                 }
-                let decorated = shape.map_or_else(|| format!("n{from}"), |s| {
-                    let text = format!("Node {from}");
-                    let body = if s.starts_with("@{") { format!("@{{ shape: hex, label: \"{text}\" }}") } else { s.replace('@', &text) };
-                    format!("n{from}{body}")
-                });
+                let decorated = shape.map_or_else(
+                    || format!("n{from}"),
+                    |s| {
+                        let text = format!("Node {from}");
+                        let body = if s.starts_with("@{") {
+                            format!("@{{ shape: hex, label: \"{text}\" }}")
+                        } else {
+                            s.replace('@', &text)
+                        };
+                        format!("n{from}{body}")
+                    },
+                );
                 source.push_str(&format!("  {decorated} {link} n{to}\n"));
                 if subgraphs > 0 && i % 7 == 3 {
                     source.push_str("end\n");
                 }
             }
-            let opened = statements.iter().enumerate().filter(|(i, _)| subgraphs > 0 && i % 7 == 0).count();
-            let closed = statements.iter().enumerate().filter(|(i, _)| subgraphs > 0 && i % 7 == 3).count();
+            let opened = statements
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| subgraphs > 0 && i % 7 == 0)
+                .count();
+            let closed = statements
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| subgraphs > 0 && i % 7 == 3)
+                .count();
             for _ in closed..opened {
                 source.push_str("end\n");
             }

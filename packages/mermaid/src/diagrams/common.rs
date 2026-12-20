@@ -134,12 +134,16 @@ pub fn parse_class_assign(rest: &str) -> Option<(Vec<String>, Vec<String>)> {
 
 /// Resolve a node style: `default` class (when no classes), classes in order, inline style.
 #[must_use]
-pub fn resolve_style(class_defs: &BTreeMap<String, Style>, classes: &[String], inline: &Style) -> Style {
+pub fn resolve_style(
+    class_defs: &BTreeMap<String, Style>,
+    classes: &[String],
+    inline: &Style,
+) -> Style {
     let mut style = Style::default();
-    if classes.is_empty() {
-        if let Some(default) = class_defs.get("default") {
-            style.extend(default);
-        }
+    if classes.is_empty()
+        && let Some(default) = class_defs.get("default")
+    {
+        style.extend(default);
     }
     for class in classes {
         if let Some(def) = class_defs.get(class) {
@@ -163,7 +167,7 @@ mod tests {
         let c = parse_click(r#"B callback "Tooltip""#).unwrap();
         assert_eq!(c.callback.as_deref(), Some("callback"));
         assert_eq!(c.tooltip.as_deref(), Some("Tooltip"));
-        let c = parse_click(r#"C call fn()"#).unwrap();
+        let c = parse_click(r"C call fn()").unwrap();
         assert_eq!(c.callback.as_deref(), Some("fn()"));
     }
 }

@@ -87,7 +87,7 @@ impl ParseError {
     }
 }
 
-pub(crate) fn floor_char_boundary(source: &str, mut index: usize) -> usize {
+pub(crate) const fn floor_char_boundary(source: &str, mut index: usize) -> usize {
     while index > 0 && !source.is_char_boundary(index) {
         index -= 1;
     }

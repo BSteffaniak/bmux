@@ -208,7 +208,14 @@ struct Work {
 }
 
 impl Work {
-    fn add_node(&mut self, width: f64, height: f64, kind: Kind, cluster: Option<usize>, rank: usize) -> usize {
+    fn add_node(
+        &mut self,
+        width: f64,
+        height: f64,
+        kind: Kind,
+        cluster: Option<usize>,
+        rank: usize,
+    ) -> usize {
         self.width.push(width);
         self.height.push(height);
         self.kind.push(kind);
@@ -289,7 +296,7 @@ impl Work {
 
     /// Required centre distance between adjacent nodes `u` (left) and `v` (right).
     fn separation(&self, u: usize, v: usize, options: &LayoutOptions) -> f64 {
-        let half = (self.width[u] + self.width[v]) / 2.0;
+        let half = f64::midpoint(self.width[u], self.width[v]);
         let gap = match (self.is_border(u), self.is_border(v)) {
             (false, false) => {
                 let side = |x: usize| {
@@ -299,7 +306,7 @@ impl Work {
                         options.node_sep
                     }
                 };
-                let base = (side(u) + side(v)) / 2.0;
+                let base = f64::midpoint(side(u), side(v));
                 let lca = self.lca_depth(self.cluster[u], self.cluster[v]);
                 let du = self.cluster[u].map_or(0, |c| self.cluster_depth[c]);
                 let dv = self.cluster[v].map_or(0, |c| self.cluster_depth[c]);
@@ -341,7 +348,7 @@ impl Work {
 
 /// Lay out a graph.
 #[must_use]
-#[allow(clippy::too_many_lines)] // The pipeline reads best top to bottom.
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)] // The pipeline reads best top to bottom, in graph notation (u, v, w, n).
 pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
     let horizontal = options.direction.is_horizontal();
     let n = graph.nodes.len();
@@ -357,7 +364,9 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
     let mut loop_extra = vec![0.0f64; n];
     for edge in &graph.edges {
         if edge.from == edge.to && edge.from < n {
-            let label_w = edge.label.map_or(0.0, |(w, h)| if horizontal { h } else { w });
+            let label_w = edge
+                .label
+                .map_or(0.0, |(w, h)| if horizontal { h } else { w });
             loop_extra[edge.from] = loop_extra[edge.from].max(options.self_loop + label_w);
         }
     }
@@ -381,7 +390,13 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
             (node.width, node.height)
         };
         let cluster = node.cluster.filter(|&c| c < cluster_count);
-        work.add_node(w.max(0.0) + 2.0 * loop_extra[index], h.max(0.0), Kind::Real, cluster, 0);
+        work.add_node(
+            2.0f64.mul_add(loop_extra[index], w.max(0.0)),
+            h.max(0.0),
+            Kind::Real,
+            cluster,
+            0,
+        );
     }
 
     // 1. Break cycles.
@@ -397,7 +412,11 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
     let mut rank_edges: BTreeMap<(usize, usize), (usize, f64)> = BTreeMap::new();
     for &i in &valid {
         let e = &graph.edges[i];
-        let (u, v) = if reversed[i] { (e.to, e.from) } else { (e.from, e.to) };
+        let (u, v) = if reversed[i] {
+            (e.to, e.from)
+        } else {
+            (e.from, e.to)
+        };
         let entry = rank_edges.entry((u, v)).or_insert((0, 0.0));
         entry.0 = entry.0.max(e.min_len.max(1) * 2);
         entry.1 += e.weight.max(0.0);
@@ -410,7 +429,11 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
     let mut label_node: Vec<Option<usize>> = vec![None; graph.edges.len()];
     for &i in &valid {
         let e = &graph.edges[i];
-        let (u, v) = if reversed[i] { (e.to, e.from) } else { (e.from, e.to) };
+        let (u, v) = if reversed[i] {
+            (e.to, e.from)
+        } else {
+            (e.from, e.to)
+        };
         let (ru, rv) = (work.rank[u], work.rank[v]);
         let cluster = work.lca(work.cluster[u], work.cluster[v]);
         let mut chain = vec![u];
@@ -508,8 +531,8 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
         }
         layer_y[r] = y;
     }
-    for v in 0..total {
-        ys[v] = layer_y[work.rank[v]];
+    for (v, y) in ys.iter_mut().enumerate() {
+        *y = layer_y[work.rank[v]];
     }
 
     // Clusters.
@@ -532,12 +555,12 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
         let (lo, hi) = span[c].unwrap_or((0, 0));
         let mut top = f64::INFINITY;
         let mut bottom = f64::NEG_INFINITY;
-        for v in 0..total {
+        for (v, &y) in ys.iter().enumerate() {
             if work.is_border(v) || !work.cluster_contains(c, work.cluster[v]) {
                 continue;
             }
-            top = top.min(ys[v] - work.height[v] / 2.0);
-            bottom = bottom.max(ys[v] + work.height[v] / 2.0);
+            top = top.min(y - work.height[v] / 2.0);
+            bottom = bottom.max(y + work.height[v] / 2.0);
         }
         if !top.is_finite() {
             top = layer_y[lo];
@@ -557,11 +580,14 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
         };
         top -= options.cluster_pad + title;
         bottom += options.cluster_pad;
-        let min_width = if horizontal {
-            graph.clusters[c].title_height
-        } else {
-            graph.clusters[c].title_width
-        } + 2.0 * options.cluster_pad;
+        let min_width = 2.0f64.mul_add(
+            options.cluster_pad,
+            if horizontal {
+                graph.clusters[c].title_height
+            } else {
+                graph.clusters[c].title_width
+            },
+        );
         if right - left < min_width {
             let grow = (min_width - (right - left)) / 2.0;
             left -= grow;
@@ -593,14 +619,20 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
         }
         let v = edge.from;
         let (cx, cy) = (xs[v], ys[v]);
-        let half_w = (work.width[v] - 2.0 * loop_extra[v]) / 2.0;
+        let half_w = 2.0f64.mul_add(-loop_extra[v], work.width[v]) / 2.0;
         let h = work.height[v];
         let reach = options.self_loop;
         let points = vec![
             Point::new(cx + half_w, cy - h / 4.0),
-            Point::new(cx + half_w + reach * 0.6, cy - h / 2.0 - reach * 0.3),
+            Point::new(
+                reach.mul_add(0.6, cx + half_w),
+                reach.mul_add(-0.3, cy - h / 2.0),
+            ),
             Point::new(cx + half_w + reach, cy),
-            Point::new(cx + half_w + reach * 0.6, cy + h / 2.0 + reach * 0.3),
+            Point::new(
+                reach.mul_add(0.6, cx + half_w),
+                reach.mul_add(0.3, cy + h / 2.0),
+            ),
             Point::new(cx + half_w, cy + h / 4.0),
         ];
         let label = edge.label.map(|(lw, lh)| {
@@ -648,7 +680,12 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
         }
         if let (Some(p), Some((lw, lh))) = (edge.label, graph.edges[i].label) {
             let (lw, lh) = if horizontal { (lh, lw) } else { (lw, lh) };
-            include(p.x - lw / 2.0, p.y - lh / 2.0, p.x + lw / 2.0, p.y + lh / 2.0);
+            include(
+                p.x - lw / 2.0,
+                p.y - lh / 2.0,
+                p.x + lw / 2.0,
+                p.y + lh / 2.0,
+            );
         }
     }
     if !min_x.is_finite() {
@@ -674,9 +711,16 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
     let transform_rect = |r: Rect| -> Rect {
         let a = transform(Point::new(r.x, r.y));
         let b = transform(Point::new(r.right(), r.bottom()));
-        Rect::new(a.x.min(b.x), a.y.min(b.y), (a.x - b.x).abs(), (a.y - b.y).abs())
+        Rect::new(
+            a.x.min(b.x),
+            a.y.min(b.y),
+            (a.x - b.x).abs(),
+            (a.y - b.y).abs(),
+        )
     };
-    let nodes = (0..n).map(|v| transform(Point::new(xs[v], ys[v]))).collect();
+    let nodes = (0..n)
+        .map(|v| transform(Point::new(xs[v], ys[v])))
+        .collect();
     for edge in &mut routed {
         for p in &mut edge.points {
             *p = transform(*p);
@@ -838,7 +882,12 @@ fn network_simplex_ranks(
             .iter()
             .filter(|((u, _), _)| local.contains_key(u))
             .map(|(&(u, v), &(len, weight))| {
-                (local[&u], local[&v], i64::try_from(len).unwrap_or(2), weight)
+                (
+                    local[&u],
+                    local[&v],
+                    i64::try_from(len).unwrap_or(2),
+                    weight,
+                )
             })
             .collect();
         let mut simplex = Simplex::new(members.len(), local_edges);
@@ -932,6 +981,7 @@ impl Simplex {
         }
     }
 
+    #[allow(clippy::many_single_char_names, clippy::needless_range_loop)] // Graph notation; ranks shift by node index.
     fn feasible_tree(&mut self) {
         if self.n == 0 {
             return;
@@ -971,9 +1021,13 @@ impl Simplex {
                     }
                 }
             }
-            let Some((slack, e)) = best else { break };
+            let Some((min_slack, e)) = best else { break };
             let (u, _, _, _) = self.edges[e];
-            let delta = if in_tree_node[u] { slack } else { -slack };
+            let delta = if in_tree_node[u] {
+                min_slack
+            } else {
+                -min_slack
+            };
             for v in 0..self.n {
                 if in_tree_node[v] {
                     self.rank[v] += delta;
@@ -983,7 +1037,10 @@ impl Simplex {
     }
 
     fn tree_neighbors(&self, v: usize) -> impl Iterator<Item = usize> + '_ {
-        self.incident[v].iter().copied().filter(|&e| self.in_tree[e])
+        self.incident[v]
+            .iter()
+            .copied()
+            .filter(|&e| self.in_tree[e])
     }
 
     fn init_low_lim(&mut self) {
@@ -1049,14 +1106,18 @@ impl Simplex {
             cut += if points_to_head { weight } else { -weight };
             if self.in_tree[e] {
                 let other_cut = self.cut[e];
-                cut += if points_to_head { -other_cut } else { other_cut };
+                cut += if points_to_head {
+                    -other_cut
+                } else {
+                    other_cut
+                };
             }
         }
         cut
     }
 
     fn is_descendant(&self, v: usize, root: usize) -> bool {
-        self.low[root] <= self.lim[v] && self.lim[v] <= self.lim[root]
+        self.low[root] <= self.low[v] && self.lim[v] <= self.lim[root]
     }
 
     fn run(&mut self, max_pivots: usize) {
@@ -1068,7 +1129,8 @@ impl Simplex {
         self.init_low_lim();
         self.init_cut_values();
         for _ in 0..max_pivots {
-            let Some(leave) = (0..self.edges.len()).find(|&e| self.in_tree[e] && self.cut[e] < -1e-9)
+            let Some(leave) =
+                (0..self.edges.len()).find(|&e| self.in_tree[e] && self.cut[e] < -1e-9)
             else {
                 break;
             };
@@ -1162,7 +1224,12 @@ fn sort_layer(work: &Work, layer: &[usize], keys: &[f64]) -> Vec<usize> {
     sort_layer_with(work, layer, keys, None)
 }
 
-fn sort_layer_with(work: &Work, layer: &[usize], keys: &[f64], cluster_rank: Option<&[f64]>) -> Vec<usize> {
+fn sort_layer_with(
+    work: &Work,
+    layer: &[usize],
+    keys: &[f64],
+    cluster_rank: Option<&[f64]>,
+) -> Vec<usize> {
     let current: BTreeMap<usize, usize> = layer.iter().enumerate().map(|(i, &v)| (v, i)).collect();
     sort_group(work, None, layer.to_vec(), keys, &current, 0, cluster_rank)
 }
@@ -1199,7 +1266,13 @@ fn unify_cluster_order(work: &Work, layers: &mut [Vec<usize>]) {
         }
     }
     let rank: Vec<f64> = (0..clusters)
-        .map(|c| if count[c] > 0.0 { sum[c] / count[c] } else { 0.5 })
+        .map(|c| {
+            if count[c] > 0.0 {
+                sum[c] / count[c]
+            } else {
+                0.5
+            }
+        })
         .collect();
     let total = work.width.len();
     for layer in layers.iter_mut() {
@@ -1279,7 +1352,12 @@ fn sort_group(
     entries.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     if let Some(rank) = cluster_rank {
         // Keep node slots; permute the cluster slots into the global cluster order.
-        let slots: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| matches!(e.2, Entry::Cluster(..))).map(|(i, _)| i).collect();
+        let slots: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e.2, Entry::Cluster(..)))
+            .map(|(i, _)| i)
+            .collect();
         let mut blocks: Vec<(f64, usize, Entry)> = Vec::new();
         for &slot in slots.iter().rev() {
             blocks.push(entries.remove(slot));
@@ -1300,7 +1378,15 @@ fn sort_group(
         match entry {
             Entry::Node(v) => out.push(v),
             Entry::Cluster(child, members) => {
-                out.extend(sort_group(work, Some(child), members, keys, current, depth + 1, cluster_rank));
+                out.extend(sort_group(
+                    work,
+                    Some(child),
+                    members,
+                    keys,
+                    current,
+                    depth + 1,
+                    cluster_rank,
+                ));
             }
         }
     }
@@ -1341,7 +1427,11 @@ fn count_crossings(work: &Work, layers: &[Vec<usize>], order: &[usize]) -> usize
     total
 }
 
-fn reduce_crossings(work: &Work, mut layers: Vec<Vec<usize>>, max_sweeps: usize) -> Vec<Vec<usize>> {
+fn reduce_crossings(
+    work: &Work,
+    mut layers: Vec<Vec<usize>>,
+    max_sweeps: usize,
+) -> Vec<Vec<usize>> {
     let total = work.width.len();
     let mut order = vec![0usize; total];
     let refresh = |layers: &[Vec<usize>], order: &mut [usize]| {
@@ -1381,7 +1471,7 @@ fn reduce_crossings(work: &Work, mut layers: Vec<Vec<usize>>, max_sweeps: usize)
                     .unwrap_or(1.0);
                     #[allow(clippy::cast_precision_loss)] // Orders are small.
                     let position = order[w] as f64;
-                    sum += position * edge_weight;
+                    sum = position.mul_add(edge_weight, sum);
                     weight += edge_weight;
                 }
                 #[allow(clippy::cast_precision_loss)] // Orders are small.
@@ -1411,7 +1501,10 @@ fn reduce_crossings(work: &Work, mut layers: Vec<Vec<usize>>, max_sweeps: usize)
 
 fn pair_crossings(work: &Work, order: &[usize], a: usize, b: usize) -> usize {
     let mut count = 0;
-    for neighbors in [(&work.pred[a], &work.pred[b]), (&work.succ[a], &work.succ[b])] {
+    for neighbors in [
+        (&work.pred[a], &work.pred[b]),
+        (&work.succ[a], &work.succ[b]),
+    ] {
         for &na in neighbors.0 {
             for &nb in neighbors.1 {
                 if order[na] > order[nb] && work.rank[na] == work.rank[nb] {
@@ -1449,13 +1542,20 @@ fn transpose(work: &Work, layers: &mut [Vec<usize>], order: &mut [usize]) {
 }
 
 /// Brandes–Köpf horizontal coordinate assignment (after dagre's formulation).
-fn brandes_kopf(work: &Work, layers: &[Vec<usize>], order: &[usize], options: &LayoutOptions) -> Vec<f64> {
+#[allow(clippy::too_many_lines)] // Four alignments, compaction and balancing in one place.
+fn brandes_kopf(
+    work: &Work,
+    layers: &[Vec<usize>],
+    order: &[usize],
+    options: &LayoutOptions,
+) -> Vec<f64> {
     let total = work.width.len();
     if total == 0 {
         return Vec::new();
     }
     // Type-1 conflicts: non-inner segments crossing inner (dummy–dummy) segments.
-    let mut conflicts: std::collections::BTreeSet<(usize, usize)> = std::collections::BTreeSet::new();
+    let mut conflicts: std::collections::BTreeSet<(usize, usize)> =
+        std::collections::BTreeSet::new();
     for r in 1..layers.len() {
         let prev_len = layers[r - 1].len();
         let layer = &layers[r];
@@ -1519,8 +1619,10 @@ fn brandes_kopf(work: &Work, layers: &[Vec<usize>], order: &[usize], options: &L
                     }
                     ws.sort_by_key(|&w| pos[w]);
                     ws.dedup();
+                    #[allow(clippy::cast_precision_loss)] // Neighbour counts are small.
                     let mid = (ws.len() - 1) as f64 / 2.0;
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Small, non-negative.
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    // Small, non-negative.
                     let (lo, hi) = (mid.floor() as usize, mid.ceil() as usize);
                     for &w in &ws[lo..=hi] {
                         let w_pos = isize::try_from(pos[w]).unwrap_or(isize::MAX);
@@ -1598,7 +1700,10 @@ fn brandes_kopf(work: &Work, layers: &[Vec<usize>], order: &[usize], options: &L
     let mut borders: BTreeMap<(usize, bool), Vec<usize>> = BTreeMap::new();
     for v in 0..total {
         if let (Some(c), true) = (work.cluster[v], work.is_border(v)) {
-            borders.entry((c, work.kind[v] == Kind::BorderLeft)).or_default().push(v);
+            borders
+                .entry((c, work.kind[v] == Kind::BorderLeft))
+                .or_default()
+                .push(v);
         }
     }
     for _ in 0..(4 * work.cluster_parent.len() + 8) {
@@ -1614,7 +1719,10 @@ fn brandes_kopf(work: &Work, layers: &[Vec<usize>], order: &[usize], options: &L
             }
         }
         for members in borders.values() {
-            let max = members.iter().map(|&v| out[v]).fold(f64::NEG_INFINITY, f64::max);
+            let max = members
+                .iter()
+                .map(|&v| out[v])
+                .fold(f64::NEG_INFINITY, f64::max);
             for &v in members {
                 if out[v] < max - 1e-6 {
                     out[v] = max;
@@ -1665,7 +1773,11 @@ fn horizontal_compaction(
         in_edges.entry(b).or_default().push((a, sep));
         *indegree.entry(b).or_insert(0) += 1;
     }
-    let mut queue: Vec<usize> = blocks.iter().copied().filter(|b| indegree[b] == 0).collect();
+    let mut queue: Vec<usize> = blocks
+        .iter()
+        .copied()
+        .filter(|b| indegree[b] == 0)
+        .collect();
     let mut topo = Vec::with_capacity(blocks.len());
     let mut head = 0;
     while head < queue.len() {
@@ -1704,7 +1816,9 @@ fn horizontal_compaction(
         Kind::BorderRight
     };
     for &b in topo.iter().rev() {
-        let Some(edges) = out_edges.get(&b) else { continue };
+        let Some(edges) = out_edges.get(&b) else {
+            continue;
+        };
         let min = edges
             .iter()
             .map(|&(next, sep)| xs.get(&next).copied().unwrap_or(0.0) - sep)
@@ -1759,7 +1873,10 @@ mod tests {
         let result = layout(&graph, &LayoutOptions::default());
         assert!(result.edges[2].reversed);
         assert!(result.edges[3].self_loop);
-        assert_eq!(result.edges[2].points.first().copied(), Some(result.nodes[2]));
+        assert_eq!(
+            result.edges[2].points.first().copied(),
+            Some(result.nodes[2])
+        );
     }
 
     #[test]
@@ -1786,7 +1903,11 @@ mod tests {
     fn clusters_contain_members_and_exclude_others() {
         let mut graph = LayoutGraph {
             nodes: vec![node(20.0, 10.0); 4],
-            edges: vec![LayoutEdge::new(0, 1), LayoutEdge::new(2, 3), LayoutEdge::new(0, 3)],
+            edges: vec![
+                LayoutEdge::new(0, 1),
+                LayoutEdge::new(2, 3),
+                LayoutEdge::new(0, 3),
+            ],
             clusters: vec![LayoutCluster {
                 parent: None,
                 title_width: 30.0,
@@ -1813,7 +1934,11 @@ mod tests {
                     && r.right() <= rect.right() + 1e-6
                     && r.y >= rect.y - 1e-6
                     && r.bottom() <= rect.bottom() + 1e-6;
-                assert_eq!(inside, v < 2, "{direction:?} node {v} {r:?} cluster {rect:?}");
+                assert_eq!(
+                    inside,
+                    v < 2,
+                    "{direction:?} node {v} {r:?} cluster {rect:?}"
+                );
             }
         }
     }

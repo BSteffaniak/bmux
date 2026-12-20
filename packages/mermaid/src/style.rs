@@ -68,7 +68,12 @@ impl Rgb {
                 .split([',', ' ', '/'])
                 .filter(|part| !part.trim().is_empty())
                 .take(3)
-                .map(|part| part.trim().trim_end_matches(['%', 'g', 'd', 'e']).parse().ok())
+                .map(|part| {
+                    part.trim()
+                        .trim_end_matches(['%', 'g', 'd', 'e'])
+                        .parse()
+                        .ok()
+                })
                 .collect::<Option<_>>()?;
             if parts.len() == 3 {
                 return Some(hsl(parts[0], parts[1] / 100.0, parts[2] / 100.0));
@@ -81,25 +86,33 @@ impl Rgb {
     /// Relative luminance in 0..=1 (approximate, for contrast decisions).
     #[must_use]
     pub fn luminance(self) -> f64 {
-        (0.2126 * f64::from(self.r) + 0.7152 * f64::from(self.g) + 0.0722 * f64::from(self.b))
-            / 255.0
+        0.0722f64.mul_add(
+            f64::from(self.b),
+            0.7152f64.mul_add(f64::from(self.g), 0.2126 * f64::from(self.r)),
+        ) / 255.0
     }
 
     /// Mix toward `other` by `amount` (0 = self, 1 = other).
     #[must_use]
     pub fn mix(self, other: Self, amount: f64) -> Self {
-        let lerp = |a: u8, b: u8| clamp_u8(f64::from(a) + (f64::from(b) - f64::from(a)) * amount);
-        Self::new(lerp(self.r, other.r), lerp(self.g, other.g), lerp(self.b, other.b))
+        let lerp =
+            |a: u8, b: u8| clamp_u8((f64::from(b) - f64::from(a)).mul_add(amount, f64::from(a)));
+        Self::new(
+            lerp(self.r, other.r),
+            lerp(self.g, other.g),
+            lerp(self.b, other.b),
+        )
     }
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Clamped to 0..=255 first.
-fn clamp_u8(value: f64) -> u8 {
+const fn clamp_u8(value: f64) -> u8 {
     value.round().clamp(0.0, 255.0) as u8
 }
 
 /// Convert HSL (hue in degrees, saturation / lightness in 0..=1) to RGB.
 #[must_use]
+#[allow(clippy::many_single_char_names)] // The standard HSL formulation.
 pub fn hsl(hue: f64, saturation: f64, lightness: f64) -> Rgb {
     let hue = hue.rem_euclid(360.0) / 60.0;
     let s = saturation.clamp(0.0, 1.0);
@@ -176,7 +189,6 @@ fn named_color(name: &str) -> Option<Rgb> {
         "aliceblue" => (240, 248, 255),
         "honeydew" => (240, 255, 240),
         "mintcream" => (245, 255, 250),
-        "transparent" | "none" => return None,
         _ => return None,
     };
     Some(Rgb::new(r, g, b))
@@ -222,11 +234,11 @@ impl Style {
             if let Some((key, value)) = part.split_once(':') {
                 let key = key.trim().to_ascii_lowercase();
                 let value = value.trim();
-                if let Some(value) = sanitize_css_value(value) {
-                    if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !key.is_empty()
-                    {
-                        style.props.insert(key, value);
-                    }
+                if let Some(value) = sanitize_css_value(value)
+                    && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    && !key.is_empty()
+                {
+                    style.props.insert(key, value);
                 }
             }
         }

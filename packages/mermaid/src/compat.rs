@@ -193,10 +193,13 @@ impl MermaidRenderCache {
         }
         self.clock = self.clock.saturating_add(1);
         if let Some((previous, _)) = self.entries.remove(&rendered.cache_key) {
-            self.payload_bytes = self.payload_bytes.saturating_sub(previous.output.payload_bytes());
+            self.payload_bytes = self
+                .payload_bytes
+                .saturating_sub(previous.output.payload_bytes());
         }
         self.payload_bytes = self.payload_bytes.saturating_add(bytes);
-        self.entries.insert(rendered.cache_key.clone(), (rendered, self.clock));
+        self.entries
+            .insert(rendered.cache_key.clone(), (rendered, self.clock));
         while self.entries.len() > MAX_CACHE_ENTRIES || self.payload_bytes > MAX_CACHE_BYTES {
             let Some(key) = self
                 .entries
@@ -207,7 +210,9 @@ impl MermaidRenderCache {
                 break;
             };
             if let Some((entry, _)) = self.entries.remove(&key) {
-                self.payload_bytes = self.payload_bytes.saturating_sub(entry.output.payload_bytes());
+                self.payload_bytes = self
+                    .payload_bytes
+                    .saturating_sub(entry.output.payload_bytes());
             }
         }
     }
@@ -395,7 +400,10 @@ pub fn render_mermaid(
     })
 }
 
-fn validate(request: &MermaidRenderRequest, cancellation: &MermaidCancellationToken) -> Result<(), MermaidRenderError> {
+fn validate(
+    request: &MermaidRenderRequest,
+    cancellation: &MermaidCancellationToken,
+) -> Result<(), MermaidRenderError> {
     if cancellation.is_cancelled() {
         return Err(MermaidRenderError::Cancelled);
     }
@@ -425,10 +433,9 @@ fn validate(request: &MermaidRenderRequest, cancellation: &MermaidCancellationTo
 fn stable_source_hash(source: &str) -> u64 {
     const OFFSET: u64 = 14_695_981_039_346_656_037;
     const PRIME: u64 = 1_099_511_628_211;
-    source
-        .as_bytes()
-        .iter()
-        .fold(OFFSET, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(PRIME))
+    source.as_bytes().iter().fold(OFFSET, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(PRIME)
+    })
 }
 
 #[cfg(test)]
@@ -459,22 +466,38 @@ mod tests {
         let token = MermaidCancellationToken::default();
         let mut oversized = MermaidRenderRequest::svg("flowchart LR\nA --> B", 800, 600);
         oversized.limits.max_source_bytes = 4;
-        assert!(matches!(render_mermaid(&oversized, &token), Err(MermaidRenderError::SourceTooLarge { .. })));
+        assert!(matches!(
+            render_mermaid(&oversized, &token),
+            Err(MermaidRenderError::SourceTooLarge { .. })
+        ));
         let mut disabled = MermaidRenderRequest::svg("flowchart LR\nA --> B", 800, 600);
         disabled.limits.max_concurrent_renders = 0;
-        assert_eq!(render_mermaid(&disabled, &token), Err(MermaidRenderError::InvalidExecutionLimits));
+        assert_eq!(
+            render_mermaid(&disabled, &token),
+            Err(MermaidRenderError::InvalidExecutionLimits)
+        );
         let small = MermaidRenderRequest::svg("flowchart LR\nA --> B", 1, 1);
         assert_eq!(render_mermaid(&small, &token).unwrap().diagnostics.len(), 1);
         let bad = MermaidRenderRequest::svg("flowchart LR\nA --> B[", 800, 600);
         let error = render_mermaid(&bad, &token).unwrap_err();
         assert!(error.to_string().contains("line 2"), "{error}");
-        let directive = MermaidRenderRequest::svg("%%{init: {'theme':'dark'}}%%\nflowchart LR\nA --> B", 800, 600);
+        let directive = MermaidRenderRequest::svg(
+            "%%{init: {'theme':'dark'}}%%\nflowchart LR\nA --> B",
+            800,
+            600,
+        );
         assert!(render_mermaid(&directive, &token).is_ok());
         let mut big = MermaidRenderRequest::svg("flowchart LR\nA --> B --> C", 800, 600);
         big.limits.max_elements = 2;
-        assert_eq!(render_mermaid(&big, &token), Err(MermaidRenderError::TimedOut));
+        assert_eq!(
+            render_mermaid(&big, &token),
+            Err(MermaidRenderError::TimedOut)
+        );
         token.cancel();
-        assert_eq!(render_mermaid(&small, &token), Err(MermaidRenderError::Cancelled));
+        assert_eq!(
+            render_mermaid(&small, &token),
+            Err(MermaidRenderError::Cancelled)
+        );
     }
 
     #[test]

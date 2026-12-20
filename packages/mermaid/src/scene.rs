@@ -50,7 +50,12 @@ impl Rect {
     /// Create a rectangle from its centre and size.
     #[must_use]
     pub fn centered(center: Point, width: f64, height: f64) -> Self {
-        Self::new(center.x - width / 2.0, center.y - height / 2.0, width, height)
+        Self::new(
+            center.x - width / 2.0,
+            center.y - height / 2.0,
+            width,
+            height,
+        )
     }
 
     /// Centre.
@@ -85,7 +90,12 @@ impl Rect {
     pub fn union(&self, other: &Self) -> Self {
         let x = self.x.min(other.x);
         let y = self.y.min(other.y);
-        Self::new(x, y, self.right().max(other.right()) - x, self.bottom().max(other.bottom()) - y)
+        Self::new(
+            x,
+            y,
+            self.right().max(other.right()) - x,
+            self.bottom().max(other.bottom()) - y,
+        )
     }
 }
 
@@ -717,7 +727,10 @@ impl Scene {
                     for p in &e.points {
                         add(Rect::new(p.x, p.y, 0.0, 0.0));
                     }
-                    for label in [&e.label, &e.start_label, &e.end_label].into_iter().flatten() {
+                    for label in [&e.label, &e.start_label, &e.end_label]
+                        .into_iter()
+                        .flatten()
+                    {
                         add(label.rect());
                     }
                 }

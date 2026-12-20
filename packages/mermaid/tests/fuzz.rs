@@ -11,7 +11,7 @@ use proptest::test_runner::{Config, RngSeed};
 fn config(cases: u32) -> Config {
     Config {
         cases,
-        rng_seed: RngSeed::Fixed(0x0f_u64 << 32 | 0x7a22),
+        rng_seed: RngSeed::Fixed(0x000f_0000_7a22),
         failure_persistence: None,
         ..Config::default()
     }
@@ -20,10 +20,14 @@ fn config(cases: u32) -> Config {
 fn fixtures() -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut out = Vec::new();
-    let mut dirs: Vec<_> = std::fs::read_dir(&root).map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect()).unwrap_or_default();
+    let mut dirs: Vec<_> = std::fs::read_dir(&root)
+        .map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect())
+        .unwrap_or_default();
     dirs.sort();
     for dir in dirs {
-        let mut files: Vec<_> = std::fs::read_dir(&dir).map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect()).unwrap_or_default();
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect())
+            .unwrap_or_default();
         files.sort();
         for file in files {
             if let Ok(text) = std::fs::read_to_string(&file) {
@@ -40,7 +44,11 @@ fn exercise(source: &str) -> Result<(), TestCaseError> {
             return Ok(());
         }
         let cells = parsed.to_cells(&CellOptions::default()).to_text();
-        prop_assert!(!cells.chars().any(|c| c.is_control() && c != '\n'), "control character in cells for {:?}", source);
+        prop_assert!(
+            !cells.chars().any(|c| c.is_control() && c != '\n'),
+            "control character in cells for {:?}",
+            source
+        );
         let svg = parsed.to_svg(&SvgOptions::default());
         prop_assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"));
         prop_assert!(!svg.contains("<script"), "script in svg for {:?}", source);
@@ -49,12 +57,82 @@ fn exercise(source: &str) -> Result<(), TestCaseError> {
 }
 
 const TOKENS: &[&str] = &[
-    "-->", "---", "-.->", "==>", "<-->", "--o", "--x", "|label|", "[", "]", "(", ")", "{", "}", "((", "))", "[[", "]]",
-    "subgraph x", "end", "\n", ";", "&", ":::c", "@{", "\"", "`", "%%", "%%{init: {}}%%", "---\n", "classDef c fill:#f00",
-    "style A fill:red", "linkStyle 0 stroke:red", "click A \"javascript:alert(1)\"", "<script>", "\u{1b}[31m", "#quot;",
-    "participant", "->>", "-->>", "Note over A,B:", "loop", "alt", "else", "opt", "par", "and", "activate A", "+", "-",
-    "class A", "<|--", "*--", "o--", "..>", "state", "[*]", "<<choice>>", "||--o{", "}|..|{", "section", "dateFormat",
-    "after a1", "3d", ":", "title", "x-axis", "y-axis", "quadrant-1", "bar", "line", "0.5", "\t", " ", "漢字", "🙂",
+    "-->",
+    "---",
+    "-.->",
+    "==>",
+    "<-->",
+    "--o",
+    "--x",
+    "|label|",
+    "[",
+    "]",
+    "(",
+    ")",
+    "{",
+    "}",
+    "((",
+    "))",
+    "[[",
+    "]]",
+    "subgraph x",
+    "end",
+    "\n",
+    ";",
+    "&",
+    ":::c",
+    "@{",
+    "\"",
+    "`",
+    "%%",
+    "%%{init: {}}%%",
+    "---\n",
+    "classDef c fill:#f00",
+    "style A fill:red",
+    "linkStyle 0 stroke:red",
+    "click A \"javascript:alert(1)\"",
+    "<script>",
+    "\u{1b}[31m",
+    "#quot;",
+    "participant",
+    "->>",
+    "-->>",
+    "Note over A,B:",
+    "loop",
+    "alt",
+    "else",
+    "opt",
+    "par",
+    "and",
+    "activate A",
+    "+",
+    "-",
+    "class A",
+    "<|--",
+    "*--",
+    "o--",
+    "..>",
+    "state",
+    "[*]",
+    "<<choice>>",
+    "||--o{",
+    "}|..|{",
+    "section",
+    "dateFormat",
+    "after a1",
+    "3d",
+    ":",
+    "title",
+    "x-axis",
+    "y-axis",
+    "quadrant-1",
+    "bar",
+    "line",
+    "0.5",
+    "\t",
+    " ",
+    "漢字",
+    "🙂",
 ];
 
 proptest! {

@@ -183,7 +183,9 @@ pub fn generics(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (index, &ch) in chars.iter().enumerate() {
         if ch == '~' {
-            let opening = chars.get(index + 1).is_some_and(|c| c.is_alphanumeric() || *c == '_')
+            let opening = chars
+                .get(index + 1)
+                .is_some_and(|c| c.is_alphanumeric() || *c == '_')
                 && index > 0
                 && chars[index - 1] != '~';
             out.push(if opening { '<' } else { '>' });
@@ -220,7 +222,11 @@ pub fn parse_member(raw: &str) -> Member {
         && let Some(ch) = text[at..].chars().next()
         && (ch == '$' || ch == '*')
     {
-        classifier = if ch == '$' { Classifier::Static } else { Classifier::Abstract };
+        classifier = if ch == '$' {
+            Classifier::Static
+        } else {
+            Classifier::Abstract
+        };
         text.replace_range(at..=at, "");
     }
     let text = generics(text.trim());
@@ -261,7 +267,10 @@ pub fn parse(pre: &crate::source::Preprocessed) -> ParseResult<ClassDiagram> {
     let rest_of_header = src[pre.keyword_span.end..start].trim();
     if !rest_of_header.is_empty() {
         return Err(ParseError::new(
-            Span::new(pre.keyword_span.end, start.saturating_sub(1).max(pre.keyword_span.end)),
+            Span::new(
+                pre.keyword_span.end,
+                start.saturating_sub(1).max(pre.keyword_span.end),
+            ),
             format!("unexpected `{rest_of_header}` after classDiagram"),
         ));
     }
@@ -273,7 +282,10 @@ pub fn parse(pre: &crate::source::Preprocessed) -> ParseResult<ClassDiagram> {
     if let Some(&open) = parser.namespace_stack.last() {
         return Err(ParseError::new(
             Span::new(src.len(), src.len()),
-            format!("namespace `{}` is not closed", parser.diagram.namespaces[open].name),
+            format!(
+                "namespace `{}` is not closed",
+                parser.diagram.namespaces[open].name
+            ),
         )
         .with_help("close the namespace with }"));
     }
@@ -303,7 +315,10 @@ impl Parser {
         let line = line.trim_end_matches(';').trim();
         if line == "}" {
             if self.namespace_stack.pop().is_none() {
-                return Err(ParseError::new(span, "`}` without an open namespace or class"));
+                return Err(ParseError::new(
+                    span,
+                    "`}` without an open namespace or class",
+                ));
             }
             return Ok(index + 1);
         }
@@ -311,7 +326,8 @@ impl Parser {
         match word {
             "direction" => {
                 self.diagram.direction = Direction::parse(rest).ok_or_else(|| {
-                    ParseError::new(span, format!("unknown direction `{rest}`")).with_help("use TB, BT, LR or RL")
+                    ParseError::new(span, format!("unknown direction `{rest}`"))
+                        .with_help("use TB, BT, LR or RL")
                 })?;
                 return Ok(index + 1);
             }
@@ -334,20 +350,31 @@ impl Parser {
                     self.namespace_stack.push(opened);
                     return Ok(index + 2);
                 }
-                return Err(ParseError::new(span, "expected `{` after the namespace name"));
+                return Err(ParseError::new(
+                    span,
+                    "expected `{` after the namespace name",
+                ));
             }
             "class" => return self.class_statement(lines, index, rest),
             "classDef" => {
-                let (names, style) = parse_class_def(rest).ok_or_else(|| ParseError::new(span, "classDef needs a class name"))?;
+                let (names, style) = parse_class_def(rest)
+                    .ok_or_else(|| ParseError::new(span, "classDef needs a class name"))?;
                 for name in names {
-                    self.diagram.class_defs.entry(name).or_default().extend(&style);
+                    self.diagram
+                        .class_defs
+                        .entry(name)
+                        .or_default()
+                        .extend(&style);
                 }
                 return Ok(index + 1);
             }
             "cssClass" => {
                 let parts = tokens(rest);
                 let (Some((ids, _)), Some((class, _))) = (parts.first(), parts.get(1)) else {
-                    return Err(ParseError::new(span, "expected `cssClass \"ids\" className`"));
+                    return Err(ParseError::new(
+                        span,
+                        "expected `cssClass \"ids\" className`",
+                    ));
                 };
                 for id in ids.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                     let i = self.class_index(id, span);
@@ -365,7 +392,8 @@ impl Parser {
                 return Ok(index + 1);
             }
             "click" | "link" | "callback" => {
-                let mut click = parse_click(rest).ok_or_else(|| ParseError::new(span, format!("expected `{word} <id> ...`")))?;
+                let mut click = parse_click(rest)
+                    .ok_or_else(|| ParseError::new(span, format!("expected `{word} <id> ...`")))?;
                 if word == "link" && click.link.is_none() {
                     click.link = click.callback.take();
                 }
@@ -394,7 +422,8 @@ impl Parser {
                 });
                 let text = text_part.trim();
                 if !(text.len() >= 2 && text.starts_with('"') && text.ends_with('"')) {
-                    return Err(ParseError::new(span, "note text must be quoted").with_help("write note for A \"text\""));
+                    return Err(ParseError::new(span, "note text must be quoted")
+                        .with_help("write note for A \"text\""));
                 }
                 if let Some(target) = &target {
                     self.class_index(target, span);
@@ -410,7 +439,8 @@ impl Parser {
         }
         if let Some(inner) = line.strip_prefix("<<") {
             let Some(close) = inner.find(">>") else {
-                return Err(ParseError::new(span, "annotation is not closed").with_help("write <<interface>> ClassName"));
+                return Err(ParseError::new(span, "annotation is not closed")
+                    .with_help("write <<interface>> ClassName"));
             };
             let annotation = inner[..close].trim().to_string();
             let id = inner[close + 2..].trim();
@@ -425,7 +455,12 @@ impl Parser {
         Ok(index + 1)
     }
 
-    fn class_statement(&mut self, lines: &[(Span, &str)], index: usize, rest: &str) -> ParseResult<usize> {
+    fn class_statement(
+        &mut self,
+        lines: &[(Span, &str)],
+        index: usize,
+        rest: &str,
+    ) -> ParseResult<usize> {
         let (span, _) = lines[index];
         let mut cursor = crate::parse_util::Cursor::new(rest, 0);
         let id = take_class_id(&mut cursor);
@@ -436,7 +471,8 @@ impl Parser {
         if cursor.eat("~") {
             let generic = cursor.take_while(|c| c != '~');
             if !cursor.eat("~") {
-                return Err(ParseError::new(span, "generic type is not closed").with_help("write class Name~T~"));
+                return Err(ParseError::new(span, "generic type is not closed")
+                    .with_help("write class Name~T~"));
             }
             self.diagram.classes[i].generic = Some(generics(generic));
         }
@@ -444,7 +480,8 @@ impl Parser {
         if cursor.eat("[") {
             let text = cursor.take_while(|c| c != ']');
             if !cursor.eat("]") {
-                return Err(ParseError::new(span, "class label is not closed").with_help("write class Name[\"Label\"]"));
+                return Err(ParseError::new(span, "class label is not closed")
+                    .with_help("write class Name[\"Label\"]"));
             }
             self.diagram.classes[i].label = Some(label_from_raw(text).to_plain());
         }
@@ -468,7 +505,10 @@ impl Parser {
             }
             while !closed {
                 let Some(&(line_span, line)) = lines.get(next) else {
-                    return Err(ParseError::new(span, format!("class `{id}` body is not closed")).with_help("close the class body with }"));
+                    return Err(
+                        ParseError::new(span, format!("class `{id}` body is not closed"))
+                            .with_help("close the class body with }"),
+                    );
                 };
                 next += 1;
                 if let Some(close) = line.find('}') {
@@ -494,7 +534,10 @@ impl Parser {
         }
         let leftover = cursor.rest().trim();
         if !leftover.is_empty() {
-            return Err(ParseError::new(span, format!("unexpected `{leftover}` after class `{id}`")));
+            return Err(ParseError::new(
+                span,
+                format!("unexpected `{leftover}` after class `{id}`"),
+            ));
         }
         Ok(index + 1)
     }
@@ -503,8 +546,11 @@ impl Parser {
         let mut cursor = crate::parse_util::Cursor::new(line, 0);
         let from = take_class_id(&mut cursor);
         if from.is_empty() {
-            return Err(ParseError::new(span, format!("unexpected `{line}`"))
-                .with_help("expected a class, a relation such as A <|-- B, or a member such as A : +field"));
+            return Err(
+                ParseError::new(span, format!("unexpected `{line}`")).with_help(
+                    "expected a class, a relation such as A <|-- B, or a member such as A : +field",
+                ),
+            );
         }
         let from_span = span;
         // Generic on a plain mention: `Square~Shape~ : ...`.
@@ -532,7 +578,9 @@ impl Parser {
             let member = cursor.rest().trim();
             let i = self.class_index(&from, from_span);
             if let Some(inner) = member.strip_prefix("<<") {
-                self.diagram.classes[i].annotations.push(inner.trim_end_matches(">>").trim().to_string());
+                self.diagram.classes[i]
+                    .annotations
+                    .push(inner.trim_end_matches(">>").trim().to_string());
             } else if !member.is_empty() {
                 self.diagram.classes[i].members.push(parse_member(member));
             }
@@ -553,7 +601,10 @@ impl Parser {
         cursor.skip_spaces();
         let to = take_class_id(&mut cursor);
         if to.is_empty() {
-            return Err(ParseError::new(span, "relation needs a class on both sides"));
+            return Err(ParseError::new(
+                span,
+                "relation needs a class on both sides",
+            ));
         }
         if cursor.eat("~") {
             let generic = cursor.take_while(|c| c != '~');
@@ -567,8 +618,11 @@ impl Parser {
         } else if cursor.eof() {
             None
         } else {
-            return Err(ParseError::new(span, format!("unexpected `{}` after relation", cursor.rest().trim()))
-                .with_help("add a label with `: text`"));
+            return Err(ParseError::new(
+                span,
+                format!("unexpected `{}` after relation", cursor.rest().trim()),
+            )
+            .with_help("add a label with `: text`"));
         };
         self.class_index(&from, span);
         self.class_index(&to, span);
@@ -606,7 +660,12 @@ fn take_class_id(cursor: &mut crate::parse_util::Cursor<'_>) -> String {
                 cursor.bump();
             }
             // `-` and `.` only inside an id, never starting a relation (`--`, `..`, `-.`).
-            Some('-' | '.') if cursor.pos > start && cursor.peek2().is_some_and(|c| c.is_alphanumeric() || c == '_') => {
+            Some('-' | '.')
+                if cursor.pos > start
+                    && cursor
+                        .peek2()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_') =>
+            {
                 cursor.bump();
             }
             _ => break,
@@ -626,7 +685,9 @@ fn take_quoted(cursor: &mut crate::parse_util::Cursor<'_>) -> Option<String> {
     None
 }
 
-fn take_relation_op(cursor: &mut crate::parse_util::Cursor<'_>) -> Option<(RelationEnd, bool, RelationEnd)> {
+fn take_relation_op(
+    cursor: &mut crate::parse_util::Cursor<'_>,
+) -> Option<(RelationEnd, bool, RelationEnd)> {
     let save = cursor.pos;
     let start = if cursor.eat("<|") {
         RelationEnd::Inheritance
@@ -691,7 +752,10 @@ fn class_box(class: &Class, style: &Style, metrics: &Metrics<'_>) -> ((f64, f64)
     if let Some(generic) = &class.generic {
         name = format!("{name}<{generic}>");
     }
-    let abstract_class = class.annotations.iter().any(|a| a.eq_ignore_ascii_case("abstract"));
+    let abstract_class = class
+        .annotations
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("abstract"));
     header.push(run(&name, true, abstract_class));
     let member_label = |m: &Member| {
         run(
@@ -713,17 +777,32 @@ fn class_box(class: &Class, style: &Style, metrics: &Metrics<'_>) -> ((f64, f64)
         .map(member_label)
         .collect();
     let line_h = metrics.line_height();
-    let width_of = |labels: &[Label]| labels.iter().map(|l| metrics.label_size(l).0).fold(0.0, f64::max);
+    let width_of = |labels: &[Label]| {
+        labels
+            .iter()
+            .map(|l| metrics.label_size(l).0)
+            .fold(0.0, f64::max)
+    };
     let pad_x = metrics.pick(12.0, 1.0);
     let border = metrics.border;
-    let content_w = width_of(&header).max(width_of(&attributes)).max(width_of(&methods));
-    let width = 2.0f64.mul_add(pad_x + border, content_w).max(metrics.pick(80.0, 5.0)).ceil();
+    let content_w = width_of(&header)
+        .max(width_of(&attributes))
+        .max(width_of(&methods));
+    let width = 2.0f64
+        .mul_add(pad_x + border, content_w)
+        .max(metrics.pick(80.0, 5.0))
+        .ceil();
     let section_pad = metrics.pick(6.0, 0.0);
     let mut items = Vec::new();
     let mut y = border + metrics.pick(4.0, 0.0);
     let text_role = Role::Node;
     let text_style = Style {
-        props: style.props.iter().filter(|(k, _)| k.as_str() == "color").map(|(k, v)| (k.clone(), v.clone())).collect(),
+        props: style
+            .props
+            .iter()
+            .filter(|(k, _)| k.as_str() == "color")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
     };
     #[allow(clippy::cast_precision_loss)] // Header line counts are small.
     let header_h = header.len() as f64 * line_h;
@@ -744,7 +823,10 @@ fn class_box(class: &Class, style: &Style, metrics: &Metrics<'_>) -> ((f64, f64)
     let mut dividers = Vec::new();
     // Mermaid always draws both compartments in pixels; cells skip empty ones to stay compact.
     let sections: Vec<&Vec<Label>> = if cells {
-        [&attributes, &methods].into_iter().filter(|s| !s.is_empty()).collect()
+        [&attributes, &methods]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect()
     } else {
         vec![&attributes, &methods]
     };
@@ -767,7 +849,11 @@ fn class_box(class: &Class, style: &Style, metrics: &Metrics<'_>) -> ((f64, f64)
             y += if section.is_empty() { 2.0 } else { section_pad };
         }
     }
-    let height = if cells { y + border } else { y.max(metrics.pick(40.0, 3.0)) };
+    let height = if cells {
+        y + border
+    } else {
+        y.max(metrics.pick(40.0, 3.0))
+    };
     let mut all = vec![Item::Rect(RectItem {
         rect: Rect::new(0.0, 0.0, width, height),
         radius: 0.0,
@@ -829,7 +915,11 @@ pub fn to_graph(diagram: &ClassDiagram, config: &Config, metrics: &Metrics<'_>) 
     }
     for (index, note) in diagram.notes.iter().enumerate() {
         let label = crate::text::parse_label(&note.text, false);
-        let cluster = note.target.as_deref().and_then(|t| node_of.get(t)).and_then(|&n| spec.nodes[n].cluster);
+        let cluster = note
+            .target
+            .as_deref()
+            .and_then(|t| node_of.get(t))
+            .and_then(|&n| spec.nodes[n].cluster);
         let note_index = spec.nodes.len();
         spec.nodes.push(GraphNode {
             id: format!("note{index}"),
@@ -841,21 +931,39 @@ pub fn to_graph(diagram: &ClassDiagram, config: &Config, metrics: &Metrics<'_>) 
             ..GraphNode::default()
         });
         if let Some(&target) = note.target.as_deref().and_then(|t| node_of.get(t)) {
-            let mut edge = GraphEdge::new(format!("note{index}-edge"), Endpoint::Node(note_index), Endpoint::Node(target));
+            let mut edge = GraphEdge::new(
+                format!("note{index}-edge"),
+                Endpoint::Node(note_index),
+                Endpoint::Node(target),
+            );
             edge.line = LineKind::Dotted;
             edge.end = Marker::None;
             spec.edges.push(edge);
         }
     }
     for (index, relation) in diagram.relations.iter().enumerate() {
-        let (Some(&from), Some(&to)) = (node_of.get(relation.from.as_str()), node_of.get(relation.to.as_str())) else {
+        let (Some(&from), Some(&to)) = (
+            node_of.get(relation.from.as_str()),
+            node_of.get(relation.to.as_str()),
+        ) else {
             continue;
         };
-        let mut edge = GraphEdge::new(format!("id_{}_{}_{index}", relation.from, relation.to), Endpoint::Node(from), Endpoint::Node(to));
+        let mut edge = GraphEdge::new(
+            format!("id_{}_{}_{index}", relation.from, relation.to),
+            Endpoint::Node(from),
+            Endpoint::Node(to),
+        );
         edge.start = relation.start.marker();
         edge.end = relation.end.marker();
-        edge.line = if relation.dotted { LineKind::Dotted } else { LineKind::Solid };
-        edge.label = relation.label.as_deref().map(|l| crate::text::parse_label(&generics(l), false));
+        edge.line = if relation.dotted {
+            LineKind::Dotted
+        } else {
+            LineKind::Solid
+        };
+        edge.label = relation
+            .label
+            .as_deref()
+            .map(|l| crate::text::parse_label(&generics(l), false));
         edge.start_label = relation.from_cardinality.as_deref().map(Label::plain);
         edge.end_label = relation.to_cardinality.as_deref().map(Label::plain);
         spec.edges.push(edge);
@@ -872,7 +980,14 @@ pub fn layout(diagram: &ClassDiagram, config: &Config, metrics: &Metrics<'_>) ->
 /// Number of laid-out elements, for resource limits.
 #[must_use]
 pub fn element_count(diagram: &ClassDiagram) -> usize {
-    diagram.classes.len() + diagram.relations.len() + diagram.notes.len() + diagram.classes.iter().map(|c| c.members.len()).sum::<usize>()
+    diagram.classes.len()
+        + diagram.relations.len()
+        + diagram.notes.len()
+        + diagram
+            .classes
+            .iter()
+            .map(|c| c.members.len())
+            .sum::<usize>()
 }
 
 #[cfg(test)]
@@ -904,7 +1019,10 @@ mod tests {
         assert_eq!(d.class("Duck").unwrap().members[0].kind, MemberKind::Method);
         assert!(d.relations[2].dotted);
         assert_eq!(d.relations[2].end, RelationEnd::Inheritance);
-        assert_eq!((d.relations[3].start, d.relations[3].end), (RelationEnd::Inheritance, RelationEnd::Inheritance));
+        assert_eq!(
+            (d.relations[3].start, d.relations[3].end),
+            (RelationEnd::Inheritance, RelationEnd::Inheritance)
+        );
         assert_eq!(d.relations[4].start, RelationEnd::Lollipop);
         assert_eq!(d.relations[5].start, RelationEnd::Aggregation);
     }
@@ -924,15 +1042,30 @@ mod tests {
         assert_eq!(d.class("Square").unwrap().namespace, Some(0));
         assert_eq!(d.notes.len(), 2);
         assert_eq!(d.class("Circle").unwrap().classes, vec!["hot"]);
-        assert_eq!(d.class("Square").unwrap().link.as_deref(), Some("https://x.io"));
+        assert_eq!(
+            d.class("Square").unwrap().link.as_deref(),
+            Some("https://x.io")
+        );
         assert_eq!(d.class("B").unwrap().label.as_deref(), Some("Label B"));
     }
 
     #[test]
     fn errors() {
         let bad = |s: &str| parse(&preprocess(s).unwrap()).unwrap_err();
-        assert!(bad("classDiagram\n  class A {\n  +x\n").message.contains("not closed"));
-        assert!(bad("classDiagram\n  A <|~~ B\n").message.contains("unexpected"));
-        assert!(bad("classDiagram\n  namespace X {\n  class A\n").message.contains("namespace"));
+        assert!(
+            bad("classDiagram\n  class A {\n  +x\n")
+                .message
+                .contains("not closed")
+        );
+        assert!(
+            bad("classDiagram\n  A <|~~ B\n")
+                .message
+                .contains("unexpected")
+        );
+        assert!(
+            bad("classDiagram\n  namespace X {\n  class A\n")
+                .message
+                .contains("namespace")
+        );
     }
 }

@@ -457,7 +457,12 @@ fn strip_yaml_comment(line: &str) -> &str {
     line
 }
 
-fn yaml_block(lines: &[(usize, &str)], index: &mut usize, indent: usize, depth: usize) -> ConfigValue {
+fn yaml_block(
+    lines: &[(usize, &str)],
+    index: &mut usize,
+    indent: usize,
+    depth: usize,
+) -> ConfigValue {
     if depth > 32 {
         *index = lines.len();
         return ConfigValue::Null;
@@ -540,10 +545,10 @@ fn find_key_colon(content: &str) -> Option<usize> {
 }
 
 fn yaml_scalar(text: &str) -> ConfigValue {
-    if text.starts_with('{') || text.starts_with('[') {
-        if let Ok(value) = parse_json(text) {
-            return value;
-        }
+    if (text.starts_with('{') || text.starts_with('['))
+        && let Ok(value) = parse_json(text)
+    {
+        return value;
     }
     scalar(text)
 }
@@ -554,8 +559,9 @@ mod tests {
 
     #[test]
     fn json5ish() {
-        let value = parse_json("{ 'theme': 'dark', flowchart: { curve: linear, nodeSpacing: 30, }, }")
-            .unwrap();
+        let value =
+            parse_json("{ 'theme': 'dark', flowchart: { curve: linear, nodeSpacing: 30, }, }")
+                .unwrap();
         let mut config = Config::default();
         config.apply(value);
         assert_eq!(config.theme, ThemeName::Dark);
@@ -569,7 +575,10 @@ mod tests {
             "title: Hello world\nconfig:\n  theme: forest # comment\n  themeVariables:\n    primaryColor: \"#ff0000\"\n  flowchart:\n    curve: linear\n",
         );
         assert_eq!(
-            value.get("title").and_then(ConfigValue::as_string).as_deref(),
+            value
+                .get("title")
+                .and_then(ConfigValue::as_string)
+                .as_deref(),
             Some("Hello world")
         );
         let mut config = Config::default();

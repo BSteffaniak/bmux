@@ -162,18 +162,28 @@ pub fn parse(source: &str) -> Result<ParsedDiagram, ParseError> {
     let pre = source::preprocess(source)?;
     let locate = |error: ParseError| error.locate(source);
     let diagram = match pre.kind {
-        DiagramKind::Flowchart => Diagram::Flowchart(diagrams::flowchart::parse(&pre).map_err(locate)?),
-        DiagramKind::Sequence => Diagram::Sequence(diagrams::sequence::parse(&pre).map_err(locate)?),
+        DiagramKind::Flowchart => {
+            Diagram::Flowchart(diagrams::flowchart::parse(&pre).map_err(locate)?)
+        }
+        DiagramKind::Sequence => {
+            Diagram::Sequence(diagrams::sequence::parse(&pre).map_err(locate)?)
+        }
         DiagramKind::Class => Diagram::Class(diagrams::class::parse(&pre).map_err(locate)?),
         DiagramKind::State => Diagram::State(diagrams::state::parse(&pre).map_err(locate)?),
         DiagramKind::Er => Diagram::Er(diagrams::er::parse(&pre).map_err(locate)?),
         DiagramKind::Gantt => Diagram::Gantt(diagrams::gantt::parse(&pre).map_err(locate)?),
         DiagramKind::Pie => Diagram::Pie(diagrams::pie::parse(&pre).map_err(locate)?),
         DiagramKind::Mindmap => Diagram::Mindmap(diagrams::mindmap::parse(&pre).map_err(locate)?),
-        DiagramKind::Timeline => Diagram::Timeline(diagrams::timeline::parse(&pre).map_err(locate)?),
-        DiagramKind::GitGraph => Diagram::GitGraph(diagrams::gitgraph::parse(&pre).map_err(locate)?),
+        DiagramKind::Timeline => {
+            Diagram::Timeline(diagrams::timeline::parse(&pre).map_err(locate)?)
+        }
+        DiagramKind::GitGraph => {
+            Diagram::GitGraph(diagrams::gitgraph::parse(&pre).map_err(locate)?)
+        }
         DiagramKind::Journey => Diagram::Journey(diagrams::journey::parse(&pre).map_err(locate)?),
-        DiagramKind::Quadrant => Diagram::Quadrant(diagrams::quadrant::parse(&pre).map_err(locate)?),
+        DiagramKind::Quadrant => {
+            Diagram::Quadrant(diagrams::quadrant::parse(&pre).map_err(locate)?)
+        }
         DiagramKind::XyChart => Diagram::XyChart(diagrams::xychart::parse(&pre).map_err(locate)?),
     };
     Ok(ParsedDiagram {
@@ -205,8 +215,14 @@ impl ParsedDiagram {
             }
         }
         let mut scene = self.diagram.layout(&self.config, &metrics);
-        scene.title = self.accessibility.title.clone().or_else(|| self.config.title.clone());
-        scene.description.clone_from(&self.accessibility.description);
+        scene.title = self
+            .accessibility
+            .title
+            .clone()
+            .or_else(|| self.config.title.clone());
+        scene
+            .description
+            .clone_from(&self.accessibility.description);
         add_title(&mut scene, self.config.title.as_deref(), &metrics);
         scene
     }
@@ -241,8 +257,12 @@ fn add_title(scene: &mut Scene, title: Option<&str>, metrics: &Metrics<'_>) {
     let shift = h + gap;
     scene.translate(0.0, shift);
     scene.height += shift;
-    scene.width = scene.width.max(w + 2.0 * metrics.diagram_pad);
-    let x = if metrics.is_cells() { (scene.width / 2.0).floor() } else { scene.width / 2.0 };
+    scene.width = scene.width.max(2.0f64.mul_add(metrics.diagram_pad, w));
+    let x = if metrics.is_cells() {
+        (scene.width / 2.0).floor()
+    } else {
+        scene.width / 2.0
+    };
     scene.items.push(scene::Item::Text(scene::TextItem {
         pos: scene::Point::new(x, metrics.diagram_pad + h / 2.0 - metrics.pick(0.0, 0.5)),
         anchor: scene::Anchor::Middle,

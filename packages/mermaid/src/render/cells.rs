@@ -9,8 +9,7 @@ use std::collections::BTreeMap;
 
 use super::theme::Theme;
 use crate::scene::{
-    Anchor, EdgeItem, Item, LineKind, Marker, NodeItem, NodeShape, Point, Rect, Role, Scene,
-    Units,
+    Anchor, EdgeItem, Item, LineKind, Marker, NodeItem, NodeShape, Point, Rect, Role, Scene, Units,
 };
 use crate::style::Rgb;
 use crate::text::{Label, char_cells};
@@ -99,6 +98,7 @@ const LEFT: u8 = 4;
 const RIGHT: u8 = 8;
 
 #[derive(Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent per-cell line attributes.
 struct Slot {
     mask: u8,
     heavy: bool,
@@ -140,21 +140,28 @@ impl Canvas<'_> {
 
     fn put(&mut self, x: i64, y: i64, ch: char, style: CellStyle, z: u8) {
         let width = char_cells(ch);
-        if let Some(slot) = self.slot(x, y) {
-            if slot.explicit.is_none_or(|(_, _, old)| z >= old) {
-                slot.explicit = Some((ch, style, z));
-            }
+        if let Some(slot) = self.slot(x, y)
+            && slot.explicit.is_none_or(|(_, _, old)| z >= old)
+        {
+            slot.explicit = Some((ch, style, z));
         }
-        if width == 2 {
-            if let Some(slot) = self.slot(x + 1, y) {
-                if slot.explicit.is_none_or(|(_, _, old)| z >= old) {
-                    slot.explicit = Some((WIDE_CONTINUATION, style, z));
-                }
-            }
+        if width == 2
+            && let Some(slot) = self.slot(x + 1, y)
+            && slot.explicit.is_none_or(|(_, _, old)| z >= old)
+        {
+            slot.explicit = Some((WIDE_CONTINUATION, style, z));
         }
     }
 
-    fn connect(&mut self, x: i64, y: i64, bits: u8, kind: LineKind, style: CellStyle, priority: u8) {
+    fn connect(
+        &mut self,
+        x: i64,
+        y: i64,
+        bits: u8,
+        kind: LineKind,
+        style: CellStyle,
+        priority: u8,
+    ) {
         if let Some(slot) = self.slot(x, y) {
             slot.mask |= bits;
             match kind {
@@ -168,7 +175,14 @@ impl Canvas<'_> {
         }
     }
 
-    fn link(&mut self, a: (i64, i64), b: (i64, i64), kind: LineKind, style: CellStyle, priority: u8) {
+    fn link(
+        &mut self,
+        a: (i64, i64),
+        b: (i64, i64),
+        kind: LineKind,
+        style: CellStyle,
+        priority: u8,
+    ) {
         let (ba, bb) = if b.0 > a.0 {
             (RIGHT, LEFT)
         } else if b.0 < a.0 {
@@ -196,7 +210,14 @@ impl Canvas<'_> {
         }
     }
 
-    fn style(&self, role: Role, fg: Option<Rgb>, bg: Option<Rgb>, bold: bool, italic: bool) -> CellStyle {
+    const fn style(
+        &self,
+        role: Role,
+        fg: Option<Rgb>,
+        bg: Option<Rgb>,
+        bold: bool,
+        italic: bool,
+    ) -> CellStyle {
         let _ = self.theme;
         CellStyle {
             role,
@@ -207,12 +228,23 @@ impl Canvas<'_> {
         }
     }
 
-    fn text(&mut self, label: &Label, center_x: f64, center_y: f64, anchor: Anchor, style: CellStyle, z: u8) {
+    fn text(
+        &mut self,
+        label: &Label,
+        center_x: f64,
+        center_y: f64,
+        anchor: Anchor,
+        style: CellStyle,
+        z: u8,
+    ) {
         let lines = label.lines.len().max(1);
-        #[allow(clippy::cast_possible_wrap)] // Line counts are small.
+        #[allow(clippy::cast_precision_loss)] // Line counts are small.
         let top = cell(center_y - lines as f64 / 2.0);
         for (index, line) in label.lines.iter().enumerate() {
-            let width: usize = line.iter().map(|run| crate::text::str_cells(&run.text)).sum();
+            let width: usize = line
+                .iter()
+                .map(|run| crate::text::str_cells(&run.text))
+                .sum();
             #[allow(clippy::cast_precision_loss)] // Widths are small.
             let width_f = width as f64;
             let start = match anchor {
@@ -269,12 +301,16 @@ impl Canvas<'_> {
     }
 }
 
-fn box_char(slot: &Slot, ascii: bool) -> char {
+const fn box_char(slot: &Slot, ascii: bool) -> char {
     let m = slot.mask;
     if ascii {
         return match m {
             x if x == UP | DOWN || x == UP || x == DOWN => {
-                if slot.dashed { ':' } else { '|' }
+                if slot.dashed {
+                    ':'
+                } else {
+                    '|'
+                }
             }
             x if x == LEFT | RIGHT || x == LEFT || x == RIGHT => {
                 if slot.heavy {
@@ -332,13 +368,18 @@ fn box_char(slot: &Slot, ascii: bool) -> char {
 
 /// Render a scene to a cell grid.
 #[must_use]
+#[allow(clippy::too_many_lines)] // One arm per scene item kind.
 pub fn render_cells(scene: &Scene, theme: &Theme, options: &CellOptions) -> CellGrid {
     let mut scene = scene.clone();
     if scene.units == Units::Pixels {
         scale_scene(&mut scene, 1.0 / 8.0, 1.0 / 16.0);
     }
-    let width = usize::try_from(cell(scene.width.ceil()) + 1).unwrap_or(1).clamp(1, 4000);
-    let height = usize::try_from(cell(scene.height.ceil()) + 1).unwrap_or(1).clamp(1, 4000);
+    let width = usize::try_from(cell(scene.width.ceil()) + 1)
+        .unwrap_or(1)
+        .clamp(1, 4000);
+    let height = usize::try_from(cell(scene.height.ceil()) + 1)
+        .unwrap_or(1)
+        .clamp(1, 4000);
     let mut canvas = Canvas {
         width,
         height,
@@ -354,26 +395,55 @@ pub fn render_cells(scene: &Scene, theme: &Theme, options: &CellOptions) -> Cell
                 let style = canvas.style(Role::Cluster, Some(stroke), None, false, false);
                 let r = snap(cluster.rect);
                 draw_box(&mut canvas, r, LineKind::Solid, style, 1, false);
-                let text_style = canvas.style(Role::Cluster, Some(cluster.style.color().unwrap_or(colors.text)), None, true, false);
+                let text_style = canvas.style(
+                    Role::Cluster,
+                    Some(cluster.style.color().unwrap_or(colors.text)),
+                    None,
+                    true,
+                    false,
+                );
                 let (x0, y0, w, _) = r;
                 #[allow(clippy::cast_precision_loss)] // Grid coordinates are small.
                 let center_x = x0 as f64 + w as f64 / 2.0;
                 if cluster.title_height >= 1.0 {
                     #[allow(clippy::cast_precision_loss)] // Grid coordinates are small.
                     let title_y = y0 as f64 + 1.0 + cluster.label.lines.len().max(1) as f64 / 2.0;
-                    canvas.text(&cluster.label, center_x, title_y, Anchor::Middle, text_style, 4);
+                    canvas.text(
+                        &cluster.label,
+                        center_x,
+                        title_y,
+                        Anchor::Middle,
+                        text_style,
+                        4,
+                    );
                 } else if !cluster.label.is_empty() {
-                    let mut title = Label::plain(&format!(" {} ", cluster.label.to_plain().replace('\n', " ")));
+                    let mut title = Label::plain(&format!(
+                        " {} ",
+                        cluster.label.to_plain().replace('\n', " ")
+                    ));
                     title.lines.truncate(1);
                     #[allow(clippy::cast_precision_loss)] // Grid coordinates are small.
-                    canvas.text(&title, x0 as f64 + 1.0, y0 as f64 + 0.5, Anchor::Start, text_style, 4);
+                    canvas.text(
+                        &title,
+                        x0 as f64 + 1.0,
+                        y0 as f64 + 0.5,
+                        Anchor::Start,
+                        text_style,
+                        4,
+                    );
                 }
             }
             Item::Node(node) => draw_node(&mut canvas, node),
             Item::Edge(edge) => draw_edge(&mut canvas, edge),
             Item::Text(text) => {
                 let colors = theme.role(text.role);
-                let style = canvas.style(text.role, Some(text.style.color().unwrap_or(colors.text)), None, text.bold || text.role == Role::Title, false);
+                let style = canvas.style(
+                    text.role,
+                    Some(text.style.color().unwrap_or(colors.text)),
+                    None,
+                    text.bold || text.role == Role::Title,
+                    false,
+                );
                 canvas.text(&text.label, text.pos.x, text.pos.y, text.anchor, style, 5);
             }
             Item::Rect(rect) => {
@@ -381,7 +451,8 @@ pub fn render_cells(scene: &Scene, theme: &Theme, options: &CellOptions) -> Cell
                 let r = snap(rect.rect);
                 let fill = rect.style.fill().or(colors.fill);
                 if rect.rect.height <= 1.0 + 1e-9 && !rect.outline_only {
-                    let style = canvas.style(rect.role, fill.or(Some(colors.stroke)), None, false, false);
+                    let style =
+                        canvas.style(rect.role, fill.or(Some(colors.stroke)), None, false, false);
                     let ch = if options.ascii { '#' } else { '█' };
                     for x in r.0..r.0 + r.2.max(1) {
                         canvas.put(x, r.1, ch, style, 2);
@@ -401,17 +472,42 @@ pub fn render_cells(scene: &Scene, theme: &Theme, options: &CellOptions) -> Cell
                     continue;
                 }
                 let colors = theme.role(line.role);
-                let style = canvas.style(line.role, Some(line.style.stroke().unwrap_or(colors.stroke)), None, false, false);
+                let style = canvas.style(
+                    line.role,
+                    Some(line.style.stroke().unwrap_or(colors.stroke)),
+                    None,
+                    false,
+                    false,
+                );
                 draw_segment(&mut canvas, line.from, line.to, line.line, style, 1);
             }
             Item::Polyline(poly) => {
                 let colors = theme.role(poly.role);
-                let style = canvas.style(poly.role, colors.fill.or(Some(colors.stroke)), None, false, false);
+                let style = canvas.style(
+                    poly.role,
+                    colors.fill.or(Some(colors.stroke)),
+                    None,
+                    false,
+                    false,
+                );
                 for pair in poly.points.windows(2) {
-                    plot_line(&mut canvas, pair[0], pair[1], if options.ascii { '.' } else { '·' }, style, 2);
+                    plot_line(
+                        &mut canvas,
+                        pair[0],
+                        pair[1],
+                        if options.ascii { '.' } else { '·' },
+                        style,
+                        2,
+                    );
                 }
                 for p in &poly.points {
-                    canvas.put(cell(p.x), cell(p.y), if options.ascii { '*' } else { '●' }, style, 3);
+                    canvas.put(
+                        cell(p.x),
+                        cell(p.y),
+                        if options.ascii { '*' } else { '●' },
+                        style,
+                        3,
+                    );
                 }
             }
             Item::Polygon(poly) => {
@@ -427,10 +523,23 @@ pub fn render_cells(scene: &Scene, theme: &Theme, options: &CellOptions) -> Cell
                 let colors = theme.role(circle.role);
                 let fill = circle.style.fill().or(colors.fill).or(Some(colors.stroke));
                 let style = canvas.style(circle.role, fill, None, false, false);
-                canvas.put(cell(circle.center.x), cell(circle.center.y), if options.ascii { 'o' } else { '●' }, style, 3);
+                canvas.put(
+                    cell(circle.center.x),
+                    cell(circle.center.y),
+                    if options.ascii { 'o' } else { '●' },
+                    style,
+                    3,
+                );
                 if let Some(label) = &circle.label {
                     let text = canvas.style(circle.role, Some(colors.text), None, false, false);
-                    canvas.text(label, circle.center.x + 2.0, circle.center.y, Anchor::Start, text, 5);
+                    canvas.text(
+                        label,
+                        circle.center.x + 2.0,
+                        circle.center.y,
+                        Anchor::Start,
+                        text,
+                        5,
+                    );
                 }
             }
             Item::Wedge(_) => {}
@@ -458,7 +567,10 @@ fn scale_scene(scene: &mut Scene, sx: f64, sy: f64) {
             Item::Node(n) => r(&mut n.rect),
             Item::Edge(e) => {
                 e.points.iter_mut().for_each(p);
-                for label in [&mut e.label, &mut e.start_label, &mut e.end_label].into_iter().flatten() {
+                for label in [&mut e.label, &mut e.start_label, &mut e.end_label]
+                    .into_iter()
+                    .flatten()
+                {
                     p(&mut label.center);
                 }
             }
@@ -480,10 +592,23 @@ fn scale_scene(scene: &mut Scene, sx: f64, sy: f64) {
 fn snap(r: Rect) -> (i64, i64, i64, i64) {
     let x = cell(r.x);
     let y = cell(r.y);
-    (x, y, (cell(r.x + r.width) - x).max(1), (cell(r.y + r.height) - y).max(1))
+    (
+        x,
+        y,
+        (cell(r.x + r.width) - x).max(1),
+        (cell(r.y + r.height) - y).max(1),
+    )
 }
 
-fn draw_box(canvas: &mut Canvas<'_>, (x, y, w, h): (i64, i64, i64, i64), kind: LineKind, style: CellStyle, priority: u8, rounded: bool) {
+#[allow(clippy::many_single_char_names)] // Box geometry as x, y, w, h.
+fn draw_box(
+    canvas: &mut Canvas<'_>,
+    (x, y, w, h): (i64, i64, i64, i64),
+    kind: LineKind,
+    style: CellStyle,
+    priority: u8,
+    rounded: bool,
+) {
     let (right, bottom) = (x + w - 1, y + h - 1);
     if w < 2 || h < 2 {
         canvas.hline(x, right, y, kind, style, priority);
@@ -502,7 +627,13 @@ fn draw_box(canvas: &mut Canvas<'_>, (x, y, w, h): (i64, i64, i64, i64), kind: L
     }
 }
 
-fn fill_interior(canvas: &mut Canvas<'_>, (x, y, w, h): (i64, i64, i64, i64), style: CellStyle, z: u8) {
+#[allow(clippy::many_single_char_names)] // Box geometry as x, y, w, h.
+fn fill_interior(
+    canvas: &mut Canvas<'_>,
+    (x, y, w, h): (i64, i64, i64, i64),
+    style: CellStyle,
+    z: u8,
+) {
     for yy in (y + 1)..(y + h - 1) {
         for xx in (x + 1)..(x + w - 1) {
             canvas.put(xx, yy, ' ', style, z);
@@ -510,7 +641,11 @@ fn fill_interior(canvas: &mut Canvas<'_>, (x, y, w, h): (i64, i64, i64, i64), st
     }
 }
 
-#[allow(clippy::too_many_lines)] // One arm per shape family.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::match_same_arms
+)] // One arm per shape family, in x, y, w, h geometry.
 fn draw_node(canvas: &mut Canvas<'_>, node: &NodeItem) {
     let theme = canvas.theme;
     let colors = theme.role(node.role);
@@ -519,7 +654,13 @@ fn draw_node(canvas: &mut Canvas<'_>, node: &NodeItem) {
     let border = canvas.style(node.role, Some(stroke), None, false, false);
     let inner = canvas.style(node.role, None, fill, false, false);
     let bold = node.style.get("font-weight").is_some_and(|w| w == "bold");
-    let text_style = canvas.style(node.role, Some(node.style.color().unwrap_or(colors.text)), fill, bold, false);
+    let text_style = canvas.style(
+        node.role,
+        Some(node.style.color().unwrap_or(colors.text)),
+        fill,
+        bold,
+        false,
+    );
     let r = snap(node.rect);
     let (x, y, w, h) = r;
     let (right, bottom) = (x + w - 1, y + h - 1);
@@ -532,11 +673,12 @@ fn draw_node(canvas: &mut Canvas<'_>, node: &NodeItem) {
         NodeShape::CrossCircle => Some(if ascii { 'X' } else { '⊗' }),
         _ => None,
     };
-    if let Some(symbol) = symbol {
-        if w <= 3 && h <= 1 {
-            canvas.put(cell(center.x), cell(center.y), symbol, border, 5);
-            return;
-        }
+    if let Some(symbol) = symbol
+        && w <= 3
+        && h <= 1
+    {
+        canvas.put(cell(center.x), cell(center.y), symbol, border, 5);
+        return;
     }
     if node.shape == NodeShape::ForkBar {
         let ch = if ascii { '=' } else { '━' };
@@ -586,10 +728,10 @@ fn draw_node(canvas: &mut Canvas<'_>, node: &NodeItem) {
             draw_box(canvas, r, LineKind::Solid, border, 3, false);
             for yy in y..=bottom {
                 for xx in x..=right {
-                    if let Some(slot) = canvas.slot(xx, yy) {
-                        if slot.mask != 0 {
-                            slot.double = true;
-                        }
+                    if let Some(slot) = canvas.slot(xx, yy)
+                        && slot.mask != 0
+                    {
+                        slot.double = true;
                     }
                 }
             }
@@ -620,7 +762,14 @@ fn draw_node(canvas: &mut Canvas<'_>, node: &NodeItem) {
                 .get("stroke-width")
                 .and_then(|v| v.trim_end_matches("px").parse::<f64>().ok())
                 .is_some_and(|v| v >= 3.0);
-            draw_box(canvas, r, if thick { LineKind::Thick } else { line }, border, 3, rounded);
+            draw_box(
+                canvas,
+                r,
+                if thick { LineKind::Thick } else { line },
+                border,
+                3,
+                rounded,
+            );
             if h < 2 || w < 2 {
                 // Too small for an outline; the label alone remains.
             } else {
@@ -723,7 +872,9 @@ fn draw_node(canvas: &mut Canvas<'_>, node: &NodeItem) {
                     NodeShape::StackedRect | NodeShape::BowTieRect => {
                         canvas.put(right, y, if ascii { '+' } else { '╗' }, border, 3);
                     }
-                    NodeShape::Bolt => canvas.put(cell(center.x), y, if ascii { 'z' } else { 'ϟ' }, border, 3),
+                    NodeShape::Bolt => {
+                        canvas.put(cell(center.x), y, if ascii { 'z' } else { 'ϟ' }, border, 3);
+                    }
                     _ => {}
                 }
             }
@@ -733,10 +884,24 @@ fn draw_node(canvas: &mut Canvas<'_>, node: &NodeItem) {
     if matches!(node.shape, NodeShape::Cylinder | NodeShape::LinedCylinder) && h >= 4 {
         label_center.y += 0.5;
     }
-    canvas.text(&node.label, label_center.x, label_center.y, Anchor::Middle, text_style, 5);
+    canvas.text(
+        &node.label,
+        label_center.x,
+        label_center.y,
+        Anchor::Middle,
+        text_style,
+        5,
+    );
 }
 
-fn draw_segment(canvas: &mut Canvas<'_>, a: Point, b: Point, kind: LineKind, style: CellStyle, priority: u8) {
+fn draw_segment(
+    canvas: &mut Canvas<'_>,
+    a: Point,
+    b: Point,
+    kind: LineKind,
+    style: CellStyle,
+    priority: u8,
+) {
     let (x0, y0, x1, y1) = (cell(a.x), cell(a.y), cell(b.x), cell(b.y));
     if y0 == y1 {
         canvas.hline(x0, x1, y0, kind, style, priority);
@@ -794,7 +959,12 @@ fn jog_at(a: i64, b: i64, lead: i64, reserve: i64) -> i64 {
 }
 
 /// Expand a route into adjacent cells, bending orthogonally.
-fn route_cells(points: &[(i64, i64)], vertical: bool, start_cells: i64, end_cells: i64) -> Vec<(i64, i64)> {
+fn route_cells(
+    points: &[(i64, i64)],
+    vertical: bool,
+    start_cells: i64,
+    end_cells: i64,
+) -> Vec<(i64, i64)> {
     let mut path: Vec<(i64, i64)> = Vec::new();
     let push = |path: &mut Vec<(i64, i64)>, p: (i64, i64)| {
         if path.last() != Some(&p) {
@@ -819,15 +989,18 @@ fn route_cells(points: &[(i64, i64)], vertical: bool, start_cells: i64, end_cell
     };
     push(&mut path, first);
     let last_index = points.len() - 1;
-    for k in 1..points.len() {
+    for (k, &b) in points.iter().enumerate().skip(1) {
         let a = *path.last().unwrap_or(&first);
-        let b = points[k];
         if a.0 == b.0 || a.1 == b.1 {
             walk(&mut path, a, b);
             continue;
         }
         // End markers occupy the cells next to the border; bend before / after them.
-        let reserve = if k == last_index { 1 + end_cells.max(1) } else { 1 };
+        let reserve = if k == last_index {
+            1 + end_cells.max(1)
+        } else {
+            1
+        };
         let lead = if k == 1 { 1 + start_cells } else { 1 };
         if vertical {
             let jog = jog_at(a.1, b.1, lead, reserve);
@@ -881,7 +1054,13 @@ fn draw_edge(canvas: &mut Canvas<'_>, edge: &EdgeItem) {
     let colors = theme.role(edge.role);
     let stroke = edge.style.stroke().unwrap_or(colors.stroke);
     let style = canvas.style(edge.role, Some(stroke), None, false, false);
-    let label_style = canvas.style(Role::EdgeLabel, Some(edge.style.color().unwrap_or(colors.text)), None, false, false);
+    let label_style = canvas.style(
+        Role::EdgeLabel,
+        Some(edge.style.color().unwrap_or(colors.text)),
+        None,
+        false,
+        false,
+    );
     if edge.line != LineKind::Invisible && edge.points.len() >= 2 {
         let points: Vec<(i64, i64)> = edge.points.iter().map(|p| (cell(p.x), cell(p.y))).collect();
         let marker_cells = |marker: Marker| match marker {
@@ -889,7 +1068,12 @@ fn draw_edge(canvas: &mut Canvas<'_>, edge: &EdgeItem) {
             Marker::OneOrMore | Marker::ZeroOrMore => 2,
             _ => 1,
         };
-        let path = route_cells(&points, edge.vertical, marker_cells(edge.start), marker_cells(edge.end));
+        let path = route_cells(
+            &points,
+            edge.vertical,
+            marker_cells(edge.start),
+            marker_cells(edge.end),
+        );
         let n = path.len();
         if n >= 2 {
             let has_end = edge.end != Marker::None && n >= 3;
@@ -902,23 +1086,53 @@ fn draw_edge(canvas: &mut Canvas<'_>, edge: &EdgeItem) {
             let ascii = canvas.options.ascii;
             if has_end {
                 let (from, at) = (path[n - 2], path[n - 1]);
-                canvas.put(from.0, from.1, arrow_char(edge.end, from, at, ascii), style, 3);
+                canvas.put(
+                    from.0,
+                    from.1,
+                    arrow_char(edge.end, from, at, ascii),
+                    style,
+                    3,
+                );
                 if matches!(edge.end, Marker::OneOrMore | Marker::ZeroOrMore) && n >= 5 {
-                    let extra = if edge.end == Marker::ZeroOrMore { 'o' } else { arrow_char(Marker::ExactlyOne, path[n - 3], from, ascii) };
+                    let extra = if edge.end == Marker::ZeroOrMore {
+                        'o'
+                    } else {
+                        arrow_char(Marker::ExactlyOne, path[n - 3], from, ascii)
+                    };
                     canvas.put(path[n - 3].0, path[n - 3].1, extra, style, 3);
                 }
             }
             if has_start {
                 let (from, at) = (path[1], path[0]);
-                canvas.put(from.0, from.1, arrow_char(edge.start, from, at, ascii), style, 3);
+                canvas.put(
+                    from.0,
+                    from.1,
+                    arrow_char(edge.start, from, at, ascii),
+                    style,
+                    3,
+                );
                 if matches!(edge.start, Marker::OneOrMore | Marker::ZeroOrMore) && n >= 5 {
-                    let extra = if edge.start == Marker::ZeroOrMore { 'o' } else { arrow_char(Marker::ExactlyOne, path[2], from, ascii) };
+                    let extra = if edge.start == Marker::ZeroOrMore {
+                        'o'
+                    } else {
+                        arrow_char(Marker::ExactlyOne, path[2], from, ascii)
+                    };
                     canvas.put(path[2].0, path[2].1, extra, style, 3);
                 }
             }
         }
     }
-    for label in [&edge.label, &edge.start_label, &edge.end_label].into_iter().flatten() {
-        canvas.text(&label.label, label.center.x, label.center.y, Anchor::Middle, label_style, 4);
+    for label in [&edge.label, &edge.start_label, &edge.end_label]
+        .into_iter()
+        .flatten()
+    {
+        canvas.text(
+            &label.label,
+            label.center.x,
+            label.center.y,
+            Anchor::Middle,
+            label_style,
+            4,
+        );
     }
 }

@@ -180,11 +180,14 @@ fn named_entity(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Parse a label as written in a diagram (already unquoted). `markdown` selects Mermaid's
+/// Parse a label as written in a diagram (already unquoted).
+///
+/// `markdown` selects Mermaid's
 /// markdown-string mode (`"`text`"`), where newlines break lines and `**`/`*` format.
 /// Outside markdown mode, `<br>` breaks lines and `<b>`/`<i>`/`<strong>`/`<em>` format; all
 /// other HTML tags are dropped.
 #[must_use]
+#[allow(clippy::too_many_lines)] // A single-pass label scanner.
 pub fn parse_label(raw: &str, markdown: bool) -> Label {
     let decoded = decode_entities(raw);
     let mut label = Label::default();
@@ -205,42 +208,42 @@ pub fn parse_label(raw: &str, markdown: bool) -> Label {
     let mut index = 0;
     while index < chars.len() {
         let ch = chars[index];
-        if ch == '<' {
-            if let Some((tag, len)) = html_tag(&chars[index..]) {
-                index += len;
-                match tag.as_str() {
-                    "br" | "br/" => {
-                        flush(&mut current, &mut line, bold, italic, code);
-                        label.lines.push(std::mem::take(&mut line));
-                    }
-                    "b" | "strong" => {
-                        flush(&mut current, &mut line, true, italic, code);
-                        bold = true;
-                    }
-                    "/b" | "/strong" => {
-                        flush(&mut current, &mut line, false, italic, code);
-                        bold = false;
-                    }
-                    "i" | "em" => {
-                        flush(&mut current, &mut line, bold, true, code);
-                        italic = true;
-                    }
-                    "/i" | "/em" => {
-                        flush(&mut current, &mut line, bold, false, code);
-                        italic = false;
-                    }
-                    "code" => {
-                        flush(&mut current, &mut line, bold, italic, true);
-                        code = true;
-                    }
-                    "/code" => {
-                        flush(&mut current, &mut line, bold, italic, false);
-                        code = false;
-                    }
-                    _ => {}
+        if ch == '<'
+            && let Some((tag, len)) = html_tag(&chars[index..])
+        {
+            index += len;
+            match tag.as_str() {
+                "br" | "br/" => {
+                    flush(&mut current, &mut line, bold, italic, code);
+                    label.lines.push(std::mem::take(&mut line));
                 }
-                continue;
+                "b" | "strong" => {
+                    flush(&mut current, &mut line, true, italic, code);
+                    bold = true;
+                }
+                "/b" | "/strong" => {
+                    flush(&mut current, &mut line, false, italic, code);
+                    bold = false;
+                }
+                "i" | "em" => {
+                    flush(&mut current, &mut line, bold, true, code);
+                    italic = true;
+                }
+                "/i" | "/em" => {
+                    flush(&mut current, &mut line, bold, false, code);
+                    italic = false;
+                }
+                "code" => {
+                    flush(&mut current, &mut line, bold, italic, true);
+                    code = true;
+                }
+                "/code" => {
+                    flush(&mut current, &mut line, bold, italic, false);
+                    code = false;
+                }
+                _ => {}
             }
+            continue;
         }
         if ch == '\n' || (ch == '\\' && chars.get(index + 1) == Some(&'n') && !markdown) {
             if ch == '\\' && !markdown {
@@ -317,7 +320,10 @@ fn html_tag(chars: &[char]) -> Option<(String, usize)> {
         .collect::<String>()
         .to_ascii_lowercase();
     let self_closing = inner.ends_with('/');
-    if name.is_empty() || !name.trim_start_matches('/').starts_with(|c: char| c.is_ascii_alphabetic())
+    if name.is_empty()
+        || !name
+            .trim_start_matches('/')
+            .starts_with(|c: char| c.is_ascii_alphabetic())
     {
         return None;
     }
@@ -509,8 +515,14 @@ mod tests {
 
     #[test]
     fn entities_decode() {
-        assert_eq!(decode_entities("A #quot;B#quot; #35; #9829;"), "A \"B\" # ♥");
-        assert_eq!(decode_entities("a &amp; b &lt;c&gt; #nope"), "a & b <c> #nope");
+        assert_eq!(
+            decode_entities("A #quot;B#quot; #35; #9829;"),
+            "A \"B\" # ♥"
+        );
+        assert_eq!(
+            decode_entities("a &amp; b &lt;c&gt; #nope"),
+            "a & b <c> #nope"
+        );
     }
 
     #[test]

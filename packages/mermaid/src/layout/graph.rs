@@ -1,6 +1,7 @@
-//! Shared layout for node–edge diagrams (flowchart, class, state, ER): sizes nodes from
-//! their labels and shapes, runs the layered layout, lays out clusters with their own
-//! direction recursively, routes and clips edges, and places labels.
+//! Shared layout for node–edge diagrams (flowchart, class, state, ER).
+//!
+//! Sizes nodes from their labels and shapes, runs the layered layout, lays out clusters with
+//! their own direction recursively, routes and clips edges, and places labels.
 
 use std::collections::BTreeMap;
 
@@ -56,7 +57,7 @@ pub enum Endpoint {
 }
 
 /// An edge to lay out.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphEdge {
     /// Diagram id.
     pub id: String,
@@ -106,7 +107,7 @@ impl GraphEdge {
 }
 
 /// A cluster to lay out.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GraphCluster {
     /// Diagram id.
     pub id: String,
@@ -141,15 +142,28 @@ pub struct GraphSpec {
 
 /// Size a node from its label and shape.
 #[must_use]
-pub fn node_size(shape: NodeShape, label: &Label, metrics: &Metrics<'_>, direction: Direction) -> (f64, f64) {
+#[allow(clippy::match_same_arms, clippy::too_many_lines)] // One arm per shape family reads as a size table.
+pub fn node_size(
+    shape: NodeShape,
+    label: &Label,
+    metrics: &Metrics<'_>,
+    direction: Direction,
+) -> (f64, f64) {
     let (lw, lh) = metrics.label_size(label);
-    let lh = if label.is_empty() { metrics.line_height() } else { lh };
+    let lh = if label.is_empty() {
+        metrics.line_height()
+    } else {
+        lh
+    };
     if metrics.is_cells() {
         let b = 2.0 * metrics.border;
-        let w = lw.ceil() + 2.0 * metrics.pad_x + b;
-        let h = lh.ceil() + 2.0 * metrics.pad_y + b;
+        let w = 2.0f64.mul_add(metrics.pad_x, lw.ceil()) + b;
+        let h = 2.0f64.mul_add(metrics.pad_y, lh.ceil()) + b;
         return match shape {
-            NodeShape::SmallCircle | NodeShape::FilledCircle | NodeShape::FramedCircle | NodeShape::CrossCircle
+            NodeShape::SmallCircle
+            | NodeShape::FilledCircle
+            | NodeShape::FramedCircle
+            | NodeShape::CrossCircle
                 if label.is_empty() =>
             {
                 (1.0, 1.0)
@@ -181,22 +195,25 @@ pub fn node_size(shape: NodeShape, label: &Label, metrics: &Metrics<'_>, directi
         };
     }
     let (px, py) = (metrics.pad_x, metrics.pad_y);
-    let w = lw + 2.0 * px;
-    let h = lh + 2.0 * py;
+    let w = 2.0f64.mul_add(px, lw);
+    let h = 2.0f64.mul_add(py, lh);
     match shape {
         NodeShape::Circle => {
-            let d = lw.max(lh) + 2.0 * py;
+            let d = 2.0f64.mul_add(py, lw.max(lh));
             (d, d)
         }
         NodeShape::DoubleCircle => {
-            let d = lw.max(lh) + 2.0 * py + 10.0;
+            let d = 2.0f64.mul_add(py, lw.max(lh)) + 10.0;
             (d, d)
         }
-        NodeShape::CrossCircle | NodeShape::FramedCircle | NodeShape::SmallCircle | NodeShape::FilledCircle => {
+        NodeShape::CrossCircle
+        | NodeShape::FramedCircle
+        | NodeShape::SmallCircle
+        | NodeShape::FilledCircle => {
             if label.is_empty() {
                 (14.0, 14.0)
             } else {
-                let d = lw.max(lh) + 2.0 * py;
+                let d = 2.0f64.mul_add(py, lw.max(lh));
                 (d, d)
             }
         }
@@ -205,11 +222,14 @@ pub fn node_size(shape: NodeShape, label: &Label, metrics: &Metrics<'_>, directi
             (s, s)
         }
         NodeShape::Hexagon => (w + h / 2.0, h),
-        NodeShape::LeanLeft | NodeShape::LeanRight | NodeShape::Trapezoid | NodeShape::TrapezoidTop => (w + h / 2.0, h),
+        NodeShape::LeanLeft
+        | NodeShape::LeanRight
+        | NodeShape::Trapezoid
+        | NodeShape::TrapezoidTop => (w + h / 2.0, h),
         NodeShape::Stadium => (w + h / 4.0, h),
         NodeShape::Cylinder | NodeShape::LinedCylinder => {
             let ry = (h * 0.1).max(6.0);
-            (w, h + 2.0 * ry)
+            (w, 2.0f64.mul_add(ry, h))
         }
         NodeShape::HorizontalCylinder => (w + h / 2.0, h),
         NodeShape::Triangle | NodeShape::FlippedTriangle => (w * 1.6, h * 1.6),
@@ -223,18 +243,32 @@ pub fn node_size(shape: NodeShape, label: &Label, metrics: &Metrics<'_>, directi
         }
         NodeShape::Text => (lw + 4.0, lh + 4.0),
         NodeShape::Subroutine | NodeShape::LinedRect | NodeShape::WindowPane => (w + 16.0, h),
-        NodeShape::Document | NodeShape::LinedDocument | NodeShape::TaggedDocument | NodeShape::Flag => (w, h + 12.0),
+        NodeShape::Document
+        | NodeShape::LinedDocument
+        | NodeShape::TaggedDocument
+        | NodeShape::Flag => (w, h + 12.0),
         NodeShape::MultiDocument | NodeShape::StackedRect => (w + 8.0, h + 12.0),
         NodeShape::DividedRect => (w, h * 1.3),
         NodeShape::Cloud | NodeShape::Bang => (w * 1.4, h * 1.6),
         NodeShape::Bolt => (w.max(40.0), h.max(40.0)),
-        NodeShape::Asymmetric | NodeShape::Display | NodeShape::BowTieRect | NodeShape::Delay => (w + h / 3.0, h),
+        NodeShape::Asymmetric | NodeShape::Display | NodeShape::BowTieRect | NodeShape::Delay => {
+            (w + h / 3.0, h)
+        }
         NodeShape::BraceLeft | NodeShape::BraceRight | NodeShape::Braces => (w + 12.0, h),
         NodeShape::SlopedRect => (w, h * 1.3),
         NodeShape::Card | NodeShape::LoopLimit => (w + 8.0, h),
         _ => (w, h),
     }
 }
+
+/// A resolved edge end: layout node, attach to a cluster box, and that cluster.
+type End = (usize, bool, Option<usize>);
+
+/// A port request: where the edge heads, the route index, and whether it is the start.
+type PortRequest = (f64, usize, bool);
+
+/// Integer cell box used to group ports.
+type BoxKey = (i64, i64, i64, i64);
 
 #[derive(Clone, Copy)]
 enum Clip {
@@ -264,8 +298,8 @@ pub fn finish_scene(scene: &mut Scene, pad: f64) {
         let min_x = bounds.x.min(0.0);
         let min_y = bounds.y.min(0.0);
         scene.translate(pad - min_x, pad - min_y);
-        scene.width = scene.width.max(bounds.right() - min_x) + 2.0 * pad;
-        scene.height = scene.height.max(bounds.bottom() - min_y) + 2.0 * pad;
+        scene.width = 2.0f64.mul_add(pad, scene.width.max(bounds.right() - min_x));
+        scene.height = 2.0f64.mul_add(pad, scene.height.max(bounds.bottom() - min_y));
     } else {
         scene.width = 2.0 * pad;
         scene.height = 2.0 * pad;
@@ -300,7 +334,9 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
         .collect();
     let inside = |endpoint: Endpoint, c: usize| match endpoint {
         Endpoint::Node(i) => node_chain.get(i).is_some_and(|chain| chain.contains(&c)),
-        Endpoint::Cluster(k) => k != c && cluster_chain.get(k).is_some_and(|chain| chain.contains(&c)),
+        Endpoint::Cluster(k) => {
+            k != c && cluster_chain.get(k).is_some_and(|chain| chain.contains(&c))
+        }
     };
     let subtree_has_nodes: Vec<bool> = (0..cluster_count)
         .map(|c| node_chain.iter().any(|chain| chain.contains(&c)))
@@ -308,11 +344,17 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
     let mut isolated = vec![false; cluster_count];
     if depth < 16 {
         for c in 0..cluster_count {
-            let wants = spec.clusters[c].direction.is_some() || spec.clusters[c].isolate || !subtree_has_nodes[c];
+            let wants = spec.clusters[c].direction.is_some()
+                || spec.clusters[c].isolate
+                || !subtree_has_nodes[c];
             if !wants {
                 continue;
             }
-            let crossing = spec.edges.iter().any(|e| inside(e.from, c) != inside(e.to, c) && e.from != Endpoint::Cluster(c) && e.to != Endpoint::Cluster(c));
+            let crossing = spec.edges.iter().any(|e| {
+                inside(e.from, c) != inside(e.to, c)
+                    && e.from != Endpoint::Cluster(c)
+                    && e.to != Endpoint::Cluster(c)
+            });
             isolated[c] = !crossing;
         }
     }
@@ -325,7 +367,12 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
     let title_size = |label: &Label| -> (f64, f64) {
         let (w, h) = metrics.label_size(label);
         if cells {
-            let lines = if label.is_empty() { 0.0 } else { label.lines.len() as f64 };
+            #[allow(clippy::cast_precision_loss)] // Line counts are small.
+            let lines = if label.is_empty() {
+                0.0
+            } else {
+                label.lines.len() as f64
+            };
             (w + 4.0, if lines > 1.0 { lines } else { 0.0 })
         } else if label.is_empty() {
             (0.0, 0.0)
@@ -353,7 +400,10 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
         for k in 0..cluster_count {
             if cluster_map[k] != usize::MAX {
                 let index = cluster_map[k];
-                let parent = spec.clusters[k].parent.filter(|&p| p != c).map(|p| cluster_map[p]);
+                let parent = spec.clusters[k]
+                    .parent
+                    .filter(|&p| p != c)
+                    .map(|p| cluster_map[p]);
                 sub.clusters[index].parent = parent.filter(|&p| p != usize::MAX);
             }
         }
@@ -361,13 +411,20 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
             if node_chain[i].contains(&c) {
                 node_map[i] = sub.nodes.len();
                 let mut copy = node.clone();
-                copy.cluster = node.cluster.filter(|&k| k != c).map(|k| cluster_map[k]).filter(|&k| k != usize::MAX);
+                copy.cluster = node
+                    .cluster
+                    .filter(|&k| k != c)
+                    .map(|k| cluster_map[k])
+                    .filter(|&k| k != usize::MAX);
                 sub.nodes.push(copy);
             }
         }
         let map_endpoint = |e: Endpoint| match e {
-            Endpoint::Node(i) => (node_map.get(i).copied().unwrap_or(usize::MAX) != usize::MAX).then(|| Endpoint::Node(node_map[i])),
-            Endpoint::Cluster(k) => (cluster_map.get(k).copied().unwrap_or(usize::MAX) != usize::MAX).then(|| Endpoint::Cluster(cluster_map[k])),
+            Endpoint::Node(i) => (node_map.get(i).copied().unwrap_or(usize::MAX) != usize::MAX)
+                .then(|| Endpoint::Node(node_map[i])),
+            Endpoint::Cluster(k) => (cluster_map.get(k).copied().unwrap_or(usize::MAX)
+                != usize::MAX)
+                .then(|| Endpoint::Cluster(cluster_map[k])),
         };
         for edge in &spec.edges {
             if let (Some(from), Some(to)) = (map_endpoint(edge.from), map_endpoint(edge.to)) {
@@ -385,7 +442,10 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
         } else {
             (inner.width, inner.height)
         };
-        compound_size[c] = ((iw + 2.0 * pad).max(tw + 2.0 * pad), ih + 2.0 * pad + th);
+        compound_size[c] = (
+            2.0f64.mul_add(pad, iw).max(2.0f64.mul_add(pad, tw)),
+            2.0f64.mul_add(pad, ih) + th,
+        );
         compound_scene[c] = Some(inner);
     }
 
@@ -413,11 +473,13 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
     }
     let mut degree = vec![(0usize, 0usize); spec.nodes.len()];
     for edge in &spec.edges {
-        if let (Endpoint::Node(a), Endpoint::Node(b)) = (edge.from, edge.to) {
-            if a != b && a < degree.len() && b < degree.len() {
-                degree[a].1 += 1;
-                degree[b].0 += 1;
-            }
+        if let (Endpoint::Node(a), Endpoint::Node(b)) = (edge.from, edge.to)
+            && a != b
+            && a < degree.len()
+            && b < degree.len()
+        {
+            degree[a].1 += 1;
+            degree[b].0 += 1;
         }
     }
     let mut layout_of_node = vec![usize::MAX; spec.nodes.len()];
@@ -426,7 +488,9 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
         if top_isolated(&node_chain[i]).is_some() {
             continue;
         }
-        let (mut w, mut h) = node.size.unwrap_or_else(|| node_size(node.shape, &node.label, metrics, direction));
+        let (mut w, mut h) = node
+            .size
+            .unwrap_or_else(|| node_size(node.shape, &node.label, metrics, direction));
         if cells && node.size.is_none() && w >= 3.0 && h >= 3.0 {
             // Room for one port per edge on each side.
             #[allow(clippy::cast_precision_loss)] // Degrees are small.
@@ -442,7 +506,10 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
         graph.nodes.push(LayoutNode {
             width: w,
             height: h,
-            cluster: node.cluster.map(|c| cluster_index[c]).filter(|&c| c != usize::MAX),
+            cluster: node
+                .cluster
+                .map(|c| cluster_index[c])
+                .filter(|&c| c != usize::MAX),
         });
     }
     let mut layout_of_compound = vec![usize::MAX; cluster_count];
@@ -454,7 +521,10 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
             graph.nodes.push(LayoutNode {
                 width: w,
                 height: h,
-                cluster: spec.clusters[c].parent.map(|p| cluster_index[p]).filter(|&p| p != usize::MAX),
+                cluster: spec.clusters[c]
+                    .parent
+                    .map(|p| cluster_index[p])
+                    .filter(|&p| p != usize::MAX),
             });
         }
     }
@@ -464,11 +534,15 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
     for _ in 0..spec.nodes.len().min(64) {
         let mut changed = false;
         for edge in &spec.edges {
-            if let (Endpoint::Node(a), Endpoint::Node(b)) = (edge.from, edge.to) {
-                if a < depth_of.len() && b < depth_of.len() && a != b && depth_of[b] < depth_of[a] + 1 && depth_of[a] < spec.nodes.len() {
-                    depth_of[b] = depth_of[a] + 1;
-                    changed = true;
-                }
+            if let (Endpoint::Node(a), Endpoint::Node(b)) = (edge.from, edge.to)
+                && a < depth_of.len()
+                && b < depth_of.len()
+                && a != b
+                && depth_of[b] < depth_of[a] + 1
+                && depth_of[a] < spec.nodes.len()
+            {
+                depth_of[b] = depth_of[a] + 1;
+                changed = true;
             }
         }
         if !changed {
@@ -476,14 +550,18 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
         }
     }
     let representative = |c: usize, outgoing: bool| -> Option<usize> {
-        let members = (0..spec.nodes.len()).filter(|&i| node_chain[i].contains(&c) && layout_of_node[i] != usize::MAX);
+        let members = (0..spec.nodes.len())
+            .filter(|&i| node_chain[i].contains(&c) && layout_of_node[i] != usize::MAX);
         let best = if outgoing {
             members.max_by_key(|&i| (depth_of[i], std::cmp::Reverse(i)))
         } else {
             members.min_by_key(|&i| (depth_of[i], i))
         };
-        best.map(|i| layout_of_node[i])
-            .or_else(|| (0..cluster_count).find(|&k| cluster_chain[k].contains(&c) && layout_of_compound[k] != usize::MAX).map(|k| layout_of_compound[k]))
+        best.map(|i| layout_of_node[i]).or_else(|| {
+            (0..cluster_count)
+                .find(|&k| cluster_chain[k].contains(&c) && layout_of_compound[k] != usize::MAX)
+                .map(|k| layout_of_compound[k])
+        })
     };
     let resolve = |e: Endpoint, outgoing: bool| -> Option<(usize, bool, Option<usize>)> {
         match e {
@@ -491,31 +569,34 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
                 if i >= spec.nodes.len() {
                     return None;
                 }
-                if layout_of_node[i] != usize::MAX {
-                    Some((layout_of_node[i], false, None))
-                } else {
+                if layout_of_node[i] == usize::MAX {
                     let c = top_isolated(&node_chain[i])?;
                     Some((layout_of_compound[c], true, Some(c)))
+                } else {
+                    Some((layout_of_node[i], false, None))
                 }
             }
             Endpoint::Cluster(c) => {
                 if c >= cluster_count {
                     return None;
                 }
-                if let Some(top) = top_isolated(&cluster_chain[c]) {
-                    // `via_inner` (the bool) is true only for clusters strictly inside `top`.
-                    Some((layout_of_compound[top], top != c, Some(top)))
-                } else {
-                    representative(c, outgoing).map(|v| (v, true, Some(c)))
-                }
+                // `via_inner` (the bool) is true only for clusters strictly inside `top`.
+                top_isolated(&cluster_chain[c]).map_or_else(
+                    || representative(c, outgoing).map(|v| (v, true, Some(c))),
+                    |top| Some((layout_of_compound[top], top != c, Some(top))),
+                )
             }
         }
     };
     let label_dims = |label: &Label| -> (f64, f64) {
         let (w, h) = metrics.label_size(label);
-        if cells { (w + 2.0, h) } else { (w + 8.0, h + 4.0) }
+        if cells {
+            (w + 2.0, h)
+        } else {
+            (w + 8.0, h + 4.0)
+        }
     };
-    let mut edge_map: Vec<Option<(usize, (usize, bool, Option<usize>), (usize, bool, Option<usize>))>> = Vec::new();
+    let mut edge_map: Vec<Option<(usize, End, End)>> = Vec::new();
     for edge in &spec.edges {
         let (Some(from), Some(to)) = (resolve(edge.from, true), resolve(edge.to, false)) else {
             edge_map.push(None);
@@ -526,11 +607,20 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
             Endpoint::Node(_) => end.2.is_some(),
             Endpoint::Cluster(_) => end.1,
         };
-        if from.2.is_some() && from.2 == to.2 && from.0 == to.0 && inner(from, edge.from) && inner(to, edge.to) {
+        if from.2.is_some()
+            && from.2 == to.2
+            && from.0 == to.0
+            && inner(from, edge.from)
+            && inner(to, edge.to)
+        {
             edge_map.push(None);
             continue;
         }
-        let label = edge.label.as_ref().filter(|l| !l.is_empty()).map(label_dims);
+        let label = edge
+            .label
+            .as_ref()
+            .filter(|l| !l.is_empty())
+            .map(label_dims);
         edge_map.push(Some((graph.edges.len(), from, to)));
         graph.edges.push(LayoutEdge {
             from: from.0,
@@ -543,8 +633,16 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
 
     let options = LayoutOptions {
         direction,
-        node_sep: if direction.is_horizontal() { metrics.node_sep_y } else { metrics.node_sep_x },
-        rank_sep: if direction.is_horizontal() { metrics.rank_sep_x } else { metrics.rank_sep_y },
+        node_sep: if direction.is_horizontal() {
+            metrics.node_sep_y
+        } else {
+            metrics.node_sep_x
+        },
+        rank_sep: if direction.is_horizontal() {
+            metrics.rank_sep_x
+        } else {
+            metrics.rank_sep_y
+        },
         edge_sep: metrics.edge_sep,
         cluster_pad: metrics.cluster_pad,
         self_loop: metrics.self_loop,
@@ -572,7 +670,12 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
         if cells {
             let x = r.x.round();
             let y = r.y.round();
-            Rect::new(x, y, (r.right().round() - x).max(2.0), (r.bottom().round() - y).max(2.0))
+            Rect::new(
+                x,
+                y,
+                (r.right().round() - x).max(2.0),
+                (r.bottom().round() - y).max(2.0),
+            )
         } else {
             r
         }
@@ -586,7 +689,9 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
         }
     }
     // Clusters, outermost first.
-    let mut order: Vec<usize> = (0..cluster_count).filter(|&c| cluster_index[c] != usize::MAX || layout_of_compound[c] != usize::MAX).collect();
+    let mut order: Vec<usize> = (0..cluster_count)
+        .filter(|&c| cluster_index[c] != usize::MAX || layout_of_compound[c] != usize::MAX)
+        .collect();
     order.sort_by_key(|&c| (cluster_chain[c].len(), c));
     let mut deferred: Vec<Item> = Vec::new();
     for &c in &order {
@@ -615,19 +720,21 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
 
     // Edges: route, trim at cluster boxes, then clip (pixels) or allocate ports (cells).
     let vertical = !direction.is_horizontal();
-    let mut routes: Vec<(usize, Vec<Point>, Clip, Clip, bool, Option<Point>)> = Vec::new();
+    let mut routes: Vec<Route> = Vec::new();
     for (index, edge) in spec.edges.iter().enumerate() {
         let Some(Some((layout_index, from, to))) = edge_map.get(index) else {
             continue;
         };
-        let routed = &result.edges[*layout_index];
-        let mut points = routed.points.clone();
+        let routed_edge = &result.edges[*layout_index];
+        let mut points = routed_edge.points.clone();
         if points.len() < 2 {
             continue;
         }
         let clip_for = |end: (usize, bool, Option<usize>), original: Endpoint| -> Clip {
             match (original, end.2) {
-                (Endpoint::Cluster(c), _) if cluster_rect[c].width > 0.0 => Clip::Box(cluster_rect[c]),
+                (Endpoint::Cluster(c), _) if cluster_rect[c].width > 0.0 => {
+                    Clip::Box(cluster_rect[c])
+                }
                 (_, Some(c)) => Clip::Box(cluster_rect[c]),
                 (Endpoint::Node(i), _) => Clip::Shape(spec.nodes[i].shape, rect_of(end.0)),
                 _ => Clip::Box(rect_of(end.0)),
@@ -635,7 +742,7 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
         };
         let start_clip = clip_for(*from, edge.from);
         let end_clip = clip_for(*to, edge.to);
-        if routed.self_loop {
+        if routed_edge.self_loop {
             if cells {
                 points = cell_self_loop(start_clip.rect(), vertical);
             }
@@ -651,10 +758,21 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
                     Clip::Shape(shape, rect) => (shape, rect),
                     Clip::Box(rect) => (NodeShape::Rect, rect),
                 };
-                clip_route(&mut points, Some(shape_of(start_clip)), Some(shape_of(end_clip)));
+                clip_route(
+                    &mut points,
+                    Some(shape_of(start_clip)),
+                    Some(shape_of(end_clip)),
+                );
             }
         }
-        routes.push((index, points, start_clip, end_clip, routed.self_loop, routed.label));
+        routes.push((
+            index,
+            points,
+            start_clip,
+            end_clip,
+            routed_edge.self_loop,
+            routed_edge.label,
+        ));
     }
     if cells {
         allocate_ports(&mut routes, vertical);
@@ -664,27 +782,44 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
         let label = edge.label.as_ref().filter(|l| !l.is_empty()).map(|label| {
             let (w, h) = metrics.label_size(label);
             let center = label_point.unwrap_or_else(|| midpoint(&points));
-            PlacedLabel { center, width: w, height: h, label: label.clone() }
+            PlacedLabel {
+                center,
+                width: w,
+                height: h,
+                label: label.clone(),
+            }
         });
         let end_label = |label: &Option<Label>, at_start: bool| -> Option<PlacedLabel> {
             let label = label.as_ref().filter(|l| !l.is_empty())?;
             let (w, h) = metrics.label_size(label);
             let n = points.len();
-            let (tip, toward) = if at_start { (points[0], points[1]) } else { (points[n - 1], points[n - 2]) };
+            let (tip, toward) = if at_start {
+                (points[0], points[1])
+            } else {
+                (points[n - 1], points[n - 2])
+            };
             let center = if cells {
                 if vertical {
                     let dy = (toward.y - tip.y).signum();
                     Point::new(tip.x + 1.5 + w / 2.0, tip.y + dy + 0.5)
                 } else {
                     let dx = (toward.x - tip.x).signum();
-                    Point::new(tip.x + 0.5 + dx * (1.5 + w / 2.0), tip.y - 0.5)
+                    Point::new(dx.mul_add(1.5 + w / 2.0, tip.x + 0.5), tip.y - 0.5)
                 }
             } else {
                 let len = crate::geometry::distance(tip, toward).max(1e-6);
                 let d = Point::new((toward.x - tip.x) / len, (toward.y - tip.y) / len);
-                Point::new(tip.x + d.x * 20.0 - d.y * (w / 2.0 + 6.0), tip.y + d.y * 20.0 + d.x * (h / 2.0 + 2.0))
+                Point::new(
+                    d.y.mul_add(-(w / 2.0 + 6.0), d.x.mul_add(20.0, tip.x)),
+                    d.x.mul_add(h / 2.0 + 2.0, d.y.mul_add(20.0, tip.y)),
+                )
             };
-            Some(PlacedLabel { center, width: w, height: h, label: label.clone() })
+            Some(PlacedLabel {
+                center,
+                width: w,
+                height: h,
+                label: label.clone(),
+            })
         };
         scene.items.push(Item::Edge(EdgeItem {
             id: edge.id.clone(),
@@ -713,7 +848,11 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
             id: node.id.clone(),
             shape: node.shape,
             rect,
-            label: if node.show_label { node.label.clone() } else { Label::default() },
+            label: if node.show_label {
+                node.label.clone()
+            } else {
+                Label::default()
+            },
             role: node.role,
             style: node.style.clone(),
             classes: node.classes.clone(),
@@ -740,13 +879,17 @@ fn midpoint(points: &[Point]) -> Point {
     if points.len() % 2 == 1 {
         points[mid]
     } else {
-        Point::new(f64::midpoint(points[mid - 1].x, points[mid].x), f64::midpoint(points[mid - 1].y, points[mid].y))
+        Point::new(
+            f64::midpoint(points[mid - 1].x, points[mid].x),
+            f64::midpoint(points[mid - 1].y, points[mid].y),
+        )
     }
 }
 
 /// Drop route points inside `rect` next to the given end, keeping the endpoint itself.
 fn trim_inside(points: &mut Vec<Point>, rect: Rect, at_start: bool) {
-    let inside = |p: &Point| p.x > rect.x && p.x < rect.right() && p.y > rect.y && p.y < rect.bottom();
+    let inside =
+        |p: &Point| p.x > rect.x && p.x < rect.right() && p.y > rect.y && p.y < rect.bottom();
     if at_start {
         while points.len() > 2 && inside(&points[1]) {
             points.remove(1);
@@ -771,22 +914,29 @@ type Route = (usize, Vec<Point>, Clip, Clip, bool, Option<Point>);
 
 /// Give every edge end on a cell-grid box its own port (column on top / bottom sides, row on
 /// left / right sides), ordered by where the edge heads, so edges do not merge at borders.
+#[allow(clippy::too_many_lines)] // Group, order and spread ports in one pass.
 fn allocate_ports(routes: &mut [Route], vertical: bool) {
     #[allow(clippy::cast_possible_truncation)] // Grid coordinates are small integers.
     let key = |r: Rect| (r.x as i64, r.y as i64, r.width as i64, r.height as i64);
-    let mut groups: BTreeMap<((i64, i64, i64, i64), Side), Vec<(f64, usize, bool)>> = BTreeMap::new();
-    let mut rects: BTreeMap<(i64, i64, i64, i64), Rect> = BTreeMap::new();
+    let mut groups: BTreeMap<(BoxKey, Side), Vec<PortRequest>> = BTreeMap::new();
+    let mut rects: BTreeMap<BoxKey, Rect> = BTreeMap::new();
     for (index, route) in routes.iter().enumerate() {
         if route.4 {
             continue;
         }
         let points = &route.1;
         let n = points.len();
-        for (at_start, clip, toward) in [(true, route.2, points[1]), (false, route.3, points[n - 2])] {
+        for (at_start, clip, toward) in
+            [(true, route.2, points[1]), (false, route.3, points[n - 2])]
+        {
             let rect = clip.rect();
             let center = rect.center();
             let side = if vertical {
-                if toward.y > center.y { Side::Bottom } else { Side::Top }
+                if toward.y > center.y {
+                    Side::Bottom
+                } else {
+                    Side::Top
+                }
             } else if toward.x > center.x {
                 Side::Right
             } else {
@@ -794,10 +944,13 @@ fn allocate_ports(routes: &mut [Route], vertical: bool) {
             };
             let along = if vertical { toward.x } else { toward.y };
             rects.insert(key(rect), rect);
-            groups.entry((key(rect), side)).or_default().push((along, index, at_start));
+            groups
+                .entry((key(rect), side))
+                .or_default()
+                .push((along, index, at_start));
         }
     }
-    let mut looped: std::collections::BTreeSet<(i64, i64, i64, i64)> = std::collections::BTreeSet::new();
+    let mut looped: std::collections::BTreeSet<BoxKey> = std::collections::BTreeSet::new();
     for route in routes.iter() {
         if route.4 {
             looped.insert(key(route.2.rect()));
@@ -825,7 +978,10 @@ fn allocate_ports(routes: &mut [Route], vertical: bool) {
         let mut positions: Vec<i64> = Vec::with_capacity(requests.len());
         if n <= slots {
             #[allow(clippy::cast_possible_truncation)] // Grid coordinates are small integers.
-            let ideal: Vec<i64> = requests.iter().map(|r| (r.0.floor() as i64).clamp(lo, hi)).collect();
+            let ideal: Vec<i64> = requests
+                .iter()
+                .map(|r| (r.0.floor() as i64).clamp(lo, hi))
+                .collect();
             if n == 1 {
                 positions.push(ideal[0]);
             } else {
@@ -837,7 +993,11 @@ fn allocate_ports(routes: &mut [Route], vertical: bool) {
                     let _ = i;
                 }
                 for i in (0..positions.len()).rev() {
-                    let max = if i + 1 < positions.len() { positions[i + 1] - gap } else { hi };
+                    let max = if i + 1 < positions.len() {
+                        positions[i + 1] - gap
+                    } else {
+                        hi
+                    };
                     let max = max.min(hi - gap * (n - 1 - i64::try_from(i).unwrap_or(0)));
                     positions[i] = positions[i].min(max).max(lo);
                 }
@@ -873,9 +1033,23 @@ fn cell_self_loop(rect: Rect, vertical: bool) -> Vec<Point> {
     let p = Point::new;
     if vertical {
         let x = (right - 1.0).max(left);
-        vec![p(x, top), p(x, top - 1.0), p(right + 2.0, top - 1.0), p(right + 2.0, bottom + 1.0), p(x, bottom + 1.0), p(x, bottom)]
+        vec![
+            p(x, top),
+            p(x, top - 1.0),
+            p(right + 2.0, top - 1.0),
+            p(right + 2.0, bottom + 1.0),
+            p(x, bottom + 1.0),
+            p(x, bottom),
+        ]
     } else {
         let y = (bottom - 1.0).max(top);
-        vec![p(right, y), p(right + 1.0, y), p(right + 1.0, bottom + 2.0), p(left - 1.0, bottom + 2.0), p(left - 1.0, y), p(left, y)]
+        vec![
+            p(right, y),
+            p(right + 1.0, y),
+            p(right + 1.0, bottom + 2.0),
+            p(left - 1.0, bottom + 2.0),
+            p(left - 1.0, y),
+            p(left, y),
+        ]
     }
 }

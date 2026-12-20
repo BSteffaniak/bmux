@@ -167,22 +167,29 @@ pub fn parse(pre: &crate::source::Preprocessed) -> ParseResult<StateDiagram> {
     }
     if let Some(&(open, _)) = parser.stack.last() {
         let state = &parser.diagram.states[open];
-        return Err(ParseError::new(state.span, format!("composite state `{}` is not closed", state.id))
-            .with_help("close it with }"));
+        return Err(ParseError::new(
+            state.span,
+            format!("composite state `{}` is not closed", state.id),
+        )
+        .with_help("close it with }"));
     }
     Ok(parser.diagram)
 }
 
 impl Parser {
     fn container(&self) -> Option<Parent> {
-        self.stack.last().map(|&(state, region)| region.map_or(Parent::State(state), Parent::Region))
+        self.stack
+            .last()
+            .map(|&(state, region)| region.map_or(Parent::State(state), Parent::Region))
     }
 
     fn scope_name(&self) -> String {
         match self.stack.last() {
             None => "root".to_string(),
             Some(&(state, None)) => self.diagram.states[state].id.clone(),
-            Some(&(state, Some(region))) => format!("{}-region{region}", self.diagram.states[state].id),
+            Some(&(state, Some(region))) => {
+                format!("{}-region{region}", self.diagram.states[state].id)
+            }
         }
     }
 
@@ -202,9 +209,17 @@ impl Parser {
     }
 
     fn pseudo(&mut self, start: bool, span: Span) -> usize {
-        let id = format!("{}_{}", self.scope_name(), if start { "start" } else { "end" });
+        let id = format!(
+            "{}_{}",
+            self.scope_name(),
+            if start { "start" } else { "end" }
+        );
         let index = self.state_index(&id, span);
-        self.diagram.states[index].kind = if start { StateKind::Start } else { StateKind::End };
+        self.diagram.states[index].kind = if start {
+            StateKind::Start
+        } else {
+            StateKind::End
+        };
         index
     }
 
@@ -241,7 +256,10 @@ impl Parser {
         }
         if line == "--" {
             let Some(top) = self.stack.last_mut() else {
-                return Err(ParseError::new(span, "`--` separates concurrent regions and is only allowed inside a composite state"));
+                return Err(ParseError::new(
+                    span,
+                    "`--` separates concurrent regions and is only allowed inside a composite state",
+                ));
             };
             let state = top.0;
             if top.1.is_none() {
@@ -275,7 +293,8 @@ impl Parser {
         match word {
             "direction" => {
                 let direction = Direction::parse(rest).ok_or_else(|| {
-                    ParseError::new(span, format!("unknown direction `{rest}`")).with_help("use TB, BT, LR or RL")
+                    ParseError::new(span, format!("unknown direction `{rest}`"))
+                        .with_help("use TB, BT, LR or RL")
                 })?;
                 match self.stack.last() {
                     Some(&(state, _)) => self.diagram.states[state].direction = Some(direction),
@@ -285,9 +304,14 @@ impl Parser {
             }
             "hide" | "scale" | "accTitle" | "accDescr" => return Ok(index + 1),
             "classDef" => {
-                let (names, style) = parse_class_def(rest).ok_or_else(|| ParseError::new(span, "classDef needs a class name"))?;
+                let (names, style) = parse_class_def(rest)
+                    .ok_or_else(|| ParseError::new(span, "classDef needs a class name"))?;
                 for name in names {
-                    self.diagram.class_defs.entry(name).or_default().extend(&style);
+                    self.diagram
+                        .class_defs
+                        .entry(name)
+                        .or_default()
+                        .extend(&style);
                 }
                 return Ok(index + 1);
             }
@@ -297,10 +321,13 @@ impl Parser {
                     Some((ids, class)) => format!("{} {class}", ids.replace(' ', "")),
                     None => rest.to_string(),
                 };
-                let (ids, classes) = parse_class_assign(&normalized).ok_or_else(|| ParseError::new(span, "expected `class <ids> <className>`"))?;
+                let (ids, classes) = parse_class_assign(&normalized)
+                    .ok_or_else(|| ParseError::new(span, "expected `class <ids> <className>`"))?;
                 for id in ids {
                     let i = self.reference(&id, span, false)?;
-                    self.diagram.states[i].classes.extend(classes.iter().cloned());
+                    self.diagram.states[i]
+                        .classes
+                        .extend(classes.iter().cloned());
                 }
                 return Ok(index + 1);
             }
@@ -324,18 +351,25 @@ impl Parser {
             let left = &line[..arrow];
             let after = &line[arrow + 3..];
             let (right, label) = match after.find(':') {
-                Some(colon) if !after[colon..].starts_with(":::") => (&after[..colon], Some(after[colon + 1..].trim())),
+                Some(colon) if !after[colon..].starts_with(":::") => {
+                    (&after[..colon], Some(after[colon + 1..].trim()))
+                }
                 _ => (after, None),
             };
             if left.trim().is_empty() || right.trim().is_empty() {
-                return Err(ParseError::new(span, "transition needs a state on both sides").with_help("write A --> B"));
+                return Err(
+                    ParseError::new(span, "transition needs a state on both sides")
+                        .with_help("write A --> B"),
+                );
             }
             let from = self.reference(left, span, true)?;
             let to = self.reference(right, span, false)?;
             self.diagram.transitions.push(Transition {
                 from,
                 to,
-                label: label.filter(|l| !l.is_empty()).map(|l| sanitize(&decode_entities(l))),
+                label: label
+                    .filter(|l| !l.is_empty())
+                    .map(|l| sanitize(&decode_entities(l))),
                 span,
             });
             return Ok(index + 1);
@@ -345,7 +379,9 @@ impl Parser {
             let description = line[colon + 1..].trim();
             let i = self.reference(id, span, false)?;
             if !description.is_empty() {
-                self.diagram.states[i].descriptions.push(sanitize(&decode_entities(description)));
+                self.diagram.states[i]
+                    .descriptions
+                    .push(sanitize(&decode_entities(description)));
             }
             return Ok(index + 1);
         }
@@ -362,11 +398,14 @@ impl Parser {
         let rest = rest.trim_end_matches('{').trim();
         // `state "Name" as id`, `state id as "Name"`, `state id <<choice>>`, `state id`.
         let (name, id_part) = if let Some(quoted) = rest.strip_prefix('"') {
-            let close = quoted.find('"').ok_or_else(|| ParseError::new(span, "unterminated string"))?;
+            let close = quoted
+                .find('"')
+                .ok_or_else(|| ParseError::new(span, "unterminated string"))?;
             let name = quoted[..close].to_string();
             let after = quoted[close + 1..].trim();
             let id = after.strip_prefix("as").map(str::trim).ok_or_else(|| {
-                ParseError::new(span, "expected `as <id>` after the state name").with_help("write state \"Long name\" as id")
+                ParseError::new(span, "expected `as <id>` after the state name")
+                    .with_help("write state \"Long name\" as id")
             })?;
             (Some(name), id.to_string())
         } else if let Some((id, name)) = rest.split_once(" as ") {
@@ -377,7 +416,10 @@ impl Parser {
         let (id, stereotype) = id_part.find("<<").map_or_else(
             || (id_part.trim().to_string(), None),
             |at| {
-                let kind = id_part[at + 2..].trim_end_matches(">>").trim().to_ascii_lowercase();
+                let kind = id_part[at + 2..]
+                    .trim_end_matches(">>")
+                    .trim()
+                    .to_ascii_lowercase();
                 (id_part[..at].trim().to_string(), Some(kind))
             },
         );
@@ -394,7 +436,10 @@ impl Parser {
                 "fork" => StateKind::Fork,
                 "join" => StateKind::Join,
                 other => {
-                    return Err(ParseError::new(span, format!("unknown state type `<<{other}>>`")).with_help("use <<choice>>, <<fork>> or <<join>>"));
+                    return Err(
+                        ParseError::new(span, format!("unknown state type `<<{other}>>`"))
+                            .with_help("use <<choice>>, <<fork>> or <<join>>"),
+                    );
                 }
             };
         }
@@ -416,7 +461,10 @@ impl Parser {
             if rest.starts_with('"') {
                 return Ok(index + 1);
             }
-            return Err(ParseError::new(span, "expected `note left of <state>` or `note right of <state>`"));
+            return Err(ParseError::new(
+                span,
+                "expected `note left of <state>` or `note right of <state>`",
+            ));
         };
         let (target, inline) = match after.split_once(':') {
             Some((target, text)) => (target.trim(), Some(text.trim())),
@@ -424,14 +472,20 @@ impl Parser {
         };
         let target = self.reference(target, span, false)?;
         if let Some(text) = inline {
-            self.diagram.notes.push(StateNote { target, side, text: text.to_string(), span });
+            self.diagram.notes.push(StateNote {
+                target,
+                side,
+                text: text.to_string(),
+                span,
+            });
             return Ok(index + 1);
         }
         let mut text = Vec::new();
         let mut next = index + 1;
         loop {
             let Some(&(_, line)) = lines.get(next) else {
-                return Err(ParseError::new(span, "note is not closed").with_help("end a multi-line note with `end note`"));
+                return Err(ParseError::new(span, "note is not closed")
+                    .with_help("end a multi-line note with `end note`"));
             };
             next += 1;
             if line.trim() == "end note" {
@@ -439,7 +493,12 @@ impl Parser {
             }
             text.push(line.trim().to_string());
         }
-        self.diagram.notes.push(StateNote { target, side, text: text.join("\n"), span });
+        self.diagram.notes.push(StateNote {
+            target,
+            side,
+            text: text.join("\n"),
+            span,
+        });
         Ok(next)
     }
 }
@@ -461,7 +520,12 @@ fn plain_run(text: &str, bold: bool) -> Label {
 }
 
 /// A state with descriptions: name, divider, description lines.
-fn described_box(name: &str, descriptions: &[String], style: &Style, metrics: &Metrics<'_>) -> ((f64, f64), Vec<Item>) {
+fn described_box(
+    name: &str,
+    descriptions: &[String],
+    style: &Style,
+    metrics: &Metrics<'_>,
+) -> ((f64, f64), Vec<Item>) {
     let cells = metrics.is_cells();
     let line_h = metrics.line_height();
     let title = plain_run(name, false);
@@ -615,7 +679,8 @@ pub fn to_graph(diagram: &StateDiagram, config: &Config, metrics: &Metrics<'_>) 
                     node.shape = NodeShape::RoundRect;
                     node.label = Label::plain(&name);
                 } else {
-                    let (size, extra) = described_box(&name, &state.descriptions, &node.style, metrics);
+                    let (size, extra) =
+                        described_box(&name, &state.descriptions, &node.style, metrics);
                     node.shape = NodeShape::Text;
                     node.size = Some(size);
                     node.extra = extra;
@@ -627,7 +692,10 @@ pub fn to_graph(diagram: &StateDiagram, config: &Config, metrics: &Metrics<'_>) 
         spec.nodes.push(node);
     }
     for (index, transition) in diagram.transitions.iter().enumerate() {
-        let (Some(&from), Some(&to)) = (endpoint_of.get(&transition.from), endpoint_of.get(&transition.to)) else {
+        let (Some(&from), Some(&to)) = (
+            endpoint_of.get(&transition.from),
+            endpoint_of.get(&transition.to),
+        ) else {
             continue;
         };
         let mut edge = GraphEdge::new(format!("edge{index}"), from, to);
@@ -635,7 +703,9 @@ pub fn to_graph(diagram: &StateDiagram, config: &Config, metrics: &Metrics<'_>) 
         spec.edges.push(edge);
     }
     for (index, note) in diagram.notes.iter().enumerate() {
-        let Some(&target) = endpoint_of.get(&note.target) else { continue };
+        let Some(&target) = endpoint_of.get(&note.target) else {
+            continue;
+        };
         let cluster = match target {
             Endpoint::Node(n) => spec.nodes[n].cluster,
             Endpoint::Cluster(c) => spec.clusters[c].parent,
@@ -691,7 +761,10 @@ mod tests {
         assert_eq!(d.state("root_start").unwrap().kind, StateKind::Start);
         assert_eq!(d.state("root_end").unwrap().kind, StateKind::End);
         assert_eq!(d.transitions[2].label.as_deref(), Some("push"));
-        assert_eq!(d.state("Moving").unwrap().descriptions, vec!["A description"]);
+        assert_eq!(
+            d.state("Moving").unwrap().descriptions,
+            vec!["A description"]
+        );
         assert_eq!(d.state("LN").unwrap().name.as_deref(), Some("Long name"));
         assert_eq!(d.state("c").unwrap().kind, StateKind::Choice);
         assert_eq!(d.state("f").unwrap().kind, StateKind::Fork);
@@ -717,9 +790,21 @@ mod tests {
     #[test]
     fn errors() {
         let bad = |s: &str| parse(&preprocess(s).unwrap()).unwrap_err();
-        assert!(bad("stateDiagram-v2\n  state X {\n  A --> B\n").message.contains("not closed"));
-        assert!(bad("stateDiagram-v2\n  A --> \n").message.contains("both sides"));
-        assert!(bad("stateDiagram-v2\n  state X <<weird>>\n").message.contains("unknown state type"));
+        assert!(
+            bad("stateDiagram-v2\n  state X {\n  A --> B\n")
+                .message
+                .contains("not closed")
+        );
+        assert!(
+            bad("stateDiagram-v2\n  A --> \n")
+                .message
+                .contains("both sides")
+        );
+        assert!(
+            bad("stateDiagram-v2\n  state X <<weird>>\n")
+                .message
+                .contains("unknown state type")
+        );
         assert!(bad("stateDiagram-v2\n  --\n").message.contains("composite"));
     }
 }

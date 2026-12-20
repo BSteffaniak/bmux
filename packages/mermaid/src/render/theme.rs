@@ -120,19 +120,22 @@ impl Theme {
             theme.edge_label_background = c;
         }
         for index in 0..theme.palette.len() {
-            for name in [format!("pie{}", index + 1), format!("cScale{index}"), format!("git{index}")] {
+            for name in [
+                format!("pie{}", index + 1),
+                format!("cScale{index}"),
+                format!("git{index}"),
+            ] {
                 if let Some(c) = var(&name) {
                     theme.palette[index] = c;
                 }
             }
         }
-        if let Some(family) = config.theme_variables.get("fontFamily") {
-            if family
+        if let Some(family) = config.theme_variables.get("fontFamily")
+            && family
                 .chars()
                 .all(|c| c.is_alphanumeric() || " ,-_\"'".contains(c))
-            {
-                theme.font_family = family.replace(['"', '\''], "");
-            }
+        {
+            theme.font_family = family.replace(['"', '\''], "");
         }
         if let Some(size) = config
             .theme_variables
@@ -147,6 +150,7 @@ impl Theme {
 
     /// A built-in theme.
     #[must_use]
+    #[allow(clippy::too_many_lines)] // Four palettes.
     pub fn named(name: ThemeName) -> Self {
         let palette_from = |base_hue: f64, s: f64, l: f64| -> Vec<Rgb> {
             (0..12)
@@ -269,7 +273,7 @@ impl Theme {
                 active: Rgb::new(0x6e, 0xaa, 0x49),
                 critical: Rgb::new(0xff, 0x88, 0x88),
                 palette: (0..12)
-                    .map(|i| hsl(78.0 + f64::from(i) * 23.0, 0.55, 0.62))
+                    .map(|i| hsl(f64::from(i).mul_add(23.0, 78.0), 0.55, 0.62))
                     .collect(),
                 font_family: "trebuchet ms, verdana, arial, sans-serif".into(),
                 font_size: 16.0,
@@ -301,10 +305,13 @@ impl Theme {
 
     /// Colours for a role.
     #[must_use]
+    #[allow(clippy::match_same_arms)] // One arm per role reads as a palette table.
     pub fn role(&self, role: Role) -> RoleColors {
         let c = |fill: Option<Rgb>, stroke: Rgb, text: Rgb| RoleColors { fill, stroke, text };
         match role {
-            Role::Node | Role::Actor => c(Some(self.primary), self.primary_border, self.primary_text),
+            Role::Node | Role::Actor => {
+                c(Some(self.primary), self.primary_border, self.primary_text)
+            }
             Role::Cluster => c(Some(self.cluster_fill), self.cluster_border, self.text),
             Role::Edge | Role::Lifeline | Role::Axis => c(None, self.line, self.text),
             Role::EdgeLabel => c(Some(self.edge_label_background), self.line, self.text),
@@ -314,7 +321,11 @@ impl Theme {
             Role::FrameLabel => c(Some(self.primary), self.primary_border, self.primary_text),
             Role::SequenceNumber => c(Some(self.line), self.line, self.background),
             Role::Title | Role::Text => c(None, self.text, self.text),
-            Role::MutedText => c(None, self.text.mix(self.background, 0.35), self.text.mix(self.background, 0.35)),
+            Role::MutedText => c(
+                None,
+                self.text.mix(self.background, 0.35),
+                self.text.mix(self.background, 0.35),
+            ),
             Role::Grid => c(None, self.grid, self.text),
             Role::Terminal => c(Some(self.line), self.line, self.background),
             Role::Series(i) => {
@@ -327,7 +338,10 @@ impl Theme {
             }
             Role::Task(state) => {
                 let (fill, stroke) = match state {
-                    TaskState::Normal => (self.primary_border.mix(self.background, 0.35), self.primary_border),
+                    TaskState::Normal => (
+                        self.primary_border.mix(self.background, 0.35),
+                        self.primary_border,
+                    ),
                     TaskState::Active => (self.active, self.primary_border),
                     TaskState::Done => (self.done, self.done.mix(self.text, 0.4)),
                     TaskState::Critical => (self.critical, self.critical.mix(self.text, 0.4)),

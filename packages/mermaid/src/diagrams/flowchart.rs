@@ -14,7 +14,7 @@ use crate::style::Style;
 use crate::text::{Label, label_from_raw, parse_label, unquote};
 
 /// A flowchart node.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FlowNode {
     /// Id.
     pub id: String,
@@ -37,7 +37,7 @@ pub struct FlowNode {
 }
 
 /// A flowchart edge.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FlowEdge {
     /// User id (`A e1@--> B`).
     pub id: Option<String>,
@@ -66,7 +66,7 @@ pub struct FlowEdge {
 }
 
 /// A subgraph.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Subgraph {
     /// Id.
     pub id: String,
@@ -84,7 +84,7 @@ pub struct Subgraph {
 }
 
 /// A parsed flowchart.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Flowchart {
     /// Direction.
     pub direction: Direction,
@@ -151,14 +151,19 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<Flowchart> {
     let word = parser.cursor.take_while(|c| !c.is_whitespace() && c != ';');
     if !word.is_empty() {
         parser.chart.direction = Direction::parse(word).ok_or_else(|| {
-            ParseError::new(parser.cursor.span_from(word_start), format!("unknown direction `{word}`"))
-                .with_help("use TB, TD, BT, LR or RL")
+            ParseError::new(
+                parser.cursor.span_from(word_start),
+                format!("unknown direction `{word}`"),
+            )
+            .with_help("use TB, TD, BT, LR or RL")
         })?;
     }
     parser.run()?;
     if let Some(&open) = parser.stack.last() {
-        return Err(ParseError::new(parser.chart.subgraphs[open].span, "subgraph is not closed")
-            .with_help("add `end` after the subgraph's statements"));
+        return Err(
+            ParseError::new(parser.chart.subgraphs[open].span, "subgraph is not closed")
+                .with_help("add `end` after the subgraph's statements"),
+        );
     }
     parser.finish();
     Ok(parser.chart)
@@ -196,15 +201,20 @@ impl Parser<'_> {
         line.trim().to_string()
     }
 
+    #[allow(clippy::too_many_lines)] // One branch per statement keyword.
     fn statement(&mut self) -> ParseResult<()> {
         let start = self.cursor.pos;
         let c = &mut self.cursor;
         if c.eat_keyword("subgraph") {
-            return self.subgraph(start);
+            self.subgraph(start);
+            return Ok(());
         }
         if c.eat_keyword("end") {
             if self.stack.pop().map(|s| self.closed.push(s)).is_none() {
-                return Err(ParseError::new(Span::new(start, start + 3), "`end` without an open subgraph"));
+                return Err(ParseError::new(
+                    Span::new(start, start + 3),
+                    "`end` without an open subgraph",
+                ));
             }
             return Ok(());
         }
@@ -213,7 +223,10 @@ impl Parser<'_> {
             let word_start = c.pos;
             let word = c.take_while(|ch| !ch.is_whitespace() && ch != ';');
             let direction = Direction::parse(word).ok_or_else(|| {
-                ParseError::new(Span::new(word_start, word_start + word.len().max(1)), format!("unknown direction `{word}`"))
+                ParseError::new(
+                    Span::new(word_start, word_start + word.len().max(1)),
+                    format!("unknown direction `{word}`"),
+                )
             })?;
             if let Some(&open) = self.stack.last() {
                 self.chart.subgraphs[open].direction = Some(direction);
@@ -224,15 +237,29 @@ impl Parser<'_> {
         }
         if c.eat_keyword("classDef") {
             let rest = self.rest_of_statement_raw();
-            let (names, style) = parse_class_def(&rest).ok_or_else(|| ParseError::new(Span::new(start, self.cursor.pos), "classDef needs a class name"))?;
+            let (names, style) = parse_class_def(&rest).ok_or_else(|| {
+                ParseError::new(
+                    Span::new(start, self.cursor.pos),
+                    "classDef needs a class name",
+                )
+            })?;
             for name in names {
-                self.chart.class_defs.entry(name).or_default().extend(&style);
+                self.chart
+                    .class_defs
+                    .entry(name)
+                    .or_default()
+                    .extend(&style);
             }
             return Ok(());
         }
         if c.eat_keyword("class") {
             let rest = self.rest_of_statement();
-            let (ids, classes) = parse_class_assign(&rest).ok_or_else(|| ParseError::new(Span::new(start, self.cursor.pos), "expected `class <ids> <className>`"))?;
+            let (ids, classes) = parse_class_assign(&rest).ok_or_else(|| {
+                ParseError::new(
+                    Span::new(start, self.cursor.pos),
+                    "expected `class <ids> <className>`",
+                )
+            })?;
             for id in ids {
                 if let Some(&edge) = self.edge_ids.get(&id) {
                     if classes.iter().any(|c| c == "animate") {
@@ -241,15 +268,22 @@ impl Parser<'_> {
                     continue;
                 }
                 let index = self.node_index(&id, Span::new(start, self.cursor.pos));
-                self.chart.nodes[index].classes.extend(classes.iter().cloned());
+                self.chart.nodes[index]
+                    .classes
+                    .extend(classes.iter().cloned());
             }
             return Ok(());
         }
         if c.eat_keyword("style") {
             let rest = self.rest_of_statement_raw();
-            let (id, style) = rest.split_once(char::is_whitespace).unwrap_or((rest.as_str(), ""));
+            let (id, style) = rest
+                .split_once(char::is_whitespace)
+                .unwrap_or((rest.as_str(), ""));
             if id.is_empty() {
-                return Err(ParseError::new(Span::new(start, self.cursor.pos), "expected `style <id> <styles>`"));
+                return Err(ParseError::new(
+                    Span::new(start, self.cursor.pos),
+                    "expected `style <id> <styles>`",
+                ));
             }
             let style = Style::parse(style.trim());
             if self.chart.subgraphs.iter().any(|s| s.id == id) && !self.index.contains_key(id) {
@@ -266,7 +300,12 @@ impl Parser<'_> {
         }
         if c.eat_keyword("click") {
             let rest = self.rest_of_statement_raw();
-            let click = parse_click(&rest).ok_or_else(|| ParseError::new(Span::new(start, self.cursor.pos), "expected `click <id> ...`"))?;
+            let click = parse_click(&rest).ok_or_else(|| {
+                ParseError::new(
+                    Span::new(start, self.cursor.pos),
+                    "expected `click <id> ...`",
+                )
+            })?;
             let index = self.node_index(&click.id, Span::new(start, self.cursor.pos));
             let node = &mut self.chart.nodes[index];
             if click.link.is_some() {
@@ -287,7 +326,11 @@ impl Parser<'_> {
 
     fn subgraph_styles_pending(&mut self, id: &str, style: &Style) {
         // Subgraph styles are kept as a pseudo class definition keyed by the id.
-        self.chart.class_defs.entry(format!("__subgraph_{id}")).or_default().extend(style);
+        self.chart
+            .class_defs
+            .entry(format!("__subgraph_{id}"))
+            .or_default()
+            .extend(style);
     }
 
     fn link_style(&mut self, rest: &str, start: usize) -> ParseResult<()> {
@@ -297,7 +340,9 @@ impl Parser<'_> {
         let mut curve = None;
         if remainder.first() == Some(&"interpolate") {
             curve = remainder.get(1).map(|name| match *name {
-                "linear" | "natural" | "monotoneX" | "monotoneY" | "cardinal" | "catmullRom" => CurveStyle::Linear,
+                "linear" | "natural" | "monotoneX" | "monotoneY" | "cardinal" | "catmullRom" => {
+                    CurveStyle::Linear
+                }
                 "step" | "stepBefore" | "stepAfter" => CurveStyle::Step,
                 _ => CurveStyle::Basis,
             });
@@ -313,12 +358,18 @@ impl Parser<'_> {
         }
         for target in targets.split(',') {
             let index: usize = target.trim().parse().map_err(|_| {
-                ParseError::new(Span::new(start, self.cursor.pos), format!("linkStyle index `{target}` is not a number"))
+                ParseError::new(
+                    Span::new(start, self.cursor.pos),
+                    format!("linkStyle index `{target}` is not a number"),
+                )
             })?;
             let Some(edge) = self.chart.edges.get_mut(index) else {
                 return Err(ParseError::new(
                     Span::new(start, self.cursor.pos),
-                    format!("linkStyle index {index} is out of range (there are {} links)", self.chart.edges.len()),
+                    format!(
+                        "linkStyle index {index} is out of range (there are {} links)",
+                        self.chart.edges.len()
+                    ),
                 ));
             };
             edge.style.extend(&style);
@@ -329,21 +380,26 @@ impl Parser<'_> {
         Ok(())
     }
 
-    fn subgraph(&mut self, start: usize) -> ParseResult<()> {
+    fn subgraph(&mut self, start: usize) {
         self.cursor.skip_spaces();
-        let header = self.cursor.take_while(|c| c != '\n' && c != ';').trim().to_string();
+        let header = self
+            .cursor
+            .take_while(|c| c != '\n' && c != ';')
+            .trim()
+            .to_string();
         let span = Span::new(start, self.cursor.pos);
         let auto_id = format!("subGraph{}", self.chart.subgraphs.len());
         let (id, title) = if let Some(open) = header.find('[') {
             let id = header[..open].trim().to_string();
             let inner = header[open + 1..].trim_end().trim_end_matches(']');
-            (if id.is_empty() { auto_id } else { id }, label_from_raw(inner))
+            (
+                if id.is_empty() { auto_id } else { id },
+                label_from_raw(inner),
+            )
         } else if header.starts_with('"') {
             (auto_id, label_from_raw(&header))
         } else if header.is_empty() {
             (auto_id, Label::default())
-        } else if header.contains(char::is_whitespace) {
-            (header.clone(), parse_label(&header, false))
         } else {
             (header.clone(), parse_label(&header, false))
         };
@@ -361,7 +417,6 @@ impl Parser<'_> {
             mentioned: Vec::new(),
         });
         self.stack.push(self.chart.subgraphs.len() - 1);
-        Ok(())
     }
 
     fn node_index(&mut self, id: &str, span: Span) -> usize {
@@ -456,7 +511,9 @@ impl Parser<'_> {
                 Some(c) if is_id_char(c) => {
                     self.cursor.bump();
                 }
-                Some('-' | '.') if self.cursor.pos > start && self.cursor.peek2().is_some_and(is_id_char) => {
+                Some('-' | '.')
+                    if self.cursor.pos > start && self.cursor.peek2().is_some_and(is_id_char) =>
+                {
                     // `a-b` is an id; `a-.->b` and `a-->b` are edges.
                     let after = self.cursor.peek2();
                     if self.cursor.peek() == Some('.') && after.is_some_and(|c| c == '-') {
@@ -475,7 +532,10 @@ impl Parser<'_> {
         let start = self.cursor.pos;
         let id = self.take_id();
         if id.is_empty() {
-            return Err(self.cursor.error("expected a node id").with_help("node ids are letters, digits and underscores"));
+            return Err(self
+                .cursor
+                .error("expected a node id")
+                .with_help("node ids are letters, digits and underscores"));
         }
         let span = Span::new(start, self.cursor.pos);
         // Edge metadata: `e1@{ animate: true }` for a known edge id.
@@ -520,10 +580,11 @@ impl Parser<'_> {
                         })?;
                     }
                     "label" => node.label = parse_label(&value, value.contains('\n')),
-                    "icon" | "img" => {
-                        if node.label.to_plain() == node.id {
-                            node.label = Label::plain(&format!("[{}]", value.rsplit(['/', ':']).next().unwrap_or(&value)));
-                        }
+                    "icon" | "img" if node.label.to_plain() == node.id => {
+                        node.label = Label::plain(&format!(
+                            "[{}]",
+                            value.rsplit(['/', ':']).next().unwrap_or(&value)
+                        ));
                     }
                     _ => {}
                 }
@@ -546,7 +607,10 @@ impl Parser<'_> {
         let mut quote = false;
         loop {
             let Some(ch) = self.cursor.bump() else {
-                return Err(ParseError::new(Span::new(start, start + 2), "`@{` is not closed").with_help("close the metadata with }"));
+                return Err(
+                    ParseError::new(Span::new(start, start + 2), "`@{` is not closed")
+                        .with_help("close the metadata with }"),
+                );
             };
             match ch {
                 '"' => {
@@ -589,8 +653,17 @@ impl Parser<'_> {
             ("(", &[(")", NodeShape::RoundRect)]),
             ("[[", &[("]]", NodeShape::Subroutine)]),
             ("[(", &[(")]", NodeShape::Cylinder)]),
-            ("[/", &[("/]", NodeShape::LeanRight), ("\\]", NodeShape::Trapezoid)]),
-            ("[\\", &[("\\]", NodeShape::LeanLeft), ("/]", NodeShape::TrapezoidTop)]),
+            (
+                "[/",
+                &[("/]", NodeShape::LeanRight), ("\\]", NodeShape::Trapezoid)],
+            ),
+            (
+                "[\\",
+                &[
+                    ("\\]", NodeShape::LeanLeft),
+                    ("/]", NodeShape::TrapezoidTop),
+                ],
+            ),
             ("[", &[("]", NodeShape::Rect)]),
             ("{{", &[("}}", NodeShape::Hexagon)]),
             ("{", &[("}", NodeShape::Diamond)]),
@@ -609,9 +682,15 @@ impl Parser<'_> {
             let (text_end, raw) = if rest[leading..].starts_with('"') {
                 let quoted_start = leading + 1;
                 let Some(close) = rest[quoted_start..].find('"') else {
-                    return Err(ParseError::new(Span::new(text_start + leading, text_start + leading + 1), "unterminated string"));
+                    return Err(ParseError::new(
+                        Span::new(text_start + leading, text_start + leading + 1),
+                        "unterminated string",
+                    ));
                 };
-                (quoted_start + close + 1, &rest[leading..quoted_start + close + 1])
+                (
+                    quoted_start + close + 1,
+                    &rest[leading..=(quoted_start + close)],
+                )
             } else {
                 (0, "")
             };
@@ -626,16 +705,26 @@ impl Parser<'_> {
                 }
             }
             let Some((at, close, shape)) = best else {
-                let expected = closers.iter().map(|(c, _)| format!("`{c}`")).collect::<Vec<_>>().join(" or ");
-                return Err(ParseError::new(Span::new(start, start + open.len()), format!("node shape `{open}` is not closed"))
-                    .with_help(format!("close it with {expected}")));
+                let expected = closers
+                    .iter()
+                    .map(|(c, _)| format!("`{c}`"))
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                return Err(ParseError::new(
+                    Span::new(start, start + open.len()),
+                    format!("node shape `{open}` is not closed"),
+                )
+                .with_help(format!("close it with {expected}")));
             };
             let raw = if raw.is_empty() {
                 rest[..at].to_string()
             } else {
                 let tail = rest[text_end..at].trim();
                 if !tail.is_empty() {
-                    return Err(ParseError::new(Span::new(text_start + text_end, text_start + at), "unexpected text after quoted label"));
+                    return Err(ParseError::new(
+                        Span::new(text_start + text_end, text_start + at),
+                        "unexpected text after quoted label",
+                    ));
                 }
                 raw.to_string()
             };
@@ -655,7 +744,10 @@ impl Parser<'_> {
         let mut id = None;
         let id_start = self.cursor.pos;
         let word = self.cursor.take_while(is_id_char);
-        if !word.is_empty() && self.cursor.peek() == Some('@') && matches!(self.cursor.peek2(), Some('-' | '=' | '.' | '~' | '<')) {
+        if !word.is_empty()
+            && self.cursor.peek() == Some('@')
+            && matches!(self.cursor.peek2(), Some('-' | '=' | '.' | '~' | '<'))
+        {
             self.cursor.bump();
             id = Some(word.to_string());
         } else {
@@ -668,8 +760,17 @@ impl Parser<'_> {
         if rest.starts_with('<') && matches!(next, Some('-' | '=' | '.')) {
             start = Marker::Arrow;
             self.cursor.bump();
-        } else if had_space && (rest.starts_with('o') || rest.starts_with('x')) && (rest[1..].starts_with("--") || rest[1..].starts_with("==") || rest[1..].starts_with("-.")) {
-            start = if rest.starts_with('o') { Marker::Circle } else { Marker::Cross };
+        } else if had_space
+            && (rest.starts_with('o') || rest.starts_with('x'))
+            && (rest[1..].starts_with("--")
+                || rest[1..].starts_with("==")
+                || rest[1..].starts_with("-."))
+        {
+            start = if rest.starts_with('o') {
+                Marker::Circle
+            } else {
+                Marker::Cross
+            };
             self.cursor.bump();
         }
         let body_start = self.cursor.pos;
@@ -687,7 +788,10 @@ impl Parser<'_> {
                         let (text, dots, end) = self.text_form(".-", '.')?;
                         (LineKind::Dotted, dots, end, Some(text))
                     } else {
-                        return Err(self.cursor.error("malformed dotted link").with_help("dotted links look like -.-> or -. text .->"));
+                        return Err(self
+                            .cursor
+                            .error("malformed dotted link")
+                            .with_help("dotted links look like -.-> or -. text .->"));
                     }
                 } else if dashes >= 2 {
                     let end = self.end_marker();
@@ -698,7 +802,10 @@ impl Parser<'_> {
                             let (text, length, end) = self.text_form("--", '-')?;
                             (LineKind::Solid, length, end, Some(text))
                         } else {
-                            return Err(self.cursor.error("incomplete link `--`").with_help("use --> for an arrow or --- for a line"));
+                            return Err(self
+                                .cursor
+                                .error("incomplete link `--`")
+                                .with_help("use --> for an arrow or --- for a line"));
                         }
                     } else {
                         (LineKind::Solid, dashes - 2, Marker::None, None)
@@ -722,7 +829,10 @@ impl Parser<'_> {
                         let (text, length, end) = self.text_form("==", '=')?;
                         (LineKind::Thick, length, end, Some(text))
                     } else {
-                        return Err(self.cursor.error("incomplete link `==`").with_help("use ==> for a thick arrow or === for a thick line"));
+                        return Err(self
+                            .cursor
+                            .error("incomplete link `==`")
+                            .with_help("use ==> for a thick arrow or === for a thick line"));
                     }
                 } else {
                     (LineKind::Thick, count - 2, Marker::None, None)
@@ -737,7 +847,10 @@ impl Parser<'_> {
             }
             _ => {
                 if start != Marker::None || id.is_some() {
-                    return Err(ParseError::new(Span::new(op_start, body_start + 1), "expected a link such as --> after the link start"));
+                    return Err(ParseError::new(
+                        Span::new(op_start, body_start + 1),
+                        "expected a link such as --> after the link start",
+                    ));
                 }
                 self.cursor.pos = save;
                 return Ok(None);
@@ -750,7 +863,11 @@ impl Parser<'_> {
             self.cursor.bump();
             let text = self.cursor.take_while(|c| c != '|' && c != '\n');
             if !self.cursor.eat("|") {
-                return Err(ParseError::new(Span::new(pipe_start, pipe_start + 1), "link label is not closed").with_help("close the label with |"));
+                return Err(ParseError::new(
+                    Span::new(pipe_start, pipe_start + 1),
+                    "link label is not closed",
+                )
+                .with_help("close the label with |"));
             }
             label = Some(label_from_raw(text.trim()));
         }
@@ -794,22 +911,30 @@ impl Parser<'_> {
         let line_end = rest.find('\n').unwrap_or(rest.len());
         let line = &rest[..line_end];
         let Some(found) = line.find(closer) else {
-            return Err(ParseError::new(Span::new(start, start + line_end.max(1)), format!("link text is not closed with `{closer}...`"))
-                .with_help("write links with text as A -- text --> B"));
+            return Err(ParseError::new(
+                Span::new(start, start + line_end.max(1)),
+                format!("link text is not closed with `{closer}...`"),
+            )
+            .with_help("write links with text as A -- text --> B"));
         };
         let text = line[..found].trim();
         self.cursor.pos = start + found;
-        let length;
-        if fill == '.' {
+        let length = if fill == '.' {
             let dots = self.cursor.take_while(|c| c == '.').len();
             self.cursor.eat("-");
-            length = dots;
+            dots
         } else {
-            let count = self.cursor.take_while(|c| c == fill).len();
-            length = count.saturating_sub(1);
-        }
+            self.cursor
+                .take_while(|c| c == fill)
+                .len()
+                .saturating_sub(1)
+        };
         let end = self.end_marker();
-        let length = if end == Marker::None && fill != '.' { length.saturating_sub(1).max(1) } else { length.max(1) };
+        let length = if end == Marker::None && fill != '.' {
+            length.saturating_sub(1).max(1)
+        } else {
+            length.max(1)
+        };
         Ok((label_from_raw(text), length, end))
     }
 
@@ -821,10 +946,16 @@ impl Parser<'_> {
             let mentioned = self.chart.subgraphs[index].mentioned.clone();
             let mut members = Vec::new();
             for id in mentioned {
-                if subgraph_ids.contains(&id) && !self.index.get(&id).is_some_and(|&n| self.chart.nodes[n].explicit) {
+                if subgraph_ids.contains(&id)
+                    && !self
+                        .index
+                        .get(&id)
+                        .is_some_and(|&n| self.chart.nodes[n].explicit)
+                {
                     continue;
                 }
-                if let std::collections::btree_map::Entry::Vacant(entry) = claimed.entry(id.clone()) {
+                if let std::collections::btree_map::Entry::Vacant(entry) = claimed.entry(id.clone())
+                {
                     entry.insert(index);
                     members.push(id);
                 }
@@ -837,9 +968,16 @@ impl Parser<'_> {
             .subgraphs
             .iter()
             .map(|s| s.id.clone())
-            .filter(|id| !self.index.get(id).is_some_and(|&n| self.chart.nodes[n].explicit))
+            .filter(|id| {
+                !self
+                    .index
+                    .get(id)
+                    .is_some_and(|&n| self.chart.nodes[n].explicit)
+            })
             .collect();
-        self.chart.nodes.retain(|n| n.explicit || !cluster_ids.contains(&n.id));
+        self.chart
+            .nodes
+            .retain(|n| n.explicit || !cluster_ids.contains(&n.id));
         for subgraph in &mut self.chart.subgraphs {
             subgraph.mentioned.clear();
         }
@@ -860,7 +998,12 @@ pub fn to_graph(chart: &Flowchart, config: &Config) -> GraphSpec {
         curve: chart.default_curve.unwrap_or(config.curve),
         ..GraphSpec::default()
     };
-    let subgraph_index: BTreeMap<&str, usize> = chart.subgraphs.iter().enumerate().map(|(i, s)| (s.id.as_str(), i)).collect();
+    let subgraph_index: BTreeMap<&str, usize> = chart
+        .subgraphs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.id.as_str(), i))
+        .collect();
     for (i, subgraph) in chart.subgraphs.iter().enumerate() {
         let parent = chart
             .subgraphs
@@ -884,7 +1027,10 @@ pub fn to_graph(chart: &Flowchart, config: &Config) -> GraphSpec {
     }
     let mut node_index: BTreeMap<&str, usize> = BTreeMap::new();
     for node in &chart.nodes {
-        let cluster = chart.subgraphs.iter().position(|s| s.nodes.contains(&node.id));
+        let cluster = chart
+            .subgraphs
+            .iter()
+            .position(|s| s.nodes.contains(&node.id));
         node_index.insert(node.id.as_str(), spec.nodes.len());
         spec.nodes.push(GraphNode {
             id: node.id.clone(),
@@ -912,8 +1058,13 @@ pub fn to_graph(chart: &Flowchart, config: &Config) -> GraphSpec {
         let (Some(from), Some(to)) = (endpoint(&edge.from), endpoint(&edge.to)) else {
             continue;
         };
-        let count = counts.entry((edge.from.clone(), edge.to.clone())).or_insert(0);
-        let id = edge.id.clone().unwrap_or_else(|| format!("L_{}_{}_{}", edge.from, edge.to, count));
+        let count = counts
+            .entry((edge.from.clone(), edge.to.clone()))
+            .or_insert(0);
+        let id = edge
+            .id
+            .clone()
+            .unwrap_or_else(|| format!("L_{}_{}_{}", edge.from, edge.to, count));
         *count += 1;
         let mut style = chart.default_link_style.clone();
         style.extend(&edge.style);
@@ -937,13 +1088,17 @@ pub fn to_graph(chart: &Flowchart, config: &Config) -> GraphSpec {
 
 /// Lay out a flowchart.
 #[must_use]
-pub fn layout(chart: &Flowchart, config: &Config, metrics: &crate::layout::Metrics<'_>) -> crate::scene::Scene {
+pub fn layout(
+    chart: &Flowchart,
+    config: &Config,
+    metrics: &crate::layout::Metrics<'_>,
+) -> crate::scene::Scene {
     crate::layout::graph::layout_graph(&to_graph(chart, config), metrics)
 }
 
 /// Number of laid-out elements, for resource limits.
 #[must_use]
-pub fn element_count(chart: &Flowchart) -> usize {
+pub const fn element_count(chart: &Flowchart) -> usize {
     chart.nodes.len() + chart.edges.len() + chart.subgraphs.len()
 }
 
@@ -958,13 +1113,19 @@ mod tests {
 
     #[test]
     fn shapes_and_edges() {
-        let c = chart("flowchart LR\n  A[Start] --> B{Is it?}\n  B -->|Yes| C(Rounded)\n  B -- No --> D([Stadium])\n  C -.-> E[(DB)] ==> F((Circle))\n  A <--> G & H\n  I o--o J\n  K ---> L\n  M ~~~ N");
+        let c = chart(
+            "flowchart LR\n  A[Start] --> B{Is it?}\n  B -->|Yes| C(Rounded)\n  B -- No --> D([Stadium])\n  C -.-> E[(DB)] ==> F((Circle))\n  A <--> G & H\n  I o--o J\n  K ---> L\n  M ~~~ N",
+        );
         assert_eq!(c.direction, Direction::LeftRight);
         assert_eq!(c.node("B").unwrap().shape, NodeShape::Diamond);
         assert_eq!(c.node("D").unwrap().shape, NodeShape::Stadium);
         assert_eq!(c.node("E").unwrap().shape, NodeShape::Cylinder);
         assert_eq!(c.node("F").unwrap().shape, NodeShape::Circle);
-        let labels: Vec<String> = c.edges.iter().filter_map(|e| e.label.as_ref().map(Label::to_plain)).collect();
+        let labels: Vec<String> = c
+            .edges
+            .iter()
+            .filter_map(|e| e.label.as_ref().map(Label::to_plain))
+            .collect();
         assert_eq!(labels, vec!["Yes", "No"]);
         assert_eq!(c.edges[3].line, LineKind::Dotted);
         assert_eq!(c.edges[4].line, LineKind::Thick);
@@ -978,7 +1139,9 @@ mod tests {
 
     #[test]
     fn subgraphs_and_styles() {
-        let c = chart("flowchart TB\n  c1-->a2\n  subgraph one [The One]\n    direction LR\n    a1-->a2\n  end\n  subgraph two\n    b1-->b2\n  end\n  one --> two\n  classDef green fill:#9f6\n  class a1 green\n  style b1 fill:#f9f\n  linkStyle 0 stroke:red\n  click a1 \"https://x.io\" \"tip\"");
+        let c = chart(
+            "flowchart TB\n  c1-->a2\n  subgraph one [The One]\n    direction LR\n    a1-->a2\n  end\n  subgraph two\n    b1-->b2\n  end\n  one --> two\n  classDef green fill:#9f6\n  class a1 green\n  style b1 fill:#f9f\n  linkStyle 0 stroke:red\n  click a1 \"https://x.io\" \"tip\"",
+        );
         assert_eq!(c.subgraphs.len(), 2);
         assert_eq!(c.subgraphs[0].title.to_plain(), "The One");
         assert_eq!(c.subgraphs[0].direction, Some(Direction::LeftRight));
@@ -991,7 +1154,9 @@ mod tests {
 
     #[test]
     fn v11_shapes_and_edge_ids() {
-        let c = chart("flowchart TD\n  A@{ shape: cyl, label: \"Disk\" } e1@--> B@{ shape: hex }\n  e1@{ animate: true }");
+        let c = chart(
+            "flowchart TD\n  A@{ shape: cyl, label: \"Disk\" } e1@--> B@{ shape: hex }\n  e1@{ animate: true }",
+        );
         assert_eq!(c.node("A").unwrap().shape, NodeShape::Cylinder);
         assert_eq!(c.node("A").unwrap().label.to_plain(), "Disk");
         assert_eq!(c.node("B").unwrap().shape, NodeShape::Hexagon);
@@ -1001,7 +1166,9 @@ mod tests {
 
     #[test]
     fn errors_point_at_the_problem() {
-        let error = parse(&preprocess("flowchart TD\n  A --> B[oops\n").unwrap()).unwrap_err().locate("flowchart TD\n  A --> B[oops\n");
+        let error = parse(&preprocess("flowchart TD\n  A --> B[oops\n").unwrap())
+            .unwrap_err()
+            .locate("flowchart TD\n  A --> B[oops\n");
         assert_eq!(error.line, 2);
         assert!(error.message.contains("not closed"), "{}", error.message);
         let error = parse(&preprocess("flowchart TD\n  subgraph x\n  A\n").unwrap()).unwrap_err();

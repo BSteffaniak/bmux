@@ -9,12 +9,10 @@ use std::fmt::Write as _;
 
 use super::theme::Theme;
 use crate::config::CurveStyle;
-use crate::geometry::{
-    PI, basis_path, cosine, distance, fmt, linear_path, sine, step_path,
-};
+use crate::geometry::{PI, basis_path, cosine, distance, fmt, linear_path, sine, step_path};
 use crate::scene::{
-    Anchor, ClusterItem, EdgeItem, Item, LineKind, Marker, NodeItem, NodeShape, Point,
-    PlacedLabel, Rect, Role, Scene, TextItem,
+    Anchor, ClusterItem, EdgeItem, Item, LineKind, Marker, NodeItem, NodeShape, PlacedLabel, Point,
+    Rect, Role, Scene, TextItem,
 };
 use crate::style::{Rgb, Style};
 use crate::text::Label;
@@ -88,6 +86,7 @@ struct Writer<'a> {
 
 /// Render a pixel-unit scene to SVG.
 #[must_use]
+#[allow(clippy::too_many_lines)] // One arm per scene item kind.
 pub fn render_svg(scene: &Scene, theme: &Theme, options: &SvgOptions) -> String {
     let width = scene.width.max(1.0);
     let height = scene.height.max(1.0);
@@ -170,7 +169,14 @@ pub fn render_svg(scene: &Scene, theme: &Theme, options: &SvgOptions) -> String 
                     fmt(line.to.x),
                     fmt(line.to.y),
                     pick(&line.style, "stroke", Some(colors.stroke)),
-                    stroke_width(&line.style, if line.line == LineKind::Thick { 3.0 } else { 1.0 }),
+                    stroke_width(
+                        &line.style,
+                        if line.line == LineKind::Thick {
+                            3.0
+                        } else {
+                            1.0
+                        }
+                    ),
                     dash(line.line, &line.style),
                 );
             }
@@ -212,7 +218,14 @@ pub fn render_svg(scene: &Scene, theme: &Theme, options: &SvgOptions) -> String 
                     stroke_width(&circle.style, 1.0),
                 );
                 if let Some(label) = &circle.label {
-                    w.label(label, circle.center, Anchor::Middle, colors.text, 1.0, false);
+                    w.label(
+                        label,
+                        circle.center,
+                        Anchor::Middle,
+                        colors.text,
+                        1.0,
+                        false,
+                    );
                 }
             }
             Item::Wedge(wedge) => {
@@ -220,7 +233,7 @@ pub fn render_svg(scene: &Scene, theme: &Theme, options: &SvgOptions) -> String 
                 let fill = colors.fill.unwrap_or(colors.stroke).hex();
                 let sweep = (wedge.end - wedge.start).abs();
                 let (cx, cy, r) = (wedge.center.x, wedge.center.y, wedge.radius);
-                if sweep >= 2.0 * PI - 1e-9 {
+                if sweep >= 2.0f64.mul_add(PI, -1e-9) {
                     let _ = write!(
                         w.out,
                         r#"<circle class="pie-slice" cx="{}" cy="{}" r="{}" fill="{fill}" stroke="{}" stroke-width="2"/>"#,
@@ -230,7 +243,9 @@ pub fn render_svg(scene: &Scene, theme: &Theme, options: &SvgOptions) -> String 
                         theme.background.hex()
                     );
                 } else {
-                    let at = |angle: f64| Point::new(cx + r * sine(angle), cy - r * cosine(angle));
+                    let at = |angle: f64| {
+                        Point::new(r.mul_add(sine(angle), cx), r.mul_add(-cosine(angle), cy))
+                    };
                     let a = at(wedge.start);
                     let b = at(wedge.end);
                     let _ = write!(
@@ -258,7 +273,7 @@ pub fn render_svg(scene: &Scene, theme: &Theme, options: &SvgOptions) -> String 
 fn pick(style: &Style, key: &str, fallback: Option<Rgb>) -> String {
     style.get(key).map_or_else(
         || fallback.map_or_else(|| "none".to_string(), Rgb::hex),
-        |value| escape(value),
+        escape,
     )
 }
 
@@ -307,7 +322,15 @@ const fn role_class(role: Role) -> &'static str {
 }
 
 impl Writer<'_> {
-    fn label(&mut self, label: &Label, center: Point, anchor: Anchor, color: Rgb, scale: f64, bold: bool) {
+    fn label(
+        &mut self,
+        label: &Label,
+        center: Point,
+        anchor: Anchor,
+        color: Rgb,
+        scale: f64,
+        bold: bool,
+    ) {
         let line_height = self.line_height * scale;
         #[allow(clippy::cast_precision_loss)] // Line counts are small.
         let count = label.lines.len().max(1) as f64;
@@ -328,7 +351,8 @@ impl Writer<'_> {
                 continue;
             }
             #[allow(clippy::cast_precision_loss)] // Line counts are small.
-            let baseline = (index as f64 + 0.5).mul_add(line_height, top) + self.theme.font_size * scale * 0.35;
+            let baseline = (self.theme.font_size * scale)
+                .mul_add(0.35, (index as f64 + 0.5).mul_add(line_height, top));
             let _ = write!(
                 self.out,
                 r#"<text x="{}" y="{}" text-anchor="{anchor_attr}" fill="{}"{size_attr}{weight}>"#,
@@ -374,7 +398,10 @@ impl Writer<'_> {
             dash(LineKind::Solid, &cluster.style),
         );
         let color = cluster.style.color().unwrap_or(colors.text);
-        let center = Point::new(r.x + r.width / 2.0, r.y + cluster.title_height.max(self.line_height) / 2.0 + 4.0);
+        let center = Point::new(
+            r.x + r.width / 2.0,
+            r.y + cluster.title_height.max(self.line_height) / 2.0 + 4.0,
+        );
         self.label(&cluster.label, center, Anchor::Middle, color, 1.0, false);
         self.out.push_str("</g>");
     }
@@ -389,8 +416,16 @@ impl Writer<'_> {
         if let Some(link) = link {
             let _ = write!(self.out, r#"<a href="{}">"#, escape(link));
         }
-        let classes: String = node.classes.iter().map(|c| format!(" {}", escape(c))).collect();
-        let _ = write!(self.out, r#"<g class="node{classes}" id="{}">"#, escape(&node.id));
+        let classes: String = node.classes.iter().fold(String::new(), |mut acc, c| {
+            acc.push(' ');
+            acc.push_str(&escape(c));
+            acc
+        });
+        let _ = write!(
+            self.out,
+            r#"<g class="node{classes}" id="{}">"#,
+            escape(&node.id)
+        );
         if let Some(tooltip) = &node.tooltip {
             let _ = write!(self.out, "<title>{}</title>", escape(tooltip));
         }
@@ -400,7 +435,7 @@ impl Writer<'_> {
             NodeShape::BraceLeft | NodeShape::BraceRight | NodeShape::Braces | NodeShape::Text => {
                 "none".to_string()
             }
-            _ => fill.clone(),
+            _ => fill,
         };
         if !main.is_empty() {
             let _ = write!(
@@ -427,7 +462,10 @@ impl Writer<'_> {
             NodeShape::FlippedTriangle => center.y -= node.rect.height / 6.0,
             _ => {}
         }
-        let bold = node.style.get("font-weight").is_some_and(|w| w == "bold" || w.parse::<u32>().is_ok_and(|v| v >= 600));
+        let bold = node
+            .style
+            .get("font-weight")
+            .is_some_and(|w| w == "bold" || w.parse::<u32>().is_ok_and(|v| v >= 600));
         self.label(&node.label, center, Anchor::Middle, color, 1.0, bold);
         self.out.push_str("</g>");
         if link.is_some() {
@@ -440,7 +478,11 @@ impl Writer<'_> {
             return;
         }
         let colors = self.theme.role(edge.role);
-        let line_color = if matches!(edge.role, Role::Series(_)) { colors.fill.or(Some(colors.stroke)) } else { Some(colors.stroke) };
+        let line_color = if matches!(edge.role, Role::Series(_)) {
+            colors.fill.or(Some(colors.stroke))
+        } else {
+            Some(colors.stroke)
+        };
         let stroke = pick(&edge.style, "stroke", line_color);
         let thick = edge.line == LineKind::Thick;
         let base_width = if thick { 3.5 } else { 1.5 };
@@ -450,10 +492,18 @@ impl Writer<'_> {
         if edge.line != LineKind::Invisible {
             let scale = if thick { 1.3 } else { 1.0 };
             let n = points.len();
-            let (end, head) = marker_svg(edge.end, points[n - 2], points[n - 1], &stroke, self.theme, scale);
+            let (end, head) = marker_svg(
+                edge.end,
+                points[n - 2],
+                points[n - 1],
+                &stroke,
+                self.theme,
+                scale,
+            );
             points[n - 1] = end;
             heads.push_str(&head);
-            let (start, head) = marker_svg(edge.start, points[1], points[0], &stroke, self.theme, scale);
+            let (start, head) =
+                marker_svg(edge.start, points[1], points[0], &stroke, self.theme, scale);
             points[0] = start;
             heads.push_str(&head);
             let d = match edge.curve {
@@ -468,7 +518,10 @@ impl Writer<'_> {
                 dash(edge.line, &edge.style),
             );
         }
-        for label in [&edge.label, &edge.start_label, &edge.end_label].into_iter().flatten() {
+        for label in [&edge.label, &edge.start_label, &edge.end_label]
+            .into_iter()
+            .flatten()
+        {
             self.edge_label(label, edge.role, &edge.style);
         }
     }
@@ -493,7 +546,14 @@ impl Writer<'_> {
             fmt(rect.height)
         );
         let color = style.color().unwrap_or(colors.text);
-        self.label(&placed.label, placed.center, Anchor::Middle, color, 1.0, false);
+        self.label(
+            &placed.label,
+            placed.center,
+            Anchor::Middle,
+            color,
+            1.0,
+            false,
+        );
         self.out.push_str("</g>");
     }
 
@@ -501,20 +561,40 @@ impl Writer<'_> {
         let colors = self.theme.role(text.role);
         let color = text.style.color().unwrap_or(colors.text);
         let scale = if text.scale > 0.0 { text.scale } else { 1.0 };
-        self.label(&text.label, text.pos, text.anchor, color, scale, text.bold || text.role == Role::Title);
+        self.label(
+            &text.label,
+            text.pos,
+            text.anchor,
+            color,
+            scale,
+            text.bold || text.role == Role::Title,
+        );
     }
 }
 
 /// Draw an end marker pointing from `from` to `tip`. Returns the shortened line end and the
 /// marker markup.
-fn marker_svg(marker: Marker, from: Point, tip: Point, stroke: &str, theme: &Theme, scale: f64) -> (Point, String) {
+#[allow(clippy::too_many_lines)] // One arm per marker.
+fn marker_svg(
+    marker: Marker,
+    from: Point,
+    tip: Point,
+    stroke: &str,
+    theme: &Theme,
+    scale: f64,
+) -> (Point, String) {
     let len = distance(from, tip);
     if marker == Marker::None || len < 1e-6 {
         return (tip, String::new());
     }
     let d = Point::new((tip.x - from.x) / len, (tip.y - from.y) / len);
     let n = Point::new(-d.y, d.x);
-    let at = |along: f64, across: f64| Point::new(tip.x - d.x * along + n.x * across, tip.y - d.y * along + n.y * across);
+    let at = |along: f64, across: f64| {
+        Point::new(
+            n.x.mul_add(across, d.x.mul_add(-along, tip.x)),
+            n.y.mul_add(across, d.y.mul_add(-along, tip.y)),
+        )
+    };
     let poly = |points: &[Point], fill: &str| {
         let mut path = linear_path(points);
         path.push('Z');
@@ -539,8 +619,17 @@ fn marker_svg(marker: Marker, from: Point, tip: Point, stroke: &str, theme: &The
     let s = scale;
     match marker {
         Marker::None => (tip, String::new()),
-        Marker::Arrow => (at(9.0 * s, 0.0), poly(&[tip, at(10.0 * s, 4.5 * s), at(10.0 * s, -4.5 * s)], stroke)),
-        Marker::OpenArrow => (tip, lines(&[(at(10.0 * s, 5.0 * s), tip), (tip, at(10.0 * s, -5.0 * s))])),
+        Marker::Arrow => (
+            at(9.0 * s, 0.0),
+            poly(
+                &[tip, at(10.0 * s, 4.5 * s), at(10.0 * s, -4.5 * s)],
+                stroke,
+            ),
+        ),
+        Marker::OpenArrow => (
+            tip,
+            lines(&[(at(10.0 * s, 5.0 * s), tip), (tip, at(10.0 * s, -5.0 * s))]),
+        ),
         Marker::HalfArrowTop => (tip, lines(&[(at(10.0 * s, 5.0 * s), tip)])),
         Marker::HalfArrowBottom => (tip, lines(&[(at(10.0 * s, -5.0 * s), tip)])),
         Marker::Circle => (at(9.0 * s, 0.0), circle(at(4.5 * s, 0.0), 4.0 * s, stroke)),
@@ -551,11 +640,26 @@ fn marker_svg(marker: Marker, from: Point, tip: Point, stroke: &str, theme: &The
                 (at(1.0 * s, -4.0 * s), at(9.0 * s, 4.0 * s)),
             ]),
         ),
-        Marker::Triangle => (at(16.0, 0.0), poly(&[tip, at(16.0, 8.0), at(16.0, -8.0)], &bg)),
-        Marker::Diamond => (at(18.0, 0.0), poly(&[tip, at(9.0, 6.0), at(18.0, 0.0), at(9.0, -6.0)], stroke)),
-        Marker::DiamondOpen => (at(18.0, 0.0), poly(&[tip, at(9.0, 6.0), at(18.0, 0.0), at(9.0, -6.0)], &bg)),
+        Marker::Triangle => (
+            at(16.0, 0.0),
+            poly(&[tip, at(16.0, 8.0), at(16.0, -8.0)], &bg),
+        ),
+        Marker::Diamond => (
+            at(18.0, 0.0),
+            poly(&[tip, at(9.0, 6.0), at(18.0, 0.0), at(9.0, -6.0)], stroke),
+        ),
+        Marker::DiamondOpen => (
+            at(18.0, 0.0),
+            poly(&[tip, at(9.0, 6.0), at(18.0, 0.0), at(9.0, -6.0)], &bg),
+        ),
         Marker::Lollipop => (at(12.0, 0.0), circle(at(6.0, 0.0), 6.0, &bg)),
-        Marker::ExactlyOne => (tip, lines(&[(at(8.0, 7.0), at(8.0, -7.0)), (at(14.0, 7.0), at(14.0, -7.0))])),
+        Marker::ExactlyOne => (
+            tip,
+            lines(&[
+                (at(8.0, 7.0), at(8.0, -7.0)),
+                (at(14.0, 7.0), at(14.0, -7.0)),
+            ]),
+        ),
         Marker::ZeroOrOne => (
             at(24.0, 0.0),
             format!(
@@ -577,7 +681,11 @@ fn marker_svg(marker: Marker, from: Point, tip: Point, stroke: &str, theme: &The
             at(28.0, 0.0),
             format!(
                 "{}{}",
-                lines(&[(at(14.0, 0.0), at(0.0, 8.0)), (at(14.0, 0.0), at(0.0, -8.0)), (tip, at(18.0, 0.0))]),
+                lines(&[
+                    (at(14.0, 0.0), at(0.0, 8.0)),
+                    (at(14.0, 0.0), at(0.0, -8.0)),
+                    (tip, at(18.0, 0.0))
+                ]),
                 circle(at(23.0, 0.0), 5.0, &bg)
             ),
         ),
@@ -590,7 +698,11 @@ fn cylinder_ry(r: Rect) -> f64 {
 
 /// SVG path data for a node outline: (outline, extra stroked lines, extra filled shapes).
 #[must_use]
-#[allow(clippy::too_many_lines)] // One arm per shape.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::match_same_arms
+)] // One arm per shape, in x, y, w, h geometry.
 pub fn shape_paths(shape: NodeShape, r: Rect) -> (String, Vec<String>, Vec<String>) {
     let (x, y, w, h) = (r.x, r.y, r.width, r.height);
     let (right, bottom) = (r.right(), r.bottom());
@@ -608,15 +720,43 @@ pub fn shape_paths(shape: NodeShape, r: Rect) -> (String, Vec<String>, Vec<Strin
         let rad = radius.min(h / 2.0).min(w / 2.0);
         format!(
             "M{},{}H{}A{},{} 0 0 1 {},{}V{}A{},{} 0 0 1 {},{}H{}A{},{} 0 0 1 {},{}V{}A{},{} 0 0 1 {},{}Z",
-            f(x + rad), f(y), f(right - rad), f(rad), f(rad), f(right), f(y + rad), f(bottom - rad),
-            f(rad), f(rad), f(right - rad), f(bottom), f(x + rad), f(rad), f(rad), f(x), f(bottom - rad),
-            f(y + rad), f(rad), f(rad), f(x + rad), f(y)
+            f(x + rad),
+            f(y),
+            f(right - rad),
+            f(rad),
+            f(rad),
+            f(right),
+            f(y + rad),
+            f(bottom - rad),
+            f(rad),
+            f(rad),
+            f(right - rad),
+            f(bottom),
+            f(x + rad),
+            f(rad),
+            f(rad),
+            f(x),
+            f(bottom - rad),
+            f(y + rad),
+            f(rad),
+            f(rad),
+            f(x + rad),
+            f(y)
         )
     };
     let ellipse = |ecx: f64, ecy: f64, rx: f64, ry: f64| {
         format!(
             "M{},{}A{},{} 0 1 1 {},{}A{},{} 0 1 1 {},{}Z",
-            f(ecx - rx), f(ecy), f(rx), f(ry), f(ecx + rx), f(ecy), f(rx), f(ry), f(ecx - rx), f(ecy)
+            f(ecx - rx),
+            f(ecy),
+            f(rx),
+            f(ry),
+            f(ecx + rx),
+            f(ecy),
+            f(rx),
+            f(ry),
+            f(ecx - rx),
+            f(ecy)
         )
     };
     let rect = poly(&[(x, y), (right, y), (right, bottom), (x, bottom)]);
@@ -625,27 +765,69 @@ pub fn shape_paths(shape: NodeShape, r: Rect) -> (String, Vec<String>, Vec<Strin
         let (right, bottom) = (x + w, y + h);
         format!(
             "M{},{}H{}V{}C{},{} {},{} {},{}Z",
-            f(x), f(y), f(right), f(bottom - wave), f(right - w / 4.0), f(bottom + wave),
-            f(x + w / 4.0), f(bottom - 3.0 * wave), f(x), f(bottom - wave)
+            f(x),
+            f(y),
+            f(right),
+            f(bottom - wave),
+            f(right - w / 4.0),
+            f(bottom + wave),
+            f(x + w / 4.0),
+            f(3.0f64.mul_add(-wave, bottom)),
+            f(x),
+            f(bottom - wave)
         )
     };
-    let line = |x1: f64, y1: f64, x2: f64, y2: f64| format!("M{},{}L{},{}", f(x1), f(y1), f(x2), f(y2));
+    let line =
+        |x1: f64, y1: f64, x2: f64, y2: f64| format!("M{},{}L{},{}", f(x1), f(y1), f(x2), f(y2));
     let inset = (w / 10.0).clamp(4.0, 8.0);
     match shape {
         NodeShape::Rect => (rect, vec![], vec![]),
         NodeShape::RoundRect => (rounded(5.0), vec![], vec![]),
         NodeShape::Stadium => (rounded(h / 2.0), vec![], vec![]),
-        NodeShape::Subroutine => (rect, vec![line(x + inset, y, x + inset, bottom), line(right - inset, y, right - inset, bottom)], vec![]),
+        NodeShape::Subroutine => (
+            rect,
+            vec![
+                line(x + inset, y, x + inset, bottom),
+                line(right - inset, y, right - inset, bottom),
+            ],
+            vec![],
+        ),
         NodeShape::Cylinder | NodeShape::LinedCylinder => {
             let ry = cylinder_ry(r);
             let rx = w / 2.0;
             let main = format!(
                 "M{},{}A{},{} 0 0 1 {},{}V{}A{},{} 0 0 1 {},{}Z",
-                f(x), f(y + ry), f(rx), f(ry), f(right), f(y + ry), f(bottom - ry), f(rx), f(ry), f(x), f(bottom - ry)
+                f(x),
+                f(y + ry),
+                f(rx),
+                f(ry),
+                f(right),
+                f(y + ry),
+                f(bottom - ry),
+                f(rx),
+                f(ry),
+                f(x),
+                f(bottom - ry)
             );
-            let mut extra = vec![format!("M{},{}A{},{} 0 0 0 {},{}", f(x), f(y + ry), f(rx), f(ry), f(right), f(y + ry))];
+            let mut extra = vec![format!(
+                "M{},{}A{},{} 0 0 0 {},{}",
+                f(x),
+                f(y + ry),
+                f(rx),
+                f(ry),
+                f(right),
+                f(y + ry)
+            )];
             if shape == NodeShape::LinedCylinder {
-                extra.push(format!("M{},{}A{},{} 0 0 0 {},{}", f(x), f(y + 3.0 * ry), f(rx), f(ry), f(right), f(y + 3.0 * ry)));
+                extra.push(format!(
+                    "M{},{}A{},{} 0 0 0 {},{}",
+                    f(x),
+                    f(3.0f64.mul_add(ry, y)),
+                    f(rx),
+                    f(ry),
+                    f(right),
+                    f(3.0f64.mul_add(ry, y))
+                ));
             }
             (main, extra, vec![])
         }
@@ -654,95 +836,271 @@ pub fn shape_paths(shape: NodeShape, r: Rect) -> (String, Vec<String>, Vec<Strin
             let ry = h / 2.0;
             let main = format!(
                 "M{},{}H{}A{},{} 0 0 1 {},{}H{}A{},{} 0 0 1 {},{}Z",
-                f(x + rx), f(y), f(right - rx), f(rx), f(ry), f(right - rx), f(bottom), f(x + rx), f(rx), f(ry), f(x + rx), f(y)
+                f(x + rx),
+                f(y),
+                f(right - rx),
+                f(rx),
+                f(ry),
+                f(right - rx),
+                f(bottom),
+                f(x + rx),
+                f(rx),
+                f(ry),
+                f(x + rx),
+                f(y)
             );
-            (main, vec![format!("M{},{}A{},{} 0 0 0 {},{}", f(right - rx), f(y), f(rx), f(ry), f(right - rx), f(bottom))], vec![])
+            (
+                main,
+                vec![format!(
+                    "M{},{}A{},{} 0 0 0 {},{}",
+                    f(right - rx),
+                    f(y),
+                    f(rx),
+                    f(ry),
+                    f(right - rx),
+                    f(bottom)
+                )],
+                vec![],
+            )
         }
         NodeShape::Circle => (ellipse(cx, cy, w / 2.0, h / 2.0), vec![], vec![]),
         NodeShape::DoubleCircle => (
             ellipse(cx, cy, w / 2.0, h / 2.0),
-            vec![ellipse(cx, cy, (w / 2.0 - 4.0).max(1.0), (h / 2.0 - 4.0).max(1.0))],
+            vec![ellipse(
+                cx,
+                cy,
+                (w / 2.0 - 4.0).max(1.0),
+                (h / 2.0 - 4.0).max(1.0),
+            )],
             vec![],
         ),
-        NodeShape::SmallCircle | NodeShape::FilledCircle => (ellipse(cx, cy, w / 2.0, h / 2.0), vec![], vec![]),
+        NodeShape::SmallCircle | NodeShape::FilledCircle => {
+            (ellipse(cx, cy, w / 2.0, h / 2.0), vec![], vec![])
+        }
         NodeShape::FramedCircle => (
             ellipse(cx, cy, w / 2.0, h / 2.0),
             vec![],
-            vec![ellipse(cx, cy, (w / 2.0 - 4.0).max(1.0), (h / 2.0 - 4.0).max(1.0))],
+            vec![ellipse(
+                cx,
+                cy,
+                (w / 2.0 - 4.0).max(1.0),
+                (h / 2.0 - 4.0).max(1.0),
+            )],
         ),
         NodeShape::CrossCircle => {
-            let k = 0.7071 * w / 2.0;
-            let j = 0.7071 * h / 2.0;
-            (ellipse(cx, cy, w / 2.0, h / 2.0), vec![line(cx - k, cy - j, cx + k, cy + j), line(cx - k, cy + j, cx + k, cy - j)], vec![])
+            let k = std::f64::consts::FRAC_1_SQRT_2 * w / 2.0;
+            let j = std::f64::consts::FRAC_1_SQRT_2 * h / 2.0;
+            (
+                ellipse(cx, cy, w / 2.0, h / 2.0),
+                vec![
+                    line(cx - k, cy - j, cx + k, cy + j),
+                    line(cx - k, cy + j, cx + k, cy - j),
+                ],
+                vec![],
+            )
         }
-        NodeShape::Diamond => (poly(&[(cx, y), (right, cy), (cx, bottom), (x, cy)]), vec![], vec![]),
+        NodeShape::Diamond => (
+            poly(&[(cx, y), (right, cy), (cx, bottom), (x, cy)]),
+            vec![],
+            vec![],
+        ),
         NodeShape::Hexagon => {
             let m = (h / 4.0).min(w / 4.0);
-            (poly(&[(x + m, y), (right - m, y), (right, cy), (right - m, bottom), (x + m, bottom), (x, cy)]), vec![], vec![])
+            (
+                poly(&[
+                    (x + m, y),
+                    (right - m, y),
+                    (right, cy),
+                    (right - m, bottom),
+                    (x + m, bottom),
+                    (x, cy),
+                ]),
+                vec![],
+                vec![],
+            )
         }
         NodeShape::LeanRight => {
             let s = (h / 2.0).min(w / 4.0);
-            (poly(&[(x + s, y), (right, y), (right - s, bottom), (x, bottom)]), vec![], vec![])
+            (
+                poly(&[(x + s, y), (right, y), (right - s, bottom), (x, bottom)]),
+                vec![],
+                vec![],
+            )
         }
         NodeShape::LeanLeft => {
             let s = (h / 2.0).min(w / 4.0);
-            (poly(&[(x, y), (right - s, y), (right, bottom), (x + s, bottom)]), vec![], vec![])
+            (
+                poly(&[(x, y), (right - s, y), (right, bottom), (x + s, bottom)]),
+                vec![],
+                vec![],
+            )
         }
         NodeShape::Trapezoid => {
             let s = (h / 2.0).min(w / 4.0);
-            (poly(&[(x + s, y), (right - s, y), (right, bottom), (x, bottom)]), vec![], vec![])
+            (
+                poly(&[(x + s, y), (right - s, y), (right, bottom), (x, bottom)]),
+                vec![],
+                vec![],
+            )
         }
         NodeShape::TrapezoidTop => {
             let s = (h / 2.0).min(w / 4.0);
-            (poly(&[(x, y), (right, y), (right - s, bottom), (x + s, bottom)]), vec![], vec![])
+            (
+                poly(&[(x, y), (right, y), (right - s, bottom), (x + s, bottom)]),
+                vec![],
+                vec![],
+            )
         }
         NodeShape::Asymmetric => {
             let s = h / 3.0;
-            (poly(&[(x, y), (right, y), (right, bottom), (x, bottom), (x + s, cy)]), vec![], vec![])
+            (
+                poly(&[
+                    (x, y),
+                    (right, y),
+                    (right, bottom),
+                    (x, bottom),
+                    (x + s, cy),
+                ]),
+                vec![],
+                vec![],
+            )
         }
         NodeShape::Document => (document(x, y, w, h), vec![], vec![]),
-        NodeShape::LinedDocument => (document(x, y, w, h), vec![line(x + inset, y, x + inset, bottom - wave)], vec![]),
+        NodeShape::LinedDocument => (
+            document(x, y, w, h),
+            vec![line(x + inset, y, x + inset, bottom - wave)],
+            vec![],
+        ),
         NodeShape::MultiDocument => {
             let o = 4.0;
             (
-                document(x, y + 2.0 * o, w - 2.0 * o, h - 2.0 * o),
+                document(
+                    x,
+                    2.0f64.mul_add(o, y),
+                    2.0f64.mul_add(-o, w),
+                    2.0f64.mul_add(-o, h),
+                ),
                 vec![
-                    format!("M{},{}V{}H{}V{}", f(x + o), f(y + 2.0 * o), f(y + o), f(right - o), f(bottom - wave - o)),
-                    format!("M{},{}V{}H{}V{}", f(x + 2.0 * o), f(y + o), f(y), f(right), f(bottom - wave - 2.0 * o)),
+                    format!(
+                        "M{},{}V{}H{}V{}",
+                        f(x + o),
+                        f(2.0f64.mul_add(o, y)),
+                        f(y + o),
+                        f(right - o),
+                        f(bottom - wave - o)
+                    ),
+                    format!(
+                        "M{},{}V{}H{}V{}",
+                        f(2.0f64.mul_add(o, x)),
+                        f(y + o),
+                        f(y),
+                        f(right),
+                        f(2.0f64.mul_add(-o, bottom - wave))
+                    ),
                 ],
                 vec![],
             )
         }
         NodeShape::TaggedDocument => {
             let t = (w / 6.0).min(h / 3.0);
-            (document(x, y, w, h), vec![], vec![poly(&[(right, bottom - wave - t), (right, bottom - wave), (right - t, bottom - wave)])])
+            (
+                document(x, y, w, h),
+                vec![],
+                vec![poly(&[
+                    (right, bottom - wave - t),
+                    (right, bottom - wave),
+                    (right - t, bottom - wave),
+                ])],
+            )
         }
         NodeShape::Card => {
             let n = (h / 4.0).min(12.0);
-            (poly(&[(x + n, y), (right, y), (right, bottom), (x, bottom), (x, y + n)]), vec![], vec![])
+            (
+                poly(&[
+                    (x + n, y),
+                    (right, y),
+                    (right, bottom),
+                    (x, bottom),
+                    (x, y + n),
+                ]),
+                vec![],
+                vec![],
+            )
         }
         NodeShape::LinedRect => (rect, vec![line(x + inset, y, x + inset, bottom)], vec![]),
-        NodeShape::DividedRect => (rect, vec![line(x, y + h * 0.2, right, y + h * 0.2)], vec![]),
+        NodeShape::DividedRect => (
+            rect,
+            vec![line(x, h.mul_add(0.2, y), right, h.mul_add(0.2, y))],
+            vec![],
+        ),
         NodeShape::StackedRect => {
             let o = 4.0;
             (
-                poly(&[(x, y + o), (right - o, y + o), (right - o, bottom), (x, bottom)]),
-                vec![format!("M{},{}V{}H{}V{}H{}", f(x + o), f(y + o), f(y), f(right), f(bottom - o), f(right - o))],
+                poly(&[
+                    (x, y + o),
+                    (right - o, y + o),
+                    (right - o, bottom),
+                    (x, bottom),
+                ]),
+                vec![format!(
+                    "M{},{}V{}H{}V{}H{}",
+                    f(x + o),
+                    f(y + o),
+                    f(y),
+                    f(right),
+                    f(bottom - o),
+                    f(right - o)
+                )],
                 vec![],
             )
         }
         NodeShape::TaggedRect => {
             let t = (w / 6.0).min(h / 3.0);
-            (rect, vec![], vec![poly(&[(right, bottom - t), (right, bottom), (right - t, bottom)])])
+            (
+                rect,
+                vec![],
+                vec![poly(&[
+                    (right, bottom - t),
+                    (right, bottom),
+                    (right - t, bottom),
+                ])],
+            )
         }
-        NodeShape::WindowPane => (rect, vec![line(x + inset, y, x + inset, bottom), line(x, y + inset, right, y + inset)], vec![]),
-        NodeShape::SlopedRect => (poly(&[(x, y + h * 0.25), (right, y), (right, bottom), (x, bottom)]), vec![], vec![]),
+        NodeShape::WindowPane => (
+            rect,
+            vec![
+                line(x + inset, y, x + inset, bottom),
+                line(x, y + inset, right, y + inset),
+            ],
+            vec![],
+        ),
+        NodeShape::SlopedRect => (
+            poly(&[
+                (x, h.mul_add(0.25, y)),
+                (right, y),
+                (right, bottom),
+                (x, bottom),
+            ]),
+            vec![],
+            vec![],
+        ),
         NodeShape::BowTieRect => {
             let c = (h / 4.0).min(w / 6.0);
             (
                 format!(
                     "M{},{}H{}A{},{} 0 0 0 {},{}H{}A{},{} 0 0 1 {},{}Z",
-                    f(x + c), f(y), f(right), f(c), f(h / 2.0), f(right), f(bottom), f(x + c), f(c), f(h / 2.0), f(x + c), f(y)
+                    f(x + c),
+                    f(y),
+                    f(right),
+                    f(c),
+                    f(h / 2.0),
+                    f(right),
+                    f(bottom),
+                    f(x + c),
+                    f(c),
+                    f(h / 2.0),
+                    f(x + c),
+                    f(y)
                 ),
                 vec![],
                 vec![],
@@ -753,7 +1111,16 @@ pub fn shape_paths(shape: NodeShape, r: Rect) -> (String, Vec<String>, Vec<Strin
             (
                 format!(
                     "M{},{}H{}A{},{} 0 0 1 {},{}H{}L{},{}Z",
-                    f(x + c), f(y), f(right - c), f(c), f(h / 2.0), f(right - c), f(bottom), f(x + c), f(x), f(cy)
+                    f(x + c),
+                    f(y),
+                    f(right - c),
+                    f(c),
+                    f(h / 2.0),
+                    f(right - c),
+                    f(bottom),
+                    f(x + c),
+                    f(x),
+                    f(cy)
                 ),
                 vec![],
                 vec![],
@@ -762,7 +1129,17 @@ pub fn shape_paths(shape: NodeShape, r: Rect) -> (String, Vec<String>, Vec<Strin
         NodeShape::Delay => {
             let c = (h / 2.0).min(w / 2.0);
             (
-                format!("M{},{}H{}A{},{} 0 0 1 {},{}H{}Z", f(x), f(y), f(right - c), f(c), f(h / 2.0), f(right - c), f(bottom), f(x)),
+                format!(
+                    "M{},{}H{}A{},{} 0 0 1 {},{}H{}Z",
+                    f(x),
+                    f(y),
+                    f(right - c),
+                    f(c),
+                    f(h / 2.0),
+                    f(right - c),
+                    f(bottom),
+                    f(x)
+                ),
                 vec![],
                 vec![],
             )
@@ -770,27 +1147,59 @@ pub fn shape_paths(shape: NodeShape, r: Rect) -> (String, Vec<String>, Vec<Strin
         NodeShape::Flag => (
             format!(
                 "M{},{}C{},{} {},{} {},{}V{}C{},{} {},{} {},{}Z",
-                f(x), f(y + wave), f(x + w / 4.0), f(y - wave), f(x + 3.0 * w / 4.0), f(y + 3.0 * wave), f(right), f(y + wave),
-                f(bottom - wave), f(right - w / 4.0), f(bottom + wave), f(x + w / 4.0), f(bottom - 3.0 * wave), f(x), f(bottom - wave)
+                f(x),
+                f(y + wave),
+                f(x + w / 4.0),
+                f(y - wave),
+                f(x + 3.0 * w / 4.0),
+                f(3.0f64.mul_add(wave, y)),
+                f(right),
+                f(y + wave),
+                f(bottom - wave),
+                f(right - w / 4.0),
+                f(bottom + wave),
+                f(x + w / 4.0),
+                f(3.0f64.mul_add(-wave, bottom)),
+                f(x),
+                f(bottom - wave)
             ),
             vec![],
             vec![],
         ),
         NodeShape::LoopLimit => {
             let n = (h / 4.0).min(w / 6.0);
-            (poly(&[(x + n, y), (right - n, y), (right, y + n), (right, bottom), (x, bottom), (x, y + n)]), vec![], vec![])
+            (
+                poly(&[
+                    (x + n, y),
+                    (right - n, y),
+                    (right, y + n),
+                    (right, bottom),
+                    (x, bottom),
+                    (x, y + n),
+                ]),
+                vec![],
+                vec![],
+            )
         }
-        NodeShape::Triangle => (poly(&[(cx, y), (right, bottom), (x, bottom)]), vec![], vec![]),
+        NodeShape::Triangle => (
+            poly(&[(cx, y), (right, bottom), (x, bottom)]),
+            vec![],
+            vec![],
+        ),
         NodeShape::FlippedTriangle => (poly(&[(x, y), (right, y), (cx, bottom)]), vec![], vec![]),
-        NodeShape::Hourglass => (poly(&[(x, y), (right, y), (x, bottom), (right, bottom)]), vec![], vec![]),
+        NodeShape::Hourglass => (
+            poly(&[(x, y), (right, y), (x, bottom), (right, bottom)]),
+            vec![],
+            vec![],
+        ),
         NodeShape::Bolt => (
             poly(&[
-                (x + w * 0.15, y),
-                (right, cy - h * 0.05),
-                (x + w * 0.55, cy + h * 0.1),
-                (right - w * 0.05, bottom),
-                (x, cy + h * 0.05),
-                (x + w * 0.45, cy - h * 0.1),
+                (w.mul_add(0.15, x), y),
+                (right, h.mul_add(-0.05, cy)),
+                (w.mul_add(0.55, x), h.mul_add(0.1, cy)),
+                (w.mul_add(-0.05, right), bottom),
+                (x, h.mul_add(0.05, cy)),
+                (w.mul_add(0.45, x), h.mul_add(-0.1, cy)),
             ]),
             vec![],
             vec![],
@@ -800,12 +1209,19 @@ pub fn shape_paths(shape: NodeShape, r: Rect) -> (String, Vec<String>, Vec<Strin
             let bumps = 8;
             for i in 0..=bumps {
                 let angle = f64::from(i) * 2.0 * PI / f64::from(bumps);
-                let px = cx + w / 2.0 * 0.85 * cosine(angle);
-                let py = cy + h / 2.0 * 0.85 * sine(angle);
+                let px = (w / 2.0 * 0.85).mul_add(cosine(angle), cx);
+                let py = (h / 2.0 * 0.85).mul_add(sine(angle), cy);
                 if i == 0 {
                     let _ = write!(d, "M{},{}", f(px), f(py));
                 } else {
-                    let _ = write!(d, "A{},{} 0 0 1 {},{}", f(w / 6.0), f(h / 4.0), f(px), f(py));
+                    let _ = write!(
+                        d,
+                        "A{},{} 0 0 1 {},{}",
+                        f(w / 6.0),
+                        f(h / 4.0),
+                        f(px),
+                        f(py)
+                    );
                 }
             }
             d.push('Z');
@@ -816,7 +1232,10 @@ pub fn shape_paths(shape: NodeShape, r: Rect) -> (String, Vec<String>, Vec<Strin
                 .map(|i| {
                     let angle = f64::from(i) * PI / 12.0;
                     let k = if i % 2 == 0 { 1.0 } else { 0.78 };
-                    (cx + w / 2.0 * k * cosine(angle), cy + h / 2.0 * k * sine(angle))
+                    (
+                        (w / 2.0 * k).mul_add(cosine(angle), cx),
+                        (h / 2.0 * k).mul_add(sine(angle), cy),
+                    )
                 })
                 .collect();
             (poly(&points), vec![], vec![])
@@ -826,8 +1245,26 @@ pub fn shape_paths(shape: NodeShape, r: Rect) -> (String, Vec<String>, Vec<Strin
                 let k = 6.0 * dir;
                 format!(
                     "M{},{}Q{},{} {},{}V{}Q{},{} {},{}Q{},{} {},{}V{}Q{},{} {},{}",
-                    f(bx + k), f(y), f(bx), f(y), f(bx), f(y + 6.0), f(cy - 6.0), f(bx), f(cy), f(bx - k), f(cy),
-                    f(bx), f(cy), f(bx), f(cy + 6.0), f(bottom - 6.0), f(bx), f(bottom), f(bx + k), f(bottom)
+                    f(bx + k),
+                    f(y),
+                    f(bx),
+                    f(y),
+                    f(bx),
+                    f(y + 6.0),
+                    f(cy - 6.0),
+                    f(bx),
+                    f(cy),
+                    f(bx - k),
+                    f(cy),
+                    f(bx),
+                    f(cy),
+                    f(bx),
+                    f(cy + 6.0),
+                    f(bottom - 6.0),
+                    f(bx),
+                    f(bottom),
+                    f(bx + k),
+                    f(bottom)
                 )
             };
             let mut extra = Vec::new();
@@ -844,8 +1281,20 @@ pub fn shape_paths(shape: NodeShape, r: Rect) -> (String, Vec<String>, Vec<Strin
         NodeShape::Note => {
             let fold = (w.min(h) / 4.0).min(10.0);
             (
-                poly(&[(x, y), (right - fold, y), (right, y + fold), (right, bottom), (x, bottom)]),
-                vec![format!("M{},{}V{}H{}", f(right - fold), f(y), f(y + fold), f(right))],
+                poly(&[
+                    (x, y),
+                    (right - fold, y),
+                    (right, y + fold),
+                    (right, bottom),
+                    (x, bottom),
+                ]),
+                vec![format!(
+                    "M{},{}V{}H{}",
+                    f(right - fold),
+                    f(y),
+                    f(y + fold),
+                    f(right)
+                )],
                 vec![],
             )
         }
@@ -858,7 +1307,10 @@ mod tests {
 
     #[test]
     fn escaping_and_links() {
-        assert_eq!(escape("<a href=\"x\">&'"), "&lt;a href=&quot;x&quot;&gt;&amp;&#39;");
+        assert_eq!(
+            escape("<a href=\"x\">&'"),
+            "&lt;a href=&quot;x&quot;&gt;&amp;&#39;"
+        );
         assert!(safe_link("https://example.com"));
         assert!(safe_link("/docs/page#x"));
         assert!(!safe_link("javascript:alert(1)"));

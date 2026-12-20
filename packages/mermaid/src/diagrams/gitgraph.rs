@@ -116,7 +116,9 @@ fn attributes(cursor: &mut Cursor<'_>) -> ParseResult<BTreeMap<String, (String, 
             return Ok(out);
         }
         let start = cursor.pos;
-        let key = cursor.take_while(|c| c.is_alphanumeric() || c == '_' || c == '-').to_string();
+        let key = cursor
+            .take_while(|c| c.is_alphanumeric() || c == '_' || c == '-')
+            .to_string();
         if key.is_empty() {
             return Err(cursor.error("expected an attribute such as id:, tag:, type: or order:"));
         }
@@ -129,13 +131,19 @@ fn attributes(cursor: &mut Cursor<'_>) -> ParseResult<BTreeMap<String, (String, 
             cursor.bump();
             let value = cursor.take_while(|c| c != '"' && c != '\n').to_string();
             if !cursor.eat("\"") {
-                return Err(ParseError::new(Span::new(start, cursor.pos), "unterminated string"));
+                return Err(ParseError::new(
+                    Span::new(start, cursor.pos),
+                    "unterminated string",
+                ));
             }
             value
         } else {
             cursor.take_while(|c| !c.is_whitespace()).to_string()
         };
-        out.insert(key, (crate::text::sanitize(&value), Span::new(start, cursor.pos)));
+        out.insert(
+            key,
+            (crate::text::sanitize(&value), Span::new(start, cursor.pos)),
+        );
     }
 }
 
@@ -156,18 +164,34 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<GitGraph> {
         .and_then(|g| g.get("mainBranchName"))
         .and_then(ConfigValue::as_string)
         .unwrap_or_else(|| "main".to_string());
-    let main_order = pre.config.raw.get("gitGraph").and_then(|g| g.get("mainBranchOrder")).and_then(ConfigValue::as_f64);
+    let main_order = pre
+        .config
+        .raw
+        .get("gitGraph")
+        .and_then(|g| g.get("mainBranchOrder"))
+        .and_then(ConfigValue::as_f64);
     #[allow(clippy::cast_possible_truncation)] // Orders are small integers.
-    graph.branches.push(Branch { name: main.clone(), order: main_order.map(|o| o as i64), index: 0 });
+    graph.branches.push(Branch {
+        name: main.clone(),
+        order: main_order.map(|o| o as i64),
+        index: 0,
+    });
     cursor.skip_spaces();
-    let header = cursor.take_while(|c| c != '\n').trim().trim_end_matches(':').to_string();
+    let header = cursor
+        .take_while(|c| c != '\n')
+        .trim()
+        .trim_end_matches(':')
+        .to_string();
     graph.orientation = match header.as_str() {
-        "" => GitOrientation::LeftRight,
-        "LR" => GitOrientation::LeftRight,
+        "" | "LR" => GitOrientation::LeftRight,
         "TB" => GitOrientation::TopBottom,
         "BT" => GitOrientation::BottomTop,
         other => {
-            return Err(ParseError::new(pre.keyword_span, format!("unknown gitGraph orientation `{other}`")).with_help("use LR:, TB: or BT:"));
+            return Err(ParseError::new(
+                pre.keyword_span,
+                format!("unknown gitGraph orientation `{other}`"),
+            )
+            .with_help("use LR:, TB: or BT:"));
         }
     };
     let mut current = main.clone();
@@ -181,7 +205,9 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<GitGraph> {
             break;
         }
         let start = cursor.pos;
-        let word = cursor.take_while(|c| c.is_alphanumeric() || c == '-' || c == '_').to_string();
+        let word = cursor
+            .take_while(|c| c.is_alphanumeric() || c == '-' || c == '_')
+            .to_string();
         let span = Span::new(start, cursor.pos);
         match word.as_str() {
             "commit" => {
@@ -210,13 +236,21 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<GitGraph> {
                     return Err(cursor.error("expected a branch name"));
                 }
                 if heads.contains_key(&name) {
-                    return Err(ParseError::new(Span::new(name_start, cursor.pos), format!("branch `{name}` already exists")).with_help("use `checkout` to switch to an existing branch"));
+                    return Err(ParseError::new(
+                        Span::new(name_start, cursor.pos),
+                        format!("branch `{name}` already exists"),
+                    )
+                    .with_help("use `checkout` to switch to an existing branch"));
                 }
                 let attrs = attributes(&mut cursor)?;
                 let order = attrs.get("order").and_then(|(v, _)| v.parse::<i64>().ok());
                 let head = heads.get(&current).cloned().flatten();
                 heads.insert(name.clone(), head);
-                graph.branches.push(Branch { name: name.clone(), order, index: graph.branches.len() });
+                graph.branches.push(Branch {
+                    name: name.clone(),
+                    order,
+                    index: graph.branches.len(),
+                });
                 current = name;
             }
             "checkout" | "switch" => {
@@ -224,7 +258,11 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<GitGraph> {
                 let name_start = cursor.pos;
                 let name = branch_name(&mut cursor);
                 if !heads.contains_key(&name) {
-                    return Err(ParseError::new(Span::new(name_start, cursor.pos.max(name_start + 1)), format!("branch `{name}` does not exist")).with_help("create it first with `branch <name>`"));
+                    return Err(ParseError::new(
+                        Span::new(name_start, cursor.pos.max(name_start + 1)),
+                        format!("branch `{name}` does not exist"),
+                    )
+                    .with_help("create it first with `branch <name>`"));
                 }
                 current = name;
             }
@@ -234,17 +272,29 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<GitGraph> {
                 let name = branch_name(&mut cursor);
                 let name_span = Span::new(name_start, cursor.pos.max(name_start + 1));
                 if !heads.contains_key(&name) {
-                    return Err(ParseError::new(name_span, format!("branch `{name}` does not exist")));
+                    return Err(ParseError::new(
+                        name_span,
+                        format!("branch `{name}` does not exist"),
+                    ));
                 }
                 if name == current {
-                    return Err(ParseError::new(name_span, "cannot merge a branch into itself"));
+                    return Err(ParseError::new(
+                        name_span,
+                        "cannot merge a branch into itself",
+                    ));
                 }
                 let attrs = attributes(&mut cursor)?;
                 let Some(other) = heads.get(&name).cloned().flatten() else {
-                    return Err(ParseError::new(name_span, format!("branch `{name}` has no commits to merge")));
+                    return Err(ParseError::new(
+                        name_span,
+                        format!("branch `{name}` has no commits to merge"),
+                    ));
                 };
                 if heads.get(&current).cloned().flatten().as_deref() == Some(other.as_str()) {
-                    return Err(ParseError::new(name_span, format!("branch `{name}` has nothing new to merge")));
+                    return Err(ParseError::new(
+                        name_span,
+                        format!("branch `{name}` has nothing new to merge"),
+                    ));
                 }
                 let id = attrs.get("id").map(|(v, _)| v.clone());
                 let parent = heads.get(&current).cloned().flatten();
@@ -267,10 +317,16 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<GitGraph> {
                     return Err(ParseError::new(span, "cherry-pick needs `id: \"...\"`"));
                 };
                 let Some(picked) = graph.commits.iter().find(|c| c.id == source) else {
-                    return Err(ParseError::new(source_span, format!("commit `{source}` does not exist")));
+                    return Err(ParseError::new(
+                        source_span,
+                        format!("commit `{source}` does not exist"),
+                    ));
                 };
                 if picked.branch == current {
-                    return Err(ParseError::new(source_span, "cannot cherry-pick a commit from the current branch"));
+                    return Err(ParseError::new(
+                        source_span,
+                        "cannot cherry-pick a commit from the current branch",
+                    ));
                 }
                 let parent = heads.get(&current).cloned().flatten();
                 let commit = Commit {
@@ -278,7 +334,11 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<GitGraph> {
                     id: generated_id(graph.commits.len()),
                     branch: current.clone(),
                     parents: parent.into_iter().collect(),
-                    tag: Some(attrs.get("tag").map_or_else(|| format!("cherry-pick:{source}"), |(v, _)| v.clone())),
+                    tag: Some(
+                        attrs
+                            .get("tag")
+                            .map_or_else(|| format!("cherry-pick:{source}"), |(v, _)| v.clone()),
+                    ),
                     kind_type: CommitType::Normal,
                     kind: CommitKind::CherryPick { source },
                     span,
@@ -288,7 +348,10 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<GitGraph> {
             }
             "" => return Err(cursor.error("unexpected character")),
             other => {
-                return Err(ParseError::new(span, format!("unknown gitGraph statement `{other}`")).with_help("use commit, branch, checkout, switch, merge or cherry-pick"));
+                return Err(
+                    ParseError::new(span, format!("unknown gitGraph statement `{other}`"))
+                        .with_help("use commit, branch, checkout, switch, merge or cherry-pick"),
+                );
             }
         }
         cursor.skip_spaces();
@@ -306,7 +369,9 @@ fn branch_name(cursor: &mut Cursor<'_>) -> String {
         cursor.eat("\"");
         return name;
     }
-    cursor.take_while(|c| !c.is_whitespace() && c != ';').to_string()
+    cursor
+        .take_while(|c| !c.is_whitespace() && c != ';')
+        .to_string()
 }
 
 fn commit_type(value: Option<&(String, Span)>) -> ParseResult<CommitType> {
@@ -315,14 +380,17 @@ fn commit_type(value: Option<&(String, Span)>) -> ParseResult<CommitType> {
         Some(("REVERSE", _)) => CommitType::Reverse,
         Some(("HIGHLIGHT", _)) => CommitType::Highlight,
         Some((other, span)) => {
-            return Err(ParseError::new(span, format!("unknown commit type `{other}`")).with_help("use NORMAL, REVERSE or HIGHLIGHT"));
+            return Err(
+                ParseError::new(span, format!("unknown commit type `{other}`"))
+                    .with_help("use NORMAL, REVERSE or HIGHLIGHT"),
+            );
         }
     })
 }
 
 /// Number of laid-out elements, for resource limits.
 #[must_use]
-pub fn element_count(diagram: &GitGraph) -> usize {
+pub const fn element_count(diagram: &GitGraph) -> usize {
     diagram.commits.len() * 2 + diagram.branches.len()
 }
 
@@ -332,21 +400,40 @@ pub fn element_count(diagram: &GitGraph) -> usize {
 pub fn layout(diagram: &GitGraph, config: &Config, metrics: &Metrics<'_>) -> Scene {
     let cells = metrics.is_cells();
     let options = config.raw.get("gitGraph");
-    let flag = |name: &str| options.and_then(|o| o.get(name)).and_then(ConfigValue::as_bool);
+    let flag = |name: &str| {
+        options
+            .and_then(|o| o.get(name))
+            .and_then(ConfigValue::as_bool)
+    };
     let show_branches = flag("showBranches").unwrap_or(true);
     let show_labels = flag("showCommitLabel").unwrap_or(true);
     let parallel = flag("parallelCommits").unwrap_or(false);
     // Lane order: explicit order first (stable), then declaration order.
     let mut lanes: Vec<&Branch> = diagram.branches.iter().collect();
-    lanes.sort_by_key(|b| (b.order.unwrap_or(i64::try_from(b.index).unwrap_or(0)), b.index));
-    let lane_of: BTreeMap<&str, usize> = lanes.iter().enumerate().map(|(i, b)| (b.name.as_str(), i)).collect();
+    lanes.sort_by_key(|b| {
+        (
+            b.order
+                .unwrap_or_else(|| i64::try_from(b.index).unwrap_or(0)),
+            b.index,
+        )
+    });
+    let lane_of: BTreeMap<&str, usize> = lanes
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.name.as_str(), i))
+        .collect();
     let vertical = diagram.orientation != GitOrientation::LeftRight;
     // Positions along the time axis.
     let mut step_of: BTreeMap<&str, usize> = BTreeMap::new();
     let mut steps = Vec::with_capacity(diagram.commits.len());
     for (index, commit) in diagram.commits.iter().enumerate() {
         let step = if parallel {
-            commit.parents.iter().filter_map(|p| step_of.get(p.as_str())).max().map_or(0, |s| s + 1)
+            commit
+                .parents
+                .iter()
+                .filter_map(|p| step_of.get(p.as_str()))
+                .max()
+                .map_or(0, |s| s + 1)
         } else {
             index
         };
@@ -360,11 +447,25 @@ pub fn layout(diagram: &GitGraph, config: &Config, metrics: &Metrics<'_>) -> Sce
             metrics.text_width(&commit.id)
         }
     };
-    let branch_label_width = lanes.iter().map(|b| metrics.text_width(&b.name)).fold(0.0, f64::max);
-    let lane_gap = metrics.pick(50.0, if vertical { (branch_label_width + 3.0).max(6.0) } else { 3.0 });
+    let branch_label_width = lanes
+        .iter()
+        .map(|b| metrics.text_width(&b.name))
+        .fold(0.0, f64::max);
+    let lane_gap = metrics.pick(
+        50.0,
+        if vertical {
+            (branch_label_width + 3.0).max(6.0)
+        } else {
+            3.0
+        },
+    );
     let commit_gap = if cells {
         let widest = diagram.commits.iter().map(label_width).fold(0.0, f64::max);
-        if vertical { 3.0 } else { (widest + 2.0).max(5.0) }
+        if vertical {
+            3.0
+        } else {
+            (widest + 2.0).max(5.0)
+        }
     } else {
         50.0
     };
@@ -380,11 +481,22 @@ pub fn layout(diagram: &GitGraph, config: &Config, metrics: &Metrics<'_>) -> Sce
     let position = |step: usize, lane: usize| -> Point {
         let along = label_area + commit_gap * (step as f64 + 0.5);
         let across = tag_room + lane_gap * (lane as f64 + 0.5);
-        let p = if vertical { Point::new(across, along) } else { Point::new(along, across) };
-        if cells { Point::new(p.x.floor(), p.y.floor()) } else { p }
+        let p = if vertical {
+            Point::new(across, along)
+        } else {
+            Point::new(along, across)
+        };
+        if cells {
+            Point::new(p.x.floor(), p.y.floor())
+        } else {
+            p
+        }
     };
     let max_step = steps.iter().copied().max().unwrap_or(0);
-    let mut scene = Scene { units: metrics.units, ..Scene::default() };
+    let mut scene = Scene {
+        units: metrics.units,
+        ..Scene::default()
+    };
     // Lanes.
     for (lane, branch) in lanes.iter().enumerate() {
         let role = Role::Series(u8::try_from(lane % 12).unwrap_or(0));
@@ -420,10 +532,20 @@ pub fn layout(diagram: &GitGraph, config: &Config, metrics: &Metrics<'_>) -> Sce
                     ..RectItem::default()
                 }));
             }
-            let pos = if cells && !vertical { Point::new(0.0, center.y + 0.5) } else if cells { Point::new(center.x + 0.5, 0.5) } else { center };
+            let pos = if cells && !vertical {
+                Point::new(0.0, center.y + 0.5)
+            } else if cells {
+                Point::new(center.x + 0.5, 0.5)
+            } else {
+                center
+            };
             scene.items.push(Item::Text(TextItem {
                 pos,
-                anchor: if cells && !vertical { Anchor::Start } else { Anchor::Middle },
+                anchor: if cells && !vertical {
+                    Anchor::Start
+                } else {
+                    Anchor::Middle
+                },
                 label: text,
                 role: if cells { Role::Text } else { role },
                 scale: 1.0,
@@ -433,23 +555,41 @@ pub fn layout(diagram: &GitGraph, config: &Config, metrics: &Metrics<'_>) -> Sce
         }
     }
     // Connections.
-    let index_of: BTreeMap<&str, usize> = diagram.commits.iter().enumerate().map(|(i, c)| (c.id.as_str(), i)).collect();
+    let index_of: BTreeMap<&str, usize> = diagram
+        .commits
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.id.as_str(), i))
+        .collect();
     for (index, commit) in diagram.commits.iter().enumerate() {
         let to_lane = lane_of.get(commit.branch.as_str()).copied().unwrap_or(0);
         let to = position(steps[index], to_lane);
         for parent in &commit.parents {
-            let Some(&p) = index_of.get(parent.as_str()) else { continue };
-            let from_lane = lane_of.get(diagram.commits[p].branch.as_str()).copied().unwrap_or(0);
+            let Some(&p) = index_of.get(parent.as_str()) else {
+                continue;
+            };
+            let from_lane = lane_of
+                .get(diagram.commits[p].branch.as_str())
+                .copied()
+                .unwrap_or(0);
             let from = position(steps[p], from_lane);
             let role = Role::Series(u8::try_from(from_lane.max(to_lane) % 12).unwrap_or(0));
             let points = if from_lane == to_lane {
                 vec![from, to]
             } else if vertical {
                 // Branch off: leave sideways, then run along the new lane.
-                let turn = if to_lane > from_lane { Point::new(to.x, from.y) } else { Point::new(from.x, to.y) };
+                let turn = if to_lane > from_lane {
+                    Point::new(to.x, from.y)
+                } else {
+                    Point::new(from.x, to.y)
+                };
                 vec![from, turn, to]
             } else {
-                let turn = if to_lane > from_lane { Point::new(from.x, to.y) } else { Point::new(to.x, from.y) };
+                let turn = if to_lane > from_lane {
+                    Point::new(from.x, to.y)
+                } else {
+                    Point::new(to.x, from.y)
+                };
                 vec![from, turn, to]
             };
             let mut style = Style::default();
@@ -490,7 +630,11 @@ pub fn layout(diagram: &GitGraph, config: &Config, metrics: &Metrics<'_>) -> Sce
                 ..TextItem::default()
             }));
         } else if commit.kind_type == CommitType::Highlight {
-            scene.items.push(Item::Rect(RectItem { rect: Rect::centered(center, 18.0, 18.0), role, ..RectItem::default() }));
+            scene.items.push(Item::Rect(RectItem {
+                rect: Rect::centered(center, 18.0, 18.0),
+                role,
+                ..RectItem::default()
+            }));
         } else {
             let mut style = Style::default();
             if merge || commit.kind_type == CommitType::Reverse {
@@ -516,9 +660,21 @@ pub fn layout(diagram: &GitGraph, config: &Config, metrics: &Metrics<'_>) -> Sce
         }
         if show_labels && label_width(commit) > 0.0 {
             let (pos, anchor) = if vertical {
-                (Point::new(center.x + metrics.pick(16.0, 2.0), center.y + metrics.pick(0.0, 0.5)), Anchor::Start)
+                (
+                    Point::new(
+                        center.x + metrics.pick(16.0, 2.0),
+                        center.y + metrics.pick(0.0, 0.5),
+                    ),
+                    Anchor::Start,
+                )
             } else {
-                (Point::new(center.x + metrics.pick(0.0, 0.5), center.y + metrics.pick(26.0, 1.5)), Anchor::Middle)
+                (
+                    Point::new(
+                        center.x + metrics.pick(0.0, 0.5),
+                        center.y + metrics.pick(26.0, 1.5),
+                    ),
+                    Anchor::Middle,
+                )
             };
             scene.items.push(Item::Text(TextItem {
                 pos,
@@ -530,16 +686,26 @@ pub fn layout(diagram: &GitGraph, config: &Config, metrics: &Metrics<'_>) -> Sce
             }));
         }
         if let Some(tag) = &commit.tag {
-            let text = Label::plain(&if cells { format!("[{tag}]") } else { tag.clone() });
+            let text = Label::plain(&if cells {
+                format!("[{tag}]")
+            } else {
+                tag.clone()
+            });
             let (w, h) = metrics.label_size(&text);
             let pos = if vertical {
-                Point::new(center.x - metrics.pick(16.0, 2.0) - w / 2.0, center.y + metrics.pick(0.0, 0.5))
+                Point::new(
+                    center.x - metrics.pick(16.0, 2.0) - w / 2.0,
+                    center.y + metrics.pick(0.0, 0.5),
+                )
             } else {
-                Point::new(center.x + metrics.pick(0.0, 0.5), center.y - metrics.pick(24.0, 0.5))
+                Point::new(
+                    center.x + metrics.pick(0.0, 0.5),
+                    center.y - metrics.pick(24.0, 0.5),
+                )
             };
             if !cells {
                 scene.items.push(Item::Rect(RectItem {
-                    rect: Rect::centered(pos, w * 0.8 + 10.0, h * 0.8 + 2.0),
+                    rect: Rect::centered(pos, w.mul_add(0.8, 10.0), h.mul_add(0.8, 2.0)),
                     radius: 2.0,
                     role: Role::Note,
                     ..RectItem::default()
@@ -574,8 +740,8 @@ pub fn layout(diagram: &GitGraph, config: &Config, metrics: &Metrics<'_>) -> Sce
     }
     let (w, h) = (scene.width, scene.height);
     finish_scene(&mut scene, metrics.diagram_pad);
-    scene.width = scene.width.max(w + 2.0 * metrics.diagram_pad);
-    scene.height = scene.height.max(h + 2.0 * metrics.diagram_pad);
+    scene.width = scene.width.max(2.0f64.mul_add(metrics.diagram_pad, w));
+    scene.height = scene.height.max(2.0f64.mul_add(metrics.diagram_pad, h));
     scene
 }
 
@@ -583,7 +749,13 @@ pub fn layout(diagram: &GitGraph, config: &Config, metrics: &Metrics<'_>) -> Sce
 /// half-way into their row).
 fn mirror_vertically(scene: &mut Scene, cells: bool) {
     let height = scene.height.ceil();
-    let point = |p: &mut Point| p.y = if cells { height - 1.0 - p.y } else { height - p.y };
+    let point = |p: &mut Point| {
+        p.y = if cells {
+            height - 1.0 - p.y
+        } else {
+            height - p.y
+        }
+    };
     let centre = |y: &mut f64| *y = height - *y;
     for item in &mut scene.items {
         match item {
@@ -623,10 +795,35 @@ mod tests {
 
     #[test]
     fn errors() {
-        assert!(graph("gitGraph\n  checkout nope\n").unwrap_err().message.contains("does not exist"));
-        assert!(graph("gitGraph\n  commit\n  merge main\n").unwrap_err().message.contains("itself"));
-        assert!(graph("gitGraph\n  commit\n  branch main\n").unwrap_err().message.contains("already exists"));
-        assert!(graph("gitGraph\n  commit type: WEIRD\n").unwrap_err().message.contains("commit type"));
-        assert!(graph("gitGraph\n  rebase\n").unwrap_err().message.contains("unknown"));
+        assert!(
+            graph("gitGraph\n  checkout nope\n")
+                .unwrap_err()
+                .message
+                .contains("does not exist")
+        );
+        assert!(
+            graph("gitGraph\n  commit\n  merge main\n")
+                .unwrap_err()
+                .message
+                .contains("itself")
+        );
+        assert!(
+            graph("gitGraph\n  commit\n  branch main\n")
+                .unwrap_err()
+                .message
+                .contains("already exists")
+        );
+        assert!(
+            graph("gitGraph\n  commit type: WEIRD\n")
+                .unwrap_err()
+                .message
+                .contains("commit type")
+        );
+        assert!(
+            graph("gitGraph\n  rebase\n")
+                .unwrap_err()
+                .message
+                .contains("unknown")
+        );
     }
 }

@@ -5,7 +5,9 @@ use crate::config::Config;
 use crate::error::{ParseError, ParseResult, Span};
 use crate::layout::Metrics;
 use crate::layout::graph::finish_scene;
-use crate::scene::{EdgeItem, Item, LineKind, Marker, NodeItem, NodeShape, Point, Rect, Role, Scene};
+use crate::scene::{
+    EdgeItem, Item, LineKind, Marker, NodeItem, NodeShape, Point, Rect, Role, Scene,
+};
 use crate::source::Preprocessed;
 use crate::style::Style;
 use crate::text::{Label, label_from_raw, parse_label};
@@ -78,9 +80,16 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<Mindmap> {
         if line.trim().is_empty() {
             continue;
         }
-        let indent = line.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>();
+        let indent = line
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum::<usize>();
         let text = line.trim();
-        let span = Span::new(line_start + (line.len() - line.trim_start().len()), (line_start + line.trim_end().len()).min(src.len()));
+        let span = Span::new(
+            line_start + (line.len() - line.trim_start().len()),
+            (line_start + line.trim_end().len()).min(src.len()),
+        );
         // Decorations apply to the most recent node.
         if let Some(icon) = text.strip_prefix("::icon(") {
             let Some(path) = stack.last().map(|(_, p)| p.clone()) else {
@@ -96,7 +105,8 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<Mindmap> {
                 return Err(ParseError::new(span, "`:::` classes must follow a node"));
             };
             if let Some(node) = root.as_mut().map(|r| node_at(r, &path)) {
-                node.classes.extend(classes.split_whitespace().map(str::to_string));
+                node.classes
+                    .extend(classes.split_whitespace().map(str::to_string));
             }
             continue;
         }
@@ -125,9 +135,15 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<Mindmap> {
         }
     }
     if let Some((first_start, _)) = pending {
-        return Err(ParseError::new(Span::new(first_start, first_start + 1), "unterminated string"));
+        return Err(ParseError::new(
+            Span::new(first_start, first_start + 1),
+            "unterminated string",
+        ));
     }
-    let root = root.ok_or_else(|| ParseError::new(pre.keyword_span, "mindmap has no root node").with_help("add an indented root node such as `root((Topic))`"))?;
+    let root = root.ok_or_else(|| {
+        ParseError::new(pre.keyword_span, "mindmap has no root node")
+            .with_help("add an indented root node such as `root((Topic))`")
+    })?;
     Ok(Mindmap { root })
 }
 
@@ -151,18 +167,33 @@ fn parse_node(text: &str, span: Span) -> ParseResult<MindmapNode> {
         (")", "(", NodeShape::Cloud),
         ("[", "]", NodeShape::Rect),
     ];
-    let (text, classes) = match text.find(":::") {
-        Some(at) => (text[..at].trim(), text[at + 3..].split_whitespace().map(str::to_string).collect()),
-        None => (text, Vec::new()),
-    };
+    let (text, classes) = text.find(":::").map_or_else(
+        || (text, Vec::new()),
+        |at| {
+            (
+                text[..at].trim(),
+                text[at + 3..]
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect(),
+            )
+        },
+    );
     for (open, close, shape) in SHAPES {
         if let Some(at) = text.find(open) {
             // The opener must come right after an id (or start the line).
             let id = text[..at].trim();
-            if id.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+            if id
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+            {
                 let inner = &text[at + open.len()..];
                 let Some(inner) = inner.strip_suffix(close) else {
-                    return Err(ParseError::new(span, format!("node shape `{open}` is not closed")).with_help(format!("end the node with `{close}`")));
+                    return Err(ParseError::new(
+                        span,
+                        format!("node shape `{open}` is not closed"),
+                    )
+                    .with_help(format!("end the node with `{close}`")));
                 };
                 return Ok(MindmapNode {
                     id: (!id.is_empty()).then(|| id.to_string()),
@@ -214,12 +245,14 @@ fn node_size(node: &MindmapNode, metrics: &Metrics<'_>, depth: usize) -> (f64, f
         let base = (lw.ceil() + 4.0, lh.ceil() + 2.0);
         return match node.shape {
             NodeShape::Text => (lw.ceil() + 2.0, lh.ceil()),
-            NodeShape::Circle | NodeShape::Cloud | NodeShape::Bang | NodeShape::Hexagon => (base.0 + 2.0, base.1),
+            NodeShape::Circle | NodeShape::Cloud | NodeShape::Bang | NodeShape::Hexagon => {
+                (base.0 + 2.0, base.1)
+            }
             _ => base,
         };
     }
     let pad = if depth == 0 { 20.0 } else { 10.0 };
-    let (w, h) = (lw + 2.0 * pad, lh + pad);
+    let (w, h) = (2.0f64.mul_add(pad, lw), lh + pad);
     match node.shape {
         NodeShape::Circle => {
             let d = w.max(h);
@@ -238,15 +271,29 @@ fn extent(node: &MindmapNode, metrics: &Metrics<'_>, depth: usize, gap: f64) -> 
         return own;
     }
     #[allow(clippy::cast_precision_loss)] // Child counts are small.
-    let children: f64 = node.children.iter().map(|c| extent(c, metrics, depth + 1, gap)).sum::<f64>()
-        + gap * (node.children.len() - 1) as f64;
+    let children: f64 = gap.mul_add(
+        (node.children.len() - 1) as f64,
+        node.children
+            .iter()
+            .map(|c| extent(c, metrics, depth + 1, gap))
+            .sum::<f64>(),
+    );
     own.max(children)
 }
 
 impl<'m> Ctx<'m, '_> {
     /// Place `node` with its centre-y at `cy`, its near edge at `x` growing in `dir`.
-    #[allow(clippy::too_many_arguments)] // Recursive placement state.
-    fn place(&mut self, node: &'m MindmapNode, depth: usize, x: f64, cy: f64, dir: f64, branch: Option<u8>, parent: Option<usize>) {
+    #[allow(clippy::too_many_arguments, clippy::many_single_char_names)] // Recursive placement state.
+    fn place(
+        &mut self,
+        node: &'m MindmapNode,
+        depth: usize,
+        x: f64,
+        cy: f64,
+        dir: f64,
+        branch: Option<u8>,
+        parent: Option<usize>,
+    ) {
         let metrics = self.metrics;
         let (w, h) = node_size(node, metrics, depth);
         let rect = if dir > 0.0 {
@@ -260,16 +307,43 @@ impl<'m> Ctx<'m, '_> {
             rect
         };
         let index = self.placed.len();
-        self.placed.push((Placed { rect, branch, depth }, parent, node));
+        self.placed.push((
+            Placed {
+                rect,
+                branch,
+                depth,
+            },
+            parent,
+            node,
+        ));
         let gap = metrics.pick(12.0, 1.0);
         let level_gap = metrics.pick(50.0, 4.0);
-        let total: f64 = node.children.iter().map(|c| extent(c, metrics, depth + 1, gap)).sum::<f64>()
-            + gap * node.children.len().saturating_sub(1) as f64;
+        let total: f64 = node
+            .children
+            .iter()
+            .map(|c| extent(c, metrics, depth + 1, gap))
+            .sum::<f64>()
+            + gap
+                * f64::from(
+                    u32::try_from(node.children.len().saturating_sub(1)).unwrap_or(u32::MAX),
+                );
         let mut y = cy - total / 2.0;
-        let child_x = if dir > 0.0 { rect.right() + level_gap } else { rect.x - level_gap };
+        let child_x = if dir > 0.0 {
+            rect.right() + level_gap
+        } else {
+            rect.x - level_gap
+        };
         for child in &node.children {
             let e = extent(child, metrics, depth + 1, gap);
-            self.place(child, depth + 1, child_x, y + e / 2.0, dir, branch, Some(index));
+            self.place(
+                child,
+                depth + 1,
+                child_x,
+                y + e / 2.0,
+                dir,
+                branch,
+                Some(index),
+            );
             y += e + gap;
         }
     }
@@ -277,6 +351,7 @@ impl<'m> Ctx<'m, '_> {
 
 /// Lay out a mindmap.
 #[must_use]
+#[allow(clippy::too_many_lines)] // Balance, place, then emit edges and nodes.
 pub fn layout(diagram: &Mindmap, _config: &Config, metrics: &Metrics<'_>) -> Scene {
     let root = &diagram.root;
     let gap = metrics.pick(12.0, 1.0);
@@ -303,14 +378,33 @@ pub fn layout(diagram: &Mindmap, _config: &Config, metrics: &Metrics<'_>) -> Sce
     }
     right.sort_unstable();
     left.sort_unstable();
-    let mut ctx = Ctx { metrics, placed: Vec::new() };
+    let mut ctx = Ctx {
+        metrics,
+        placed: Vec::new(),
+    };
     let (rw, rh) = node_size(root, metrics, 0);
     let root_rect = Rect::new(-rw / 2.0, -rh / 2.0, rw, rh);
-    let root_rect = if metrics.is_cells() { Rect::new(root_rect.x.round(), root_rect.y.round(), rw, rh) } else { root_rect };
-    ctx.placed.push((Placed { rect: root_rect, branch: None, depth: 0 }, None, root));
+    let root_rect = if metrics.is_cells() {
+        Rect::new(root_rect.x.round(), root_rect.y.round(), rw, rh)
+    } else {
+        root_rect
+    };
+    ctx.placed.push((
+        Placed {
+            rect: root_rect,
+            branch: None,
+            depth: 0,
+        },
+        None,
+        root,
+    ));
     for (side, indices, dir) in [(right_size, &right, 1.0), (left_size, &left, -1.0)] {
         let mut y = -(side - gap) / 2.0;
-        let x = if dir > 0.0 { root_rect.right() + level_gap } else { root_rect.x - level_gap };
+        let x = if dir > 0.0 {
+            root_rect.right() + level_gap
+        } else {
+            root_rect.x - level_gap
+        };
         for &index in indices {
             let child = &root.children[index];
             let e = extent(child, metrics, 1, gap);
@@ -320,7 +414,10 @@ pub fn layout(diagram: &Mindmap, _config: &Config, metrics: &Metrics<'_>) -> Sce
             y += e + gap;
         }
     }
-    let mut scene = Scene { units: metrics.units, ..Scene::default() };
+    let mut scene = Scene {
+        units: metrics.units,
+        ..Scene::default()
+    };
     let cells = metrics.is_cells();
     for (placed, parent, _) in &ctx.placed {
         let Some(parent) = parent else { continue };
@@ -336,9 +433,15 @@ pub fn layout(diagram: &Mindmap, _config: &Config, metrics: &Metrics<'_>) -> Sce
                 (Point::new(from.x, sy), Point::new(to.right() - 1.0, ty))
             }
         } else if rightward {
-            (Point::new(from.right(), from.center().y), Point::new(to.x, to.center().y))
+            (
+                Point::new(from.right(), from.center().y),
+                Point::new(to.x, to.center().y),
+            )
         } else {
-            (Point::new(from.x, from.center().y), Point::new(to.right(), to.center().y))
+            (
+                Point::new(from.x, from.center().y),
+                Point::new(to.right(), to.center().y),
+            )
         };
         let points = if cells {
             vec![start, end]
@@ -350,7 +453,14 @@ pub fn layout(diagram: &Mindmap, _config: &Config, metrics: &Metrics<'_>) -> Sce
         if let Some(branch) = placed.branch {
             let _ = branch;
         }
-        style.props.insert("stroke-width".into(), if placed.depth <= 1 { "3".into() } else { "2".into() });
+        style.props.insert(
+            "stroke-width".into(),
+            if placed.depth <= 1 {
+                "3".into()
+            } else {
+                "2".into()
+            },
+        );
         scene.items.push(Item::Edge(EdgeItem {
             id: format!("edge-{parent}"),
             points,
@@ -397,17 +507,29 @@ mod tests {
         assert_eq!(map.root.label.to_plain(), "mindmap");
         assert_eq!(map.root.children.len(), 3);
         assert_eq!(map.root.children[0].children.len(), 2);
-        assert_eq!(map.root.children[0].children[0].icon.as_deref(), Some("fa fa-book"));
+        assert_eq!(
+            map.root.children[0].children[0].icon.as_deref(),
+            Some("fa fa-book")
+        );
         assert_eq!(map.root.children[2].shape, NodeShape::Rect);
         assert_eq!(map.root.children[2].classes, vec!["urgent"]);
     }
 
     #[test]
     fn shapes_and_errors() {
-        let pre = preprocess("mindmap\n root\n  a))bang((\n  b)cloud(\n  c{{hex}}\n  d(round)\n").unwrap();
+        let pre = preprocess("mindmap\n root\n  a))bang((\n  b)cloud(\n  c{{hex}}\n  d(round)\n")
+            .unwrap();
         let map = parse(&pre).unwrap();
         let shapes: Vec<NodeShape> = map.root.children.iter().map(|c| c.shape).collect();
-        assert_eq!(shapes, vec![NodeShape::Bang, NodeShape::Cloud, NodeShape::Hexagon, NodeShape::RoundRect]);
+        assert_eq!(
+            shapes,
+            vec![
+                NodeShape::Bang,
+                NodeShape::Cloud,
+                NodeShape::Hexagon,
+                NodeShape::RoundRect
+            ]
+        );
         let pre = preprocess("mindmap\n root\n second\n").unwrap();
         assert!(parse(&pre).unwrap_err().message.contains("one root"));
     }

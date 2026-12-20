@@ -4,7 +4,9 @@ pub mod graph;
 pub mod sugiyama;
 
 use crate::scene::Units;
-use crate::text::{CellMeasurer, FontStyle, HeuristicFontMeasurer, Label, TextMeasurer, measure_label};
+use crate::text::{
+    CellMeasurer, FontStyle, HeuristicFontMeasurer, Label, TextMeasurer, measure_label,
+};
 
 static CELL_MEASURER: CellMeasurer = CellMeasurer;
 static FONT_MEASURER: HeuristicFontMeasurer = HeuristicFontMeasurer;
@@ -128,7 +130,7 @@ impl<'a> Metrics<'a> {
         if self.is_cells() { cells } else { pixels }
     }
 
-    fn font(&self) -> FontStyle {
+    const fn font(&self) -> FontStyle {
         FontStyle {
             size: self.font_size,
             bold: false,

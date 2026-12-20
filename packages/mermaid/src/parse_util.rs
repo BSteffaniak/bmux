@@ -26,7 +26,7 @@ impl<'a> Cursor<'a> {
 
     /// Whether the input is exhausted.
     #[must_use]
-    pub fn eof(&self) -> bool {
+    pub const fn eof(&self) -> bool {
         self.pos >= self.src.len()
     }
 
@@ -86,13 +86,6 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// Skip all whitespace including newlines.
-    pub fn skip_ws(&mut self) {
-        while self.peek().is_some_and(char::is_whitespace) {
-            self.bump();
-        }
-    }
-
     /// Consume characters while `predicate` holds.
     pub fn take_while(&mut self, predicate: impl Fn(char) -> bool) -> &'a str {
         let start = self.pos;
@@ -100,11 +93,6 @@ impl<'a> Cursor<'a> {
             self.bump();
         }
         &self.src[start..self.pos]
-    }
-
-    /// Consume to the end of the line (not including the newline).
-    pub fn take_line(&mut self) -> &'a str {
-        self.take_while(|c| c != '\n')
     }
 
     /// Whether only spaces remain before the end of the line.
@@ -127,9 +115,12 @@ impl<'a> Cursor<'a> {
         let len = self
             .rest()
             .find(|c: char| c.is_whitespace())
-            .unwrap_or(self.rest().len())
+            .unwrap_or_else(|| self.rest().len())
             .clamp(1, 32);
-        ParseError::new(Span::new(self.pos, (self.pos + len).min(self.src.len())), message)
+        ParseError::new(
+            Span::new(self.pos, (self.pos + len).min(self.src.len())),
+            message,
+        )
     }
 }
 

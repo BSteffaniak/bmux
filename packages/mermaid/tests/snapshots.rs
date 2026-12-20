@@ -56,7 +56,10 @@ fn check(path: &Path, actual: &str) -> Option<String> {
         return None;
     }
     let Ok(expected) = std::fs::read_to_string(path) else {
-        return Some(format!("missing snapshot {} (run with {UPDATE_ENV}=1)", path.display()));
+        return Some(format!(
+            "missing snapshot {} (run with {UPDATE_ENV}=1)",
+            path.display()
+        ));
     };
     if expected == actual {
         return None;
@@ -82,7 +85,11 @@ fn fixtures_parse_render_and_match_snapshots() {
     let mut failures = Vec::new();
     let mut count = 0;
     for dir in sorted_entries(&fixtures) {
-        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
         if name == "invalid" {
             continue;
         }
@@ -95,7 +102,11 @@ fn fixtures_parse_render_and_match_snapshots() {
                 continue;
             }
             count += 1;
-            let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let stem = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
             let source = std::fs::read_to_string(&file).expect("read fixture");
             let parsed = match bmux_mermaid::parse(&source) {
                 Ok(parsed) => parsed,
@@ -105,7 +116,11 @@ fn fixtures_parse_render_and_match_snapshots() {
                 }
             };
             if parsed.diagram.kind() != kind {
-                failures.push(format!("{}: parsed as {:?}", file.display(), parsed.diagram.kind()));
+                failures.push(format!(
+                    "{}: parsed as {:?}",
+                    file.display(),
+                    parsed.diagram.kind()
+                ));
                 continue;
             }
             let cells = parsed.to_cells(&CellOptions::default()).to_text();
@@ -113,8 +128,14 @@ fn fixtures_parse_render_and_match_snapshots() {
             if !svg.starts_with("<svg") || !svg.ends_with("</svg>") {
                 failures.push(format!("{}: malformed svg", file.display()));
             }
-            failures.extend(check(&snapshots.join(&name).join(format!("{stem}.txt")), &cells));
-            failures.extend(check(&snapshots.join(&name).join(format!("{stem}.svg")), &svg));
+            failures.extend(check(
+                &snapshots.join(&name).join(format!("{stem}.txt")),
+                &cells,
+            ));
+            failures.extend(check(
+                &snapshots.join(&name).join(format!("{stem}.svg")),
+                &svg,
+            ));
         }
     }
     for file in sorted_entries(&fixtures.join("invalid")) {
@@ -122,16 +143,28 @@ fn fixtures_parse_render_and_match_snapshots() {
             continue;
         }
         count += 1;
-        let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let stem = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
         let source = std::fs::read_to_string(&file).expect("read fixture");
         match bmux_mermaid::parse(&source) {
             Ok(_) => failures.push(format!("{}: parsed but should fail", file.display())),
             Err(error) => {
                 let text = format!("{error}\n");
-                failures.extend(check(&snapshots.join("invalid").join(format!("{stem}.txt")), &text));
+                failures.extend(check(
+                    &snapshots.join("invalid").join(format!("{stem}.txt")),
+                    &text,
+                ));
             }
         }
     }
     assert!(count > 0, "no fixtures found");
-    assert!(failures.is_empty(), "{} of {count} fixtures failed:\n\n{}", failures.len(), failures.join("\n\n"));
+    assert!(
+        failures.is_empty(),
+        "{} of {count} fixtures failed:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
 }

@@ -155,7 +155,11 @@ impl Parser {
     }
 
     /// `NAME`, `"quoted name"`, `NAME[Alias]`, `NAME["Alias"]`, optionally `:::class`.
-    fn entity_ref(&mut self, cursor: &mut crate::parse_util::Cursor<'_>, span: Span) -> ParseResult<usize> {
+    fn entity_ref(
+        &mut self,
+        cursor: &mut crate::parse_util::Cursor<'_>,
+        span: Span,
+    ) -> ParseResult<usize> {
         cursor.skip_spaces();
         let id = if cursor.eat("\"") {
             let id = cursor.take_while(|c| c != '"').to_string();
@@ -167,14 +171,18 @@ impl Parser {
             cursor.take_while(is_id_char).to_string()
         };
         if id.is_empty() {
-            return Err(ParseError::new(span, format!("expected an entity name, found `{}`", cursor.rest().trim()))
-                .with_help("entity names are letters, digits, `_` and `-`, or a quoted string"));
+            return Err(ParseError::new(
+                span,
+                format!("expected an entity name, found `{}`", cursor.rest().trim()),
+            )
+            .with_help("entity names are letters, digits, `_` and `-`, or a quoted string"));
         }
         let i = self.entity_index(&id, span);
         if cursor.eat("[") {
             let alias = cursor.take_while(|c| c != ']');
             if !cursor.eat("]") {
-                return Err(ParseError::new(span, "entity alias is not closed").with_help("write NAME[Alias]"));
+                return Err(ParseError::new(span, "entity alias is not closed")
+                    .with_help("write NAME[Alias]"));
             }
             let alias = alias.trim().trim_matches('"');
             self.diagram.entities[i].alias = Some(sanitize(&decode_entities(alias)));
@@ -193,22 +201,31 @@ impl Parser {
         match word {
             "direction" => {
                 self.diagram.direction = Direction::parse(rest).ok_or_else(|| {
-                    ParseError::new(span, format!("unknown direction `{rest}`")).with_help("use TB, BT, LR or RL")
+                    ParseError::new(span, format!("unknown direction `{rest}`"))
+                        .with_help("use TB, BT, LR or RL")
                 })?;
                 return Ok(index + 1);
             }
             "classDef" => {
-                let (names, style) = parse_class_def(rest).ok_or_else(|| ParseError::new(span, "classDef needs a class name"))?;
+                let (names, style) = parse_class_def(rest)
+                    .ok_or_else(|| ParseError::new(span, "classDef needs a class name"))?;
                 for name in names {
-                    self.diagram.class_defs.entry(name).or_default().extend(&style);
+                    self.diagram
+                        .class_defs
+                        .entry(name)
+                        .or_default()
+                        .extend(&style);
                 }
                 return Ok(index + 1);
             }
             "class" => {
-                let (ids, classes) = parse_class_assign(rest).ok_or_else(|| ParseError::new(span, "expected `class <ids> <className>`"))?;
+                let (ids, classes) = parse_class_assign(rest)
+                    .ok_or_else(|| ParseError::new(span, "expected `class <ids> <className>`"))?;
                 for id in ids {
                     let i = self.entity_index(&id, span);
-                    self.diagram.entities[i].classes.extend(classes.iter().cloned());
+                    self.diagram.entities[i]
+                        .classes
+                        .extend(classes.iter().cloned());
                 }
                 return Ok(index + 1);
             }
@@ -233,20 +250,34 @@ impl Parser {
             return self.attributes(lines, index, from, cursor.rest());
         }
         // Relationship: CARD (--|..) CARD ENTITY : label
-        let (from_cardinality, identifying, to_cardinality) = take_relationship(&mut cursor).ok_or_else(|| {
-            ParseError::new(span, format!("expected a relationship after `{}`, found `{}`", self.diagram.entities[from].id, cursor.rest().trim()))
+        let (from_cardinality, identifying, to_cardinality) = take_relationship(&mut cursor)
+            .ok_or_else(|| {
+                ParseError::new(
+                    span,
+                    format!(
+                        "expected a relationship after `{}`, found `{}`",
+                        self.diagram.entities[from].id,
+                        cursor.rest().trim()
+                    ),
+                )
                 .with_help("relationships look like CUSTOMER ||--o{ ORDER : places")
-        })?;
+            })?;
         let to = self.entity_ref(&mut cursor, span)?;
         cursor.skip_spaces();
         let label = if cursor.eat(":") {
             let text = cursor.rest().trim();
-            let text = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
+            let text = text
+                .strip_prefix('"')
+                .and_then(|t| t.strip_suffix('"'))
+                .unwrap_or(text);
             sanitize(&decode_entities(text))
         } else if cursor.eof() {
             String::new()
         } else {
-            return Err(ParseError::new(span, format!("unexpected `{}`", cursor.rest().trim())).with_help("add a label with `: text`"));
+            return Err(
+                ParseError::new(span, format!("unexpected `{}`", cursor.rest().trim()))
+                    .with_help("add a label with `: text`"),
+            );
         };
         self.diagram.relationships.push(Relationship {
             from: self.diagram.entities[from].id.clone(),
@@ -260,7 +291,13 @@ impl Parser {
         Ok(index + 1)
     }
 
-    fn attributes(&mut self, lines: &[(Span, &str)], index: usize, entity: usize, tail: &str) -> ParseResult<usize> {
+    fn attributes(
+        &mut self,
+        lines: &[(Span, &str)],
+        index: usize,
+        entity: usize,
+        tail: &str,
+    ) -> ParseResult<usize> {
         let (span, _) = lines[index];
         let mut body: Vec<(Span, String)> = Vec::new();
         let mut next = index + 1;
@@ -273,8 +310,14 @@ impl Parser {
         }
         while !closed {
             let Some(&(line_span, line)) = lines.get(next) else {
-                return Err(ParseError::new(span, format!("attribute block of `{}` is not closed", self.diagram.entities[entity].id))
-                    .with_help("close the attributes with }"));
+                return Err(ParseError::new(
+                    span,
+                    format!(
+                        "attribute block of `{}` is not closed",
+                        self.diagram.entities[entity].id
+                    ),
+                )
+                .with_help("close the attributes with }"));
             };
             next += 1;
             if let Some(close) = line.find('}') {
@@ -290,7 +333,8 @@ impl Parser {
                 continue;
             }
             let attribute = parse_attribute(line).ok_or_else(|| {
-                ParseError::new(line_span, format!("invalid attribute `{line}`")).with_help("attributes look like `string name PK \"comment\"`")
+                ParseError::new(line_span, format!("invalid attribute `{line}`"))
+                    .with_help("attributes look like `string name PK \"comment\"`")
             })?;
             self.diagram.entities[entity].attributes.push(attribute);
         }
@@ -309,14 +353,20 @@ fn parse_attribute(line: &str) -> Option<Attribute> {
         Some(at) => {
             let rest = &line[at + 1..];
             let close = rest.find('"')?;
-            (&line[..at], Some(sanitize(&decode_entities(&rest[..close]))))
+            (
+                &line[..at],
+                Some(sanitize(&decode_entities(&rest[..close]))),
+            )
         }
         None => (line, None),
     };
     let mut words = main.split_whitespace();
     let kind = words.next()?;
     let name = words.next()?;
-    let valid = |s: &str| s.chars().all(|c| c.is_alphanumeric() || "_-()[],~*".contains(c));
+    let valid = |s: &str| {
+        s.chars()
+            .all(|c| c.is_alphanumeric() || "_-()[],~*".contains(c))
+    };
     if !valid(kind) || !valid(name) {
         return None;
     }
@@ -349,10 +399,22 @@ fn word_cardinality(words: &str) -> Option<Cardinality> {
 }
 
 /// Parse the relationship operator, symbolic (`||--o{`) or worded (`one or more to zero or many`).
-fn take_relationship(cursor: &mut crate::parse_util::Cursor<'_>) -> Option<(Cardinality, bool, Cardinality)> {
+fn take_relationship(
+    cursor: &mut crate::parse_util::Cursor<'_>,
+) -> Option<(Cardinality, bool, Cardinality)> {
     let rest = cursor.rest();
-    let left = [("|o", Cardinality::ZeroOrOne), ("||", Cardinality::ExactlyOne), ("}o", Cardinality::ZeroOrMore), ("}|", Cardinality::OneOrMore)];
-    let right = [("o|", Cardinality::ZeroOrOne), ("||", Cardinality::ExactlyOne), ("o{", Cardinality::ZeroOrMore), ("|{", Cardinality::OneOrMore)];
+    let left = [
+        ("|o", Cardinality::ZeroOrOne),
+        ("||", Cardinality::ExactlyOne),
+        ("}o", Cardinality::ZeroOrMore),
+        ("}|", Cardinality::OneOrMore),
+    ];
+    let right = [
+        ("o|", Cardinality::ZeroOrOne),
+        ("||", Cardinality::ExactlyOne),
+        ("o{", Cardinality::ZeroOrMore),
+        ("|{", Cardinality::OneOrMore),
+    ];
     for (l, lc) in left {
         if let Some(after) = rest.strip_prefix(l) {
             let (identifying, after) = if let Some(a) = after.strip_prefix("--") {
@@ -373,7 +435,8 @@ fn take_relationship(cursor: &mut crate::parse_util::Cursor<'_>) -> Option<(Card
     let words: Vec<&str> = rest.split_whitespace().collect();
     for split in 1..words.len() {
         let connector = words[split];
-        if connector != "to" && !(connector == "optionally" && words.get(split + 1) == Some(&"to")) {
+        if connector != "to" && !(connector == "optionally" && words.get(split + 1) == Some(&"to"))
+        {
             continue;
         }
         let left_words = words[..split].join(" ");
@@ -427,18 +490,30 @@ fn entity_box(entity: &Entity, style: &Style, metrics: &Metrics<'_>) -> ((f64, f
         entity.attributes.iter().map(|a| a.kind.clone()).collect(),
         entity.attributes.iter().map(|a| a.name.clone()).collect(),
         entity.attributes.iter().map(|a| a.keys.join(",")).collect(),
-        entity.attributes.iter().map(|a| a.comment.clone().unwrap_or_default()).collect(),
+        entity
+            .attributes
+            .iter()
+            .map(|a| a.comment.clone().unwrap_or_default())
+            .collect(),
     ];
     let widths: Vec<f64> = columns
         .iter()
-        .map(|col| col.iter().map(|t| metrics.text_width(t)).fold(0.0, f64::max))
+        .map(|col| {
+            col.iter()
+                .map(|t| metrics.text_width(t))
+                .fold(0.0, f64::max)
+        })
         .collect();
     let gap = metrics.pick(16.0, 2.0);
     let used: Vec<usize> = (0..4).filter(|&i| widths[i] > 0.0).collect();
     #[allow(clippy::cast_precision_loss)] // At most four columns.
-    let table_w = used.iter().map(|&i| widths[i]).sum::<f64>() + gap * (used.len().saturating_sub(1)) as f64;
+    let table_w =
+        used.iter().map(|&i| widths[i]).sum::<f64>() + gap * (used.len().saturating_sub(1)) as f64;
     let title_w = metrics.label_size(&title).0;
-    let width = 2.0f64.mul_add(pad + border, table_w.max(title_w)).max(metrics.pick(100.0, 6.0)).ceil();
+    let width = 2.0f64
+        .mul_add(pad + border, table_w.max(title_w))
+        .max(metrics.pick(100.0, 6.0))
+        .ceil();
     let mut items = Vec::new();
     let header_h = if cells { 1.0 } else { line_h + 12.0 };
     let top = border;
@@ -463,7 +538,11 @@ fn entity_box(entity: &Entity, style: &Style, metrics: &Metrics<'_>) -> ((f64, f
                     pos: Point::new(x, y + row_h / 2.0),
                     anchor: Anchor::Start,
                     label: cell_label(&columns[col][row], false),
-                    role: if col == 3 { Role::MutedText } else { Role::Node },
+                    role: if col == 3 {
+                        Role::MutedText
+                    } else {
+                        Role::Node
+                    },
                     scale: 1.0,
                     ..TextItem::default()
                 }));
@@ -523,13 +602,24 @@ pub fn to_graph(diagram: &ErDiagram, config: &Config, metrics: &Metrics<'_>) -> 
         });
     }
     for (index, relationship) in diagram.relationships.iter().enumerate() {
-        let (Some(&from), Some(&to)) = (node_of.get(relationship.from.as_str()), node_of.get(relationship.to.as_str())) else {
+        let (Some(&from), Some(&to)) = (
+            node_of.get(relationship.from.as_str()),
+            node_of.get(relationship.to.as_str()),
+        ) else {
             continue;
         };
-        let mut edge = GraphEdge::new(format!("rel{index}"), Endpoint::Node(from), Endpoint::Node(to));
+        let mut edge = GraphEdge::new(
+            format!("rel{index}"),
+            Endpoint::Node(from),
+            Endpoint::Node(to),
+        );
         edge.start = relationship.from_cardinality.marker();
         edge.end = relationship.to_cardinality.marker();
-        edge.line = if relationship.identifying { LineKind::Solid } else { LineKind::Dotted };
+        edge.line = if relationship.identifying {
+            LineKind::Solid
+        } else {
+            LineKind::Dotted
+        };
         if !relationship.label.is_empty() {
             edge.label = Some(Label::plain(&relationship.label));
         }
@@ -548,7 +638,13 @@ pub fn layout(diagram: &ErDiagram, config: &Config, metrics: &Metrics<'_>) -> Sc
 /// Number of laid-out elements, for resource limits.
 #[must_use]
 pub fn element_count(diagram: &ErDiagram) -> usize {
-    diagram.entities.len() + diagram.relationships.len() + diagram.entities.iter().map(|e| e.attributes.len()).sum::<usize>()
+    diagram.entities.len()
+        + diagram.relationships.len()
+        + diagram
+            .entities
+            .iter()
+            .map(|e| e.attributes.len())
+            .sum::<usize>()
 }
 
 #[cfg(test)]
@@ -581,7 +677,9 @@ mod tests {
 
     #[test]
     fn worded_cardinalities() {
-        let d = diagram("erDiagram\n  CAR one or more to zero or many DRIVER : uses\n  A only one optionally to zero or one B : x");
+        let d = diagram(
+            "erDiagram\n  CAR one or more to zero or many DRIVER : uses\n  A only one optionally to zero or one B : x",
+        );
         assert_eq!(d.relationships[0].from_cardinality, Cardinality::OneOrMore);
         assert_eq!(d.relationships[0].to_cardinality, Cardinality::ZeroOrMore);
         assert_eq!(d.relationships[0].to, "DRIVER");
@@ -592,8 +690,20 @@ mod tests {
     #[test]
     fn errors() {
         let bad = |s: &str| parse(&preprocess(s).unwrap()).unwrap_err();
-        assert!(bad("erDiagram\n  A ||--xx B : r\n").message.contains("relationship"));
-        assert!(bad("erDiagram\n  A {\n    string\n  }\n").message.contains("attribute"));
-        assert!(bad("erDiagram\n  A {\n    string x\n").message.contains("not closed"));
+        assert!(
+            bad("erDiagram\n  A ||--xx B : r\n")
+                .message
+                .contains("relationship")
+        );
+        assert!(
+            bad("erDiagram\n  A {\n    string\n  }\n")
+                .message
+                .contains("attribute")
+        );
+        assert!(
+            bad("erDiagram\n  A {\n    string x\n")
+                .message
+                .contains("not closed")
+        );
     }
 }

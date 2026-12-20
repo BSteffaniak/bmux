@@ -98,6 +98,7 @@ fn blank(body: &mut [u8], start: usize, end: usize) {
 /// # Errors
 /// Returns an error for malformed front matter or directives, empty input, and unknown or
 /// unsupported diagram types.
+#[allow(clippy::too_many_lines)] // Front matter, directives, comments, accessibility in order.
 pub fn preprocess(source: &str) -> ParseResult<Preprocessed> {
     let mut body = source.as_bytes().to_vec();
     let mut config = Config::default();
@@ -233,10 +234,9 @@ fn apply_directive(
     source: &str,
 ) -> ParseResult<()> {
     let trimmed = inner.trim();
-    let (name, args) = match trimmed.find(':') {
-        Some(colon) => (trimmed[..colon].trim(), Some(&trimmed[colon + 1..])),
-        None => (trimmed, None),
-    };
+    let (name, args) = trimmed.find(':').map_or((trimmed, None), |colon| {
+        (trimmed[..colon].trim(), Some(&trimmed[colon + 1..]))
+    });
     match name {
         "init" | "initialize" => {
             let args = args.unwrap_or("{}");
@@ -301,12 +301,13 @@ pub fn detect(body: &str) -> ParseResult<(DiagramKind, Span)> {
             ));
         }
         _ => {
-            return Err(ParseError::new(span, format!("unknown diagram type `{word}`"))
-                .with_help(
+            return Err(
+                ParseError::new(span, format!("unknown diagram type `{word}`")).with_help(
                     "start with flowchart, graph, sequenceDiagram, classDiagram, \
                      stateDiagram-v2, erDiagram, gantt, pie, mindmap, timeline, gitGraph, \
                      journey, quadrantChart or xychart-beta",
-                ));
+                ),
+            );
         }
     };
     Ok((kind, span))
