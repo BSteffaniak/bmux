@@ -5967,7 +5967,9 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "ab_glyph",
  "bmux_deflate",
+ "bmux_raster",
  "fontdb",
+ "libm",
 ]
 
 [[package]]

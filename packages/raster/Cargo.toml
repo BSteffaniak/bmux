@@ -32,3 +32,5 @@ formats = ["gif", "jpeg"]
 gif = ["dep:bmux_gif"]
 # Baseline and progressive JPEG decoding.
 jpeg = []
+# Font-independent vector paths: anti-aliased fills, stroking, compositing.
+vector = []

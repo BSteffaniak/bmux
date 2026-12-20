@@ -12,15 +12,17 @@ version     = { workspace = true }
 
 [dependencies]
 ab_glyph     = { workspace = true }
+bmux_raster  = { workspace = true, features = ["vector"] }
 bmux_deflate = { workspace = true, optional = true }
 fontdb       = { workspace = true }
+libm         = { workspace = true }
 
 [features]
 bundled-fonts         = []
 bundled-ghostty-fonts = ["bundled-nerd-fonts"]
 bundled-nerd-fonts    = ["bundled-fonts"]
 default               = []
-fail-on-warnings      = ["bmux_deflate?/fail-on-warnings"]
+fail-on-warnings      = ["bmux_deflate?/fail-on-warnings", "bmux_raster/fail-on-warnings"]
 woff                  = ["dep:bmux_deflate"]
 woff2                 = []
 

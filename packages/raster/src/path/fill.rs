@@ -10,7 +10,7 @@
 //! Sub-pixel positioning comes from the transform: pass a fractional translation.
 //! Hinting is not applied (outlines are rendered unhinted, as on macOS).
 
-use crate::outline::{Path, Transform};
+use super::{Path, Transform};
 
 /// Vertical samples per pixel.
 pub const SUBSAMPLES: usize = 16;
@@ -71,9 +71,21 @@ struct Edge {
 }
 
 /// Rasterize `path` after applying `transform` (which maps path units to pixels, y down).
-#[allow(clippy::too_many_lines)] // One scanline loop; splitting it obscures the data flow.
 #[must_use]
 pub fn rasterize(path: &Path, transform: &Transform, fill: FillRule) -> Mask {
+    rasterize_in(path, transform, fill, None)
+}
+
+/// Rasterize like [`rasterize`], limiting the mask to the pixel rectangle `bounds`
+/// (`[left, top, right, bottom]`, exclusive right and bottom), as a canvas or clip does.
+#[must_use]
+#[allow(clippy::too_many_lines)] // One scanline loop; splitting it obscures the data flow.
+pub fn rasterize_in(
+    path: &Path,
+    transform: &Transform,
+    fill: FillRule,
+    bounds: Option<[i32; 4]>,
+) -> Mask {
     let mapped = path.transformed(transform);
     let polys = mapped.flatten(0.1);
     let mut edges = Vec::new();
@@ -113,10 +125,19 @@ pub fn rasterize(path: &Path, transform: &Transform, fill: FillRule) -> Mask {
     if edges.is_empty() {
         return Mask::default();
     }
-    let left = min_x.floor();
-    let top = min_y.floor();
-    let width = (max_x.ceil() - left).max(0.0);
-    let height = (max_y.ceil() - top).max(0.0);
+    let (mut left, mut top, mut right, mut bottom) =
+        (min_x.floor(), min_y.floor(), max_x.ceil(), max_y.ceil());
+    if let Some([l, t, r, b]) = bounds {
+        #[allow(clippy::cast_precision_loss)] // Pixel bounds are small.
+        {
+            left = left.max(l as f32);
+            top = top.max(t as f32);
+            right = right.min(r as f32);
+            bottom = bottom.min(b as f32);
+        }
+    }
+    let width = (right - left).max(0.0);
+    let height = (bottom - top).max(0.0);
     #[allow(clippy::cast_precision_loss)]
     if width > MAX_SIDE as f32 || height > MAX_SIDE as f32 || width == 0.0 || height == 0.0 {
         return Mask::default();
@@ -223,7 +244,7 @@ fn add_span(cover: &mut [f32], diff: &mut [f32], a: f32, b: f32, w: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::outline::OutlineSink;
+    use crate::path::PathSink;
 
     fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Path {
         let mut p = Path::new();

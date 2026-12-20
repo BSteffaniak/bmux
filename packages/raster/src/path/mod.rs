@@ -1,4 +1,12 @@
-//! Glyph outlines as paths of lines, quadratic and cubic Béziers.
+//! Vector paths and their anti-aliased rasterization, independent of fonts.
+//!
+//! - Geometry: [`Point`], [`Path`] (lines, quadratic and cubic Béziers), [`Transform`] and
+//!   the [`PathSink`] trait producers draw into.
+//! - [`fill`]: a scanline rasterizer producing coverage [`Mask`]s with non-zero or even-odd
+//!   fill and sub-pixel positioning.
+//! - [`stroke`]: a path to path stroker (joins, caps, miter limit, dashes).
+//! - [`composite`]: premultiplied RGBA8 pixmaps, solid and shader paints, clip masks and the
+//!   Porter-Duff operators.
 
 /// A point in font units or pixels.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -40,7 +48,7 @@ pub enum PathCommand {
 }
 
 /// Receives outline commands.
-pub trait OutlineSink {
+pub trait PathSink {
     /// Start a contour.
     fn move_to(&mut self, x: f32, y: f32);
     /// Line to a point.
@@ -186,7 +194,7 @@ impl Path {
     }
 
     /// Replay into another sink.
-    pub fn replay(&self, sink: &mut impl OutlineSink) {
+    pub fn replay(&self, sink: &mut impl PathSink) {
         for c in &self.commands {
             match *c {
                 PathCommand::MoveTo(a) => sink.move_to(a.x, a.y),
@@ -228,35 +236,44 @@ impl Path {
     }
 
     /// Flatten into polylines (one per contour, implicitly closed) with the given tolerance.
-    #[allow(clippy::many_single_char_names)] // Bezier control points.
     #[must_use]
     pub fn flatten(&self, tolerance: f32) -> Vec<Vec<Point>> {
+        self.flatten_subpaths(tolerance)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect()
+    }
+
+    /// Flatten into polylines with whether each was explicitly closed (for stroking).
+    #[allow(clippy::many_single_char_names)] // Bezier control points.
+    #[must_use]
+    pub fn flatten_subpaths(&self, tolerance: f32) -> Vec<(Vec<Point>, bool)> {
         let tolerance = tolerance.max(1e-3);
-        let mut out: Vec<Vec<Point>> = Vec::new();
+        let mut out: Vec<(Vec<Point>, bool)> = Vec::new();
         let mut current = Point::default();
         for c in &self.commands {
             match *c {
                 PathCommand::MoveTo(a) => {
-                    out.push(vec![a]);
+                    out.push((vec![a], false));
                     current = a;
                 }
                 PathCommand::LineTo(a) => {
                     if out.is_empty() {
-                        out.push(vec![current]);
+                        out.push((vec![current], false));
                     }
-                    if let Some(poly) = out.last_mut() {
+                    if let Some((poly, _)) = out.last_mut() {
                         poly.push(a);
                     }
                     current = a;
                 }
                 PathCommand::QuadTo(c1, z) => {
                     if out.is_empty() {
-                        out.push(vec![current]);
+                        out.push((vec![current], false));
                     }
                     let dd = (current.x - 2.0f32.mul_add(c1.x, -z.x))
                         .hypot(current.y - 2.0f32.mul_add(c1.y, -z.y));
                     let n = segments(dd, tolerance);
-                    if let Some(poly) = out.last_mut() {
+                    if let Some((poly, _)) = out.last_mut() {
                         for i in 1..=n {
                             #[allow(clippy::cast_precision_loss)] // n is at most 256.
                             let t = i as f32 / n as f32;
@@ -267,14 +284,14 @@ impl Path {
                 }
                 PathCommand::CurveTo(c1, c2, z) => {
                     if out.is_empty() {
-                        out.push(vec![current]);
+                        out.push((vec![current], false));
                     }
                     let d1 = (current.x - 2.0f32.mul_add(c1.x, -c2.x))
                         .hypot(current.y - 2.0f32.mul_add(c1.y, -c2.y));
                     let d2 = (c1.x - 2.0f32.mul_add(c2.x, -z.x))
                         .hypot(c1.y - 2.0f32.mul_add(c2.y, -z.y));
                     let n = segments(d1.max(d2) * 1.5, tolerance);
-                    if let Some(poly) = out.last_mut() {
+                    if let Some((poly, _)) = out.last_mut() {
                         for i in 1..=n {
                             #[allow(clippy::cast_precision_loss)] // n is at most 256.
                             let t = i as f32 / n as f32;
@@ -287,13 +304,16 @@ impl Path {
                     current = z;
                 }
                 PathCommand::Close => {
-                    if let Some(first) = out.last().and_then(|p| p.first().copied()) {
-                        current = first;
+                    if let Some((poly, closed)) = out.last_mut() {
+                        *closed = true;
+                        if let Some(&first) = poly.first() {
+                            current = first;
+                        }
                     }
                 }
             }
         }
-        out.retain(|p| p.len() > 1);
+        out.retain(|(p, _)| p.len() > 1);
         out
     }
 }
@@ -311,7 +331,7 @@ fn segments(dd: f32, tolerance: f32) -> usize {
     }
 }
 
-impl OutlineSink for Path {
+impl PathSink for Path {
     fn move_to(&mut self, x: f32, y: f32) {
         if self.open {
             self.commands.push(PathCommand::Close);
@@ -340,3 +360,11 @@ impl OutlineSink for Path {
         }
     }
 }
+
+pub mod composite;
+pub mod fill;
+pub mod stroke;
+
+pub use composite::{BlendMode, Paint, Pixmap};
+pub use fill::{FillRule, Mask, rasterize, rasterize_in};
+pub use stroke::{LineCap, LineJoin, Stroke, stroke};

@@ -8,6 +8,8 @@ mod formats;
 pub use bmux_gif as gif;
 #[cfg(feature = "jpeg")]
 pub mod jpeg;
+#[cfg(feature = "vector")]
+pub mod path;
 pub mod png;
 pub mod transforms;
 

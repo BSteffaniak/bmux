@@ -470,7 +470,8 @@ impl<'a> Parser<'a, '_> {
                         cy += self.delta(base, 2);
                     }
                 }
-                let (s, c) = (angle * std::f32::consts::PI).sin_cos();
+                let radians = angle * std::f32::consts::PI;
+                let (s, c) = (libm::sinf(radians), libm::cosf(radians));
                 let rot = Transform {
                     m: [c, s, -s, c, 0.0, 0.0],
                 };
@@ -504,7 +505,14 @@ impl<'a> Parser<'a, '_> {
                 let pi = std::f32::consts::PI;
                 // Positive x skew leans the top to the left (counter-clockwise from y).
                 let skew = Transform {
-                    m: [1.0, (ay * pi).tan(), -(ax * pi).tan(), 1.0, 0.0, 0.0],
+                    m: [
+                        1.0,
+                        libm::tanf(ay * pi),
+                        -libm::tanf(ax * pi),
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
                 };
                 let t = Transform::translate(-cx, -cy)
                     .then(&skew)
@@ -774,8 +782,7 @@ impl Renderer<'_, '_> {
                 start,
                 end,
             } => self.fill(ctm, &|x, y| {
-                let angle = (y - center.1)
-                    .atan2(x - center.0)
+                let angle = libm::atan2f(y - center.1, x - center.0)
                     .to_degrees()
                     .rem_euclid(360.0);
                 let span = end - start;

@@ -19,3 +19,23 @@ The codecs are checked against outputs frozen from the crates they replaced
 PngSuite, encoder-made and hand-built corpora and deterministic corruptions of
 each. GIF animation encoding and compositing are further checked in `bmux_gif`
 against ImageMagick and giflib.
+
+## Vector paths (`vector` feature)
+
+`bmux_raster::path` is the shared, font-independent vector rasterizer used by
+`bmux_fonts` for glyphs and intended for SVG and Canvas 2D:
+
+- `Path` (lines, quadratic and cubic Béziers), `Transform`, and the `PathSink`
+  trait producers draw into.
+- `rasterize` / `rasterize_in`: an anti-aliased scanline rasterizer with exact
+  horizontal coverage and 16 sub-scanlines per pixel, non-zero and even-odd
+  fill, sub-pixel positioning through the transform, and optional clipping to
+  a pixel rectangle. Output is a coverage `Mask`.
+- `stroke`: path to path stroking with miter / round / bevel joins, butt /
+  round / square caps, a miter limit and dash patterns. The result is a union
+  of positively oriented pieces to fill with non-zero.
+- `composite`: premultiplied RGBA8 `Pixmap`, solid or shader `Paint`, clip
+  masks and the Porter-Duff operators (`fill_path`, `fill_mask`).
+
+Blend modes beyond Porter-Duff, gradients as paints and hinting are left to
+the callers for now (`bmux_fonts` implements the COLR v1 blend modes itself).
