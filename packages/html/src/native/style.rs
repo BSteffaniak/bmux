@@ -1,23 +1,18 @@
 //! Styling for the native backend: a `bmux_css` [`Stylist`] over the page's stylesheets, the
 //! cascade into a [`StyleMap`] driven by `bmux_dom` invalidations, presentational hints, the
-//! cell-grid normalization of box lengths, and the mapping of computed values to the facade's
-//! style subset.
+//! cell-grid normalization of box lengths, and computed values serialized for scripts.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
 use bmux_css::media::{ColorScheme as CssColorScheme, Device};
-use bmux_css::properties::keywords::{
-    BorderStyle, Overflow as CssOverflow, Visibility as CssVisibility,
-};
+use bmux_css::properties::keywords::BorderStyle;
 use bmux_css::properties::values::{
-    Content, ContentItem, Display, FontStyle, GradientItem, Image, ListStyleType, Size,
-    TextDecorationLine, TextOverflow, ZIndex,
+    Content, ContentItem, Display, FontStyle, Image, ListStyleType, Size, TextDecorationLine,
+    ZIndex,
 };
-use bmux_css::properties::{
-    ComputedColor, ComputedValues, InheritedValues, PropertyDeclarationBlock,
-};
+use bmux_css::properties::{ComputedValues, InheritedValues, PropertyDeclarationBlock};
 use bmux_css::selectors::{Element, ElementState, PseudoElement};
 use bmux_css::stylesheet::{ImportResolver, Origin, ParseOptions, Stylesheet};
 use bmux_css::stylist::{NoContainers, StyleMap, StyledElement, Stylist};
@@ -26,14 +21,8 @@ use bmux_css::values::length::ComputedLengthPercentage;
 use bmux_dom::{Dom as Arena, ElementRef, NodeId as Id};
 
 use crate::assets::AssetLoader;
-use crate::models::{
-    BorderEdge, Borders, CellPixels, ColorScheme, ComputedStyle, LineStyle, Overflow, Rgba,
-    TextStyle, Visibility,
-};
-
-/// The user-agent root color standing for the host's default foreground (see the cell
-/// stylesheet).
-const HOST_FOREGROUND: [u8; 3] = [1, 2, 3];
+use crate::models::{CellPixels, ColorScheme};
+use bmux_paint::style::HOST_FOREGROUND;
 
 /// Page border widths from this many pixels draw heavy lines (`thick` is 5px, `medium` 3px).
 const HEAVY_BORDER_PX: f32 = 4.0;
@@ -1240,168 +1229,6 @@ impl StyledElement for Hinted<'_> {
 
 // ---------------------------------------------------------------------------------------
 // Facade mapping
-
-/// An sRGB color, or `None` when transparent or the host's default.
-pub fn rgba(color: &AbsoluteColor) -> Option<Rgba> {
-    let [r, g, b, a] = color.to_rgba8();
-    (a > 0 && [r, g, b] != HOST_FOREGROUND).then(|| Rgba::new(r, g, b, a))
-}
-
-fn resolve(style: &ComputedValues, color: &ComputedColor) -> Option<Rgba> {
-    rgba(&style.resolve_color(color))
-}
-
-const fn line_style(style: BorderStyle) -> LineStyle {
-    match style {
-        BorderStyle::None | BorderStyle::Hidden => LineStyle::None,
-        BorderStyle::Double => LineStyle::Double,
-        BorderStyle::Dashed => LineStyle::Dashed,
-        BorderStyle::Dotted => LineStyle::Dotted,
-        _ => LineStyle::Solid,
-    }
-}
-
-const fn overflow(value: CssOverflow) -> Overflow {
-    match value {
-        CssOverflow::Visible => Overflow::Visible,
-        CssOverflow::Hidden => Overflow::Hidden,
-        CssOverflow::Clip => Overflow::Clip,
-        CssOverflow::Scroll => Overflow::Scroll,
-        CssOverflow::Auto => Overflow::Auto,
-    }
-}
-
-/// The text attributes of one element (decorations are its own, not propagated ones).
-pub fn own_text_style(style: &ComputedValues) -> TextStyle {
-    let decoration = style.reset.text_decoration_line;
-    let has = |line: TextDecorationLine| decoration.0 & line.0 != 0;
-    TextStyle {
-        color: rgba(&style.inherited.color),
-        bold: style.inherited.font_weight >= 600.0,
-        italic: !matches!(style.inherited.font_style, FontStyle::Normal),
-        underline: has(TextDecorationLine::UNDERLINE),
-        strikethrough: has(TextDecorationLine::LINE_THROUGH),
-        overline: has(TextDecorationLine::OVERLINE),
-        monospace: false,
-    }
-}
-
-/// An element's background color. Without one, a gradient in the top image layer stands in
-/// as the average of its color stops: a cell takes one color.
-pub fn background(style: &ComputedValues) -> Option<Rgba> {
-    resolve(style, &style.reset.background_color).or_else(|| gradient_average(style))
-}
-
-fn gradient_average(style: &ComputedValues) -> Option<Rgba> {
-    let Some(Image::Gradient(gradient)) = style.reset.background_image.last() else {
-        return None;
-    };
-    if matches!(
-        gradient.kind,
-        bmux_css::properties::values::GradientKind::Conic { .. }
-    ) {
-        return None;
-    }
-    let mut sum = [0u32; 4];
-    let mut count = 0u32;
-    for item in &gradient.items {
-        let GradientItem::Stop { color, .. } = item else {
-            continue;
-        };
-        let rgba = style.resolve_color(color).to_rgba8();
-        for (total, value) in sum.iter_mut().zip(rgba) {
-            *total += u32::from(value);
-        }
-        count += 1;
-    }
-    if count == 0 {
-        return None;
-    }
-    let channel = |total: u32| u8::try_from(total / count).unwrap_or(u8::MAX);
-    let alpha = channel(sum[3]);
-    (alpha > 0).then(|| Rgba::new(channel(sum[0]), channel(sum[1]), channel(sum[2]), alpha))
-}
-
-/// `color` over `under` (source-over), opaque when `under` is.
-#[must_use]
-pub fn composite(color: Rgba, under: Rgba) -> Rgba {
-    if color.a == u8::MAX {
-        return color;
-    }
-    let alpha = u32::from(color.a);
-    let under_alpha = u32::from(under.a) * (255 - alpha) / 255;
-    let out_alpha = alpha + under_alpha;
-    if out_alpha == 0 {
-        return under;
-    }
-    let mix = |top: u8, bottom: u8| {
-        let value = (u32::from(top) * alpha + u32::from(bottom) * under_alpha) / out_alpha;
-        u8::try_from(value).unwrap_or(u8::MAX)
-    };
-    Rgba::new(
-        mix(color.r, under.r),
-        mix(color.g, under.g),
-        mix(color.b, under.b),
-        u8::try_from(out_alpha).unwrap_or(u8::MAX),
-    )
-}
-
-fn corner_rounded(
-    radius: &bmux_css::properties::values::CornerRadius<ComputedLengthPercentage>,
-) -> bool {
-    let positive = |value: &ComputedLengthPercentage| value.resolve(100.0) > 0.0;
-    positive(&radius.horizontal) || positive(&radius.vertical)
-}
-
-/// The facade's border edges of a style.
-pub fn borders(style: &ComputedValues) -> Borders {
-    let r = &style.reset;
-    let edge = |line: BorderStyle, color: &ComputedColor| BorderEdge {
-        line: line_style(line),
-        color: resolve(style, color),
-    };
-    Borders {
-        top: edge(r.border_top_style, &r.border_top_color),
-        right: edge(r.border_right_style, &r.border_right_color),
-        bottom: edge(r.border_bottom_style, &r.border_bottom_color),
-        left: edge(r.border_left_style, &r.border_left_color),
-        rounded: [
-            corner_rounded(&r.border_top_left_radius),
-            corner_rounded(&r.border_top_right_radius),
-            corner_rounded(&r.border_bottom_right_radius),
-            corner_rounded(&r.border_bottom_left_radius),
-        ],
-    }
-}
-
-/// The facade's style subset of a computed style.
-pub fn computed(style: &ComputedValues) -> ComputedStyle {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    // Opacity is clamped to 0..=1 before scaling to thousandths.
-    let opacity_milli = (style.reset.opacity.clamp(0.0, 1.0) * 1000.0).round() as u16;
-    ComputedStyle {
-        text: own_text_style(style),
-        background: background(style),
-        borders: borders(style),
-        visibility: if style.inherited.visibility == CssVisibility::Visible {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        },
-        overflow_x: overflow(style.reset.overflow_x),
-        overflow_y: overflow(style.reset.overflow_y),
-        z_index: match style.reset.z_index {
-            ZIndex::Auto => 0,
-            ZIndex::Integer(z) => z,
-        },
-        opacity_milli,
-    }
-}
-
-/// Whether clipped inline content ends in an ellipsis.
-pub fn ellipsis(style: &ComputedValues) -> bool {
-    !matches!(style.reset.text_overflow, TextOverflow::Clip)
-}
 
 /// A computed colour as CSS. The host-foreground sentinel the cell stylesheet gives unstyled
 /// text is a paint signal, not a CSS value: it serializes as the initial `CanvasText`.

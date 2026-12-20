@@ -1,0 +1,39 @@
+[package]
+authors     = { workspace = true }
+categories  = ["graphics", "rendering", "web-programming"]
+description = "Backend-neutral display lists from bmux_layout fragment trees, projected onto terminal cells or rasterized to pixels"
+edition     = { workspace = true }
+keywords    = ["bmux", "css", "paint", "display-list", "terminal"]
+license     = { workspace = true }
+name        = "bmux_paint"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_cell_geometry = { workspace = true }
+bmux_css           = { workspace = true }
+bmux_html_models   = { workspace = true }
+bmux_layout        = { workspace = true }
+
+# raster
+bmux_fonts  = { workspace = true, optional = true }
+bmux_raster = { workspace = true, optional = true, features = ["vector"] }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_cell_geometry/fail-on-warnings",
+    "bmux_css/fail-on-warnings",
+    "bmux_html_models/fail-on-warnings",
+    "bmux_layout/fail-on-warnings",
+    "bmux_fonts?/fail-on-warnings",
+    "bmux_raster?/fail-on-warnings",
+]
+# The pixel path: display lists drawn into a bmux_raster Pixmap with bmux_fonts glyphs.
+raster = ["dep:bmux_fonts", "dep:bmux_raster"]
+
+# Never part of a simulation run.
+[package.metadata.switchy.simulation]
+reason = "Page painting for HTML hosts; never inside a run."
+runs   = false

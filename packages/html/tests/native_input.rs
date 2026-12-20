@@ -30,10 +30,16 @@ fn focus_and_hover_restyle_the_page() {
     assert!(!run(&snapshot, "Press").style.bold);
     assert!(!run(&snapshot, "hover me").style.underline);
     let button = run(&snapshot, "Press").origin;
-    let outcome = document.dispatch(InputEvent::Click { point: button }).unwrap();
+    let outcome = document
+        .dispatch(InputEvent::Click { point: button })
+        .unwrap();
     assert!(outcome.focus.is_some());
     let snapshot = document.layout(viewport);
-    assert!(run(&snapshot, "Press").style.bold, "{:?}", run(&snapshot, "Press"));
+    assert!(
+        run(&snapshot, "Press").style.bold,
+        "{:?}",
+        run(&snapshot, "Press")
+    );
     let target = run(&snapshot, "hover me").origin;
     document
         .dispatch(InputEvent::Pointer {
@@ -64,7 +70,11 @@ fn hit_tests_find_the_element_under_a_cell() {
     let snapshot = document.layout(Viewport::new(40, 10));
     let word = run(&snapshot, "word").origin;
     let inner = document.hit_test(word).unwrap().node.unwrap();
-    let outer = document.hit_test(CellPoint::new(0, word.row)).unwrap().node.unwrap();
+    let outer = document
+        .hit_test(CellPoint::new(0, word.row))
+        .unwrap()
+        .node
+        .unwrap();
     let ids = document
         .with_page(move |hosted| {
             let page = hosted.page.borrow();

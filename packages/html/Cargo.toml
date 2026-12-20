@@ -41,6 +41,7 @@ bmux_css         = { workspace = true, optional = true }
 bmux_dom         = { workspace = true, optional = true }
 bmux_html_parser = { workspace = true, optional = true }
 bmux_layout      = { workspace = true, optional = true, features = ["text"] }
+bmux_paint       = { workspace = true, optional = true }
 bmux_text        = { workspace = true, optional = true }
 
 # quickjs
@@ -65,6 +66,7 @@ fail-on-warnings = [
     "bmux_dom?/fail-on-warnings",
     "bmux_html_parser?/fail-on-warnings",
     "bmux_layout?/fail-on-warnings",
+    "bmux_paint?/fail-on-warnings",
     "bmux_text?/fail-on-warnings",
 ]
 
@@ -89,8 +91,11 @@ native = [
     "dep:bmux_css",
     "dep:bmux_dom",
     "dep:bmux_html_parser",
+    "dep:bmux_fonts",
     "dep:bmux_layout",
+    "dep:bmux_paint",
     "dep:bmux_raster",
+    "bmux_paint/raster",
     "dep:bmux_text",
 ]
 # Page scripts on the owned bmux_js engine instead of QuickJS (same web platform).

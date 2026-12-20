@@ -545,6 +545,35 @@ impl Document {
     }
 }
 
+impl Document {
+    /// Draw the whole document of the latest layout in pixels, at `scale` device pixels per
+    /// CSS px (backends with a pixel painter: native). Islands are drawn by the document's
+    /// rasterizer when one is enabled.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    /// * The backend cannot paint pixels, or nothing was laid out yet.
+    pub fn screenshot(&self, scale: f32) -> Result<RasterImage, HtmlError> {
+        self.with_page(move |hosted| {
+            let max_px = hosted.assets.policy().limits.island_max_px;
+            let wanted = hosted.page.borrow().screenshot_islands(scale);
+            let mut islands = std::collections::BTreeMap::new();
+            for (island, size) in wanted {
+                let Ok(content) = island_content(hosted, island) else {
+                    continue;
+                };
+                if let Some(rasterizer) = hosted.rasterizer.as_mut()
+                    && let Ok(image) = rasterizer.rasterize(&content, bound_pixels(size, max_px))
+                {
+                    islands.insert(island, image);
+                }
+            }
+            hosted.page.borrow_mut().screenshot(scale, &islands)
+        })?
+    }
+}
+
 /// Scale `size` down, preserving aspect ratio, so it holds at most `max_px`
 /// pixels.
 #[must_use]

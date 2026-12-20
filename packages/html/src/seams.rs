@@ -9,6 +9,7 @@
 //! * [`ScriptEngine`] runs scripts against any [`Page`] through these traits.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -346,6 +347,31 @@ pub trait Page: StyleEngine + LayoutEngine {
     /// The pointer moved over `node` (for `:hover` styling).
     fn hover_changed(&mut self, node: Option<NodeId>) {
         let _ = node;
+    }
+
+    /// The islands a [`Self::screenshot`] at `scale` draws, with their size in device
+    /// pixels (none by default).
+    fn screenshot_islands(&self, scale: f32) -> Vec<(IslandId, PixelSize)> {
+        let _ = scale;
+        Vec::new()
+    }
+
+    /// Draw the latest layout's whole document in pixels at `scale` device pixels per CSS
+    /// px, with `islands` holding the pixels of the islands it draws.
+    ///
+    /// # Errors
+    ///
+    /// * The backend has no pixel painter (the default), or nothing was laid out yet.
+    fn screenshot(
+        &mut self,
+        scale: f32,
+        islands: &BTreeMap<IslandId, RasterImage>,
+    ) -> Result<RasterImage, HtmlError> {
+        let _ = (scale, islands);
+        Err(HtmlError::new(
+            crate::models::ErrorKind::Raster,
+            "this backend cannot paint pixels",
+        ))
     }
 }
 

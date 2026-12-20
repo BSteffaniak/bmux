@@ -37,7 +37,7 @@ engine crates, with no third-party engine code (`src/native/`):
 | Parse | `bmux_html_parser` into a `bmux_dom` arena | `parse.rs`, `dom.rs` (the `Dom` seam, moved here from `bmux_dom`'s tests) |
 | Style | `bmux_css` `Stylist` + `StyleMap`, restyled from `bmux_dom` invalidations | `style.rs` |
 | Layout | `bmux_layout` over a `LayoutSource`, `bmux_text` cell font | `source.rs`, `mod.rs` |
-| Paint | snapped fragment tree projected into `LayoutSnapshot` | `paint.rs` |
+| Paint | `bmux_paint` display list, projected onto cells into `LayoutSnapshot` (and rasterized for `Document::screenshot`) | `paint.rs` (the `PaintSource`) |
 | Streaming | a new parse reconciled in the same arena | `reconcile.rs` |
 
 * **Parsing and scripts.** Sources parse as UTF-8 text through a sink that owns
@@ -132,8 +132,6 @@ relayouts are 1.3–1.6× Blitz.
 * Any DOM change rebuilds the box tree (styles restyle incrementally, but
   `LayoutTree::update_style` / `update_text` are not used yet), so scripted
   pages relay out fully after each mutation.
-* The projection lives in `paint.rs`; splitting a backend-neutral display list
-  into `bmux_paint` is still to do.
 * Shadow trees lay out through flat-tree children, but `bmux_css` does not
   match shadow selectors, and scripts cannot attach shadow roots (the `Dom`
   seam has none).

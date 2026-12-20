@@ -29,7 +29,7 @@ use bmux_dom::NodeId as Id;
 use bmux_layout::LayoutTree;
 use bmux_layout::geom::{AvailableSpace, Point, Size};
 use bmux_layout::input::{NodeKey, ReplacedContent};
-use bmux_layout::snap::{CellSize, snap_to_cells};
+use bmux_layout::snap::CellSize;
 use bmux_layout::text::{FontMetrics, TextMeasurer, TextSegment};
 use bmux_layout::text_engine::TextEngineMeasurer;
 use bmux_layout::tree::FragmentTree;
@@ -43,7 +43,7 @@ use self::style::Styles;
 use crate::assets::AssetLoader;
 use crate::models::{
     CellPoint, CellRect, ComputedStyle, Dirty, ErrorKind, HtmlError, IslandId, LayoutSnapshot,
-    NodeId, Viewport,
+    NodeId, PixelSize, RasterImage, Rgba, Viewport,
 };
 use crate::seams::{Dom, IslandContent, LayoutEngine, NodeKind, Page, StyleEngine};
 use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
@@ -58,6 +58,8 @@ struct Geometry {
 /// The latest layout.
 struct Laid {
     tree: FragmentTree,
+    /// The display list painted from `tree`.
+    list: bmux_paint::DisplayList,
     rects: Vec<(NodeId, CellRect)>,
     islands: Vec<IslandId>,
     cell: CellSize,
@@ -286,16 +288,16 @@ impl NativePage {
             AvailableSpace::Definite(f32::from(viewport.rows.max(1)) * cell.height),
         );
         let tree = boxes.layout(size, &measurer);
-        let snapped = snap_to_cells(&tree, cell);
-        let painted = paint::paint(&paint::PaintInput {
-            tree: &tree,
-            snapped: &snapped,
-            page: &self.native,
-            styles: &self.styles,
-            assets: &self.assets,
-            images: &self.images,
-            cell,
-        });
+        let list = bmux_paint::build(
+            &tree,
+            &paint::PageSource {
+                page: &self.native,
+                styles: &self.styles,
+                assets: &self.assets,
+                images: &self.images,
+            },
+        );
+        let painted = bmux_paint::cells::project(&list, &tree, cell);
         let mut snapshot = painted.snapshot;
         snapshot.viewport = Some(viewport);
         snapshot.title = self.title();
@@ -326,6 +328,7 @@ impl NativePage {
         self.native.dom.clear_layout_dirty(document);
         self.laid = Some(Laid {
             tree,
+            list,
             rects: painted.rects,
             islands: snapshot.islands.iter().map(|island| island.id).collect(),
             cell,
@@ -567,7 +570,9 @@ impl StyleEngine for NativePage {
     fn computed_style(&mut self, node: NodeId) -> Option<ComputedStyle> {
         let id = self.id(node)?;
         self.restyle(self.viewport);
-        self.styles.cascaded(id).map(|style| style::computed(style))
+        self.styles
+            .cascaded(id)
+            .map(|style| bmux_paint::style::computed(style))
     }
 
     fn set_style_property(
@@ -778,5 +783,64 @@ impl Page for NativePage {
         let document = self.native.dom.document();
         let id = node.and_then(|node| self.id(node));
         self.native.dom.set_hovered(document, id);
+    }
+
+    fn screenshot_islands(&self, scale: f32) -> Vec<(IslandId, PixelSize)> {
+        let Some(laid) = self.laid.as_ref() else {
+            return Vec::new();
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // Clamped to a positive pixel count first.
+        let pixels = |px: f32| (px * scale).round().clamp(1.0, 16_384.0) as u32;
+        laid.list
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                bmux_paint::DisplayItem::Island(island) => Some((
+                    island.island,
+                    PixelSize::new(pixels(island.rect.width), pixels(island.rect.height)),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn screenshot(
+        &mut self,
+        scale: f32,
+        islands: &BTreeMap<IslandId, RasterImage>,
+    ) -> Result<RasterImage, HtmlError> {
+        let laid = self
+            .laid
+            .as_ref()
+            .ok_or_else(|| HtmlError::new(ErrorKind::Raster, "nothing was laid out yet"))?;
+        let dark = self.viewport.color_scheme == crate::models::ColorScheme::Dark;
+        let (background, foreground) = if dark {
+            (Rgba::new(0, 0, 0, 255), Rgba::new(255, 255, 255, 255))
+        } else {
+            (Rgba::new(255, 255, 255, 255), Rgba::new(0, 0, 0, 255))
+        };
+        let options = bmux_paint::raster::RasterOptions {
+            scale,
+            background,
+            foreground,
+            ..bmux_paint::raster::RasterOptions::default()
+        };
+        let pixmap = bmux_paint::raster::rasterize(&laid.list, &options, &IslandMap(islands));
+        let width = u32::try_from(pixmap.width).unwrap_or(u32::MAX);
+        let height = u32::try_from(pixmap.height).unwrap_or(u32::MAX);
+        Ok(RasterImage {
+            size: PixelSize::new(width, height),
+            rgba: pixmap.to_straight().into(),
+        })
+    }
+}
+
+/// Island pixels the document drew ahead of a screenshot.
+struct IslandMap<'a>(&'a BTreeMap<IslandId, RasterImage>);
+
+impl bmux_paint::raster::IslandPixels for IslandMap<'_> {
+    fn pixels(&self, island: IslandId, _: u32, _: u32) -> Option<RasterImage> {
+        self.0.get(&island).cloned()
     }
 }
