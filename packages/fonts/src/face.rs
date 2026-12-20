@@ -564,3 +564,35 @@ impl<'a> Face<'a> {
             || self.font.has_table(tags::CBDT)
     }
 }
+
+impl<'a> Face<'a> {
+    /// The colour bitmap for `glyph` nearest `ppem` (`sbix`, then `CBLC` / `CBDT`).
+    #[must_use]
+    pub fn bitmap_glyph(
+        &self,
+        glyph: u16,
+        ppem: u16,
+    ) -> Option<crate::tables::bitmap::BitmapGlyph<'a>> {
+        if let Some(sbix) = self.table(tags::SBIX)
+            && let Some(g) = crate::tables::bitmap::sbix_glyph(sbix, glyph, self.glyph_count, ppem)
+        {
+            return Some(g);
+        }
+        let (cblc, cbdt) = (self.table(tags::CBLC)?, self.table(tags::CBDT)?);
+        crate::tables::bitmap::cbdt_glyph(cblc, cbdt, glyph, ppem)
+    }
+
+    /// Render the `COLR` colour glyph for `glyph`, if it has one.
+    #[must_use]
+    pub fn render_color_glyph(
+        &self,
+        glyph: u16,
+        palette: u16,
+        foreground: crate::color::Rgba,
+        px_per_em: f32,
+        x: f32,
+        y: f32,
+    ) -> Option<crate::color::ColorImage> {
+        crate::color::render_color_glyph(self, glyph, palette, foreground, px_per_em, x, y)
+    }
+}

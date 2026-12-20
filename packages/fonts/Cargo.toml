@@ -29,3 +29,6 @@ name = "shape"
 
 [[example]]
 name = "layout_dump"
+
+[[example]]
+name = "render"
