@@ -15,6 +15,7 @@ pub mod outline;
 pub mod raster;
 pub mod reader;
 pub mod sfnt;
+pub mod shape;
 pub mod tables;
 
 pub use face::{Face, FontMetrics, OutlineFormat};

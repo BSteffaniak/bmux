@@ -23,3 +23,9 @@ fail-on-warnings      = []
 
 [[example]]
 name = "font_info"
+
+[[example]]
+name = "shape"
+
+[[example]]
+name = "layout_dump"
