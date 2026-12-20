@@ -7,8 +7,8 @@ use bmux_raster::path::Transform;
 use crate::doc::NodeId;
 use crate::tree::{
     ClipPath, ColorMatrixKind, ColorSpace, CompositeOperator, Filter, Group, Image, ImageRendering,
-    Input, Mask, MaskType, MorphologyOperator, Node, Primitive, PrimitiveKind, Rect,
-    TransferFunction, Units,
+    Input, Mask, MaskType, MorphologyOperator, Primitive, PrimitiveKind, Rect, TransferFunction,
+    Units,
 };
 use crate::values::{
     self, Color, ColorValue, Length, Unit, parse_angle, parse_aspect, parse_color, parse_length,
@@ -47,15 +47,16 @@ impl Converter<'_> {
             .attr(node, "transform")
             .and_then(values::parse_transform)
             .unwrap_or(Transform::IDENTITY);
+        // These transforms act in the referencing element's user space: the origin is
+        // relative to the viewport (transform-box: view-box).
+        let reference = Rect::new(0.0, 0.0, state.view_box.w, state.view_box.h);
+        let transform = self.apply_origin(node, transform, reference, state, Units::UserSpaceOnUse);
         if !super::is_invertible(&transform) {
             return None;
         }
-        let clip_path = match self.doc.attr(node, "clip-path").map(str::trim) {
-            None | Some("none") => None,
-            Some(v) => match self.doc.resolve_ref(v) {
-                Some(t) => Some(self.convert_clip_path(t, state)?),
-                None => None,
-            },
+        let clip_path = match self.effect_ref(node, "clip-path", "clipPath") {
+            Some(t) => Some(self.convert_clip_path(t, state)?),
+            None => None,
         };
         let mut inner = state.clone();
         inner.in_clip = true;
@@ -111,6 +112,27 @@ impl Converter<'_> {
         )
     }
 
+    /// Whether following `mask` references from `start` leads back to `target`.
+    fn mask_chain_reaches(&self, start: NodeId, target: NodeId) -> bool {
+        let mut seen = vec![start];
+        let mut current = start;
+        while let Some(next) = self
+            .doc
+            .attr(current, "mask")
+            .and_then(|v| self.doc.resolve_ref(v))
+        {
+            if next == target {
+                return true;
+            }
+            if seen.contains(&next) || seen.len() > 64 {
+                return false;
+            }
+            seen.push(next);
+            current = next;
+        }
+        false
+    }
+
     fn build_mask(&mut self, node: NodeId, state: &State) -> Option<Arc<Mask>> {
         let units = match self.doc.attr(node, "maskUnits").map(str::trim) {
             Some("userSpaceOnUse") => Units::UserSpaceOnUse,
@@ -128,12 +150,17 @@ impl Converter<'_> {
             Some("alpha") => MaskType::Alpha,
             _ => MaskType::Luminance,
         };
-        let mask = match self.doc.attr(node, "mask").map(str::trim) {
-            None | Some("none") => None,
-            Some(v) => match self.doc.resolve_ref(v) {
-                Some(t) => Some(self.convert_mask(t, state)?),
-                None => None,
-            },
+        let color_space = if self.doc.prop(node, "color-interpolation") == Some("linearRGB") {
+            ColorSpace::LinearRgb
+        } else {
+            ColorSpace::Srgb
+        };
+        let mask = match self.effect_ref(node, "mask", "mask") {
+            Some(t) if !self.mask_chain_reaches(t, node) => {
+                let m = self.convert_mask(t, state)?;
+                Some(self.apply_mask_mode(node, m))
+            }
+            _ => None,
         };
         let mut inner = state.clone();
         inner.context = None;
@@ -147,6 +174,7 @@ impl Converter<'_> {
             content_units,
             rect,
             kind,
+            color_space,
             mask,
             root: Group {
                 children,
@@ -481,7 +509,7 @@ impl Converter<'_> {
             // context (it may live in <defs>).
             self.convert_element(target, &inner, &mut children);
             self.active.remove(&target);
-            return PrimitiveKind::Image {
+            return PrimitiveKind::ImageElement {
                 root: Group {
                     children,
                     ..Group::default()
@@ -491,37 +519,21 @@ impl Converter<'_> {
         let Some(kind) = self.load_image(&href) else {
             return PrimitiveKind::Unsupported;
         };
-        let zero = Length::zero();
-        let x = self.length_attr(fe, "x", Axis::X, state, zero);
-        let y = self.length_attr(fe, "y", Axis::Y, state, zero);
-        let (iw, ih) = super::image::intrinsic_size(&kind);
-        let w = self
-            .doc
-            .attr(fe, "width")
-            .and_then(parse_length)
-            .map_or(iw, |l| {
-                self.user_length(fe, l, Axis::X, state, Units::UserSpaceOnUse)
-            });
-        let h = self
-            .doc
-            .attr(fe, "height")
-            .and_then(parse_length)
-            .map_or(ih, |l| {
-                self.user_length(fe, l, Axis::Y, state, Units::UserSpaceOnUse)
-            });
         let aspect = parse_aspect(self.doc.attr(fe, "preserveAspectRatio").unwrap_or(""));
+        let rendering = match self.doc.prop(fe, "image-rendering") {
+            Some("optimizeSpeed" | "pixelated" | "crisp-edges") => ImageRendering::Pixelated,
+            _ => ImageRendering::Smooth,
+        };
+        let _ = state;
         PrimitiveKind::Image {
-            root: Group {
-                children: vec![Node::Image(Box::new(Image {
-                    id: String::new(),
-                    visible: true,
-                    view_rect: Rect::new(x, y, w, h),
-                    aspect,
-                    rendering: ImageRendering::Smooth,
-                    kind,
-                }))],
-                ..Group::default()
-            },
+            image: Box::new(Image {
+                id: String::new(),
+                visible: true,
+                view_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+                aspect,
+                rendering,
+                kind,
+            }),
         }
     }
 

@@ -113,7 +113,12 @@ fn gradient(
         SpreadMethod::Reflect => Spread::Reflect,
         SpreadMethod::Repeat => Spread::Repeat,
     };
-    Gradient::new(shape, &stops, spread, &full)
+    let interpolation = if base.color_space == crate::tree::ColorSpace::LinearRgb {
+        bmux_raster::path::Interpolation::LinearRgb
+    } else {
+        bmux_raster::path::Interpolation::Srgb
+    };
+    Gradient::with_interpolation(shape, &stops, spread, &full, interpolation)
 }
 
 #[allow(clippy::many_single_char_names)] // Geometry and colour formulas use conventional single-letter names.
@@ -180,7 +185,16 @@ fn fill_pattern(
         let (u, v) = device_to_tile.apply(x, y);
         let px = u.rem_euclid(rect.w) * fx;
         let py = v.rem_euclid(rect.h) * fy;
-        let c = sample_image(&tile.data, tile_u32(tiw), tile_u32(tih), px, py, true, true);
+        // Nearest sampling keeps tile edges crisp (as resvg and Skia do for patterns).
+        let c = sample_image(
+            &tile.data,
+            tile_u32(tiw),
+            tile_u32(tih),
+            px,
+            py,
+            false,
+            true,
+        );
         scale_color(c, opacity)
     };
     fill_mask(

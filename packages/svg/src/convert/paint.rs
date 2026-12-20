@@ -34,6 +34,23 @@ impl Converter<'_> {
         chain
     }
 
+    /// The first valid value of attribute `name` along the chain (invalid values are
+    /// skipped, as resvg and browsers do for inherited gradient and pattern attributes).
+    fn chain_parse<T>(
+        &self,
+        chain: &[NodeId],
+        name: &str,
+        tags: &[&str],
+        parse: impl Fn(&str) -> Option<T>,
+    ) -> Option<(NodeId, T)> {
+        chain.iter().find_map(|&n| {
+            if !tags.iter().any(|t| self.doc.is(n, t)) {
+                return None;
+            }
+            self.doc.attr(n, name).and_then(&parse).map(|v| (n, v))
+        })
+    }
+
     /// The first element of the chain with attribute `name`, filtered to tags in `tags`.
     fn chain_attr<'b>(
         &'b self,
@@ -141,9 +158,7 @@ impl Converter<'_> {
         default: Length,
     ) -> f32 {
         let tag = self.doc.tag(chain[0]).unwrap_or("").to_owned();
-        let found = self
-            .chain_attr(chain, name, &[tag.as_str()])
-            .and_then(|(n, v)| parse_length(v).map(|l| (n, l)));
+        let found = self.chain_parse(chain, name, &[tag.as_str()], parse_length);
         let (n, l) = found.unwrap_or((chain[0], default));
         self.user_length(n, l, axis, state, units)
     }
@@ -168,14 +183,25 @@ impl Converter<'_> {
             _ => SpreadMethod::Pad,
         };
         let transform = self
-            .chain_attr(&chain, "gradientTransform", &grads)
-            .and_then(|(_, v)| parse_transform(v))
-            .unwrap_or(Transform::IDENTITY);
+            .chain_parse(&chain, "gradientTransform", &grads, parse_attr_transform)
+            .map_or(Transform::IDENTITY, |(_, v)| v);
+        let reference = if units == Units::ObjectBoundingBox {
+            Rect::new(0.0, 0.0, 1.0, 1.0)
+        } else {
+            Rect::new(0.0, 0.0, state.view_box.w, state.view_box.h)
+        };
+        let transform = self.apply_origin(node, transform, reference, state, units);
         if transform.invert().is_none() {
             // A degenerate transform paints with the last stop.
             return PaintServer::Paint(Paint::Color(stops[stops.len() - 1].color));
         }
+        let color_space = if self.doc.prop(node, "color-interpolation") == Some("linearRGB") {
+            crate::tree::ColorSpace::LinearRgb
+        } else {
+            crate::tree::ColorSpace::Srgb
+        };
         let base = BaseGradient {
+            color_space,
             id: self.doc.attr(node, "id").unwrap_or("").to_owned(),
             units,
             transform,
@@ -233,13 +259,14 @@ impl Converter<'_> {
         let units = self.units(&chain, "patternUnits", &tags, Units::ObjectBoundingBox);
         let content_units = self.units(&chain, "patternContentUnits", &tags, Units::UserSpaceOnUse);
         let transform = self
-            .chain_attr(&chain, "patternTransform", &tags)
-            .and_then(|(_, v)| parse_transform(v))
-            .unwrap_or(Transform::IDENTITY);
+            .chain_parse(&chain, "patternTransform", &tags, parse_attr_transform)
+            .map_or(Transform::IDENTITY, |(_, v)| v);
+        // These transforms act in the referencing element's user space: the origin is
+        // relative to the viewport (transform-box: view-box).
+        let reference = Rect::new(0.0, 0.0, state.view_box.w, state.view_box.h);
+        let transform = self.apply_origin(node, transform, reference, state, Units::UserSpaceOnUse);
         let coord = |c: &mut Self, name: &str, axis: Axis| -> f32 {
-            let found = c
-                .chain_attr(&chain, name, &tags)
-                .and_then(|(n, v)| parse_length(v).map(|l| (n, l)));
+            let found = c.chain_parse(&chain, name, &tags, parse_length);
             found.map_or(0.0, |(n, l)| c.user_length(n, l, axis, state, units))
         };
         let x = coord(self, "x", Axis::X);
@@ -288,4 +315,13 @@ impl Converter<'_> {
             root,
         })))
     }
+}
+
+/// A `gradientTransform` / `patternTransform` value (`none` is not valid here).
+fn parse_attr_transform(v: &str) -> Option<Transform> {
+    if v.trim() == "none" {
+        return None;
+    }
+    // A non-invertible transform is ignored like an invalid one.
+    parse_transform(v).filter(|t| t.invert().is_some())
 }

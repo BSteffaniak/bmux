@@ -55,6 +55,32 @@ pub enum GradientShape {
 
 const LUT_SIZE: usize = 1024;
 
+/// The colour space gradient stops are interpolated in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Interpolation {
+    /// Gamma-encoded sRGB (the default).
+    #[default]
+    Srgb,
+    /// Linear-light RGB.
+    LinearRgb,
+}
+
+fn to_linear(c: f32) -> f32 {
+    if c <= 0.040_45 {
+        c / 12.92
+    } else {
+        libm::powf((c + 0.055) / 1.055, 2.4)
+    }
+}
+
+fn to_srgb(c: f32) -> f32 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055f32.mul_add(libm::powf(c, 1.0 / 2.4), -0.055)
+    }
+}
+
 /// A gradient ready to evaluate at device pixels.
 #[derive(Debug, Clone)]
 pub struct Gradient {
@@ -75,15 +101,49 @@ impl Gradient {
         spread: Spread,
         transform: &Transform,
     ) -> Option<Self> {
+        Self::with_interpolation(shape, stops, spread, transform, Interpolation::Srgb)
+    }
+
+    /// Like [`Gradient::new`], interpolating colours in the given space (SVG
+    /// `color-interpolation`).
+    #[must_use]
+    pub fn with_interpolation(
+        shape: GradientShape,
+        stops: &[GradientStop],
+        spread: Spread,
+        transform: &Transform,
+        interpolation: Interpolation,
+    ) -> Option<Self> {
         if stops.is_empty() {
             return None;
         }
         let inverse = transform.invert()?;
+        let linear = interpolation == Interpolation::LinearRgb;
+        let converted: Vec<GradientStop> = if linear {
+            stops
+                .iter()
+                .map(|s| GradientStop {
+                    offset: s.offset,
+                    color: [
+                        to_linear(s.color[0]),
+                        to_linear(s.color[1]),
+                        to_linear(s.color[2]),
+                        s.color[3],
+                    ],
+                })
+                .collect()
+        } else {
+            stops.to_vec()
+        };
         let mut lut = Vec::with_capacity(LUT_SIZE);
         for i in 0..LUT_SIZE {
             #[allow(clippy::cast_precision_loss)] // Table indices are small.
             let t = i as f32 / (LUT_SIZE - 1) as f32;
-            lut.push(premultiplied(sample(stops, t)));
+            let mut c = sample(&converted, t);
+            if linear {
+                c = [to_srgb(c[0]), to_srgb(c[1]), to_srgb(c[2]), c[3]];
+            }
+            lut.push(premultiplied(c));
         }
         Some(Self {
             shape,

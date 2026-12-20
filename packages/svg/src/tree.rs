@@ -66,6 +66,7 @@ impl Node {
     #[must_use]
     pub fn bbox(&self) -> Option<Rect> {
         match self {
+            Self::Group(g) if g.bbox_exempt => None,
             Self::Group(g) => g.bbox().map(|b| b.transform(&g.transform)),
             Self::Path(p) => p.bbox,
             Self::Image(i) => Some(i.view_rect),
@@ -132,6 +133,8 @@ pub struct Group {
     pub filters: Vec<Arc<Filter>>,
     /// Children in paint order.
     pub children: Vec<Node>,
+    /// Excluded from bounding boxes (marker instances).
+    pub bbox_exempt: bool,
 }
 
 impl Default for Group {
@@ -146,6 +149,7 @@ impl Default for Group {
             mask: None,
             filters: Vec::new(),
             children: Vec::new(),
+            bbox_exempt: false,
         }
     }
 }
@@ -213,6 +217,8 @@ pub struct BaseGradient {
     pub transform: Transform,
     /// `spreadMethod`.
     pub spread: SpreadMethod,
+    /// `color-interpolation` for the stops.
+    pub color_space: ColorSpace,
     /// At least two stops.
     pub stops: Vec<Stop>,
 }
@@ -433,8 +439,10 @@ pub struct Mask {
     pub content_units: Units,
     /// The mask region.
     pub rect: Rect,
-    /// `mask-type`.
+    /// `mask-type` (or the masked element's `mask-mode`).
     pub kind: MaskType,
+    /// `color-interpolation`: luminance is computed in linear RGB when `LinearRgb`.
+    pub color_space: ColorSpace,
     /// A mask on the mask element itself.
     pub mask: Option<Arc<Self>>,
     /// The mask content.
@@ -626,13 +634,43 @@ pub enum PrimitiveKind {
         /// Input.
         input: Input,
     },
-    /// `feImage` referencing an element or an image, pre-rendered as a group.
-    Image {
-        /// The content, in the user space of the filtered element.
+    /// `feImage` referencing an element: rendered like `use`, offset to the subregion
+    /// origin (as browsers do).
+    ImageElement {
+        /// The element, in the user space of the filtered element.
         root: Group,
+    },
+    /// `feImage` referencing an image: fitted into the subregion.
+    Image {
+        /// The image (its `view_rect` is replaced by the subregion).
+        image: Box<Image>,
     },
     /// An unsupported primitive: produces transparent black.
     Unsupported,
+}
+
+impl PrimitiveKind {
+    /// The inputs the primitive reads.
+    #[must_use]
+    pub fn inputs(&self) -> Vec<&Input> {
+        match self {
+            Self::GaussianBlur { input, .. }
+            | Self::Offset { input, .. }
+            | Self::ColorMatrix { input, .. }
+            | Self::DropShadow { input, .. }
+            | Self::ComponentTransfer { input, .. }
+            | Self::Morphology { input, .. }
+            | Self::Tile { input } => vec![input],
+            Self::Composite { input1, input2, .. } | Self::Blend { input1, input2, .. } => {
+                vec![input1, input2]
+            }
+            Self::Merge { inputs } => inputs.iter().collect(),
+            Self::Flood { .. }
+            | Self::ImageElement { .. }
+            | Self::Image { .. }
+            | Self::Unsupported => Vec::new(),
+        }
+    }
 }
 
 /// A filter primitive.

@@ -206,6 +206,15 @@ fn is_css_stylesheet(doc: &Doc, id: NodeId) -> bool {
         .is_none_or(|t| t.trim().is_empty() || t.trim().eq_ignore_ascii_case("text/css"))
 }
 
+/// Where the CSS-only `mask-mode` property is stored.
+pub const CSS_MASK_MODE: &str = "-css-mask-mode";
+/// Where the CSS-only `mix-blend-mode` property is stored.
+pub const CSS_MIX_BLEND_MODE: &str = "-css-mix-blend-mode";
+/// Where the CSS-only `isolation` property is stored.
+pub const CSS_ISOLATION: &str = "-css-isolation";
+/// Where the CSS-only `background-color` property (honoured on the root) is stored.
+pub const CSS_BACKGROUND_COLOR: &str = "-css-background-color";
+
 /// Expand shorthands into longhands, keeping only SVG properties.
 fn expand(name: &str, value: &str, out: &mut Vec<(String, String)>) {
     match name {
@@ -215,6 +224,11 @@ fn expand(name: &str, value: &str, out: &mut Vec<(String, String)>) {
             }
         }
         "font" => expand_font(value, out),
+        // CSS only: these have no presentation attribute.
+        "mask-mode" => out.push((CSS_MASK_MODE.to_owned(), value.to_owned())),
+        "mix-blend-mode" => out.push((CSS_MIX_BLEND_MODE.to_owned(), value.to_owned())),
+        "isolation" => out.push((CSS_ISOLATION.to_owned(), value.to_owned())),
+        "background-color" => out.push((CSS_BACKGROUND_COLOR.to_owned(), value.to_owned())),
         _ if is_css_property(name) => out.push((name.to_owned(), value.to_owned())),
         _ => {}
     }

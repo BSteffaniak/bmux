@@ -126,6 +126,18 @@ fn convert(img: &mut Img, space: ColorSpace) {
     img.space = space;
 }
 
+/// Convert premultiplied sRGB pixels to linear RGB in place.
+pub fn to_linear_rgb(p: &mut Pixmap) {
+    let mut img = Img {
+        w: p.width,
+        h: p.height,
+        data: std::mem::take(&mut p.data),
+        space: ColorSpace::Srgb,
+    };
+    convert(&mut img, ColorSpace::LinearRgb);
+    p.data = img.data;
+}
+
 fn color_in(c: Color, space: ColorSpace) -> [u8; 4] {
     let (to_lin, _) = luts();
     let (r, g, b) = if space == ColorSpace::LinearRgb {
@@ -218,12 +230,41 @@ pub fn apply(ctx: &Context, f: &Filter, ts: &Transform, bbox: Option<Rect>, laye
         x1: w,
         y1: h,
     };
-    let mut results: BTreeMap<String, (Img, IRect)> = BTreeMap::new();
-    let mut prev: Option<(Img, IRect)> = None;
+    let mut results: BTreeMap<String, (Img, IRect, Rect)> = BTreeMap::new();
+    let mut prev: Option<(Img, IRect, Rect)> = None;
+    let geometry = Geometry {
+        f,
+        region,
+        bb,
+        ts: *ts,
+        origin: (ox, oy),
+        size: (w, h),
+        canvas: (layer.width, layer.height),
+    };
     for p in &f.primitives {
-        let sub = subregion(p, f, &region, bb, ts, (ox, oy, w, h), layer);
+        let input_rect = |input: &Input| -> Rect {
+            match input {
+                Input::Reference(name) if !name.starts_with('\0') => results
+                    .get(name)
+                    .map(|r| r.2)
+                    .or_else(|| prev.as_ref().map(|r| r.2))
+                    .unwrap_or(region),
+                _ => region,
+            }
+        };
+        let inputs = p.kind.inputs();
+        let default = if inputs.is_empty() || matches!(p.kind, PrimitiveKind::Tile { .. }) {
+            region
+        } else {
+            inputs
+                .iter()
+                .map(|i| input_rect(i))
+                .reduce(|a, b| a.union(&b))
+                .unwrap_or(region)
+        };
+        let (sub, user_sub) = geometry.subregion(p, default);
         let space = p.color_space;
-        let get = |input: &Input, prev: &Option<(Img, IRect)>| -> (Img, IRect) {
+        let get = |input: &Input, prev: &Option<(Img, IRect, Rect)>| -> (Img, IRect) {
             let (mut img, r) = match input {
                 Input::SourceGraphic => (source.clone(), full),
                 Input::SourceAlpha => {
@@ -236,9 +277,8 @@ pub fn apply(ctx: &Context, f: &Filter, ts: &Transform, bbox: Option<Rect>, laye
                 Input::Reference(name) if name.starts_with('\0') => (Img::new(w, h, space), full),
                 Input::Reference(name) => results
                     .get(name)
-                    .cloned()
-                    .or_else(|| prev.clone())
-                    .unwrap_or_else(|| (source.clone(), full)),
+                    .or(prev.as_ref())
+                    .map_or_else(|| (source.clone(), full), |r| (r.0.clone(), r.1)),
             };
             convert(&mut img, space);
             (img, r)
@@ -364,11 +404,33 @@ pub fn apply(ctx: &Context, f: &Filter, ts: &Transform, bbox: Option<Rect>, laye
                 let (img, r) = get(input, &prev);
                 tile(&img, r, sub)
             }
-            PrimitiveKind::Image { root } => {
+            PrimitiveKind::ImageElement { root } => {
                 let mut pm = Pixmap::new(w, h);
                 #[allow(clippy::cast_precision_loss)]
                 let shifted = concat(&Transform::translate(-(ox as f32), -(oy as f32)), ts);
-                render_group(ctx, root, &shifted, &mut pm);
+                let at = concat(&shifted, &Transform::translate(user_sub.x, user_sub.y));
+                render_group(ctx, root, &at, &mut pm);
+                let mut img = Img {
+                    w,
+                    h,
+                    data: pm.data,
+                    space: ColorSpace::Srgb,
+                };
+                convert(&mut img, space);
+                img
+            }
+            PrimitiveKind::Image { image } => {
+                let mut pm = Pixmap::new(w, h);
+                #[allow(clippy::cast_precision_loss)]
+                let shifted = concat(&Transform::translate(-(ox as f32), -(oy as f32)), ts);
+                let mut placed = (**image).clone();
+                placed.view_rect = user_sub;
+                super::render_node(
+                    ctx,
+                    &crate::tree::Node::Image(Box::new(placed)),
+                    &shifted,
+                    &mut pm,
+                );
                 let mut img = Img {
                     w,
                     h,
@@ -389,12 +451,12 @@ pub fn apply(ctx: &Context, f: &Filter, ts: &Transform, bbox: Option<Rect>, laye
             }
         }
         if !p.result.is_empty() {
-            results.insert(p.result.clone(), (out.clone(), sub));
+            results.insert(p.result.clone(), (out.clone(), sub, user_sub));
         }
-        prev = Some((out, sub));
+        prev = Some((out, sub, user_sub));
     }
     layer.data.fill(0);
-    let Some((mut result, _)) = prev else {
+    let Some((mut result, _, _)) = prev else {
         return;
     };
     convert(&mut result, ColorSpace::Srgb);
@@ -402,58 +464,78 @@ pub fn apply(ctx: &Context, f: &Filter, ts: &Transform, bbox: Option<Rect>, laye
         let dst = ((oy + y) * layer.width + ox) * 4;
         layer.data[dst..dst + w * 4].copy_from_slice(&result.data[y * w * 4..(y + 1) * w * 4]);
     }
+    // Rotated or skewed regions are not axis-aligned in device space.
+    if ts.m[1] != 0.0 || ts.m[2] != 0.0 {
+        let mask = super::coverage(
+            &region.to_path(),
+            ts,
+            bmux_raster::path::FillRule::NonZero,
+            true,
+            layer,
+        );
+        super::effects::multiply_by_mask(layer, &mask);
+    }
 }
 
-#[allow(clippy::many_single_char_names)] // Geometry and colour formulas use conventional single-letter names.
-fn subregion(
-    p: &Primitive,
-    f: &Filter,
-    region: &Rect,
+struct Geometry<'a> {
+    f: &'a Filter,
+    region: Rect,
     bb: Rect,
-    ts: &Transform,
-    (ox, oy, w, h): (usize, usize, usize, usize),
-    layer: &Pixmap,
-) -> IRect {
-    let full = IRect {
-        x0: 0,
-        y0: 0,
-        x1: w,
-        y1: h,
-    };
-    if p.x.is_none() && p.y.is_none() && p.width.is_none() && p.height.is_none() {
-        return full;
-    }
-    let obb = f.primitive_units == Units::ObjectBoundingBox;
-    let map_x = |v: f32| if obb { v.mul_add(bb.w, bb.x) } else { v };
-    let map_y = |v: f32| if obb { v.mul_add(bb.h, bb.y) } else { v };
-    let map_w = |v: f32| if obb { v * bb.w } else { v };
-    let map_h = |v: f32| if obb { v * bb.h } else { v };
-    let x = p.x.map_or(region.x, map_x);
-    let y = p.y.map_or(region.y, map_y);
-    let rw = p.width.map_or_else(|| region.right() - x, map_w);
-    let rh = p.height.map_or_else(|| region.bottom() - y, map_h);
-    let Some((x0, y0, x1, y1)) =
-        device_rect(&Rect::new(x, y, rw, rh), ts, layer.width, layer.height)
-    else {
-        return IRect {
-            x0: 0,
-            y0: 0,
-            x1: 0,
-            y1: 0,
+    ts: Transform,
+    origin: (usize, usize),
+    size: (usize, usize),
+    canvas: (usize, usize),
+}
+
+impl Geometry<'_> {
+    /// The primitive subregion in device pixels (relative to the region) and in user
+    /// space; unspecified parts come from `default`.
+    fn subregion(&self, p: &Primitive, default: Rect) -> (IRect, Rect) {
+        let (ox, oy) = self.origin;
+        let (w, h) = self.size;
+        let bb = self.bb;
+        let obb = self.f.primitive_units == Units::ObjectBoundingBox;
+        let map_x = |v: f32| if obb { v.mul_add(bb.w, bb.x) } else { v };
+        let map_y = |v: f32| if obb { v.mul_add(bb.h, bb.y) } else { v };
+        let map_w = |v: f32| if obb { v * bb.w } else { v };
+        let map_h = |v: f32| if obb { v * bb.h } else { v };
+        let user = Rect::new(
+            p.x.map_or(default.x, map_x),
+            p.y.map_or(default.y, map_y),
+            p.width.map_or(default.w, map_w),
+            p.height.map_or(default.h, map_h),
+        );
+        let clipped = user.intersect(&self.region);
+        let Some((x0, y0, x1, y1)) =
+            clipped.and_then(|c| device_rect(&c, &self.ts, self.canvas.0, self.canvas.1))
+        else {
+            return (
+                IRect {
+                    x0: 0,
+                    y0: 0,
+                    x1: 0,
+                    y1: 0,
+                },
+                user,
+            );
         };
-    };
-    #[allow(
-        clippy::cast_possible_wrap,
-        clippy::cast_sign_loss,
-        clippy::cast_possible_truncation
-    )]
-    let rel =
-        |v: i64, o: usize, max: usize| -> usize { (v - o as i64).clamp(0, max as i64) as usize };
-    IRect {
-        x0: rel(x0, ox, w),
-        y0: rel(y0, oy, h),
-        x1: rel(x1, ox, w),
-        y1: rel(y1, oy, h),
+        #[allow(
+            clippy::cast_possible_wrap,
+            clippy::cast_sign_loss,
+            clippy::cast_possible_truncation
+        )]
+        let rel = |v: i64, o: usize, max: usize| -> usize {
+            (v - o as i64).clamp(0, max as i64) as usize
+        };
+        (
+            IRect {
+                x0: rel(x0, ox, w),
+                y0: rel(y0, oy, h),
+                x1: rel(x1, ox, w),
+                y1: rel(y1, oy, h),
+            },
+            user,
+        )
     }
 }
 

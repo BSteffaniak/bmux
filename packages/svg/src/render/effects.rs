@@ -180,6 +180,9 @@ pub fn apply_mask(
     if let Some(inner) = &m.mask {
         apply_mask(ctx, inner, ts, bbox, &mut mask_layer);
     }
+    if m.color_space == crate::tree::ColorSpace::LinearRgb {
+        super::filter::to_linear_rgb(&mut mask_layer);
+    }
     let alpha: Vec<u8> = mask_layer
         .data
         .as_chunks::<4>()

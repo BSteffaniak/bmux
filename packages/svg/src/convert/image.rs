@@ -78,7 +78,8 @@ impl Converter<'_> {
             decode_data_url(rest, limits.max_image_bytes)?
         } else {
             let loader = self.opt.image_loader.as_ref()?;
-            let bytes = loader(href)?;
+            let decoded = percent_decode(href.as_bytes(), href.len())?;
+            let bytes = loader(&String::from_utf8_lossy(&decoded))?;
             if bytes.len() > limits.max_image_bytes {
                 return None;
             }
@@ -94,7 +95,10 @@ impl Converter<'_> {
             if self.nesting >= limits.max_image_nesting {
                 return None;
             }
-            let tree = Tree::from_data_nested(&bytes, self.opt, self.nesting + 1).ok()?;
+            // Nested documents may not load further external resources.
+            let mut nested = self.opt.clone();
+            nested.image_loader = None;
+            let tree = Tree::from_data_nested(&bytes, &nested, self.nesting + 1).ok()?;
             return Some(ImageKind::Svg(Arc::new(tree)));
         }
         let max_side =
@@ -133,7 +137,7 @@ fn decode_data_url(rest: &str, limit: usize) -> Option<(Vec<u8>, String)> {
     let bytes = if base64 {
         decode_base64(payload, limit)?
     } else {
-        percent_decode(payload, limit)?
+        percent_decode(payload.as_bytes(), limit)?
     };
     Some((bytes, mime))
 }
@@ -166,8 +170,7 @@ fn decode_base64(s: &str, limit: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn percent_decode(s: &str, limit: usize) -> Option<Vec<u8>> {
-    let b = s.as_bytes();
+fn percent_decode(b: &[u8], limit: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(b.len().min(limit));
     let mut i = 0;
     while i < b.len() {

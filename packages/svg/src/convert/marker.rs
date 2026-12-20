@@ -259,9 +259,7 @@ impl Converter<'_> {
                     }
                 }
                 Some(s) => parse_length(s).map_or(0.0, |l| {
-                    let mut st = state.clone();
-                    st.view_box = content_box;
-                    c.user_length(marker, l, axis, &st, Units::UserSpaceOnUse)
+                    c.user_length(marker, l, axis, state, Units::UserSpaceOnUse)
                 }),
                 None => 0.0,
             }
@@ -305,8 +303,7 @@ impl Converter<'_> {
             children,
             ..Group::default()
         };
-        let overflow = self.doc.attr(marker, "overflow").map(str::trim);
-        let clip = !matches!(overflow, Some("visible" | "auto"));
+        let clip = self.clips_overflow(marker);
         let clip_path = clip.then(|| {
             // The clip is the viewport, which `vb_ts` maps the view box onto.
             let clip_rect = Rect::new(0.0, 0.0, mw, mh);
@@ -324,6 +321,7 @@ impl Converter<'_> {
         Some(Group {
             transform,
             clip_path,
+            bbox_exempt: true,
             children: vec![Node::Group(Box::new(content))],
             ..Group::default()
         })

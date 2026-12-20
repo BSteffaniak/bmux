@@ -1031,3 +1031,22 @@ mod tests {
         assert!(segs.len() > 1);
     }
 }
+
+#[cfg(test)]
+mod debug_tests {
+    #[test]
+    fn debug_colors() {
+        for c in [
+            "rgba(0, 127, 0, 50%)",
+            "red icc-color(acmecmyk, 0.11, 0.48, 0.83, 0.00)",
+            "hsl(120, 200%, 25%)",
+            "red",
+        ] {
+            eprintln!(
+                "{c:?} -> {:?} / {:?}",
+                super::parse_color(c),
+                super::parse_paint(c)
+            );
+        }
+    }
+}

@@ -125,9 +125,45 @@ pub fn convert(doc: &Doc, opt: &Options, nesting: u32) -> Result<Tree, Error> {
         let aspect = parse_aspect(doc.attr(root, "preserveAspectRatio").unwrap_or(""));
         root_group.transform = view_box_transform(vb, aspect, size.width(), size.height());
     }
+    // The root's own `transform` applies after the viewBox mapping.
+    // The outermost svg has a CSS box: its transform-origin defaults to its centre.
+    let root_ts = doc
+        .attr(root, "transform")
+        .and_then(parse_transform)
+        .map_or(Transform::IDENTITY, |ts| {
+            let px = Rect::new(0.0, 0.0, size.width(), size.height());
+            if doc.attr(root, "transform-origin").is_some() {
+                c.apply_origin(root, ts, px, &state, Units::UserSpaceOnUse)
+            } else {
+                let (cx, cy) = (size.width() / 2.0, size.height() / 2.0);
+                concat(
+                    &Transform::translate(cx, cy),
+                    &concat(&ts, &Transform::translate(-cx, -cy)),
+                )
+            }
+        });
+    root_group.transform = concat(&root_ts, &root_group.transform);
+    if let Some(color) = c
+        .doc
+        .attr(root, crate::css::CSS_BACKGROUND_COLOR)
+        .and_then(values::parse_color)
+    {
+        let color = match color {
+            ColorValue::Color(c) => c,
+            ColorValue::CurrentColor => c.current_color(root),
+        };
+        if let Node::Path(mut p) = rect_path_node(view_box_rect) {
+            if let Some(f) = &mut p.fill {
+                f.paint = Paint::Color(color);
+            }
+            root_group.children.push(Node::Path(p));
+        }
+    }
     let mut children = Vec::new();
-    c.convert_element_group(root, &state, &mut children, true);
-    root_group.children = children;
+    if c.is_displayed(root) && c.passes_conditions(root) {
+        c.convert_element_group(root, &state, &mut children, true);
+    }
+    root_group.children.extend(children);
     Ok(Tree::new(size, view_box_rect, root_group, &opt.limits))
 }
 
@@ -534,6 +570,9 @@ impl Converter<'_> {
             let x = c.length_attr(node, "x", Axis::X, state, Length::zero());
             let y = c.length_attr(node, "y", Axis::Y, state, Length::zero());
             let mut inner_state = state.clone();
+            let fill = c.resolve_fill(node, state).map(|f| (f.paint, f.opacity));
+            let stroke = c.resolve_stroke(node, state).map(|s| (s.paint, s.opacity));
+            inner_state.context = Some(ContextPaint { fill, stroke });
             let w = c.doc.attr(node, "width").and_then(parse_length);
             let h = c.doc.attr(node, "height").and_then(parse_length);
             inner_state.use_size = (
@@ -602,8 +641,7 @@ impl Converter<'_> {
             children,
             ..Group::default()
         };
-        let overflow = self.doc.attr(node, "overflow").map(str::trim);
-        let clip = !matches!(overflow, Some("visible" | "auto"));
+        let clip = self.clips_overflow(node);
         let _ = is_symbol;
         if clip {
             let rect = Rect::new(x, y, w, h);
@@ -627,44 +665,78 @@ impl Converter<'_> {
         }
     }
 
+    /// Whether a viewport element (`svg`, `symbol`, `marker`, `pattern`) clips its content:
+    /// `overflow` defaults to hidden there, and `inherit` takes the parent's value (whose
+    /// initial value is visible).
+    pub fn clips_overflow(&self, node: NodeId) -> bool {
+        let value = match self.doc.attr(node, "overflow").map(str::trim) {
+            None => "hidden",
+            Some("inherit") => self
+                .doc
+                .parent(node)
+                .and_then(|p| self.doc.prop(p, "overflow"))
+                .unwrap_or("visible"),
+            Some(v) => v,
+        };
+        !matches!(value, "visible" | "auto")
+    }
+
     /// The element's own transform, with `transform-origin` applied.
     pub fn element_transform(&mut self, node: NodeId, state: &State) -> Transform {
         let Some(ts) = self.doc.attr(node, "transform").and_then(parse_transform) else {
             return Transform::IDENTITY;
         };
-        let origin = self.doc.attr(node, "transform-origin").map(str::to_owned);
-        let Some(origin) = origin else {
+        if self.doc.is(node, "symbol") {
+            // SVG 1.1 has no transform on symbols (resvg ignores it too).
+            return Transform::IDENTITY;
+        }
+        let reference = Rect::new(0.0, 0.0, state.view_box.w, state.view_box.h);
+        self.apply_origin(node, ts, reference, state, Units::UserSpaceOnUse)
+    }
+
+    /// `ts` about the `transform-origin` of `node` within `reference`.
+    pub fn apply_origin(
+        &mut self,
+        node: NodeId,
+        ts: Transform,
+        reference: Rect,
+        state: &State,
+        units: Units,
+    ) -> Transform {
+        let Some(origin) = self.doc.attr(node, "transform-origin").map(str::to_owned) else {
             return ts;
         };
-        let mut parts = origin.split_ascii_whitespace();
-        let coord = |c: &mut Self, word: Option<&str>, axis: Axis| -> f32 {
-            let Some(w) = word else { return 0.0 };
-            let side = if axis == Axis::X {
-                state.view_box.w
+        let words: Vec<&str> = origin.split_ascii_whitespace().collect();
+        let is_y = |w: &str| matches!(w, "top" | "bottom");
+        let is_x = |w: &str| matches!(w, "left" | "right");
+        let (wx, wy) = match words.as_slice() {
+            [] => return ts,
+            [w] if is_y(w) => ("center", *w),
+            [w] => (*w, "center"),
+            [a, b, ..] if is_y(a) || is_x(b) => (*b, *a),
+            [a, b, ..] => (*a, *b),
+        };
+        let coord = |c: &mut Self, w: &str, axis: Axis| -> f32 {
+            let (start, side) = if axis == Axis::X {
+                (reference.x, reference.w)
             } else {
-                state.view_box.h
+                (reference.y, reference.h)
             };
             match w {
-                "left" | "top" => 0.0,
-                "center" => side / 2.0,
-                "right" | "bottom" => side,
-                _ => parse_length(w).map_or(0.0, |l| {
-                    c.user_length(node, l, axis, state, Units::UserSpaceOnUse)
+                "left" | "top" => start,
+                "center" => side.mul_add(0.5, start),
+                "right" | "bottom" => start + side,
+                _ => parse_length(w).map_or(start, |l| {
+                    if l.unit == Unit::Percent {
+                        side.mul_add(l.n / 100.0, start)
+                    } else {
+                        start + c.user_length(node, l, axis, state, units)
+                    }
                 }),
             }
         };
-        let first = parts.next();
-        let second = parts.next();
-        let (fx, fy) = match (first, second) {
-            (Some("top" | "bottom"), s) => (s, first),
-            (f, s) => (f, s.or(Some("center")).filter(|_| f.is_some())),
-        };
-        let ox = coord(self, fx, Axis::X);
-        let oy = if fy.is_none() && fx.is_some() {
-            coord(self, Some("center"), Axis::Y)
-        } else {
-            coord(self, fy, Axis::Y)
-        };
+        let ox = coord(self, wx, Axis::X);
+        let oy = coord(self, wy, Axis::Y);
         concat(
             &Transform::translate(ox, oy),
             &concat(&ts, &Transform::translate(-ox, -oy)),
@@ -680,7 +752,12 @@ impl Converter<'_> {
         out: &mut Vec<Node>,
         build: impl FnOnce(&mut Self, &State, &mut Vec<Node>),
     ) {
-        let transform = self.element_transform(node, state);
+        // The root's transform is applied around its viewBox mapping by `convert`.
+        let transform = if node == 0 {
+            Transform::IDENTITY
+        } else {
+            self.element_transform(node, state)
+        };
         if !is_invertible(&transform) {
             return;
         }
@@ -693,30 +770,22 @@ impl Converter<'_> {
                 .and_then(parse_opacity)
                 .unwrap_or(1.0)
         };
-        let clip_path = match self.doc.attr(node, "clip-path").map(str::trim) {
-            None | Some("none") => None,
-            Some(v) => match self.doc.resolve_ref(v) {
-                Some(target) => match self.convert_clip_path(target, state) {
-                    Some(c) => Some(c),
-                    None => return,
-                },
-                // A missing reference: the property is ignored (as browsers do).
-                None if values::parse_iri(v).is_some() => None,
-                None => None,
+        let clip_path = match self.effect_ref(node, "clip-path", "clipPath") {
+            Some(target) => match self.convert_clip_path(target, state) {
+                Some(c) => Some(c),
+                None => return,
             },
+            None => None,
         };
         let (mask, filters, blend_mode, isolate) = if in_clip {
             (None, Vec::new(), BlendMode::Normal, false)
         } else {
-            let mask = match self.doc.attr(node, "mask").map(str::trim) {
-                None | Some("none") => None,
-                Some(v) => match self.doc.resolve_ref(v) {
-                    Some(target) => match self.convert_mask(target, state) {
-                        Some(m) => Some(m),
-                        None => return,
-                    },
-                    None => None,
+            let mask = match self.effect_ref(node, "mask", "mask") {
+                Some(target) => match self.convert_mask(target, state) {
+                    Some(m) => Some(self.apply_mask_mode(node, m)),
+                    None => return,
                 },
+                None => None,
             };
             let filters = match self.doc.attr(node, "filter").map(str::trim) {
                 None | Some("none" | "") => Vec::new(),
@@ -725,8 +794,16 @@ impl Converter<'_> {
                     None => return,
                 },
             };
-            let blend = parse_blend_mode(self.doc.attr(node, "mix-blend-mode").unwrap_or(""));
-            let isolate = self.doc.attr(node, "isolation").map(str::trim) == Some("isolate");
+            let blend = parse_blend_mode(
+                self.doc
+                    .attr(node, crate::css::CSS_MIX_BLEND_MODE)
+                    .unwrap_or(""),
+            );
+            let isolate = self
+                .doc
+                .attr(node, crate::css::CSS_ISOLATION)
+                .map(str::trim)
+                == Some("isolate");
             (mask, filters, blend, isolate)
         };
         let mut children = Vec::new();
@@ -745,6 +822,7 @@ impl Converter<'_> {
             mask,
             filters,
             children,
+            bbox_exempt: false,
         };
         let trivial = !group.needs_layer() && group.transform == Transform::IDENTITY;
         if trivial && group.id.is_empty() {
@@ -752,6 +830,40 @@ impl Converter<'_> {
         } else {
             out.push(Node::Group(Box::new(group)));
         }
+    }
+
+    /// The element a `clip-path` / `mask` property names. Missing targets, targets of the
+    /// wrong kind and recursive references are ignored (the property has no effect), as
+    /// browsers do.
+    pub fn effect_ref(&self, node: NodeId, property: &str, tag: &str) -> Option<NodeId> {
+        let v = self.doc.attr(node, property)?.trim();
+        if v == "none" {
+            return None;
+        }
+        let target = self.doc.resolve_ref(v)?;
+        (self.doc.is(target, tag) && !self.active.contains(&target)).then_some(target)
+    }
+
+    /// Apply the masked element's `mask-mode` to its mask.
+    pub fn apply_mask_mode(&self, node: NodeId, mask: Arc<Mask>) -> Arc<Mask> {
+        let mode = self.doc.attr(node, crate::css::CSS_MASK_MODE).unwrap_or("");
+        if !mode
+            .split(',')
+            .all(|m| matches!(m.trim(), "alpha" | "luminance" | "match-source"))
+        {
+            return mask;
+        }
+        let kind = match mode.split(',').next().map(str::trim) {
+            Some("alpha") => crate::tree::MaskType::Alpha,
+            Some("luminance") => crate::tree::MaskType::Luminance,
+            _ => return mask,
+        };
+        if mask.kind == kind {
+            return mask;
+        }
+        let mut m = (*mask).clone();
+        m.kind = kind;
+        Arc::new(m)
     }
 
     // ----- Fill and stroke ----------------------------------------------------------------
@@ -873,8 +985,8 @@ impl Converter<'_> {
                 let target = self.doc.ids.get(id.as_str()).copied();
                 match target.and_then(|t| self.paint_server(t, state)) {
                     Some(PaintServer::Paint(p)) => Some((p, 1.0)),
-                    Some(PaintServer::None) => None,
-                    None => fallback
+                    Some(PaintServer::None) if fallback.is_none() => None,
+                    _ => fallback
                         .as_ref()
                         .and_then(|f| self.resolve_paint(node, f, state)),
                 }
@@ -884,10 +996,18 @@ impl Converter<'_> {
 
     /// The `color` property of `node`.
     pub fn current_color(&self, node: NodeId) -> Color {
-        match self.doc.prop(node, "color").and_then(values::parse_color) {
-            Some(ColorValue::Color(c)) => c,
-            _ => Color::BLACK,
+        let mut current = self.doc.find(node, "color");
+        while let Some((at, v)) = current {
+            if v.eq_ignore_ascii_case("currentcolor") {
+                current = self.doc.parent(at).and_then(|p| self.doc.find(p, "color"));
+                continue;
+            }
+            return match values::parse_color(v) {
+                Some(ColorValue::Color(c)) => c,
+                _ => Color::BLACK,
+            };
         }
+        Color::BLACK
     }
 
     /// Build a path node for `node` from geometry in user units.
@@ -896,12 +1016,39 @@ impl Converter<'_> {
             return None;
         }
         let fill = self.resolve_fill(node, state);
-        let stroke = self.resolve_stroke(node, state);
-        let visible = state.in_clip
-            || !matches!(
-                self.doc.prop(node, "visibility"),
-                Some("hidden" | "collapse")
-            );
+        let mut stroke = self.resolve_stroke(node, state);
+        if let Some(s) = &mut stroke
+            && !s.dasharray.is_empty()
+            && let Some(len) = self
+                .doc
+                .attr(node, "pathLength")
+                .and_then(values::parse_number)
+            && len > 0.0
+        {
+            let actual: f32 = data
+                .flatten_subpaths(0.01)
+                .iter()
+                .map(|(poly, closed)| {
+                    let mut l: f32 = poly
+                        .windows(2)
+                        .map(|w| libm::hypotf(w[1].x - w[0].x, w[1].y - w[0].y))
+                        .sum();
+                    if *closed && let (Some(a), Some(b)) = (poly.first(), poly.last()) {
+                        l += libm::hypotf(a.x - b.x, a.y - b.y);
+                    }
+                    l
+                })
+                .sum();
+            let k = actual / len;
+            for d in &mut s.dasharray {
+                *d *= k;
+            }
+            s.dashoffset *= k;
+        }
+        let visible = !matches!(
+            self.doc.prop(node, "visibility"),
+            Some("hidden" | "collapse")
+        );
         let paint_order = paint_order(self.doc.prop(node, "paint-order")).0;
         let anti_alias = !matches!(
             self.doc.prop(node, "shape-rendering"),
@@ -927,6 +1074,28 @@ pub enum PaintServer {
     Paint(Paint),
     /// A valid server that paints nothing (no stops, empty pattern).
     None,
+}
+
+/// `paint-order` as the full order of `fill`, `stroke` and `markers`.
+pub fn paint_order_list(v: Option<&str>) -> [&'static str; 3] {
+    let default = ["fill", "stroke", "markers"];
+    let Some(v) = v else { return default };
+    let mut order: Vec<&'static str> = Vec::new();
+    for w in v.split_ascii_whitespace() {
+        let Some(name) = default.iter().find(|d| **d == w) else {
+            return default;
+        };
+        if order.contains(name) {
+            return default;
+        }
+        order.push(name);
+    }
+    for d in default {
+        if !order.contains(&d) {
+            order.push(d);
+        }
+    }
+    [order[0], order[1], order[2]]
 }
 
 /// `paint-order`: (fill/stroke order, markers first).

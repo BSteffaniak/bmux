@@ -375,5 +375,5 @@ pub mod stroke;
 
 pub use composite::{BlendMode, Paint, Pixmap};
 pub use fill::{FillRule, Mask, rasterize, rasterize_in};
-pub use gradient::{Gradient, GradientShape, GradientStop, Spread};
+pub use gradient::{Gradient, GradientShape, GradientStop, Interpolation, Spread};
 pub use stroke::{LineCap, LineJoin, Stroke, stroke};

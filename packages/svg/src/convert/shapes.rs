@@ -4,7 +4,7 @@ use crate::doc::NodeId;
 use crate::tree::Node;
 use crate::values::{Length, Seg, parse_length, parse_number_list, parse_path_data, segs_to_path};
 
-use super::{Axis, Converter, State, paint_order};
+use super::{Axis, Converter, State, paint_order_list};
 
 /// The cubic Bézier circle constant.
 const KAPPA: f32 = 0.552_284_8;
@@ -112,23 +112,40 @@ impl Converter<'_> {
         let Some(p) = self.path_node(node, state, path) else {
             return;
         };
-        let has_markers = !state.in_clip
-            && matches!(
-                self.doc.tag(node),
-                Some("path" | "line" | "polyline" | "polygon")
-            );
-        let markers_first = paint_order(self.doc.prop(node, "paint-order")).1;
+        // SVG 2: every shape takes markers.
+        let has_markers = !state.in_clip;
+        let order = paint_order_list(self.doc.prop(node, "paint-order"));
         let mut marker_nodes = Vec::new();
         if has_markers {
             self.convert_markers(node, &segs, &p, state, &mut marker_nodes);
         }
-        if markers_first {
-            out.append(&mut marker_nodes);
+        match order.iter().position(|w| *w == "markers") {
+            Some(0) => {
+                out.append(&mut marker_nodes);
+                out.push(Node::Path(Box::new(p)));
+            }
+            Some(1) if !marker_nodes.is_empty() => {
+                // Markers between fill and stroke: split the path.
+                let mut first = p.clone();
+                let mut second = p;
+                if order[0] == "fill" {
+                    first.stroke = None;
+                    second.fill = None;
+                } else {
+                    first.fill = None;
+                    second.stroke = None;
+                }
+                second.id = String::new();
+                out.push(Node::Path(Box::new(first)));
+                out.append(&mut marker_nodes);
+                out.push(Node::Path(Box::new(second)));
+            }
+            // Invisible and unpainted shapes still contribute to bounding boxes.
+            _ => {
+                out.push(Node::Path(Box::new(p)));
+                out.append(&mut marker_nodes);
+            }
         }
-        if p.visible && (p.fill.is_some() || p.stroke.is_some()) || state.in_clip {
-            out.push(Node::Path(Box::new(p)));
-        }
-        out.append(&mut marker_nodes);
     }
 }
 
