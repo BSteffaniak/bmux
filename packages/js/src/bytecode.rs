@@ -1,0 +1,730 @@
+//! Register-based bytecode.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::ast::{FunctionKind, TemplateStrings};
+use crate::bigint::BigInt;
+use crate::string::JsStr;
+use crate::value::Atom;
+
+/// A register index within a frame.
+pub type Reg = u16;
+
+/// Binary operators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Exp,
+    Shl,
+    Shr,
+    UShr,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Eq,
+    NotEq,
+    StrictEq,
+    StrictNotEq,
+    Lt,
+    Gt,
+    LtEq,
+    GtEq,
+    In,
+    InstanceOf,
+}
+
+/// Unary operators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum UnOp {
+    Neg,
+    Plus,
+    Not,
+    BitNot,
+    Typeof,
+    Inc,
+    Dec,
+    ToNumeric,
+    ToPropertyKey,
+    ToString,
+    ToObject,
+}
+
+/// Error constructors for `ThrowError`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum ErrorKind {
+    Type,
+    Reference,
+    Syntax,
+    Range,
+}
+
+/// Instructions. Jump targets are absolute instruction indices.
+#[derive(Debug, Clone, Copy)]
+#[allow(missing_docs)]
+pub enum Instr {
+    Nop,
+    Mov {
+        dst: Reg,
+        src: Reg,
+    },
+    LoadUndef {
+        dst: Reg,
+    },
+    LoadNull {
+        dst: Reg,
+    },
+    LoadBool {
+        dst: Reg,
+        value: bool,
+    },
+    LoadInt {
+        dst: Reg,
+        value: i32,
+    },
+    LoadConst {
+        dst: Reg,
+        idx: u32,
+    },
+    LoadEmpty {
+        dst: Reg,
+    },
+    LoadThis {
+        dst: Reg,
+    },
+    LoadNewTarget {
+        dst: Reg,
+    },
+    LoadCallee {
+        dst: Reg,
+    },
+    LoadHome {
+        dst: Reg,
+    },
+    LoadGlobalObject {
+        dst: Reg,
+    },
+    /// Throws a `ReferenceError` naming `name` when `src` is empty (TDZ).
+    CheckTdz {
+        src: Reg,
+        name: u32,
+    },
+    /// Throws when `this` is uninitialized in a derived constructor.
+    CheckThis {
+        src: Reg,
+    },
+    /// Throws when a derived constructor's `this` is already initialized.
+    CheckThisUninit {
+        src: Reg,
+    },
+    ThrowConstAssign {
+        name: u32,
+    },
+    ThrowError {
+        kind: ErrorKind,
+        msg: u32,
+    },
+
+    GetEnv {
+        dst: Reg,
+        depth: u16,
+        slot: u16,
+    },
+    SetEnv {
+        depth: u16,
+        slot: u16,
+        src: Reg,
+    },
+    /// `names`: constant index of the slot names, `flags`: 1 = function variable scope.
+    PushEnv {
+        size: u16,
+        names: u32,
+        flags: u8,
+    },
+    PopEnv,
+    /// Replaces the current environment with a fresh copy (per-iteration bindings).
+    CopyEnv,
+    PushWith {
+        obj: Reg,
+    },
+
+    GetGlobal {
+        dst: Reg,
+        name: u32,
+        ic: u32,
+    },
+    /// Like `GetGlobal` but yields `undefined` for unresolvable names (`typeof x`).
+    GetGlobalTypeof {
+        dst: Reg,
+        name: u32,
+    },
+    SetGlobal {
+        name: u32,
+        src: Reg,
+        ic: u32,
+    },
+    /// Initializes a global lexical binding.
+    InitGlobalLex {
+        name: u32,
+        src: Reg,
+    },
+    /// Instantiates script-level declarations: constant index of the declaration list.
+    DeclareGlobals {
+        idx: u32,
+    },
+    GetName {
+        dst: Reg,
+        name: u32,
+    },
+    GetNameTypeof {
+        dst: Reg,
+        name: u32,
+    },
+    /// Resolves `name` for a call: `dst` = function, `dst + 1` = `this` (a `with` object or undefined).
+    GetNameCall {
+        dst: Reg,
+        name: u32,
+    },
+    SetName {
+        name: u32,
+        src: Reg,
+    },
+    /// Initializes a binding found dynamically (eval-declared lexical / var).
+    InitName {
+        name: u32,
+        src: Reg,
+    },
+    DeleteName {
+        dst: Reg,
+        name: u32,
+    },
+    /// Sloppy direct eval: declare `var name` in the caller's variable scope.
+    EvalDeclareVar {
+        name: u32,
+        function: bool,
+    },
+
+    Bin {
+        op: BinOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    Un {
+        op: UnOp,
+        dst: Reg,
+        src: Reg,
+    },
+
+    Jmp {
+        target: u32,
+    },
+    JmpTrue {
+        cond: Reg,
+        target: u32,
+    },
+    JmpFalse {
+        cond: Reg,
+        target: u32,
+    },
+    JmpNullish {
+        src: Reg,
+        target: u32,
+    },
+    JmpNotNullish {
+        src: Reg,
+        target: u32,
+    },
+    JmpUndefined {
+        src: Reg,
+        target: u32,
+    },
+    JmpNotUndefined {
+        src: Reg,
+        target: u32,
+    },
+    /// Jumps when `src` is strictly equal to `b` (switch dispatch).
+    JmpStrictEq {
+        a: Reg,
+        b: Reg,
+        target: u32,
+    },
+
+    NewObject {
+        dst: Reg,
+    },
+    NewArray {
+        dst: Reg,
+    },
+    ArrayPush {
+        arr: Reg,
+        src: Reg,
+    },
+    ArrayPushHole {
+        arr: Reg,
+    },
+    ArraySpread {
+        arr: Reg,
+        src: Reg,
+    },
+    GetProp {
+        dst: Reg,
+        obj: Reg,
+        name: u32,
+        ic: u32,
+    },
+    SetProp {
+        obj: Reg,
+        name: u32,
+        src: Reg,
+        ic: u32,
+    },
+    GetElem {
+        dst: Reg,
+        obj: Reg,
+        key: Reg,
+    },
+    SetElem {
+        obj: Reg,
+        key: Reg,
+        src: Reg,
+    },
+    DeleteProp {
+        dst: Reg,
+        obj: Reg,
+        key: Reg,
+    },
+    /// `CreateDataPropertyOrThrow(obj, key, src)`.
+    DefineField {
+        obj: Reg,
+        key: Reg,
+        src: Reg,
+    },
+    /// Defines a method / getter / setter; `kind`: 0 method, 1 getter, 2 setter;
+    /// `enumerable` for object literals.
+    DefineMethod {
+        obj: Reg,
+        key: Reg,
+        func: Reg,
+        kind: u8,
+        enumerable: bool,
+    },
+    SetFunctionName {
+        func: Reg,
+        name: Reg,
+        prefix: u8,
+    },
+    /// Copies own enumerable properties of `src` to `dst`, skipping keys in the `excluded` array
+    /// register (or none when `excluded == Reg::MAX`).
+    CopyDataProps {
+        dst: Reg,
+        src: Reg,
+        excluded: Reg,
+    },
+    SetProtoLiteral {
+        obj: Reg,
+        src: Reg,
+    },
+    /// `base` = home object, `base + 1` = `this`.
+    GetSuper {
+        dst: Reg,
+        base: Reg,
+        key: Reg,
+    },
+    SetSuper {
+        base: Reg,
+        key: Reg,
+        src: Reg,
+    },
+    GetPrivate {
+        dst: Reg,
+        obj: Reg,
+        name: Reg,
+    },
+    SetPrivate {
+        obj: Reg,
+        name: Reg,
+        src: Reg,
+    },
+    DefinePrivate {
+        obj: Reg,
+        name: Reg,
+        src: Reg,
+    },
+    PrivateIn {
+        dst: Reg,
+        obj: Reg,
+        name: Reg,
+    },
+    /// Creates a fresh private name (a unique symbol) described by constant `desc`.
+    NewPrivateName {
+        dst: Reg,
+        desc: u32,
+    },
+    SetHome {
+        func: Reg,
+        home: Reg,
+    },
+    /// Adds a private method/accessor to the class constructor's instance list (kind 0 method,
+    /// 1 getter, 2 setter), or for `is_static` directly to the constructor.
+    AddPrivateMethod {
+        ctor: Reg,
+        name: Reg,
+        func: Reg,
+        kind: u8,
+        is_static: bool,
+    },
+    NewRegExp {
+        dst: Reg,
+        idx: u32,
+    },
+    NewClosure {
+        dst: Reg,
+        idx: u32,
+    },
+    TemplateObject {
+        dst: Reg,
+        idx: u32,
+    },
+    /// Creates a class: `dst` = constructor, `dst + 1` = prototype. `heritage` is
+    /// `Reg::MAX` without `extends`.
+    CreateClass {
+        dst: Reg,
+        idx: u32,
+        heritage: Reg,
+    },
+    /// Appends an instance field record to a class constructor (`init` is `Reg::MAX` when the
+    /// field has no initializer).
+    AddField {
+        ctor: Reg,
+        key: Reg,
+        init: Reg,
+        private: bool,
+    },
+    /// Runs the field initializer and private methods for `this` (constructor prologue).
+    InitInstance,
+    /// Initializes fields of `obj` from the derived constructor in `func` (after `super()`).
+    InitFields {
+        obj: Reg,
+        func: Reg,
+    },
+
+    Call {
+        dst: Reg,
+        callee: Reg,
+        this: Reg,
+        args: Reg,
+        argc: u16,
+    },
+    CallSpread {
+        dst: Reg,
+        callee: Reg,
+        this: Reg,
+        arr: Reg,
+    },
+    New {
+        dst: Reg,
+        callee: Reg,
+        args: Reg,
+        argc: u16,
+    },
+    NewSpread {
+        dst: Reg,
+        callee: Reg,
+        arr: Reg,
+    },
+    /// `func` = active function, `func + 1` = `new.target`.
+    SuperCall {
+        dst: Reg,
+        func: Reg,
+        args: Reg,
+        argc: u16,
+    },
+    SuperCallSpread {
+        dst: Reg,
+        func: Reg,
+        arr: Reg,
+    },
+    /// Possible direct eval: `scope` is the constant index of the scope descriptor.
+    CallEval {
+        dst: Reg,
+        callee: Reg,
+        args: Reg,
+        argc: u16,
+        scope: u32,
+    },
+    Return {
+        src: Reg,
+    },
+    Throw {
+        src: Reg,
+    },
+
+    /// `dst` = iterator, `dst + 1` = next method.
+    GetIterator {
+        dst: Reg,
+        obj: Reg,
+        is_async: bool,
+    },
+    /// Calls next; jumps to `done` when finished, else `dst` = value.
+    IterNext {
+        dst: Reg,
+        iter: Reg,
+        done: u32,
+    },
+    /// Calls next and stores the raw result object.
+    IterNextRaw {
+        dst: Reg,
+        iter: Reg,
+    },
+    /// Reads `done` / `value` of a result object (throwing if not an object).
+    IterResult {
+        done: Reg,
+        value: Reg,
+        result: Reg,
+    },
+    IterClose {
+        iter: Reg,
+    },
+    /// Calls `iterator.return` if present (for abrupt completions; errors from it are
+    /// suppressed when `quiet`).
+    IterCloseQuiet {
+        iter: Reg,
+    },
+    /// For `yield*`: calls `iter[method](value)`; `mode`: 0 next, 1 throw, 2 return. `dst`
+    /// receives the result, `done` jumps when the method is missing (`throw`/`return`).
+    IterCall {
+        dst: Reg,
+        iter: Reg,
+        mode: u8,
+        value: Reg,
+        missing: u32,
+    },
+    ForInStart {
+        dst: Reg,
+        obj: Reg,
+    },
+    ForInNext {
+        dst: Reg,
+        iter: Reg,
+        done: u32,
+    },
+
+    /// Suspends a freshly called generator (after parameter initialization).
+    GeneratorStart,
+    /// Yields `src`; on resume `dst` gets the sent value and `dst + 1` the resume mode
+    /// (0 next, 1 throw, 2 return).
+    Yield {
+        dst: Reg,
+        src: Reg,
+    },
+    /// `yield*` in a sync generator: yields the inner result object unchanged.
+    YieldRaw {
+        dst: Reg,
+        src: Reg,
+    },
+    Await {
+        dst: Reg,
+        src: Reg,
+    },
+    /// Re-raises the resume completion stored by `Yield`: mode register `mode`, value `value`.
+    ResumeDispatch {
+        mode: Reg,
+        value: Reg,
+        ret_target: u32,
+    },
+
+    CreateArguments {
+        dst: Reg,
+        mapped: bool,
+    },
+    CreateRest {
+        dst: Reg,
+        from: u16,
+    },
+    Catch {
+        dst: Reg,
+    },
+    Debugger,
+    ImportMeta {
+        dst: Reg,
+    },
+    DynamicImport {
+        dst: Reg,
+        src: Reg,
+    },
+    /// Reads a module import binding (constant index of the import record).
+    GetImport {
+        dst: Reg,
+        idx: u32,
+    },
+}
+
+/// Constants referenced by instructions.
+#[derive(Debug, Clone)]
+pub enum Const {
+    /// A number.
+    Number(f64),
+    /// A string.
+    String(JsStr),
+    /// A `BigInt`.
+    BigInt(Rc<BigInt>),
+    /// A nested function.
+    Function(Rc<FunctionCode>),
+    /// Template strings (cached per site).
+    Template(Rc<TemplateStrings>),
+    /// A regular expression literal (pattern, flags).
+    RegExp(JsStr, JsStr),
+    /// Environment slot names and flags (bit 0 const, bit 1 lexical / TDZ).
+    Names(Rc<[Atom]>, Rc<[u8]>),
+    /// Script declarations for `DeclareGlobals`.
+    Globals(Rc<GlobalDecls>),
+    /// A scope descriptor for direct eval.
+    Scope(Rc<ScopeDesc>),
+    /// A class definition.
+    Class(Rc<ClassDesc>),
+    /// An import record: (module request index, import name or `None` for namespace).
+    Import(u32, Option<Atom>),
+}
+
+/// Script-level declarations.
+#[derive(Debug, Clone, Default)]
+pub struct GlobalDecls {
+    /// `var` names.
+    pub vars: Vec<Atom>,
+    /// Function declaration names (closures stored separately by the script code).
+    pub functions: Vec<Atom>,
+    /// Lexical names: (name, `is_const`).
+    pub lexical: Vec<(Atom, bool)>,
+    /// Whether this is eval code (configurable bindings).
+    pub eval: bool,
+}
+
+/// What direct eval needs from the calling context.
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // Independent flags.
+pub struct ScopeDesc {
+    /// Caller is strict.
+    pub strict: bool,
+    /// Caller allows `new.target`.
+    pub new_target: bool,
+    /// Caller allows `super.x`.
+    pub super_property: bool,
+    /// Caller allows `super()`.
+    pub super_call: bool,
+    /// Caller is a class field initializer.
+    pub class_field: bool,
+    /// The caller's `this` lives in an environment slot named `%this`.
+    pub this_in_env: bool,
+    /// Private names visible to the caller.
+    pub private_names: Vec<Rc<str>>,
+    /// Number of runtime environments between the caller's current env and its function's
+    /// variable scope (unused for global code).
+    pub in_function: bool,
+}
+
+/// Class creation data.
+#[derive(Debug, Clone)]
+pub struct ClassDesc {
+    /// The constructor code.
+    pub constructor: Rc<FunctionCode>,
+    /// The class name.
+    pub name: JsStr,
+    /// Whether it extends something.
+    pub derived: bool,
+}
+
+/// An exception handler range.
+#[derive(Debug, Clone, Copy)]
+pub struct Handler {
+    /// First covered instruction.
+    pub start: u32,
+    /// One past the last covered instruction.
+    pub end: u32,
+    /// Handler entry.
+    pub target: u32,
+    /// Environment depth to restore.
+    pub env_depth: u16,
+}
+
+/// How `this` is bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThisMode {
+    /// Arrow functions.
+    Lexical,
+    /// Strict functions.
+    Strict,
+    /// Sloppy functions (coerce `this`).
+    Sloppy,
+}
+
+/// Compiled function code.
+#[allow(clippy::struct_excessive_bools)] // Independent flags.
+#[derive(Debug)]
+pub struct FunctionCode {
+    /// The function's name (may be empty).
+    pub name: JsStr,
+    /// Instructions.
+    pub instrs: Vec<Instr>,
+    /// Constants.
+    pub consts: Vec<Const>,
+    /// Register count.
+    pub num_regs: u16,
+    /// Number of formal parameters before the first default or rest (the `length`).
+    pub length: u32,
+    /// Number of parameter registers (copied from arguments on entry).
+    pub param_regs: u16,
+    /// Kind.
+    pub kind: FunctionKind,
+    /// `async`.
+    pub is_async: bool,
+    /// Generator.
+    pub is_generator: bool,
+    /// Strict code.
+    pub strict: bool,
+    /// `this` binding mode.
+    pub this_mode: ThisMode,
+    /// Exception handlers (innermost first for nested ranges).
+    pub handlers: Vec<Handler>,
+    /// Inline cache entries: packed (shape + 1) << 32 | slot, 0 when empty.
+    pub ics: Box<[Cell<u64>]>,
+    /// Source text for `Function.prototype.toString`.
+    pub source: Option<Rc<str>>,
+    /// Byte range of this function in `source`.
+    pub span: (u32, u32),
+    /// Whether the frame must keep all actual arguments (arguments object / rest).
+    pub needs_args: bool,
+    /// The script or module name, for errors.
+    pub script_name: Rc<str>,
+    /// Whether the function is a class constructor (`new` required).
+    pub is_class_constructor: bool,
+    /// Whether this is a derived class constructor.
+    pub is_derived: bool,
+    /// Whether the code is a module body.
+    pub is_module: bool,
+    /// Source positions: (instruction index, byte offset), sparse and ascending.
+    pub positions: Vec<(u32, u32)>,
+    /// Simple parameter names (for mapped arguments objects).
+    pub param_names: Vec<Atom>,
+}
+
+impl FunctionCode {
+    /// Whether this function can be called with `new`.
+    #[must_use]
+    pub const fn is_constructor(&self) -> bool {
+        matches!(
+            self.kind,
+            FunctionKind::Normal
+                | FunctionKind::ClassConstructor
+                | FunctionKind::DerivedConstructor
+        ) && !self.is_async
+            && !self.is_generator
+    }
+}

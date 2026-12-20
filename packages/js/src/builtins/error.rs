@@ -1,0 +1,194 @@
+//! `Error`, the native error types and `AggregateError`.
+
+use super::{arg, make_ctor};
+use crate::atoms::names;
+use crate::object::ObjectKind;
+use crate::runtime::Runtime;
+use crate::shape::{CONFIGURABLE, WRITABLE};
+use crate::string::JsStr;
+use crate::value::{Gc, JsResult, Value};
+
+pub(super) fn install(rt: &mut Runtime) {
+    let op = rt.intrinsics.object_prototype;
+    let ep = rt.new_object_with(Some(op), ObjectKind::Ordinary);
+    rt.intrinsics.error_prototype = ep;
+    let e = make_ctor(rt, "Error", 1, error_ctor, ep);
+    rt.intrinsics.error = e;
+    rt.define_value(
+        ep,
+        names::NAME.into(),
+        Value::str("Error"),
+        WRITABLE | CONFIGURABLE,
+    );
+    rt.define_value(
+        ep,
+        names::MESSAGE.into(),
+        Value::str(""),
+        WRITABLE | CONFIGURABLE,
+    );
+    rt.define_method(ep, "toString", 0, error_to_string);
+    let kinds: [(&str, crate::object::NativeFnPtr); 6] = [
+        ("TypeError", type_error_ctor),
+        ("RangeError", range_error_ctor),
+        ("ReferenceError", reference_error_ctor),
+        ("SyntaxError", syntax_error_ctor),
+        ("EvalError", eval_error_ctor),
+        ("URIError", uri_error_ctor),
+    ];
+    for (name, f) in kinds {
+        let p = rt.new_object_with(Some(ep), ObjectKind::Ordinary);
+        let c = make_ctor(rt, name, 1, f, p);
+        rt.heap.obj_mut(c).proto = Some(e);
+        rt.define_value(
+            p,
+            names::NAME.into(),
+            Value::str(name),
+            WRITABLE | CONFIGURABLE,
+        );
+        rt.define_value(
+            p,
+            names::MESSAGE.into(),
+            Value::str(""),
+            WRITABLE | CONFIGURABLE,
+        );
+        let i = &mut rt.intrinsics;
+        match name {
+            "TypeError" => (i.type_error, i.type_error_prototype) = (c, p),
+            "RangeError" => (i.range_error, i.range_error_prototype) = (c, p),
+            "ReferenceError" => (i.reference_error, i.reference_error_prototype) = (c, p),
+            "SyntaxError" => (i.syntax_error, i.syntax_error_prototype) = (c, p),
+            "EvalError" => (i.eval_error, i.eval_error_prototype) = (c, p),
+            _ => (i.uri_error, i.uri_error_prototype) = (c, p),
+        }
+    }
+    let ap = rt.new_object_with(Some(ep), ObjectKind::Ordinary);
+    let a = make_ctor(rt, "AggregateError", 2, aggregate_error_ctor, ap);
+    rt.heap.obj_mut(a).proto = Some(e);
+    rt.define_value(
+        ap,
+        names::NAME.into(),
+        Value::str("AggregateError"),
+        WRITABLE | CONFIGURABLE,
+    );
+    rt.define_value(
+        ap,
+        names::MESSAGE.into(),
+        Value::str(""),
+        WRITABLE | CONFIGURABLE,
+    );
+    rt.intrinsics.aggregate_error = a;
+    rt.intrinsics.aggregate_error_prototype = ap;
+}
+
+fn make_error_object(
+    rt: &mut Runtime,
+    nt: Option<&Value>,
+    default_proto: Gc,
+    message: &Value,
+    options: &Value,
+) -> JsResult<Gc> {
+    let nt = nt
+        .cloned()
+        .or_else(|| rt.current_callee().map(Value::Object));
+    let proto = rt.proto_from_ctor(nt.as_ref(), default_proto)?;
+    let o = rt.new_object_with(Some(proto), ObjectKind::Error);
+    if !message.is_undefined() {
+        let m = rt.to_string(message)?;
+        rt.define_value(
+            o,
+            names::MESSAGE.into(),
+            Value::String(m),
+            WRITABLE | CONFIGURABLE,
+        );
+    }
+    if let Value::Object(opts) = options
+        && rt.has_property(*opts, names::CAUSE.into())?
+    {
+        let c = rt.get(*opts, names::CAUSE.into())?;
+        rt.define_value(o, names::CAUSE.into(), c, WRITABLE | CONFIGURABLE);
+    }
+    Ok(o)
+}
+
+macro_rules! error_ctor {
+    ($name:ident, $proto:ident) => {
+        fn $name(
+            rt: &mut Runtime,
+            _: &Value,
+            args: &[Value],
+            nt: Option<&Value>,
+        ) -> JsResult<Value> {
+            let p = rt.intrinsics.$proto;
+            Ok(Value::Object(make_error_object(
+                rt,
+                nt,
+                p,
+                &arg(args, 0),
+                &arg(args, 1),
+            )?))
+        }
+    };
+}
+
+error_ctor!(error_ctor, error_prototype);
+error_ctor!(type_error_ctor, type_error_prototype);
+error_ctor!(range_error_ctor, range_error_prototype);
+error_ctor!(reference_error_ctor, reference_error_prototype);
+error_ctor!(syntax_error_ctor, syntax_error_prototype);
+error_ctor!(eval_error_ctor, eval_error_prototype);
+error_ctor!(uri_error_ctor, uri_error_prototype);
+
+fn aggregate_error_ctor(
+    rt: &mut Runtime,
+    _: &Value,
+    args: &[Value],
+    nt: Option<&Value>,
+) -> JsResult<Value> {
+    let p = rt.intrinsics.aggregate_error_prototype;
+    let o = make_error_object(rt, nt, p, &arg(args, 1), &arg(args, 2))?;
+    let errors = arg(args, 0);
+    let (iter, next) = rt.get_iterator(&errors)?;
+    let mut list = Vec::new();
+    while let Some(v) = rt.iterator_step_value(&iter, &next)? {
+        list.push(v);
+    }
+    let arr = rt.new_array(list);
+    rt.define_value(
+        o,
+        names::ERRORS.into(),
+        Value::Object(arr),
+        WRITABLE | CONFIGURABLE,
+    );
+    Ok(Value::Object(o))
+}
+
+fn error_to_string(
+    rt: &mut Runtime,
+    this: &Value,
+    _: &[Value],
+    _: Option<&Value>,
+) -> JsResult<Value> {
+    let Value::Object(o) = this else {
+        return rt.type_error("Error.prototype.toString called on non-object");
+    };
+    let o = *o;
+    let name = rt.get(o, names::NAME.into())?;
+    let name = if name.is_undefined() {
+        JsStr::from("Error")
+    } else {
+        rt.to_string(&name)?
+    };
+    let msg = rt.get(o, names::MESSAGE.into())?;
+    let msg = if msg.is_undefined() {
+        JsStr::empty()
+    } else {
+        rt.to_string(&msg)?
+    };
+    if name.is_empty() {
+        return Ok(Value::String(msg));
+    }
+    if msg.is_empty() {
+        return Ok(Value::String(name));
+    }
+    Ok(Value::String(name.concat(&JsStr::from(": ")).concat(&msg)))
+}

@@ -4,8 +4,25 @@
 #![allow(clippy::multiple_crate_versions)]
 
 pub mod ast;
+pub mod atoms;
+pub mod bigint;
+pub(crate) mod builtins;
+pub mod bytecode;
+pub mod compiler;
+pub mod heap;
 pub mod lexer;
+pub mod math;
+pub mod module;
+pub mod number;
+pub mod object;
 pub mod parser;
 pub mod regexp;
+pub mod runtime;
+pub mod shape;
 pub mod string;
 pub mod unicode;
+pub mod value;
+
+pub use runtime::{JsError, Persistent, Runtime, RuntimeOptions};
+pub use string::JsStr;
+pub use value::{Gc, JsResult, Throw, Value};

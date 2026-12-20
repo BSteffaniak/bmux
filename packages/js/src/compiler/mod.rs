@@ -1,0 +1,1318 @@
+//! AST to bytecode compilation with scope resolution.
+//!
+//! Bindings captured by nested closures (or by `eval` / `with`) live in heap environments; all
+//! others live in registers. Each scope that holds captured bindings pushes one runtime
+//! environment, so a captured binding is addressed by (hops, slot).
+
+pub mod analysis;
+mod class;
+mod expr;
+mod module;
+mod pattern;
+mod stmt;
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use analysis::{Analysis, CALLEE, Captures, HOME, NEW_TARGET, THIS};
+
+use crate::ast::{Function, FunctionKind, Name, Program, Stmt};
+use crate::atoms::Atoms;
+use crate::bytecode::{Const, ErrorKind, FunctionCode, Handler, Instr, Reg, ThisMode};
+use crate::lexer::SyntaxError;
+use crate::string::JsStr;
+use crate::value::Atom;
+
+/// What a binding is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindKind {
+    /// `var` or a top-level function.
+    Var,
+    /// `let`
+    Let,
+    /// `const`
+    Const,
+    /// A class declaration binding (mutable, TDZ).
+    Class,
+    /// A named function expression's own name (assignment ignored / throws in strict).
+    FnName,
+    /// A hidden binding (`%this` and friends).
+    Hidden,
+    /// An `import` binding (constant index of the import record).
+    Import(u32),
+}
+
+impl BindKind {
+    const fn lexical(self) -> bool {
+        matches!(self, Self::Let | Self::Const | Self::Class)
+    }
+}
+
+/// Where a binding lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loc {
+    /// A register of the owning function.
+    Reg(Reg),
+    /// A slot of the scope's environment.
+    Env(u16),
+}
+
+#[derive(Debug, Clone)]
+struct Binding {
+    loc: Loc,
+    kind: BindKind,
+    /// Known initialized at the current compile point (TDZ check elision).
+    initialized: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScopeKind {
+    Function,
+    Block,
+    With,
+    /// Script top level: unresolved names go to the global object / global lexicals.
+    Script,
+    /// Runtime environments around direct eval code (always resolved dynamically).
+    EvalOuter,
+}
+
+#[derive(Debug, Clone)]
+struct Scope {
+    kind: ScopeKind,
+    bindings: BTreeMap<Name, Binding>,
+    env_names: Vec<(Name, u8)>,
+    has_env: bool,
+    /// TDZ checks cannot be elided (switch case blocks).
+    no_tdz_elision: bool,
+}
+
+impl Scope {
+    const fn new(kind: ScopeKind) -> Self {
+        Self {
+            kind,
+            bindings: BTreeMap::new(),
+            env_names: Vec::new(),
+            has_env: false,
+            no_tdz_elision: false,
+        }
+    }
+}
+
+/// A resolved identifier reference.
+#[derive(Debug, Clone, Copy)]
+enum Resolved {
+    Local {
+        reg: Reg,
+        kind: BindKind,
+        check: bool,
+    },
+    Env {
+        depth: u16,
+        slot: u16,
+        kind: BindKind,
+        check: bool,
+    },
+    Global(u32),
+    Dynamic(u32),
+    Import(u32),
+}
+
+/// A jump-target entry for break / continue / finally handling.
+#[derive(Debug, Clone)]
+enum Jump {
+    /// A loop or switch or labelled statement.
+    Target {
+        labels: Vec<Name>,
+        is_loop: bool,
+        is_switch_or_loop: bool,
+        breaks: Vec<u32>,
+        continues: Vec<u32>,
+        env_depth: u16,
+    },
+    /// A try-finally: pending jumps route through it.
+    Finally {
+        /// Jumps that should go to the finally block: (patch site).
+        entries: Vec<u32>,
+        kind_reg: Reg,
+        value_reg: Reg,
+        /// Routed jumps: (id, original jump description).
+        routes: Vec<Route>,
+        env_depth: u16,
+    },
+    /// A `for-of` loop iterator that must be closed on abrupt exits.
+    IterClose { iter: Reg, is_async: bool },
+}
+
+#[derive(Debug, Clone)]
+enum Route {
+    Break(Option<Name>),
+    Continue(Option<Name>),
+    Return,
+}
+
+/// Per-function compile state.
+#[allow(clippy::struct_excessive_bools)] // Independent flags.
+struct FnCtx {
+    scopes: Vec<Scope>,
+    instrs: Vec<Instr>,
+    consts: Vec<Const>,
+    handlers: Vec<Handler>,
+    next_reg: u16,
+    max_reg: u16,
+    ics: u32,
+    env_depth: u16,
+    jumps: Vec<Jump>,
+    captures: Captures,
+    /// Every binding is captured (direct eval or `with` inside).
+    all_captured: bool,
+    kind: FunctionKind,
+    is_async: bool,
+    is_generator: bool,
+    strict: bool,
+    is_derived: bool,
+    /// The function has a direct sloppy eval (names may be added at runtime).
+    sloppy_eval: bool,
+    /// This is eval code (unresolved names are dynamic).
+    is_eval: bool,
+    is_module: bool,
+    /// Register holding the value of a `return` routed through finally blocks.
+    positions: Vec<(u32, u32)>,
+}
+
+/// Compiles a parsed program.
+pub struct Compiler<'a> {
+    atoms: &'a mut Atoms,
+    analysis: Analysis,
+    fns: Vec<FnCtx>,
+    source: Rc<str>,
+    script_name: Rc<str>,
+    /// Register receiving statement completion values (scripts and eval code).
+    completion_reg: Option<Reg>,
+    /// Pending optional-chain short-circuit jumps.
+    chain_exits: Vec<Vec<u32>>,
+    /// The name of the named function expression being compiled (its own binding).
+    self_name: Option<Name>,
+    /// Name for anonymous functions returned by a class field initializer.
+    field_name: Option<Name>,
+}
+
+/// A compile-time description of one runtime environment around direct eval code.
+#[derive(Debug, Clone)]
+pub struct EvalEnv {
+    /// Slot names.
+    pub names: Rc<[Atom]>,
+    /// Whether this is a `with` environment.
+    pub is_with: bool,
+}
+
+type CResult<T> = Result<T, SyntaxError>;
+
+fn name_str(n: &str) -> JsStr {
+    JsStr::from(n)
+}
+
+impl<'a> Compiler<'a> {
+    /// Creates a compiler for `source`.
+    pub fn new(atoms: &'a mut Atoms, source: Rc<str>, script_name: Rc<str>) -> Self {
+        Self {
+            atoms,
+            analysis: Analysis::default(),
+            fns: Vec::new(),
+            source,
+            script_name,
+            completion_reg: None,
+            chain_exits: Vec::new(),
+            self_name: None,
+            field_name: None,
+        }
+    }
+
+    // ----- function contexts -----
+
+    fn push_fn(&mut self, kind: FunctionKind, captures: Captures, strict: bool) {
+        let all = captures.dynamic;
+        self.fns.push(FnCtx {
+            scopes: Vec::new(),
+            instrs: Vec::new(),
+            consts: Vec::new(),
+            handlers: Vec::new(),
+            next_reg: 0,
+            max_reg: 0,
+            ics: 0,
+            env_depth: 0,
+            jumps: Vec::new(),
+            captures,
+            all_captured: all,
+            kind,
+            is_async: false,
+            is_generator: false,
+            strict,
+            is_derived: false,
+            sloppy_eval: false,
+            is_eval: false,
+            is_module: false,
+            positions: Vec::new(),
+        });
+    }
+
+    fn f(&mut self) -> &mut FnCtx {
+        self.fns.last_mut().expect("function context")
+    }
+
+    fn fr(&self) -> &FnCtx {
+        self.fns.last().expect("function context")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_fn(
+        &mut self,
+        name: JsStr,
+        length: u32,
+        param_regs: u16,
+        span: (u32, u32),
+        needs_args: bool,
+        is_class_constructor: bool,
+    ) -> Rc<FunctionCode> {
+        let ctx = self.fns.pop().expect("function context");
+        let this_mode = if ctx.kind == FunctionKind::Arrow {
+            ThisMode::Lexical
+        } else if ctx.strict {
+            ThisMode::Strict
+        } else {
+            ThisMode::Sloppy
+        };
+        let ics = (0..ctx.ics)
+            .map(|_| Cell::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Rc::new(FunctionCode {
+            name,
+            instrs: ctx.instrs,
+            consts: ctx.consts,
+            num_regs: ctx.max_reg.max(param_regs),
+            length,
+            param_regs,
+            kind: ctx.kind,
+            is_async: ctx.is_async,
+            is_generator: ctx.is_generator,
+            strict: ctx.strict,
+            this_mode,
+            handlers: ctx.handlers,
+            ics,
+            source: Some(self.source.clone()),
+            span,
+            needs_args,
+            script_name: self.script_name.clone(),
+            is_class_constructor,
+            is_derived: ctx.is_derived,
+            is_module: ctx.is_module,
+            positions: ctx.positions,
+            param_names: Vec::new(),
+        })
+    }
+
+    // ----- emission -----
+
+    fn emit(&mut self, i: Instr) -> u32 {
+        let f = self.f();
+        f.instrs.push(i);
+        u32::try_from(f.instrs.len() - 1).unwrap_or(u32::MAX)
+    }
+
+    fn here(&self) -> u32 {
+        u32::try_from(self.fr().instrs.len()).unwrap_or(u32::MAX)
+    }
+
+    fn mark_position(&mut self, offset: u32) {
+        let pc = self.here();
+        let f = self.f();
+        if f.positions.last().is_none_or(|p| p.1 != offset) {
+            f.positions.push((pc, offset));
+        }
+    }
+
+    /// Points the jump at `at` to `target`.
+    fn patch(&mut self, at: u32, target: u32) {
+        let instr = &mut self.f().instrs[at as usize];
+        match instr {
+            Instr::Jmp { target: t }
+            | Instr::JmpTrue { target: t, .. }
+            | Instr::JmpFalse { target: t, .. }
+            | Instr::JmpNullish { target: t, .. }
+            | Instr::JmpNotNullish { target: t, .. }
+            | Instr::JmpUndefined { target: t, .. }
+            | Instr::JmpNotUndefined { target: t, .. }
+            | Instr::JmpStrictEq { target: t, .. }
+            | Instr::IterNext { done: t, .. }
+            | Instr::ForInNext { done: t, .. }
+            | Instr::IterCall { missing: t, .. }
+            | Instr::ResumeDispatch { ret_target: t, .. } => *t = target,
+            _ => {}
+        }
+    }
+
+    fn patch_here(&mut self, at: u32) {
+        let h = self.here();
+        self.patch(at, h);
+    }
+
+    fn jmp(&mut self) -> u32 {
+        self.emit(Instr::Jmp { target: u32::MAX })
+    }
+
+    fn reg(&mut self) -> Reg {
+        let f = self.f();
+        let r = f.next_reg;
+        f.next_reg += 1;
+        f.max_reg = f.max_reg.max(f.next_reg);
+        r
+    }
+
+    fn regs(&mut self, n: u16) -> Reg {
+        let f = self.f();
+        let r = f.next_reg;
+        f.next_reg += n;
+        f.max_reg = f.max_reg.max(f.next_reg);
+        r
+    }
+
+    fn mark(&self) -> u16 {
+        self.fr().next_reg
+    }
+
+    fn free_to(&mut self, m: u16) {
+        self.f().next_reg = m;
+    }
+
+    fn konst(&mut self, c: Const) -> u32 {
+        let f = self.f();
+        f.consts.push(c);
+        u32::try_from(f.consts.len() - 1).unwrap_or(u32::MAX)
+    }
+
+    fn str_const(&mut self, s: JsStr) -> u32 {
+        // Reuse identical string constants.
+        let f = self.fr();
+        for (i, c) in f.consts.iter().enumerate() {
+            if let Const::String(x) = c
+                && *x == s
+            {
+                return u32::try_from(i).unwrap_or(u32::MAX);
+            }
+        }
+        self.konst(Const::String(s))
+    }
+
+    fn atom(&mut self, s: &str) -> u32 {
+        self.atoms.intern_str(s).0
+    }
+
+    fn ic(&mut self) -> u32 {
+        let f = self.f();
+        f.ics += 1;
+        f.ics - 1
+    }
+
+    fn throw_error(&mut self, kind: ErrorKind, msg: &str) {
+        let msg = self.str_const(JsStr::from(msg));
+        self.emit(Instr::ThrowError { kind, msg });
+    }
+
+    // ----- scopes -----
+
+    fn is_captured(&self, name: &str) -> bool {
+        // Private names stay reachable from direct eval inside class bodies.
+        if name.starts_with('#') {
+            return true;
+        }
+        let f = self.fr();
+        f.all_captured || f.captures.names.contains(name)
+    }
+
+    /// Opens a scope declaring `names` (name, kind). Captured bindings get environment slots;
+    /// the others get fresh registers. Emits `PushEnv` when needed and TDZ initialization.
+    fn open_scope(&mut self, kind: ScopeKind, names: &[(Name, BindKind)], var_scope: bool) {
+        let mut scope = Scope::new(kind);
+        for (n, k) in names {
+            if scope.bindings.contains_key(n) {
+                continue;
+            }
+            let captured = self.is_captured(n) || matches!(k, BindKind::Import(_));
+            let loc = if captured {
+                let slot = u16::try_from(scope.env_names.len()).unwrap_or(u16::MAX);
+                let flags = u8::from(*k == BindKind::Const || *k == BindKind::FnName)
+                    | (u8::from(k.lexical()) << 1);
+                scope.env_names.push((n.clone(), flags));
+                Loc::Env(slot)
+            } else {
+                Loc::Reg(self.reg())
+            };
+            scope.bindings.insert(
+                n.clone(),
+                Binding {
+                    loc,
+                    kind: *k,
+                    initialized: !k.lexical(),
+                },
+            );
+        }
+        if !scope.env_names.is_empty() {
+            scope.has_env = true;
+            let names: Rc<[Atom]> = scope
+                .env_names
+                .iter()
+                .map(|(n, _)| self.atoms.intern_str(n))
+                .collect::<Vec<_>>()
+                .into();
+            let consts: Rc<[u8]> = scope
+                .env_names
+                .iter()
+                .map(|(_, c)| *c)
+                .collect::<Vec<_>>()
+                .into();
+            let idx = self.konst(Const::Names(names, consts));
+            let size = u16::try_from(scope.env_names.len()).unwrap_or(u16::MAX);
+            self.emit(Instr::PushEnv {
+                size,
+                names: idx,
+                flags: u8::from(var_scope),
+            });
+            self.f().env_depth += 1;
+        } else if var_scope && (self.fr().sloppy_eval || self.fr().is_eval) {
+            // Sloppy eval needs a variable environment to receive new `var`s.
+            scope.has_env = true;
+            let idx = self.konst(Const::Names(Rc::from(Vec::new()), Rc::from(Vec::new())));
+            self.emit(Instr::PushEnv {
+                size: 0,
+                names: idx,
+                flags: 1,
+            });
+            self.f().env_depth += 1;
+        }
+        // Lexical registers start in the TDZ.
+        for b in scope.bindings.values() {
+            if b.kind.lexical()
+                && let Loc::Reg(r) = b.loc
+            {
+                self.f().instrs.push(Instr::LoadEmpty { dst: r });
+            }
+        }
+        self.f().scopes.push(scope);
+    }
+
+    fn close_scope(&mut self) {
+        let scope = self.f().scopes.pop().expect("scope");
+        if scope.has_env {
+            self.emit(Instr::PopEnv);
+            self.f().env_depth -= 1;
+        }
+    }
+
+    /// Closes a scope at compile time only (the code path already left it).
+    fn drop_scope(&mut self) {
+        let scope = self.f().scopes.pop().expect("scope");
+        if scope.has_env {
+            self.f().env_depth -= 1;
+        }
+    }
+
+    fn resolve(&self, name: &str) -> Resolved {
+        let mut depth: u16 = 0;
+        let nfns = self.fns.len();
+        for (fi, f) in self.fns.iter().enumerate().rev() {
+            let current = fi + 1 == nfns;
+            for scope in f.scopes.iter().rev() {
+                if scope.kind == ScopeKind::With {
+                    return Resolved::Dynamic(0);
+                }
+                if scope.kind == ScopeKind::EvalOuter {
+                    return Resolved::Dynamic(0);
+                }
+                if let Some(b) = scope.bindings.get(name) {
+                    if let BindKind::Import(idx) = b.kind {
+                        return Resolved::Import(idx);
+                    }
+                    let check =
+                        b.kind.lexical() && !(current && b.initialized && !scope.no_tdz_elision);
+                    return match b.loc {
+                        Loc::Reg(reg) if current => Resolved::Local {
+                            reg,
+                            kind: b.kind,
+                            check,
+                        },
+                        Loc::Reg(_) => Resolved::Dynamic(0),
+                        Loc::Env(slot) => Resolved::Env {
+                            depth,
+                            slot,
+                            kind: b.kind,
+                            check: b.kind.lexical()
+                                && (!current || !b.initialized || scope.no_tdz_elision),
+                        },
+                    };
+                }
+                if scope.has_env {
+                    depth += 1;
+                }
+            }
+            if f.sloppy_eval || f.is_eval {
+                return Resolved::Dynamic(0);
+            }
+        }
+        Resolved::Global(0)
+    }
+
+    /// Resolves and interns the name for global / dynamic results.
+    fn resolve_name(&mut self, name: &str) -> Resolved {
+        match self.resolve(name) {
+            Resolved::Global(_) => Resolved::Global(self.atom(name)),
+            Resolved::Dynamic(_) => Resolved::Dynamic(self.atom(name)),
+            r => r,
+        }
+    }
+
+    fn binding_mut(&mut self, name: &str) -> Option<&mut Binding> {
+        let f = self.f();
+        for scope in f.scopes.iter_mut().rev() {
+            if let Some(b) = scope.bindings.get_mut(name) {
+                return Some(b);
+            }
+            if scope.kind == ScopeKind::With {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Loads an identifier into `dst`.
+    fn load_name(&mut self, name: &str, dst: Reg) {
+        match self.resolve_name(name) {
+            Resolved::Local { reg, check, .. } => {
+                if reg != dst {
+                    self.emit(Instr::Mov { dst, src: reg });
+                }
+                if check {
+                    let n = self.atom(name);
+                    self.emit(Instr::CheckTdz { src: dst, name: n });
+                }
+            }
+            Resolved::Env {
+                depth, slot, check, ..
+            } => {
+                self.emit(Instr::GetEnv { dst, depth, slot });
+                if check {
+                    let n = self.atom(name);
+                    self.emit(Instr::CheckTdz { src: dst, name: n });
+                }
+            }
+            Resolved::Global(n) => {
+                let ic = self.ic();
+                self.emit(Instr::GetGlobal { dst, name: n, ic });
+            }
+            Resolved::Dynamic(n) => {
+                self.emit(Instr::GetName { dst, name: n });
+            }
+            Resolved::Import(idx) => {
+                self.emit(Instr::GetImport { dst, idx });
+            }
+        }
+    }
+
+    /// Stores `src` into a binding (assignment semantics: TDZ and const checks).
+    fn store_name(&mut self, name: &str, src: Reg) {
+        match self.resolve_name(name) {
+            Resolved::Local { reg, kind, check } => {
+                if check {
+                    let t = self.reg();
+                    self.emit(Instr::Mov { dst: t, src: reg });
+                    let n = self.atom(name);
+                    self.emit(Instr::CheckTdz { src: t, name: n });
+                    self.free_to(t);
+                }
+                match kind {
+                    BindKind::Const => {
+                        let n = self.atom(name);
+                        self.emit(Instr::ThrowConstAssign { name: n });
+                    }
+                    BindKind::FnName => {
+                        if self.fr().strict {
+                            let n = self.atom(name);
+                            self.emit(Instr::ThrowConstAssign { name: n });
+                        }
+                    }
+                    _ => {
+                        if reg != src {
+                            self.emit(Instr::Mov { dst: reg, src });
+                        }
+                    }
+                }
+            }
+            Resolved::Env {
+                depth,
+                slot,
+                kind,
+                check,
+            } => {
+                if check {
+                    let t = self.reg();
+                    self.emit(Instr::GetEnv {
+                        dst: t,
+                        depth,
+                        slot,
+                    });
+                    let n = self.atom(name);
+                    self.emit(Instr::CheckTdz { src: t, name: n });
+                    self.free_to(t);
+                }
+                match kind {
+                    BindKind::Const => {
+                        let n = self.atom(name);
+                        self.emit(Instr::ThrowConstAssign { name: n });
+                    }
+                    BindKind::FnName => {
+                        if self.fr().strict {
+                            let n = self.atom(name);
+                            self.emit(Instr::ThrowConstAssign { name: n });
+                        }
+                    }
+                    _ => {
+                        self.emit(Instr::SetEnv { depth, slot, src });
+                    }
+                }
+            }
+            Resolved::Global(n) => {
+                let ic = self.ic();
+                self.emit(Instr::SetGlobal { name: n, src, ic });
+            }
+            Resolved::Dynamic(n) => {
+                self.emit(Instr::SetName { name: n, src });
+            }
+            Resolved::Import(_) => {
+                let n = self.atom(name);
+                self.emit(Instr::ThrowConstAssign { name: n });
+            }
+        }
+    }
+
+    /// Initializes a declared binding (no TDZ / const checks) and marks it initialized.
+    fn init_name(&mut self, name: &str, src: Reg) {
+        match self.resolve_name(name) {
+            Resolved::Local { reg, .. } => {
+                if reg != src {
+                    self.emit(Instr::Mov { dst: reg, src });
+                }
+            }
+            Resolved::Env { depth, slot, .. } => {
+                self.emit(Instr::SetEnv { depth, slot, src });
+            }
+            Resolved::Global(n) => {
+                self.emit(Instr::InitGlobalLex { name: n, src });
+            }
+            Resolved::Dynamic(n) => {
+                self.emit(Instr::InitName { name: n, src });
+            }
+            Resolved::Import(_) => {}
+        }
+        if let Some(b) = self.binding_mut(name) {
+            b.initialized = true;
+        }
+    }
+
+    /// Loads `this` (respecting derived-constructor TDZ and arrow capture).
+    fn load_this(&mut self, dst: Reg) {
+        match self.resolve(THIS) {
+            Resolved::Local { reg, .. } => {
+                self.emit(Instr::Mov { dst, src: reg });
+                if self.this_may_be_uninit() {
+                    self.emit(Instr::CheckThis { src: dst });
+                }
+            }
+            Resolved::Env { depth, slot, .. } => {
+                self.emit(Instr::GetEnv { dst, depth, slot });
+                self.emit(Instr::CheckThis { src: dst });
+            }
+            Resolved::Dynamic(_) => {
+                let n = self.atom(THIS);
+                self.emit(Instr::GetName { dst, name: n });
+                self.emit(Instr::CheckThis { src: dst });
+            }
+            _ => {
+                self.emit(Instr::LoadThis { dst });
+            }
+        }
+    }
+
+    fn this_may_be_uninit(&self) -> bool {
+        self.fns.iter().any(|f| f.is_derived)
+    }
+
+    fn load_special(&mut self, name: &str, dst: Reg) {
+        match self.resolve(name) {
+            Resolved::Local { reg, .. } => {
+                self.emit(Instr::Mov { dst, src: reg });
+            }
+            Resolved::Env { depth, slot, .. } => {
+                self.emit(Instr::GetEnv { dst, depth, slot });
+            }
+            Resolved::Dynamic(_) => {
+                let n = self.atom(name);
+                self.emit(Instr::GetName { dst, name: n });
+            }
+            _ => {
+                let i = match name {
+                    NEW_TARGET => Instr::LoadNewTarget { dst },
+                    HOME => Instr::LoadHome { dst },
+                    CALLEE => Instr::LoadCallee { dst },
+                    _ => Instr::LoadUndef { dst },
+                };
+                self.emit(i);
+            }
+        }
+    }
+
+    // ----- entry points -----
+
+    /// Compiles a script or module body.
+    ///
+    /// # Errors
+    ///
+    /// * A compile-time error (none are expected after parsing; reserved for limits).
+    pub fn compile_program(&mut self, program: &Program) -> CResult<Rc<FunctionCode>> {
+        if program.module {
+            return Err(SyntaxError::new("use compile_module for modules", 0));
+        }
+        let captures = self.analysis.captures_of_body(&[], &program.body);
+        self.push_fn(FunctionKind::Normal, captures, program.strict);
+        self.f().all_captured = false;
+        self.compile_script_body(&program.body, false)?;
+        let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
+        Ok(self.finish_fn(JsStr::empty(), 0, 0, (0, len), false, false))
+    }
+
+    fn compile_script_body(&mut self, body: &[Stmt], is_eval: bool) -> CResult<()> {
+        let mut decls = crate::bytecode::GlobalDecls {
+            eval: is_eval,
+            ..Default::default()
+        };
+        let var_names = stmt::var_declared_names(body, true);
+        let fn_decls = stmt::top_function_decls(body);
+        for n in &var_names {
+            decls.vars.push(self.atoms.intern_str(n));
+        }
+        for f in &fn_decls {
+            if let Some(n) = &f.name {
+                decls.functions.push(self.atoms.intern_str(n));
+            }
+        }
+        if !is_eval {
+            for (n, is_const) in stmt::lexically_declared_names(body) {
+                decls.lexical.push((self.atoms.intern_str(&n), is_const));
+            }
+        }
+        let idx = self.konst(Const::Globals(Rc::new(decls)));
+        self.emit(Instr::DeclareGlobals { idx });
+        self.open_scope(ScopeKind::Script, &[], false);
+        if is_eval {
+            let lex = stmt::lexical_bindings(body);
+            self.open_scope(ScopeKind::Block, &lex, false);
+        }
+        // Hoisted function declarations.
+        for f in fn_decls {
+            let r = self.reg();
+            let code = self.compile_function(f, None)?;
+            let idx = self.konst(Const::Function(code));
+            self.emit(Instr::NewClosure { dst: r, idx });
+            let name = f.name.clone().unwrap_or_else(|| Rc::from(""));
+            let n = self.atom(&name);
+            let ic = self.ic();
+            self.emit(Instr::SetGlobal {
+                name: n,
+                src: r,
+                ic,
+            });
+            self.free_to(r);
+        }
+        let result = self.reg();
+        self.emit(Instr::LoadUndef { dst: result });
+        self.completion_reg = Some(result);
+        for s in body {
+            self.stmt(s)?;
+        }
+        self.completion_reg = None;
+        if is_eval {
+            self.drop_scope();
+        }
+        self.drop_scope();
+        self.emit(Instr::Return { src: result });
+        Ok(())
+    }
+
+    /// Compiles direct or indirect eval code.
+    ///
+    /// # Errors
+    ///
+    /// * Reserved for compile-time limits.
+    pub fn compile_eval(
+        &mut self,
+        program: &Program,
+        outer: &[EvalEnv],
+        direct: bool,
+        this_in_env: bool,
+    ) -> CResult<Rc<FunctionCode>> {
+        let captures = self.analysis.captures_of_body(&[], &program.body);
+        // Outer runtime environments, outermost first.
+        self.push_fn(FunctionKind::Normal, Captures::default(), program.strict);
+        for e in outer.iter().rev() {
+            let mut s = Scope::new(if e.is_with {
+                ScopeKind::With
+            } else {
+                ScopeKind::EvalOuter
+            });
+            s.has_env = true;
+            self.f().scopes.push(s);
+        }
+        let _ = this_in_env;
+        let mut caps = captures;
+        caps.dynamic = true;
+        self.push_fn(FunctionKind::Normal, caps, program.strict);
+        self.f().is_eval = direct;
+        if program.strict {
+            // Strict eval gets its own variable environment.
+            self.f().is_eval = true;
+            let mut vars: Vec<(Name, BindKind)> = stmt::var_declared_names(&program.body, true)
+                .into_iter()
+                .map(|n| (n, BindKind::Var))
+                .collect();
+            for f in stmt::top_function_decls(&program.body) {
+                if let Some(n) = &f.name {
+                    vars.push((n.clone(), BindKind::Var));
+                }
+            }
+            self.open_scope(ScopeKind::Function, &vars, true);
+            self.compile_eval_body(&program.body)?;
+        } else if !direct {
+            // Sloppy indirect eval: global vars, eval-local lexical declarations.
+            self.f().is_eval = false;
+            self.compile_script_body(&program.body, true)?;
+        } else {
+            // Sloppy direct eval: vars go to the caller's variable environment.
+            for n in stmt::var_declared_names(&program.body, true) {
+                let a = self.atom(&n);
+                self.emit(Instr::EvalDeclareVar {
+                    name: a,
+                    function: false,
+                });
+            }
+            for f in stmt::top_function_decls(&program.body) {
+                if let Some(n) = &f.name {
+                    let a = self.atom(n);
+                    self.emit(Instr::EvalDeclareVar {
+                        name: a,
+                        function: true,
+                    });
+                }
+            }
+            self.open_scope(ScopeKind::Block, &[], false);
+            self.compile_eval_body(&program.body)?;
+        }
+        let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
+        let code = self.finish_fn(JsStr::empty(), 0, 0, (0, len), false, false);
+        self.fns.pop();
+        Ok(code)
+    }
+
+    fn compile_eval_body(&mut self, body: &[Stmt]) -> CResult<()> {
+        let lex: Vec<(Name, BindKind)> = stmt::lexical_bindings(body);
+        self.open_scope(ScopeKind::Block, &lex, false);
+        for f in stmt::top_function_decls(body) {
+            let r = self.reg();
+            let code = self.compile_function(f, None)?;
+            let idx = self.konst(Const::Function(code));
+            self.emit(Instr::NewClosure { dst: r, idx });
+            let name = f.name.clone().unwrap_or_else(|| Rc::from(""));
+            self.store_name(&name, r);
+            self.free_to(r);
+        }
+        let result = self.reg();
+        self.emit(Instr::LoadUndef { dst: result });
+        self.completion_reg = Some(result);
+        for s in body {
+            self.stmt(s)?;
+        }
+        self.completion_reg = None;
+        self.drop_scope();
+        self.drop_scope();
+        self.emit(Instr::Return { src: result });
+        Ok(())
+    }
+
+    /// Compiles a function (declaration, expression, arrow, method).
+    ///
+    /// # Errors
+    ///
+    /// * Reserved for compile-time limits.
+    pub fn compile_function(
+        &mut self,
+        func: &Function,
+        name: Option<JsStr>,
+    ) -> CResult<Rc<FunctionCode>> {
+        self.compile_function_with(func, name, None)
+    }
+}
+
+/// Compiler state shared across statement compilation (completion values).
+impl Compiler<'_> {
+    #[allow(clippy::too_many_lines)] // Function prologue steps follow the spec's ordered list.
+    fn compile_function_with(
+        &mut self,
+        func: &Function,
+        name: Option<JsStr>,
+        class: Option<&class::ClassInfo>,
+    ) -> CResult<Rc<FunctionCode>> {
+        let self_name = self.self_name.take();
+        let field_name = self.field_name.take();
+        let mut captures = self.analysis.captures_of_body(&func.params, &func.body);
+        if func.has_direct_eval {
+            captures.dynamic = true;
+        }
+        let saved_completion = self.completion_reg.take();
+        self.push_fn(func.kind, captures, func.strict);
+        {
+            let f = self.f();
+            f.is_async = func.is_async;
+            f.is_generator = func.is_generator;
+            f.is_derived = func.kind == FunctionKind::DerivedConstructor;
+            f.sloppy_eval = func.has_direct_eval && !func.strict;
+        }
+        let is_arrow = func.kind == FunctionKind::Arrow;
+        let simple = func.simple_params;
+        let param_count =
+            u16::try_from(func.params.iter().filter(|p| !p.rest).count()).unwrap_or(u16::MAX);
+        // Parameter registers come first.
+        self.regs(param_count);
+        let mut param_names: Vec<(Name, crate::lexer::Span)> = Vec::new();
+        for p in &func.params {
+            p.pattern.bound_names(&mut param_names);
+        }
+        let body_vars = stmt::var_declared_names(&func.body, true);
+        let body_fns = stmt::top_function_decls(&func.body);
+        let body_lex = stmt::lexical_bindings(&func.body);
+        let arguments_shadowed = param_names.iter().any(|(n, _)| &**n == "arguments")
+            || body_fns
+                .iter()
+                .any(|f| f.name.as_deref() == Some("arguments"))
+            || body_lex.iter().any(|(n, _)| &**n == "arguments");
+        let needs_arguments = !is_arrow
+            && func.kind != FunctionKind::ClassInitializer
+            && !arguments_shadowed
+            && (func.uses_arguments || func.has_direct_eval);
+        let mut fn_names: Vec<(Name, BindKind)> = Vec::new();
+        for (n, _) in &param_names {
+            fn_names.push((n.clone(), BindKind::Var));
+        }
+        if needs_arguments {
+            fn_names.push((Rc::from("arguments"), BindKind::Var));
+        }
+        let derived = func.kind == FunctionKind::DerivedConstructor;
+        if !is_arrow {
+            if self.is_captured(THIS) || derived {
+                fn_names.push((Rc::from(THIS), BindKind::Hidden));
+            }
+            for s in [NEW_TARGET, HOME, CALLEE] {
+                if self.is_captured(s) {
+                    fn_names.push((Rc::from(s), BindKind::Hidden));
+                }
+            }
+        }
+        let self_binding = self_name.filter(|n| {
+            !fn_names.iter().any(|(m, _)| m == n)
+                && !body_vars.contains(n)
+                && !body_lex.iter().any(|(m, _)| m == n)
+                && !body_fns.iter().any(|f| f.name.as_ref() == Some(n))
+        });
+        if let Some(n) = &self_binding {
+            fn_names.push((n.clone(), BindKind::FnName));
+        }
+        let separate_body_scope = !simple;
+        if !separate_body_scope {
+            for n in &body_vars {
+                fn_names.push((n.clone(), BindKind::Var));
+            }
+            for f in &body_fns {
+                if let Some(n) = &f.name {
+                    fn_names.push((n.clone(), BindKind::Var));
+                }
+            }
+        }
+        // Mapped arguments need parameters in environment slots.
+        let mapped = needs_arguments && !func.strict && simple;
+        if mapped {
+            let f = self.f();
+            for (n, _) in &param_names {
+                f.captures.names.insert(n.clone());
+            }
+        }
+        // Simple, uncaptured parameters use their argument registers directly.
+        let mut scope = Scope::new(ScopeKind::Function);
+        let mut pre_bound = Vec::new();
+        if simple {
+            for (i, (n, _)) in param_names.iter().enumerate() {
+                if !self.is_captured(n) {
+                    // Later duplicates win (sloppy duplicate parameters).
+                    scope.bindings.insert(
+                        n.clone(),
+                        Binding {
+                            loc: Loc::Reg(u16::try_from(i).unwrap_or(0)),
+                            kind: BindKind::Var,
+                            initialized: true,
+                        },
+                    );
+                    pre_bound.push(n.clone());
+                }
+            }
+        }
+        let remaining: Vec<(Name, BindKind)> = fn_names
+            .into_iter()
+            .filter(|(n, _)| !pre_bound.contains(n))
+            .collect();
+        self.open_scope(ScopeKind::Function, &remaining, true);
+        {
+            let top = self.f().scopes.last_mut().expect("scope");
+            for (k, v) in scope.bindings {
+                top.bindings.insert(k, v);
+            }
+        }
+        // Hidden bindings.
+        if !is_arrow {
+            if derived {
+                let r = self.reg();
+                self.emit(Instr::LoadEmpty { dst: r });
+                self.init_name(THIS, r);
+                self.free_to(r);
+            } else if self.is_captured(THIS) {
+                let r = self.reg();
+                self.emit(Instr::LoadThis { dst: r });
+                self.init_name(THIS, r);
+                self.free_to(r);
+            }
+            for (s, i) in [
+                (NEW_TARGET, Instr::LoadNewTarget { dst: 0 }),
+                (HOME, Instr::LoadHome { dst: 0 }),
+                (CALLEE, Instr::LoadCallee { dst: 0 }),
+            ] {
+                if self.is_captured(s) {
+                    let r = self.reg();
+                    let instr = match i {
+                        Instr::LoadNewTarget { .. } => Instr::LoadNewTarget { dst: r },
+                        Instr::LoadHome { .. } => Instr::LoadHome { dst: r },
+                        _ => Instr::LoadCallee { dst: r },
+                    };
+                    self.emit(instr);
+                    self.init_name(s, r);
+                    self.free_to(r);
+                }
+            }
+        }
+        if let Some(n) = &self_binding {
+            let r = self.reg();
+            self.emit(Instr::LoadCallee { dst: r });
+            self.init_name(n, r);
+            self.free_to(r);
+        }
+        // Simple parameters captured in the environment: copy from argument registers.
+        if simple {
+            let mut seen: Vec<&Name> = Vec::new();
+            for (i, (n, _)) in param_names.iter().enumerate().rev() {
+                if seen.contains(&n) {
+                    continue;
+                }
+                seen.push(n);
+                if self.is_captured(n) {
+                    self.init_name(n, u16::try_from(i).unwrap_or(0));
+                }
+            }
+        }
+        if needs_arguments {
+            let r = self.reg();
+            self.emit(Instr::CreateArguments { dst: r, mapped });
+            self.init_name("arguments", r);
+            self.free_to(r);
+        }
+        // Non-simple parameters: defaults, destructuring, rest.
+        if !simple {
+            for (n, _) in &param_names {
+                if let Some(b) = self.binding_mut(n) {
+                    b.kind = BindKind::Let;
+                    b.initialized = false;
+                }
+                if let Some(Loc::Reg(r)) = self.binding_mut(n).map(|b| b.loc) {
+                    self.emit(Instr::LoadEmpty { dst: r });
+                }
+            }
+            for (i, p) in func.params.iter().enumerate() {
+                let src = u16::try_from(i).unwrap_or(0);
+                if p.rest {
+                    let r = self.reg();
+                    self.emit(Instr::CreateRest { dst: r, from: src });
+                    self.bind_pattern(&p.pattern, r, pattern::BindMode::Init)?;
+                    self.free_to(r);
+                } else {
+                    self.bind_pattern(&p.pattern, src, pattern::BindMode::Init)?;
+                }
+            }
+            for (n, _) in &param_names {
+                if let Some(b) = self.binding_mut(n) {
+                    b.kind = BindKind::Var;
+                    b.initialized = true;
+                }
+            }
+        }
+        if separate_body_scope {
+            let mut names: Vec<(Name, BindKind)> = Vec::new();
+            for n in &body_vars {
+                names.push((n.clone(), BindKind::Var));
+            }
+            for f in &body_fns {
+                if let Some(n) = &f.name {
+                    names.push((n.clone(), BindKind::Var));
+                }
+            }
+            self.open_scope(ScopeKind::Function, &names, true);
+            // Body vars named like parameters start with the parameter's value.
+            for n in &body_vars {
+                if param_names.iter().any(|(p, _)| p == n) {
+                    let r = self.reg();
+                    // Read from the parameter scope (one level out).
+                    let outer = self.f().scopes.len() - 2;
+                    let b = self.f().scopes[outer].bindings.get(n).cloned();
+                    if let Some(b) = b {
+                        match b.loc {
+                            Loc::Reg(pr) => {
+                                self.emit(Instr::Mov { dst: r, src: pr });
+                            }
+                            Loc::Env(slot) => {
+                                let depth =
+                                    u16::from(self.f().scopes.last().is_some_and(|s| s.has_env));
+                                self.emit(Instr::GetEnv {
+                                    dst: r,
+                                    depth,
+                                    slot,
+                                });
+                            }
+                        }
+                    }
+                    self.init_name(n, r);
+                    self.free_to(r);
+                }
+            }
+        }
+        // Lexical declarations of the body.
+        self.open_scope(ScopeKind::Block, &body_lex, false);
+        if let Some(c) = class
+            && c.is_constructor
+            && !derived
+        {
+            self.emit(Instr::InitInstance);
+        }
+        // Hoisted function declarations.
+        for f in &body_fns {
+            let r = self.reg();
+            let code = self.compile_function(f, None)?;
+            let idx = self.konst(Const::Function(code));
+            self.emit(Instr::NewClosure { dst: r, idx });
+            let n = f.name.clone().unwrap_or_else(|| Rc::from(""));
+            self.init_name(&n, r);
+            self.free_to(r);
+        }
+        if func.is_generator {
+            self.emit(Instr::GeneratorStart);
+        }
+        self.field_name = field_name;
+        for s in &func.body {
+            self.stmt(s)?;
+        }
+        self.field_name = None;
+        // Implicit return.
+        let r = self.reg();
+        if derived {
+            self.load_this(r);
+        } else {
+            self.emit(Instr::LoadUndef { dst: r });
+        }
+        self.emit(Instr::Return { src: r });
+        self.drop_scope();
+        if separate_body_scope {
+            self.drop_scope();
+        }
+        self.drop_scope();
+        let length = u32::try_from(
+            func.params
+                .iter()
+                .take_while(|p| !p.rest && !matches!(p.pattern, crate::ast::Pattern::Assign(..)))
+                .count(),
+        )
+        .unwrap_or(0);
+        let name = name
+            .or_else(|| func.name.as_deref().map(name_str))
+            .unwrap_or_else(JsStr::empty);
+        let needs_args = needs_arguments || func.params.iter().any(|p| p.rest);
+        let is_ctor = matches!(
+            func.kind,
+            FunctionKind::ClassConstructor | FunctionKind::DerivedConstructor
+        );
+        let code = self.finish_fn(
+            name,
+            length,
+            param_count,
+            (func.span.start, func.span.end),
+            needs_args,
+            is_ctor,
+        );
+        self.completion_reg = saved_completion;
+        let mut code = code;
+        if simple && let Some(c) = Rc::get_mut(&mut code) {
+            c.param_names = param_names
+                .iter()
+                .map(|(n, _)| self.atoms.intern_str(n))
+                .collect();
+        }
+        Ok(code)
+    }
+
+    /// Stores into the nearest function-level (variable scope) binding named `name`.
+    fn store_var_scope(&mut self, name: &str, src: Reg) {
+        let mut depth: u16 = 0;
+        let mut found = None;
+        for scope in self.fr().scopes.iter().rev() {
+            if scope.kind == ScopeKind::Function || scope.kind == ScopeKind::Script {
+                if let Some(b) = scope.bindings.get(name) {
+                    found = Some(b.loc);
+                }
+                break;
+            }
+            if scope.has_env {
+                depth += 1;
+            }
+        }
+        match found {
+            Some(Loc::Reg(r)) => {
+                self.emit(Instr::Mov { dst: r, src });
+            }
+            Some(Loc::Env(slot)) => {
+                self.emit(Instr::SetEnv { depth, slot, src });
+            }
+            None => {
+                if self.fr().scopes.iter().any(|s| s.kind == ScopeKind::Script)
+                    && self.fns.len() == 1
+                {
+                    let n = self.atom(name);
+                    let ic = self.ic();
+                    self.emit(Instr::SetGlobal { name: n, src, ic });
+                } else if self.fr().is_eval || self.fr().sloppy_eval {
+                    let n = self.atom(name);
+                    self.emit(Instr::SetName { name: n, src });
+                }
+            }
+        }
+    }
+}

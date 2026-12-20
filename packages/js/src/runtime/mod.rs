@@ -1,0 +1,672 @@
+//! The runtime: heap, VM state, intrinsics and the embedding API.
+
+mod call;
+mod eval;
+mod interp;
+mod module;
+pub(crate) mod ops;
+pub(crate) mod realm;
+
+pub(crate) use call::native_data;
+pub use eval::DynamicKind;
+pub use interp::js_pow;
+
+use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
+
+use crate::atoms::Atoms;
+use crate::bytecode::FunctionCode;
+use crate::heap::Heap;
+use crate::object::{NativeFunction, NativeImpl, Object, ObjectKind, ReactionHandler};
+use crate::shape::Shapes;
+use crate::string::JsStr;
+use crate::value::{Atom, Gc, JsResult, Termination, Throw, Value};
+
+pub use realm::Intrinsics;
+
+/// Runtime configuration.
+pub struct RuntimeOptions {
+    /// Maximum number of executed instructions (an interrupt counter); `None` is unlimited.
+    pub max_steps: Option<u64>,
+    /// Approximate heap limit in bytes; `None` is unlimited.
+    pub max_heap_bytes: Option<usize>,
+    /// Maximum call depth before a `RangeError`.
+    pub max_call_depth: usize,
+    /// The clock for `Date.now()` and `new Date()` (milliseconds since the epoch).
+    pub clock: Option<Box<dyn Fn() -> f64>>,
+    /// The local time zone offset in minutes (`Date` local time); UTC by default.
+    pub tz_offset_minutes: i32,
+}
+
+impl Default for RuntimeOptions {
+    fn default() -> Self {
+        Self {
+            max_steps: None,
+            max_heap_bytes: None,
+            max_call_depth: 4000,
+            clock: None,
+            tz_offset_minutes: 0,
+        }
+    }
+}
+
+/// A queued job.
+#[derive(Debug, Clone)]
+pub(crate) enum Job {
+    /// A promise reaction.
+    Reaction {
+        handler: ReactionHandler,
+        argument: Value,
+        fulfill: bool,
+        capability: Option<(Value, Value, Value)>,
+    },
+    /// `NewPromiseResolveThenableJob`.
+    ResolveThenable {
+        promise: Gc,
+        thenable: Value,
+        then: Value,
+    },
+    /// A host callback.
+    Callback(Value, Vec<Value>),
+}
+
+/// Where a frame's result goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ret {
+    /// Into a register of the calling frame.
+    Reg(u16),
+    /// Back to the Rust caller of `run`.
+    Native,
+}
+
+/// An activation record.
+#[derive(Debug, Clone)]
+pub(crate) struct Frame {
+    pub code: Rc<FunctionCode>,
+    pub pc: usize,
+    pub base: usize,
+    pub env: Option<Gc>,
+    pub env_depth: u32,
+    pub this: Value,
+    pub callee: Option<Gc>,
+    pub new_target: Value,
+    pub args: Vec<Value>,
+    pub ret: Ret,
+    /// The coroutine object for generator / async frames.
+    pub coroutine: Option<Gc>,
+    /// The result promise of an async function frame (before it first suspends).
+    pub async_promise: Option<Gc>,
+    /// Entered by `[[Construct]]`: a non-object result is replaced by `this`.
+    pub construct: bool,
+}
+
+/// A global lexical binding.
+#[derive(Debug, Clone)]
+pub(crate) struct GlobalLex {
+    pub value: Value,
+    pub mutable: bool,
+}
+
+/// Loads modules: `(specifier, referrer) -> (resolved name, source)`.
+pub type ModuleLoader = Box<dyn FnMut(&str, &str) -> Result<(String, String), String>>;
+
+/// An error escaping to the host.
+#[derive(Debug, Clone)]
+pub enum JsError {
+    /// A syntax error at compile time.
+    Syntax(crate::lexer::SyntaxError),
+    /// An uncaught exception: its name (`TypeError`, ...) and display string.
+    Thrown {
+        /// The constructor name of the thrown value (or `""`).
+        name: String,
+        /// `String(value)`.
+        message: String,
+        /// The thrown value.
+        value: Value,
+    },
+    /// The step or heap limit, or an interrupt.
+    Terminated(Termination),
+}
+
+impl JsError {
+    /// The error constructor name (`SyntaxError` for compile errors).
+    #[must_use]
+    pub fn error_name(&self) -> &str {
+        match self {
+            Self::Syntax(_) => "SyntaxError",
+            Self::Thrown { name, .. } => name,
+            Self::Terminated(_) => "",
+        }
+    }
+
+    /// Whether this is an early (compile-time) syntax error.
+    #[must_use]
+    pub const fn is_syntax_error(&self) -> bool {
+        matches!(self, Self::Syntax(_))
+    }
+}
+
+impl core::fmt::Display for JsError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Syntax(e) => write!(f, "{e}"),
+            Self::Thrown { message, .. } => write!(f, "Uncaught {message}"),
+            Self::Terminated(t) => write!(f, "terminated: {t:?}"),
+        }
+    }
+}
+
+impl std::error::Error for JsError {}
+
+/// The JavaScript runtime: one heap, one realm, one job queue.
+pub struct Runtime {
+    pub(crate) heap: Heap,
+    pub(crate) atoms: Atoms,
+    pub(crate) shapes: Shapes,
+    pub(crate) intrinsics: Intrinsics,
+    pub(crate) global_lex: BTreeMap<Atom, GlobalLex>,
+    pub(crate) stack: Vec<Value>,
+    pub(crate) frames: Vec<Frame>,
+    pub(crate) jobs: VecDeque<Job>,
+    /// Temporary roots for values held by native code.
+    pub(crate) scratch: Vec<Value>,
+    pub(crate) in_native: bool,
+    pub(crate) native_depth: u32,
+    pub(crate) steps_left: u64,
+    pub(crate) step_limited: bool,
+    pub(crate) max_heap: Option<usize>,
+    pub(crate) max_call_depth: usize,
+    pub(crate) template_cache: BTreeMap<(usize, u32), Gc>,
+    pub(crate) persistent: BTreeMap<u64, Value>,
+    pub(crate) next_persistent: u64,
+    pub(crate) pending_exception: Option<Value>,
+    pub(crate) clock: Box<dyn Fn() -> f64>,
+    pub(crate) tz_offset_minutes: i32,
+    pub(crate) print_output: Vec<String>,
+    pub(crate) module_loader: Option<ModuleLoader>,
+    pub(crate) modules: crate::runtime::call::Modules,
+    pub(crate) interrupt: Rc<std::cell::Cell<bool>>,
+    pub(crate) host_defined: BTreeMap<String, Value>,
+    pub(crate) suspend: call::Suspend,
+    pub(crate) current_native: Option<Gc>,
+    pub(crate) async_return_pending: Vec<Gc>,
+    pub(crate) job_errors: Vec<Value>,
+    pub(crate) join_stack: std::collections::BTreeSet<u32>,
+    pub(crate) random_state: u64,
+}
+
+/// A handle that keeps a value alive across calls (see [`Runtime::persist`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Persistent(u64);
+
+impl Runtime {
+    /// Creates a runtime with a fresh realm.
+    #[must_use]
+    pub fn new(options: RuntimeOptions) -> Self {
+        let clock = options.clock.unwrap_or_else(|| Box::new(|| 0.0));
+        let mut rt = Self {
+            heap: Heap::new(),
+            atoms: Atoms::new(),
+            shapes: Shapes::new(),
+            intrinsics: Intrinsics::default(),
+            global_lex: BTreeMap::new(),
+            stack: Vec::with_capacity(1024),
+            frames: Vec::new(),
+            jobs: VecDeque::new(),
+            scratch: Vec::new(),
+            in_native: true,
+            native_depth: 0,
+            steps_left: options.max_steps.unwrap_or(u64::MAX),
+            step_limited: options.max_steps.is_some(),
+            max_heap: options.max_heap_bytes,
+            max_call_depth: options.max_call_depth,
+            template_cache: BTreeMap::new(),
+            persistent: BTreeMap::new(),
+            next_persistent: 0,
+            pending_exception: None,
+            clock,
+            tz_offset_minutes: options.tz_offset_minutes,
+            print_output: Vec::new(),
+            module_loader: None,
+            modules: call::Modules::default(),
+            interrupt: Rc::new(std::cell::Cell::new(false)),
+            host_defined: BTreeMap::new(),
+            suspend: call::Suspend::None,
+            current_native: None,
+            async_return_pending: Vec::new(),
+            job_errors: Vec::new(),
+            join_stack: std::collections::BTreeSet::new(),
+            random_state: 0x9E37_79B9_7F4A_7C15,
+        };
+        realm::init(&mut rt);
+        rt
+    }
+
+    // ----- allocation -----
+
+    /// Allocates an object (rooted in the scratch list while native code runs).
+    pub(crate) fn alloc(&mut self, o: Object) -> Gc {
+        let g = self.heap.alloc(o);
+        if self.in_native {
+            self.scratch.push(Value::Object(g));
+        }
+        g
+    }
+
+    pub(crate) fn new_object_with(&mut self, proto: Option<Gc>, kind: ObjectKind) -> Gc {
+        self.alloc(Object::new(proto, kind))
+    }
+
+    /// Creates an ordinary object with `Object.prototype`.
+    pub fn new_object(&mut self) -> Gc {
+        let p = self.intrinsics.object_prototype;
+        self.new_object_with(Some(p), ObjectKind::Ordinary)
+    }
+
+    /// Creates an array from values.
+    pub fn new_array(&mut self, values: Vec<Value>) -> Gc {
+        let p = self.intrinsics.array_prototype;
+        let len = u32::try_from(values.len()).unwrap_or(u32::MAX);
+        let mut o = Object::new(
+            Some(p),
+            ObjectKind::Array {
+                length: len,
+                length_writable: true,
+            },
+        );
+        o.elements = crate::object::Elements::Dense(values.into_iter().map(Some).collect());
+        self.alloc(o)
+    }
+
+    /// Interns a property name.
+    pub fn atom(&mut self, s: &str) -> Atom {
+        self.atoms.intern_str(s)
+    }
+
+    /// Creates a native function object.
+    pub(crate) fn native_fn(
+        &mut self,
+        name: &str,
+        length: u32,
+        f: crate::object::NativeFnPtr,
+        constructor: bool,
+    ) -> Gc {
+        self.native_fn_with(
+            name,
+            length,
+            NativeImpl::Builtin(f),
+            constructor,
+            Vec::new(),
+        )
+    }
+
+    pub(crate) fn native_fn_with(
+        &mut self,
+        name: &str,
+        length: u32,
+        imp: NativeImpl,
+        constructor: bool,
+        data: Vec<Value>,
+    ) -> Gc {
+        let proto = self.intrinsics.function_prototype;
+        let g = self.new_object_with(
+            Some(proto),
+            ObjectKind::Native(Box::new(NativeFunction {
+                imp,
+                data,
+                constructor,
+            })),
+        );
+        let len_atom = crate::atoms::names::LENGTH;
+        let name_atom = crate::atoms::names::NAME;
+        self.define_value(
+            g,
+            len_atom.into(),
+            Value::from(length),
+            crate::shape::CONFIGURABLE,
+        );
+        let n = Value::String(JsStr::from(name));
+        self.define_value(g, name_atom.into(), n, crate::shape::CONFIGURABLE);
+        g
+    }
+
+    /// Defines a host function on an object.
+    pub fn define_function(
+        &mut self,
+        obj: Gc,
+        name: &str,
+        length: u32,
+        f: impl Fn(&mut Self, &Value, &[Value]) -> JsResult<Value> + 'static,
+    ) {
+        let fun = self.native_fn_with(
+            name,
+            length,
+            NativeImpl::Host(Rc::new(f)),
+            false,
+            Vec::new(),
+        );
+        let key = self.atoms.key_str(name);
+        self.define_value(
+            obj,
+            key,
+            Value::Object(fun),
+            crate::shape::WRITABLE | crate::shape::CONFIGURABLE,
+        );
+    }
+
+    /// Creates a host function value.
+    pub fn create_function(
+        &mut self,
+        name: &str,
+        length: u32,
+        f: impl Fn(&mut Self, &Value, &[Value]) -> JsResult<Value> + 'static,
+    ) -> Value {
+        Value::Object(self.native_fn_with(
+            name,
+            length,
+            NativeImpl::Host(Rc::new(f)),
+            false,
+            Vec::new(),
+        ))
+    }
+
+    /// The global object.
+    #[must_use]
+    pub const fn global_object(&self) -> Gc {
+        self.intrinsics.global
+    }
+
+    /// Sets a global property.
+    pub fn set_global(&mut self, name: &str, value: Value) {
+        let g = self.intrinsics.global;
+        let key = self.atoms.key_str(name);
+        self.define_value(
+            g,
+            key,
+            value,
+            crate::shape::WRITABLE | crate::shape::CONFIGURABLE,
+        );
+    }
+
+    /// Reads a global property.
+    ///
+    /// # Errors
+    ///
+    /// * A getter throws.
+    pub fn get_global(&mut self, name: &str) -> JsResult<Value> {
+        let g = self.intrinsics.global;
+        let key = self.atoms.key_str(name);
+        self.get(g, key)
+    }
+
+    /// Keeps a value alive until [`Runtime::release`].
+    pub fn persist(&mut self, v: Value) -> Persistent {
+        let id = self.next_persistent;
+        self.next_persistent += 1;
+        self.persistent.insert(id, v);
+        Persistent(id)
+    }
+
+    /// Reads a persistent value.
+    #[must_use]
+    pub fn persistent_value(&self, p: Persistent) -> Value {
+        self.persistent.get(&p.0).cloned().unwrap_or_default()
+    }
+
+    /// Releases a persistent value.
+    pub fn release(&mut self, p: Persistent) {
+        self.persistent.remove(&p.0);
+    }
+
+    /// A flag the host can set from elsewhere to interrupt execution.
+    #[must_use]
+    pub fn interrupt_handle(&self) -> Rc<std::cell::Cell<bool>> {
+        self.interrupt.clone()
+    }
+
+    /// Sets the remaining instruction budget.
+    pub const fn set_step_budget(&mut self, steps: Option<u64>) {
+        self.steps_left = match steps {
+            Some(s) => s,
+            None => u64::MAX,
+        };
+        self.step_limited = steps.is_some();
+    }
+
+    /// Sets the module loader used by `import` declarations and `import()`.
+    pub fn set_module_loader(&mut self, loader: ModuleLoader) {
+        self.module_loader = Some(loader);
+    }
+
+    /// Lines printed by the `print` host function (when installed).
+    pub fn take_print_output(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.print_output)
+    }
+
+    /// Statistics: (live heap cells, estimated heap bytes, collections).
+    #[must_use]
+    pub const fn heap_stats(&self) -> (usize, usize, u64) {
+        (
+            self.heap.live_cells(),
+            self.heap.bytes,
+            self.heap.collections,
+        )
+    }
+
+    // ----- garbage collection -----
+
+    /// Runs a full collection now.
+    pub fn collect_garbage(&mut self) {
+        self.gc();
+    }
+
+    pub(crate) fn maybe_gc(&mut self) -> JsResult<()> {
+        if self.heap.allocated_since_gc > self.heap.gc_threshold {
+            self.gc();
+        }
+        if let Some(max) = self.max_heap
+            && self.heap.bytes > max
+        {
+            self.gc();
+            if self.heap.bytes > max {
+                return Err(Throw::Terminate(Termination::HeapLimit));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn gc(&mut self) {
+        let heap = &mut self.heap;
+        for v in &self.stack {
+            heap.mark_value(v);
+        }
+        for f in &self.frames {
+            if let Some(e) = f.env {
+                heap.mark(e);
+            }
+            heap.mark_value(&f.this);
+            if let Some(c) = f.callee {
+                heap.mark(c);
+            }
+            heap.mark_value(&f.new_target);
+            for a in &f.args {
+                heap.mark_value(a);
+            }
+            if let Some(c) = f.coroutine {
+                heap.mark(c);
+            }
+            if let Some(p) = f.async_promise {
+                heap.mark(p);
+            }
+        }
+        for v in &self.scratch {
+            heap.mark_value(v);
+        }
+        for v in self.persistent.values() {
+            heap.mark_value(v);
+        }
+        for g in self.template_cache.values() {
+            heap.mark(*g);
+        }
+        for b in self.global_lex.values() {
+            heap.mark_value(&b.value);
+        }
+        for v in self.host_defined.values() {
+            heap.mark_value(v);
+        }
+        for v in &self.job_errors {
+            heap.mark_value(v);
+        }
+        for g in &self.async_return_pending {
+            heap.mark(*g);
+        }
+        if let Some(g) = self.current_native {
+            heap.mark(g);
+        }
+        if let Some(e) = &self.pending_exception {
+            heap.mark_value(e);
+        }
+        for j in &self.jobs {
+            match j {
+                Job::Reaction {
+                    handler,
+                    argument,
+                    capability,
+                    ..
+                } => {
+                    heap.mark_value(argument);
+                    if let Some((a, b, c)) = capability {
+                        heap.mark_value(a);
+                        heap.mark_value(b);
+                        heap.mark_value(c);
+                    }
+                    match handler {
+                        ReactionHandler::Callable(Some(v)) => heap.mark_value(v),
+                        ReactionHandler::Callable(None) => {}
+                        ReactionHandler::Resume { coroutine, .. } => heap.mark(*coroutine),
+                    }
+                }
+                Job::ResolveThenable {
+                    promise,
+                    thenable,
+                    then,
+                } => {
+                    heap.mark(*promise);
+                    heap.mark_value(thenable);
+                    heap.mark_value(then);
+                }
+                Job::Callback(f, args) => {
+                    heap.mark_value(f);
+                    for a in args {
+                        heap.mark_value(a);
+                    }
+                }
+            }
+        }
+        self.intrinsics.mark(heap);
+        self.modules.mark(heap);
+        heap.finish_collection();
+    }
+
+    // ----- errors -----
+
+    /// Creates an error object of the given intrinsic constructor kind.
+    pub(crate) fn make_error(&mut self, proto: Gc, msg: &str) -> Value {
+        let o = self.new_object_with(Some(proto), ObjectKind::Error);
+        let m = Value::String(JsStr::from(msg));
+        self.define_value(
+            o,
+            crate::atoms::names::MESSAGE.into(),
+            m,
+            crate::shape::WRITABLE | crate::shape::CONFIGURABLE,
+        );
+        Value::Object(o)
+    }
+
+    /// A `TypeError` completion.
+    pub(crate) fn type_error<T>(&mut self, msg: &str) -> JsResult<T> {
+        let p = self.intrinsics.type_error_prototype;
+        Err(Throw::Value(self.make_error(p, msg)))
+    }
+
+    /// A `RangeError` completion.
+    pub(crate) fn range_error<T>(&mut self, msg: &str) -> JsResult<T> {
+        let p = self.intrinsics.range_error_prototype;
+        Err(Throw::Value(self.make_error(p, msg)))
+    }
+
+    /// A `ReferenceError` completion.
+    pub(crate) fn reference_error<T>(&mut self, msg: &str) -> JsResult<T> {
+        let p = self.intrinsics.reference_error_prototype;
+        Err(Throw::Value(self.make_error(p, msg)))
+    }
+
+    /// A `SyntaxError` completion.
+    pub(crate) fn syntax_error<T>(&mut self, msg: &str) -> JsResult<T> {
+        let p = self.intrinsics.syntax_error_prototype;
+        Err(Throw::Value(self.make_error(p, msg)))
+    }
+
+    /// Converts an abrupt completion into a host error.
+    pub(crate) fn js_error_from(&mut self, t: Throw) -> JsError {
+        match t {
+            Throw::Terminate(t) => JsError::Terminated(t),
+            Throw::Value(v) => {
+                let name = self.error_name_of(&v);
+                let message = self.display_value(&v);
+                JsError::Thrown {
+                    name,
+                    message,
+                    value: v,
+                }
+            }
+        }
+    }
+
+    fn error_name_of(&self, v: &Value) -> String {
+        let Value::Object(g) = v else {
+            return String::new();
+        };
+        // The constructor's name, read without invoking getters where possible.
+        let mut cur = Some(*g);
+        while let Some(o) = cur {
+            if let Some((_, p)) = self
+                .heap
+                .obj(o)
+                .get_named(&self.shapes, crate::atoms::names::CONSTRUCTOR)
+                && let crate::object::Slot::Data(Value::Object(c)) = p.slot
+            {
+                if let Some((_, n)) = self
+                    .heap
+                    .obj(c)
+                    .get_named(&self.shapes, crate::atoms::names::NAME)
+                    && let crate::object::Slot::Data(Value::String(s)) = n.slot
+                {
+                    return s.to_rust_string();
+                }
+                return String::new();
+            }
+            cur = self.heap.obj(o).proto;
+        }
+        String::new()
+    }
+
+    /// A best-effort display string (`String(v)`, falling back on errors).
+    pub fn display_value(&mut self, v: &Value) -> String {
+        match self.to_string(v) {
+            Ok(s) => s.to_rust_string(),
+            Err(_) => match v {
+                Value::Object(_) => "[object]".into(),
+                Value::Symbol(s) => self.atoms.debug_name(*s),
+                _ => "<value>".into(),
+            },
+        }
+    }
+
+    /// Clears host temporaries (called at each top-level entry point).
+    pub(crate) fn enter_host_call(&mut self) {
+        if self.frames.is_empty() && self.native_depth == 0 {
+            self.scratch.clear();
+        }
+    }
+}

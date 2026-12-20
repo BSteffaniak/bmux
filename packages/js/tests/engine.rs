@@ -1,0 +1,197 @@
+//! End-to-end evaluation tests.
+
+use bmux_js::{Runtime, RuntimeOptions, Value};
+
+fn eval(src: &str) -> String {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    match rt.eval_script(src, "test.js") {
+        Ok(v) => {
+            rt.run_jobs().unwrap();
+            rt.display_value(&v)
+        }
+        Err(e) => format!("error: {e}"),
+    }
+}
+
+#[track_caller]
+fn check(src: &str, expected: &str) {
+    assert_eq!(eval(src), expected, "{src}");
+}
+
+#[test]
+fn arithmetic_and_variables() {
+    check("1 + 2 * 3", "7");
+    check("var x = 10; x += 5; x", "15");
+    check("let a = 'a'; a + 1", "a1");
+    check("2 ** 10", "1024");
+    check("(5 % 3) + (-5 % 3)", "0");
+    check("10n ** 20n", "100000000000000000000");
+    check(
+        "typeof null + typeof undefined + typeof 1n",
+        "objectundefinedbigint",
+    );
+}
+
+#[test]
+fn functions_and_closures() {
+    check("function f(a, b) { return a + b } f(1, 2)", "3");
+    check(
+        "function mk() { let n = 0; return () => ++n } const c = mk(); c(); c(); c()",
+        "3",
+    );
+    check(
+        "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } fib(15)",
+        "610",
+    );
+    check("(function () { return arguments.length })(1, 2, 3)", "3");
+    check(
+        "((a, b = a + 1, ...rest) => [a, b, rest.length].join())(1)",
+        "1,2,0",
+    );
+    check(
+        "var fs = []; for (let i = 0; i < 3; i++) fs.push(() => i); fs.map(f => f()).join()",
+        "0,1,2",
+    );
+}
+
+#[test]
+fn objects_and_arrays() {
+    check("var o = {a: 1, b: {c: 2}}; o.b.c + o.a", "3");
+    check("[1, 2, 3].map(x => x * 2).join('-')", "2-4-6");
+    check(
+        "var {a, ...r} = {a: 1, b: 2, c: 3}; Object.keys(r).join()",
+        "b,c",
+    );
+    check("var [x, , y = 5] = [1, 2]; x + y", "6");
+    check(
+        "JSON.stringify({a: [1, 'x', null], b: true})",
+        "{\"a\":[1,\"x\",null],\"b\":true}",
+    );
+    check("JSON.parse('{\"k\": [1, 2, {\"z\": 3}]}').k[2].z", "3");
+    check("[3, 1, 2].sort().join()", "1,2,3");
+    check("Array.from({length: 3}, (_, i) => i * i).join()", "0,1,4");
+}
+
+#[test]
+fn classes() {
+    check(
+        "class A { #x = 1; constructor(y) { this.y = y } get x() { return this.#x } static s() { return 's' } }
+         class B extends A { constructor() { super(5) } m() { return super.x + this.y } }
+         new B().m() + A.s()",
+        "6s",
+    );
+    check(
+        "class C { static #p = 3; static get() { return C.#p } } C.get()",
+        "3",
+    );
+}
+
+#[test]
+fn control_flow_and_exceptions() {
+    check(
+        "var s = 0; for (var i = 0; i < 10; i++) { if (i % 2) continue; s += i } s",
+        "20",
+    );
+    check(
+        "try { throw new TypeError('x') } catch (e) { e instanceof TypeError && e.message }",
+        "x",
+    );
+    check(
+        "function f() { try { return 1 } finally { return 2 } } f()",
+        "2",
+    );
+    check(
+        "var r = []; outer: for (var i of [1, 2]) { for (var j of [1, 2]) { if (j === 2) continue outer; r.push(i + '' + j) } } r.join()",
+        "11,21",
+    );
+    check(
+        "switch (3) { case 1: 'a'; break; case 3: 'c'; break; default: 'd' }",
+        "c",
+    );
+}
+
+#[test]
+fn generators_and_async() {
+    check(
+        "function* g() { yield 1; yield 2; return 3 } [...g()].join()",
+        "1,2",
+    );
+    check(
+        "function* g() { const x = yield 1; yield x * 2 } const it = g(); it.next(); it.next(21).value",
+        "42",
+    );
+    check(
+        "var out = []; async function f() { out.push(1); await null; out.push(3) } f(); out.push(2); out.join()",
+        "1,2",
+    );
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.eval_script(
+        "var log = []; async function f() { log.push(await Promise.resolve(7)) } f().then(() => log.push('done'));",
+        "t.js",
+    )
+    .unwrap();
+    rt.run_jobs().unwrap();
+    let v = rt.eval_script("log.join()", "t.js").unwrap();
+    assert_eq!(rt.display_value(&v), "7,done");
+}
+
+#[test]
+fn limits() {
+    let mut rt = Runtime::new(RuntimeOptions {
+        max_steps: Some(10_000),
+        ..RuntimeOptions::default()
+    });
+    assert!(matches!(
+        rt.eval_script("while (true) {}", "loop.js"),
+        Err(bmux_js::JsError::Terminated(_))
+    ));
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    let r = rt.eval_script(
+        "function r() { return r() } try { r() } catch (e) { e instanceof RangeError }",
+        "s.js",
+    );
+    assert!(matches!(r, Ok(Value::Bool(true))), "{r:?}");
+}
+
+#[test]
+fn regexp_and_date() {
+    check(
+        "'2024-01-15'.replace(/(\\d+)-(\\d+)-(\\d+)/, '$3/$2/$1')",
+        "15/01/2024",
+    );
+    check("/(?<year>\\d{4})/.exec('in 1999').groups.year", "1999");
+    check("'a1b2c3'.split(/\\d/).join(',')", "a,b,c,");
+    check("[...'aXbXc'.matchAll(/X/g)].length", "2");
+    check(
+        "new Date(Date.UTC(2020, 1, 29, 12)).toISOString()",
+        "2020-02-29T12:00:00.000Z",
+    );
+    check("new Date('2000-01-01T00:00:00Z').getTime()", "946684800000");
+}
+
+#[test]
+fn modules() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.set_module_loader(Box::new(|spec, _referrer| match spec {
+        "./math.js" => Ok((
+            "math.js".into(),
+            "export let count = 0; export function inc() { count++ } export default 42;".into(),
+        )),
+        "./re.js" => Ok((
+            "re.js".into(),
+            "export * from './math.js'; export { default as answer } from './math.js';".into(),
+        )),
+        other => Err(format!("unknown module {other}")),
+    }));
+    rt.eval_module(
+        "import answer, { count, inc } from './math.js'; import * as ns from './re.js';
+         inc(); inc();
+         globalThis.out = [answer, count, ns.count, ns.answer, Object.keys(ns).join()].join();",
+        "main.js",
+    )
+    .unwrap();
+    let v = rt.eval_script("out", "check.js").unwrap();
+    assert_eq!(rt.display_value(&v), "42,2,2,42,answer,count,inc");
+    let r = rt.eval_module("import { missing } from './math.js';", "bad.js");
+    assert_eq!(r.map(|_| ()).unwrap_err().error_name(), "SyntaxError");
+}

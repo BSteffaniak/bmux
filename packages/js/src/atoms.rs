@@ -1,0 +1,363 @@
+//! Interned property names and symbols.
+
+use std::collections::BTreeMap;
+
+use crate::string::JsStr;
+use crate::value::{Atom, PropertyKey};
+
+enum Entry {
+    Str(JsStr),
+    Sym {
+        description: Option<JsStr>,
+        registered: bool,
+    },
+}
+
+macro_rules! well_known_atoms {
+    ($($name:ident = $text:expr),* $(,)?) => {
+        /// Atoms interned at startup, in this order.
+        #[allow(missing_docs)]
+        pub mod names {
+            use crate::value::Atom;
+            well_known_atoms!(@consts 0u32; $($name,)*);
+        }
+        const PREINTERNED: &[&str] = &[$($text),*];
+    };
+    (@consts $n:expr; $first:ident, $($rest:ident,)*) => {
+        pub const $first: Atom = Atom($n);
+        well_known_atoms!(@consts $n + 1u32; $($rest,)*);
+    };
+    (@consts $n:expr;) => {};
+}
+
+well_known_atoms! {
+    EMPTY = "",
+    LENGTH = "length",
+    PROTOTYPE = "prototype",
+    CONSTRUCTOR = "constructor",
+    NAME = "name",
+    MESSAGE = "message",
+    CAUSE = "cause",
+    ERRORS = "errors",
+    STACK = "stack",
+    VALUE = "value",
+    DONE = "done",
+    NEXT = "next",
+    RETURN = "return",
+    THROW = "throw",
+    GET = "get",
+    SET = "set",
+    WRITABLE = "writable",
+    ENUMERABLE = "enumerable",
+    CONFIGURABLE = "configurable",
+    TO_STRING = "toString",
+    VALUE_OF = "valueOf",
+    TO_JSON = "toJSON",
+    THEN = "then",
+    CALLEE = "callee",
+    CALLER = "caller",
+    ARGUMENTS = "arguments",
+    UNDEFINED = "undefined",
+    INDEX = "index",
+    INPUT = "input",
+    GROUPS = "groups",
+    INDICES = "indices",
+    LAST_INDEX = "lastIndex",
+    FLAGS = "flags",
+    SOURCE = "source",
+    GLOBAL = "global",
+    IGNORE_CASE = "ignoreCase",
+    MULTILINE = "multiline",
+    DOT_ALL = "dotAll",
+    UNICODE = "unicode",
+    UNICODE_SETS = "unicodeSets",
+    STICKY = "sticky",
+    HAS_INDICES = "hasIndices",
+    EXEC = "exec",
+    RAW = "raw",
+    DEFAULT = "default",
+    STATUS = "status",
+    REASON = "reason",
+    PROXY = "proxy",
+    REVOKE = "revoke",
+    RESOLVE = "resolve",
+    JOIN = "join",
+    ADD = "add",
+    HAS = "has",
+    KEYS = "keys",
+    SIZE = "size",
+    CONSTRUCT = "construct",
+    APPLY = "apply",
+    DEFINE_PROPERTY = "defineProperty",
+    DELETE_PROPERTY = "deleteProperty",
+    GET_OWN_PROPERTY_DESCRIPTOR = "getOwnPropertyDescriptor",
+    GET_PROTOTYPE_OF = "getPrototypeOf",
+    SET_PROTOTYPE_OF = "setPrototypeOf",
+    IS_EXTENSIBLE = "isExtensible",
+    PREVENT_EXTENSIONS = "preventExtensions",
+    OWN_KEYS = "ownKeys",
+    ANONYMOUS = "anonymous",
+    // Well-known symbols follow the strings; see `Atoms::new`.
+}
+
+/// Well-known symbols, interned right after the strings above.
+#[allow(missing_docs)]
+pub mod symbols {
+    use super::PREINTERNED;
+    use crate::value::Atom;
+
+    #[allow(clippy::cast_possible_truncation)] // A few dozen pre-interned names.
+    const BASE: u32 = PREINTERNED.len() as u32;
+    pub const ASYNC_ITERATOR: Atom = Atom(BASE);
+    pub const HAS_INSTANCE: Atom = Atom(BASE + 1);
+    pub const IS_CONCAT_SPREADABLE: Atom = Atom(BASE + 2);
+    pub const ITERATOR: Atom = Atom(BASE + 3);
+    pub const MATCH: Atom = Atom(BASE + 4);
+    pub const MATCH_ALL: Atom = Atom(BASE + 5);
+    pub const REPLACE: Atom = Atom(BASE + 6);
+    pub const SEARCH: Atom = Atom(BASE + 7);
+    pub const SPECIES: Atom = Atom(BASE + 8);
+    pub const SPLIT: Atom = Atom(BASE + 9);
+    pub const TO_PRIMITIVE: Atom = Atom(BASE + 10);
+    pub const TO_STRING_TAG: Atom = Atom(BASE + 11);
+    pub const UNSCOPABLES: Atom = Atom(BASE + 12);
+
+    /// (symbol, name after `Symbol.`).
+    pub const ALL: &[(Atom, &str)] = &[
+        (ASYNC_ITERATOR, "asyncIterator"),
+        (HAS_INSTANCE, "hasInstance"),
+        (IS_CONCAT_SPREADABLE, "isConcatSpreadable"),
+        (ITERATOR, "iterator"),
+        (MATCH, "match"),
+        (MATCH_ALL, "matchAll"),
+        (REPLACE, "replace"),
+        (SEARCH, "search"),
+        (SPECIES, "species"),
+        (SPLIT, "split"),
+        (TO_PRIMITIVE, "toPrimitive"),
+        (TO_STRING_TAG, "toStringTag"),
+        (UNSCOPABLES, "unscopables"),
+    ];
+}
+
+/// The atom table.
+pub struct Atoms {
+    entries: Vec<Entry>,
+    map: BTreeMap<Box<[u16]>, Atom>,
+    registry: BTreeMap<Box<[u16]>, Atom>,
+}
+
+impl Default for Atoms {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Parses a canonical array index (`0 ..= 2^32 - 2`).
+#[must_use]
+pub fn array_index(units: &[u16]) -> Option<u32> {
+    if units.is_empty() || units.len() > 10 {
+        return None;
+    }
+    if units[0] == u16::from(b'0') {
+        return (units.len() == 1).then_some(0);
+    }
+    let mut v: u64 = 0;
+    for &u in units {
+        if !(u16::from(b'0')..=u16::from(b'9')).contains(&u) {
+            return None;
+        }
+        v = v * 10 + u64::from(u - u16::from(b'0'));
+    }
+    if v < 0xFFFF_FFFF {
+        u32::try_from(v).ok()
+    } else {
+        None
+    }
+}
+
+impl Atoms {
+    /// Creates the table with the pre-interned names and well-known symbols.
+    #[must_use]
+    pub fn new() -> Self {
+        let mut a = Self {
+            entries: Vec::new(),
+            map: BTreeMap::new(),
+            registry: BTreeMap::new(),
+        };
+        for s in PREINTERNED {
+            a.intern_str(s);
+        }
+        for (_, name) in symbols::ALL {
+            a.new_symbol(Some(JsStr::from(format!("Symbol.{name}"))));
+        }
+        a
+    }
+
+    /// Interns UTF-16 text as a string atom.
+    pub fn intern(&mut self, units: &[u16]) -> Atom {
+        if let Some(a) = self.map.get(units) {
+            return *a;
+        }
+        let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
+        self.entries
+            .push(Entry::Str(JsStr::from_units(units.to_vec())));
+        self.map.insert(units.into(), atom);
+        atom
+    }
+
+    /// Interns a JavaScript string.
+    pub fn intern_js(&mut self, s: &JsStr) -> Atom {
+        if let Some(a) = self.map.get(s.units()) {
+            return *a;
+        }
+        let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
+        self.entries.push(Entry::Str(s.clone()));
+        self.map.insert(s.units().into(), atom);
+        atom
+    }
+
+    /// Interns Rust text.
+    pub fn intern_str(&mut self, s: &str) -> Atom {
+        let units: Vec<u16> = s.encode_utf16().collect();
+        self.intern(&units)
+    }
+
+    /// A property key for a string: an index when canonical, otherwise an atom.
+    pub fn key_js(&mut self, s: &JsStr) -> PropertyKey {
+        array_index(s.units())
+            .map_or_else(|| PropertyKey::Atom(self.intern_js(s)), PropertyKey::Index)
+    }
+
+    /// A property key for Rust text.
+    pub fn key_str(&mut self, s: &str) -> PropertyKey {
+        let units: Vec<u16> = s.encode_utf16().collect();
+        array_index(&units).map_or_else(
+            || PropertyKey::Atom(self.intern(&units)),
+            PropertyKey::Index,
+        )
+    }
+
+    /// Creates a new unique symbol.
+    pub fn new_symbol(&mut self, description: Option<JsStr>) -> Atom {
+        let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
+        self.entries.push(Entry::Sym {
+            description,
+            registered: false,
+        });
+        atom
+    }
+
+    /// `Symbol.for(key)`.
+    pub fn symbol_for(&mut self, key: &JsStr) -> Atom {
+        if let Some(a) = self.registry.get(key.units()) {
+            return *a;
+        }
+        let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
+        self.entries.push(Entry::Sym {
+            description: Some(key.clone()),
+            registered: true,
+        });
+        self.registry.insert(key.units().into(), atom);
+        atom
+    }
+
+    /// `Symbol.keyFor(sym)`.
+    #[must_use]
+    pub fn key_for(&self, sym: Atom) -> Option<JsStr> {
+        match self.entries.get(sym.0 as usize) {
+            Some(Entry::Sym {
+                description,
+                registered: true,
+            }) => description.clone(),
+            _ => None,
+        }
+    }
+
+    /// Whether the atom is a symbol.
+    #[must_use]
+    pub fn is_symbol(&self, a: Atom) -> bool {
+        matches!(self.entries.get(a.0 as usize), Some(Entry::Sym { .. }))
+    }
+
+    /// Whether the symbol is registered (`Symbol.for`).
+    #[must_use]
+    pub fn is_registered(&self, a: Atom) -> bool {
+        matches!(
+            self.entries.get(a.0 as usize),
+            Some(Entry::Sym {
+                registered: true,
+                ..
+            })
+        )
+    }
+
+    /// The string of a string atom.
+    #[must_use]
+    pub fn string(&self, a: Atom) -> Option<&JsStr> {
+        match self.entries.get(a.0 as usize) {
+            Some(Entry::Str(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The description of a symbol atom.
+    #[must_use]
+    pub fn description(&self, a: Atom) -> Option<&JsStr> {
+        match self.entries.get(a.0 as usize) {
+            Some(Entry::Sym { description, .. }) => description.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Display text for debugging.
+    #[must_use]
+    pub fn debug_name(&self, a: Atom) -> String {
+        match self.entries.get(a.0 as usize) {
+            Some(Entry::Str(s)) => s.to_rust_string(),
+            Some(Entry::Sym { description, .. }) => format!(
+                "Symbol({})",
+                description
+                    .as_ref()
+                    .map(JsStr::to_rust_string)
+                    .unwrap_or_default()
+            ),
+            None => String::new(),
+        }
+    }
+
+    /// Number of atoms.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether empty (never, after construction).
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interning() {
+        let mut a = Atoms::new();
+        assert_eq!(a.intern_str("length"), names::LENGTH);
+        assert_eq!(a.intern_str("anonymous"), names::ANONYMOUS);
+        assert!(a.is_symbol(symbols::ITERATOR));
+        assert_eq!(
+            a.description(symbols::ITERATOR).unwrap().to_rust_string(),
+            "Symbol.iterator"
+        );
+        assert_eq!(a.key_str("42"), PropertyKey::Index(42));
+        assert!(matches!(a.key_str("042"), PropertyKey::Atom(_)));
+        assert!(matches!(a.key_str("4294967295"), PropertyKey::Atom(_)));
+        let s = a.symbol_for(&JsStr::from("k"));
+        assert_eq!(a.symbol_for(&JsStr::from("k")), s);
+        assert_eq!(a.key_for(s).unwrap().to_rust_string(), "k");
+    }
+}

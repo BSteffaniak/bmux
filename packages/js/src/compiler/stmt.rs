@@ -1,0 +1,1114 @@
+//! Statement compilation and declaration scanning.
+
+use std::rc::Rc;
+
+use super::pattern::BindMode;
+use super::{BindKind, CResult, Compiler, Jump, Route, ScopeKind};
+use crate::ast::{
+    Block, ExportDecl, Expr, ForHead, ForInit, Function, Name, Pattern, Stmt, SwitchCase, VarKind,
+};
+use crate::bytecode::{Const, Handler, Instr, Reg};
+
+/// `VarDeclaredNames` (recursing through blocks, not functions). With `annex_b`, sloppy
+/// block-level function names are included.
+pub fn var_declared_names(body: &[Stmt], annex_b: bool) -> Vec<Name> {
+    let mut out = Vec::new();
+    for s in body {
+        collect_vars(s, &mut out, annex_b, true);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    out.retain(|n| seen.insert(n.clone()));
+    out
+}
+
+fn push_pattern(p: &Pattern, out: &mut Vec<Name>) {
+    let mut v = Vec::new();
+    p.bound_names(&mut v);
+    out.extend(v.into_iter().map(|(n, _)| n));
+}
+
+fn collect_vars(s: &Stmt, out: &mut Vec<Name>, annex_b: bool, top: bool) {
+    match s {
+        Stmt::Var {
+            kind: VarKind::Var,
+            decls,
+            ..
+        } => {
+            for d in decls {
+                push_pattern(&d.target, out);
+            }
+        }
+        Stmt::If { cons, alt, .. } => {
+            collect_vars(cons, out, annex_b, false);
+            if let Some(a) = alt {
+                collect_vars(a, out, annex_b, false);
+            }
+        }
+        Stmt::Block(b) => {
+            for s in &b.body {
+                collect_vars(s, out, annex_b, false);
+            }
+        }
+        Stmt::For { init, body, .. } => {
+            if let Some(ForInit::Var(VarKind::Var, decls)) = init {
+                for d in decls {
+                    push_pattern(&d.target, out);
+                }
+            }
+            collect_vars(body, out, annex_b, false);
+        }
+        Stmt::ForIn { left, body, .. } | Stmt::ForOf { left, body, .. } => {
+            if let ForHead::Var(VarKind::Var, p, _) = left {
+                push_pattern(p, out);
+            }
+            collect_vars(body, out, annex_b, false);
+        }
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::With { body, .. } => {
+            collect_vars(body, out, annex_b, false);
+        }
+        Stmt::Labeled { body, .. } => collect_vars(body, out, annex_b, top),
+        Stmt::Try {
+            block,
+            handler,
+            finalizer,
+            ..
+        } => {
+            for s in &block.body {
+                collect_vars(s, out, annex_b, false);
+            }
+            if let Some(h) = handler {
+                for s in &h.body {
+                    collect_vars(s, out, annex_b, false);
+                }
+            }
+            if let Some(f) = finalizer {
+                for s in &f.body {
+                    collect_vars(s, out, annex_b, false);
+                }
+            }
+        }
+        Stmt::Switch { cases, .. } => {
+            for c in cases {
+                for s in &c.body {
+                    collect_vars(s, out, annex_b, false);
+                }
+            }
+        }
+        Stmt::Function(f) if !top && annex_b && !f.strict && !f.is_async && !f.is_generator => {
+            if let Some(n) = &f.name {
+                out.push(n.clone());
+            }
+        }
+        Stmt::Export(e) => {
+            if let ExportDecl::Decl(s) = &**e {
+                collect_vars(s, out, annex_b, top);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Top-level function declarations (hoisted, var-scoped).
+pub fn top_function_decls(body: &[Stmt]) -> Vec<&Function> {
+    let mut out: Vec<&Function> = Vec::new();
+    for s in body {
+        let f = match s {
+            Stmt::Function(f) => Some(f),
+            Stmt::Labeled { body, .. } => {
+                let mut b = &**body;
+                while let Stmt::Labeled { body, .. } = b {
+                    b = body;
+                }
+                if let Stmt::Function(f) = b {
+                    Some(f)
+                } else {
+                    None
+                }
+            }
+            Stmt::Export(e) => match &**e {
+                ExportDecl::Decl(Stmt::Function(f))
+                | ExportDecl::DefaultDecl(Stmt::Function(f)) => Some(f),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(f) = f {
+            // A later declaration with the same name replaces an earlier one.
+            if let Some(n) = &f.name
+                && let Some(i) = out.iter().position(|g| g.name.as_ref() == Some(n))
+            {
+                out.remove(i);
+            }
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// Lexically declared names directly in a statement list: (name, `is_const`).
+pub fn lexically_declared_names(body: &[Stmt]) -> Vec<(Name, bool)> {
+    lexical_bindings(body)
+        .into_iter()
+        .map(|(n, k)| (n, k == BindKind::Const))
+        .collect()
+}
+
+/// Lexical bindings (let / const / class) directly in a statement list.
+pub fn lexical_bindings(body: &[Stmt]) -> Vec<(Name, BindKind)> {
+    let mut out = Vec::new();
+    for s in body {
+        lexical_of(s, &mut out);
+    }
+    out
+}
+
+fn lexical_of(s: &Stmt, out: &mut Vec<(Name, BindKind)>) {
+    match s {
+        Stmt::Var { kind, decls, .. } if *kind != VarKind::Var => {
+            let k = if *kind == VarKind::Const {
+                BindKind::Const
+            } else {
+                BindKind::Let
+            };
+            for d in decls {
+                let mut v = Vec::new();
+                d.target.bound_names(&mut v);
+                out.extend(v.into_iter().map(|(n, _)| (n, k)));
+            }
+        }
+        Stmt::Class(c) => {
+            if let Some(n) = &c.name {
+                out.push((n.clone(), BindKind::Class));
+            }
+        }
+        Stmt::Export(e) => match &**e {
+            ExportDecl::Decl(s) | ExportDecl::DefaultDecl(s) => lexical_of(s, out),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+/// Block-level function declarations (lexical in blocks).
+fn block_functions(body: &[Stmt]) -> Vec<&Function> {
+    let mut out = Vec::new();
+    for s in body {
+        let mut s = s;
+        while let Stmt::Labeled { body, .. } = s {
+            s = body;
+        }
+        if let Stmt::Function(f) = s {
+            out.push(&**f);
+        }
+    }
+    out
+}
+
+impl Compiler<'_> {
+    /// Opens a block scope with its lexical declarations and hoisted functions.
+    fn open_block(&mut self, body: &[Stmt], switch: bool) -> CResult<()> {
+        let mut names = lexical_bindings(body);
+        let fns = block_functions(body);
+        for f in &fns {
+            if let Some(n) = &f.name {
+                names.push((n.clone(), BindKind::Let));
+            }
+        }
+        self.open_scope(ScopeKind::Block, &names, false);
+        if switch && let Some(s) = self.f().scopes.last_mut() {
+            s.no_tdz_elision = true;
+        }
+        for f in fns {
+            let r = self.reg();
+            let code = self.compile_function(f, None)?;
+            let idx = self.konst(Const::Function(code));
+            self.emit(Instr::NewClosure { dst: r, idx });
+            if let Some(n) = &f.name {
+                self.init_name(n, r);
+            }
+            self.free_to(r);
+        }
+        Ok(())
+    }
+
+    fn set_completion_undefined(&mut self) {
+        if let Some(r) = self.completion_reg {
+            self.emit(Instr::LoadUndef { dst: r });
+        }
+    }
+
+    #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
+    #[allow(clippy::too_many_lines)] // One arm per statement form.
+    pub(super) fn stmt(&mut self, s: &Stmt) -> CResult<()> {
+        let m = self.mark();
+        match s {
+            Stmt::Expr(e, span) => {
+                self.mark_position(span.start);
+                let dst = self.completion_reg.unwrap_or_else(|| self.reg());
+                self.expr(e, dst)?;
+            }
+            Stmt::Var { kind, decls, .. } => {
+                for d in decls {
+                    self.mark_position(d.span.start);
+                    let mode = if *kind == VarKind::Var {
+                        BindMode::Assign
+                    } else {
+                        BindMode::Init
+                    };
+                    match &d.init {
+                        Some(init) => {
+                            let r = self.reg();
+                            if let Pattern::Ident(n, _) = &d.target {
+                                self.expr_named(init, r, Some(n))?;
+                            } else {
+                                self.expr(init, r)?;
+                            }
+                            self.bind_pattern(&d.target, r, mode)?;
+                        }
+                        None => {
+                            if *kind != VarKind::Var
+                                && let Pattern::Ident(n, _) = &d.target
+                            {
+                                let r = self.reg();
+                                self.emit(Instr::LoadUndef { dst: r });
+                                self.init_name(n, r);
+                            }
+                        }
+                    }
+                    self.free_to(m);
+                }
+            }
+            Stmt::Function(f) => {
+                // Hoisted at scope entry; Annex B copies block functions to the var scope.
+                let in_block = self
+                    .fr()
+                    .scopes
+                    .last()
+                    .is_some_and(|s| s.kind == ScopeKind::Block && self.fr().scopes.len() > 1);
+                if in_block
+                    && !self.fr().strict
+                    && !f.is_async
+                    && !f.is_generator
+                    && let Some(n) = &f.name
+                    && self.block_function_annex_b(n)
+                {
+                    let r = self.reg();
+                    self.load_name(n, r);
+                    self.store_var_scope(n, r);
+                }
+            }
+            Stmt::Class(c) => {
+                let r = self.reg();
+                self.class(c, r, None)?;
+                if let Some(n) = &c.name {
+                    self.init_name(n, r);
+                }
+            }
+            Stmt::Return(e, span) => {
+                self.mark_position(span.start);
+                let r = self.reg();
+                match e {
+                    Some(e) => {
+                        let hint = self.field_name.take();
+                        self.expr_named(e, r, hint.as_ref())?;
+                        if self.fr().is_async && self.fr().is_generator {
+                            self.emit(Instr::Await { dst: r, src: r });
+                        }
+                    }
+                    None => {
+                        self.emit(Instr::LoadUndef { dst: r });
+                    }
+                }
+                if self.fr().is_derived {
+                    let j = self.emit(Instr::JmpNotUndefined {
+                        src: r,
+                        target: u32::MAX,
+                    });
+                    self.load_this(r);
+                    self.patch_here(j);
+                }
+                self.compile_jump(Route::Return, Some(r));
+            }
+            Stmt::If {
+                test, cons, alt, ..
+            } => {
+                self.set_completion_undefined();
+                let t = self.reg();
+                self.expr(test, t)?;
+                let jf = self.emit(Instr::JmpFalse {
+                    cond: t,
+                    target: u32::MAX,
+                });
+                self.free_to(m);
+                self.stmt(cons)?;
+                if let Some(a) = alt {
+                    let je = self.jmp();
+                    self.patch_here(jf);
+                    self.stmt(a)?;
+                    self.patch_here(je);
+                } else {
+                    self.patch_here(jf);
+                }
+            }
+            Stmt::Block(b) => self.block(b)?,
+            Stmt::For { .. }
+            | Stmt::While { .. }
+            | Stmt::DoWhile { .. }
+            | Stmt::ForIn { .. }
+            | Stmt::ForOf { .. } => {
+                self.set_completion_undefined();
+                self.loop_stmt(s, Vec::new())?;
+            }
+            Stmt::Break(label, _) => self.compile_jump(Route::Break(label.clone()), None),
+            Stmt::Continue(label, _) => self.compile_jump(Route::Continue(label.clone()), None),
+            Stmt::Throw(e, span) => {
+                self.mark_position(span.start);
+                let r = self.reg();
+                self.expr(e, r)?;
+                self.emit(Instr::Throw { src: r });
+            }
+            Stmt::Try {
+                block,
+                param,
+                handler,
+                finalizer,
+                ..
+            } => {
+                self.set_completion_undefined();
+                self.try_stmt(block, param.as_ref(), handler.as_ref(), finalizer.as_ref())?;
+            }
+            Stmt::Switch { disc, cases, .. } => {
+                self.set_completion_undefined();
+                self.switch(disc, cases, Vec::new())?;
+            }
+            Stmt::Labeled { label, body, .. } => {
+                let mut labels = vec![label.clone()];
+                let mut b = &**body;
+                while let Stmt::Labeled { label, body, .. } = b {
+                    labels.push(label.clone());
+                    b = body;
+                }
+                match b {
+                    Stmt::For { .. }
+                    | Stmt::While { .. }
+                    | Stmt::DoWhile { .. }
+                    | Stmt::ForIn { .. }
+                    | Stmt::ForOf { .. } => {
+                        self.set_completion_undefined();
+                        self.loop_stmt(b, labels)?;
+                    }
+                    _ => {
+                        let env_depth = self.fr().env_depth;
+                        self.f().jumps.push(Jump::Target {
+                            labels,
+                            is_loop: false,
+                            is_switch_or_loop: false,
+                            breaks: Vec::new(),
+                            continues: Vec::new(),
+                            env_depth,
+                        });
+                        self.stmt(b)?;
+                        if let Some(Jump::Target { breaks, .. }) = self.f().jumps.pop() {
+                            for j in breaks {
+                                self.patch_here(j);
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::Empty(_) | Stmt::Debugger(_) | Stmt::Import(_) => {}
+            Stmt::With { object, body, .. } => {
+                self.set_completion_undefined();
+                let r = self.reg();
+                self.expr(object, r)?;
+                self.emit(Instr::PushWith { obj: r });
+                self.f().env_depth += 1;
+                let mut scope = super::Scope::new(ScopeKind::With);
+                scope.has_env = true;
+                self.f().scopes.push(scope);
+                self.free_to(m);
+                self.stmt(body)?;
+                self.close_scope();
+            }
+            Stmt::Export(e) => self.export(e)?,
+        }
+        self.free_to(m);
+        Ok(())
+    }
+
+    /// Whether an Annex B var binding exists for a block function (not shadowed lexically).
+    fn block_function_annex_b(&self, name: &str) -> bool {
+        let f = self.fr();
+        // Lexical bindings in enclosing blocks (other than the function's own block) block it.
+        let n = f.scopes.len();
+        for scope in f.scopes[..n.saturating_sub(1)].iter().rev() {
+            if scope.kind == ScopeKind::Function || scope.kind == ScopeKind::Script {
+                return scope.kind == ScopeKind::Script || scope.bindings.contains_key(name);
+            }
+            if let Some(b) = scope.bindings.get(name)
+                && b.kind != BindKind::Var
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn block(&mut self, b: &Block) -> CResult<()> {
+        self.open_block(&b.body, false)?;
+        for s in &b.body {
+            self.stmt(s)?;
+        }
+        self.close_scope();
+        Ok(())
+    }
+
+    fn export(&mut self, e: &ExportDecl) -> CResult<()> {
+        match e {
+            ExportDecl::Decl(s) => self.stmt(s),
+            ExportDecl::DefaultDecl(s) => match s {
+                Stmt::Function(f) if f.name.is_none() => Ok(()),
+                Stmt::Class(c) if c.name.is_none() => {
+                    let r = self.reg();
+                    self.class(c, r, Some(&Rc::from("default")))?;
+                    self.init_name("*default*", r);
+                    Ok(())
+                }
+                s => self.stmt(s),
+            },
+            ExportDecl::DefaultExpr(expr) => {
+                let r = self.reg();
+                self.expr_named(expr, r, Some(&Rc::from("default")))?;
+                self.init_name("*default*", r);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Emits a break / continue / return, routing through finally blocks and closing
+    /// iterators of `for-of` loops that are exited.
+    pub(super) fn compile_jump(&mut self, route: Route, value: Option<Reg>) {
+        let depth_now = self.fr().env_depth;
+        let n = self.fr().jumps.len();
+        for i in (0..n).rev() {
+            let entry = self.fr().jumps[i].clone();
+            match entry {
+                Jump::Target {
+                    labels,
+                    is_loop,
+                    is_switch_or_loop,
+                    env_depth,
+                    ..
+                } => {
+                    let matches = match &route {
+                        Route::Break(None) => is_switch_or_loop,
+                        Route::Break(Some(l)) => labels.contains(l),
+                        Route::Continue(None) => is_loop,
+                        Route::Continue(Some(l)) => is_loop && labels.contains(l),
+                        Route::Return => false,
+                    };
+                    if matches {
+                        for _ in env_depth..depth_now {
+                            self.emit(Instr::PopEnv);
+                        }
+                        let j = self.jmp();
+                        if let Jump::Target {
+                            breaks, continues, ..
+                        } = &mut self.f().jumps[i]
+                        {
+                            if matches!(route, Route::Continue(_)) {
+                                continues.push(j);
+                            } else {
+                                breaks.push(j);
+                            }
+                        }
+                        return;
+                    }
+                }
+                Jump::Finally {
+                    kind_reg,
+                    value_reg,
+                    env_depth,
+                    ..
+                } => {
+                    let id = if let Jump::Finally { routes, .. } = &mut self.f().jumps[i] {
+                        routes.push(route);
+                        i32::try_from(routes.len() + 1).unwrap_or(i32::MAX)
+                    } else {
+                        0
+                    };
+                    if let Some(v) = value {
+                        self.emit(Instr::Mov {
+                            dst: value_reg,
+                            src: v,
+                        });
+                    }
+                    self.emit(Instr::LoadInt {
+                        dst: kind_reg,
+                        value: id,
+                    });
+                    for _ in env_depth..depth_now {
+                        self.emit(Instr::PopEnv);
+                    }
+                    let j = self.jmp();
+                    if let Jump::Finally { entries, .. } = &mut self.f().jumps[i] {
+                        entries.push(j);
+                    }
+                    return;
+                }
+                Jump::IterClose { iter, is_async } => {
+                    // Reaching this entry means the jump leaves the loop owning the iterator.
+                    if is_async {
+                        self.async_iter_close(iter);
+                    } else {
+                        self.emit(Instr::IterClose { iter });
+                    }
+                }
+            }
+        }
+        if let Some(v) = value {
+            self.emit(Instr::Return { src: v });
+        }
+    }
+
+    fn async_iter_close(&mut self, iter: Reg) {
+        // `return` on an async iterator: call it and await the result.
+        let r = self.reg();
+        let u = self.reg();
+        self.emit(Instr::LoadUndef { dst: u });
+        let missing = self.emit(Instr::IterCall {
+            dst: r,
+            iter,
+            mode: 2,
+            value: u,
+            missing: u32::MAX,
+        });
+        self.emit(Instr::Await { dst: r, src: r });
+        self.emit(Instr::IterResult {
+            done: u,
+            value: u,
+            result: r,
+        });
+        self.patch_here(missing);
+        self.free_to(r);
+    }
+
+    fn push_loop_target(&mut self, labels: Vec<Name>) {
+        let env_depth = self.fr().env_depth;
+        self.f().jumps.push(Jump::Target {
+            labels,
+            is_loop: true,
+            is_switch_or_loop: true,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+            env_depth,
+        });
+    }
+
+    fn pop_loop_target(&mut self) -> (Vec<u32>, Vec<u32>) {
+        match self.f().jumps.pop() {
+            Some(Jump::Target {
+                breaks, continues, ..
+            }) => (breaks, continues),
+            _ => (Vec::new(), Vec::new()),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // Loop forms share bookkeeping.
+    fn loop_stmt(&mut self, s: &Stmt, labels: Vec<Name>) -> CResult<()> {
+        match s {
+            Stmt::While { test, body, .. } => {
+                let top = self.here();
+                let t = self.reg();
+                self.expr(test, t)?;
+                let jf = self.emit(Instr::JmpFalse {
+                    cond: t,
+                    target: u32::MAX,
+                });
+                self.free_to(t);
+                self.push_loop_target(labels);
+                self.stmt(body)?;
+                let (breaks, continues) = self.pop_loop_target();
+                for j in continues {
+                    self.patch(j, top);
+                }
+                self.emit(Instr::Jmp { target: top });
+                self.patch_here(jf);
+                for j in breaks {
+                    self.patch_here(j);
+                }
+            }
+            Stmt::DoWhile { body, test, .. } => {
+                let top = self.here();
+                self.push_loop_target(labels);
+                self.stmt(body)?;
+                let (breaks, continues) = self.pop_loop_target();
+                for j in continues {
+                    self.patch_here(j);
+                }
+                let t = self.reg();
+                self.expr(test, t)?;
+                self.emit(Instr::JmpTrue {
+                    cond: t,
+                    target: top,
+                });
+                self.free_to(t);
+                for j in breaks {
+                    self.patch_here(j);
+                }
+            }
+            Stmt::For {
+                init,
+                test,
+                update,
+                body,
+                ..
+            } => {
+                let mut lex: Vec<(Name, BindKind)> = Vec::new();
+                if let Some(ForInit::Var(kind, decls)) = init
+                    && *kind != VarKind::Var
+                {
+                    let k = if *kind == VarKind::Const {
+                        BindKind::Const
+                    } else {
+                        BindKind::Let
+                    };
+                    for d in decls {
+                        let mut v = Vec::new();
+                        d.target.bound_names(&mut v);
+                        lex.extend(v.into_iter().map(|(n, _)| (n, k)));
+                    }
+                }
+                self.open_scope(ScopeKind::Block, &lex, false);
+                let per_iteration =
+                    self.f().scopes.last().is_some_and(|s| s.has_env) && !lex.is_empty();
+                match init {
+                    Some(ForInit::Var(kind, decls)) => {
+                        self.stmt(&Stmt::Var {
+                            kind: *kind,
+                            decls: decls.clone(),
+                            span: crate::lexer::Span::default(),
+                        })?;
+                    }
+                    Some(ForInit::Expr(e)) => {
+                        let r = self.reg();
+                        self.expr(e, r)?;
+                        self.free_to(r);
+                    }
+                    None => {}
+                }
+                if per_iteration {
+                    self.emit(Instr::CopyEnv);
+                }
+                let top = self.here();
+                let jf = match test {
+                    Some(t) => {
+                        let r = self.reg();
+                        self.expr(t, r)?;
+                        let j = self.emit(Instr::JmpFalse {
+                            cond: r,
+                            target: u32::MAX,
+                        });
+                        self.free_to(r);
+                        Some(j)
+                    }
+                    None => None,
+                };
+                self.push_loop_target(labels);
+                self.stmt(body)?;
+                let (breaks, continues) = self.pop_loop_target();
+                for j in continues {
+                    self.patch_here(j);
+                }
+                if per_iteration {
+                    self.emit(Instr::CopyEnv);
+                }
+                if let Some(u) = update {
+                    let r = self.reg();
+                    self.expr(u, r)?;
+                    self.free_to(r);
+                }
+                self.emit(Instr::Jmp { target: top });
+                if let Some(j) = jf {
+                    self.patch_here(j);
+                }
+                for j in breaks {
+                    self.patch_here(j);
+                }
+                self.close_scope();
+            }
+            Stmt::ForIn {
+                left, right, body, ..
+            } => {
+                let obj = self.reg();
+                self.for_head_tdz_expr(left, right, obj)?;
+                let iter = self.reg();
+                self.emit(Instr::ForInStart { dst: iter, obj });
+                let top = self.here();
+                let val = self.reg();
+                let jd = self.emit(Instr::ForInNext {
+                    dst: val,
+                    iter,
+                    done: u32::MAX,
+                });
+                self.push_loop_target(labels);
+                self.for_body(left, val, body)?;
+                let (breaks, continues) = self.pop_loop_target();
+                for j in continues {
+                    self.patch(j, top);
+                }
+                self.emit(Instr::Jmp { target: top });
+                self.patch_here(jd);
+                for j in breaks {
+                    self.patch_here(j);
+                }
+            }
+            Stmt::ForOf {
+                left,
+                right,
+                body,
+                is_await,
+                ..
+            } => {
+                let obj = self.reg();
+                self.for_head_tdz_expr(left, right, obj)?;
+                let iter = self.regs(2);
+                self.emit(Instr::GetIterator {
+                    dst: iter,
+                    obj,
+                    is_async: *is_await,
+                });
+                let top = self.here();
+                let val = self.reg();
+                let jd = if *is_await {
+                    let res = self.reg();
+                    let done = self.reg();
+                    self.emit(Instr::IterNextRaw { dst: res, iter });
+                    self.emit(Instr::Await { dst: res, src: res });
+                    self.emit(Instr::IterResult {
+                        done,
+                        value: val,
+                        result: res,
+                    });
+                    self.emit(Instr::JmpTrue {
+                        cond: done,
+                        target: u32::MAX,
+                    })
+                } else {
+                    self.emit(Instr::IterNext {
+                        dst: val,
+                        iter,
+                        done: u32::MAX,
+                    })
+                };
+                // Abrupt completions in the body close the iterator.
+                self.f().jumps.push(Jump::IterClose {
+                    iter,
+                    is_async: *is_await,
+                });
+                self.push_loop_target(labels);
+                let env_depth = self.fr().env_depth;
+                let start = self.here();
+                self.for_body(left, val, body)?;
+                let end = self.here();
+                let (breaks, continues) = self.pop_loop_target();
+                self.f().jumps.pop();
+                for j in continues {
+                    self.patch(j, top);
+                }
+                self.emit(Instr::Jmp { target: top });
+                // Throw inside the body: close quietly and rethrow.
+                let handler = self.here();
+                self.f().handlers.push(Handler {
+                    start,
+                    end,
+                    target: handler,
+                    env_depth,
+                });
+                let exc = self.reg();
+                self.emit(Instr::Catch { dst: exc });
+                if *is_await {
+                    let after = self.here();
+                    let _ = after;
+                    let r = self.reg();
+                    let u = self.reg();
+                    self.emit(Instr::LoadUndef { dst: u });
+                    // Errors from `return` are suppressed in favor of the original exception.
+                    let hs = self.here();
+                    let missing = self.emit(Instr::IterCall {
+                        dst: r,
+                        iter,
+                        mode: 2,
+                        value: u,
+                        missing: u32::MAX,
+                    });
+                    self.emit(Instr::Await { dst: r, src: r });
+                    let he = self.here();
+                    let skip = self.jmp();
+                    let h2 = self.here();
+                    self.f().handlers.push(Handler {
+                        start: hs,
+                        end: he,
+                        target: h2,
+                        env_depth,
+                    });
+                    self.emit(Instr::Catch { dst: u });
+                    self.patch_here(skip);
+                    self.patch_here(missing);
+                } else {
+                    self.emit(Instr::IterCloseQuiet { iter });
+                }
+                self.emit(Instr::Throw { src: exc });
+                self.patch_here(jd);
+                for j in breaks {
+                    self.patch_here(j);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Evaluates the `for-in/of` right-hand side with the head's lexical names in the TDZ.
+    fn for_head_tdz_expr(&mut self, left: &ForHead, right: &Expr, dst: Reg) -> CResult<()> {
+        if let ForHead::Var(kind, p, init) = left {
+            if *kind != VarKind::Var {
+                let mut v = Vec::new();
+                p.bound_names(&mut v);
+                let names: Vec<(Name, BindKind)> =
+                    v.into_iter().map(|(n, _)| (n, BindKind::Let)).collect();
+                self.open_scope(ScopeKind::Block, &names, false);
+                self.expr(right, dst)?;
+                self.close_scope();
+                return Ok(());
+            }
+            if let (Some(init), Pattern::Ident(n, _)) = (init, p) {
+                // Annex B `for (var x = init in obj)`.
+                let r = self.reg();
+                self.expr_named(init, r, Some(n))?;
+                self.store_name(n, r);
+                self.free_to(r);
+            }
+        }
+        self.expr(right, dst)
+    }
+
+    fn for_body(&mut self, left: &ForHead, val: Reg, body: &Stmt) -> CResult<()> {
+        match left {
+            ForHead::Var(kind, p, _) => {
+                if *kind == VarKind::Var {
+                    self.bind_pattern(p, val, BindMode::Assign)?;
+                    self.stmt(body)?;
+                } else {
+                    let k = if *kind == VarKind::Const {
+                        BindKind::Const
+                    } else {
+                        BindKind::Let
+                    };
+                    let mut v = Vec::new();
+                    p.bound_names(&mut v);
+                    let names: Vec<(Name, BindKind)> = v.into_iter().map(|(n, _)| (n, k)).collect();
+                    self.open_scope(ScopeKind::Block, &names, false);
+                    self.bind_pattern(p, val, BindMode::Init)?;
+                    self.stmt(body)?;
+                    self.close_scope();
+                }
+            }
+            ForHead::Target(p) => {
+                self.bind_pattern(p, val, BindMode::Assign)?;
+                self.stmt(body)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn switch(&mut self, disc: &Expr, cases: &[SwitchCase], labels: Vec<Name>) -> CResult<()> {
+        let d = self.reg();
+        self.expr(disc, d)?;
+        let all: Vec<Stmt> = cases.iter().flat_map(|c| c.body.iter().cloned()).collect();
+        self.open_block(&all, true)?;
+        let mut case_jumps = Vec::new();
+        for c in cases {
+            if let Some(t) = &c.test {
+                let r = self.reg();
+                self.expr(t, r)?;
+                case_jumps.push(Some(self.emit(Instr::JmpStrictEq {
+                    a: d,
+                    b: r,
+                    target: u32::MAX,
+                })));
+                self.free_to(r);
+            } else {
+                case_jumps.push(None);
+            }
+        }
+        let to_default = self.jmp();
+        let env_depth = self.fr().env_depth;
+        self.f().jumps.push(Jump::Target {
+            labels,
+            is_loop: false,
+            is_switch_or_loop: true,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+            env_depth,
+        });
+        let mut default_pc = None;
+        for (c, j) in cases.iter().zip(case_jumps) {
+            match j {
+                Some(j) => self.patch_here(j),
+                None => default_pc = Some(self.here()),
+            }
+            for s in &c.body {
+                self.stmt(s)?;
+            }
+        }
+        let breaks = match self.f().jumps.pop() {
+            Some(Jump::Target { breaks, .. }) => breaks,
+            _ => Vec::new(),
+        };
+        match default_pc {
+            Some(pc) => self.patch(to_default, pc),
+            None => self.patch_here(to_default),
+        }
+        for j in breaks {
+            self.patch_here(j);
+        }
+        self.close_scope();
+        Ok(())
+    }
+
+    fn try_stmt(
+        &mut self,
+        block: &Block,
+        param: Option<&Pattern>,
+        handler: Option<&Block>,
+        finalizer: Option<&Block>,
+    ) -> CResult<()> {
+        let Some(fin) = finalizer else {
+            return self.try_catch(block, param, handler);
+        };
+        let kind_reg = self.reg();
+        let value_reg = self.reg();
+        let env_depth = self.fr().env_depth;
+        self.f().jumps.push(Jump::Finally {
+            entries: Vec::new(),
+            kind_reg,
+            value_reg,
+            routes: Vec::new(),
+            env_depth,
+        });
+        let start = self.here();
+        if handler.is_some() {
+            self.try_catch(block, param, handler)?;
+        } else {
+            self.block(block)?;
+        }
+        let end = self.here();
+        let (entries, routes) = match self.f().jumps.pop() {
+            Some(Jump::Finally {
+                entries, routes, ..
+            }) => (entries, routes),
+            _ => (Vec::new(), Vec::new()),
+        };
+        self.emit(Instr::LoadInt {
+            dst: kind_reg,
+            value: 0,
+        });
+        let normal = self.jmp();
+        let h = self.here();
+        self.f().handlers.push(Handler {
+            start,
+            end,
+            target: h,
+            env_depth,
+        });
+        self.emit(Instr::Catch { dst: value_reg });
+        self.emit(Instr::LoadInt {
+            dst: kind_reg,
+            value: 1,
+        });
+        self.patch_here(normal);
+        for e in entries {
+            self.patch_here(e);
+        }
+        // The finally block must not clobber the pending completion value.
+        let saved_completion = self.completion_reg;
+        let fin_completion = self.reg();
+        if saved_completion.is_some() {
+            self.completion_reg = Some(fin_completion);
+        }
+        self.block(fin)?;
+        self.completion_reg = saved_completion;
+        // Dispatch.
+        let k = self.reg();
+        self.emit(Instr::LoadInt { dst: k, value: 1 });
+        let skip_throw = self.emit(Instr::JmpStrictEq {
+            a: kind_reg,
+            b: k,
+            target: u32::MAX,
+        });
+        let mut route_jumps = Vec::new();
+        for (i, _) in routes.iter().enumerate() {
+            self.emit(Instr::LoadInt {
+                dst: k,
+                value: i32::try_from(i + 2).unwrap_or(i32::MAX),
+            });
+            route_jumps.push(self.emit(Instr::JmpStrictEq {
+                a: kind_reg,
+                b: k,
+                target: u32::MAX,
+            }));
+        }
+        let done = self.jmp();
+        self.patch_here(skip_throw);
+        self.emit(Instr::Throw { src: value_reg });
+        for (route, j) in routes.into_iter().zip(route_jumps) {
+            self.patch_here(j);
+            match route {
+                Route::Return => self.compile_jump(Route::Return, Some(value_reg)),
+                r => self.compile_jump(r, None),
+            }
+        }
+        self.patch_here(done);
+        Ok(())
+    }
+
+    fn try_catch(
+        &mut self,
+        block: &Block,
+        param: Option<&Pattern>,
+        handler: Option<&Block>,
+    ) -> CResult<()> {
+        let env_depth = self.fr().env_depth;
+        let start = self.here();
+        self.block(block)?;
+        let end = self.here();
+        let after = self.jmp();
+        let h = self.here();
+        self.f().handlers.push(Handler {
+            start,
+            end,
+            target: h,
+            env_depth,
+        });
+        let exc = self.reg();
+        self.emit(Instr::Catch { dst: exc });
+        if let Some(hb) = handler {
+            let mut names = Vec::new();
+            if let Some(p) = param {
+                let mut v = Vec::new();
+                p.bound_names(&mut v);
+                names.extend(v.into_iter().map(|(n, _)| (n, BindKind::Let)));
+            }
+            self.open_scope(ScopeKind::Block, &names, false);
+            if let Some(p) = param {
+                self.bind_pattern(p, exc, BindMode::Init)?;
+            }
+            self.block(hb)?;
+            self.close_scope();
+        }
+        self.patch_here(after);
+        Ok(())
+    }
+}

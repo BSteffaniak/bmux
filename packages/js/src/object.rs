@@ -1,0 +1,899 @@
+//! Objects: property storage (shapes, dictionaries, elements) and exotic object kinds.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use crate::bigint::BigInt;
+use crate::bytecode::FunctionCode;
+use crate::shape::{self, Attrs, ShapeId, Shapes, WEC};
+use crate::string::JsStr;
+use crate::value::{Atom, Gc, PropertyKey, Value};
+
+/// A property's storage: a data value or an accessor pair.
+#[derive(Clone, Debug)]
+pub enum Slot {
+    /// A data property.
+    Data(Value),
+    /// An accessor property.
+    Accessor {
+        /// `[[Get]]`
+        get: Option<Gc>,
+        /// `[[Set]]`
+        set: Option<Gc>,
+    },
+}
+
+impl Slot {
+    /// The data value (undefined for accessors).
+    #[must_use]
+    pub fn value(&self) -> Value {
+        match self {
+            Self::Data(v) => v.clone(),
+            Self::Accessor { .. } => Value::Undefined,
+        }
+    }
+}
+
+/// Named-property storage.
+#[derive(Debug, Clone)]
+pub enum Props {
+    /// Shared hidden class plus slot values.
+    Shaped {
+        /// The shape.
+        shape: ShapeId,
+        /// Slot values, indexed by shape slot.
+        slots: Vec<Slot>,
+    },
+    /// Dictionary mode after deletions or many properties.
+    Dict(Box<Dict>),
+}
+
+/// Dictionary-mode properties in insertion order.
+#[derive(Debug, Clone, Default)]
+pub struct Dict {
+    map: BTreeMap<Atom, usize>,
+    entries: Vec<Option<(Atom, Slot, Attrs)>>,
+}
+
+impl Dict {
+    /// All slots (for tracing).
+    #[must_use]
+    pub fn slots(&self) -> Vec<&Slot> {
+        self.entries.iter().flatten().map(|(_, s, _)| s).collect()
+    }
+
+    fn compact(&mut self) {
+        if self.entries.len() > 16 && self.map.len() * 2 < self.entries.len() {
+            self.entries.retain(Option::is_some);
+            self.map.clear();
+            for (i, e) in self.entries.iter().enumerate() {
+                if let Some((k, _, _)) = e {
+                    self.map.insert(*k, i);
+                }
+            }
+        }
+    }
+}
+
+/// Indexed-property storage.
+#[derive(Debug, Clone)]
+pub enum Elements {
+    /// Dense values with default attributes (writable, enumerable, configurable); `None` holes.
+    Dense(Vec<Option<Value>>),
+    /// Sparse or attribute-carrying elements.
+    Sparse(BTreeMap<u32, (Slot, Attrs)>),
+}
+
+/// Dense arrays grow up to this many holes past the end before switching to sparse storage.
+const MAX_DENSE_GAP: u32 = 1024;
+
+/// A native function implementation.
+pub type NativeFnPtr =
+    fn(&mut crate::Runtime, &Value, &[Value], Option<&Value>) -> crate::JsResult<Value>;
+
+/// A host closure.
+pub type HostFn = Rc<dyn Fn(&mut crate::Runtime, &Value, &[Value]) -> crate::JsResult<Value>>;
+
+/// How a native function is implemented.
+#[derive(Clone)]
+pub enum NativeImpl {
+    /// A builtin function pointer.
+    Builtin(NativeFnPtr),
+    /// A host closure.
+    Host(HostFn),
+}
+
+impl std::fmt::Debug for NativeImpl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Builtin(_) => f.write_str("Builtin"),
+            Self::Host(_) => f.write_str("Host"),
+        }
+    }
+}
+
+/// A native function object.
+#[derive(Debug, Clone)]
+pub struct NativeFunction {
+    /// The implementation.
+    pub imp: NativeImpl,
+    /// Captured values (traced by the collector).
+    pub data: Vec<Value>,
+    /// Whether `new` is allowed.
+    pub constructor: bool,
+}
+
+/// A bytecode function object.
+#[derive(Debug, Clone)]
+pub struct Closure {
+    /// The compiled code.
+    pub code: Rc<FunctionCode>,
+    /// The captured environment.
+    pub env: Option<Gc>,
+    /// `[[HomeObject]]` for `super` lookups.
+    pub home: Option<Gc>,
+    /// For class constructors: instance field records in definition order.
+    pub fields: Vec<FieldRecord>,
+    /// For class constructors: the private methods/accessors to install on instances.
+    pub private_methods: Vec<(Atom, PrivateElement)>,
+    /// `[[ClassFieldInitializerName]]` / brand marker for private names.
+    pub is_class_constructor: bool,
+}
+
+/// A class instance field.
+#[derive(Debug, Clone)]
+pub struct FieldRecord {
+    /// The property key (string / symbol value) or private name symbol.
+    pub key: Value,
+    /// Whether the key is a private name.
+    pub private: bool,
+    /// The initializer function, called with the instance as `this`.
+    pub init: Option<Gc>,
+}
+
+/// A private element stored on an object.
+#[derive(Debug, Clone)]
+pub enum PrivateElement {
+    /// A private field.
+    Field(Value),
+    /// A private method (not writable).
+    Method(Gc),
+    /// A private accessor.
+    Accessor {
+        /// Getter.
+        get: Option<Gc>,
+        /// Setter.
+        set: Option<Gc>,
+    },
+}
+
+/// A bound function.
+#[derive(Debug, Clone)]
+pub struct BoundFunction {
+    /// The target.
+    pub target: Gc,
+    /// The bound `this`.
+    pub this: Value,
+    /// Bound leading arguments.
+    pub args: Vec<Value>,
+}
+
+/// Map / Set storage preserving insertion order with tombstones (for live iteration).
+#[derive(Debug, Clone, Default)]
+pub struct MapData {
+    /// Entries in insertion order; `None` marks a deleted entry.
+    pub entries: Vec<Option<(Value, Value)>>,
+    /// Number of live entries.
+    pub live: usize,
+    /// Lookup index from a normalized key to entry positions.
+    pub index: BTreeMap<MapKey, usize>,
+}
+
+/// A normalized key for Map/Set lookup (`SameValueZero`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MapKey {
+    /// `undefined`
+    Undefined,
+    /// `null`
+    Null,
+    /// booleans
+    Bool(bool),
+    /// numbers by canonical bits (NaN and -0 normalized)
+    Number(u64),
+    /// strings by content
+    String(Vec<u16>),
+    /// symbols
+    Symbol(u32),
+    /// `BigInt` by decimal text
+    BigInt(String),
+    /// objects by handle
+    Object(u32),
+}
+
+impl MapKey {
+    /// Normalizes a value.
+    #[must_use]
+    pub fn from_value(v: &Value) -> Self {
+        match v {
+            Value::Undefined | Value::Empty => Self::Undefined,
+            Value::Null => Self::Null,
+            Value::Bool(b) => Self::Bool(*b),
+            Value::Number(n) => {
+                let n = if *n == 0.0 { 0.0 } else { *n };
+                Self::Number(if n.is_nan() {
+                    f64::NAN.to_bits()
+                } else {
+                    n.to_bits()
+                })
+            }
+            Value::String(s) => Self::String(s.units().to_vec()),
+            Value::Symbol(s) => Self::Symbol(s.0),
+            Value::BigInt(b) => Self::BigInt(b.to_string_radix(16)),
+            Value::Object(g) => Self::Object(g.0),
+        }
+    }
+}
+
+impl MapData {
+    /// Finds an entry position.
+    #[must_use]
+    pub fn find(&self, key: &Value) -> Option<usize> {
+        self.index.get(&MapKey::from_value(key)).copied()
+    }
+
+    /// Inserts or updates.
+    pub fn set(&mut self, key: Value, value: Value) {
+        let key = match key {
+            Value::Number(n) if n.abs() < f64::MIN_POSITIVE && n == 0.0 => Value::Number(0.0),
+            k => k,
+        };
+        let mk = MapKey::from_value(&key);
+        if let Some(&i) = self.index.get(&mk) {
+            if let Some(e) = self.entries[i].as_mut() {
+                e.1 = value;
+            }
+            return;
+        }
+        self.index.insert(mk, self.entries.len());
+        self.entries.push(Some((key, value)));
+        self.live += 1;
+    }
+
+    /// Deletes; returns whether an entry existed.
+    pub fn delete(&mut self, key: &Value) -> bool {
+        if let Some(i) = self.index.remove(&MapKey::from_value(key)) {
+            self.entries[i] = None;
+            self.live -= 1;
+            return true;
+        }
+        false
+    }
+
+    /// Removes all entries (iterators observe the end).
+    pub fn clear(&mut self) {
+        for e in &mut self.entries {
+            *e = None;
+        }
+        self.index.clear();
+        self.live = 0;
+    }
+}
+
+/// Promise state.
+#[derive(Debug, Clone)]
+pub enum PromiseState {
+    /// Pending with reactions.
+    Pending {
+        /// Fulfill reactions.
+        fulfill: Vec<Reaction>,
+        /// Reject reactions.
+        reject: Vec<Reaction>,
+    },
+    /// Fulfilled.
+    Fulfilled(Value),
+    /// Rejected.
+    Rejected(Value),
+}
+
+/// A promise reaction handler.
+#[derive(Debug, Clone)]
+pub enum ReactionHandler {
+    /// A JavaScript callable (or `None` for the identity / thrower default).
+    Callable(Option<Value>),
+    /// Resume a suspended coroutine (await).
+    Resume {
+        /// The coroutine object.
+        coroutine: Gc,
+        /// Resume by throwing.
+        throw: bool,
+    },
+}
+
+/// A promise reaction record.
+#[derive(Debug, Clone)]
+pub struct Reaction {
+    /// The derived promise capability (promise, resolve, reject), if any.
+    pub capability: Option<(Value, Value, Value)>,
+    /// Whether this is a fulfill reaction.
+    pub fulfill: bool,
+    /// The handler.
+    pub handler: ReactionHandler,
+}
+
+/// Promise data.
+#[derive(Debug, Clone)]
+pub struct PromiseData {
+    /// State.
+    pub state: PromiseState,
+    /// `[[PromiseIsHandled]]`.
+    pub handled: bool,
+}
+
+/// A suspended execution frame (generators, async functions).
+#[derive(Debug, Clone)]
+pub struct SavedFrame {
+    /// The function's code.
+    pub code: Rc<FunctionCode>,
+    /// Program counter to resume at.
+    pub pc: usize,
+    /// Register values.
+    pub regs: Vec<Value>,
+    /// Current environment.
+    pub env: Option<Gc>,
+    /// Number of pushed environments (for exception unwinding).
+    pub env_depth: u32,
+    /// `this`.
+    pub this: Value,
+    /// The callee function.
+    pub callee: Option<Gc>,
+    /// `new.target`.
+    pub new_target: Value,
+    /// Actual arguments.
+    pub args: Vec<Value>,
+    /// Register receiving the value sent on resume.
+    pub resume_reg: u16,
+}
+
+/// Generator / coroutine state.
+#[derive(Debug, Clone)]
+pub enum GenState {
+    /// Created, not started (frame saved at the start of the body).
+    SuspendedStart,
+    /// Suspended at a `yield` / `await`.
+    SuspendedYield,
+    /// Running.
+    Executing,
+    /// Finished.
+    Completed,
+}
+
+/// A generator or coroutine.
+#[derive(Debug, Clone)]
+pub struct GeneratorData {
+    /// State.
+    pub state: GenState,
+    /// The suspended frame.
+    pub frame: Option<Box<SavedFrame>>,
+    /// For async functions / async generators: the result promise.
+    pub promise: Option<Gc>,
+    /// Async generator request queue: (completion kind, value, promise capability).
+    pub queue: Vec<AsyncGenRequest>,
+    /// The kind of coroutine.
+    pub kind: CoroutineKind,
+}
+
+/// What a coroutine object drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoroutineKind {
+    /// `function*`
+    Generator,
+    /// `async function`
+    Async,
+    /// `async function*`
+    AsyncGenerator,
+}
+
+/// A queued async generator request.
+#[derive(Debug, Clone)]
+pub struct AsyncGenRequest {
+    /// 0 = next, 1 = throw, 2 = return.
+    pub kind: u8,
+    /// The value.
+    pub value: Value,
+    /// The promise to settle.
+    pub promise: Gc,
+}
+
+/// Proxy data.
+#[derive(Debug, Clone, Copy)]
+pub struct ProxyData {
+    /// The target (`None` once revoked).
+    pub target: Option<Gc>,
+    /// The handler (`None` once revoked).
+    pub handler: Option<Gc>,
+    /// Whether the target is callable.
+    pub callable: bool,
+    /// Whether the target is a constructor.
+    pub constructor: bool,
+}
+
+/// Iterator kinds for builtin iterators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IterKind {
+    /// Keys.
+    Keys,
+    /// Values.
+    Values,
+    /// `[key, value]` pairs.
+    Entries,
+}
+
+/// `for-in` iteration state.
+#[derive(Debug, Clone)]
+pub struct ForInData {
+    /// The object being enumerated (changes as the prototype chain is walked).
+    pub object: Option<Gc>,
+    /// Keys of the current object not yet visited.
+    pub pending: Vec<Value>,
+    /// Keys already produced (to skip shadowed names).
+    pub visited: Vec<Value>,
+    /// Whether the current object's keys have been loaded.
+    pub loaded: bool,
+}
+
+/// Exotic and internal object kinds.
+#[derive(Debug, Clone)]
+pub enum ObjectKind {
+    /// An ordinary object.
+    Ordinary,
+    /// An Array exotic object.
+    Array {
+        /// The `length`.
+        length: u32,
+        /// Whether `length` is writable.
+        length_writable: bool,
+    },
+    /// A bytecode function.
+    Function(Box<Closure>),
+    /// A native function.
+    Native(Box<NativeFunction>),
+    /// A bound function.
+    Bound(Box<BoundFunction>),
+    /// An Error instance.
+    Error,
+    /// A Boolean wrapper.
+    Boolean(bool),
+    /// A Number wrapper.
+    Number(f64),
+    /// A String wrapper.
+    String(JsStr),
+    /// A Symbol wrapper.
+    Symbol(Atom),
+    /// A `BigInt` wrapper.
+    BigInt(Rc<BigInt>),
+    /// A Date.
+    Date(f64),
+    /// A regular expression.
+    RegExp(Box<crate::regexp::RegExpObject>),
+    /// A Map.
+    Map(Box<MapData>),
+    /// A Set.
+    Set(Box<MapData>),
+    /// A `WeakMap` (keys are objects; entries are traced weakly).
+    WeakMap(Box<MapData>),
+    /// A `WeakSet`.
+    WeakSet(Box<MapData>),
+    /// A Promise.
+    Promise(Box<PromiseData>),
+    /// A Proxy.
+    Proxy(ProxyData),
+    /// A generator, async generator or async function coroutine.
+    Generator(Box<GeneratorData>),
+    /// An arguments object (mapped when `env` is set).
+    Arguments {
+        /// The function environment for mapped arguments.
+        env: Option<Gc>,
+        /// Environment slot for each mapped index.
+        map: Vec<Option<u32>>,
+    },
+    /// An Array iterator.
+    ArrayIterator {
+        /// The iterated object (`None` when exhausted).
+        target: Option<Value>,
+        /// Next index.
+        index: u32,
+        /// What to produce.
+        kind: IterKind,
+    },
+    /// A Map or Set iterator.
+    MapIterator {
+        /// The map or set (`None` when exhausted).
+        target: Option<Gc>,
+        /// Next entry position.
+        index: usize,
+        /// What to produce.
+        kind: IterKind,
+    },
+    /// A String iterator.
+    StringIterator {
+        /// The string (`None` when exhausted).
+        target: Option<JsStr>,
+        /// Next code unit index.
+        index: usize,
+    },
+    /// A `RegExp` string iterator (`matchAll`).
+    RegExpStringIterator {
+        /// The regexp.
+        regexp: Value,
+        /// The string.
+        string: JsStr,
+        /// Global flag.
+        global: bool,
+        /// Unicode flag.
+        unicode: bool,
+        /// Finished.
+        done: bool,
+    },
+    /// An async-from-sync iterator wrapper.
+    AsyncFromSyncIterator {
+        /// The sync iterator.
+        iterator: Value,
+        /// Its `next` method.
+        next: Value,
+    },
+    /// `for-in` state.
+    ForIn(Box<ForInData>),
+    /// A module namespace object.
+    Namespace(Box<crate::module::NamespaceData>),
+    /// An `ArrayBuffer`.
+    ArrayBuffer(Box<Vec<u8>>),
+}
+
+/// An object.
+#[derive(Debug, Clone)]
+pub struct Object {
+    /// `[[Prototype]]`
+    pub proto: Option<Gc>,
+    /// `[[Extensible]]`
+    pub extensible: bool,
+    /// Named properties.
+    pub props: Props,
+    /// Indexed properties.
+    pub elements: Elements,
+    /// Exotic behavior and internal slots.
+    pub kind: ObjectKind,
+    /// Private elements (class private fields, methods, accessors).
+    pub private: Vec<(Atom, PrivateElement)>,
+}
+
+/// A property found on an object.
+#[derive(Debug, Clone)]
+pub struct OwnProperty {
+    /// The storage.
+    pub slot: Slot,
+    /// Attributes.
+    pub attrs: Attrs,
+}
+
+impl Object {
+    /// Creates an object.
+    #[must_use]
+    pub const fn new(proto: Option<Gc>, kind: ObjectKind) -> Self {
+        Self {
+            proto,
+            extensible: true,
+            props: Props::Shaped {
+                shape: shape::ROOT,
+                slots: Vec::new(),
+            },
+            elements: Elements::Dense(Vec::new()),
+            kind,
+            private: Vec::new(),
+        }
+    }
+
+    /// Whether the object is callable.
+    #[must_use]
+    pub const fn is_callable(&self) -> bool {
+        match &self.kind {
+            ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_) => true,
+            ObjectKind::Proxy(p) => p.callable,
+            _ => false,
+        }
+    }
+
+    /// The shape id, when in shaped mode.
+    #[must_use]
+    pub const fn shape(&self) -> Option<ShapeId> {
+        match &self.props {
+            Props::Shaped { shape, .. } => Some(*shape),
+            Props::Dict(_) => None,
+        }
+    }
+
+    /// Reads a slot by index (shaped mode, for inline caches).
+    #[must_use]
+    pub fn slot_at(&self, i: u32) -> Option<&Slot> {
+        match &self.props {
+            Props::Shaped { slots, .. } => slots.get(i as usize),
+            Props::Dict(_) => None,
+        }
+    }
+
+    /// Writes a data slot by index (shaped mode, for inline caches).
+    pub fn set_slot_at(&mut self, i: u32, v: Value) {
+        if let Props::Shaped { slots, .. } = &mut self.props
+            && let Some(s) = slots.get_mut(i as usize)
+        {
+            *s = Slot::Data(v);
+        }
+    }
+
+    /// Finds an own named property.
+    #[must_use]
+    pub fn get_named(&self, shapes: &Shapes, key: Atom) -> Option<(u32, OwnProperty)> {
+        match &self.props {
+            Props::Shaped { shape, slots } => shapes.lookup(*shape, key).map(|(i, attrs)| {
+                (
+                    i,
+                    OwnProperty {
+                        slot: slots[i as usize].clone(),
+                        attrs,
+                    },
+                )
+            }),
+            Props::Dict(d) => d.map.get(&key).and_then(|&i| {
+                d.entries[i].as_ref().map(|(_, slot, attrs)| {
+                    (
+                        u32::try_from(i).unwrap_or(u32::MAX),
+                        OwnProperty {
+                            slot: slot.clone(),
+                            attrs: *attrs,
+                        },
+                    )
+                })
+            }),
+        }
+    }
+
+    fn make_dict(&mut self, shapes: &Shapes) {
+        if let Props::Shaped { shape, slots } = &mut self.props {
+            let keys = shapes.keys(*shape);
+            let mut d = Dict::default();
+            for (i, ((k, a), s)) in keys.into_iter().zip(std::mem::take(slots)).enumerate() {
+                d.map.insert(k, i);
+                d.entries.push(Some((k, s, a)));
+            }
+            self.props = Props::Dict(Box::new(d));
+        }
+    }
+
+    /// Adds or replaces an own named property with the given storage and attributes.
+    pub fn put_named(&mut self, shapes: &mut Shapes, key: Atom, slot: Slot, attrs: Attrs) {
+        match &mut self.props {
+            Props::Shaped { shape, slots } => {
+                if let Some((i, old)) = shapes.lookup(*shape, key) {
+                    if old == attrs {
+                        slots[i as usize] = slot;
+                        return;
+                    }
+                    self.make_dict(shapes);
+                    self.put_named(shapes, key, slot, attrs);
+                    return;
+                }
+                if shapes.count(*shape) >= 64 {
+                    self.make_dict(shapes);
+                    self.put_named(shapes, key, slot, attrs);
+                    return;
+                }
+                *shape = shapes.add(*shape, key, attrs);
+                slots.push(slot);
+            }
+            Props::Dict(d) => {
+                if let Some(&i) = d.map.get(&key)
+                    && let Some(e) = d.entries[i].as_mut()
+                {
+                    e.1 = slot;
+                    e.2 = attrs;
+                    return;
+                }
+                d.map.insert(key, d.entries.len());
+                d.entries.push(Some((key, slot, attrs)));
+            }
+        }
+    }
+
+    /// Removes an own named property; returns whether it existed.
+    pub fn remove_named(&mut self, shapes: &Shapes, key: Atom) -> bool {
+        if let Props::Shaped { shape, slots } = &mut self.props {
+            if shapes.lookup(*shape, key).is_none() {
+                return false;
+            }
+            // Deleting the most recently added property just steps back to the parent shape.
+            if shapes.last_key(*shape) == Some(key) {
+                *shape = shapes.parent(*shape);
+                slots.pop();
+                return true;
+            }
+            self.make_dict(shapes);
+        }
+        if let Props::Dict(d) = &mut self.props
+            && let Some(i) = d.map.remove(&key)
+        {
+            d.entries[i] = None;
+            d.compact();
+            return true;
+        }
+        false
+    }
+
+    /// Own named keys in insertion order.
+    #[must_use]
+    pub fn named_keys(&self, shapes: &Shapes) -> Vec<(Atom, Attrs)> {
+        match &self.props {
+            Props::Shaped { shape, .. } => shapes.keys(*shape),
+            Props::Dict(d) => d
+                .entries
+                .iter()
+                .flatten()
+                .map(|(k, _, a)| (*k, *a))
+                .collect(),
+        }
+    }
+
+    /// Finds an own indexed property.
+    #[must_use]
+    pub fn get_element(&self, i: u32) -> Option<OwnProperty> {
+        match &self.elements {
+            Elements::Dense(v) => v.get(i as usize).and_then(|e| {
+                e.as_ref().map(|v| OwnProperty {
+                    slot: Slot::Data(v.clone()),
+                    attrs: WEC,
+                })
+            }),
+            Elements::Sparse(m) => m.get(&i).map(|(s, a)| OwnProperty {
+                slot: s.clone(),
+                attrs: *a,
+            }),
+        }
+    }
+
+    fn make_sparse(&mut self) {
+        if let Elements::Dense(v) = &mut self.elements {
+            let mut m = BTreeMap::new();
+            for (i, e) in std::mem::take(v).into_iter().enumerate() {
+                if let Some(val) = e {
+                    m.insert(u32::try_from(i).unwrap_or(u32::MAX), (Slot::Data(val), WEC));
+                }
+            }
+            self.elements = Elements::Sparse(m);
+        }
+    }
+
+    /// Adds or replaces an own indexed property.
+    pub fn put_element(&mut self, i: u32, slot: Slot, attrs: Attrs) {
+        if let Elements::Dense(v) = &mut self.elements {
+            if attrs == WEC
+                && let Slot::Data(val) = &slot
+            {
+                let idx = i as usize;
+                if idx < v.len() {
+                    v[idx] = Some(val.clone());
+                    return;
+                }
+                if i - u32::try_from(v.len()).unwrap_or(u32::MAX) <= MAX_DENSE_GAP {
+                    v.resize(idx, None);
+                    v.push(Some(val.clone()));
+                    return;
+                }
+            }
+            self.make_sparse();
+        }
+        if let Elements::Sparse(m) = &mut self.elements {
+            m.insert(i, (slot, attrs));
+        }
+    }
+
+    /// Fast path: writes an existing dense element or appends; returns false when not possible.
+    pub fn try_put_dense(&mut self, i: u32, v: &Value) -> bool {
+        if let Elements::Dense(vec) = &mut self.elements {
+            let idx = i as usize;
+            if idx < vec.len() {
+                if vec[idx].is_some() || self.extensible {
+                    vec[idx] = Some(v.clone());
+                    return true;
+                }
+            } else if idx == vec.len() && self.extensible {
+                vec.push(Some(v.clone()));
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Removes an own indexed property.
+    pub fn remove_element(&mut self, i: u32) -> bool {
+        match &mut self.elements {
+            Elements::Dense(v) => {
+                let idx = i as usize;
+                if idx < v.len() && v[idx].is_some() {
+                    v[idx] = None;
+                    if idx + 1 == v.len() {
+                        while matches!(v.last(), Some(None)) {
+                            v.pop();
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            Elements::Sparse(m) => m.remove(&i).is_some(),
+        }
+    }
+
+    /// Own index keys in ascending order.
+    #[must_use]
+    pub fn element_keys(&self) -> Vec<u32> {
+        match &self.elements {
+            Elements::Dense(v) => v
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.is_some())
+                .map(|(i, _)| u32::try_from(i).unwrap_or(u32::MAX))
+                .collect(),
+            Elements::Sparse(m) => m.keys().copied().collect(),
+        }
+    }
+
+    /// Makes all elements use explicit attribute storage (for freeze / seal / defineProperty).
+    pub fn ensure_sparse(&mut self) {
+        self.make_sparse();
+    }
+
+    /// Truncates elements at or above `len` (array length shrinking); returns the first index
+    /// that could not be deleted (non-configurable), if any.
+    pub fn truncate_elements(&mut self, len: u32) -> Option<u32> {
+        match &mut self.elements {
+            Elements::Dense(v) => {
+                if (len as usize) < v.len() {
+                    v.truncate(len as usize);
+                }
+            }
+            Elements::Sparse(m) => {
+                let keys: Vec<u32> = m.range(len..).rev().map(|(k, _)| *k).collect();
+                for k in keys {
+                    if m.get(&k).is_some_and(|(_, a)| a & shape::CONFIGURABLE == 0) {
+                        return Some(k);
+                    }
+                    m.remove(&k);
+                }
+            }
+        }
+        None
+    }
+
+    /// Dense element vector, if the elements are dense.
+    #[must_use]
+    pub const fn dense(&self) -> Option<&Vec<Option<Value>>> {
+        match &self.elements {
+            Elements::Dense(v) => Some(v),
+            Elements::Sparse(_) => None,
+        }
+    }
+
+    /// Finds a private element.
+    #[must_use]
+    pub fn private_index(&self, name: Atom) -> Option<usize> {
+        self.private.iter().position(|(n, _)| *n == name)
+    }
+
+    /// Generic own property lookup for any key.
+    #[must_use]
+    pub fn get_own(&self, shapes: &Shapes, key: PropertyKey) -> Option<OwnProperty> {
+        match key {
+            PropertyKey::Index(i) => self.get_element(i),
+            PropertyKey::Atom(a) => self.get_named(shapes, a).map(|(_, p)| p),
+        }
+    }
+}

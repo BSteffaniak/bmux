@@ -1,0 +1,1257 @@
+//! Expression compilation.
+
+use std::rc::Rc;
+
+use super::analysis::{CALLEE, HOME, NEW_TARGET};
+use super::pattern::BindMode;
+use super::{CResult, Compiler, Resolved};
+use crate::ast::{
+    AssignOp, BinaryOp, Expr, ExprOrSpread, LogicalOp, MemberProp, Name, Pattern, Prop, PropKey,
+    UnaryOp,
+};
+use crate::bytecode::{BinOp, Const, Instr, Reg, UnOp};
+use crate::string::JsStr;
+
+const fn bin_op(op: BinaryOp) -> BinOp {
+    match op {
+        BinaryOp::Add => BinOp::Add,
+        BinaryOp::Sub => BinOp::Sub,
+        BinaryOp::Mul => BinOp::Mul,
+        BinaryOp::Div => BinOp::Div,
+        BinaryOp::Mod => BinOp::Mod,
+        BinaryOp::Exp => BinOp::Exp,
+        BinaryOp::Shl => BinOp::Shl,
+        BinaryOp::Shr => BinOp::Shr,
+        BinaryOp::UShr => BinOp::UShr,
+        BinaryOp::BitAnd => BinOp::BitAnd,
+        BinaryOp::BitOr => BinOp::BitOr,
+        BinaryOp::BitXor => BinOp::BitXor,
+        BinaryOp::Eq => BinOp::Eq,
+        BinaryOp::NotEq => BinOp::NotEq,
+        BinaryOp::StrictEq => BinOp::StrictEq,
+        BinaryOp::StrictNotEq => BinOp::StrictNotEq,
+        BinaryOp::Lt => BinOp::Lt,
+        BinaryOp::Gt => BinOp::Gt,
+        BinaryOp::LtEq => BinOp::LtEq,
+        BinaryOp::GtEq => BinOp::GtEq,
+        BinaryOp::In => BinOp::In,
+        BinaryOp::InstanceOf => BinOp::InstanceOf,
+    }
+}
+
+/// Whether evaluating `e` cannot have side effects that change a variable.
+fn is_simple(e: &Expr) -> bool {
+    matches!(
+        e.unparen(),
+        Expr::Number(..)
+            | Expr::String(..)
+            | Expr::Bool(..)
+            | Expr::Null(_)
+            | Expr::Ident(..)
+            | Expr::This(_)
+    )
+}
+
+/// A member reference evaluated once (for compound assignment and updates).
+enum MemberRef {
+    Named { obj: Reg, name: u32 },
+    Keyed { obj: Reg, key: Reg },
+    Private { obj: Reg, name: Reg },
+    Super { base: Reg, key: Reg },
+}
+
+impl Compiler<'_> {
+    /// Compiles `e` into `dst`.
+    pub(super) fn expr(&mut self, e: &Expr, dst: Reg) -> CResult<()> {
+        self.expr_named(e, dst, None)
+    }
+
+    /// Returns a register holding `e`'s value: the binding register itself for plain local
+    /// variables, otherwise a fresh temporary.
+    fn expr_any(&mut self, e: &Expr) -> CResult<Reg> {
+        if let Expr::Ident(n, _) = e
+            && let Resolved::Local {
+                reg, check: false, ..
+            } = self.resolve(n)
+        {
+            return Ok(reg);
+        }
+        let r = self.reg();
+        self.expr(e, r)?;
+        Ok(r)
+    }
+
+    /// Compiles `e` into `dst`, naming anonymous functions and classes `name`.
+    #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
+    #[allow(clippy::too_many_lines)] // One arm per expression form.
+    pub(super) fn expr_named(&mut self, e: &Expr, dst: Reg, name: Option<&Name>) -> CResult<()> {
+        let m = self.mark();
+        match e {
+            Expr::Ident(n, _) => {
+                if &**n == "undefined" && matches!(self.resolve(n), Resolved::Global(_)) {
+                    self.emit(Instr::LoadUndef { dst });
+                } else {
+                    self.load_name(n, dst);
+                }
+            }
+            Expr::This(_) => self.load_this(dst),
+            Expr::Null(_) => {
+                self.emit(Instr::LoadNull { dst });
+            }
+            Expr::Bool(b, _) => {
+                self.emit(Instr::LoadBool { dst, value: *b });
+            }
+            Expr::Number(n, _) => self.load_number(*n, dst),
+            Expr::BigInt(d, _) => {
+                let v = crate::bigint::BigInt::parse_digits(d, 10).unwrap_or_default();
+                let c = self.konst(Const::BigInt(Rc::new(v)));
+                self.emit(Instr::LoadConst { dst, idx: c });
+            }
+            Expr::String(s, _) => {
+                let c = self.str_const(JsStr::from_units(s.to_vec()));
+                self.emit(Instr::LoadConst { dst, idx: c });
+            }
+            Expr::Template { strings, exprs, .. } => {
+                let first = strings.cooked[0]
+                    .clone()
+                    .unwrap_or_else(|| Rc::from(Vec::new()));
+                let c = self.str_const(JsStr::from_units(first.to_vec()));
+                let acc = self.reg();
+                self.emit(Instr::LoadConst { dst: acc, idx: c });
+                for (i, x) in exprs.iter().enumerate() {
+                    let t = self.reg();
+                    self.expr(x, t)?;
+                    self.emit(Instr::Un {
+                        op: UnOp::ToString,
+                        dst: t,
+                        src: t,
+                    });
+                    self.emit(Instr::Bin {
+                        op: BinOp::Add,
+                        dst: acc,
+                        a: acc,
+                        b: t,
+                    });
+                    let s = strings.cooked[i + 1]
+                        .clone()
+                        .unwrap_or_else(|| Rc::from(Vec::new()));
+                    if !s.is_empty() {
+                        let c = self.str_const(JsStr::from_units(s.to_vec()));
+                        self.emit(Instr::LoadConst { dst: t, idx: c });
+                        self.emit(Instr::Bin {
+                            op: BinOp::Add,
+                            dst: acc,
+                            a: acc,
+                            b: t,
+                        });
+                    }
+                    self.free_to(t);
+                }
+                self.emit(Instr::Mov { dst, src: acc });
+            }
+            Expr::TaggedTemplate {
+                tag,
+                strings,
+                exprs,
+                ..
+            } => {
+                let (callee, this) = self.callee_and_this(tag)?;
+                let args = self.regs(u16::try_from(exprs.len() + 1).unwrap_or(u16::MAX));
+                let c = self.konst(Const::Template(strings.clone()));
+                self.emit(Instr::TemplateObject { dst: args, idx: c });
+                for (i, x) in exprs.iter().enumerate() {
+                    self.expr(x, args + 1 + u16::try_from(i).unwrap_or(0))?;
+                }
+                self.emit(Instr::Call {
+                    dst,
+                    callee,
+                    this,
+                    args,
+                    argc: u16::try_from(exprs.len() + 1).unwrap_or(u16::MAX),
+                });
+            }
+            Expr::RegExp { pattern, flags, .. } => {
+                let c = self.konst(Const::RegExp(
+                    JsStr::from(&**pattern),
+                    JsStr::from(&**flags),
+                ));
+                self.emit(Instr::NewRegExp { dst, idx: c });
+            }
+            Expr::Array(items, _) => {
+                self.emit(Instr::NewArray { dst });
+                for it in items {
+                    match it {
+                        None => {
+                            self.emit(Instr::ArrayPushHole { arr: dst });
+                        }
+                        Some(ExprOrSpread { expr, spread }) => {
+                            let t = self.reg();
+                            self.expr(expr, t)?;
+                            if *spread {
+                                self.emit(Instr::ArraySpread { arr: dst, src: t });
+                            } else {
+                                self.emit(Instr::ArrayPush { arr: dst, src: t });
+                            }
+                            self.free_to(t);
+                        }
+                    }
+                }
+            }
+            Expr::Object(props, _) => self.object_literal(props, dst)?,
+            Expr::Function(f) => {
+                let n = name.filter(|_| f.name.is_none()).map(|n| JsStr::from(&**n));
+                if f.name.is_some() {
+                    self.self_name.clone_from(&f.name);
+                }
+                let code = self.compile_function(f, n)?;
+                let c = self.konst(Const::Function(code));
+                self.emit(Instr::NewClosure { dst, idx: c });
+            }
+            Expr::Arrow(f) => {
+                let n = name.map(|n| JsStr::from(&**n));
+                let code = self.compile_function(f, n)?;
+                let c = self.konst(Const::Function(code));
+                self.emit(Instr::NewClosure { dst, idx: c });
+            }
+            Expr::Class(c) => self.class(c, dst, name)?,
+            Expr::Unary(op, arg, _) => self.unary(*op, arg, dst)?,
+            Expr::Update {
+                increment,
+                prefix,
+                target,
+                ..
+            } => self.update(*increment, *prefix, target, dst)?,
+            Expr::Binary(op, a, b, _) => {
+                let ra = if is_simple(b) {
+                    self.expr_any(a)?
+                } else {
+                    let r = self.reg();
+                    self.expr(a, r)?;
+                    r
+                };
+                let rb = self.expr_any(b)?;
+                self.emit(Instr::Bin {
+                    op: bin_op(*op),
+                    dst,
+                    a: ra,
+                    b: rb,
+                });
+            }
+            Expr::Logical(op, a, b, _) => {
+                self.expr(a, dst)?;
+                let j = match op {
+                    LogicalOp::And => self.emit(Instr::JmpFalse {
+                        cond: dst,
+                        target: u32::MAX,
+                    }),
+                    LogicalOp::Or => self.emit(Instr::JmpTrue {
+                        cond: dst,
+                        target: u32::MAX,
+                    }),
+                    LogicalOp::Nullish => self.emit(Instr::JmpNotNullish {
+                        src: dst,
+                        target: u32::MAX,
+                    }),
+                };
+                self.expr(b, dst)?;
+                self.patch_here(j);
+            }
+            Expr::Assign {
+                op, target, value, ..
+            } => self.assign(*op, target, value, dst)?,
+            Expr::Cond(t, c, a, _) => {
+                let r = self.reg();
+                self.expr(t, r)?;
+                let jf = self.emit(Instr::JmpFalse {
+                    cond: r,
+                    target: u32::MAX,
+                });
+                self.free_to(r);
+                self.expr_named(c, dst, name)?;
+                let je = self.jmp();
+                self.patch_here(jf);
+                self.expr_named(a, dst, name)?;
+                self.patch_here(je);
+            }
+            Expr::Call {
+                callee,
+                args,
+                optional,
+                ..
+            } => self.call(callee, args, *optional, dst)?,
+            Expr::New { callee, args, .. } => {
+                let c = self.reg();
+                self.expr(callee, c)?;
+                if args.iter().any(|a| a.spread) {
+                    let arr = self.spread_args(args)?;
+                    self.emit(Instr::NewSpread {
+                        dst,
+                        callee: c,
+                        arr,
+                    });
+                } else {
+                    let base = self.args(args)?;
+                    self.emit(Instr::New {
+                        dst,
+                        callee: c,
+                        args: base,
+                        argc: u16::try_from(args.len()).unwrap_or(u16::MAX),
+                    });
+                }
+            }
+            Expr::Member {
+                object,
+                prop,
+                optional,
+                ..
+            } => {
+                let obj = self.expr_any(object)?;
+                if *optional {
+                    self.optional_check(obj);
+                }
+                self.member_get(obj, prop, dst)?;
+            }
+            Expr::SuperMember(prop, _) => {
+                let base = self.regs(2);
+                self.load_special(HOME, base);
+                self.load_this(base + 1);
+                let key = self.reg();
+                self.super_key(prop, key)?;
+                self.emit(Instr::GetSuper { dst, base, key });
+            }
+            Expr::SuperCall(args, _) => self.super_call(args, dst)?,
+            Expr::OptionalChain(inner, _) => {
+                self.chain_exits.push(Vec::new());
+                self.expr(inner, dst)?;
+                let exits = self.chain_exits.pop().unwrap_or_default();
+                if !exits.is_empty() {
+                    let j = self.jmp();
+                    for x in exits {
+                        self.patch_here(x);
+                    }
+                    self.emit(Instr::LoadUndef { dst });
+                    self.patch_here(j);
+                }
+            }
+            Expr::Seq(items, _) => {
+                for (i, x) in items.iter().enumerate() {
+                    if i + 1 == items.len() {
+                        self.expr(x, dst)?;
+                    } else {
+                        let t = self.reg();
+                        self.expr(x, t)?;
+                        self.free_to(t);
+                    }
+                }
+            }
+            Expr::Paren(inner, _) => self.expr_named(inner, dst, name)?,
+            Expr::Yield { arg, delegate, .. } => {
+                if *delegate {
+                    self.yield_star(arg.as_deref(), dst)?;
+                } else {
+                    let v = self.reg();
+                    match arg {
+                        Some(a) => self.expr(a, v)?,
+                        None => {
+                            self.emit(Instr::LoadUndef { dst: v });
+                        }
+                    }
+                    self.yield_value(v, dst, false);
+                }
+            }
+            Expr::Await(a, _) => {
+                self.expr(a, dst)?;
+                self.emit(Instr::Await { dst, src: dst });
+            }
+            Expr::NewTarget(_) => self.load_special(NEW_TARGET, dst),
+            Expr::ImportMeta(_) => {
+                self.emit(Instr::ImportMeta { dst });
+            }
+            Expr::ImportCall(src, opts, _) => {
+                let r = self.reg();
+                self.expr(src, r)?;
+                if let Some(o) = opts {
+                    let t = self.reg();
+                    self.expr(o, t)?;
+                }
+                self.emit(Instr::DynamicImport { dst, src: r });
+            }
+            Expr::PrivateIn(n, obj, _) => {
+                let o = self.reg();
+                self.expr(obj, o)?;
+                let p = self.reg();
+                self.load_name(&format!("#{n}"), p);
+                self.emit(Instr::PrivateIn {
+                    dst,
+                    obj: o,
+                    name: p,
+                });
+            }
+        }
+        self.free_to(m);
+        Ok(())
+    }
+
+    pub(super) fn load_number(&mut self, n: f64, dst: Reg) {
+        #[allow(clippy::cast_possible_truncation)]
+        let i = n as i32;
+        if f64::from(i).to_bits() == n.to_bits() {
+            self.emit(Instr::LoadInt { dst, value: i });
+        } else {
+            let c = self.konst(Const::Number(n));
+            self.emit(Instr::LoadConst { dst, idx: c });
+        }
+    }
+
+    fn optional_check(&mut self, obj: Reg) {
+        let j = self.emit(Instr::JmpNullish {
+            src: obj,
+            target: u32::MAX,
+        });
+        if let Some(v) = self.chain_exits.last_mut() {
+            v.push(j);
+        }
+    }
+
+    fn super_key(&mut self, prop: &MemberProp, key: Reg) -> CResult<()> {
+        match prop {
+            MemberProp::Name(n) => {
+                let c = self.str_const(JsStr::from(&**n));
+                self.emit(Instr::LoadConst { dst: key, idx: c });
+            }
+            MemberProp::Computed(k) => {
+                self.expr(k, key)?;
+                self.emit(Instr::Un {
+                    op: UnOp::ToPropertyKey,
+                    dst: key,
+                    src: key,
+                });
+            }
+            MemberProp::Private(_) => {}
+        }
+        Ok(())
+    }
+
+    fn member_get(&mut self, obj: Reg, prop: &MemberProp, dst: Reg) -> CResult<()> {
+        match prop {
+            MemberProp::Name(n) => {
+                let name = self.atom(n);
+                let ic = self.ic();
+                self.emit(Instr::GetProp { dst, obj, name, ic });
+            }
+            MemberProp::Computed(k) => {
+                let key = self.expr_any(k)?;
+                self.emit(Instr::GetElem { dst, obj, key });
+            }
+            MemberProp::Private(n) => {
+                let p = self.reg();
+                self.load_name(&format!("#{n}"), p);
+                self.emit(Instr::GetPrivate { dst, obj, name: p });
+            }
+        }
+        Ok(())
+    }
+
+    fn args(&mut self, args: &[ExprOrSpread]) -> CResult<Reg> {
+        let n = u16::try_from(args.len()).unwrap_or(u16::MAX);
+        let base = self.regs(n);
+        for (i, a) in args.iter().enumerate() {
+            self.expr(&a.expr, base + u16::try_from(i).unwrap_or(0))?;
+        }
+        Ok(base)
+    }
+
+    fn spread_args(&mut self, args: &[ExprOrSpread]) -> CResult<Reg> {
+        let arr = self.reg();
+        self.emit(Instr::NewArray { dst: arr });
+        for a in args {
+            let t = self.reg();
+            self.expr(&a.expr, t)?;
+            if a.spread {
+                self.emit(Instr::ArraySpread { arr, src: t });
+            } else {
+                self.emit(Instr::ArrayPush { arr, src: t });
+            }
+            self.free_to(t);
+        }
+        Ok(arr)
+    }
+
+    /// Evaluates a callee and its `this` value.
+    fn callee_and_this(&mut self, callee: &Expr) -> CResult<(Reg, Reg)> {
+        let f = self.regs(2);
+        let this = f + 1;
+        match callee {
+            Expr::Member {
+                object,
+                prop,
+                optional,
+                ..
+            } => {
+                self.expr(object, this)?;
+                if *optional {
+                    self.optional_check(this);
+                }
+                self.member_get(this, prop, f)?;
+            }
+            Expr::SuperMember(prop, _) => {
+                let base = self.regs(2);
+                self.load_special(HOME, base);
+                self.load_this(base + 1);
+                let key = self.reg();
+                self.super_key(prop, key)?;
+                self.emit(Instr::GetSuper { dst: f, base, key });
+                self.emit(Instr::Mov {
+                    dst: this,
+                    src: base + 1,
+                });
+            }
+            Expr::Ident(n, _) => {
+                if let Resolved::Dynamic(name) = self.resolve_name(n) {
+                    self.emit(Instr::GetNameCall { dst: f, name });
+                } else {
+                    self.load_name(n, f);
+                    self.emit(Instr::LoadUndef { dst: this });
+                }
+            }
+            Expr::Paren(inner, _)
+                if matches!(&**inner, Expr::Member { .. } | Expr::SuperMember(..)) =>
+            {
+                return self.callee_and_this(inner);
+            }
+            _ => {
+                self.expr(callee, f)?;
+                self.emit(Instr::LoadUndef { dst: this });
+            }
+        }
+        Ok((f, this))
+    }
+
+    #[allow(clippy::similar_names)] // Names mirror the intrinsics they hold.
+    fn call(
+        &mut self,
+        callee: &Expr,
+        args: &[ExprOrSpread],
+        optional: bool,
+        dst: Reg,
+    ) -> CResult<()> {
+        let is_eval = matches!(callee, Expr::Ident(n, _) if &**n == "eval");
+        let (f, this) = self.callee_and_this(callee)?;
+        if optional {
+            self.optional_check(f);
+        }
+        if args.iter().any(|a| a.spread) {
+            let arr = self.spread_args(args)?;
+            self.emit(Instr::CallSpread {
+                dst,
+                callee: f,
+                this,
+                arr,
+            });
+            return Ok(());
+        }
+        let base = self.args(args)?;
+        let argc = u16::try_from(args.len()).unwrap_or(u16::MAX);
+        if is_eval {
+            let scope = self.eval_scope_desc();
+            self.emit(Instr::CallEval {
+                dst,
+                callee: f,
+                args: base,
+                argc,
+                scope,
+            });
+        } else {
+            self.emit(Instr::Call {
+                dst,
+                callee: f,
+                this,
+                args: base,
+                argc,
+            });
+        }
+        Ok(())
+    }
+
+    fn eval_scope_desc(&mut self) -> u32 {
+        let f = self.fr();
+        let mut private_names = Vec::new();
+        for f in &self.fns {
+            for s in &f.scopes {
+                for k in s.bindings.keys() {
+                    if let Some(p) = k.strip_prefix('#') {
+                        private_names.push(Rc::from(p));
+                    }
+                }
+            }
+        }
+        let in_method = self
+            .fns
+            .iter()
+            .rev()
+            .find(|f| f.kind != crate::ast::FunctionKind::Arrow);
+        let kind = in_method.map(|f| f.kind);
+        let desc = crate::bytecode::ScopeDesc {
+            strict: f.strict,
+            new_target: self
+                .fns
+                .iter()
+                .skip(1)
+                .any(|f| f.kind != crate::ast::FunctionKind::Arrow && !f.is_eval),
+            super_property: matches!(
+                kind,
+                Some(
+                    crate::ast::FunctionKind::Method
+                        | crate::ast::FunctionKind::Getter
+                        | crate::ast::FunctionKind::Setter
+                        | crate::ast::FunctionKind::ClassConstructor
+                        | crate::ast::FunctionKind::DerivedConstructor
+                        | crate::ast::FunctionKind::ClassInitializer
+                )
+            ),
+            super_call: kind == Some(crate::ast::FunctionKind::DerivedConstructor),
+            class_field: kind == Some(crate::ast::FunctionKind::ClassInitializer),
+            this_in_env: true,
+            private_names,
+            in_function: self.fns.len() > 1,
+        };
+        self.konst(Const::Scope(Rc::new(desc)))
+    }
+
+    fn super_call(&mut self, args: &[ExprOrSpread], dst: Reg) -> CResult<()> {
+        let func = self.regs(2);
+        self.load_special(CALLEE, func);
+        self.load_special(NEW_TARGET, func + 1);
+        if args.iter().any(|a| a.spread) {
+            let arr = self.spread_args(args)?;
+            self.emit(Instr::SuperCallSpread { dst, func, arr });
+        } else {
+            let base = self.args(args)?;
+            self.emit(Instr::SuperCall {
+                dst,
+                func,
+                args: base,
+                argc: u16::try_from(args.len()).unwrap_or(u16::MAX),
+            });
+        }
+        // Bind `this` (a second super() call throws).
+        let t = self.reg();
+        self.load_this_raw(t);
+        self.emit(Instr::CheckThisUninit { src: t });
+        self.init_name(super::THIS, dst);
+        self.emit(Instr::InitFields { obj: dst, func });
+        Ok(())
+    }
+
+    fn load_this_raw(&mut self, dst: Reg) {
+        match self.resolve(super::THIS) {
+            Resolved::Local { reg, .. } => {
+                self.emit(Instr::Mov { dst, src: reg });
+            }
+            Resolved::Env { depth, slot, .. } => {
+                self.emit(Instr::GetEnv { dst, depth, slot });
+            }
+            _ => {
+                let n = self.atom(super::THIS);
+                self.emit(Instr::GetName { dst, name: n });
+            }
+        }
+    }
+
+    fn object_literal(&mut self, props: &[Prop], dst: Reg) -> CResult<()> {
+        let obj = self.reg();
+        self.emit(Instr::NewObject { dst: obj });
+        for p in props {
+            let pm = self.mark();
+            match p {
+                Prop::KeyValue(key, value) => {
+                    let k = self.reg();
+                    self.property_key(key, k)?;
+                    let v = self.reg();
+                    let static_name = key.static_name();
+                    if let Some(n) = &static_name {
+                        let n: Name = Rc::from(n.as_str());
+                        self.expr_named(value, v, Some(&n))?;
+                    } else if matches!(key, PropKey::Number(_) | PropKey::BigInt(_)) {
+                        self.expr(value, v)?;
+                    } else {
+                        self.expr(value, v)?;
+                        if value.is_anonymous_function() {
+                            self.emit(Instr::SetFunctionName {
+                                func: v,
+                                name: k,
+                                prefix: 0,
+                            });
+                        }
+                    }
+                    self.emit(Instr::DefineField {
+                        obj,
+                        key: k,
+                        src: v,
+                    });
+                }
+                Prop::Method(key, f) => {
+                    let k = self.reg();
+                    self.property_key(key, k)?;
+                    let kind = match f.kind {
+                        crate::ast::FunctionKind::Getter => 1,
+                        crate::ast::FunctionKind::Setter => 2,
+                        _ => 0,
+                    };
+                    let name = key.static_name().map(JsStr::from);
+                    let code = self.compile_function(f, name.clone())?;
+                    let c = self.konst(Const::Function(code));
+                    let v = self.reg();
+                    self.emit(Instr::NewClosure { dst: v, idx: c });
+                    self.emit(Instr::DefineMethod {
+                        obj,
+                        key: k,
+                        func: v,
+                        kind,
+                        enumerable: true,
+                    });
+                }
+                Prop::Spread(e) => {
+                    let v = self.reg();
+                    self.expr(e, v)?;
+                    self.emit(Instr::CopyDataProps {
+                        dst: obj,
+                        src: v,
+                        excluded: Reg::MAX,
+                    });
+                }
+                Prop::Proto(e) => {
+                    let v = self.reg();
+                    self.expr(e, v)?;
+                    self.emit(Instr::SetProtoLiteral { obj, src: v });
+                }
+            }
+            self.free_to(pm);
+        }
+        self.emit(Instr::Mov { dst, src: obj });
+        Ok(())
+    }
+
+    fn unary(&mut self, op: UnaryOp, arg: &Expr, dst: Reg) -> CResult<()> {
+        match op {
+            UnaryOp::Typeof => {
+                if let Expr::Ident(n, _) = arg.unparen() {
+                    match self.resolve_name(n) {
+                        Resolved::Global(a) => {
+                            self.emit(Instr::GetGlobalTypeof { dst, name: a });
+                        }
+                        Resolved::Dynamic(a) => {
+                            self.emit(Instr::GetNameTypeof { dst, name: a });
+                        }
+                        _ => self.load_name(n, dst),
+                    }
+                } else {
+                    self.expr(arg, dst)?;
+                }
+                self.emit(Instr::Un {
+                    op: UnOp::Typeof,
+                    dst,
+                    src: dst,
+                });
+            }
+            UnaryOp::Delete => self.delete(arg, dst)?,
+            UnaryOp::Void => {
+                let t = self.reg();
+                self.expr(arg, t)?;
+                self.emit(Instr::LoadUndef { dst });
+            }
+            UnaryOp::Not => {
+                let r = self.expr_any(arg)?;
+                self.emit(Instr::Un {
+                    op: UnOp::Not,
+                    dst,
+                    src: r,
+                });
+            }
+            UnaryOp::Minus => {
+                if let Expr::Number(n, _) = arg {
+                    self.load_number(-n, dst);
+                } else {
+                    let r = self.expr_any(arg)?;
+                    self.emit(Instr::Un {
+                        op: UnOp::Neg,
+                        dst,
+                        src: r,
+                    });
+                }
+            }
+            UnaryOp::Plus => {
+                let r = self.expr_any(arg)?;
+                self.emit(Instr::Un {
+                    op: UnOp::Plus,
+                    dst,
+                    src: r,
+                });
+            }
+            UnaryOp::BitNot => {
+                let r = self.expr_any(arg)?;
+                self.emit(Instr::Un {
+                    op: UnOp::BitNot,
+                    dst,
+                    src: r,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn delete(&mut self, arg: &Expr, dst: Reg) -> CResult<()> {
+        match arg.unparen() {
+            Expr::Member {
+                object,
+                prop,
+                optional,
+                ..
+            } => {
+                let o = self.reg();
+                self.expr(object, o)?;
+                if *optional {
+                    self.optional_check(o);
+                }
+                let k = self.reg();
+                match prop {
+                    MemberProp::Name(n) => {
+                        let c = self.str_const(JsStr::from(&**n));
+                        self.emit(Instr::LoadConst { dst: k, idx: c });
+                    }
+                    MemberProp::Computed(e) => self.expr(e, k)?,
+                    MemberProp::Private(_) => {}
+                }
+                self.emit(Instr::DeleteProp {
+                    dst,
+                    obj: o,
+                    key: k,
+                });
+            }
+            Expr::OptionalChain(inner, _) => {
+                self.chain_exits.push(Vec::new());
+                self.delete(inner, dst)?;
+                let exits = self.chain_exits.pop().unwrap_or_default();
+                if !exits.is_empty() {
+                    let j = self.jmp();
+                    for x in exits {
+                        self.patch_here(x);
+                    }
+                    self.emit(Instr::LoadBool { dst, value: true });
+                    self.patch_here(j);
+                }
+            }
+            Expr::SuperMember(prop, _) => {
+                let k = self.reg();
+                self.super_key(prop, k)?;
+                let t = self.reg();
+                self.load_this(t);
+                self.throw_error(
+                    crate::bytecode::ErrorKind::Reference,
+                    "cannot delete a super property",
+                );
+            }
+            Expr::Ident(n, _) => match self.resolve_name(n) {
+                Resolved::Global(a) | Resolved::Dynamic(a) => {
+                    self.emit(Instr::DeleteName { dst, name: a });
+                }
+                _ => {
+                    self.emit(Instr::LoadBool { dst, value: false });
+                }
+            },
+            e => {
+                let t = self.reg();
+                self.expr(e, t)?;
+                self.emit(Instr::LoadBool { dst, value: true });
+            }
+        }
+        Ok(())
+    }
+
+    fn member_ref(&mut self, e: &Expr) -> CResult<Option<MemberRef>> {
+        Ok(match e.unparen() {
+            Expr::Member { object, prop, .. } => {
+                let obj = self.reg();
+                self.expr(object, obj)?;
+                Some(match prop {
+                    MemberProp::Name(n) => {
+                        let name = self.atom(n);
+                        MemberRef::Named { obj, name }
+                    }
+                    MemberProp::Computed(k) => {
+                        let key = self.reg();
+                        self.expr(k, key)?;
+                        self.emit(Instr::Un {
+                            op: UnOp::ToPropertyKey,
+                            dst: key,
+                            src: key,
+                        });
+                        MemberRef::Keyed { obj, key }
+                    }
+                    MemberProp::Private(n) => {
+                        let name = self.reg();
+                        self.load_name(&format!("#{n}"), name);
+                        MemberRef::Private { obj, name }
+                    }
+                })
+            }
+            Expr::SuperMember(prop, _) => {
+                let base = self.regs(2);
+                self.load_special(HOME, base);
+                self.load_this(base + 1);
+                let key = self.reg();
+                self.super_key(prop, key)?;
+                Some(MemberRef::Super { base, key })
+            }
+            _ => None,
+        })
+    }
+
+    fn member_ref_get(&mut self, r: &MemberRef, dst: Reg) {
+        match *r {
+            MemberRef::Named { obj, name } => {
+                let ic = self.ic();
+                self.emit(Instr::GetProp { dst, obj, name, ic });
+            }
+            MemberRef::Keyed { obj, key } => {
+                self.emit(Instr::GetElem { dst, obj, key });
+            }
+            MemberRef::Private { obj, name } => {
+                self.emit(Instr::GetPrivate { dst, obj, name });
+            }
+            MemberRef::Super { base, key } => {
+                self.emit(Instr::GetSuper { dst, base, key });
+            }
+        }
+    }
+
+    fn member_ref_set(&mut self, r: &MemberRef, src: Reg) {
+        match *r {
+            MemberRef::Named { obj, name } => {
+                let ic = self.ic();
+                self.emit(Instr::SetProp { obj, name, src, ic });
+            }
+            MemberRef::Keyed { obj, key } => {
+                self.emit(Instr::SetElem { obj, key, src });
+            }
+            MemberRef::Private { obj, name } => {
+                self.emit(Instr::SetPrivate { obj, name, src });
+            }
+            MemberRef::Super { base, key } => {
+                self.emit(Instr::SetSuper { base, key, src });
+            }
+        }
+    }
+
+    fn update(&mut self, increment: bool, prefix: bool, target: &Expr, dst: Reg) -> CResult<()> {
+        let op = if increment { UnOp::Inc } else { UnOp::Dec };
+        if let Expr::Ident(n, _) = target.unparen() {
+            let old = self.reg();
+            self.load_name(n, old);
+            self.emit(Instr::Un {
+                op: UnOp::ToNumeric,
+                dst: old,
+                src: old,
+            });
+            let new = self.reg();
+            self.emit(Instr::Un {
+                op,
+                dst: new,
+                src: old,
+            });
+            self.store_name(n, new);
+            self.emit(Instr::Mov {
+                dst,
+                src: if prefix { new } else { old },
+            });
+            return Ok(());
+        }
+        let Some(r) = self.member_ref(target)? else {
+            return Ok(());
+        };
+        let old = self.reg();
+        self.member_ref_get(&r, old);
+        self.emit(Instr::Un {
+            op: UnOp::ToNumeric,
+            dst: old,
+            src: old,
+        });
+        let new = self.reg();
+        self.emit(Instr::Un {
+            op,
+            dst: new,
+            src: old,
+        });
+        self.member_ref_set(&r, new);
+        self.emit(Instr::Mov {
+            dst,
+            src: if prefix { new } else { old },
+        });
+        Ok(())
+    }
+
+    fn assign(&mut self, op: AssignOp, target: &Pattern, value: &Expr, dst: Reg) -> CResult<()> {
+        match op {
+            AssignOp::Assign => match target {
+                Pattern::Ident(n, _) => {
+                    // Unresolvable references in strict code must throw before evaluating the
+                    // right side only for `with`/dynamic lookups; global SetGlobal checks later.
+                    self.expr_named(value, dst, Some(n))?;
+                    self.store_name(n, dst);
+                }
+                Pattern::Expr(e) => {
+                    if let Some(r) = self.member_ref(e)? {
+                        self.expr(value, dst)?;
+                        self.member_ref_set(&r, dst);
+                    }
+                }
+                p => {
+                    self.expr(value, dst)?;
+                    self.bind_pattern(p, dst, BindMode::Assign)?;
+                }
+            },
+            AssignOp::Binary(b) => {
+                let target_expr = match target {
+                    Pattern::Ident(n, s) => Expr::Ident(n.clone(), *s),
+                    Pattern::Expr(e) => (**e).clone(),
+                    _ => return Ok(()),
+                };
+                if let Expr::Ident(n, _) = &target_expr {
+                    let cur = self.reg();
+                    self.load_name(n, cur);
+                    let v = self.reg();
+                    self.expr(value, v)?;
+                    self.emit(Instr::Bin {
+                        op: bin_op(b),
+                        dst,
+                        a: cur,
+                        b: v,
+                    });
+                    self.store_name(n, dst);
+                } else if let Some(r) = self.member_ref(&target_expr)? {
+                    let cur = self.reg();
+                    self.member_ref_get(&r, cur);
+                    let v = self.reg();
+                    self.expr(value, v)?;
+                    self.emit(Instr::Bin {
+                        op: bin_op(b),
+                        dst,
+                        a: cur,
+                        b: v,
+                    });
+                    self.member_ref_set(&r, dst);
+                }
+            }
+            AssignOp::Logical(l) => {
+                let target_expr = match target {
+                    Pattern::Ident(n, s) => Expr::Ident(n.clone(), *s),
+                    Pattern::Expr(e) => (**e).clone(),
+                    _ => return Ok(()),
+                };
+                let short = |c: &mut Self, r: Reg| match l {
+                    LogicalOp::And => c.emit(Instr::JmpFalse {
+                        cond: r,
+                        target: u32::MAX,
+                    }),
+                    LogicalOp::Or => c.emit(Instr::JmpTrue {
+                        cond: r,
+                        target: u32::MAX,
+                    }),
+                    LogicalOp::Nullish => c.emit(Instr::JmpNotNullish {
+                        src: r,
+                        target: u32::MAX,
+                    }),
+                };
+                if let Expr::Ident(n, _) = &target_expr {
+                    self.load_name(n, dst);
+                    let j = short(self, dst);
+                    self.expr_named(value, dst, Some(n))?;
+                    self.store_name(n, dst);
+                    self.patch_here(j);
+                } else if let Some(r) = self.member_ref(&target_expr)? {
+                    self.member_ref_get(&r, dst);
+                    let j = short(self, dst);
+                    self.expr(value, dst)?;
+                    self.member_ref_set(&r, dst);
+                    self.patch_here(j);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Emits a yield of `v`, leaving the sent value in `dst`; handles `return` resumption.
+    fn yield_value(&mut self, v: Reg, dst: Reg, raw: bool) {
+        let r = self.regs(2);
+        if self.fr().is_async {
+            // Async generators await the operand before yielding.
+            self.emit(Instr::Await { dst: v, src: v });
+        }
+        if raw {
+            self.emit(Instr::YieldRaw { dst: r, src: v });
+        } else {
+            self.emit(Instr::Yield { dst: r, src: v });
+        }
+        let j = self.emit(Instr::ResumeDispatch {
+            mode: r + 1,
+            value: r,
+            ret_target: u32::MAX,
+        });
+        let skip = self.jmp();
+        self.patch_here(j);
+        // `return` resumption: async generators await the value first.
+        if self.fr().is_async {
+            self.emit(Instr::Await { dst: r, src: r });
+        }
+        self.compile_jump(super::Route::Return, Some(r));
+        self.patch_here(skip);
+        self.emit(Instr::Mov { dst, src: r });
+    }
+
+    #[allow(clippy::too_many_lines)] // The `yield*` protocol has many steps.
+    fn yield_star(&mut self, arg: Option<&Expr>, dst: Reg) -> CResult<()> {
+        let is_async = self.fr().is_async;
+        let obj = self.reg();
+        if let Some(a) = arg {
+            self.expr(a, obj)?;
+        }
+        let iter = self.regs(2);
+        self.emit(Instr::GetIterator {
+            dst: iter,
+            obj,
+            is_async,
+        });
+        let received = self.regs(2); // value, mode
+        self.emit(Instr::LoadUndef { dst: received });
+        self.emit(Instr::LoadInt {
+            dst: received + 1,
+            value: 0,
+        });
+        let res = self.reg();
+        let done = self.reg();
+        let value = self.reg();
+        let k = self.reg();
+        let top = self.here();
+        // Dispatch on the resume mode.
+        self.emit(Instr::LoadInt { dst: k, value: 1 });
+        let to_throw = self.emit(Instr::JmpStrictEq {
+            a: received + 1,
+            b: k,
+            target: u32::MAX,
+        });
+        self.emit(Instr::LoadInt { dst: k, value: 2 });
+        let to_return = self.emit(Instr::JmpStrictEq {
+            a: received + 1,
+            b: k,
+            target: u32::MAX,
+        });
+        // next
+        self.emit(Instr::IterCall {
+            dst: res,
+            iter,
+            mode: 0,
+            value: received,
+            missing: u32::MAX,
+        });
+        let after_call = self.jmp();
+        // throw
+        self.patch_here(to_throw);
+        let throw_missing = self.emit(Instr::IterCall {
+            dst: res,
+            iter,
+            mode: 1,
+            value: received,
+            missing: u32::MAX,
+        });
+        let after_throw = self.jmp();
+        self.patch_here(throw_missing);
+        // No `throw` method: close the iterator and throw a TypeError.
+        if is_async {
+            self.async_close_for_delegate(iter);
+        } else {
+            self.emit(Instr::IterClose { iter });
+        }
+        self.throw_error(
+            crate::bytecode::ErrorKind::Type,
+            "iterator does not have a throw method",
+        );
+        // return
+        self.patch_here(to_return);
+        let return_missing = self.emit(Instr::IterCall {
+            dst: res,
+            iter,
+            mode: 2,
+            value: received,
+            missing: u32::MAX,
+        });
+        if is_async {
+            self.emit(Instr::Await { dst: res, src: res });
+        }
+        self.emit(Instr::IterResult {
+            done,
+            value,
+            result: res,
+        });
+        let not_done = self.emit(Instr::JmpFalse {
+            cond: done,
+            target: u32::MAX,
+        });
+        self.compile_jump(super::Route::Return, Some(value));
+        self.patch_here(return_missing);
+        if is_async {
+            self.emit(Instr::Await {
+                dst: received,
+                src: received,
+            });
+        }
+        self.compile_jump(super::Route::Return, Some(received));
+        // Common path after next / throw.
+        self.patch_here(after_call);
+        self.patch_here(after_throw);
+        if is_async {
+            self.emit(Instr::Await { dst: res, src: res });
+        }
+        self.emit(Instr::IterResult {
+            done,
+            value,
+            result: res,
+        });
+        let finished = self.emit(Instr::JmpTrue {
+            cond: done,
+            target: u32::MAX,
+        });
+        self.patch_here(not_done);
+        // Yield the inner result.
+        if is_async {
+            // Async generators yield the value (already awaited by the iterator protocol).
+            self.emit(Instr::Yield {
+                dst: received,
+                src: value,
+            });
+        } else {
+            self.emit(Instr::YieldRaw {
+                dst: received,
+                src: res,
+            });
+        }
+        self.emit(Instr::Jmp { target: top });
+        self.patch_here(finished);
+        self.emit(Instr::Mov { dst, src: value });
+        Ok(())
+    }
+
+    fn async_close_for_delegate(&mut self, iter: Reg) {
+        let r = self.reg();
+        let u = self.reg();
+        self.emit(Instr::LoadUndef { dst: u });
+        let missing = self.emit(Instr::IterCall {
+            dst: r,
+            iter,
+            mode: 2,
+            value: u,
+            missing: u32::MAX,
+        });
+        self.emit(Instr::Await { dst: r, src: r });
+        self.patch_here(missing);
+    }
+}

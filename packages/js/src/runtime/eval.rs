@@ -1,0 +1,344 @@
+//! Script, eval and dynamic function entry points, and the test262 host hooks.
+
+use std::rc::Rc;
+
+use super::{Frame, JsError, Ret, Runtime};
+use crate::atoms::names;
+use crate::bytecode::{FunctionCode, ScopeDesc};
+use crate::compiler::{Compiler, EvalEnv};
+use crate::parser::{ParseOptions, parse, parse_with_private_names};
+use crate::string::JsStr;
+use crate::value::{Gc, JsResult, Throw, Value};
+
+/// The flavor of function created by a `Function`-like constructor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DynamicKind {
+    /// `Function`
+    Normal,
+    /// `GeneratorFunction`
+    Generator,
+    /// `AsyncFunction`
+    Async,
+    /// `AsyncGeneratorFunction`
+    AsyncGenerator,
+}
+
+impl Runtime {
+    fn compile_script(
+        &mut self,
+        source: &str,
+        name: &str,
+    ) -> Result<Rc<FunctionCode>, crate::lexer::SyntaxError> {
+        let program = parse(source, ParseOptions::default())?;
+        let mut c = Compiler::new(&mut self.atoms, Rc::from(source), Rc::from(name));
+        c.compile_program(&program)
+    }
+
+    fn push_code_frame(
+        &mut self,
+        code: Rc<FunctionCode>,
+        env: Option<Gc>,
+        this: Value,
+        ret: Ret,
+    ) -> JsResult<()> {
+        if self.frames.len() >= self.max_call_depth {
+            return self.range_error("Maximum call stack size exceeded");
+        }
+        let base = self.stack.len();
+        self.stack
+            .resize(base + code.num_regs as usize, Value::Undefined);
+        self.frames.push(Frame {
+            code,
+            pc: 0,
+            base,
+            env,
+            env_depth: 0,
+            this,
+            callee: None,
+            new_target: Value::Undefined,
+            args: Vec::new(),
+            ret,
+            coroutine: None,
+            async_promise: None,
+            construct: false,
+        });
+        Ok(())
+    }
+
+    /// Runs a classic script and returns its completion value.
+    ///
+    /// # Errors
+    ///
+    /// * The script has a syntax error, throws, or exceeds a limit.
+    pub fn eval_script(&mut self, source: &str, name: &str) -> Result<Value, JsError> {
+        self.enter_host_call();
+        let code = self.compile_script(source, name).map_err(JsError::Syntax)?;
+        let this = Value::Object(self.intrinsics.global);
+        let r = self
+            .push_code_frame(code, None, this, Ret::Native)
+            .and_then(|()| self.run(None));
+        match r {
+            Ok(v) => {
+                self.scratch.push(v.clone());
+                Ok(v)
+            }
+            Err(t) => Err(self.js_error_from(t)),
+        }
+    }
+
+    /// Calls a function from the host.
+    ///
+    /// # Errors
+    ///
+    /// * The function throws or a limit is exceeded.
+    pub fn call_function(
+        &mut self,
+        f: &Value,
+        this: &Value,
+        args: &[Value],
+    ) -> Result<Value, JsError> {
+        self.enter_host_call();
+        self.scratch.push(f.clone());
+        self.scratch.push(this.clone());
+        self.scratch.extend(args.iter().cloned());
+        match self.call(f, this, args) {
+            Ok(v) => {
+                self.scratch.push(v.clone());
+                Ok(v)
+            }
+            Err(t) => Err(self.js_error_from(t)),
+        }
+    }
+
+    /// Drains the job queue (promise reactions and host callbacks).
+    ///
+    /// # Errors
+    ///
+    /// * A step or heap limit is exceeded.
+    pub fn run_jobs(&mut self) -> Result<(), JsError> {
+        self.run_jobs_raw().map_err(|t| self.js_error_from(t))
+    }
+
+    /// Exceptions thrown by jobs since the last call.
+    pub fn take_job_errors(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.job_errors)
+    }
+
+    /// Queues a host callback job.
+    pub fn enqueue_callback(&mut self, f: Value, args: Vec<Value>) {
+        self.enqueue_job(super::Job::Callback(f, args));
+    }
+
+    /// `PerformEval` for indirect eval.
+    pub(crate) fn indirect_eval(&mut self, s: &JsStr) -> JsResult<Value> {
+        let src = s.to_rust_string();
+        let program = match parse(&src, ParseOptions::default()) {
+            Ok(p) => p,
+            Err(e) => return self.syntax_error(&e.message),
+        };
+        let mut c = Compiler::new(&mut self.atoms, Rc::from(src.as_str()), Rc::from("eval"));
+        let code = match c.compile_eval(&program, &[], false, false) {
+            Ok(c) => c,
+            Err(e) => return self.syntax_error(&e.message),
+        };
+        let this = Value::Object(self.intrinsics.global);
+        self.push_code_frame(code, None, this, Ret::Native)?;
+        self.run(None)
+    }
+
+    /// Direct eval: compiles against the caller's scope and pushes a frame returning into the
+    /// caller's register `dst`. Returns whether a frame was pushed.
+    #[allow(clippy::similar_names)] // Names mirror the intrinsics they hold.
+    pub(crate) fn push_direct_eval(
+        &mut self,
+        s: &JsStr,
+        desc: &ScopeDesc,
+        dst: u16,
+    ) -> JsResult<bool> {
+        let src = s.to_rust_string();
+        let caller = self.frames.last().expect("frame");
+        let options = ParseOptions {
+            strict: desc.strict,
+            allow_new_target: desc.new_target,
+            allow_super_property: desc.super_property,
+            allow_super_call: desc.super_call,
+            in_class_field: desc.class_field,
+            private_names_visible: !desc.private_names.is_empty(),
+            ..ParseOptions::default()
+        };
+        let program = match parse_with_private_names(&src, options, &desc.private_names) {
+            Ok(p) => p,
+            Err(e) => return self.syntax_error(&e.message),
+        };
+        // Describe the caller's environment chain for name resolution.
+        let mut outer = Vec::new();
+        let mut env = caller.env;
+        while let Some(e) = env {
+            let en = self.heap.env(e);
+            outer.push(EvalEnv {
+                names: en.names.clone().unwrap_or_else(|| Rc::from(Vec::new())),
+                is_with: en.with_object.is_some(),
+            });
+            env = en.parent;
+        }
+        let (env, this, callee, new_target) = (
+            caller.env,
+            caller.this.clone(),
+            caller.callee,
+            caller.new_target.clone(),
+        );
+        let mut c = Compiler::new(&mut self.atoms, Rc::from(src.as_str()), Rc::from("eval"));
+        let code = match c.compile_eval(&program, &outer, true, desc.this_in_env) {
+            Ok(c) => c,
+            Err(e) => return self.syntax_error(&e.message),
+        };
+        if self.frames.len() >= self.max_call_depth {
+            return self.range_error("Maximum call stack size exceeded");
+        }
+        let base = self.stack.len();
+        self.stack
+            .resize(base + code.num_regs as usize, Value::Undefined);
+        self.frames.push(Frame {
+            code,
+            pc: 0,
+            base,
+            env,
+            env_depth: 0,
+            this,
+            callee,
+            new_target,
+            args: Vec::new(),
+            ret: Ret::Reg(dst),
+            coroutine: None,
+            async_promise: None,
+            construct: false,
+        });
+        Ok(true)
+    }
+
+    /// `CreateDynamicFunction`.
+    pub(crate) fn create_dynamic_function(
+        &mut self,
+        args: &[Value],
+        nt: Option<&Value>,
+        kind: DynamicKind,
+    ) -> JsResult<Value> {
+        let (prefix, default_proto) = match kind {
+            DynamicKind::Normal => ("function", self.intrinsics.function_prototype),
+            DynamicKind::Generator => ("function*", self.intrinsics.generator_function_prototype),
+            DynamicKind::Async => ("async function", self.intrinsics.async_function_prototype),
+            DynamicKind::AsyncGenerator => (
+                "async function*",
+                self.intrinsics.async_generator_function_prototype,
+            ),
+        };
+        let mut params = Vec::new();
+        let body = if args.is_empty() {
+            JsStr::empty()
+        } else {
+            for a in &args[..args.len() - 1] {
+                params.push(self.to_string(a)?.to_rust_string());
+            }
+            self.to_string(&args[args.len() - 1])?
+        };
+        let p = params.join(",");
+        let body = body.to_rust_string();
+        let source = format!("{prefix} anonymous({p}\n) {{\n{body}\n}}");
+        // Parameters and body must each parse on their own.
+        let generator = matches!(kind, DynamicKind::Generator | DynamicKind::AsyncGenerator);
+        let is_async = matches!(kind, DynamicKind::Async | DynamicKind::AsyncGenerator);
+        let check_params = format!("({prefix} anonymous({p}\n) {{}})");
+        let ok_params =
+            parse(&check_params, ParseOptions::default()).is_ok_and(|prog| prog.body.len() == 1);
+        let body_ok = parse(
+            &body,
+            ParseOptions {
+                function_body: true,
+                generator,
+                is_async,
+                ..ParseOptions::default()
+            },
+        );
+        if !ok_params {
+            return self.syntax_error("invalid function parameters");
+        }
+        if let Err(e) = body_ok {
+            return self.syntax_error(&e.message);
+        }
+        let wrapped = format!("({source})");
+        let program = match parse(&wrapped, ParseOptions::default()) {
+            Ok(p) => p,
+            Err(e) => return self.syntax_error(&e.message),
+        };
+        let func = match program.body.first() {
+            Some(crate::ast::Stmt::Expr(e, _)) => match e.unparen() {
+                crate::ast::Expr::Function(f) => f.clone(),
+                _ => return self.syntax_error("invalid function source"),
+            },
+            _ => return self.syntax_error("invalid function source"),
+        };
+        let mut c = Compiler::new(
+            &mut self.atoms,
+            Rc::from(wrapped.as_str()),
+            Rc::from("anonymous"),
+        );
+        let code = match c.compile_function(&func, Some(JsStr::from("anonymous"))) {
+            Ok(c) => c,
+            Err(e) => return self.syntax_error(&e.message),
+        };
+        let nt = nt
+            .cloned()
+            .or_else(|| self.current_callee().map(Value::Object));
+        let proto = self.proto_from_ctor(nt.as_ref(), default_proto)?;
+        let f = self.make_closure(code, None, None);
+        self.heap.obj_mut(f).proto = Some(proto);
+        Ok(Value::Object(f))
+    }
+
+    /// The function object of the currently running native function.
+    pub(crate) const fn current_callee(&self) -> Option<Gc> {
+        self.current_native
+    }
+
+    /// A `URIError` completion.
+    pub(crate) fn uri_error<T>(&mut self, msg: &str) -> JsResult<T> {
+        let p = self.intrinsics.uri_error_prototype;
+        Err(Throw::Value(self.make_error(p, msg)))
+    }
+
+    /// Installs `print` and `$262` for the test262 harness.
+    pub fn install_test262_host(&mut self) {
+        let g = self.intrinsics.global;
+        self.define_function(g, "print", 1, |rt, _, args| {
+            let parts: Vec<String> = args.iter().map(|a| rt.display_value(a)).collect();
+            rt.print_output.push(parts.join(" "));
+            Ok(Value::Undefined)
+        });
+        let host = self.new_object();
+        self.define_function(host, "evalScript", 1, |rt, _, args| {
+            let s = rt.to_string(&args.first().cloned().unwrap_or_default())?;
+            let src = s.to_rust_string();
+            let code = match rt.compile_script(&src, "evalScript") {
+                Ok(c) => c,
+                Err(e) => return rt.syntax_error(&e.message),
+            };
+            let this = Value::Object(rt.intrinsics.global);
+            rt.push_code_frame(code, None, this, Ret::Native)?;
+            rt.run(None)
+        });
+        self.define_function(host, "gc", 0, |rt, _, _| {
+            rt.gc();
+            Ok(Value::Undefined)
+        });
+        self.define_function(host, "detachArrayBuffer", 1, |rt, _, _| {
+            rt.type_error("detachArrayBuffer is not supported")
+        });
+        let gk = self.atoms.key_str("global");
+        self.define_value(host, gk, Value::Object(g), crate::shape::WEC);
+        let agent = self.new_object();
+        let ak = self.atoms.key_str("agent");
+        self.define_value(host, ak, Value::Object(agent), crate::shape::WEC);
+        self.set_global("$262", Value::Object(host));
+        let _ = names::LENGTH;
+    }
+}

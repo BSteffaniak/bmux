@@ -1,0 +1,519 @@
+//! The garbage-collected heap: a mark-sweep arena of objects and environments.
+//!
+//! Handles ([`Gc`]) are indices into the arena. Collection is precise: the runtime supplies
+//! every root (VM registers, frames, intrinsics, job queue, host handles) and the heap traces
+//! from them. Collection only runs at safe points chosen by the runtime, never inside an
+//! allocation, so native code may hold handles in locals between safe points. The design
+//! leaves room for incremental marking (the worklist is explicit) and generations (cells
+//! could be segregated by age).
+
+use std::rc::Rc;
+
+use crate::object::{
+    Elements, GeneratorData, MapData, Object, ObjectKind, PrivateElement, PromiseState, Props,
+    ReactionHandler, Slot,
+};
+use crate::value::{Atom, Gc, Value};
+
+/// A declarative or object environment record.
+#[derive(Debug, Clone)]
+pub struct Env {
+    /// Binding values (`Value::Empty` while in the TDZ).
+    pub slots: Vec<Value>,
+    /// The enclosing environment.
+    pub parent: Option<Gc>,
+    /// Binding names for dynamic lookup (eval, `with`), when recorded.
+    pub names: Option<Rc<[Atom]>>,
+    /// A `with` statement's object.
+    pub with_object: Option<Gc>,
+    /// Variables added by sloppy direct `eval` at function level.
+    pub extra_vars: Option<Gc>,
+    /// Slot flags (bit 0 const, bit 1 lexical), for dynamic assignment checks.
+    pub consts: Option<Rc<[u8]>>,
+    /// This environment is a function's (or eval's) variable scope.
+    pub var_scope: bool,
+    /// For a module environment: the module index.
+    pub module: Option<u32>,
+}
+
+enum Cell {
+    Free,
+    Object(Object),
+    Env(Env),
+}
+
+/// The heap.
+pub struct Heap {
+    cells: Vec<Cell>,
+    marks: Vec<bool>,
+    free: Vec<u32>,
+    worklist: Vec<Gc>,
+    /// Estimated live bytes after the last collection plus allocations since.
+    pub bytes: usize,
+    /// Allocations since the last collection (bytes).
+    pub allocated_since_gc: usize,
+    /// Collect when `allocated_since_gc` exceeds this.
+    pub gc_threshold: usize,
+    /// Collections performed.
+    pub collections: u64,
+}
+
+impl Default for Heap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+const OBJECT_BASE: usize = 160;
+const ENV_BASE: usize = 96;
+
+fn object_size(o: &Object) -> usize {
+    let props = match &o.props {
+        Props::Shaped { slots, .. } => slots.len() * 24,
+        Props::Dict(_) => 256,
+    };
+    let elems = match &o.elements {
+        Elements::Dense(v) => v.len() * 16,
+        Elements::Sparse(m) => m.len() * 64,
+    };
+    let kind = match &o.kind {
+        ObjectKind::Map(m)
+        | ObjectKind::Set(m)
+        | ObjectKind::WeakMap(m)
+        | ObjectKind::WeakSet(m) => m.entries.len() * 64,
+        ObjectKind::Generator(g) => g.frame.as_ref().map_or(0, |f| f.regs.len() * 16 + 128),
+        ObjectKind::ArrayBuffer(b) => b.len(),
+        _ => 0,
+    };
+    OBJECT_BASE + props + elems + kind
+}
+
+impl Heap {
+    /// Creates an empty heap.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            cells: Vec::new(),
+            marks: Vec::new(),
+            free: Vec::new(),
+            worklist: Vec::new(),
+            bytes: 0,
+            allocated_since_gc: 0,
+            gc_threshold: 8 * 1024 * 1024,
+            collections: 0,
+        }
+    }
+
+    fn alloc_cell(&mut self, cell: Cell, size: usize) -> Gc {
+        self.bytes += size;
+        self.allocated_since_gc += size;
+        if let Some(i) = self.free.pop() {
+            self.cells[i as usize] = cell;
+            return Gc(i);
+        }
+        let i = u32::try_from(self.cells.len()).unwrap_or(u32::MAX);
+        self.cells.push(cell);
+        self.marks.push(false);
+        Gc(i)
+    }
+
+    /// Allocates an object.
+    pub fn alloc(&mut self, o: Object) -> Gc {
+        let size = object_size(&o);
+        self.alloc_cell(Cell::Object(o), size)
+    }
+
+    /// Allocates an environment.
+    pub fn alloc_env(&mut self, e: Env) -> Gc {
+        let size = ENV_BASE + e.slots.len() * 16;
+        self.alloc_cell(Cell::Env(e), size)
+    }
+
+    /// Accounts for growth of an existing cell (for example a large array).
+    pub const fn note_growth(&mut self, bytes: usize) {
+        self.bytes += bytes;
+        self.allocated_since_gc += bytes;
+    }
+
+    /// Borrows an object.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `g` is not a live object (an engine bug).
+    #[must_use]
+    pub fn obj(&self, g: Gc) -> &Object {
+        match &self.cells[g.0 as usize] {
+            Cell::Object(o) => o,
+            _ => panic!("handle {} is not an object", g.0),
+        }
+    }
+
+    /// Mutably borrows an object.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `g` is not a live object (an engine bug).
+    pub fn obj_mut(&mut self, g: Gc) -> &mut Object {
+        match &mut self.cells[g.0 as usize] {
+            Cell::Object(o) => o,
+            _ => panic!("handle {} is not an object", g.0),
+        }
+    }
+
+    /// Borrows an environment.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `g` is not a live environment (an engine bug).
+    #[must_use]
+    pub fn env(&self, g: Gc) -> &Env {
+        match &self.cells[g.0 as usize] {
+            Cell::Env(e) => e,
+            _ => panic!("handle {} is not an environment", g.0),
+        }
+    }
+
+    /// Mutably borrows an environment.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `g` is not a live environment (an engine bug).
+    pub fn env_mut(&mut self, g: Gc) -> &mut Env {
+        match &mut self.cells[g.0 as usize] {
+            Cell::Env(e) => e,
+            _ => panic!("handle {} is not an environment", g.0),
+        }
+    }
+
+    /// Whether `g` is a live object cell.
+    #[must_use]
+    pub fn is_object(&self, g: Gc) -> bool {
+        matches!(self.cells.get(g.0 as usize), Some(Cell::Object(_)))
+    }
+
+    /// Number of live cells.
+    #[must_use]
+    pub const fn live_cells(&self) -> usize {
+        self.cells.len() - self.free.len()
+    }
+
+    // ----- marking -----
+
+    /// Marks a handle as reachable.
+    pub fn mark(&mut self, g: Gc) {
+        let i = g.0 as usize;
+        if i < self.marks.len() && !self.marks[i] {
+            self.marks[i] = true;
+            self.worklist.push(g);
+        }
+    }
+
+    /// Marks a value's referent.
+    pub fn mark_value(&mut self, v: &Value) {
+        if let Value::Object(g) = v {
+            self.mark(*g);
+        }
+    }
+
+    fn is_marked(&self, g: Gc) -> bool {
+        self.marks.get(g.0 as usize).copied().unwrap_or(false)
+    }
+
+    fn trace_slot(refs: &mut Vec<Gc>, s: &Slot) {
+        match s {
+            Slot::Data(Value::Object(g)) => refs.push(*g),
+            Slot::Data(_) => {}
+            Slot::Accessor { get, set } => {
+                refs.extend(get.iter().copied());
+                refs.extend(set.iter().copied());
+            }
+        }
+    }
+
+    fn push_value(refs: &mut Vec<Gc>, v: &Value) {
+        if let Value::Object(g) = v {
+            refs.push(*g);
+        }
+    }
+
+    fn trace_generator(refs: &mut Vec<Gc>, g: &GeneratorData) {
+        if let Some(f) = &g.frame {
+            for v in &f.regs {
+                Self::push_value(refs, v);
+            }
+            refs.extend(f.env.iter().copied());
+            Self::push_value(refs, &f.this);
+            refs.extend(f.callee.iter().copied());
+            Self::push_value(refs, &f.new_target);
+            for v in &f.args {
+                Self::push_value(refs, v);
+            }
+        }
+        refs.extend(g.promise.iter().copied());
+        for r in &g.queue {
+            Self::push_value(refs, &r.value);
+            refs.push(r.promise);
+        }
+    }
+
+    fn trace_map(refs: &mut Vec<Gc>, m: &MapData) {
+        for (k, v) in m.entries.iter().flatten() {
+            Self::push_value(refs, k);
+            Self::push_value(refs, v);
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // One arm per object kind.
+    fn children(&self, g: Gc, refs: &mut Vec<Gc>) {
+        match &self.cells[g.0 as usize] {
+            Cell::Free => {}
+            Cell::Env(e) => {
+                for v in &e.slots {
+                    Self::push_value(refs, v);
+                }
+                refs.extend(e.parent.iter().copied());
+                refs.extend(e.with_object.iter().copied());
+                refs.extend(e.extra_vars.iter().copied());
+            }
+            Cell::Object(o) => {
+                refs.extend(o.proto.iter().copied());
+                match &o.props {
+                    Props::Shaped { slots, .. } => {
+                        for s in slots {
+                            Self::trace_slot(refs, s);
+                        }
+                    }
+                    Props::Dict(d) => {
+                        let _ = d;
+                        for s in dict_slots(&o.props) {
+                            Self::trace_slot(refs, s);
+                        }
+                    }
+                }
+                match &o.elements {
+                    Elements::Dense(v) => {
+                        for e in v.iter().flatten() {
+                            Self::push_value(refs, e);
+                        }
+                    }
+                    Elements::Sparse(m) => {
+                        for (s, _) in m.values() {
+                            Self::trace_slot(refs, s);
+                        }
+                    }
+                }
+                for (_, p) in &o.private {
+                    match p {
+                        PrivateElement::Field(v) => Self::push_value(refs, v),
+                        PrivateElement::Method(m) => refs.push(*m),
+                        PrivateElement::Accessor { get, set } => {
+                            refs.extend(get.iter().copied());
+                            refs.extend(set.iter().copied());
+                        }
+                    }
+                }
+                match &o.kind {
+                    ObjectKind::Function(c) => {
+                        refs.extend(c.env.iter().copied());
+                        refs.extend(c.home.iter().copied());
+                        for fr in &c.fields {
+                            Self::push_value(refs, &fr.key);
+                            refs.extend(fr.init.iter().copied());
+                        }
+                        for (_, p) in &c.private_methods {
+                            match p {
+                                PrivateElement::Field(v) => Self::push_value(refs, v),
+                                PrivateElement::Method(m) => refs.push(*m),
+                                PrivateElement::Accessor { get, set } => {
+                                    refs.extend(get.iter().copied());
+                                    refs.extend(set.iter().copied());
+                                }
+                            }
+                        }
+                    }
+                    ObjectKind::Native(n) => {
+                        for v in &n.data {
+                            Self::push_value(refs, v);
+                        }
+                    }
+                    ObjectKind::Bound(b) => {
+                        refs.push(b.target);
+                        Self::push_value(refs, &b.this);
+                        for v in &b.args {
+                            Self::push_value(refs, v);
+                        }
+                    }
+                    ObjectKind::Map(m) | ObjectKind::Set(m) => Self::trace_map(refs, m),
+                    ObjectKind::Promise(p) => {
+                        if let PromiseState::Pending { fulfill, reject } = &p.state {
+                            for r in fulfill.iter().chain(reject) {
+                                if let Some((a, b, c)) = &r.capability {
+                                    Self::push_value(refs, a);
+                                    Self::push_value(refs, b);
+                                    Self::push_value(refs, c);
+                                }
+                                match &r.handler {
+                                    ReactionHandler::Callable(Some(v)) => Self::push_value(refs, v),
+                                    ReactionHandler::Callable(None) => {}
+                                    ReactionHandler::Resume { coroutine, .. } => {
+                                        refs.push(*coroutine);
+                                    }
+                                }
+                            }
+                        } else if let PromiseState::Fulfilled(v) | PromiseState::Rejected(v) =
+                            &p.state
+                        {
+                            Self::push_value(refs, v);
+                        }
+                    }
+                    ObjectKind::Proxy(p) => {
+                        refs.extend(p.target.iter().copied());
+                        refs.extend(p.handler.iter().copied());
+                    }
+                    ObjectKind::Generator(gd) => Self::trace_generator(refs, gd),
+                    ObjectKind::Arguments { env, .. } => refs.extend(env.iter().copied()),
+                    ObjectKind::ArrayIterator { target, .. } => {
+                        if let Some(t) = target {
+                            Self::push_value(refs, t);
+                        }
+                    }
+                    ObjectKind::MapIterator { target, .. } => refs.extend(target.iter().copied()),
+                    ObjectKind::RegExpStringIterator { regexp, .. } => {
+                        Self::push_value(refs, regexp);
+                    }
+                    ObjectKind::AsyncFromSyncIterator { iterator, next } => {
+                        Self::push_value(refs, iterator);
+                        Self::push_value(refs, next);
+                    }
+                    ObjectKind::ForIn(f) => {
+                        refs.extend(f.object.iter().copied());
+                    }
+                    ObjectKind::Namespace(ns) => {
+                        refs.extend(ns.env.iter().copied());
+                        for (_, v) in &ns.bindings {
+                            if let crate::module::NsBinding::Value(v) = v {
+                                Self::push_value(refs, v);
+                            }
+                        }
+                    }
+                    // Weak collections are traced as ephemerons in `finish_collection`.
+                    ObjectKind::WeakMap(_)
+                    | ObjectKind::WeakSet(_)
+                    | ObjectKind::Ordinary
+                    | ObjectKind::Array { .. }
+                    | ObjectKind::Error
+                    | ObjectKind::Boolean(_)
+                    | ObjectKind::Number(_)
+                    | ObjectKind::String(_)
+                    | ObjectKind::Symbol(_)
+                    | ObjectKind::BigInt(_)
+                    | ObjectKind::Date(_)
+                    | ObjectKind::RegExp(_)
+                    | ObjectKind::StringIterator { .. }
+                    | ObjectKind::ArrayBuffer(_) => {}
+                }
+            }
+        }
+    }
+
+    /// Processes the mark worklist.
+    pub fn trace(&mut self) {
+        let mut refs = Vec::new();
+        while let Some(g) = self.worklist.pop() {
+            refs.clear();
+            self.children(g, &mut refs);
+            for r in std::mem::take(&mut refs) {
+                self.mark(r);
+            }
+        }
+    }
+
+    /// Finishes a collection after all roots were marked: ephemerons, weak clearing and sweep.
+    /// Returns the number of freed cells.
+    pub fn finish_collection(&mut self) -> usize {
+        self.trace();
+        // Ephemeron fixpoint for WeakMap: a value is live if its map and key are live.
+        loop {
+            let mut newly = Vec::new();
+            for (i, c) in self.cells.iter().enumerate() {
+                if !self.marks[i] {
+                    continue;
+                }
+                if let Cell::Object(Object {
+                    kind: ObjectKind::WeakMap(m),
+                    ..
+                }) = c
+                {
+                    for (k, v) in m.entries.iter().flatten() {
+                        if let (Value::Object(kg), Value::Object(vg)) = (k, v)
+                            && self.is_marked(*kg)
+                            && !self.is_marked(*vg)
+                        {
+                            newly.push(*vg);
+                        }
+                    }
+                }
+            }
+            if newly.is_empty() {
+                break;
+            }
+            for g in newly {
+                self.mark(g);
+            }
+            self.trace();
+        }
+        // Clear dead weak entries.
+        let marks = std::mem::take(&mut self.marks);
+        for (i, c) in self.cells.iter_mut().enumerate() {
+            if !marks[i] {
+                continue;
+            }
+            if let Cell::Object(Object {
+                kind: ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m),
+                ..
+            }) = c
+            {
+                let dead: Vec<Value> = m
+                    .entries
+                    .iter()
+                    .flatten()
+                    .filter(|(k, _)| matches!(k, Value::Object(g) if !marks[g.0 as usize]))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for k in dead {
+                    m.delete(&k);
+                }
+            }
+        }
+        self.marks = marks;
+        // Sweep.
+        let mut freed = 0;
+        let mut live_bytes = 0;
+        for i in 0..self.cells.len() {
+            if self.marks[i] {
+                self.marks[i] = false;
+                live_bytes += match &self.cells[i] {
+                    Cell::Object(o) => object_size(o),
+                    Cell::Env(e) => ENV_BASE + e.slots.len() * 16,
+                    Cell::Free => 0,
+                };
+            } else if !matches!(self.cells[i], Cell::Free) {
+                self.cells[i] = Cell::Free;
+                self.free.push(u32::try_from(i).unwrap_or(u32::MAX));
+                freed += 1;
+            }
+        }
+        self.bytes = live_bytes;
+        self.allocated_since_gc = 0;
+        self.gc_threshold = (live_bytes * 2).max(8 * 1024 * 1024);
+        self.collections += 1;
+        freed
+    }
+}
+
+fn dict_slots(p: &Props) -> Vec<&Slot> {
+    match p {
+        Props::Dict(d) => d.slots(),
+        Props::Shaped { slots, .. } => slots.iter().collect(),
+    }
+}

@@ -1,0 +1,781 @@
+//! Calls, construction, generators, async functions and the job queue.
+
+use std::rc::Rc;
+
+use super::{Frame, Job, Ret, Runtime};
+use crate::atoms::names;
+use crate::bytecode::{FunctionCode, ThisMode};
+use crate::heap::Heap;
+use crate::object::{
+    AsyncGenRequest, CoroutineKind, GenState, GeneratorData, NativeImpl, ObjectKind,
+    ReactionHandler, SavedFrame,
+};
+use crate::value::{Gc, JsResult, Throw, Value};
+
+pub use super::module::Modules;
+
+#[allow(dead_code)]
+const fn _heap(_: &Heap) {}
+
+/// How the last frame left `run` when it did not return normally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suspend {
+    None,
+    Yield { raw: bool },
+    Await,
+}
+
+impl Runtime {
+    /// Calls a function value.
+    ///
+    /// # Errors
+    ///
+    /// * The value is not callable, or the function throws.
+    #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
+    pub fn call(&mut self, f: &Value, this: &Value, args: &[Value]) -> JsResult<Value> {
+        let Value::Object(g) = f else {
+            return self.throw_not_callable(f);
+        };
+        let g = *g;
+        match &self.heap.obj(g).kind {
+            ObjectKind::Function(c) => {
+                if c.code.is_class_constructor {
+                    return self.type_error("class constructor cannot be invoked without 'new'");
+                }
+                self.push_closure_frame(
+                    g,
+                    this.clone(),
+                    args,
+                    Value::Undefined,
+                    Ret::Native,
+                    false,
+                )?;
+                self.run(None)
+            }
+            ObjectKind::Native(n) => {
+                let imp = n.imp.clone();
+                self.call_native(&imp, g, this, args, None)
+            }
+            ObjectKind::Bound(b) => {
+                let target = Value::Object(b.target);
+                let bthis = b.this.clone();
+                let mut all = b.args.clone();
+                all.extend_from_slice(args);
+                self.call(&target, &bthis, &all)
+            }
+            ObjectKind::Proxy(p) => {
+                let p = *p;
+                let (Some(t), Some(h)) = (p.target, p.handler) else {
+                    return self.type_error("proxy has been revoked");
+                };
+                if !p.callable {
+                    return self.throw_not_callable(f);
+                }
+                let trap = self.get(h, names::APPLY.into())?;
+                if trap.is_nullish() {
+                    return self.call(&Value::Object(t), this, args);
+                }
+                let arr = Value::Object(self.new_array(args.to_vec()));
+                self.call(
+                    &trap,
+                    &Value::Object(h),
+                    &[Value::Object(t), this.clone(), arr],
+                )
+            }
+            _ => self.throw_not_callable(f),
+        }
+    }
+
+    pub(crate) fn call_native(
+        &mut self,
+        imp: &NativeImpl,
+        callee: Gc,
+        this: &Value,
+        args: &[Value],
+        new_target: Option<&Value>,
+    ) -> JsResult<Value> {
+        if self.native_depth > 400 {
+            return self.range_error("Maximum call stack size exceeded");
+        }
+        let mark = self.scratch.len();
+        let saved = self.in_native;
+        self.in_native = true;
+        self.native_depth += 1;
+        self.scratch.push(Value::Object(callee));
+        let saved_native = self.current_native.replace(callee);
+        let r = match imp {
+            NativeImpl::Builtin(f) => f(self, this, args, new_target),
+            NativeImpl::Host(f) => f(self, this, args),
+        };
+        self.current_native = saved_native;
+        self.native_depth -= 1;
+        self.in_native = saved;
+        self.scratch.truncate(mark);
+        if saved && let Ok(v) = &r {
+            // Keep the result alive for an enclosing native caller.
+            self.scratch.push(v.clone());
+        }
+        r
+    }
+
+    /// Constructs with `new`.
+    ///
+    /// # Errors
+    ///
+    /// * The value is not a constructor, or the constructor throws.
+    #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
+    pub fn construct(
+        &mut self,
+        f: &Value,
+        args: &[Value],
+        new_target: Option<&Value>,
+    ) -> JsResult<Value> {
+        let nt = new_target.cloned().unwrap_or_else(|| f.clone());
+        let Value::Object(g) = f else {
+            return self.type_error("not a constructor");
+        };
+        let g = *g;
+        if !self.is_constructor(f) {
+            let s = self.display_value_short(f);
+            return self.type_error(&format!("{s} is not a constructor"));
+        }
+        match &self.heap.obj(g).kind {
+            ObjectKind::Function(c) => {
+                let derived = c.code.is_derived;
+                let this = if derived {
+                    Value::Empty
+                } else {
+                    let op = self.intrinsics.object_prototype;
+                    let proto = self.proto_from_ctor(Some(&nt), op)?;
+                    Value::Object(self.new_object_with(Some(proto), ObjectKind::Ordinary))
+                };
+                self.push_closure_frame(g, this, args, nt, Ret::Native, true)?;
+                self.run(None)
+            }
+            ObjectKind::Native(n) => {
+                let imp = n.imp.clone();
+                self.call_native(&imp, g, &Value::Undefined, args, Some(&nt))
+            }
+            ObjectKind::Bound(b) => {
+                let target = Value::Object(b.target);
+                let mut all = b.args.clone();
+                all.extend_from_slice(args);
+                let nt = if nt.strict_equals(f) {
+                    target.clone()
+                } else {
+                    nt
+                };
+                self.construct(&target, &all, Some(&nt))
+            }
+            ObjectKind::Proxy(p) => {
+                let p = *p;
+                let (Some(t), Some(h)) = (p.target, p.handler) else {
+                    return self.type_error("proxy has been revoked");
+                };
+                let trap = self.get(h, names::CONSTRUCT.into())?;
+                if trap.is_nullish() {
+                    return self.construct(&Value::Object(t), args, Some(&nt));
+                }
+                let arr = Value::Object(self.new_array(args.to_vec()));
+                let r = self.call(&trap, &Value::Object(h), &[Value::Object(t), arr, nt])?;
+                if !r.is_object() {
+                    return self.type_error("proxy construct trap returned a non-object");
+                }
+                Ok(r)
+            }
+            _ => self.type_error("not a constructor"),
+        }
+    }
+
+    fn display_value_short(&mut self, v: &Value) -> String {
+        match v {
+            Value::Object(_) => "object".into(),
+            _ => self.display_value(v),
+        }
+    }
+
+    /// Pushes a bytecode frame. `this` is the raw receiver.
+    pub(crate) fn push_closure_frame(
+        &mut self,
+        callee: Gc,
+        this: Value,
+        args: &[Value],
+        new_target: Value,
+        ret: Ret,
+        construct: bool,
+    ) -> JsResult<()> {
+        let (code, env) = match &self.heap.obj(callee).kind {
+            ObjectKind::Function(c) => (c.code.clone(), c.env),
+            _ => return self.type_error("not a bytecode function"),
+        };
+        if self.frames.len() >= self.max_call_depth {
+            return self.range_error("Maximum call stack size exceeded");
+        }
+        let this = self.bind_this(&code, this);
+        let base = self.stack.len();
+        self.stack
+            .resize(base + code.num_regs as usize, Value::Undefined);
+        let n = args.len().min(code.param_regs as usize);
+        for (i, a) in args.iter().take(n).enumerate() {
+            self.stack[base + i] = a.clone();
+        }
+        let async_promise = if code.is_async && !code.is_generator {
+            Some(self.new_promise_object())
+        } else {
+            None
+        };
+        self.frames.push(Frame {
+            args: if code.needs_args {
+                args.to_vec()
+            } else {
+                Vec::new()
+            },
+            code,
+            pc: 0,
+            base,
+            env,
+            env_depth: 0,
+            this,
+            callee: Some(callee),
+            new_target,
+            ret,
+            coroutine: None,
+            async_promise,
+            construct,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn bind_this(&mut self, code: &FunctionCode, this: Value) -> Value {
+        match code.this_mode {
+            ThisMode::Lexical => Value::Undefined,
+            ThisMode::Strict => this,
+            ThisMode::Sloppy => match this {
+                Value::Undefined | Value::Null => Value::Object(self.intrinsics.global),
+                Value::Object(_) | Value::Empty => this,
+                other => self
+                    .to_object(&other)
+                    .map_or(Value::Undefined, Value::Object),
+            },
+        }
+    }
+
+    // ----- generators -----
+
+    /// Saves the top frame into a coroutine object (popping it).
+    pub(crate) fn save_top_frame(&mut self, resume_reg: u16) -> SavedFrame {
+        let f = self.frames.pop().expect("frame");
+        let regs = self.stack.split_off(f.base);
+        SavedFrame {
+            code: f.code,
+            pc: f.pc,
+            regs,
+            env: f.env,
+            env_depth: f.env_depth,
+            this: f.this,
+            callee: f.callee,
+            new_target: f.new_target,
+            args: f.args,
+            resume_reg,
+        }
+    }
+
+    fn restore_frame(&mut self, saved: SavedFrame, coroutine: Gc, promise: Option<Gc>) {
+        let base = self.stack.len();
+        self.stack.extend(saved.regs);
+        self.frames.push(Frame {
+            code: saved.code,
+            pc: saved.pc,
+            base,
+            env: saved.env,
+            env_depth: saved.env_depth,
+            this: saved.this,
+            callee: saved.callee,
+            new_target: saved.new_target,
+            args: saved.args,
+            ret: Ret::Native,
+            coroutine: Some(coroutine),
+            async_promise: promise,
+            construct: false,
+        });
+    }
+
+    fn gen_data(&mut self, g: Gc) -> Option<&mut GeneratorData> {
+        match &mut self.heap.obj_mut(g).kind {
+            ObjectKind::Generator(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// Resumes a sync generator: mode 0 next, 1 throw, 2 return. Returns the iterator result.
+    pub(crate) fn generator_resume(
+        &mut self,
+        genobj: Gc,
+        value: Value,
+        mode: u8,
+    ) -> JsResult<Value> {
+        let Some(d) = self.gen_data(genobj) else {
+            return self.type_error("not a generator");
+        };
+        match d.state {
+            GenState::Executing => return self.type_error("generator is already running"),
+            GenState::Completed => {
+                return match mode {
+                    1 => Err(Throw::Value(value)),
+                    2 => Ok(self.iter_result(value, true)),
+                    _ => Ok(self.iter_result(Value::Undefined, true)),
+                };
+            }
+            GenState::SuspendedStart if mode != 0 => {
+                d.state = GenState::Completed;
+                d.frame = None;
+                return match mode {
+                    1 => Err(Throw::Value(value)),
+                    _ => Ok(self.iter_result(value, true)),
+                };
+            }
+            _ => {}
+        }
+        let started = matches!(d.state, GenState::SuspendedYield);
+        d.state = GenState::Executing;
+        let saved = d.frame.take().expect("suspended frame");
+        let resume_reg = saved.resume_reg as usize;
+        self.restore_frame(*saved, genobj, None);
+        if started {
+            let base = self.frames.last().map_or(0, |f| f.base);
+            self.stack[base + resume_reg] = value;
+            self.stack[base + resume_reg + 1] = Value::from(i32::from(mode));
+        }
+        self.suspend = Suspend::None;
+        let r = self.run(None);
+        match (r, self.suspend) {
+            (Ok(v), Suspend::Yield { raw }) => {
+                self.suspend = Suspend::None;
+                if let Some(d) = self.gen_data(genobj) {
+                    d.state = GenState::SuspendedYield;
+                }
+                if raw {
+                    Ok(v)
+                } else {
+                    Ok(self.iter_result(v, false))
+                }
+            }
+            (Ok(v), _) => {
+                if let Some(d) = self.gen_data(genobj) {
+                    d.state = GenState::Completed;
+                }
+                Ok(self.iter_result(v, true))
+            }
+            (Err(e), _) => {
+                if let Some(d) = self.gen_data(genobj) {
+                    d.state = GenState::Completed;
+                    d.frame = None;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Creates the generator object for the top frame at `GeneratorStart` and pops the frame.
+    /// Returns the object and where the original call result goes.
+    pub(crate) fn generator_start(&mut self) -> JsResult<(Value, Ret)> {
+        let frame = self.frames.last().expect("frame");
+        let callee = frame.callee;
+        let is_async = frame.code.is_async;
+        let ret = frame.ret;
+        let default = if is_async {
+            self.intrinsics.async_generator_prototype
+        } else {
+            self.intrinsics.generator_prototype
+        };
+        let proto = match callee {
+            Some(c) => match self.get(c, names::PROTOTYPE.into())? {
+                Value::Object(p) => p,
+                _ => default,
+            },
+            None => default,
+        };
+        let mut saved = self.save_top_frame(0);
+        saved.pc += 0;
+        let g = self.heap.alloc(crate::object::Object::new(
+            Some(proto),
+            ObjectKind::Generator(Box::new(GeneratorData {
+                state: GenState::SuspendedStart,
+                frame: Some(Box::new(saved)),
+                promise: None,
+                queue: Vec::new(),
+                kind: if is_async {
+                    CoroutineKind::AsyncGenerator
+                } else {
+                    CoroutineKind::Generator
+                },
+            })),
+        ));
+        Ok((Value::Object(g), ret))
+    }
+
+    // ----- async functions -----
+
+    /// Suspends the top frame at an `await` of `value`; returns the frame's result promise
+    /// (if it is an async function) and the frame's return target.
+    pub(crate) fn await_suspend(
+        &mut self,
+        value: Value,
+        resume_reg: u16,
+    ) -> JsResult<(Option<Value>, Ret)> {
+        let promise_ctor = Value::Object(self.intrinsics.promise);
+        let p = self.promise_resolve(&promise_ctor, value)?;
+        let frame = self.frames.last().expect("frame");
+        let ret = frame.ret;
+        let existing = frame.coroutine;
+        let async_promise = frame.async_promise;
+        let saved = self.save_top_frame(resume_reg);
+        let co = if let Some(co) = existing {
+            if let Some(d) = self.gen_data(co) {
+                d.frame = Some(Box::new(saved));
+            }
+            co
+        } else {
+            self.heap.alloc(crate::object::Object::new(
+                None,
+                ObjectKind::Generator(Box::new(GeneratorData {
+                    state: GenState::SuspendedYield,
+                    frame: Some(Box::new(saved)),
+                    promise: async_promise,
+                    queue: Vec::new(),
+                    kind: CoroutineKind::Async,
+                })),
+            ))
+        };
+        let Value::Object(pg) = p else {
+            return self.type_error("await: promise expected");
+        };
+        self.perform_then_internal(
+            pg,
+            ReactionHandler::Resume {
+                coroutine: co,
+                throw: false,
+            },
+            ReactionHandler::Resume {
+                coroutine: co,
+                throw: true,
+            },
+        );
+        self.suspend = Suspend::Await;
+        Ok((async_promise.map(Value::Object), ret))
+    }
+
+    /// Resumes a coroutine after an awaited promise settles.
+    pub(crate) fn resume_coroutine(&mut self, co: Gc, value: Value, throw: bool) -> JsResult<()> {
+        let Some(d) = self.gen_data(co) else {
+            return Ok(());
+        };
+        let kind = d.kind;
+        let promise = d.promise;
+        let Some(saved) = d.frame.take() else {
+            return Ok(());
+        };
+        let resume_reg = saved.resume_reg as usize;
+        self.restore_frame(
+            *saved,
+            co,
+            if kind == CoroutineKind::Async {
+                promise
+            } else {
+                None
+            },
+        );
+        let initial = if throw {
+            Some(value)
+        } else {
+            let base = self.frames.last().map_or(0, |f| f.base);
+            self.stack[base + resume_reg] = value;
+            None
+        };
+        self.suspend = Suspend::None;
+        let r = self.run(initial);
+        if kind == CoroutineKind::AsyncGenerator {
+            self.async_gen_after_run(co, r)?;
+        } else {
+            self.suspend = Suspend::None;
+            r?;
+        }
+        Ok(())
+    }
+
+    // ----- async generators -----
+
+    /// `AsyncGeneratorEnqueue` + resume: returns the request's promise.
+    pub(crate) fn async_gen_enqueue(
+        &mut self,
+        genobj: Gc,
+        kind: u8,
+        value: Value,
+    ) -> JsResult<Value> {
+        let promise = self.new_promise_object();
+        let Some(d) = self.gen_data(genobj) else {
+            let err = self.make_error(
+                self.intrinsics.type_error_prototype,
+                "not an async generator",
+            );
+            self.reject_promise(promise, err);
+            return Ok(Value::Object(promise));
+        };
+        d.queue.push(AsyncGenRequest {
+            kind,
+            value,
+            promise,
+        });
+        let busy = matches!(d.state, GenState::Executing);
+        if !busy && !self.async_gen_awaiting_return(genobj) {
+            self.async_gen_resume_next(genobj)?;
+        }
+        Ok(Value::Object(promise))
+    }
+
+    fn async_gen_awaiting_return(&self, genobj: Gc) -> bool {
+        self.async_return_pending.contains(&genobj)
+    }
+
+    pub(crate) fn async_gen_resume_next(&mut self, genobj: Gc) -> JsResult<()> {
+        loop {
+            if self.async_gen_awaiting_return(genobj) {
+                return Ok(());
+            }
+            let Some(d) = self.gen_data(genobj) else {
+                return Ok(());
+            };
+            if matches!(d.state, GenState::Executing) {
+                return Ok(());
+            }
+            let Some(req) = d.queue.first().cloned() else {
+                return Ok(());
+            };
+            if req.kind != 0 {
+                if matches!(d.state, GenState::SuspendedStart) {
+                    d.state = GenState::Completed;
+                    d.frame = None;
+                }
+                if matches!(d.state, GenState::Completed) {
+                    if req.kind == 2 {
+                        self.async_return_pending.push(genobj);
+                        let promise_ctor = Value::Object(self.intrinsics.promise);
+                        match self.promise_resolve(&promise_ctor, req.value.clone()) {
+                            Ok(Value::Object(p)) => {
+                                let on_ok = self.native_fn_with(
+                                    "",
+                                    1,
+                                    NativeImpl::Builtin(async_gen_return_fulfilled),
+                                    false,
+                                    vec![Value::Object(genobj)],
+                                );
+                                let on_err = self.native_fn_with(
+                                    "",
+                                    1,
+                                    NativeImpl::Builtin(async_gen_return_rejected),
+                                    false,
+                                    vec![Value::Object(genobj)],
+                                );
+                                self.perform_then_internal(
+                                    p,
+                                    ReactionHandler::Callable(Some(Value::Object(on_ok))),
+                                    ReactionHandler::Callable(Some(Value::Object(on_err))),
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(Throw::Value(e)) => {
+                                self.async_return_pending.retain(|g| *g != genobj);
+                                self.async_gen_complete_step(genobj, Err(e), true);
+                                continue;
+                            }
+                            Err(t) => return Err(t),
+                        }
+                        return Ok(());
+                    }
+                    self.async_gen_complete_step(genobj, Err(req.value), true);
+                    continue;
+                }
+            } else if matches!(d.state, GenState::Completed) {
+                self.async_gen_complete_step(genobj, Ok(Value::Undefined), true);
+                continue;
+            }
+            // Resume the generator body.
+            let started = matches!(d.state, GenState::SuspendedYield);
+            d.state = GenState::Executing;
+            let saved = d.frame.take().expect("suspended frame");
+            let resume_reg = saved.resume_reg as usize;
+            self.restore_frame(*saved, genobj, None);
+            if started {
+                let base = self.frames.last().map_or(0, |f| f.base);
+                self.stack[base + resume_reg] = req.value.clone();
+                self.stack[base + resume_reg + 1] = Value::from(i32::from(req.kind));
+            }
+            self.suspend = Suspend::None;
+            let r = self.run(None);
+            return self.async_gen_after_run(genobj, r);
+        }
+    }
+
+    /// Settles the first queued request.
+    pub(crate) fn async_gen_complete_step(
+        &mut self,
+        genobj: Gc,
+        result: Result<Value, Value>,
+        done: bool,
+    ) {
+        let req = match self.gen_data(genobj) {
+            Some(d) if !d.queue.is_empty() => d.queue.remove(0),
+            _ => return,
+        };
+        match result {
+            Ok(v) => {
+                let r = self.iter_result(v, done);
+                self.resolve_promise_value(req.promise, r);
+            }
+            Err(e) => self.reject_promise(req.promise, e),
+        }
+    }
+
+    fn async_gen_after_run(&mut self, genobj: Gc, r: JsResult<Value>) -> JsResult<()> {
+        let suspend = std::mem::replace(&mut self.suspend, Suspend::None);
+        match (r, suspend) {
+            (Ok(_), Suspend::Await) => Ok(()),
+            (Ok(v), Suspend::Yield { .. }) => {
+                if let Some(d) = self.gen_data(genobj) {
+                    d.state = GenState::SuspendedYield;
+                }
+                self.async_gen_complete_step(genobj, Ok(v), false);
+                self.async_gen_resume_next(genobj)
+            }
+            (Ok(v), Suspend::None) => {
+                if let Some(d) = self.gen_data(genobj) {
+                    d.state = GenState::Completed;
+                    d.frame = None;
+                }
+                self.async_gen_complete_step(genobj, Ok(v), true);
+                self.async_gen_resume_next(genobj)
+            }
+            (Err(Throw::Value(e)), _) => {
+                if let Some(d) = self.gen_data(genobj) {
+                    d.state = GenState::Completed;
+                    d.frame = None;
+                }
+                self.async_gen_complete_step(genobj, Err(e), true);
+                self.async_gen_resume_next(genobj)
+            }
+            (Err(t), _) => Err(t),
+        }
+    }
+
+    // ----- jobs -----
+
+    pub(crate) fn enqueue_job(&mut self, job: Job) {
+        self.jobs.push_back(job);
+    }
+
+    /// Runs queued jobs until the queue is empty.
+    ///
+    /// # Errors
+    ///
+    /// * A termination (step / heap limit). Exceptions in jobs are reported to the host via
+    ///   the unhandled-error list and do not stop the queue.
+    pub fn run_jobs_raw(&mut self) -> JsResult<()> {
+        while let Some(job) = self.jobs.pop_front() {
+            let r = self.run_job(job);
+            match r {
+                Ok(()) => {}
+                Err(Throw::Value(v)) => self.job_errors.push(v),
+                Err(t) => return Err(t),
+            }
+            self.maybe_gc()?;
+        }
+        Ok(())
+    }
+
+    /// Runs one queued job; returns whether there was one.
+    pub(crate) fn run_one_job(&mut self) -> JsResult<bool> {
+        let Some(job) = self.jobs.pop_front() else {
+            return Ok(false);
+        };
+        match self.run_job(job) {
+            Ok(()) => {}
+            Err(Throw::Value(v)) => self.job_errors.push(v),
+            Err(t) => return Err(t),
+        }
+        Ok(true)
+    }
+
+    fn run_job(&mut self, job: Job) -> JsResult<()> {
+        match job {
+            Job::Reaction {
+                handler,
+                argument,
+                fulfill,
+                capability,
+            } => self.run_reaction(handler, argument, fulfill, capability),
+            Job::ResolveThenable {
+                promise,
+                thenable,
+                then,
+            } => {
+                let (res, rej) = self.create_resolving_functions(promise);
+                if let Err(Throw::Value(e)) = self.call(&then, &thenable, &[res, rej.clone()]) {
+                    self.call(&rej, &Value::Undefined, &[e])?;
+                }
+                Ok(())
+            }
+            Job::Callback(f, args) => self.call(&f, &Value::Undefined, &args).map(|_| ()),
+        }
+    }
+
+    /// Code objects for `FunctionCode`s cached per call site.
+    pub(crate) fn code_key(code: &Rc<FunctionCode>) -> usize {
+        Rc::as_ptr(code) as usize
+    }
+}
+
+fn async_gen_return_fulfilled(
+    rt: &mut Runtime,
+    _this: &Value,
+    args: &[Value],
+    _nt: Option<&Value>,
+) -> JsResult<Value> {
+    let genobj = native_data(rt, 0);
+    if let Value::Object(g) = genobj {
+        rt.async_return_pending.retain(|x| *x != g);
+        if let Some(d) = rt.gen_data(g) {
+            d.state = GenState::Completed;
+        }
+        rt.async_gen_complete_step(g, Ok(args.first().cloned().unwrap_or_default()), true);
+        rt.async_gen_resume_next(g)?;
+    }
+    Ok(Value::Undefined)
+}
+
+fn async_gen_return_rejected(
+    rt: &mut Runtime,
+    _this: &Value,
+    args: &[Value],
+    _nt: Option<&Value>,
+) -> JsResult<Value> {
+    let genobj = native_data(rt, 0);
+    if let Value::Object(g) = genobj {
+        rt.async_return_pending.retain(|x| *x != g);
+        if let Some(d) = rt.gen_data(g) {
+            d.state = GenState::Completed;
+        }
+        rt.async_gen_complete_step(g, Err(args.first().cloned().unwrap_or_default()), true);
+        rt.async_gen_resume_next(g)?;
+    }
+    Ok(Value::Undefined)
+}
+
+/// Reads a captured value of the currently executing native function.
+pub fn native_data(rt: &Runtime, i: usize) -> Value {
+    rt.current_native
+        .and_then(|g| match &rt.heap.obj(g).kind {
+            ObjectKind::Native(n) => n.data.get(i).cloned(),
+            _ => None,
+        })
+        .unwrap_or_default()
+}

@@ -1,0 +1,89 @@
+//! Standard built-in objects.
+
+mod array;
+mod collections;
+mod date;
+mod error;
+mod function;
+mod global;
+mod iterator;
+mod json;
+mod math;
+mod number;
+mod object;
+pub mod promise;
+mod reflect;
+mod regexp;
+mod string;
+mod symbol;
+
+use crate::atoms::names;
+use crate::object::NativeFnPtr;
+use crate::runtime::Runtime;
+use crate::shape::{CONFIGURABLE, WRITABLE};
+use crate::value::{Gc, JsResult, PropertyKey, Value};
+
+/// The argument at `i`, or undefined.
+pub fn arg(args: &[Value], i: usize) -> Value {
+    args.get(i).cloned().unwrap_or_default()
+}
+
+/// Creates a constructor with `prototype` linked both ways and installs it as a global.
+pub fn make_ctor(rt: &mut Runtime, name: &str, length: u32, f: NativeFnPtr, proto: Gc) -> Gc {
+    let c = rt.native_fn(name, length, f, true);
+    rt.define_value(c, names::PROTOTYPE.into(), Value::Object(proto), 0);
+    rt.define_value(
+        proto,
+        names::CONSTRUCTOR.into(),
+        Value::Object(c),
+        WRITABLE | CONFIGURABLE,
+    );
+    let g = rt.intrinsics.global;
+    let key = rt.atoms.key_str(name);
+    rt.define_value(g, key, Value::Object(c), WRITABLE | CONFIGURABLE);
+    c
+}
+
+/// Defines a getter-only accessor.
+pub fn getter(rt: &mut Runtime, obj: Gc, key: PropertyKey, name: &str, f: NativeFnPtr) -> Gc {
+    let fname = match key {
+        PropertyKey::Atom(a) if rt.atoms.is_symbol(a) => {
+            format!(
+                "get [{}]",
+                rt.atoms
+                    .description(a)
+                    .map(crate::string::JsStr::to_rust_string)
+                    .unwrap_or_default()
+            )
+        }
+        _ => format!("get {name}"),
+    };
+    let g = rt.native_fn(&fname, 0, f, false);
+    rt.define_accessor(obj, key, Some(g), None, CONFIGURABLE);
+    g
+}
+
+/// Installs every builtin.
+pub fn install(rt: &mut Runtime) {
+    function::install(rt);
+    object::install(rt);
+    error::install(rt);
+    symbol::install(rt);
+    iterator::install(rt);
+    array::install(rt);
+    string::install(rt);
+    number::install(rt);
+    math::install(rt);
+    json::install(rt);
+    promise::install(rt);
+    collections::install(rt);
+    reflect::install(rt);
+    global::install(rt);
+    date::install(rt);
+    regexp::install(rt);
+}
+
+/// Throws a `TypeError` naming the method when `this` has the wrong type.
+pub fn incompatible<T>(rt: &mut Runtime, method: &str) -> JsResult<T> {
+    rt.type_error(&format!("{method} called on incompatible receiver"))
+}

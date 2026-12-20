@@ -1,0 +1,2077 @@
+//! Object internal methods, exotic objects, proxies and type conversions.
+
+use crate::atoms::{names, symbols};
+use crate::bigint::BigInt;
+use crate::object::{Elements, ObjectKind, Slot};
+use crate::shape::{ACCESSOR, Attrs, CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
+use crate::string::JsStr;
+use crate::value::{Atom, Gc, JsResult, PropertyKey, Throw, Value};
+
+use super::Runtime;
+
+/// A property descriptor with optional fields.
+#[derive(Debug, Clone, Default)]
+pub struct PropDesc {
+    /// `[[Value]]`
+    pub value: Option<Value>,
+    /// `[[Writable]]`
+    pub writable: Option<bool>,
+    /// `[[Get]]` (undefined or callable)
+    pub get: Option<Value>,
+    /// `[[Set]]`
+    pub set: Option<Value>,
+    /// `[[Enumerable]]`
+    pub enumerable: Option<bool>,
+    /// `[[Configurable]]`
+    pub configurable: Option<bool>,
+}
+
+impl PropDesc {
+    /// A complete data descriptor.
+    #[must_use]
+    pub const fn data(value: Value, attrs: Attrs) -> Self {
+        Self {
+            value: Some(value),
+            writable: Some(attrs & WRITABLE != 0),
+            get: None,
+            set: None,
+            enumerable: Some(attrs & ENUMERABLE != 0),
+            configurable: Some(attrs & CONFIGURABLE != 0),
+        }
+    }
+
+    /// Whether this is an accessor descriptor.
+    #[must_use]
+    pub const fn is_accessor(&self) -> bool {
+        self.get.is_some() || self.set.is_some()
+    }
+
+    /// Whether this is a data descriptor.
+    #[must_use]
+    pub const fn is_data(&self) -> bool {
+        self.value.is_some() || self.writable.is_some()
+    }
+
+    fn from_slot(slot: &Slot, attrs: Attrs) -> Self {
+        match slot {
+            Slot::Data(v) => Self::data(v.clone(), attrs),
+            Slot::Accessor { get, set } => Self {
+                value: None,
+                writable: None,
+                get: Some(get.map_or(Value::Undefined, Value::Object)),
+                set: Some(set.map_or(Value::Undefined, Value::Object)),
+                enumerable: Some(attrs & ENUMERABLE != 0),
+                configurable: Some(attrs & CONFIGURABLE != 0),
+            },
+        }
+    }
+
+    fn attrs(&self) -> Attrs {
+        let mut a = 0;
+        if self.enumerable == Some(true) {
+            a |= ENUMERABLE;
+        }
+        if self.configurable == Some(true) {
+            a |= CONFIGURABLE;
+        }
+        if self.is_accessor() {
+            a |= ACCESSOR;
+        } else if self.writable == Some(true) {
+            a |= WRITABLE;
+        }
+        a
+    }
+}
+
+const fn opt_gc(v: Option<&Value>) -> Option<Gc> {
+    match v {
+        Some(Value::Object(g)) => Some(*g),
+        _ => None,
+    }
+}
+
+impl Runtime {
+    // ----- basic helpers -----
+
+    /// Defines (or replaces) an own data property without checks.
+    pub(crate) fn define_value(&mut self, g: Gc, key: PropertyKey, v: Value, attrs: Attrs) {
+        let shapes = &mut self.shapes;
+        let o = self.heap.obj_mut(g);
+        match key {
+            PropertyKey::Index(i) => {
+                o.put_element(i, Slot::Data(v), attrs);
+                if let ObjectKind::Array { length, .. } = &mut o.kind
+                    && i >= *length
+                {
+                    *length = i + 1;
+                }
+            }
+            PropertyKey::Atom(a) => o.put_named(shapes, a, Slot::Data(v), attrs),
+        }
+    }
+
+    /// Defines a builtin method (writable, configurable, non-enumerable).
+    pub(crate) fn define_method(
+        &mut self,
+        g: Gc,
+        name: &str,
+        length: u32,
+        f: crate::object::NativeFnPtr,
+    ) -> Gc {
+        let fun = self.native_fn(name, length, f, false);
+        let key = self.atoms.key_str(name);
+        self.define_value(g, key, Value::Object(fun), WRITABLE | CONFIGURABLE);
+        fun
+    }
+
+    /// Defines a builtin method keyed by a symbol.
+    pub(crate) fn define_symbol_method(
+        &mut self,
+        g: Gc,
+        sym: Atom,
+        name: &str,
+        length: u32,
+        f: crate::object::NativeFnPtr,
+    ) -> Gc {
+        let fun = self.native_fn(name, length, f, false);
+        self.define_value(
+            g,
+            PropertyKey::Atom(sym),
+            Value::Object(fun),
+            WRITABLE | CONFIGURABLE,
+        );
+        fun
+    }
+
+    /// Defines a builtin accessor.
+    pub(crate) fn define_accessor(
+        &mut self,
+        g: Gc,
+        key: PropertyKey,
+        getter: Option<Gc>,
+        setter: Option<Gc>,
+        attrs: Attrs,
+    ) {
+        let shapes = &mut self.shapes;
+        let o = self.heap.obj_mut(g);
+        let slot = Slot::Accessor {
+            get: getter,
+            set: setter,
+        };
+        match key {
+            PropertyKey::Index(i) => o.put_element(i, slot, attrs | ACCESSOR),
+            PropertyKey::Atom(a) => o.put_named(shapes, a, slot, attrs | ACCESSOR),
+        }
+    }
+
+    /// A key's value form (string or symbol).
+    pub(crate) fn key_to_value(&self, key: PropertyKey) -> Value {
+        match key {
+            PropertyKey::Index(i) => Value::String(JsStr::from(i.to_string())),
+            PropertyKey::Atom(a) => {
+                if self.atoms.is_symbol(a) {
+                    Value::Symbol(a)
+                } else {
+                    Value::String(self.atoms.string(a).cloned().unwrap_or_else(JsStr::empty))
+                }
+            }
+        }
+    }
+
+    pub(crate) fn key_is_symbol(&self, key: PropertyKey) -> bool {
+        matches!(key, PropertyKey::Atom(a) if self.atoms.is_symbol(a))
+    }
+
+    /// Display text for a key (error messages).
+    pub(crate) fn key_name(&self, key: PropertyKey) -> String {
+        match key {
+            PropertyKey::Index(i) => i.to_string(),
+            PropertyKey::Atom(a) => self.atoms.debug_name(a),
+        }
+    }
+
+    /// Whether `v` is callable.
+    #[must_use]
+    pub fn is_callable(&self, v: &Value) -> bool {
+        match v {
+            Value::Object(g) => self.heap.obj(*g).is_callable(),
+            _ => false,
+        }
+    }
+
+    /// Whether `v` is a constructor.
+    pub(crate) fn is_constructor(&self, v: &Value) -> bool {
+        let Value::Object(g) = v else { return false };
+        match &self.heap.obj(*g).kind {
+            ObjectKind::Function(c) => c.code.is_constructor(),
+            ObjectKind::Native(n) => n.constructor,
+            ObjectKind::Bound(b) => self.is_constructor(&Value::Object(b.target)),
+            ObjectKind::Proxy(p) => p.constructor,
+            _ => false,
+        }
+    }
+
+    fn proxy_parts(&mut self, g: Gc) -> JsResult<Option<(Gc, Gc)>> {
+        if let ObjectKind::Proxy(p) = &self.heap.obj(g).kind {
+            let p = *p;
+            return match (p.target, p.handler) {
+                (Some(t), Some(h)) => Ok(Some((t, h))),
+                _ => self.type_error("proxy has been revoked"),
+            };
+        }
+        Ok(None)
+    }
+
+    fn trap(&mut self, handler: Gc, name: Atom) -> JsResult<Option<Value>> {
+        let f = self.get(handler, name.into())?;
+        if f.is_nullish() {
+            return Ok(None);
+        }
+        if !self.is_callable(&f) {
+            return self.type_error("proxy trap is not a function");
+        }
+        Ok(Some(f))
+    }
+
+    // ----- [[GetPrototypeOf]] / [[SetPrototypeOf]] -----
+
+    /// `[[GetPrototypeOf]]`.
+    ///
+    /// # Errors
+    ///
+    /// * A proxy trap throws or violates an invariant.
+    pub fn get_prototype_of(&mut self, g: Gc) -> JsResult<Option<Gc>> {
+        if let Some((t, h)) = self.proxy_parts(g)? {
+            let Some(trap) = self.trap(h, names::GET_PROTOTYPE_OF)? else {
+                return self.get_prototype_of(t);
+            };
+            let r = self.call(&trap, &Value::Object(h), &[Value::Object(t)])?;
+            let proto = match r {
+                Value::Object(p) => Some(p),
+                Value::Null => None,
+                _ => {
+                    return self.type_error("getPrototypeOf trap returned neither object nor null");
+                }
+            };
+            if !self.is_extensible(t)? && self.get_prototype_of(t)? != proto {
+                return self
+                    .type_error("getPrototypeOf trap result differs for non-extensible target");
+            }
+            return Ok(proto);
+        }
+        Ok(self.heap.obj(g).proto)
+    }
+
+    /// `[[SetPrototypeOf]]`.
+    ///
+    /// # Errors
+    ///
+    /// * A proxy trap throws or violates an invariant.
+    pub fn set_prototype_of(&mut self, g: Gc, proto: Option<Gc>) -> JsResult<bool> {
+        if let Some((t, h)) = self.proxy_parts(g)? {
+            let Some(trap) = self.trap(h, names::SET_PROTOTYPE_OF)? else {
+                return self.set_prototype_of(t, proto);
+            };
+            let pv = proto.map_or(Value::Null, Value::Object);
+            let r = self
+                .call(&trap, &Value::Object(h), &[Value::Object(t), pv])?
+                .truthy();
+            if !r {
+                return Ok(false);
+            }
+            if !self.is_extensible(t)? && self.get_prototype_of(t)? != proto {
+                return self.type_error("setPrototypeOf trap violated invariant");
+            }
+            return Ok(true);
+        }
+        let o = self.heap.obj(g);
+        if o.proto == proto {
+            return Ok(true);
+        }
+        if !o.extensible {
+            return Ok(false);
+        }
+        if matches!(o.kind, ObjectKind::Namespace(_)) {
+            return Ok(false);
+        }
+        // Immutable prototype exotic: Object.prototype.
+        if g == self.intrinsics.object_prototype {
+            return Ok(false);
+        }
+        let mut p = proto;
+        while let Some(pg) = p {
+            if pg == g {
+                return Ok(false);
+            }
+            if matches!(self.heap.obj(pg).kind, ObjectKind::Proxy(_)) {
+                break;
+            }
+            p = self.heap.obj(pg).proto;
+        }
+        self.heap.obj_mut(g).proto = proto;
+        Ok(true)
+    }
+
+    /// `[[IsExtensible]]`.
+    ///
+    /// # Errors
+    ///
+    /// * A proxy trap throws or violates an invariant.
+    pub fn is_extensible(&mut self, g: Gc) -> JsResult<bool> {
+        if let Some((t, h)) = self.proxy_parts(g)? {
+            let Some(trap) = self.trap(h, names::IS_EXTENSIBLE)? else {
+                return self.is_extensible(t);
+            };
+            let r = self
+                .call(&trap, &Value::Object(h), &[Value::Object(t)])?
+                .truthy();
+            if r != self.is_extensible(t)? {
+                return self.type_error("isExtensible trap violated invariant");
+            }
+            return Ok(r);
+        }
+        Ok(self.heap.obj(g).extensible)
+    }
+
+    /// `[[PreventExtensions]]`.
+    ///
+    /// # Errors
+    ///
+    /// * A proxy trap throws or violates an invariant.
+    pub fn prevent_extensions(&mut self, g: Gc) -> JsResult<bool> {
+        if let Some((t, h)) = self.proxy_parts(g)? {
+            let Some(trap) = self.trap(h, names::PREVENT_EXTENSIONS)? else {
+                return self.prevent_extensions(t);
+            };
+            let r = self
+                .call(&trap, &Value::Object(h), &[Value::Object(t)])?
+                .truthy();
+            if r && self.is_extensible(t)? {
+                return self.type_error("preventExtensions trap violated invariant");
+            }
+            return Ok(r);
+        }
+        let o = self.heap.obj_mut(g);
+        o.extensible = false;
+        Ok(true)
+    }
+
+    // ----- [[GetOwnProperty]] -----
+
+    /// `[[GetOwnProperty]]`.
+    ///
+    /// # Errors
+    ///
+    /// * A proxy trap throws or violates an invariant.
+    pub fn get_own_property(&mut self, g: Gc, key: PropertyKey) -> JsResult<Option<PropDesc>> {
+        if let Some((t, h)) = self.proxy_parts(g)? {
+            return self.proxy_get_own_property(t, h, key);
+        }
+        let d = self.ordinary_get_own_property(g, key);
+        if let Some(PropDesc {
+            value: Some(Value::Empty),
+            ..
+        }) = &d
+        {
+            return self.reference_error("Cannot access binding before initialization");
+        }
+        Ok(d)
+    }
+
+    pub(crate) fn ordinary_get_own_property(&self, g: Gc, key: PropertyKey) -> Option<PropDesc> {
+        let o = self.heap.obj(g);
+        match &o.kind {
+            ObjectKind::Array {
+                length,
+                length_writable,
+            } if key == PropertyKey::Atom(names::LENGTH) => {
+                let attrs = if *length_writable { WRITABLE } else { 0 };
+                return Some(PropDesc::data(Value::from(*length), attrs));
+            }
+            ObjectKind::String(s) => {
+                if key == PropertyKey::Atom(names::LENGTH) {
+                    return Some(PropDesc::data(
+                        Value::from(u32::try_from(s.len()).unwrap_or(0)),
+                        0,
+                    ));
+                }
+                if let PropertyKey::Index(i) = key
+                    && (i as usize) < s.len()
+                {
+                    let c = JsStr::from_units(vec![s.units()[i as usize]]);
+                    return Some(PropDesc::data(Value::String(c), ENUMERABLE));
+                }
+            }
+            ObjectKind::Arguments {
+                env: Some(env),
+                map,
+            } => {
+                if let PropertyKey::Index(i) = key
+                    && let Some(Some(slot)) = map.get(i as usize)
+                    && let Some(p) = o.get_element(i)
+                {
+                    let v = self.heap.env(*env).slots[*slot as usize].clone();
+                    return Some(PropDesc::data(v, p.attrs));
+                }
+            }
+            ObjectKind::Namespace(_) => return self.namespace_get_own(g, key),
+            _ => {}
+        }
+        o.get_own(&self.shapes, key)
+            .map(|p| PropDesc::from_slot(&p.slot, p.attrs))
+    }
+
+    fn proxy_get_own_property(
+        &mut self,
+        t: Gc,
+        h: Gc,
+        key: PropertyKey,
+    ) -> JsResult<Option<PropDesc>> {
+        let Some(trap) = self.trap(h, names::GET_OWN_PROPERTY_DESCRIPTOR)? else {
+            return self.get_own_property(t, key);
+        };
+        let kv = self.key_to_value(key);
+        let r = self.call(&trap, &Value::Object(h), &[Value::Object(t), kv])?;
+        let target_desc = self.get_own_property(t, key)?;
+        if r.is_undefined() {
+            let Some(td) = target_desc else {
+                return Ok(None);
+            };
+            if td.configurable == Some(false) {
+                return self
+                    .type_error("getOwnPropertyDescriptor trap hid a non-configurable property");
+            }
+            if !self.is_extensible(t)? {
+                return self.type_error(
+                    "getOwnPropertyDescriptor trap hid a property of a non-extensible target",
+                );
+            }
+            return Ok(None);
+        }
+        if !r.is_object() {
+            return self
+                .type_error("getOwnPropertyDescriptor trap returned neither object nor undefined");
+        }
+        let ext = self.is_extensible(t)?;
+        let mut desc = self.to_property_descriptor(&r)?;
+        complete_descriptor(&mut desc);
+        if !is_compatible_descriptor(ext, &desc, target_desc.as_ref()) {
+            return self
+                .type_error("getOwnPropertyDescriptor trap returned an incompatible descriptor");
+        }
+        if desc.configurable == Some(false) {
+            match &target_desc {
+                None => return self.type_error(
+                    "getOwnPropertyDescriptor trap reported non-configurable for missing property",
+                ),
+                Some(td) if td.configurable == Some(true) => {
+                    return self.type_error("getOwnPropertyDescriptor trap reported non-configurable for configurable property");
+                }
+                Some(td) => {
+                    if desc.writable == Some(false) && td.writable == Some(true) {
+                        return self.type_error("getOwnPropertyDescriptor trap reported non-writable for writable property");
+                    }
+                }
+            }
+        }
+        Ok(Some(desc))
+    }
+
+    // ----- [[DefineOwnProperty]] -----
+
+    /// `[[DefineOwnProperty]]`.
+    ///
+    /// # Errors
+    ///
+    /// * A proxy trap throws, or an array length is invalid.
+    pub fn define_own_property(
+        &mut self,
+        g: Gc,
+        key: PropertyKey,
+        desc: PropDesc,
+    ) -> JsResult<bool> {
+        if let Some((t, h)) = self.proxy_parts(g)? {
+            return self.proxy_define(t, h, key, desc);
+        }
+        match &self.heap.obj(g).kind {
+            ObjectKind::Array { .. } => self.array_define(g, key, desc),
+            ObjectKind::String(s) => {
+                let len = s.len();
+                if key == PropertyKey::Atom(names::LENGTH)
+                    || matches!(key, PropertyKey::Index(i) if (i as usize) < len)
+                {
+                    let current = self.ordinary_get_own_property(g, key);
+                    return Ok(validate_only(false, &desc, current.as_ref()));
+                }
+                Ok(self.ordinary_define(g, key, desc))
+            }
+            ObjectKind::Arguments { env: Some(_), .. } => Ok(self.arguments_define(g, key, desc)),
+            ObjectKind::Namespace(_) => Ok(self.namespace_define(g, key, &desc)),
+            _ => Ok(self.ordinary_define(g, key, desc)),
+        }
+    }
+
+    /// `OrdinaryDefineOwnProperty` / `ValidateAndApplyPropertyDescriptor`.
+    pub(crate) fn ordinary_define(&mut self, g: Gc, key: PropertyKey, desc: PropDesc) -> bool {
+        let current = self.ordinary_get_own_property(g, key);
+        let extensible = self.heap.obj(g).extensible;
+        let Some(current) = current else {
+            if !extensible {
+                return false;
+            }
+            if desc.is_accessor() {
+                let attrs = desc.attrs() | ACCESSOR;
+                self.define_accessor(
+                    g,
+                    key,
+                    opt_gc(desc.get.as_ref()),
+                    opt_gc(desc.set.as_ref()),
+                    attrs,
+                );
+            } else {
+                let attrs = desc.attrs() & !ACCESSOR;
+                self.define_value(g, key, desc.value.unwrap_or_default(), attrs);
+            }
+            return true;
+        };
+        if !validate_only(extensible, &desc, Some(&current)) {
+            return false;
+        }
+        // Apply.
+        let cur_accessor = current.is_accessor();
+        let enumerable = desc.enumerable.or(current.enumerable).unwrap_or(false);
+        let configurable = desc.configurable.or(current.configurable).unwrap_or(false);
+        let mut attrs = 0;
+        if enumerable {
+            attrs |= ENUMERABLE;
+        }
+        if configurable {
+            attrs |= CONFIGURABLE;
+        }
+        if desc.is_accessor() || (cur_accessor && !desc.is_data()) {
+            let (cg, cs) = if cur_accessor {
+                (opt_gc(current.get.as_ref()), opt_gc(current.set.as_ref()))
+            } else {
+                (None, None)
+            };
+            let get = desc.get.as_ref().map_or(cg, |v| opt_gc(Some(v)));
+            let set = desc.set.as_ref().map_or(cs, |v| opt_gc(Some(v)));
+            self.define_accessor(g, key, get, set, attrs | ACCESSOR);
+        } else {
+            let writable = desc
+                .writable
+                .unwrap_or_else(|| !cur_accessor && current.writable.unwrap_or(false));
+            if writable {
+                attrs |= WRITABLE;
+            }
+            let value = desc.value.unwrap_or_else(|| {
+                if cur_accessor {
+                    Value::Undefined
+                } else {
+                    current.value.unwrap_or_default()
+                }
+            });
+            self.define_value(g, key, value, attrs);
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_lines)] // A flat list of definitions / one arm per case.
+    fn array_define(&mut self, g: Gc, key: PropertyKey, mut desc: PropDesc) -> JsResult<bool> {
+        let (length, length_writable) = match &self.heap.obj(g).kind {
+            ObjectKind::Array {
+                length,
+                length_writable,
+            } => (*length, *length_writable),
+            _ => (0, true),
+        };
+        match key {
+            PropertyKey::Atom(names::LENGTH) => {
+                let Some(v) = desc.value.take() else {
+                    let current = self.ordinary_get_own_property(g, key);
+                    if desc.is_accessor() {
+                        return Ok(false);
+                    }
+                    if !validate_only(false, &desc, current.as_ref()) {
+                        return Ok(false);
+                    }
+                    if desc.writable == Some(false)
+                        && let ObjectKind::Array {
+                            length_writable, ..
+                        } = &mut self.heap.obj_mut(g).kind
+                    {
+                        *length_writable = false;
+                    }
+                    return Ok(true);
+                };
+                let new_len = self.to_uint32(&v)?;
+                let num = self.to_number(&v)?;
+                #[allow(clippy::float_cmp)]
+                if f64::from(new_len) != num {
+                    return self.range_error("invalid array length");
+                }
+                let current = PropDesc::data(
+                    Value::from(length),
+                    if length_writable { WRITABLE } else { 0 },
+                );
+                let check = PropDesc {
+                    value: Some(Value::from(new_len)),
+                    ..desc.clone()
+                };
+                if !validate_only(false, &check, Some(&current)) {
+                    return Ok(false);
+                }
+                if new_len >= length {
+                    if let ObjectKind::Array {
+                        length,
+                        length_writable,
+                    } = &mut self.heap.obj_mut(g).kind
+                    {
+                        *length = new_len;
+                        if desc.writable == Some(false) {
+                            *length_writable = false;
+                        }
+                    }
+                    return Ok(true);
+                }
+                if !length_writable {
+                    return Ok(false);
+                }
+                let o = self.heap.obj_mut(g);
+                let stuck = o.truncate_elements(new_len);
+                let final_len = stuck.map_or(new_len, |k| k + 1);
+                if let ObjectKind::Array {
+                    length,
+                    length_writable,
+                } = &mut o.kind
+                {
+                    *length = final_len;
+                    if desc.writable == Some(false) {
+                        *length_writable = false;
+                    }
+                }
+                Ok(stuck.is_none())
+            }
+            PropertyKey::Index(i) => {
+                if i >= length && !length_writable {
+                    return Ok(false);
+                }
+                // Fast path: plain data element on a dense array.
+                if desc.value.is_some()
+                    && desc.writable == Some(true)
+                    && desc.enumerable == Some(true)
+                    && desc.configurable == Some(true)
+                    && self.heap.obj(g).extensible
+                {
+                    let ok = {
+                        let o = self.heap.obj(g);
+                        match o.get_element(i) {
+                            None => true,
+                            Some(p) => p.attrs == WEC && !matches!(p.slot, Slot::Accessor { .. }),
+                        }
+                    };
+                    if ok {
+                        self.define_value(g, key, desc.value.unwrap_or_default(), WEC);
+                        return Ok(true);
+                    }
+                }
+                if !self.ordinary_define(g, key, desc) {
+                    return Ok(false);
+                }
+                if let ObjectKind::Array { length, .. } = &mut self.heap.obj_mut(g).kind
+                    && i >= *length
+                {
+                    *length = i + 1;
+                }
+                Ok(true)
+            }
+            PropertyKey::Atom(_) => Ok(self.ordinary_define(g, key, desc)),
+        }
+    }
+
+    fn arguments_define(&mut self, g: Gc, key: PropertyKey, desc: PropDesc) -> bool {
+        let mapped = match (&self.heap.obj(g).kind, key) {
+            (
+                ObjectKind::Arguments {
+                    env: Some(env),
+                    map,
+                },
+                PropertyKey::Index(i),
+            ) => map.get(i as usize).copied().flatten().map(|s| (*env, s, i)),
+            _ => None,
+        };
+        let mut new_desc = desc.clone();
+        if let Some((env, slot, _)) = mapped
+            && desc.is_data()
+            && desc.value.is_none()
+            && desc.writable == Some(false)
+        {
+            new_desc.value = Some(self.heap.env(env).slots[slot as usize].clone());
+        }
+        if !self.ordinary_define(g, key, new_desc) {
+            return false;
+        }
+        if let Some((env, slot, i)) = mapped {
+            if desc.is_accessor() {
+                self.unmap_argument(g, i);
+            } else {
+                if let Some(v) = desc.value {
+                    self.heap.env_mut(env).slots[slot as usize] = v;
+                }
+                if desc.writable == Some(false) {
+                    self.unmap_argument(g, i);
+                }
+            }
+        }
+        true
+    }
+
+    fn unmap_argument(&mut self, g: Gc, i: u32) {
+        if let ObjectKind::Arguments { map, .. } = &mut self.heap.obj_mut(g).kind
+            && let Some(m) = map.get_mut(i as usize)
+        {
+            *m = None;
+        }
+    }
+
+    fn proxy_define(&mut self, t: Gc, h: Gc, key: PropertyKey, desc: PropDesc) -> JsResult<bool> {
+        let Some(trap) = self.trap(h, names::DEFINE_PROPERTY)? else {
+            return self.define_own_property(t, key, desc);
+        };
+        let desc_obj = self.from_property_descriptor(&desc);
+        let kv = self.key_to_value(key);
+        let r = self
+            .call(&trap, &Value::Object(h), &[Value::Object(t), kv, desc_obj])?
+            .truthy();
+        if !r {
+            return Ok(false);
+        }
+        let target_desc = self.get_own_property(t, key)?;
+        let ext = self.is_extensible(t)?;
+        let setting_nc = desc.configurable == Some(false);
+        match target_desc {
+            None => {
+                if !ext {
+                    return self.type_error(
+                        "defineProperty trap added a property to a non-extensible target",
+                    );
+                }
+                if setting_nc {
+                    return self.type_error(
+                        "defineProperty trap reported non-configurable for missing property",
+                    );
+                }
+            }
+            Some(td) => {
+                if !is_compatible_descriptor(ext, &desc, Some(&td)) {
+                    return self.type_error("defineProperty trap: incompatible descriptor");
+                }
+                if setting_nc && td.configurable == Some(true) {
+                    return self.type_error("defineProperty trap: configurability mismatch");
+                }
+                if td.is_data()
+                    && td.configurable == Some(false)
+                    && td.writable == Some(true)
+                    && desc.writable == Some(false)
+                {
+                    return self.type_error("defineProperty trap: writability mismatch");
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    // ----- [[HasProperty]] -----
+
+    /// `[[HasProperty]]`.
+    ///
+    /// # Errors
+    ///
+    /// * A proxy trap throws or violates an invariant.
+    pub fn has_property(&mut self, g: Gc, key: PropertyKey) -> JsResult<bool> {
+        let mut cur = g;
+        loop {
+            if let Some((t, h)) = self.proxy_parts(cur)? {
+                let Some(trap) = self.trap(h, names::HAS)? else {
+                    return self.has_property(t, key);
+                };
+                let kv = self.key_to_value(key);
+                let r = self
+                    .call(&trap, &Value::Object(h), &[Value::Object(t), kv])?
+                    .truthy();
+                if !r && let Some(td) = self.get_own_property(t, key)? {
+                    if td.configurable == Some(false) {
+                        return self.type_error("has trap hid a non-configurable property");
+                    }
+                    if !self.is_extensible(t)? {
+                        return self
+                            .type_error("has trap hid a property of a non-extensible target");
+                    }
+                }
+                return Ok(r);
+            }
+            if self.ordinary_get_own_property(cur, key).is_some() {
+                return Ok(true);
+            }
+            match self.heap.obj(cur).proto {
+                Some(p) => cur = p,
+                None => return Ok(false),
+            }
+        }
+    }
+
+    /// `HasOwnProperty`.
+    ///
+    /// # Errors
+    ///
+    /// * A proxy trap throws.
+    pub fn has_own_property(&mut self, g: Gc, key: PropertyKey) -> JsResult<bool> {
+        Ok(self.get_own_property(g, key)?.is_some())
+    }
+
+    // ----- [[Get]] -----
+
+    /// `[[Get]]` with the object as receiver.
+    ///
+    /// # Errors
+    ///
+    /// * A getter or proxy trap throws.
+    pub fn get(&mut self, g: Gc, key: PropertyKey) -> JsResult<Value> {
+        self.get_with_receiver(g, key, &Value::Object(g))
+    }
+
+    /// `[[Get]]` with an explicit receiver.
+    ///
+    /// # Errors
+    ///
+    /// * A getter or proxy trap throws.
+    pub fn get_with_receiver(
+        &mut self,
+        g: Gc,
+        key: PropertyKey,
+        receiver: &Value,
+    ) -> JsResult<Value> {
+        let mut cur = g;
+        loop {
+            // Fast path for ordinary storage.
+            let o = self.heap.obj(cur);
+            let found = match (&o.kind, key) {
+                (
+                    ObjectKind::Proxy(_)
+                    | ObjectKind::String(_)
+                    | ObjectKind::Arguments { env: Some(_), .. }
+                    | ObjectKind::Namespace(_),
+                    _,
+                )
+                | (ObjectKind::Array { .. }, PropertyKey::Atom(names::LENGTH)) => None,
+                _ => Some(o.get_own(&self.shapes, key)),
+            };
+            match found {
+                Some(Some(p)) => {
+                    return match p.slot {
+                        Slot::Data(v) => Ok(v),
+                        Slot::Accessor { get: Some(f), .. } => {
+                            self.call(&Value::Object(f), receiver, &[])
+                        }
+                        Slot::Accessor { get: None, .. } => Ok(Value::Undefined),
+                    };
+                }
+                Some(None) => match o.proto {
+                    Some(p) => {
+                        cur = p;
+                        continue;
+                    }
+                    None => return Ok(Value::Undefined),
+                },
+                None => {}
+            }
+            if let Some((t, h)) = self.proxy_parts(cur)? {
+                return self.proxy_get(t, h, key, receiver);
+            }
+            match self.ordinary_get_own_property(cur, key) {
+                Some(d) => {
+                    if let Some(v) = d.value {
+                        if matches!(v, Value::Empty) {
+                            return self
+                                .reference_error("Cannot access binding before initialization");
+                        }
+                        return Ok(v);
+                    }
+                    return match d.get {
+                        Some(f) if !f.is_undefined() => self.call(&f, receiver, &[]),
+                        _ => Ok(Value::Undefined),
+                    };
+                }
+                None => match self.heap.obj(cur).proto {
+                    Some(p) => cur = p,
+                    None => return Ok(Value::Undefined),
+                },
+            }
+        }
+    }
+
+    fn proxy_get(&mut self, t: Gc, h: Gc, key: PropertyKey, receiver: &Value) -> JsResult<Value> {
+        let Some(trap) = self.trap(h, names::GET)? else {
+            return self.get_with_receiver(t, key, receiver);
+        };
+        let kv = self.key_to_value(key);
+        let r = self.call(
+            &trap,
+            &Value::Object(h),
+            &[Value::Object(t), kv, receiver.clone()],
+        )?;
+        if let Some(td) = self.get_own_property(t, key)?
+            && td.configurable == Some(false)
+        {
+            if td.is_data()
+                && td.writable == Some(false)
+                && !r.same_value(td.value.as_ref().unwrap_or(&Value::Undefined))
+            {
+                return self.type_error("get trap result differs from non-writable property");
+            }
+            if td.is_accessor()
+                && td.get.as_ref().is_none_or(Value::is_undefined)
+                && !r.is_undefined()
+            {
+                return self.type_error("get trap returned a value for an accessor without getter");
+            }
+        }
+        Ok(r)
+    }
+
+    /// `GetV`: property access on any value.
+    ///
+    /// # Errors
+    ///
+    /// * The value is null/undefined, or a getter throws.
+    pub fn get_v(&mut self, v: &Value, key: PropertyKey) -> JsResult<Value> {
+        match v {
+            Value::Object(g) => self.get_with_receiver(*g, key, v),
+            Value::String(s) => {
+                if key == PropertyKey::Atom(names::LENGTH) {
+                    return Ok(Value::from(u32::try_from(s.len()).unwrap_or(u32::MAX)));
+                }
+                if let PropertyKey::Index(i) = key
+                    && let Some(u) = s.at(i as usize)
+                {
+                    return Ok(Value::String(JsStr::from_units(vec![u])));
+                }
+                let p = self.intrinsics.string_prototype;
+                self.get_with_receiver(p, key, v)
+            }
+            Value::Undefined | Value::Null | Value::Empty => {
+                let name = self.key_name(key);
+                let what = if v.is_undefined() {
+                    "undefined"
+                } else {
+                    "null"
+                };
+                self.type_error(&format!(
+                    "cannot read properties of {what} (reading '{name}')"
+                ))
+            }
+            _ => {
+                let p = self.proto_of_primitive(v);
+                self.get_with_receiver(p, key, v)
+            }
+        }
+    }
+
+    pub(crate) const fn proto_of_primitive(&self, v: &Value) -> Gc {
+        let i = &self.intrinsics;
+        match v {
+            Value::Bool(_) => i.boolean_prototype,
+            Value::Number(_) => i.number_prototype,
+            Value::String(_) => i.string_prototype,
+            Value::Symbol(_) => i.symbol_prototype,
+            Value::BigInt(_) => i.bigint_prototype,
+            _ => i.object_prototype,
+        }
+    }
+
+    // ----- [[Set]] -----
+
+    /// `[[Set]]`.
+    ///
+    /// # Errors
+    ///
+    /// * A setter or proxy trap throws.
+    pub fn set(&mut self, g: Gc, key: PropertyKey, v: Value, receiver: &Value) -> JsResult<bool> {
+        if matches!(self.heap.obj(g).kind, ObjectKind::Namespace(_)) && !self.key_is_symbol(key) {
+            return Ok(false);
+        }
+        // Fast path: receiver is the object, own writable data property, ordinary storage.
+        if let Value::Object(r) = receiver
+            && *r == g
+        {
+            let o = self.heap.obj_mut(g);
+            match (&o.kind, key) {
+                (
+                    ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error,
+                    PropertyKey::Atom(a),
+                ) => {
+                    if let Some((i, p)) = o.get_named(&self.shapes, a)
+                        && p.attrs & ACCESSOR == 0
+                    {
+                        if p.attrs & WRITABLE == 0 {
+                            return Ok(false);
+                        }
+                        if o.shape().is_some() {
+                            o.set_slot_at(i, v);
+                            return Ok(true);
+                        }
+                    }
+                }
+                (ObjectKind::Array { .. } | ObjectKind::Ordinary, PropertyKey::Index(i)) => {
+                    if let Elements::Dense(vec) = &o.elements
+                        && (i as usize) < vec.len()
+                        && vec[i as usize].is_some()
+                    {
+                        o.try_put_dense(i, &v);
+                        return Ok(true);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.set_slow(g, key, v, receiver)
+    }
+
+    fn set_slow(&mut self, g: Gc, key: PropertyKey, v: Value, receiver: &Value) -> JsResult<bool> {
+        let mut cur = g;
+        let own_desc = loop {
+            if let Some((t, h)) = self.proxy_parts(cur)? {
+                return self.proxy_set(t, h, key, v, receiver);
+            }
+            if let Some(d) = self.ordinary_get_own_property(cur, key) {
+                break Some(d);
+            }
+            match self.heap.obj(cur).proto {
+                Some(p) => cur = p,
+                None => break None,
+            }
+        };
+        let own_desc = own_desc.unwrap_or_else(|| PropDesc::data(Value::Undefined, WEC));
+        if own_desc.is_data() {
+            if own_desc.writable == Some(false) {
+                return Ok(false);
+            }
+            let Value::Object(r) = receiver else {
+                return Ok(false);
+            };
+            let r = *r;
+            if let Some(existing) = self.get_own_property(r, key)? {
+                if existing.is_accessor() || existing.writable == Some(false) {
+                    return Ok(false);
+                }
+                return self.define_own_property(
+                    r,
+                    key,
+                    PropDesc {
+                        value: Some(v),
+                        ..PropDesc::default()
+                    },
+                );
+            }
+            return self.define_own_property(r, key, PropDesc::data(v, WEC));
+        }
+        match own_desc.set {
+            Some(f) if !f.is_undefined() => {
+                self.call(&f, receiver, &[v])?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn proxy_set(
+        &mut self,
+        t: Gc,
+        h: Gc,
+        key: PropertyKey,
+        v: Value,
+        receiver: &Value,
+    ) -> JsResult<bool> {
+        let Some(trap) = self.trap(h, names::SET)? else {
+            return self.set(t, key, v, receiver);
+        };
+        let kv = self.key_to_value(key);
+        let r = self
+            .call(
+                &trap,
+                &Value::Object(h),
+                &[Value::Object(t), kv, v.clone(), receiver.clone()],
+            )?
+            .truthy();
+        if !r {
+            return Ok(false);
+        }
+        if let Some(td) = self.get_own_property(t, key)?
+            && td.configurable == Some(false)
+        {
+            if td.is_data()
+                && td.writable == Some(false)
+                && !v.same_value(td.value.as_ref().unwrap_or(&Value::Undefined))
+            {
+                return self.type_error("set trap changed a non-writable property");
+            }
+            if td.is_accessor() && td.set.as_ref().is_none_or(Value::is_undefined) {
+                return self.type_error("set trap succeeded for an accessor without setter");
+            }
+        }
+        Ok(true)
+    }
+
+    /// `PutValue` semantics on any base value; throws in strict mode on failure.
+    ///
+    /// # Errors
+    ///
+    /// * The base is null/undefined, a setter throws, or the assignment fails in strict code.
+    pub fn put_v(
+        &mut self,
+        base: &Value,
+        key: PropertyKey,
+        v: Value,
+        strict: bool,
+    ) -> JsResult<()> {
+        let ok = match base {
+            Value::Object(g) => self.set(*g, key, v, base)?,
+            Value::Undefined | Value::Null => {
+                let name = self.key_name(key);
+                return self.type_error(&format!(
+                    "cannot set properties of {} (setting '{name}')",
+                    if base.is_undefined() {
+                        "undefined"
+                    } else {
+                        "null"
+                    }
+                ));
+            }
+            _ => {
+                let p = self.proto_of_primitive(base);
+                self.set(p, key, v, base)?
+            }
+        };
+        if !ok && strict {
+            let name = self.key_name(key);
+            return self.type_error(&format!("cannot assign to read only property '{name}'"));
+        }
+        Ok(())
+    }
+
+    // ----- [[Delete]] -----
+
+    /// `[[Delete]]`.
+    ///
+    /// # Errors
+    ///
+    /// * A proxy trap throws or violates an invariant.
+    pub fn delete(&mut self, g: Gc, key: PropertyKey) -> JsResult<bool> {
+        if let Some((t, h)) = self.proxy_parts(g)? {
+            let Some(trap) = self.trap(h, names::DELETE_PROPERTY)? else {
+                return self.delete(t, key);
+            };
+            let kv = self.key_to_value(key);
+            let r = self
+                .call(&trap, &Value::Object(h), &[Value::Object(t), kv])?
+                .truthy();
+            if !r {
+                return Ok(false);
+            }
+            if let Some(td) = self.get_own_property(t, key)? {
+                if td.configurable == Some(false) {
+                    return self
+                        .type_error("deleteProperty trap deleted a non-configurable property");
+                }
+                if !self.is_extensible(t)? {
+                    return self.type_error(
+                        "deleteProperty trap deleted a property of a non-extensible target",
+                    );
+                }
+            }
+            return Ok(true);
+        }
+        if matches!(self.heap.obj(g).kind, ObjectKind::Namespace(_)) {
+            return Ok(self.namespace_get_own(g, key).is_none());
+        }
+        let Some(d) = self.ordinary_get_own_property(g, key) else {
+            return Ok(true);
+        };
+        if d.configurable != Some(true) {
+            return Ok(false);
+        }
+        let shapes = &self.shapes;
+        let o = self.heap.obj_mut(g);
+        match key {
+            PropertyKey::Index(i) => {
+                o.remove_element(i);
+                if let ObjectKind::Arguments { map, .. } = &mut o.kind
+                    && let Some(m) = map.get_mut(i as usize)
+                {
+                    *m = None;
+                }
+            }
+            PropertyKey::Atom(a) => {
+                o.remove_named(shapes, a);
+            }
+        }
+        Ok(true)
+    }
+
+    // ----- [[OwnPropertyKeys]] -----
+
+    /// `[[OwnPropertyKeys]]`: indices ascending, then strings, then symbols in creation order.
+    ///
+    /// # Errors
+    ///
+    /// * A proxy trap throws or violates an invariant.
+    pub fn own_property_keys(&mut self, g: Gc) -> JsResult<Vec<PropertyKey>> {
+        if let Some((t, h)) = self.proxy_parts(g)? {
+            return self.proxy_own_keys(t, h);
+        }
+        Ok(self.ordinary_own_keys(g))
+    }
+
+    pub(crate) fn ordinary_own_keys(&self, g: Gc) -> Vec<PropertyKey> {
+        let o = self.heap.obj(g);
+        if let ObjectKind::Namespace(ns) = &o.kind {
+            let mut out: Vec<PropertyKey> = ns
+                .bindings
+                .iter()
+                .map(|(a, _)| PropertyKey::Atom(*a))
+                .collect();
+            out.push(PropertyKey::Atom(symbols::TO_STRING_TAG));
+            return out;
+        }
+        let mut out = Vec::new();
+        if let ObjectKind::String(s) = &o.kind {
+            for i in 0..s.len() {
+                out.push(PropertyKey::Index(u32::try_from(i).unwrap_or(u32::MAX)));
+            }
+        }
+        let elems = o.element_keys();
+        if let ObjectKind::String(s) = &o.kind {
+            out.extend(
+                elems
+                    .into_iter()
+                    .filter(|&i| i as usize >= s.len())
+                    .map(PropertyKey::Index),
+            );
+        } else {
+            out.extend(elems.into_iter().map(PropertyKey::Index));
+        }
+        let named = o.named_keys(&self.shapes);
+        let (mut strs, mut syms): (Vec<_>, Vec<_>) = (Vec::new(), Vec::new());
+        match &o.kind {
+            ObjectKind::Array { .. } | ObjectKind::String(_) => {
+                strs.push(PropertyKey::Atom(names::LENGTH));
+            }
+            _ => {}
+        }
+        for (a, _) in named {
+            if self.atoms.is_symbol(a) {
+                syms.push(PropertyKey::Atom(a));
+            } else {
+                strs.push(PropertyKey::Atom(a));
+            }
+        }
+        out.append(&mut strs);
+        out.append(&mut syms);
+        out
+    }
+
+    #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
+    fn proxy_own_keys(&mut self, t: Gc, h: Gc) -> JsResult<Vec<PropertyKey>> {
+        let Some(trap) = self.trap(h, names::OWN_KEYS)? else {
+            return self.own_property_keys(t);
+        };
+        let r = self.call(&trap, &Value::Object(h), &[Value::Object(t)])?;
+        let Value::Object(arr) = r else {
+            return self.type_error("ownKeys trap result is not an object");
+        };
+        let len = self.length_of_array_like(arr)?;
+        let mut keys = Vec::new();
+        for i in 0..len {
+            let v = self.get(
+                arr,
+                PropertyKey::Index(u32::try_from(i).unwrap_or(u32::MAX)),
+            )?;
+            if !matches!(v, Value::String(_) | Value::Symbol(_)) {
+                return self.type_error("ownKeys trap result contains a non-key");
+            }
+            let k = self.to_property_key(&v)?;
+            if keys.contains(&k) {
+                return self.type_error("ownKeys trap result contains duplicates");
+            }
+            keys.push(k);
+        }
+        let ext = self.is_extensible(t)?;
+        let target_keys = self.own_property_keys(t)?;
+        let mut nonconfig = Vec::new();
+        let mut config = Vec::new();
+        for k in target_keys {
+            let d = self.get_own_property(t, k)?;
+            if d.is_some_and(|d| d.configurable == Some(false)) {
+                nonconfig.push(k);
+            } else {
+                config.push(k);
+            }
+        }
+        if ext && nonconfig.is_empty() {
+            return Ok(keys);
+        }
+        let mut unchecked = keys.clone();
+        for k in &nonconfig {
+            let Some(i) = unchecked.iter().position(|x| x == k) else {
+                return self.type_error("ownKeys trap result omits a non-configurable key");
+            };
+            unchecked.remove(i);
+        }
+        if ext {
+            return Ok(keys);
+        }
+        for k in &config {
+            let Some(i) = unchecked.iter().position(|x| x == k) else {
+                return self
+                    .type_error("ownKeys trap result omits a key of a non-extensible target");
+            };
+            unchecked.remove(i);
+        }
+        if !unchecked.is_empty() {
+            return self.type_error("ownKeys trap added keys to a non-extensible target");
+        }
+        Ok(keys)
+    }
+
+    // ----- descriptors -----
+
+    /// `ToPropertyDescriptor`.
+    ///
+    /// # Errors
+    ///
+    /// * Not an object, a getter throws, or the descriptor mixes data and accessor fields.
+    pub fn to_property_descriptor(&mut self, v: &Value) -> JsResult<PropDesc> {
+        let Value::Object(g) = v else {
+            return self.type_error("property description must be an object");
+        };
+        let g = *g;
+        let mut d = PropDesc::default();
+        let fields = [
+            names::ENUMERABLE,
+            names::CONFIGURABLE,
+            names::VALUE,
+            names::WRITABLE,
+            names::GET,
+            names::SET,
+        ];
+        for (i, f) in fields.iter().enumerate() {
+            if self.has_property(g, (*f).into())? {
+                let val = self.get(g, (*f).into())?;
+                match i {
+                    0 => d.enumerable = Some(val.truthy()),
+                    1 => d.configurable = Some(val.truthy()),
+                    2 => d.value = Some(val),
+                    3 => d.writable = Some(val.truthy()),
+                    4 => {
+                        if !val.is_undefined() && !self.is_callable(&val) {
+                            return self.type_error("getter must be a function");
+                        }
+                        d.get = Some(val);
+                    }
+                    _ => {
+                        if !val.is_undefined() && !self.is_callable(&val) {
+                            return self.type_error("setter must be a function");
+                        }
+                        d.set = Some(val);
+                    }
+                }
+            }
+        }
+        if d.is_accessor() && d.is_data() {
+            return self.type_error("invalid property descriptor: cannot both specify accessors and a value or writable attribute");
+        }
+        Ok(d)
+    }
+
+    /// `FromPropertyDescriptor`.
+    pub fn from_property_descriptor(&mut self, d: &PropDesc) -> Value {
+        let o = self.new_object();
+        if let Some(v) = &d.value {
+            self.define_value(o, names::VALUE.into(), v.clone(), WEC);
+        }
+        if let Some(w) = d.writable {
+            self.define_value(o, names::WRITABLE.into(), Value::Bool(w), WEC);
+        }
+        if let Some(g) = &d.get {
+            self.define_value(o, names::GET.into(), g.clone(), WEC);
+        }
+        if let Some(s) = &d.set {
+            self.define_value(o, names::SET.into(), s.clone(), WEC);
+        }
+        if let Some(e) = d.enumerable {
+            self.define_value(o, names::ENUMERABLE.into(), Value::Bool(e), WEC);
+        }
+        if let Some(c) = d.configurable {
+            self.define_value(o, names::CONFIGURABLE.into(), Value::Bool(c), WEC);
+        }
+        Value::Object(o)
+    }
+
+    /// `DefinePropertyOrThrow`.
+    ///
+    /// # Errors
+    ///
+    /// * The definition fails.
+    pub fn define_property_or_throw(
+        &mut self,
+        g: Gc,
+        key: PropertyKey,
+        d: PropDesc,
+    ) -> JsResult<()> {
+        if !self.define_own_property(g, key, d)? {
+            let n = self.key_name(key);
+            return self.type_error(&format!("cannot define property '{n}'"));
+        }
+        Ok(())
+    }
+
+    /// `CreateDataProperty`.
+    ///
+    /// # Errors
+    ///
+    /// * A proxy trap throws.
+    pub fn create_data_property(&mut self, g: Gc, key: PropertyKey, v: Value) -> JsResult<bool> {
+        self.define_own_property(g, key, PropDesc::data(v, WEC))
+    }
+
+    /// `CreateDataPropertyOrThrow`.
+    ///
+    /// # Errors
+    ///
+    /// * The definition fails.
+    pub fn create_data_property_or_throw(
+        &mut self,
+        g: Gc,
+        key: PropertyKey,
+        v: Value,
+    ) -> JsResult<()> {
+        if !self.create_data_property(g, key, v)? {
+            let n = self.key_name(key);
+            return self.type_error(&format!("cannot define property '{n}'"));
+        }
+        Ok(())
+    }
+
+    // ----- conversions -----
+
+    /// `ToObject`.
+    ///
+    /// # Errors
+    ///
+    /// * The value is null or undefined.
+    pub fn to_object(&mut self, v: &Value) -> JsResult<Gc> {
+        let kind = match v {
+            Value::Object(g) => return Ok(*g),
+            Value::Undefined | Value::Null | Value::Empty => {
+                return self.type_error("cannot convert undefined or null to object");
+            }
+            Value::Bool(b) => ObjectKind::Boolean(*b),
+            Value::Number(n) => ObjectKind::Number(*n),
+            Value::String(s) => ObjectKind::String(s.clone()),
+            Value::Symbol(s) => ObjectKind::Symbol(*s),
+            Value::BigInt(b) => ObjectKind::BigInt(b.clone()),
+        };
+        let p = self.proto_of_primitive(v);
+        Ok(self.new_object_with(Some(p), kind))
+    }
+
+    /// `ToPrimitive` with a hint (`None` = default).
+    ///
+    /// # Errors
+    ///
+    /// * A conversion method throws or no method returns a primitive.
+    pub fn to_primitive(&mut self, v: &Value, hint: Option<&str>) -> JsResult<Value> {
+        let Value::Object(g) = v else {
+            return Ok(v.clone());
+        };
+        let g = *g;
+        let exotic = self.get(g, symbols::TO_PRIMITIVE.into())?;
+        if !exotic.is_nullish() {
+            if !self.is_callable(&exotic) {
+                return self.type_error("Symbol.toPrimitive is not a function");
+            }
+            let h = Value::str(hint.unwrap_or("default"));
+            let r = self.call(&exotic, v, &[h])?;
+            if r.is_object() {
+                return self.type_error("cannot convert object to primitive value");
+            }
+            return Ok(r);
+        }
+        let order = if hint == Some("string") {
+            [names::TO_STRING, names::VALUE_OF]
+        } else {
+            [names::VALUE_OF, names::TO_STRING]
+        };
+        for m in order {
+            let f = self.get(g, m.into())?;
+            if self.is_callable(&f) {
+                let r = self.call(&f, v, &[])?;
+                if !r.is_object() {
+                    return Ok(r);
+                }
+            }
+        }
+        self.type_error("cannot convert object to primitive value")
+    }
+
+    /// `ToNumber`.
+    ///
+    /// # Errors
+    ///
+    /// * Symbols and `BigInt`s cannot be converted; conversion methods may throw.
+    pub fn to_number(&mut self, v: &Value) -> JsResult<f64> {
+        Ok(match v {
+            Value::Number(n) => *n,
+            Value::Undefined | Value::Empty => f64::NAN,
+            Value::Null => 0.0,
+            Value::Bool(b) => f64::from(u8::from(*b)),
+            Value::String(s) => crate::number::string_to_number(s.units()),
+            Value::Symbol(_) => {
+                return self.type_error("cannot convert a Symbol value to a number");
+            }
+            Value::BigInt(_) => {
+                return self.type_error("cannot convert a BigInt value to a number");
+            }
+            Value::Object(_) => {
+                let p = self.to_primitive(v, Some("number"))?;
+                return self.to_number(&p);
+            }
+        })
+    }
+
+    /// `ToNumeric`: a number or a `BigInt`.
+    ///
+    /// # Errors
+    ///
+    /// * Conversion methods may throw; symbols cannot be converted.
+    pub fn to_numeric(&mut self, v: &Value) -> JsResult<Value> {
+        let p = self.to_primitive(v, Some("number"))?;
+        if let Value::BigInt(_) = p {
+            return Ok(p);
+        }
+        Ok(Value::Number(self.to_number(&p)?))
+    }
+
+    /// `ToIntegerOrInfinity`.
+    ///
+    /// # Errors
+    ///
+    /// * Conversion may throw.
+    pub fn to_integer(&mut self, v: &Value) -> JsResult<f64> {
+        let n = self.to_number(v)?;
+        Ok(crate::number::to_integer_or_infinity(n))
+    }
+
+    /// `ToUint32`.
+    ///
+    /// # Errors
+    ///
+    /// * Conversion may throw.
+    pub fn to_uint32(&mut self, v: &Value) -> JsResult<u32> {
+        Ok(crate::number::to_uint32(self.to_number(v)?))
+    }
+
+    /// `ToInt32`.
+    ///
+    /// # Errors
+    ///
+    /// * Conversion may throw.
+    pub fn to_int32(&mut self, v: &Value) -> JsResult<i32> {
+        Ok(crate::number::to_int32(self.to_number(v)?))
+    }
+
+    /// `ToLength`.
+    ///
+    /// # Errors
+    ///
+    /// * Conversion may throw.
+    pub fn to_length(&mut self, v: &Value) -> JsResult<u64> {
+        let n = self.to_integer(v)?;
+        if n <= 0.0 {
+            return Ok(0);
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Ok(n.min(9_007_199_254_740_991.0) as u64)
+    }
+
+    /// `ToIndex`.
+    ///
+    /// # Errors
+    ///
+    /// * Out of range or conversion throws.
+    pub fn to_index(&mut self, v: &Value) -> JsResult<u64> {
+        if v.is_undefined() {
+            return Ok(0);
+        }
+        let n = self.to_integer(v)?;
+        if !(0.0..=9_007_199_254_740_991.0).contains(&n) {
+            return self.range_error("index out of range");
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Ok(n as u64)
+    }
+
+    /// `ToString`.
+    ///
+    /// # Errors
+    ///
+    /// * Symbols cannot be converted; conversion methods may throw.
+    pub fn to_string(&mut self, v: &Value) -> JsResult<JsStr> {
+        Ok(match v {
+            Value::String(s) => s.clone(),
+            Value::Undefined | Value::Empty => JsStr::from("undefined"),
+            Value::Null => JsStr::from("null"),
+            Value::Bool(b) => JsStr::from(if *b { "true" } else { "false" }),
+            Value::Number(n) => JsStr::from(crate::number::number_to_string(*n)),
+            Value::BigInt(b) => JsStr::from(b.to_string_radix(10)),
+            Value::Symbol(_) => {
+                return self.type_error("cannot convert a Symbol value to a string");
+            }
+            Value::Object(_) => {
+                let p = self.to_primitive(v, Some("string"))?;
+                return self.to_string(&p);
+            }
+        })
+    }
+
+    /// `ToPropertyKey`.
+    ///
+    /// # Errors
+    ///
+    /// * Conversion may throw.
+    pub fn to_property_key(&mut self, v: &Value) -> JsResult<PropertyKey> {
+        match v {
+            Value::String(s) => Ok(self.atoms.key_js(s)),
+            Value::Symbol(s) => Ok(PropertyKey::Atom(*s)),
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            Value::Number(n)
+                if *n >= 0.0
+                    && *n < 4_294_967_295.0
+                    && n.fract() == 0.0
+                    && n.to_bits() != (-0.0f64).to_bits() =>
+            {
+                Ok(PropertyKey::Index(*n as u32))
+            }
+            Value::Object(_) => {
+                let p = self.to_primitive(v, Some("string"))?;
+                self.to_property_key(&p)
+            }
+            _ => {
+                let s = self.to_string(v)?;
+                Ok(self.atoms.key_js(&s))
+            }
+        }
+    }
+
+    /// `typeof`.
+    #[must_use]
+    pub fn type_of(&self, v: &Value) -> &'static str {
+        match v {
+            Value::Undefined | Value::Empty => "undefined",
+            Value::Null => "object",
+            Value::Bool(_) => "boolean",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Symbol(_) => "symbol",
+            Value::BigInt(_) => "bigint",
+            Value::Object(g) => {
+                if self.heap.obj(*g).is_callable() {
+                    "function"
+                } else {
+                    "object"
+                }
+            }
+        }
+    }
+
+    /// `IsLooselyEqual`.
+    ///
+    /// # Errors
+    ///
+    /// * Conversion methods may throw.
+    #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
+    pub fn loose_equals(&mut self, a: &Value, b: &Value) -> JsResult<bool> {
+        Ok(match (a, b) {
+            (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => true,
+            (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => false,
+            (Value::Number(_), Value::String(s)) => {
+                let n = crate::number::string_to_number(s.units());
+                return self.loose_equals(a, &Value::Number(n));
+            }
+            (Value::String(s), Value::Number(_)) => {
+                let n = crate::number::string_to_number(s.units());
+                return self.loose_equals(&Value::Number(n), b);
+            }
+            (Value::BigInt(x), Value::String(s)) | (Value::String(s), Value::BigInt(x)) => {
+                string_to_bigint(s).is_some_and(|y| **x == y)
+            }
+            (Value::Bool(x), _) => {
+                return self.loose_equals(&Value::Number(f64::from(u8::from(*x))), b);
+            }
+            (_, Value::Bool(y)) => {
+                return self.loose_equals(a, &Value::Number(f64::from(u8::from(*y))));
+            }
+            (
+                Value::Object(_),
+                Value::Number(_) | Value::String(_) | Value::BigInt(_) | Value::Symbol(_),
+            ) => {
+                let p = self.to_primitive(a, None)?;
+                return self.loose_equals(&p, b);
+            }
+            (
+                Value::Number(_) | Value::String(_) | Value::BigInt(_) | Value::Symbol(_),
+                Value::Object(_),
+            ) => {
+                let p = self.to_primitive(b, None)?;
+                return self.loose_equals(a, &p);
+            }
+            (Value::BigInt(x), Value::Number(n)) | (Value::Number(n), Value::BigInt(x)) => {
+                bigint_equals_number(x, *n)
+            }
+            _ => a.strict_equals(b),
+        })
+    }
+
+    /// `LengthOfArrayLike`.
+    ///
+    /// # Errors
+    ///
+    /// * A getter or conversion throws.
+    pub fn length_of_array_like(&mut self, g: Gc) -> JsResult<u64> {
+        if let ObjectKind::Array { length, .. } = &self.heap.obj(g).kind {
+            return Ok(u64::from(*length));
+        }
+        let v = self.get(g, names::LENGTH.into())?;
+        self.to_length(&v)
+    }
+
+    /// `CreateListFromArrayLike`.
+    ///
+    /// # Errors
+    ///
+    /// * Not an object, or a getter throws.
+    pub fn list_from_array_like(&mut self, v: &Value) -> JsResult<Vec<Value>> {
+        let Value::Object(g) = v else {
+            return self.type_error("CreateListFromArrayLike called on non-object");
+        };
+        let g = *g;
+        let len = self.length_of_array_like(g)?;
+        if len > 10_000_000 {
+            return self.range_error("too many arguments");
+        }
+        let mut out = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+        for i in 0..len {
+            let k = index_key(i, &mut self.atoms);
+            out.push(self.get(g, k)?);
+        }
+        Ok(out)
+    }
+
+    /// `GetMethod`.
+    ///
+    /// # Errors
+    ///
+    /// * The property is neither nullish nor callable, or a getter throws.
+    pub fn get_method(&mut self, v: &Value, key: PropertyKey) -> JsResult<Option<Value>> {
+        let f = self.get_v(v, key)?;
+        if f.is_nullish() {
+            return Ok(None);
+        }
+        if !self.is_callable(&f) {
+            let n = self.key_name(key);
+            return self.type_error(&format!("{n} is not a function"));
+        }
+        Ok(Some(f))
+    }
+
+    /// `Invoke`.
+    ///
+    /// # Errors
+    ///
+    /// * The method is missing or throws.
+    pub fn invoke(&mut self, v: &Value, key: PropertyKey, args: &[Value]) -> JsResult<Value> {
+        let f = self.get_v(v, key)?;
+        self.call(&f, v, args)
+    }
+
+    /// `OrdinaryHasInstance`.
+    ///
+    /// # Errors
+    ///
+    /// * The prototype is not an object, or a trap throws.
+    pub fn ordinary_has_instance(&mut self, c: &Value, o: &Value) -> JsResult<bool> {
+        if !self.is_callable(c) {
+            return Ok(false);
+        }
+        let Value::Object(cg) = c else {
+            return Ok(false);
+        };
+        if let ObjectKind::Bound(b) = &self.heap.obj(*cg).kind {
+            let t = Value::Object(b.target);
+            return self.instance_of(o, &t);
+        }
+        let Value::Object(mut og) = o.clone() else {
+            return Ok(false);
+        };
+        let p = self.get(*cg, names::PROTOTYPE.into())?;
+        let Value::Object(p) = p else {
+            return self.type_error("function has non-object prototype in instanceof check");
+        };
+        loop {
+            match self.get_prototype_of(og)? {
+                None => return Ok(false),
+                Some(x) if x == p => return Ok(true),
+                Some(x) => og = x,
+            }
+        }
+    }
+
+    /// `InstanceofOperator`.
+    ///
+    /// # Errors
+    ///
+    /// * The right side is not an object or callable, or a method throws.
+    pub fn instance_of(&mut self, o: &Value, c: &Value) -> JsResult<bool> {
+        if !c.is_object() {
+            return self.type_error("right-hand side of 'instanceof' is not an object");
+        }
+        if let Some(h) = self.get_method(c, symbols::HAS_INSTANCE.into())? {
+            let r = self.call(&h, c, std::slice::from_ref(o))?;
+            return Ok(r.truthy());
+        }
+        if !self.is_callable(c) {
+            return self.type_error("right-hand side of 'instanceof' is not callable");
+        }
+        self.ordinary_has_instance(c, o)
+    }
+
+    /// `SpeciesConstructor`.
+    ///
+    /// # Errors
+    ///
+    /// * The constructor or species is invalid.
+    pub fn species_constructor(&mut self, o: Gc, default: Gc) -> JsResult<Value> {
+        let c = self.get(o, names::CONSTRUCTOR.into())?;
+        if c.is_undefined() {
+            return Ok(Value::Object(default));
+        }
+        let Value::Object(cg) = c else {
+            return self.type_error("constructor is not an object");
+        };
+        let s = self.get(cg, symbols::SPECIES.into())?;
+        if s.is_nullish() {
+            return Ok(Value::Object(default));
+        }
+        if self.is_constructor(&s) {
+            return Ok(s);
+        }
+        self.type_error("species is not a constructor")
+    }
+
+    /// `GetPrototypeFromConstructor`.
+    ///
+    /// # Errors
+    ///
+    /// * A getter throws.
+    pub fn proto_from_ctor(&mut self, new_target: Option<&Value>, default: Gc) -> JsResult<Gc> {
+        match new_target {
+            Some(Value::Object(nt)) => {
+                let p = self.get(*nt, names::PROTOTYPE.into())?;
+                match p {
+                    Value::Object(p) => Ok(p),
+                    _ => Ok(default),
+                }
+            }
+            _ => Ok(default),
+        }
+    }
+
+    /// Creates an iterator result object.
+    pub fn iter_result(&mut self, value: Value, done: bool) -> Value {
+        let o = self.new_object();
+        self.define_value(o, names::VALUE.into(), value, WEC);
+        self.define_value(o, names::DONE.into(), Value::Bool(done), WEC);
+        Value::Object(o)
+    }
+
+    /// Throws `TypeError` unless `v` is an object.
+    pub(crate) fn require_object(&mut self, v: &Value, what: &str) -> JsResult<Gc> {
+        match v {
+            Value::Object(g) => Ok(*g),
+            _ => self.type_error(&format!("{what} is not an object")),
+        }
+    }
+
+    /// `ToBigInt`.
+    ///
+    /// # Errors
+    ///
+    /// * The value cannot be converted.
+    pub fn to_bigint(&mut self, v: &Value) -> JsResult<std::rc::Rc<BigInt>> {
+        let p = self.to_primitive(v, Some("number"))?;
+        match &p {
+            Value::BigInt(b) => Ok(b.clone()),
+            Value::Bool(b) => Ok(std::rc::Rc::new(BigInt::from_i64(i64::from(*b)))),
+            Value::String(s) => string_to_bigint(s).map_or_else(
+                || self.syntax_error("cannot convert string to BigInt"),
+                |b| Ok(std::rc::Rc::new(b)),
+            ),
+            Value::Number(_) => self.type_error("cannot convert number to BigInt"),
+            Value::Symbol(_) => self.type_error("cannot convert symbol to BigInt"),
+            _ => self.type_error("cannot convert to BigInt"),
+        }
+    }
+
+    /// Throws a `TypeError` unless the value is a valid `this` for a builtin.
+    pub(crate) fn throw_not_callable<T>(&mut self, v: &Value) -> JsResult<T> {
+        let s = match v {
+            Value::String(_) | Value::Number(_) | Value::Bool(_) => self.display_value(v),
+            _ => self.type_of(v).to_string(),
+        };
+        self.type_error(&format!("{s} is not a function"))
+    }
+}
+
+/// An index key for a `u64` index (strings for indices beyond u32 range).
+pub fn index_key(i: u64, atoms: &mut crate::atoms::Atoms) -> PropertyKey {
+    if i < 4_294_967_295 {
+        PropertyKey::Index(u32::try_from(i).unwrap_or(0))
+    } else {
+        atoms.key_str(&i.to_string())
+    }
+}
+
+/// `StringToBigInt`.
+#[must_use]
+pub fn string_to_bigint(s: &JsStr) -> Option<BigInt> {
+    let t = crate::number::trim_whitespace(s.units());
+    let text = String::from_utf16(t).ok()?;
+    if text.is_empty() {
+        return Some(BigInt::zero());
+    }
+    let (radix, digits) = if text.len() > 2 && text.starts_with('0') {
+        match &text[..2] {
+            "0x" | "0X" => (16, &text[2..]),
+            "0o" | "0O" => (8, &text[2..]),
+            "0b" | "0B" => (2, &text[2..]),
+            _ => (10, text.as_str()),
+        }
+    } else {
+        (10, text.as_str())
+    };
+    if radix == 10 {
+        let (neg, d) = match digits.as_bytes().first() {
+            Some(b'-') => (true, &digits[1..]),
+            Some(b'+') => (false, &digits[1..]),
+            _ => (false, digits),
+        };
+        if d.is_empty() || !d.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let v = BigInt::parse_digits(d, 10)?;
+        return Some(if neg { v.neg() } else { v });
+    }
+    BigInt::parse_digits(digits, radix)
+}
+
+fn bigint_equals_number(x: &BigInt, n: f64) -> bool {
+    if !n.is_finite() || n.fract() != 0.0 {
+        return false;
+    }
+    *x == BigInt::from_f64(n)
+}
+
+fn complete_descriptor(d: &mut PropDesc) {
+    if d.is_accessor() {
+        if d.get.is_none() {
+            d.get = Some(Value::Undefined);
+        }
+        if d.set.is_none() {
+            d.set = Some(Value::Undefined);
+        }
+    } else {
+        if d.value.is_none() {
+            d.value = Some(Value::Undefined);
+        }
+        if d.writable.is_none() {
+            d.writable = Some(false);
+        }
+    }
+    if d.enumerable.is_none() {
+        d.enumerable = Some(false);
+    }
+    if d.configurable.is_none() {
+        d.configurable = Some(false);
+    }
+}
+
+fn is_compatible_descriptor(extensible: bool, desc: &PropDesc, current: Option<&PropDesc>) -> bool {
+    validate_only(extensible, desc, current)
+}
+
+/// The validation half of `ValidateAndApplyPropertyDescriptor`.
+fn validate_only(extensible: bool, desc: &PropDesc, current: Option<&PropDesc>) -> bool {
+    let Some(cur) = current else {
+        return extensible;
+    };
+    if cur.configurable == Some(false) {
+        if desc.configurable == Some(true) {
+            return false;
+        }
+        if let Some(e) = desc.enumerable
+            && Some(e) != cur.enumerable
+        {
+            return false;
+        }
+        if desc.is_accessor() || desc.is_data() {
+            if desc.is_accessor() != cur.is_accessor() {
+                return false;
+            }
+            if cur.is_accessor() {
+                if let Some(g) = &desc.get
+                    && !g.same_value(cur.get.as_ref().unwrap_or(&Value::Undefined))
+                {
+                    return false;
+                }
+                if let Some(s) = &desc.set
+                    && !s.same_value(cur.set.as_ref().unwrap_or(&Value::Undefined))
+                {
+                    return false;
+                }
+            } else if cur.writable == Some(false) {
+                if desc.writable == Some(true) {
+                    return false;
+                }
+                if let Some(v) = &desc.value
+                    && !v.same_value(cur.value.as_ref().unwrap_or(&Value::Undefined))
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+impl From<Throw> for crate::runtime::JsError {
+    fn from(t: Throw) -> Self {
+        match t {
+            Throw::Terminate(t) => Self::Terminated(t),
+            Throw::Value(v) => Self::Thrown {
+                name: String::new(),
+                message: String::new(),
+                value: v,
+            },
+        }
+    }
+}

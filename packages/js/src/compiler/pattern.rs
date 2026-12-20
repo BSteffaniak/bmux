@@ -1,0 +1,417 @@
+//! Destructuring for declarations, parameters and assignment.
+
+use super::{CResult, Compiler};
+use crate::ast::{Expr, MemberProp, Pattern, PropKey};
+use crate::bytecode::{Handler, Instr, Reg, UnOp};
+
+/// How names in a pattern are bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindMode {
+    /// Initialize declared bindings (`let`, `const`, parameters, catch).
+    Init,
+    /// Assign (`var` declarations and assignment expressions).
+    Assign,
+}
+
+/// An assignment target whose reference was evaluated before the value.
+enum Prepared {
+    None,
+    Member { obj: Reg, name: u32 },
+    Elem { obj: Reg, key: Reg },
+    Private { obj: Reg, name: Reg },
+    Super { base: Reg, key: Reg },
+}
+
+impl Compiler<'_> {
+    /// Binds `pattern` to the value in `src`.
+    pub(super) fn bind_pattern(
+        &mut self,
+        pattern: &Pattern,
+        src: Reg,
+        mode: BindMode,
+    ) -> CResult<()> {
+        match pattern {
+            Pattern::Ident(n, _) => {
+                match mode {
+                    BindMode::Init => self.init_name(n, src),
+                    BindMode::Assign => self.store_name(n, src),
+                }
+                Ok(())
+            }
+            Pattern::Expr(e) => {
+                let m = self.mark();
+                let p = self.prepare_target(e)?;
+                self.assign_prepared(&p, src);
+                self.free_to(m);
+                Ok(())
+            }
+            Pattern::Assign(target, default) => {
+                let m = self.mark();
+                let v = self.reg();
+                self.emit(Instr::Mov { dst: v, src });
+                let j = self.emit(Instr::JmpNotUndefined {
+                    src: v,
+                    target: u32::MAX,
+                });
+                if let Pattern::Ident(n, _) = &**target {
+                    self.expr_named(default, v, Some(n))?;
+                } else {
+                    self.expr(default, v)?;
+                }
+                self.patch_here(j);
+                self.bind_pattern(target, v, mode)?;
+                self.free_to(m);
+                Ok(())
+            }
+            Pattern::Object { props, rest, .. } => {
+                self.bind_object(props, rest.as_deref(), src, mode)
+            }
+            Pattern::Array { elems, rest, .. } => {
+                self.bind_array(elems, rest.as_deref(), src, mode)
+            }
+        }
+    }
+
+    fn prepare_target(&mut self, e: &Expr) -> CResult<Prepared> {
+        Ok(match e.unparen() {
+            Expr::Member { object, prop, .. } => {
+                let obj = self.reg();
+                self.expr(object, obj)?;
+                match prop {
+                    MemberProp::Name(n) => {
+                        let name = self.atom(n);
+                        Prepared::Member { obj, name }
+                    }
+                    MemberProp::Computed(k) => {
+                        let key = self.reg();
+                        self.expr(k, key)?;
+                        self.emit(Instr::Un {
+                            op: UnOp::ToPropertyKey,
+                            dst: key,
+                            src: key,
+                        });
+                        Prepared::Elem { obj, key }
+                    }
+                    MemberProp::Private(n) => {
+                        let name = self.reg();
+                        self.load_name(&format!("#{n}"), name);
+                        Prepared::Private { obj, name }
+                    }
+                }
+            }
+            Expr::SuperMember(prop, _) => {
+                let base = self.regs(2);
+                self.load_special(super::HOME, base);
+                self.load_this(base + 1);
+                let key = self.reg();
+                match prop {
+                    MemberProp::Name(n) => {
+                        let c = self.str_const(crate::string::JsStr::from(&**n));
+                        self.emit(Instr::LoadConst { dst: key, idx: c });
+                    }
+                    MemberProp::Computed(k) => {
+                        self.expr(k, key)?;
+                        self.emit(Instr::Un {
+                            op: UnOp::ToPropertyKey,
+                            dst: key,
+                            src: key,
+                        });
+                    }
+                    MemberProp::Private(_) => {}
+                }
+                Prepared::Super { base, key }
+            }
+            _ => Prepared::None,
+        })
+    }
+
+    fn assign_prepared(&mut self, p: &Prepared, src: Reg) {
+        match *p {
+            Prepared::None => {}
+            Prepared::Member { obj, name } => {
+                let ic = self.ic();
+                self.emit(Instr::SetProp { obj, name, src, ic });
+            }
+            Prepared::Elem { obj, key } => {
+                self.emit(Instr::SetElem { obj, key, src });
+            }
+            Prepared::Private { obj, name } => {
+                self.emit(Instr::SetPrivate { obj, name, src });
+            }
+            Prepared::Super { base, key } => {
+                self.emit(Instr::SetSuper { base, key, src });
+            }
+        }
+    }
+
+    fn prop_key(&mut self, key: &PropKey, dst: Reg) -> CResult<()> {
+        match key {
+            PropKey::Name(s) => {
+                let c = self.str_const(crate::string::JsStr::from_units(s.to_vec()));
+                self.emit(Instr::LoadConst { dst, idx: c });
+            }
+            PropKey::Number(n) => {
+                let c = self.str_const(crate::string::JsStr::from(
+                    crate::number::number_to_string(*n),
+                ));
+                self.emit(Instr::LoadConst { dst, idx: c });
+            }
+            PropKey::BigInt(d) => {
+                let c = self.str_const(crate::string::JsStr::from(&**d));
+                self.emit(Instr::LoadConst { dst, idx: c });
+            }
+            PropKey::Computed(e) => {
+                self.expr(e, dst)?;
+                self.emit(Instr::Un {
+                    op: UnOp::ToPropertyKey,
+                    dst,
+                    src: dst,
+                });
+            }
+            PropKey::Private(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Loads a property key into `dst` (shared with object literals and classes).
+    pub(super) fn property_key(&mut self, key: &PropKey, dst: Reg) -> CResult<()> {
+        self.prop_key(key, dst)
+    }
+
+    fn bind_object(
+        &mut self,
+        props: &[crate::ast::PatProp],
+        rest: Option<&Pattern>,
+        src: Reg,
+        mode: BindMode,
+    ) -> CResult<()> {
+        let m = self.mark();
+        // RequireObjectCoercible.
+        let t = self.reg();
+        self.emit(Instr::Un {
+            op: UnOp::ToObject,
+            dst: t,
+            src,
+        });
+        let excluded = if rest.is_some() {
+            let a = self.reg();
+            self.emit(Instr::NewArray { dst: a });
+            Some(a)
+        } else {
+            None
+        };
+        for p in props {
+            let pm = self.mark();
+            let key = self.reg();
+            self.prop_key(&p.key, key)?;
+            if let Some(a) = excluded {
+                self.emit(Instr::ArrayPush { arr: a, src: key });
+            }
+            // Assignment targets are evaluated before the property is read.
+            let target_expr = match &p.value {
+                Pattern::Expr(e) => Some((&**e, None)),
+                Pattern::Assign(t, d) => match &**t {
+                    Pattern::Expr(e) => Some((&**e, Some(d))),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some((e, default)) = target_expr {
+                let prepared = self.prepare_target(e)?;
+                let v = self.reg();
+                self.emit(Instr::GetElem {
+                    dst: v,
+                    obj: src,
+                    key,
+                });
+                if let Some(d) = default {
+                    let j = self.emit(Instr::JmpNotUndefined {
+                        src: v,
+                        target: u32::MAX,
+                    });
+                    self.expr(d, v)?;
+                    self.patch_here(j);
+                }
+                self.assign_prepared(&prepared, v);
+            } else {
+                let v = self.reg();
+                self.emit(Instr::GetElem {
+                    dst: v,
+                    obj: src,
+                    key,
+                });
+                self.bind_pattern(&p.value, v, mode)?;
+            }
+            self.free_to(pm);
+        }
+        if let (Some(r), Some(a)) = (rest, excluded) {
+            let prepared = match r {
+                Pattern::Expr(e) => Some(self.prepare_target(e)?),
+                _ => None,
+            };
+            let o = self.reg();
+            self.emit(Instr::NewObject { dst: o });
+            self.emit(Instr::CopyDataProps {
+                dst: o,
+                src,
+                excluded: a,
+            });
+            match prepared {
+                Some(p) => self.assign_prepared(&p, o),
+                None => self.bind_pattern(r, o, mode)?,
+            }
+        }
+        self.free_to(m);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)] // Iterator protocol bookkeeping for each element form.
+    fn bind_array(
+        &mut self,
+        elems: &[Option<Pattern>],
+        rest: Option<&Pattern>,
+        src: Reg,
+        mode: BindMode,
+    ) -> CResult<()> {
+        let m = self.mark();
+        let iter = self.regs(2);
+        self.emit(Instr::GetIterator {
+            dst: iter,
+            obj: src,
+            is_async: false,
+        });
+        let done = self.reg();
+        self.emit(Instr::LoadBool {
+            dst: done,
+            value: false,
+        });
+        let env_depth = self.fr().env_depth;
+        let start = self.here();
+        for el in elems {
+            let em = self.mark();
+            // Evaluate a member target before stepping the iterator.
+            let (target, default) = match el {
+                Some(Pattern::Assign(t, d)) => (Some(&**t), Some(&**d)),
+                Some(p) => (Some(p), None),
+                None => (None, None),
+            };
+            let prepared = match target {
+                Some(Pattern::Expr(e)) => Some(self.prepare_target(e)?),
+                _ => None,
+            };
+            let v = self.reg();
+            self.step_iterator(iter, done, v);
+            if let Some(t) = target {
+                if let Some(d) = default {
+                    let j = self.emit(Instr::JmpNotUndefined {
+                        src: v,
+                        target: u32::MAX,
+                    });
+                    if let Pattern::Ident(n, _) = t {
+                        self.expr_named(d, v, Some(n))?;
+                    } else {
+                        self.expr(d, v)?;
+                    }
+                    self.patch_here(j);
+                }
+                match prepared {
+                    Some(p) => self.assign_prepared(&p, v),
+                    None => self.bind_pattern(t, v, mode)?,
+                }
+            }
+            self.free_to(em);
+        }
+        if let Some(r) = rest {
+            let prepared = match r {
+                Pattern::Expr(e) => Some(self.prepare_target(e)?),
+                _ => None,
+            };
+            let arr = self.reg();
+            self.emit(Instr::NewArray { dst: arr });
+            let v = self.reg();
+            let top = self.here();
+            let jd = self.emit(Instr::JmpTrue {
+                cond: done,
+                target: u32::MAX,
+            });
+            self.emit(Instr::LoadBool {
+                dst: done,
+                value: true,
+            });
+            let jn = self.emit(Instr::IterNext {
+                dst: v,
+                iter,
+                done: u32::MAX,
+            });
+            self.emit(Instr::LoadBool {
+                dst: done,
+                value: false,
+            });
+            self.emit(Instr::ArrayPush { arr, src: v });
+            self.emit(Instr::Jmp { target: top });
+            self.patch_here(jd);
+            self.patch_here(jn);
+            match prepared {
+                Some(p) => self.assign_prepared(&p, arr),
+                None => self.bind_pattern(r, arr, mode)?,
+            }
+        }
+        let end = self.here();
+        // Normal completion: close the iterator unless it is exhausted.
+        let jd = self.emit(Instr::JmpTrue {
+            cond: done,
+            target: u32::MAX,
+        });
+        self.emit(Instr::IterClose { iter });
+        let after = self.jmp();
+        // Abrupt completion: close quietly (unless exhausted or `next` threw) and rethrow.
+        let h = self.here();
+        self.f().handlers.push(Handler {
+            start,
+            end,
+            target: h,
+            env_depth,
+        });
+        let exc = self.reg();
+        self.emit(Instr::Catch { dst: exc });
+        let skip = self.emit(Instr::JmpTrue {
+            cond: done,
+            target: u32::MAX,
+        });
+        self.emit(Instr::IterCloseQuiet { iter });
+        self.patch_here(skip);
+        self.emit(Instr::Throw { src: exc });
+        self.patch_here(jd);
+        self.patch_here(after);
+        self.free_to(m);
+        Ok(())
+    }
+
+    /// `v` = next value or undefined; maintains the `done` flag (true while `next` runs, so a
+    /// throwing `next` is not closed).
+    fn step_iterator(&mut self, iter: Reg, done: Reg, v: Reg) {
+        self.emit(Instr::LoadUndef { dst: v });
+        let skip = self.emit(Instr::JmpTrue {
+            cond: done,
+            target: u32::MAX,
+        });
+        self.emit(Instr::LoadBool {
+            dst: done,
+            value: true,
+        });
+        let jn = self.emit(Instr::IterNext {
+            dst: v,
+            iter,
+            done: u32::MAX,
+        });
+        self.emit(Instr::LoadBool {
+            dst: done,
+            value: false,
+        });
+        let j = self.jmp();
+        self.patch_here(jn);
+        self.emit(Instr::LoadUndef { dst: v });
+        self.patch_here(j);
+        self.patch_here(skip);
+    }
+}
