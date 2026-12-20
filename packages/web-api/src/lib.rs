@@ -1,0 +1,43 @@
+//! Web platform bindings written once against an engine-neutral JavaScript
+//! runtime.
+//!
+//! `bmux_web_api` is the web platform scripts see (the DOM, events, timers
+//! and animation frames, observers, `fetch` and `XMLHttpRequest`, storage,
+//! `URL`, the console, and the rest of the prelude) on two traits:
+//!
+//! * [`JsEngine`] / [`JsRuntime`]: the JavaScript engine. Values, objects,
+//!   functions, arrays, promises, properties and accessors, native callbacks
+//!   with a `this` and arguments, exceptions, microtasks, persistent handles,
+//!   class-like interfaces, and classic and module scripts. The `quickjs`
+//!   feature implements them on `QuickJS`; any other engine that implements
+//!   them runs the same bindings.
+//! * [`WebHost`]: the document. A DOM addressed by node id, layout geometry,
+//!   the network and storage under the page policy, and the host's side
+//!   effects. HTML hosts such as `bmux_html` implement it over their engine
+//!   seams.
+//!
+//! [`WebPlatform`] joins them: one engine heap per document, driven in
+//! turns (scripts, events, timers, layout notifications), each under the
+//! page's CPU and memory bounds.
+
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+mod host;
+mod natives;
+mod platform;
+#[cfg(feature = "quickjs")]
+pub mod quickjs;
+mod runtime;
+
+pub use host::{
+    COMMENT_NODE, DOCUMENT_NODE, ELEMENT_NODE, LoadedImage, TEXT_NODE, TextMetrics, UrlChange,
+    WebHost,
+};
+pub use natives::{content_type, key_code};
+pub use platform::{Stopped, WebPlatform, display, exception_text, value_text};
+pub use runtime::{
+    AccessorSpec, Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime,
+    ModuleLoader, NativeFn, PromiseCapability, PromiseState, Property, ValueKind,
+};

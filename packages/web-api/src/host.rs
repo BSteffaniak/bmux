@@ -1,0 +1,239 @@
+//! What the web platform needs from the document that hosts it.
+//!
+//! A [`WebHost`] is the page as the bindings see it: a DOM addressed by
+//! [`NodeId`], layout geometry, the network and storage under the page's
+//! policy, and the host's side effects (navigation, focus, activation, bridge
+//! calls). Hosts implement it over their own engine seams; nothing here names
+//! a DOM, layout, or JavaScript engine type.
+
+use bmux_html_models::{ConsoleLevel, NodeId, Viewport};
+
+/// The DOM `nodeType` of an element.
+pub const ELEMENT_NODE: u16 = 1;
+/// The DOM `nodeType` of a text node.
+pub const TEXT_NODE: u16 = 3;
+/// The DOM `nodeType` of a comment.
+pub const COMMENT_NODE: u16 = 8;
+/// The DOM `nodeType` of a document.
+pub const DOCUMENT_NODE: u16 = 9;
+
+/// A decoded image scripts can draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadedImage {
+    /// The host's handle for it.
+    pub handle: u32,
+    /// Its width in pixels.
+    pub width: u32,
+    /// Its height in pixels.
+    pub height: u32,
+}
+
+/// Text metrics in CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextMetrics {
+    /// The advance width.
+    pub width: f64,
+    /// The ascent above the baseline.
+    pub ascent: f64,
+    /// The descent below the baseline.
+    pub descent: f64,
+}
+
+/// How a same-document URL change happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum UrlChange {
+    /// `history.pushState` or a fragment navigation added an entry.
+    Push,
+    /// `history.replaceState` (or `location.replace` of a fragment) replaced
+    /// the current entry.
+    Replace,
+    /// History traversal (`history.back()` and similar) moved to an entry.
+    Traverse,
+}
+
+/// The document a web platform instance runs in.
+///
+/// Every method takes `&self`: hosts keep their mutable state behind interior
+/// mutability, and no method is called while another is running. Methods
+/// given a node that no longer exists return `None`, an empty value, or an
+/// error.
+pub trait WebHost {
+    // ---- tree ----
+
+    /// The document node.
+    fn document(&self) -> NodeId;
+    /// A node's DOM `nodeType` (`0` for internal nodes); `None` when it does
+    /// not exist.
+    fn node_type(&self, node: NodeId) -> Option<u16>;
+    /// An element's lower-case local name.
+    fn tag_name(&self, node: NodeId) -> Option<String>;
+    /// An element's namespace URI.
+    fn namespace(&self, node: NodeId) -> Option<String>;
+    /// A node's parent.
+    fn parent(&self, node: NodeId) -> Option<NodeId>;
+    /// A node's children in tree order.
+    fn children(&self, node: NodeId) -> Vec<NodeId>;
+    /// Whether a node is in the document.
+    fn is_connected(&self, node: NodeId) -> bool;
+    /// A new detached HTML element.
+    fn create_element(&self, tag: &str) -> NodeId;
+    /// A new detached element in `namespace`.
+    fn create_element_ns(&self, namespace: &str, tag: &str) -> NodeId;
+    /// A new detached text node.
+    fn create_text(&self, text: &str) -> NodeId;
+    /// A new detached comment.
+    fn create_comment(&self, text: &str) -> NodeId;
+    /// Insert `child` into `parent` before `before` (at the end without one),
+    /// moving it from where it was.
+    ///
+    /// # Errors
+    ///
+    /// * A node does not exist or the insertion is not allowed.
+    fn insert_before(
+        &self,
+        parent: NodeId,
+        child: NodeId,
+        before: Option<NodeId>,
+    ) -> Result<(), String>;
+    /// Detach a node from its parent.
+    fn remove(&self, node: NodeId);
+    /// Free a detached subtree nothing refers to any more.
+    fn release(&self, node: NodeId);
+
+    // ---- attributes and text ----
+
+    /// An attribute's value.
+    fn attribute(&self, node: NodeId, name: &str) -> Option<String>;
+    /// Set an attribute.
+    ///
+    /// # Errors
+    ///
+    /// * The node does not exist.
+    fn set_attribute(&self, node: NodeId, name: &str, value: &str) -> Result<(), String>;
+    /// Remove an attribute.
+    fn remove_attribute(&self, node: NodeId, name: &str);
+    /// An element's attribute names in order.
+    fn attribute_names(&self, node: NodeId) -> Vec<String>;
+    /// A node's text content.
+    fn text_content(&self, node: NodeId) -> String;
+    /// Replace a node's text (its children, for an element).
+    fn set_text_content(&self, node: NodeId, text: &str);
+    /// Replace an element's children with parsed HTML.
+    ///
+    /// # Errors
+    ///
+    /// * The backend cannot parse fragments.
+    fn set_inner_html(&self, node: NodeId, html: &str) -> Result<(), String>;
+
+    // ---- queries ----
+
+    /// The element with an `id`.
+    fn element_by_id(&self, id: &str) -> Option<NodeId>;
+    /// Descendants of `root` matching `selector`, in tree order.
+    ///
+    /// # Errors
+    ///
+    /// * The selector is invalid.
+    fn query_selector_all(&self, root: NodeId, selector: &str) -> Result<Vec<NodeId>, String>;
+    /// Whether an element matches `selector`.
+    ///
+    /// # Errors
+    ///
+    /// * The selector is invalid.
+    fn matches(&self, node: NodeId, selector: &str) -> Result<bool, String>;
+
+    // ---- style and layout ----
+
+    /// A connected element's border box in CSS pixels (`[x, y, width,
+    /// height]`), laying the document out first when it changed.
+    fn node_rect(&self, node: NodeId) -> Option<[f64; 4]>;
+    /// The element at a cell of the latest layout.
+    fn hit_test(&self, col: u32, row: u32) -> Option<NodeId>;
+    /// A computed CSS property value.
+    fn computed_property(&self, node: NodeId, property: &str) -> Option<String>;
+    /// The viewport the document was last laid out in.
+    fn viewport(&self) -> Viewport;
+
+    // ---- window ----
+
+    /// Log a console message.
+    fn log(&self, level: ConsoleLevel, text: String);
+    /// The document's base URL.
+    fn base_url(&self) -> String;
+    /// Resolve `href` against the document base.
+    fn resolve(&self, href: &str) -> String;
+    /// A script asked to navigate to another document.
+    fn navigate(&self, href: &str);
+    /// The document URL changed without loading another document (history
+    /// API or fragment navigation).
+    fn url_changed(&self, href: &str, change: UrlChange) {
+        let _ = (href, change);
+    }
+    /// A script moved focus (it already fired the focus events).
+    fn focus(&self, node: Option<NodeId>);
+    /// Run an element's activation behavior after a script-dispatched click.
+    fn activate(&self, node: NodeId, toggled: bool);
+    /// Submit a form (`form.submit()`, `requestSubmit()`).
+    fn submit(&self, form: NodeId, submitter: Option<NodeId>);
+    /// The host bridge objects: each global name with its methods.
+    fn bridges(&self) -> Vec<(String, Vec<String>)>;
+    /// Call a bridge method with a JSON payload; the JSON reply, if any.
+    fn bridge_call(&self, global: &str, method: &str, payload: &str) -> Option<String>;
+
+    // ---- network and storage ----
+
+    /// Fetch `url` (already resolved) under the page's network policy.
+    ///
+    /// # Errors
+    ///
+    /// * The policy denies it or the resource cannot be loaded.
+    fn fetch(&self, url: &str) -> Result<Vec<u8>, String>;
+    /// A `localStorage` value.
+    fn storage_get(&self, key: &str) -> Option<String>;
+    /// Set a `localStorage` value; `false` when it exceeds the quota.
+    fn storage_set(&self, key: &str, value: &str) -> bool;
+    /// Remove a `localStorage` value.
+    fn storage_remove(&self, key: &str);
+    /// Clear `localStorage`.
+    fn storage_clear(&self);
+    /// The `localStorage` keys in order.
+    fn storage_keys(&self) -> Vec<String>;
+
+    // ---- text, images and canvas ----
+
+    /// Measure `text` in a CSS `font`.
+    fn measure_text(&self, font: &str, text: &str) -> TextMetrics;
+    /// Load and decode an image (`url` resolved against the base).
+    ///
+    /// # Errors
+    ///
+    /// * It cannot be fetched or decoded.
+    fn load_image(&self, url: &str) -> Result<LoadedImage, String>;
+    /// Size (and with `reset`, clear) a canvas's bitmap.
+    fn canvas_resize(&self, node: NodeId, width: f64, height: f64, reset: bool);
+    /// Call a Canvas 2D method; numeric results (for `measureText` and
+    /// `isPointInPath`).
+    fn canvas_call(
+        &self,
+        node: NodeId,
+        method: &str,
+        args: &[f64],
+        text: Option<&str>,
+    ) -> Option<Vec<f64>>;
+    /// Set a Canvas 2D property (`gradient` is a gradient index or `-1`).
+    fn canvas_set(&self, node: NodeId, property: &str, value: &str, gradient: f64);
+    /// Create a gradient; its index, or `-1`.
+    fn canvas_gradient(
+        &self,
+        node: NodeId,
+        kind: &str,
+        args: &[f64],
+        stops: &[(f64, String)],
+    ) -> f64;
+    /// Draw an image handle (or another canvas) into a canvas.
+    fn canvas_draw_image(&self, node: NodeId, source: f64, from_canvas: bool, rect: [f64; 8]);
+    /// Read RGBA pixels from a canvas.
+    fn canvas_read(&self, node: NodeId, x: f64, y: f64, width: f64, height: f64) -> Vec<u8>;
+    /// Write RGBA pixels into a canvas.
+    fn canvas_write(&self, node: NodeId, data: &[u8], width: f64, height: f64, x: f64, y: f64);
+}

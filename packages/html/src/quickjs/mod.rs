@@ -1,46 +1,84 @@
-//! The `QuickJS` script engine (rquickjs over quickjs-ng).
+//! Page scripts on `QuickJS` through `bmux_web_api`.
 //!
-//! The bindings call only the facade's [`Dom`], [`StyleEngine`] and
-//! [`LayoutEngine`] seams (through [`SharedPage`]), so any DOM or layout
-//! backend runs the same scripts. Each document gets its own runtime on its
-//! own worker thread, with a heap limit, a CPU budget per turn (a script
-//! element, a tick's timers and frames, or one event's listeners), and no
-//! filesystem, process, or network access beyond what the page policy lets
-//! the host's asset resolver answer.
-
-mod bytecode;
-mod natives;
+//! The web platform (prelude, natives, turns) lives in `bmux_web_api`, written
+//! against its engine-neutral `JsRuntime`; this module is its host: a
+//! [`WebHost`] over the facade's [`Dom`](crate::Dom),
+//! [`StyleEngine`](crate::StyleEngine) and [`LayoutEngine`](crate::LayoutEngine)
+//! seams (through [`SharedPage`]), so any DOM or layout backend runs the same
+//! scripts. Each document gets its own heap on its own worker thread, with a
+//! heap limit, a CPU budget per turn (a script element, a tick's timers and
+//! frames, or one event's listeners), and no filesystem, process, or network
+//! access beyond what the page policy lets the host's asset resolver answer.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use rquickjs::{Context, Ctx, Function, Object, Runtime, Value};
+use bmux_web_api::quickjs::QuickJsEngine;
+use bmux_web_api::{LoadedImage, Stopped, TextMetrics, UrlChange, WebHost, WebPlatform};
 
 use crate::assets::AssetLoader;
 use crate::models::{
-    Activation, ConsoleLevel, ConsoleMessage, Dirty, ErrorKind, HtmlError, NodeId, PixelSize,
-    RasterImage, ResourceLimits, Viewport,
+    Activation, CellPoint, ConsoleLevel, ConsoleMessage, Dirty, ErrorKind, HtmlError, NodeId,
+    PixelSize, RasterImage, ResourceLimits, Viewport,
 };
 use crate::script::ScriptHooks;
-use crate::seams::{
-    DomEvent, EventDetail, ScriptEngine, ScriptRequest, SharedPage, script_stopped,
-};
-
-const PRELUDE: &str = include_str!("prelude.js");
+use crate::seams::{DomEvent, NodeKind, ScriptEngine, ScriptRequest, SharedPage, script_stopped};
 
 /// Console messages kept for [`ScriptEngine::take_console`] between drains.
 const CONSOLE_KEEP: usize = 1000;
-/// Consecutive turns that may exceed the CPU budget before scripts stop.
-const OVERRUNS_BEFORE_STOP: u32 = 3;
-/// Most failing promise jobs reported after one turn.
-const MAX_JOB_FAILURES: usize = 1000;
-/// Native stack `QuickJS` may use (the worker thread's stack is larger).
-const MAX_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-/// State the natives share with the engine.
-pub struct Shared {
+/// Decoded images scripts load (by URL), with handles canvases draw from.
+#[derive(Default)]
+pub struct Images {
+    by_url: BTreeMap<String, u32>,
+    decoded: BTreeMap<u32, RasterImage>,
+    bytes: usize,
+    next: u32,
+}
+
+/// The most decoded image bytes a page keeps.
+const MAX_IMAGE_BYTES: usize = 256 * 1024 * 1024;
+
+impl Images {
+    fn insert(&mut self, url: &str, image: RasterImage) -> u32 {
+        let size = image.rgba.len();
+        while self.bytes + size > MAX_IMAGE_BYTES {
+            let Some((&oldest, _)) = self.decoded.iter().next() else {
+                break;
+            };
+            if let Some(old) = self.decoded.remove(&oldest) {
+                self.bytes -= old.rgba.len();
+            }
+            self.by_url.retain(|_, handle| *handle != oldest);
+        }
+        self.next += 1;
+        let handle = self.next;
+        self.bytes += size;
+        self.decoded.insert(handle, image);
+        self.by_url.insert(url.to_string(), handle);
+        handle
+    }
+
+    /// A decoded image by handle.
+    pub fn get(&self, handle: u32) -> Option<&RasterImage> {
+        self.decoded.get(&handle)
+    }
+}
+
+fn decode_image(bytes: &[u8]) -> Option<RasterImage> {
+    const MAX_SIDE: u32 = 16_384;
+    const MAX_DECODED_BYTES: u64 = 256 * 1024 * 1024;
+    let raster = bmux_raster::decode(bytes, MAX_SIDE, MAX_SIDE, MAX_DECODED_BYTES).ok()?;
+    Some(RasterImage {
+        size: PixelSize::new(raster.width, raster.height),
+        rgba: raster.rgba.into(),
+    })
+}
+
+/// The document as the web platform sees it.
+pub struct PageHost {
     pub page: SharedPage,
     pub assets: AssetLoader,
     pub hooks: ScriptHooks,
@@ -50,19 +88,214 @@ pub struct Shared {
     pub activations: RefCell<Vec<Activation>>,
     pub requests: RefCell<Vec<ScriptRequest>>,
     pub storage: RefCell<BTreeMap<String, String>>,
-    pub images: RefCell<natives::Images>,
+    pub images: RefCell<Images>,
     #[cfg(feature = "vello")]
     pub canvases: RefCell<BTreeMap<NodeId, crate::canvas::Canvas2d>>,
     pub canvas_sizes: RefCell<BTreeMap<NodeId, PixelSize>>,
-    /// A bound a nested evaluation hit (memory or CPU), for the turn to act on.
-    pub fault: RefCell<Option<String>>,
     /// A geometry query laid the changed document out during a turn, so the host's last
     /// layout is stale even though the page no longer needs one.
     pub relaid: Cell<bool>,
+    /// The document URL after same-document navigations.
+    pub url: RefCell<Option<String>>,
 }
 
-impl Shared {
-    pub fn log(&self, level: ConsoleLevel, text: String) {
+impl PageHost {
+    fn sweep_canvases(&self) {
+        let page = self.page.borrow();
+        self.canvas_sizes
+            .borrow_mut()
+            .retain(|node, _| page.kind(*node).is_some());
+        #[cfg(feature = "vello")]
+        self.canvases
+            .borrow_mut()
+            .retain(|node, _| page.kind(*node).is_some());
+    }
+
+    fn store(&self, storage: &BTreeMap<String, String>) {
+        if let Some(hook) = &self.hooks.storage {
+            hook.store(self.assets.base(), storage);
+        }
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+// Clamped to u32 first.
+fn pixel_size(width: f64, height: f64) -> PixelSize {
+    PixelSize::new(
+        width.clamp(0.0, f64::from(u32::MAX)) as u32,
+        height.clamp(0.0, f64::from(u32::MAX)) as u32,
+    )
+}
+
+/// A script number as a node id.
+#[cfg(feature = "vello")]
+fn node_of(id: f64) -> Option<NodeId> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // Checked to be a non-negative integer below 2^53 first.
+    (id.is_finite() && id >= 0.0 && id.fract() == 0.0 && id < 9_007_199_254_740_992.0)
+        .then_some(NodeId(id as u64))
+}
+
+impl WebHost for PageHost {
+    fn document(&self) -> NodeId {
+        self.page.borrow().document()
+    }
+
+    fn node_type(&self, node: NodeId) -> Option<u16> {
+        self.page.borrow().kind(node).map(|kind| match kind {
+            NodeKind::Element => bmux_web_api::ELEMENT_NODE,
+            NodeKind::Text => bmux_web_api::TEXT_NODE,
+            NodeKind::Comment => bmux_web_api::COMMENT_NODE,
+            NodeKind::Document => bmux_web_api::DOCUMENT_NODE,
+            NodeKind::Other => 0,
+        })
+    }
+
+    fn tag_name(&self, node: NodeId) -> Option<String> {
+        self.page.borrow().tag_name(node)
+    }
+
+    fn namespace(&self, node: NodeId) -> Option<String> {
+        self.page.borrow().namespace(node)
+    }
+
+    fn parent(&self, node: NodeId) -> Option<NodeId> {
+        self.page.borrow().parent(node)
+    }
+
+    fn children(&self, node: NodeId) -> Vec<NodeId> {
+        self.page.borrow().children(node)
+    }
+
+    fn is_connected(&self, node: NodeId) -> bool {
+        self.page.borrow().is_connected(node)
+    }
+
+    fn create_element(&self, tag: &str) -> NodeId {
+        self.page.borrow_mut().create_element(tag)
+    }
+
+    fn create_element_ns(&self, namespace: &str, tag: &str) -> NodeId {
+        self.page.borrow_mut().create_element_ns(namespace, tag)
+    }
+
+    fn create_text(&self, text: &str) -> NodeId {
+        self.page.borrow_mut().create_text(text)
+    }
+
+    fn create_comment(&self, text: &str) -> NodeId {
+        self.page.borrow_mut().create_comment(text)
+    }
+
+    fn insert_before(
+        &self,
+        parent: NodeId,
+        child: NodeId,
+        before: Option<NodeId>,
+    ) -> Result<(), String> {
+        self.page
+            .borrow_mut()
+            .insert_before(parent, child, before)
+            .map_err(|error| error.message)
+    }
+
+    fn remove(&self, node: NodeId) {
+        let _ = self.page.borrow_mut().remove(node);
+    }
+
+    fn release(&self, node: NodeId) {
+        self.page.borrow_mut().release(node);
+        self.sweep_canvases();
+    }
+
+    fn attribute(&self, node: NodeId, name: &str) -> Option<String> {
+        self.page.borrow().attribute(node, name)
+    }
+
+    fn set_attribute(&self, node: NodeId, name: &str, value: &str) -> Result<(), String> {
+        self.page
+            .borrow_mut()
+            .set_attribute(node, name, value)
+            .map_err(|error| error.message)
+    }
+
+    fn remove_attribute(&self, node: NodeId, name: &str) {
+        let _ = self.page.borrow_mut().remove_attribute(node, name);
+    }
+
+    fn attribute_names(&self, node: NodeId) -> Vec<String> {
+        self.page.borrow().attribute_names(node)
+    }
+
+    fn text_content(&self, node: NodeId) -> String {
+        self.page.borrow().text_content(node)
+    }
+
+    fn set_text_content(&self, node: NodeId, text: &str) {
+        let _ = self.page.borrow_mut().set_text_content(node, text);
+    }
+
+    fn set_inner_html(&self, node: NodeId, html: &str) -> Result<(), String> {
+        self.page
+            .borrow_mut()
+            .set_inner_html(node, html)
+            .map_err(|error| error.message)
+    }
+
+    fn element_by_id(&self, id: &str) -> Option<NodeId> {
+        self.page.borrow().element_by_id(id)
+    }
+
+    fn query_selector_all(&self, root: NodeId, selector: &str) -> Result<Vec<NodeId>, String> {
+        self.page
+            .borrow()
+            .query_selector_all_in(root, selector)
+            .map_err(|error| error.message)
+    }
+
+    fn matches(&self, node: NodeId, selector: &str) -> Result<bool, String> {
+        self.page
+            .borrow()
+            .matches(node, selector)
+            .map_err(|error| error.message)
+    }
+
+    fn node_rect(&self, node: NodeId) -> Option<[f64; 4]> {
+        let viewport = self.viewport.get();
+        let mut page = self.page.borrow_mut();
+        if !page.is_connected(node) {
+            return None;
+        }
+        if page.needs_layout() {
+            page.layout(viewport).ok()?;
+            self.relaid.set(true);
+        }
+        let rect = page.node_rect(node)?;
+        let (cw, ch) = (
+            f64::from(viewport.cell_px.width),
+            f64::from(viewport.cell_px.height),
+        );
+        Some([
+            f64::from(rect.col) * cw,
+            f64::from(rect.row) * ch,
+            f64::from(rect.width) * cw,
+            f64::from(rect.height) * ch,
+        ])
+    }
+
+    fn hit_test(&self, col: u32, row: u32) -> Option<NodeId> {
+        self.page.borrow().hit_test(CellPoint::new(col, row))
+    }
+
+    fn computed_property(&self, node: NodeId, property: &str) -> Option<String> {
+        self.page.borrow_mut().computed_property(node, property)
+    }
+
+    fn viewport(&self) -> Viewport {
+        self.viewport.get()
+    }
+
+    fn log(&self, level: ConsoleLevel, text: String) {
         let message = ConsoleMessage { level, text };
         if let Some(sink) = &self.hooks.console {
             sink.message(self.assets.base(), &message);
@@ -73,17 +306,310 @@ impl Shared {
         }
         console.push(message);
     }
+
+    fn base_url(&self) -> String {
+        self.assets.base().to_string()
+    }
+
+    fn resolve(&self, href: &str) -> String {
+        self.assets.resolve_href(href)
+    }
+
+    fn navigate(&self, href: &str) {
+        self.activations.borrow_mut().push(Activation::Navigate {
+            href: self.assets.resolve_href(href),
+        });
+    }
+
+    fn url_changed(&self, href: &str, _change: UrlChange) {
+        *self.url.borrow_mut() = Some(href.to_string());
+    }
+
+    fn focus(&self, node: Option<NodeId>) {
+        self.requests.borrow_mut().push(ScriptRequest::Focus(node));
+    }
+
+    fn activate(&self, node: NodeId, toggled: bool) {
+        self.requests
+            .borrow_mut()
+            .push(ScriptRequest::Activate { node, toggled });
+    }
+
+    fn submit(&self, form: NodeId, submitter: Option<NodeId>) {
+        let activation =
+            crate::controls::submission(&*self.page.borrow(), &self.assets, form, submitter);
+        self.activations.borrow_mut().push(activation);
+    }
+
+    fn bridges(&self) -> Vec<(String, Vec<String>)> {
+        self.hooks
+            .bridges
+            .iter()
+            .map(|bridge| (bridge.global.clone(), bridge.methods.clone()))
+            .collect()
+    }
+
+    fn bridge_call(&self, global: &str, method: &str, payload: &str) -> Option<String> {
+        let bridge = self.hooks.bridges.iter().find(|b| b.global == global)?;
+        self.activations.borrow_mut().push(Activation::HostMessage {
+            bridge: global.to_string(),
+            method: method.to_string(),
+            payload: payload.to_string(),
+        });
+        bridge
+            .handler
+            .as_ref()
+            .and_then(|handler| handler.call(global, method, payload))
+    }
+
+    fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.assets.fetch(url).map_err(|error| error.message)
+    }
+
+    fn storage_get(&self, key: &str) -> Option<String> {
+        self.storage.borrow().get(key).cloned()
+    }
+
+    fn storage_set(&self, key: &str, value: &str) -> bool {
+        let mut storage = self.storage.borrow_mut();
+        let used: usize = storage
+            .iter()
+            .filter(|(k, _)| *k != key)
+            .map(|(k, v)| k.len() + v.len())
+            .sum();
+        if (used + key.len() + value.len()) as u64 > self.limits.storage_bytes {
+            return false;
+        }
+        storage.insert(key.to_string(), value.to_string());
+        self.store(&storage);
+        true
+    }
+
+    fn storage_remove(&self, key: &str) {
+        let mut storage = self.storage.borrow_mut();
+        if storage.remove(key).is_some() {
+            self.store(&storage);
+        }
+    }
+
+    fn storage_clear(&self) {
+        let mut storage = self.storage.borrow_mut();
+        storage.clear();
+        self.store(&storage);
+    }
+
+    fn storage_keys(&self) -> Vec<String> {
+        self.storage.borrow().keys().cloned().collect()
+    }
+
+    fn measure_text(&self, font: &str, text: &str) -> TextMetrics {
+        let size = crate::text_metrics::font_size(font);
+        let metrics = crate::text_metrics::measure(text, size);
+        TextMetrics {
+            width: f64::from(metrics.width),
+            ascent: f64::from(metrics.ascent),
+            descent: f64::from(metrics.descent),
+        }
+    }
+
+    fn load_image(&self, url: &str) -> Result<LoadedImage, String> {
+        if let Some(&handle) = self.images.borrow().by_url.get(url)
+            && let Some(image) = self.images.borrow().get(handle)
+        {
+            return Ok(LoadedImage {
+                handle,
+                width: image.size.width,
+                height: image.size.height,
+            });
+        }
+        let bytes = self.assets.fetch(url).map_err(|error| error.message)?;
+        let image = decode_image(&bytes).ok_or("the image cannot be decoded")?;
+        let size = image.size;
+        let handle = self.images.borrow_mut().insert(url, image);
+        Ok(LoadedImage {
+            handle,
+            width: size.width,
+            height: size.height,
+        })
+    }
+
+    #[cfg(feature = "vello")]
+    fn canvas_resize(&self, node: NodeId, width: f64, height: f64, reset: bool) {
+        use crate::canvas::Canvas2d;
+
+        let size = pixel_size(width, height);
+        let max_pixels = self.limits.island_max_px.saturating_mul(4);
+        let mut canvases = self.canvases.borrow_mut();
+        let same = canvases
+            .get(&node)
+            .is_some_and(|canvas| canvas.size() == size);
+        if reset || !same {
+            let canvas = Canvas2d::new(size, max_pixels);
+            if canvas.size() != size {
+                self.log(
+                    ConsoleLevel::Warn,
+                    format!(
+                        "a {}x{} canvas exceeds the page's pixel bound; it stays empty",
+                        size.width, size.height
+                    ),
+                );
+            }
+            canvases.insert(node, canvas);
+        }
+        self.canvas_sizes.borrow_mut().insert(node, size);
+    }
+
+    /// Without a canvas rasterizer, canvases record their size but draw nothing.
+    #[cfg(not(feature = "vello"))]
+    fn canvas_resize(&self, node: NodeId, width: f64, height: f64, _reset: bool) {
+        self.canvas_sizes
+            .borrow_mut()
+            .insert(node, pixel_size(width, height));
+    }
+
+    fn canvas_call(
+        &self,
+        node: NodeId,
+        method: &str,
+        args: &[f64],
+        text: Option<&str>,
+    ) -> Option<Vec<f64>> {
+        #[cfg(feature = "vello")]
+        {
+            let mut canvases = self.canvases.borrow_mut();
+            canvases.get_mut(&node)?.call(method, args, text)
+        }
+        #[cfg(not(feature = "vello"))]
+        {
+            let _ = (node, method, args, text);
+            None
+        }
+    }
+
+    fn canvas_set(&self, node: NodeId, property: &str, value: &str, gradient: f64) {
+        #[cfg(feature = "vello")]
+        if let Some(canvas) = self.canvases.borrow_mut().get_mut(&node) {
+            use crate::canvas::StyleValue;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // A gradient index returned by `canvasGradient`.
+            let value = if gradient >= 0.0 {
+                StyleValue::Gradient(gradient as usize)
+            } else {
+                StyleValue::Text(value)
+            };
+            canvas.set(property, value);
+        }
+        #[cfg(not(feature = "vello"))]
+        let _ = (node, property, value, gradient);
+    }
+
+    fn canvas_gradient(
+        &self,
+        node: NodeId,
+        kind: &str,
+        args: &[f64],
+        stops: &[(f64, String)],
+    ) -> f64 {
+        #[cfg(feature = "vello")]
+        {
+            let stops: Vec<(f64, &str)> = stops
+                .iter()
+                .map(|(offset, color)| (*offset, color.as_str()))
+                .collect();
+            self.canvases
+                .borrow_mut()
+                .get_mut(&node)
+                .map_or(-1.0, |canvas| {
+                    #[allow(clippy::cast_precision_loss)]
+                    // Gradient indexes are bounded (see `create_gradient`).
+                    let index = canvas.create_gradient(kind, args, &stops) as f64;
+                    index
+                })
+        }
+        #[cfg(not(feature = "vello"))]
+        {
+            let _ = (node, kind, args, stops);
+            -1.0
+        }
+    }
+
+    fn canvas_draw_image(&self, node: NodeId, source: f64, from_canvas: bool, rect: [f64; 8]) {
+        #[cfg(feature = "vello")]
+        {
+            let image = if from_canvas {
+                node_of(source).and_then(|source| {
+                    self.canvases
+                        .borrow_mut()
+                        .get_mut(&source)
+                        .and_then(|canvas| canvas.image().ok())
+                })
+            } else {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                // Image handles are small positive integers.
+                let handle = source.clamp(0.0, f64::from(u32::MAX)) as u32;
+                self.images.borrow().get(handle).cloned()
+            };
+            if let (Some(image), Some(canvas)) = (image, self.canvases.borrow_mut().get_mut(&node))
+            {
+                canvas.draw_image(&image, rect);
+            }
+        }
+        #[cfg(not(feature = "vello"))]
+        let _ = (node, source, from_canvas, rect);
+    }
+
+    fn canvas_read(&self, node: NodeId, x: f64, y: f64, width: f64, height: f64) -> Vec<u8> {
+        #[cfg(feature = "vello")]
+        {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // Clamped to the canvas bound first.
+            let (x, y, w, h) = (
+                x.clamp(-1e9, 1e9) as i64,
+                y.clamp(-1e9, 1e9) as i64,
+                width.clamp(0.0, 65_535.0) as u32,
+                height.clamp(0.0, 65_535.0) as u32,
+            );
+            let max_pixels = self.limits.island_max_px.saturating_mul(4);
+            if u64::from(w) * u64::from(h) > max_pixels {
+                return Vec::new();
+            }
+            self.canvases
+                .borrow_mut()
+                .get_mut(&node)
+                .map(|canvas| canvas.read(x, y, w, h))
+                .unwrap_or_default()
+        }
+        #[cfg(not(feature = "vello"))]
+        {
+            let _ = (node, x, y, width, height);
+            Vec::new()
+        }
+    }
+
+    fn canvas_write(&self, node: NodeId, data: &[u8], width: f64, height: f64, x: f64, y: f64) {
+        #[cfg(feature = "vello")]
+        {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // Clamped first.
+            let (w, h, x, y) = (
+                width.clamp(0.0, 65_535.0) as u32,
+                height.clamp(0.0, 65_535.0) as u32,
+                x.clamp(-1e9, 1e9) as i64,
+                y.clamp(-1e9, 1e9) as i64,
+            );
+            if let Some(canvas) = self.canvases.borrow_mut().get_mut(&node) {
+                canvas.write(data, w, h, x, y);
+            }
+        }
+        #[cfg(not(feature = "vello"))]
+        let _ = (node, data, width, height, x, y);
+    }
 }
 
-/// A `QuickJS` runtime bound to one page.
+/// A `QuickJS` web platform bound to one page.
 pub struct QuickJs {
-    // Field order: the context is dropped before its runtime.
-    context: Context,
-    runtime: Runtime,
-    shared: Rc<Shared>,
-    deadline: Rc<Cell<Option<Instant>>>,
-    overruns: u32,
-    stopped: Option<String>,
+    platform: WebPlatform<QuickJsEngine>,
+    host: Rc<PageHost>,
     laid_out: Option<Viewport>,
     painted_revision: u64,
 }
@@ -91,58 +617,18 @@ pub struct QuickJs {
 impl std::fmt::Debug for QuickJs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("QuickJs")
-            .field("stopped", &self.stopped)
+            .field("stopped", &self.platform.stopped())
             .finish_non_exhaustive()
     }
 }
 
-fn load_error(message: impl std::fmt::Display) -> HtmlError {
-    HtmlError::new(ErrorKind::Load, format!("cannot start scripts: {message}"))
-}
-
-/// The text of a pending exception.
-pub fn exception_text(ctx: &Ctx<'_>, error: &rquickjs::Error) -> String {
-    if !matches!(error, rquickjs::Error::Exception) {
-        return error.to_string();
-    }
-    let value = ctx.catch();
-    if let Some(object) = value.as_object() {
-        let message: String = object.get("message").unwrap_or_default();
-        let name: String = object.get("name").unwrap_or_default();
-        let stack: String = object.get("stack").unwrap_or_default();
-        let head = if name.is_empty() {
-            message
-        } else {
-            format!("{name}: {message}")
-        };
-        let stack: Vec<&str> = stack.lines().take(8).collect();
-        return if stack.is_empty() {
-            head
-        } else {
-            format!("{head}\n{}", stack.join("\n"))
-        };
-    }
-    value_text(&value)
-}
-
-/// A thrown value as text.
-pub fn value_text(value: &Value<'_>) -> String {
-    if let Some(object) = value.as_object() {
-        let message: String = object.get("message").unwrap_or_default();
-        let name: String = object.get("name").unwrap_or_default();
-        if !message.is_empty() || !name.is_empty() {
-            return format!("{name}: {message}");
-        }
-    }
-    value
-        .as_string()
-        .and_then(|text| text.to_string().ok())
-        .unwrap_or_else(|| format!("{value:?}"))
+fn stopped(error: &Stopped) -> HtmlError {
+    script_stopped(&error.0)
 }
 
 impl QuickJs {
-    /// Start a runtime for `page`, install the web platform prelude, and
-    /// load persisted `localStorage`.
+    /// Start a runtime for `page`, install the web platform, and load
+    /// persisted `localStorage`.
     ///
     /// # Errors
     ///
@@ -153,23 +639,12 @@ impl QuickJs {
         hooks: ScriptHooks,
     ) -> Result<Self, HtmlError> {
         let limits = assets.policy().limits;
-        let runtime = Runtime::new().map_err(load_error)?;
-        runtime.set_memory_limit(usize::try_from(limits.script_memory_bytes).unwrap_or(usize::MAX));
-        runtime.set_max_stack_size(MAX_STACK_BYTES);
-        let deadline: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
-        let watched = Rc::clone(&deadline);
-        runtime.set_interrupt_handler(Some(Box::new(move || {
-            watched
-                .get()
-                .is_some_and(|deadline| Instant::now() >= deadline)
-        })));
-        let context = Context::full(&runtime).map_err(load_error)?;
         let storage = hooks
             .storage
             .as_ref()
             .map(|hook| hook.load(assets.base()))
             .unwrap_or_default();
-        let shared = Rc::new(Shared {
+        let host = Rc::new(PageHost {
             page,
             assets,
             hooks,
@@ -179,362 +654,119 @@ impl QuickJs {
             activations: RefCell::new(Vec::new()),
             requests: RefCell::new(Vec::new()),
             storage: RefCell::new(storage),
-            images: RefCell::new(natives::Images::default()),
+            images: RefCell::new(Images::default()),
             #[cfg(feature = "vello")]
             canvases: RefCell::new(BTreeMap::new()),
             canvas_sizes: RefCell::new(BTreeMap::new()),
-            fault: RefCell::new(None),
             relaid: Cell::new(false),
+            url: RefCell::new(None),
         });
-        let engine = Self {
-            context,
-            runtime,
-            shared,
-            deadline,
-            overruns: 0,
-            stopped: None,
+        let platform =
+            WebPlatform::new(Rc::clone(&host) as Rc<dyn WebHost>, limits).map_err(|message| {
+                HtmlError::new(ErrorKind::Load, format!("cannot start scripts: {message}"))
+            })?;
+        Ok(Self {
+            platform,
+            host,
             laid_out: None,
             painted_revision: 0,
-        };
-        engine.context.with(|ctx| -> Result<(), HtmlError> {
-            natives::install(&ctx, &engine.shared)
-                .map_err(|error| load_error(exception_text(&ctx, &error)))?;
-            let mut options = rquickjs::context::EvalOptions::default();
-            options.global = true;
-            options.strict = false;
-            options.filename = Some("bmux:prelude.js".to_string());
-            ctx.eval_with_options::<(), _>(PRELUDE, options)
-                .map_err(|error| load_error(exception_text(&ctx, &error)))
-        })?;
-        Ok(engine)
+        })
     }
 
-    fn check_running(&self) -> Result<(), HtmlError> {
-        self.stopped
-            .as_ref()
-            .map_or(Ok(()), |reason| Err(script_stopped(reason)))
-    }
-
-    fn stop(&mut self, reason: &str) -> HtmlError {
-        self.shared
-            .log(ConsoleLevel::Error, format!("scripts stopped: {reason}"));
-        self.stopped = Some(reason.to_string());
-        script_stopped(reason)
-    }
-
-    /// Run one turn: `body` under the CPU budget, then pending jobs. An
-    /// uncaught exception is reported to the console; exceeding a bound is
-    /// reported and, when repeated (or for memory), stops the engine.
-    fn turn<R: Default>(
-        &mut self,
-        body: impl for<'js> FnOnce(&Ctx<'js>) -> rquickjs::Result<R>,
-    ) -> Result<R, HtmlError> {
-        self.check_running()?;
-        let budget = Duration::from_millis(self.shared.limits.script_turn_ms);
-        self.deadline.set(Some(Instant::now() + budget));
-        let shared = Rc::clone(&self.shared);
-        let deadline = Rc::clone(&self.deadline);
-        let (result, failures) = self.context.with(|ctx| {
-            let mut failures = Vec::new();
-            let result = match body(&ctx) {
-                Ok(value) => value,
-                Err(error) => {
-                    failures.push(exception_text(&ctx, &error));
-                    R::default()
-                }
-            };
-            // Promise reactions run within the same turn and budget.
-            for _ in 0..MAX_JOB_FAILURES {
-                match ctx.drain_jobs() {
-                    Ok(()) => break,
-                    Err(error) => {
-                        let text = error.into_value(&ctx).map_or_else(
-                            |_| "a promise job failed".to_string(),
-                            |value| value_text(&value),
-                        );
-                        failures.push(text);
-                        if deadline.get().is_some_and(|d| Instant::now() >= d) {
-                            break;
-                        }
-                    }
-                }
-            }
-            (result, failures)
-        });
-        let mut failures = failures;
-        failures.extend(shared.fault.borrow_mut().take());
-        let overran = self.deadline.get().is_some_and(|d| Instant::now() >= d);
-        self.deadline.set(None);
-        for text in &failures {
-            if text.contains("out of memory") {
-                return Err(self.stop(&format!(
-                    "the page exceeded its {} byte script memory bound",
-                    shared.limits.script_memory_bytes
-                )));
-            }
-        }
-        if overran {
-            self.overruns += 1;
-            shared.log(
-                ConsoleLevel::Error,
-                format!(
-                    "script interrupted: it exceeded the {} ms CPU budget of one turn",
-                    shared.limits.script_turn_ms
-                ),
-            );
-            if self.overruns >= OVERRUNS_BEFORE_STOP {
-                return Err(self.stop(&format!(
-                    "{OVERRUNS_BEFORE_STOP} consecutive turns exceeded the CPU budget"
-                )));
-            }
-        } else {
-            self.overruns = 0;
-            for text in failures {
-                if !text.contains("interrupted") {
-                    shared.log(ConsoleLevel::Error, format!("Uncaught {text}"));
-                }
-            }
-        }
-        Ok(result)
-    }
-
-    fn engine_call<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Function<'js>> {
-        let engine: Object<'js> = ctx.globals().get("__bmux")?;
-        engine.get(name)
-    }
-
-    fn sweep_canvases(&self) {
-        let page = self.shared.page.borrow();
-        self.shared
-            .canvas_sizes
-            .borrow_mut()
-            .retain(|node, _| page.kind(*node).is_some());
-        #[cfg(feature = "vello")]
-        self.shared
+    #[cfg(feature = "vello")]
+    fn canvas_revision(&self) -> u64 {
+        self.host
             .canvases
-            .borrow_mut()
-            .retain(|node, _| page.kind(*node).is_some());
+            .borrow()
+            .values()
+            .map(crate::canvas::Canvas2d::revision)
+            .sum::<u64>()
+            + self.host.canvases.borrow().len() as u64
     }
-}
 
-/// Run one script element: its `src` (fetched under the page policy) or its
-/// text. Returns whether it ran without an uncaught exception.
-pub fn run_script_element(ctx: &Ctx<'_>, shared: &Shared, node: NodeId) -> bool {
-    let (src, text, kind) = {
-        let page = shared.page.borrow();
-        (
-            page.attribute(node, "src"),
-            page.text_content(node),
-            page.attribute(node, "type")
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase(),
-        )
-    };
-    if kind == "module" {
-        shared.log(
-            ConsoleLevel::Warn,
-            "module scripts are not supported; the script did not run".to_string(),
-        );
-        return false;
+    #[cfg(not(feature = "vello"))]
+    #[allow(clippy::unused_self)]
+    const fn canvas_revision(&self) -> u64 {
+        0
     }
-    let (source, name) = match src {
-        Some(src) => {
-            let url = shared.assets.resolve_href(&src);
-            match shared.assets.fetch(&url) {
-                Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), url),
-                Err(error) => {
-                    shared.log(
-                        ConsoleLevel::Error,
-                        format!("cannot load script {url}: {}", error.message),
-                    );
-                    return false;
-                }
-            }
-        }
-        None => (text, format!("{}#inline-{}", shared.assets.base(), node.0)),
-    };
-    match bytecode::eval(ctx, &source, &name) {
-        Ok(_) => true,
-        Err(error) => {
-            let text = exception_text(ctx, &error);
-            if text.contains("interrupted") || text.contains("out of memory") {
-                // A resource bound: the turn reports it.
-                *shared.fault.borrow_mut() = Some(text);
-            } else {
-                shared.log(ConsoleLevel::Error, format!("Uncaught {text}"));
-            }
-            false
-        }
-    }
-}
 
-fn detail_object<'js>(ctx: &Ctx<'js>, detail: &EventDetail) -> rquickjs::Result<Value<'js>> {
-    let object = Object::new(ctx.clone())?;
-    let modifiers = |object: &Object<'js>, m: &crate::models::Modifiers| -> rquickjs::Result<()> {
-        object.set("shift", m.shift)?;
-        object.set("ctrl", m.ctrl)?;
-        object.set("alt", m.alt)?;
-        object.set("meta", m.meta)?;
-        Ok(())
-    };
-    match detail {
-        EventDetail::Plain => {}
-        EventDetail::Mouse {
-            client_x,
-            client_y,
-            button,
-            modifiers: m,
-        } => {
-            object.set("kind", "mouse")?;
-            #[allow(clippy::cast_precision_loss)]
-            // CSS pixel coordinates of a terminal document, far below 2^52.
-            {
-                object.set("x", *client_x as f64)?;
-                object.set("y", *client_y as f64)?;
-            }
-            let (index, buttons) = match button {
-                crate::models::PointerButton::Primary => (0, 1),
-                crate::models::PointerButton::Auxiliary => (1, 4),
-                crate::models::PointerButton::Secondary => (2, 2),
-            };
-            object.set("button", index)?;
-            object.set("buttons", buttons)?;
-            modifiers(&object, m)?;
-        }
-        EventDetail::Wheel {
-            client_x,
-            client_y,
-            delta_x,
-            delta_y,
-            modifiers: m,
-        } => {
-            object.set("kind", "wheel")?;
-            #[allow(clippy::cast_precision_loss)]
-            // CSS pixel coordinates and deltas of a terminal document, far below 2^52.
-            {
-                object.set("x", *client_x as f64)?;
-                object.set("y", *client_y as f64)?;
-                object.set("dx", *delta_x as f64)?;
-                object.set("dy", *delta_y as f64)?;
-            }
-            modifiers(&object, m)?;
-        }
-        EventDetail::Key { key, modifiers: m } => {
-            object.set("kind", "key")?;
-            object.set("key", key.as_str())?;
-            object.set("code", natives::key_code(key))?;
-            modifiers(&object, m)?;
-        }
-        EventDetail::Input { data, input_type } => {
-            object.set("kind", "input")?;
-            object.set("data", data.clone())?;
-            object.set("inputType", input_type.as_str())?;
-        }
-        EventDetail::Focus { related } => {
-            object.set("kind", "focus")?;
-            object.set("related", related.map_or(-1.0, natives::number))?;
+    /// What changed in a turn: layout when the DOM changed, paint when a
+    /// canvas was drawn on.
+    fn dirty_since(&self, canvas_revision: u64) -> Dirty {
+        let layout = self.host.page.borrow().needs_layout() | self.host.relaid.replace(false);
+        let painted = self.pending_paint() || self.canvas_revision() != canvas_revision;
+        match (layout, painted) {
+            (true, _) => Dirty::LAYOUT,
+            (false, true) => Dirty::PAINT,
+            (false, false) => Dirty::CLEAN,
         }
     }
-    Ok(object.into_value())
+
+    #[cfg(feature = "vello")]
+    fn pending_paint(&self) -> bool {
+        self.host
+            .canvases
+            .borrow()
+            .values()
+            .any(crate::canvas::Canvas2d::has_pending)
+    }
+
+    #[cfg(not(feature = "vello"))]
+    #[allow(clippy::unused_self)]
+    const fn pending_paint(&self) -> bool {
+        false
+    }
 }
 
 impl ScriptEngine for QuickJs {
     fn run_document_scripts(&mut self) -> Result<Dirty, HtmlError> {
-        self.check_running()?;
-        let scripts = {
-            let page = self.shared.page.borrow();
-            let document = page.document();
-            page.query_selector_all_in(document, "script")
-                .unwrap_or_default()
-        };
-        for node in scripts {
-            let shared = Rc::clone(&self.shared);
-            self.turn(|ctx| {
-                let engine: Object<'_> = ctx.globals().get("__bmux")?;
-                engine
-                    .get::<_, Function<'_>>("markRun")?
-                    .call::<_, ()>((natives::number(node),))?;
-                engine
-                    .get::<_, Function<'_>>("setCurrentScript")?
-                    .call::<_, ()>((natives::number(node),))?;
-                run_script_element(ctx, &shared, node);
-                engine
-                    .get::<_, Function<'_>>("setCurrentScript")?
-                    .call::<_, ()>((-1.0,))?;
-                Ok(())
-            })?;
-        }
-        self.turn(|ctx| Self::engine_call(ctx, "loaded")?.call::<_, ()>(()))?;
+        self.platform
+            .run_document_scripts()
+            .map_err(|error| stopped(&error))?;
         Ok(Dirty::LAYOUT)
     }
 
     fn evaluate(&mut self, source: &str) -> Result<String, HtmlError> {
-        self.check_running()?;
-        let error = Rc::new(RefCell::new(None));
-        let failed = Rc::clone(&error);
-        let source = source.to_string();
-        let text = self.turn(
-            move |ctx| match bytecode::eval(ctx, &source, "bmux:evaluate") {
-                Ok(value) => Ok(natives::display(&value)),
-                Err(e) => {
-                    *failed.borrow_mut() = Some(exception_text(ctx, &e));
-                    Ok(String::new())
-                }
-            },
-        )?;
-        if let Some(message) = error.borrow_mut().take() {
-            return Err(HtmlError::new(ErrorKind::Load, message));
-        }
-        Ok(text)
+        self.platform
+            .evaluate(source)
+            .map_err(|error| stopped(&error))?
+            .map_err(|message| HtmlError::new(ErrorKind::Load, message))
     }
 
     fn tick(&mut self, now: Duration) -> Result<Dirty, HtmlError> {
-        self.check_running()?;
-        #[allow(clippy::cast_precision_loss)]
-        // Milliseconds of document time, far below 2^52.
-        let ms = now.as_secs_f64() * 1000.0;
         let before = self.canvas_revision();
-        self.turn(|ctx| Self::engine_call(ctx, "tick")?.call::<_, ()>((ms,)))?;
+        self.platform.tick(now).map_err(|error| stopped(&error))?;
         Ok(self.dirty_since(before))
     }
 
     fn dispatch_event(&mut self, event: &DomEvent) -> Result<bool, HtmlError> {
-        self.check_running()?;
-        let event = event.clone();
-        let result = self.turn(move |ctx| {
-            let detail = detail_object(ctx, &event.detail)?;
-            Self::engine_call(ctx, "dispatch")?
-                .call::<_, bool>((
-                    event.kind.as_str(),
-                    natives::number(event.target),
-                    event.bubbles,
-                    event.cancelable,
-                    detail,
-                ))
-                .map(Some)
-        })?;
-        Ok(result.unwrap_or(true))
+        self.platform
+            .dispatch_event(event)
+            .map_err(|error| stopped(&error))
     }
 
     fn laid_out(&mut self, viewport: Viewport) -> Result<Dirty, HtmlError> {
-        self.check_running()?;
+        if let Some(reason) = self.platform.stopped() {
+            return Err(script_stopped(reason));
+        }
         let resized = self.laid_out.is_some_and(|last| last != viewport);
         self.laid_out = Some(viewport);
-        self.shared.viewport.set(viewport);
+        self.host.viewport.set(viewport);
         let before = self.canvas_revision();
-        self.turn(|ctx| Self::engine_call(ctx, "laidOut")?.call::<_, ()>((resized,)))?;
+        self.platform
+            .laid_out(resized)
+            .map_err(|error| stopped(&error))?;
         Ok(self.dirty_since(before))
     }
 
     fn canvas_size(&self, node: NodeId) -> Option<PixelSize> {
-        self.shared.canvas_sizes.borrow().get(&node).copied()
+        self.host.canvas_sizes.borrow().get(&node).copied()
     }
 
     fn canvas_pixels(&mut self, node: NodeId) -> Option<RasterImage> {
         #[cfg(feature = "vello")]
         {
-            self.shared
+            self.host
                 .canvases
                 .borrow_mut()
                 .get_mut(&node)
@@ -548,19 +780,19 @@ impl ScriptEngine for QuickJs {
     }
 
     fn take_activations(&mut self) -> Vec<Activation> {
-        std::mem::take(&mut *self.shared.activations.borrow_mut())
+        std::mem::take(&mut *self.host.activations.borrow_mut())
     }
 
     fn take_requests(&mut self) -> Vec<ScriptRequest> {
-        std::mem::take(&mut *self.shared.requests.borrow_mut())
+        std::mem::take(&mut *self.host.requests.borrow_mut())
     }
 
     fn take_console(&mut self) -> Vec<ConsoleMessage> {
-        std::mem::take(&mut *self.shared.console.borrow_mut())
+        std::mem::take(&mut *self.host.console.borrow_mut())
     }
 
     fn take_relaid(&mut self) -> bool {
-        self.shared.relaid.replace(false)
+        self.host.relaid.replace(false)
     }
 
     fn take_painted(&mut self) -> bool {
@@ -571,72 +803,11 @@ impl ScriptEngine for QuickJs {
     }
 
     fn next_wake(&self) -> Option<Duration> {
-        if self.stopped.is_some() {
-            return None;
-        }
-        let ms = self
-            .context
-            .with(|ctx| {
-                Self::engine_call(&ctx, "nextWake")
-                    .and_then(|f| f.call::<_, f64>(()))
-                    .ok()
-            })
-            .unwrap_or(-1.0);
-        (ms >= 0.0 && ms.is_finite()).then(|| Duration::from_secs_f64(ms / 1000.0))
+        self.platform.next_wake()
     }
 
     fn collect_garbage(&mut self) {
-        // Finalizers run as jobs; a few rounds release chains of wrappers.
-        for _ in 0..4 {
-            self.runtime.run_gc();
-            let _ = self.turn(|_| Ok(()));
-        }
-        self.sweep_canvases();
-    }
-}
-
-impl QuickJs {
-    #[cfg(feature = "vello")]
-    fn canvas_revision(&self) -> u64 {
-        self.shared
-            .canvases
-            .borrow()
-            .values()
-            .map(crate::canvas::Canvas2d::revision)
-            .sum::<u64>()
-            + self.shared.canvases.borrow().len() as u64
-    }
-
-    #[cfg(not(feature = "vello"))]
-    #[allow(clippy::unused_self)]
-    const fn canvas_revision(&self) -> u64 {
-        0
-    }
-
-    /// What changed in a turn: layout when the DOM changed, paint when a
-    /// canvas was drawn on.
-    fn dirty_since(&self, canvas_revision: u64) -> Dirty {
-        let layout = self.shared.page.borrow().needs_layout() | self.shared.relaid.replace(false);
-        let painted = self.pending_paint() || self.canvas_revision() != canvas_revision;
-        match (layout, painted) {
-            (true, _) => Dirty::LAYOUT,
-            (false, true) => Dirty::PAINT,
-            (false, false) => Dirty::CLEAN,
-        }
-    }
-
-    #[cfg(feature = "vello")]
-    fn pending_paint(&self) -> bool {
-        self.shared
-            .canvases
-            .borrow()
-            .values()
-            .any(crate::canvas::Canvas2d::has_pending)
-    }
-
-    #[cfg(not(feature = "vello"))]
-    #[allow(clippy::unused_self)]
-    const fn pending_paint(&self) -> bool {
-        false
+        self.platform.collect_garbage();
+        self.host.sweep_canvases();
     }
 }

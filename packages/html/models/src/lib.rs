@@ -401,6 +401,88 @@ pub struct Modifiers {
     pub meta: bool,
 }
 
+/// Details of a DOM event the document dispatches to scripts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum EventDetail {
+    /// A plain event (`submit`, `change`, `toggle`, ...).
+    Plain,
+    /// A mouse or pointer event, at a point in CSS pixels relative to the
+    /// viewport.
+    Mouse {
+        /// Horizontal position in CSS pixels.
+        client_x: i64,
+        /// Vertical position in CSS pixels.
+        client_y: i64,
+        /// The button.
+        button: PointerButton,
+        /// Held modifiers.
+        modifiers: Modifiers,
+    },
+    /// A wheel event, at a point in CSS pixels relative to the viewport.
+    Wheel {
+        /// Horizontal position in CSS pixels.
+        client_x: i64,
+        /// Vertical position in CSS pixels.
+        client_y: i64,
+        /// Horizontal scroll in CSS pixels.
+        delta_x: i64,
+        /// Vertical scroll in CSS pixels.
+        delta_y: i64,
+        /// Held modifiers.
+        modifiers: Modifiers,
+    },
+    /// A keyboard event.
+    Key {
+        /// The DOM key value.
+        key: String,
+        /// Held modifiers.
+        modifiers: Modifiers,
+    },
+    /// An `input` or `beforeinput` event.
+    Input {
+        /// The inserted text, if any.
+        data: Option<String>,
+        /// The DOM input type (`insertText`, `deleteContentBackward`, ...).
+        input_type: String,
+    },
+    /// A focus event.
+    Focus {
+        /// The element losing or gaining focus in exchange.
+        related: Option<NodeId>,
+    },
+}
+
+/// A DOM event the document dispatches to scripts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DomEvent {
+    /// The event type (`click`, `keydown`, ...).
+    pub kind: String,
+    /// The target node.
+    pub target: NodeId,
+    /// Whether it bubbles.
+    pub bubbles: bool,
+    /// Whether listeners may cancel its default action.
+    pub cancelable: bool,
+    /// Type-specific details.
+    pub detail: EventDetail,
+}
+
+impl DomEvent {
+    /// A plain event.
+    #[must_use]
+    pub fn plain(kind: &str, target: NodeId, bubbles: bool, cancelable: bool) -> Self {
+        Self {
+            kind: kind.to_string(),
+            target,
+            bubbles,
+            cancelable,
+            detail: EventDetail::Plain,
+        }
+    }
+}
+
 /// A pointer button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

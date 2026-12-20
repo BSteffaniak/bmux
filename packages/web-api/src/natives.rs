@@ -1,0 +1,726 @@
+//! The `__host` natives the prelude builds the web platform on, written once
+//! against [`JsRuntime`]. Each one calls the page through [`WebHost`]; none
+//! names a DOM, layout, or JavaScript engine type.
+
+use std::rc::Rc;
+
+use bmux_html_models::{ColorScheme, ConsoleLevel, NodeId};
+
+use crate::platform::{self, State};
+use crate::runtime::{Call, JsResult, JsRuntime, ValueKind};
+
+/// A node id as a script number. Ids are below 2^53 for every backend.
+#[allow(clippy::cast_precision_loss)]
+#[must_use]
+pub const fn number(node: NodeId) -> f64 {
+    node.0 as f64
+}
+
+/// A script number as a node id.
+#[must_use]
+pub fn node(id: f64) -> Option<NodeId> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // Checked to be a non-negative integer below 2^53 first.
+    (id.is_finite() && id >= 0.0 && id.fract() == 0.0 && id < 9_007_199_254_740_992.0)
+        .then_some(NodeId(id as u64))
+}
+
+fn ids(nodes: impl IntoIterator<Item = NodeId>) -> Vec<f64> {
+    nodes.into_iter().map(number).collect()
+}
+
+/// The DOM `code` for a key value (best effort for US layouts).
+#[must_use]
+pub fn key_code(key: &str) -> String {
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) if ch.is_ascii_alphabetic() => format!("Key{}", ch.to_ascii_uppercase()),
+        (Some(ch), None) if ch.is_ascii_digit() => format!("Digit{ch}"),
+        (Some(' '), None) => "Space".to_string(),
+        (Some(_), None) => String::new(),
+        _ => key.to_string(),
+    }
+}
+
+/// The `Content-Type` scripts see for a fetched URL, from its extension.
+#[must_use]
+pub fn content_type(url: &str) -> &'static str {
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    let extension = path.rsplit('.').next().unwrap_or("");
+    match extension {
+        "json" => "application/json",
+        "js" | "mjs" => "text/javascript",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "csv" => "text/csv",
+        "xml" => "application/xml",
+        _ => "text/plain",
+    }
+}
+
+/// Converts a native's result into a script value.
+pub trait ToJs<'js, R: JsRuntime<'js>> {
+    /// The script value.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot allocate it.
+    fn to_js(self, rt: &R) -> JsResult<R::Value>;
+}
+
+impl<'js, R: JsRuntime<'js>> ToJs<'js, R> for () {
+    fn to_js(self, rt: &R) -> JsResult<R::Value> {
+        Ok(rt.undefined())
+    }
+}
+
+impl<'js, R: JsRuntime<'js>> ToJs<'js, R> for bool {
+    fn to_js(self, rt: &R) -> JsResult<R::Value> {
+        Ok(rt.boolean(self))
+    }
+}
+
+impl<'js, R: JsRuntime<'js>> ToJs<'js, R> for f64 {
+    fn to_js(self, rt: &R) -> JsResult<R::Value> {
+        Ok(rt.number(self))
+    }
+}
+
+impl<'js, R: JsRuntime<'js>> ToJs<'js, R> for i32 {
+    fn to_js(self, rt: &R) -> JsResult<R::Value> {
+        Ok(rt.number(f64::from(self)))
+    }
+}
+
+impl<'js, R: JsRuntime<'js>> ToJs<'js, R> for u8 {
+    fn to_js(self, rt: &R) -> JsResult<R::Value> {
+        Ok(rt.number(f64::from(self)))
+    }
+}
+
+impl<'js, R: JsRuntime<'js>> ToJs<'js, R> for String {
+    fn to_js(self, rt: &R) -> JsResult<R::Value> {
+        rt.string(&self)
+    }
+}
+
+impl<'js, R: JsRuntime<'js>> ToJs<'js, R> for &str {
+    fn to_js(self, rt: &R) -> JsResult<R::Value> {
+        rt.string(self)
+    }
+}
+
+impl<'js, R: JsRuntime<'js>, T: ToJs<'js, R>> ToJs<'js, R> for Option<T> {
+    fn to_js(self, rt: &R) -> JsResult<R::Value> {
+        self.map_or_else(|| Ok(rt.undefined()), |value| value.to_js(rt))
+    }
+}
+
+impl<'js, R: JsRuntime<'js>, T: ToJs<'js, R>> ToJs<'js, R> for Vec<T> {
+    fn to_js(self, rt: &R) -> JsResult<R::Value> {
+        let items = self
+            .into_iter()
+            .map(|item| item.to_js(rt))
+            .collect::<JsResult<Vec<_>>>()?;
+        rt.new_array(items)
+    }
+}
+
+/// Argument readers for natives.
+pub struct Args<'a, 'js, R: JsRuntime<'js>> {
+    rt: &'a R,
+    call: &'a Call<R::Value>,
+}
+
+impl<'a, 'js, R: JsRuntime<'js>> Args<'a, 'js, R> {
+    /// Read the arguments of `call`.
+    #[must_use]
+    pub const fn new(rt: &'a R, call: &'a Call<R::Value>) -> Self {
+        Self { rt, call }
+    }
+
+    fn present(&self, index: usize) -> Option<&R::Value> {
+        self.call
+            .arg(index)
+            .filter(|value| !matches!(self.rt.kind(value), ValueKind::Undefined | ValueKind::Null))
+    }
+
+    /// The argument as a number (`NaN` when absent).
+    ///
+    /// # Errors
+    ///
+    /// * The conversion throws.
+    pub fn number(&self, index: usize) -> JsResult<f64> {
+        self.call
+            .arg(index)
+            .map_or(Ok(f64::NAN), |value| self.rt.to_number(value))
+    }
+
+    /// The argument as a node id.
+    ///
+    /// # Errors
+    ///
+    /// * The conversion throws.
+    pub fn node(&self, index: usize) -> JsResult<Option<NodeId>> {
+        self.number(index).map(node)
+    }
+
+    /// The argument as a string (empty when absent).
+    ///
+    /// # Errors
+    ///
+    /// * The conversion throws.
+    pub fn string(&self, index: usize) -> JsResult<String> {
+        self.call
+            .arg(index)
+            .map_or_else(|| Ok(String::new()), |value| self.rt.to_string(value))
+    }
+
+    /// The argument as a string, `None` when absent, `undefined` or `null`.
+    ///
+    /// # Errors
+    ///
+    /// * The conversion throws.
+    pub fn opt_string(&self, index: usize) -> JsResult<Option<String>> {
+        self.present(index)
+            .map(|value| self.rt.to_string(value))
+            .transpose()
+    }
+
+    /// The argument's truth value.
+    #[must_use]
+    pub fn boolean(&self, index: usize) -> bool {
+        self.call
+            .arg(index)
+            .is_some_and(|value| self.rt.to_bool(value))
+    }
+
+    /// The argument as a list of numbers.
+    ///
+    /// # Errors
+    ///
+    /// * It is not an array, or a conversion throws.
+    pub fn numbers(&self, index: usize) -> JsResult<Vec<f64>> {
+        let Some(value) = self.present(index) else {
+            return Ok(Vec::new());
+        };
+        self.rt
+            .array_items(value)?
+            .iter()
+            .map(|item| self.rt.to_number(item))
+            .collect()
+    }
+
+    /// The argument as a list of strings.
+    ///
+    /// # Errors
+    ///
+    /// * It is not an array, or a conversion throws.
+    pub fn strings(&self, index: usize) -> JsResult<Vec<String>> {
+        let Some(value) = self.present(index) else {
+            return Ok(Vec::new());
+        };
+        self.rt
+            .array_items(value)?
+            .iter()
+            .map(|item| self.rt.to_string(item))
+            .collect()
+    }
+
+    /// The argument as bytes: a typed array or `ArrayBuffer`, or an array of
+    /// numbers (each truncated to a byte).
+    ///
+    /// # Errors
+    ///
+    /// * It is neither, or a conversion throws.
+    pub fn bytes(&self, index: usize) -> JsResult<Vec<u8>> {
+        let Some(value) = self.present(index) else {
+            return Ok(Vec::new());
+        };
+        if let Some(bytes) = self.rt.bytes(value) {
+            return Ok(bytes);
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // Byte values, as a Uint8Array stores them (modulo 256).
+        let bytes = self
+            .numbers(index)?
+            .into_iter()
+            .map(|n| n as i64 as u8)
+            .collect();
+        Ok(bytes)
+    }
+}
+
+fn url_parts(url: &url::Url) -> Vec<String> {
+    let host = url.host_str().unwrap_or("").to_string();
+    let port = url.port().map(|port| port.to_string()).unwrap_or_default();
+    vec![
+        url.to_string(),
+        format!("{}:", url.scheme()),
+        url.username().to_string(),
+        url.password().unwrap_or("").to_string(),
+        if port.is_empty() {
+            host.clone()
+        } else {
+            format!("{host}:{port}")
+        },
+        host,
+        port,
+        url.path().to_string(),
+        url.query().map(|q| format!("?{q}")).unwrap_or_default(),
+        url.fragment().map(|f| format!("#{f}")).unwrap_or_default(),
+        url.origin().ascii_serialization(),
+    ]
+}
+
+fn parse_url(href: &str, base: Option<&str>) -> Option<Vec<String>> {
+    let parsed = match base {
+        Some(base) => url::Url::parse(base).ok()?.join(href).ok()?,
+        None => url::Url::parse(href).ok()?,
+    };
+    Some(url_parts(&parsed))
+}
+
+fn set_url(href: &str, part: &str, value: &str) -> Option<Vec<String>> {
+    let mut url = url::Url::parse(href).ok()?;
+    match part {
+        "protocol" => {
+            let _ = url.set_scheme(value.trim_end_matches(':'));
+        }
+        "username" => {
+            let _ = url.set_username(value);
+        }
+        "password" => {
+            let _ = url.set_password(Some(value));
+        }
+        "host" => {
+            let _ = url.set_host(Some(value.split(':').next().unwrap_or("")));
+        }
+        "hostname" => {
+            let _ = url.set_host(Some(value));
+        }
+        "port" => {
+            let _ = url.set_port(value.parse().ok());
+        }
+        "pathname" => url.set_path(value),
+        "search" => {
+            url.set_query(Some(value.trim_start_matches('?')).filter(|q| !q.is_empty()));
+        }
+        "hash" => {
+            url.set_fragment(Some(value.trim_start_matches('#')).filter(|f| !f.is_empty()));
+        }
+        _ => {}
+    }
+    Some(url_parts(&url))
+}
+
+/// Install the natives as the `__host` global, which the prelude removes
+/// after capturing it.
+///
+/// # Errors
+///
+/// * A function cannot be created.
+#[allow(clippy::too_many_lines)]
+// One table of natives keeps the binding surface reviewable in one place.
+pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
+    let table = rt.new_object()?;
+    macro_rules! native {
+        ($name:literal, |$s:ident, $rt:ident, $a:ident| $body:expr) => {{
+            let $s = Rc::clone(state);
+            let function = rt.new_function(
+                $name,
+                0,
+                Box::new(move |$rt: &R, call: Call<R::Value>| {
+                    let $a = Args::new($rt, &call);
+                    let _ = &$s;
+                    let _ = &$a;
+                    #[allow(clippy::redundant_closure_call)]
+                    // The closure lets a native body `return` early.
+                    let value = (|| $body)();
+                    ToJs::to_js(value?, $rt)
+                }),
+            )?;
+            rt.set(&table, $name, function)?;
+        }};
+    }
+
+    // ---- tree ----
+    native!("document", |s, rt, a| JsResult::Ok(number(
+        s.host.document()
+    )));
+    native!("kind", |s, rt, a| {
+        let kind = a.node(0)?.and_then(|n| s.host.node_type(n));
+        JsResult::Ok(kind.map_or(-1, i32::from))
+    });
+    native!("tag", |s, rt, a| JsResult::Ok(
+        a.node(0)?.and_then(|n| s.host.tag_name(n))
+    ));
+    native!("ns", |s, rt, a| JsResult::Ok(
+        a.node(0)?.and_then(|n| s.host.namespace(n))
+    ));
+    native!("parent", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.parent(n))
+            .map_or(-1.0, number)
+    ));
+    native!("children", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .map(|n| ids(s.host.children(n)))
+            .unwrap_or_default()
+    ));
+    native!("subtree", |s, rt, a| {
+        let mut out = Vec::new();
+        let mut stack: Vec<NodeId> = a.node(0)?.map(|n| s.host.children(n)).unwrap_or_default();
+        while let Some(at) = stack.pop() {
+            out.push(number(at));
+            stack.extend(s.host.children(at));
+        }
+        JsResult::Ok(out)
+    });
+    native!("connected", |s, rt, a| JsResult::Ok(
+        a.node(0)?.is_some_and(|n| s.host.is_connected(n))
+    ));
+    native!("create", |s, rt, a| JsResult::Ok(number(
+        s.host.create_element(&a.string(0)?)
+    )));
+    native!("createNS", |s, rt, a| JsResult::Ok(number(
+        s.host.create_element_ns(&a.string(0)?, &a.string(1)?)
+    )));
+    native!("createText", |s, rt, a| JsResult::Ok(number(
+        s.host.create_text(&a.string(0)?)
+    )));
+    native!("createComment", |s, rt, a| JsResult::Ok(number(
+        s.host.create_comment(&a.string(0)?)
+    )));
+    native!("insert", |s, rt, a| {
+        let (Some(parent), Some(child)) = (a.node(0)?, a.node(1)?) else {
+            return Err(rt.throw_dom_exception("NotFoundError", "no such node"));
+        };
+        s.host
+            .insert_before(parent, child, a.node(2)?)
+            .map_err(|message| rt.throw_dom_exception("NotFoundError", &message))
+    });
+    native!("remove", |s, rt, a| {
+        if let Some(n) = a.node(0)? {
+            s.host.remove(n);
+        }
+        JsResult::Ok(())
+    });
+    native!("release", |s, rt, a| {
+        if let Some(n) = a.node(0)? {
+            s.host.release(n);
+        }
+        JsResult::Ok(())
+    });
+
+    // ---- attributes and text ----
+    native!("getAttr", |s, rt, a| {
+        let name = a.string(1)?;
+        JsResult::Ok(a.node(0)?.and_then(|n| s.host.attribute(n, &name)))
+    });
+    native!("setAttr", |s, rt, a| {
+        let name = a.string(1)?;
+        if name.is_empty() || name.contains(|c: char| c.is_whitespace() || "\"'>/=".contains(c)) {
+            return Err(rt.throw_dom_exception("InvalidCharacterError", "invalid attribute name"));
+        }
+        let Some(n) = a.node(0)? else {
+            return Ok(());
+        };
+        s.host
+            .set_attribute(n, &name, &a.string(2)?)
+            .map_err(|message| rt.throw_dom_exception("NotFoundError", &message))
+    });
+    native!("removeAttr", |s, rt, a| {
+        if let Some(n) = a.node(0)? {
+            s.host.remove_attribute(n, &a.string(1)?);
+        }
+        JsResult::Ok(())
+    });
+    native!("attrNames", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .map(|n| s.host.attribute_names(n))
+            .unwrap_or_default()
+    ));
+    native!("text", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .map(|n| s.host.text_content(n))
+            .unwrap_or_default()
+    ));
+    native!("setText", |s, rt, a| {
+        if let Some(n) = a.node(0)? {
+            s.host.set_text_content(n, &a.string(1)?);
+        }
+        JsResult::Ok(())
+    });
+    native!("setInner", |s, rt, a| {
+        let Some(n) = a.node(0)? else {
+            return Ok(());
+        };
+        s.host
+            .set_inner_html(n, &a.string(1)?)
+            .map_err(|message| rt.throw_dom_exception("NotSupportedError", &message))
+    });
+
+    // ---- queries ----
+    native!("byId", |s, rt, a| JsResult::Ok(
+        s.host.element_by_id(&a.string(0)?).map_or(-1.0, number)
+    ));
+    native!("qsa", |s, rt, a| {
+        let selector = a.string(1)?;
+        let Some(root) = a.node(0)? else {
+            return Ok(Vec::new());
+        };
+        s.host
+            .query_selector_all(root, &selector)
+            .map(ids)
+            .map_err(|_| {
+                rt.throw_dom_exception(
+                    "SyntaxError",
+                    &format!("'{selector}' is not a valid selector"),
+                )
+            })
+    });
+    native!("matches", |s, rt, a| {
+        let selector = a.string(1)?;
+        let Some(n) = a.node(0)? else {
+            return Ok(false);
+        };
+        s.host.matches(n, &selector).map_err(|_| {
+            rt.throw_dom_exception(
+                "SyntaxError",
+                &format!("'{selector}' is not a valid selector"),
+            )
+        })
+    });
+
+    // ---- style and layout ----
+    native!("rect", |s, rt, a| JsResult::Ok(
+        a.node(0)?.and_then(|n| s.host.node_rect(n)).map(Vec::from)
+    ));
+    native!("hitTest", |s, rt, a| {
+        let (col, row) = (a.number(0)?, a.number(1)?);
+        if !(col.is_finite() && row.is_finite() && col >= 0.0 && row >= 0.0) {
+            return Ok(-1.0);
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // Non-negative and finite; clamped to u32.
+        let (col, row) = (
+            col.min(f64::from(u32::MAX)) as u32,
+            row.min(f64::from(u32::MAX)) as u32,
+        );
+        JsResult::Ok(s.host.hit_test(col, row).map_or(-1.0, number))
+    });
+    native!("computed", |s, rt, a| {
+        let property = a.string(1)?;
+        JsResult::Ok(
+            a.node(0)?
+                .and_then(|n| s.host.computed_property(n, &property)),
+        )
+    });
+    native!("viewport", |s, rt, a| {
+        let viewport = s.host.viewport();
+        JsResult::Ok(vec![
+            f64::from(viewport.cols),
+            f64::from(viewport.rows),
+            f64::from(viewport.cell_px.width),
+            f64::from(viewport.cell_px.height),
+            if viewport.color_scheme == ColorScheme::Dark {
+                1.0
+            } else {
+                0.0
+            },
+        ])
+    });
+
+    // ---- window ----
+    native!("log", |s, rt, a| {
+        #[allow(clippy::cast_possible_truncation)]
+        // A small level code from the prelude.
+        let level = match a.number(0)? as i32 {
+            0 => ConsoleLevel::Debug,
+            2 => ConsoleLevel::Warn,
+            3 => ConsoleLevel::Error,
+            _ => ConsoleLevel::Info,
+        };
+        s.host.log(level, a.string(1)?);
+        JsResult::Ok(())
+    });
+    native!("resolve", |s, rt, a| JsResult::Ok(
+        s.host.resolve(&a.string(0)?)
+    ));
+    native!("parseUrl", |s, rt, a| JsResult::Ok(parse_url(
+        &a.string(0)?,
+        a.opt_string(1)?.as_deref()
+    )));
+    native!("setUrl", |s, rt, a| JsResult::Ok(set_url(
+        &a.string(0)?,
+        &a.string(1)?,
+        &a.string(2)?
+    )));
+    native!("navigate", |s, rt, a| {
+        s.host.navigate(&a.string(0)?);
+        JsResult::Ok(())
+    });
+    native!("focus", |s, rt, a| {
+        s.host.focus(a.node(0)?);
+        JsResult::Ok(())
+    });
+    native!("activate", |s, rt, a| {
+        if let Some(n) = a.node(0)? {
+            s.host.activate(n, a.boolean(1));
+        }
+        JsResult::Ok(())
+    });
+    native!("submit", |s, rt, a| {
+        if let Some(form) = a.node(0)? {
+            s.host.submit(form, a.node(1)?);
+        }
+        JsResult::Ok(())
+    });
+    native!("bridges", |s, rt, a| JsResult::Ok(
+        s.host
+            .bridges()
+            .into_iter()
+            .map(|(global, methods)| std::iter::once(global).chain(methods).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    ));
+    native!("bridge", |s, rt, a| JsResult::Ok(s.host.bridge_call(
+        &a.string(0)?,
+        &a.string(1)?,
+        &a.string(2)?
+    )));
+    native!("runScript", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .is_some_and(|n| platform::run_script_element(rt, &s, n))
+    ));
+
+    // ---- network (policy-gated by the host) ----
+    native!("fetch", |s, rt, a| {
+        let url = s.host.resolve(&a.string(0)?);
+        match s.host.fetch(&url) {
+            Ok(bytes) => Ok(vec![
+                "200".to_string(),
+                content_type(&url).to_string(),
+                String::from_utf8_lossy(&bytes).into_owned(),
+                url,
+            ]),
+            Err(message) => Err(rt.throw_type_error(&message)),
+        }
+    });
+    native!("loadImage", |s, rt, a| {
+        let url = s.host.resolve(&a.string(0)?);
+        let image = s
+            .host
+            .load_image(&url)
+            .map_err(|message| rt.throw_type_error(&message))?;
+        JsResult::Ok(vec![
+            f64::from(image.handle),
+            f64::from(image.width),
+            f64::from(image.height),
+        ])
+    });
+
+    // ---- storage ----
+    native!("storageGet", |s, rt, a| JsResult::Ok(
+        s.host.storage_get(&a.string(0)?)
+    ));
+    native!("storageSet", |s, rt, a| JsResult::Ok(
+        s.host.storage_set(&a.string(0)?, &a.string(1)?)
+    ));
+    native!("storageRemove", |s, rt, a| {
+        s.host.storage_remove(&a.string(0)?);
+        JsResult::Ok(())
+    });
+    native!("storageClear", |s, rt, a| {
+        s.host.storage_clear();
+        JsResult::Ok(())
+    });
+    native!("storageKeys", |s, rt, a| JsResult::Ok(
+        s.host.storage_keys()
+    ));
+
+    // ---- text and canvas ----
+    native!("measure", |s, rt, a| {
+        let metrics = s.host.measure_text(&a.string(0)?, &a.string(1)?);
+        JsResult::Ok(vec![
+            metrics.width,
+            metrics.ascent,
+            metrics.descent,
+            metrics.ascent,
+            metrics.descent,
+        ])
+    });
+    native!("canvasResize", |s, rt, a| {
+        if let Some(n) = a.node(0)? {
+            s.host
+                .canvas_resize(n, a.number(1)?, a.number(2)?, a.boolean(3));
+        }
+        JsResult::Ok(())
+    });
+    native!("canvasCall", |s, rt, a| {
+        let Some(n) = a.node(0)? else {
+            return Ok(None);
+        };
+        let method = a.string(1)?;
+        let args = a.numbers(2)?;
+        let text = a.opt_string(3)?;
+        JsResult::Ok(s.host.canvas_call(n, &method, &args, text.as_deref()))
+    });
+    native!("canvasSet", |s, rt, a| {
+        if let Some(n) = a.node(0)? {
+            s.host
+                .canvas_set(n, &a.string(1)?, &a.string(2)?, a.number(3)?);
+        }
+        JsResult::Ok(())
+    });
+    native!("canvasGradient", |s, rt, a| {
+        let Some(n) = a.node(0)? else {
+            return Ok(-1.0);
+        };
+        let kind = a.string(1)?;
+        let args = a.numbers(2)?;
+        let stops: Vec<(f64, String)> = a.numbers(3)?.into_iter().zip(a.strings(4)?).collect();
+        JsResult::Ok(s.host.canvas_gradient(n, &kind, &args, &stops))
+    });
+    native!("canvasDrawImage", |s, rt, a| {
+        let (Some(n), Ok(rect)) = (a.node(0)?, <[f64; 8]>::try_from(a.numbers(3)?)) else {
+            return Ok(());
+        };
+        s.host
+            .canvas_draw_image(n, a.number(1)?, a.boolean(2), rect);
+        JsResult::Ok(())
+    });
+    native!("getImageData", |s, rt, a| {
+        let Some(n) = a.node(0)? else {
+            return Ok(Vec::new());
+        };
+        JsResult::Ok(
+            s.host
+                .canvas_read(n, a.number(1)?, a.number(2)?, a.number(3)?, a.number(4)?),
+        )
+    });
+    native!("putImageData", |s, rt, a| {
+        if let Some(n) = a.node(0)? {
+            let data = a.bytes(1)?;
+            s.host.canvas_write(
+                n,
+                &data,
+                a.number(2)?,
+                a.number(3)?,
+                a.number(4)?,
+                a.number(5)?,
+            );
+        }
+        JsResult::Ok(())
+    });
+
+    rt.set(&rt.global(), "__host", table)
+}

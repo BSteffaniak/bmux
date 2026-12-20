@@ -1,0 +1,459 @@
+//! The engine-neutral JavaScript interface the web platform bindings are
+//! written against.
+//!
+//! [`JsEngine`] is one isolated heap with its resource bounds; entering it
+//! gives a [`JsRuntime`], the scope every value operation goes through. The
+//! bindings in this crate name only these traits, so any engine that
+//! implements them (`QuickJS` today, an owned engine later) runs the same web
+//! platform unchanged.
+
+use std::rc::Rc;
+use std::time::Instant;
+
+/// What kind of value a handle holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ValueKind {
+    /// `undefined`.
+    Undefined,
+    /// `null`.
+    Null,
+    /// A boolean.
+    Boolean,
+    /// A number.
+    Number,
+    /// A string.
+    String,
+    /// A symbol.
+    Symbol,
+    /// A `BigInt`.
+    BigInt,
+    /// An array.
+    Array,
+    /// A callable object.
+    Function,
+    /// Any other object.
+    Object,
+}
+
+/// A failed engine operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsError {
+    /// A JavaScript exception is pending in the runtime; [`JsRuntime::catch`]
+    /// takes it out. Returning this from a native callback rethrows it.
+    Exception,
+    /// The engine failed without a JavaScript exception. Returned from a
+    /// native callback, it is thrown as an `Error` with this message.
+    Message(String),
+}
+
+impl std::fmt::Display for JsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exception => f.write_str("a JavaScript exception is pending"),
+            Self::Message(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for JsError {}
+
+/// The result of an engine operation.
+pub type JsResult<T> = Result<T, JsError>;
+
+/// The receiver and arguments of a native call.
+#[derive(Debug, Clone)]
+pub struct Call<V> {
+    /// The `this` value.
+    pub this: V,
+    /// The arguments, in order.
+    pub args: Vec<V>,
+}
+
+impl<V: Clone> Call<V> {
+    /// The argument at `index`, if it was passed.
+    #[must_use]
+    pub fn arg(&self, index: usize) -> Option<&V> {
+        self.args.get(index)
+    }
+}
+
+/// A native function: called with the runtime it runs in and its receiver
+/// and arguments.
+pub type NativeFn<'js, R> = Box<
+    dyn Fn(&R, Call<<R as JsRuntime<'js>>::Value>) -> JsResult<<R as JsRuntime<'js>>::Value> + 'js,
+>;
+
+/// A property to define with [`JsRuntime::define`]: a data property when
+/// `value` is set, an accessor when `get` or `set` is.
+#[derive(Debug, Clone)]
+pub struct Property<V> {
+    /// The value of a data property.
+    pub value: Option<V>,
+    /// The getter of an accessor property (a function).
+    pub get: Option<V>,
+    /// The setter of an accessor property (a function).
+    pub set: Option<V>,
+    /// Whether a data property can be assigned.
+    pub writable: bool,
+    /// Whether the property shows in enumerations.
+    pub enumerable: bool,
+    /// Whether the property can be redefined or deleted.
+    pub configurable: bool,
+}
+
+impl<V> Property<V> {
+    /// A writable, enumerable, configurable data property.
+    #[must_use]
+    pub const fn value(value: V) -> Self {
+        Self {
+            value: Some(value),
+            get: None,
+            set: None,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+        }
+    }
+
+    /// A configurable accessor property (not enumerable, as on prototypes).
+    #[must_use]
+    pub const fn accessor(get: Option<V>, set: Option<V>) -> Self {
+        Self {
+            value: None,
+            get,
+            set,
+            writable: false,
+            enumerable: false,
+            configurable: true,
+        }
+    }
+
+    /// The same property, hidden from enumerations.
+    #[must_use]
+    pub const fn hidden(mut self) -> Self {
+        self.enumerable = false;
+        self
+    }
+
+    /// The same property, fixed (neither writable nor configurable).
+    #[must_use]
+    pub const fn frozen(mut self) -> Self {
+        self.writable = false;
+        self.configurable = false;
+        self
+    }
+}
+
+/// An accessor of a [`ClassSpec`]: its name, getter and setter.
+pub type AccessorSpec<'js, R> = (String, Option<NativeFn<'js, R>>, Option<NativeFn<'js, R>>);
+
+/// A class-like interface: a constructor with a prototype, as Web IDL
+/// interfaces are exposed.
+pub struct ClassSpec<'js, R: JsRuntime<'js>> {
+    /// The interface name (the constructor's `name`).
+    pub name: String,
+    /// Runs for `new Name(...)` with the new instance as `this`; `None` makes
+    /// the constructor throw (an interface objects cannot be created from).
+    pub constructor: Option<NativeFn<'js, R>>,
+    /// The parent interface's constructor (`class Name extends Parent`).
+    pub parent: Option<R::Value>,
+    /// Methods on the prototype.
+    pub methods: Vec<(String, NativeFn<'js, R>)>,
+    /// Accessors on the prototype: name, getter, setter.
+    pub accessors: Vec<AccessorSpec<'js, R>>,
+    /// Static members of the constructor.
+    pub statics: Vec<(String, R::Value)>,
+}
+
+impl<'js, R: JsRuntime<'js>> ClassSpec<'js, R> {
+    /// An interface with no members yet.
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            constructor: None,
+            parent: None,
+            methods: Vec::new(),
+            accessors: Vec::new(),
+            statics: Vec::new(),
+        }
+    }
+}
+
+/// The settled state of a promise.
+#[derive(Debug, Clone)]
+pub enum PromiseState<V> {
+    /// Not settled yet.
+    Pending,
+    /// Fulfilled with a value.
+    Fulfilled(V),
+    /// Rejected with a reason.
+    Rejected(V),
+}
+
+/// A new promise and the functions that settle it.
+#[derive(Debug, Clone)]
+pub struct PromiseCapability<V> {
+    /// The promise.
+    pub promise: V,
+    /// Fulfils it (a function of one argument).
+    pub resolve: V,
+    /// Rejects it (a function of one argument).
+    pub reject: V,
+}
+
+/// One entered scope of a JavaScript engine. Values live as long as the
+/// scope (`'js`); [`JsRuntime::persist`] keeps one beyond it.
+pub trait JsRuntime<'js>: Sized {
+    /// A value handle valid within the scope.
+    type Value: Clone + 'js;
+    /// A handle that keeps a value alive across scopes (a GC root).
+    type Persistent: Clone + 'static;
+
+    /// `undefined`.
+    fn undefined(&self) -> Self::Value;
+    /// `null`.
+    fn null(&self) -> Self::Value;
+    /// A boolean.
+    fn boolean(&self, value: bool) -> Self::Value;
+    /// A number.
+    fn number(&self, value: f64) -> Self::Value;
+    /// A string.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot allocate it.
+    fn string(&self, value: &str) -> JsResult<Self::Value>;
+
+    /// The kind of `value`.
+    fn kind(&self, value: &Self::Value) -> ValueKind;
+    /// `ToBoolean(value)`.
+    fn to_bool(&self, value: &Self::Value) -> bool;
+    /// `ToNumber(value)`.
+    ///
+    /// # Errors
+    ///
+    /// * The conversion throws (a symbol, or a throwing `valueOf`).
+    fn to_number(&self, value: &Self::Value) -> JsResult<f64>;
+    /// `ToString(value)`.
+    ///
+    /// # Errors
+    ///
+    /// * The conversion throws (a symbol, or a throwing `toString`).
+    fn to_string(&self, value: &Self::Value) -> JsResult<String>;
+
+    /// The global object.
+    fn global(&self) -> Self::Value;
+    /// A new plain object.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot allocate it.
+    fn new_object(&self) -> JsResult<Self::Value>;
+    /// A new array of `items`.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot allocate it.
+    fn new_array(&self, items: Vec<Self::Value>) -> JsResult<Self::Value>;
+    /// The elements of an array (or array-like object), in order.
+    ///
+    /// # Errors
+    ///
+    /// * `value` is not an object, or reading it throws.
+    fn array_items(&self, value: &Self::Value) -> JsResult<Vec<Self::Value>>;
+    /// A new `Uint8Array` holding a copy of `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot allocate it.
+    fn new_bytes(&self, bytes: &[u8]) -> JsResult<Self::Value>;
+    /// The bytes of a typed array, `DataView` or `ArrayBuffer`; `None` for
+    /// anything else.
+    fn bytes(&self, value: &Self::Value) -> Option<Vec<u8>>;
+
+    /// `object[key]`.
+    ///
+    /// # Errors
+    ///
+    /// * `object` is not an object, or a getter throws.
+    fn get(&self, object: &Self::Value, key: &str) -> JsResult<Self::Value>;
+    /// `object[key] = value`.
+    ///
+    /// # Errors
+    ///
+    /// * `object` is not an object, or a setter throws.
+    fn set(&self, object: &Self::Value, key: &str, value: Self::Value) -> JsResult<()>;
+    /// `Object.defineProperty(object, key, property)`.
+    ///
+    /// # Errors
+    ///
+    /// * `object` is not an object, or the definition is rejected.
+    fn define(
+        &self,
+        object: &Self::Value,
+        key: &str,
+        property: Property<Self::Value>,
+    ) -> JsResult<()>;
+    /// The object's own enumerable string keys.
+    ///
+    /// # Errors
+    ///
+    /// * `object` is not an object, or a proxy trap throws.
+    fn keys(&self, object: &Self::Value) -> JsResult<Vec<String>>;
+    /// `value instanceof constructor`.
+    ///
+    /// # Errors
+    ///
+    /// * `constructor` is not callable, or `Symbol.hasInstance` throws.
+    fn instance_of(&self, value: &Self::Value, constructor: &Self::Value) -> JsResult<bool>;
+
+    /// A function that runs `native` when called.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot allocate it.
+    fn new_function(
+        &self,
+        name: &str,
+        length: u32,
+        native: NativeFn<'js, Self>,
+    ) -> JsResult<Self::Value>;
+    /// Call `function` with `this` and `args`.
+    ///
+    /// # Errors
+    ///
+    /// * `function` is not callable, or it throws ([`JsError::Exception`]).
+    fn call(
+        &self,
+        function: &Self::Value,
+        this: Self::Value,
+        args: Vec<Self::Value>,
+    ) -> JsResult<Self::Value>;
+    /// `new constructor(...args)`.
+    ///
+    /// # Errors
+    ///
+    /// * `constructor` is not a constructor, or it throws.
+    fn construct(&self, constructor: &Self::Value, args: Vec<Self::Value>)
+    -> JsResult<Self::Value>;
+    /// Define a class-like interface; returns its constructor.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot allocate it, or `parent` is not a constructor.
+    fn define_class(&self, spec: ClassSpec<'js, Self>) -> JsResult<Self::Value>;
+
+    /// Throw `value`; return the error from the native callback.
+    fn throw(&self, value: Self::Value) -> JsError;
+    /// Throw a `TypeError`.
+    fn throw_type_error(&self, message: &str) -> JsError;
+    /// Throw a `DOMException` named `name` (falls back to an `Error` with
+    /// that name when the page has no `DOMException`).
+    fn throw_dom_exception(&self, name: &str, message: &str) -> JsError;
+    /// Take the pending exception of `error` out of the runtime (an `Error`
+    /// object for [`JsError::Message`]).
+    fn catch(&self, error: JsError) -> Self::Value;
+
+    /// A new pending promise with its resolving functions.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot allocate it.
+    fn new_promise(&self) -> JsResult<PromiseCapability<Self::Value>>;
+    /// The state of a promise; `None` when `value` is not a promise.
+    fn promise_state(&self, value: &Self::Value) -> Option<PromiseState<Self::Value>>;
+    /// Queue `function` as a microtask (`queueMicrotask`).
+    ///
+    /// # Errors
+    ///
+    /// * `function` is not callable.
+    fn enqueue_microtask(&self, function: &Self::Value) -> JsResult<()>;
+    /// Run queued microtasks until the queue is empty (or the turn's CPU
+    /// budget interrupts them). Returns what failing jobs threw.
+    fn perform_microtask_checkpoint(&self) -> Vec<Self::Value>;
+
+    /// Keep `value` alive beyond this scope.
+    fn persist(&self, value: Self::Value) -> Self::Persistent;
+    /// The value a persistent handle holds.
+    ///
+    /// # Errors
+    ///
+    /// * The handle belongs to another engine.
+    fn restore(&self, handle: &Self::Persistent) -> JsResult<Self::Value>;
+
+    /// Evaluate a classic script in the global scope; `name` is its URL.
+    ///
+    /// # Errors
+    ///
+    /// * It fails to compile or throws ([`JsError::Exception`]).
+    fn eval_script(&self, source: &str, name: &str) -> JsResult<Self::Value>;
+    /// Evaluate a module script whose URL is `name`, loading its imports
+    /// through the engine's [`ModuleLoader`]. Returns the evaluation promise.
+    ///
+    /// # Errors
+    ///
+    /// * It or an import fails to load or compile.
+    fn eval_module(&self, source: &str, name: &str) -> JsResult<Self::Value>;
+    /// `JSON.stringify(value)`; `None` for `undefined` and functions.
+    ///
+    /// # Errors
+    ///
+    /// * The value is cyclic, or a `toJSON` throws.
+    fn json_stringify(&self, value: &Self::Value) -> JsResult<Option<String>>;
+    /// `JSON.parse(text)`.
+    ///
+    /// # Errors
+    ///
+    /// * `text` is not JSON.
+    fn json_parse(&self, text: &str) -> JsResult<Self::Value>;
+}
+
+/// Resolves and loads module scripts for an engine.
+pub trait ModuleLoader {
+    /// The URL `specifier` refers to when imported from the module or script
+    /// at `base`.
+    ///
+    /// # Errors
+    ///
+    /// * The specifier cannot be resolved (a bare name without an import map
+    ///   entry, or an invalid URL).
+    fn resolve(&self, base: &str, specifier: &str) -> Result<String, String>;
+    /// The source text of the module at `url`.
+    ///
+    /// # Errors
+    ///
+    /// * The module cannot be fetched (for example, the page policy denies
+    ///   it).
+    fn load(&self, url: &str) -> Result<String, String>;
+}
+
+/// Resource bounds of one engine heap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineLimits {
+    /// The most heap memory, in bytes.
+    pub memory_bytes: u64,
+    /// The most native stack the engine may use, in bytes.
+    pub stack_bytes: usize,
+}
+
+/// One isolated JavaScript heap.
+pub trait JsEngine: Sized {
+    /// The scope entered with [`JsEngine::enter`].
+    type Runtime<'js>: JsRuntime<'js>;
+
+    /// A new engine with `limits`.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot be created.
+    fn new(limits: EngineLimits) -> Result<Self, String>;
+    /// Interrupt running scripts once `deadline` passes (`None`: never).
+    fn set_deadline(&self, deadline: Option<Instant>);
+    /// Resolve and load module scripts through `loader`.
+    fn set_module_loader(&self, loader: Rc<dyn ModuleLoader>);
+    /// Run `body` in the engine.
+    fn enter<T>(&self, body: impl for<'js> FnOnce(&Self::Runtime<'js>) -> T) -> T;
+    /// Collect garbage.
+    fn collect_garbage(&self);
+}

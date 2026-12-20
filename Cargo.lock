@@ -6016,10 +6016,10 @@ dependencies = [
  "bmux_fonts",
  "bmux_html_models",
  "bmux_raster",
+ "bmux_web_api",
  "icu_provider",
  "parley",
  "resvg",
- "rquickjs",
  "skrifa 0.50.0",
  "stylo",
  "url 2.5.9",
@@ -7669,6 +7669,15 @@ dependencies = [
  "bmux_plugin",
  "switchy_log 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+]
+
+[[package]]
+name = "bmux_web_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_html_models",
+ "rquickjs",
+ "url 2.5.9",
 ]
 
 [[package]]

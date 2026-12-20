@@ -1,0 +1,30 @@
+[package]
+authors     = { workspace = true }
+categories  = ["web-programming"]
+description = "Web platform bindings (DOM, events, timers, fetch, storage) written once against an engine-neutral JavaScript runtime trait"
+edition     = { workspace = true }
+keywords    = ["bmux", "dom", "javascript", "web"]
+license     = { workspace = true }
+name        = "bmux_web_api"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_html_models = { workspace = true }
+url              = { workspace = true, features = ["std"] }
+
+# quickjs
+rquickjs = { workspace = true, optional = true, features = ["loader"] }
+
+[features]
+default = []
+fail-on-warnings = ["bmux_html_models/fail-on-warnings"]
+
+# The `JsEngine` implementation on QuickJS (rquickjs over quickjs-ng).
+quickjs = ["dep:rquickjs"]
+
+# Never part of a simulation run.
+[package.metadata.switchy.simulation]
+reason = "Page scripts for HTML hosts; never inside a run."
+runs   = false
