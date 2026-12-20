@@ -21,6 +21,7 @@ pub mod case;
 pub mod dictionary;
 pub mod font;
 pub mod itemize;
+pub mod layout;
 pub mod linebreak;
 pub mod mapped;
 pub mod props;
