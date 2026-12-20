@@ -19,9 +19,12 @@
 pub mod bidi;
 pub mod case;
 pub mod dictionary;
+pub mod font;
+pub mod itemize;
 pub mod linebreak;
 pub mod mapped;
 pub mod props;
+pub mod shape;
 mod tables;
 pub mod whitespace;
 pub mod word;
