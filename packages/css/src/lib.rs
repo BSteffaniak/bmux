@@ -10,6 +10,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 pub mod math;
+pub mod media;
 pub mod selectors;
 pub mod syntax;
 pub mod values;

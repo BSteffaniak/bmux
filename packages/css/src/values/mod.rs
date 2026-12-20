@@ -2,6 +2,7 @@
 
 pub mod calc;
 pub mod color;
+pub mod length;
 pub mod numeric;
 pub mod units;
 
