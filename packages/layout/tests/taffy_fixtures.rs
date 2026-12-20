@@ -10,7 +10,7 @@
 //! Tests listed in `tests/taffy/expected-failures.txt` are known failures: the suite fails
 //! if any other test fails, and reports listed tests that now pass.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use bmux_css::properties::ComputedValues;
@@ -112,8 +112,75 @@ const IGNORED: &[&str] = &[
     "scrollbar-width",
 ];
 
-fn css_for(node: &XmlNode, root: bool) -> String {
+/// One of Taffy's four fixture variants. Inputs are derived from the vendored
+/// `border_box_ltr` XML; the other variants' expected geometry lives in
+/// `tests/taffy/variants/<variant>/<suite>.txt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Variant {
+    BorderBoxLtr,
+    BorderBoxRtl,
+    ContentBoxLtr,
+    ContentBoxRtl,
+}
+
+impl Variant {
+    const ALL: [Self; 4] = [
+        Self::BorderBoxLtr,
+        Self::BorderBoxRtl,
+        Self::ContentBoxLtr,
+        Self::ContentBoxRtl,
+    ];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::BorderBoxLtr => "border_box_ltr",
+            Self::BorderBoxRtl => "border_box_rtl",
+            Self::ContentBoxLtr => "content_box_ltr",
+            Self::ContentBoxRtl => "content_box_rtl",
+        }
+    }
+
+    const fn rtl(self) -> bool {
+        matches!(self, Self::BorderBoxRtl | Self::ContentBoxRtl)
+    }
+
+    const fn content_box(self) -> bool {
+        matches!(self, Self::ContentBoxLtr | Self::ContentBoxRtl)
+    }
+
+    const fn failures(self) -> &'static str {
+        match self {
+            Self::BorderBoxLtr => include_str!("taffy/expected-failures.txt"),
+            Self::BorderBoxRtl => {
+                include_str!("taffy/variants/border_box_rtl/expected-failures.txt")
+            }
+            Self::ContentBoxLtr => {
+                include_str!("taffy/variants/content_box_ltr/expected-failures.txt")
+            }
+            Self::ContentBoxRtl => {
+                include_str!("taffy/variants/content_box_rtl/expected-failures.txt")
+            }
+        }
+    }
+
+    fn failures_path(self) -> String {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        if self == Self::BorderBoxLtr {
+            format!("{dir}/tests/taffy/expected-failures.txt")
+        } else {
+            format!(
+                "{dir}/tests/taffy/variants/{}/expected-failures.txt",
+                self.name()
+            )
+        }
+    }
+}
+
+fn css_for(node: &XmlNode, root: bool, variant: Variant) -> String {
     let mut css = String::from(BASE);
+    if variant.content_box() {
+        css.push_str("box-sizing:content-box;");
+    }
     if root {
         css.push_str("font-size:10px;line-height:1;");
     }
@@ -132,6 +199,11 @@ fn css_for(node: &XmlNode, root: bool) -> String {
         if root && property == "position" {
             continue;
         }
+        let value = match (property.as_str(), value.as_str(), variant.rtl()) {
+            ("direction", "ltr", true) => "rtl",
+            ("direction", "rtl", true) => "ltr",
+            _ => value.as_str(),
+        };
         let _ = write!(css, "{property}:{value};");
     }
     css.push_str(root_css);
@@ -141,10 +213,11 @@ fn css_for(node: &XmlNode, root: bool) -> String {
 fn build(
     node: &XmlNode,
     parent: Option<(NodeKey, &ComputedValues)>,
+    variant: Variant,
     tree: &mut SimpleTree,
     keys: &mut Vec<NodeKey>,
 ) {
-    let css = css_for(node, parent.is_none());
+    let css = css_for(node, parent.is_none(), variant);
     let style = style_from_css(parent.map(|(_, s)| s), &css);
     let key = tree.element(parent.map(|(k, _)| k), style.clone());
     keys.push(key);
@@ -155,7 +228,7 @@ fn build(
         }
     }
     for child in &node.children {
-        build(child, Some((key, &style)), tree, keys);
+        build(child, Some((key, &style)), variant, tree, keys);
     }
 }
 
@@ -179,8 +252,52 @@ fn round_rect(rect: Rect, parent_abs: (f32, f32)) -> (f32, f32, f32, f32) {
     (x, y, w, h)
 }
 
+type Expected = (f32, f32, f32, f32);
+
+/// Expected border boxes in pre-order, plus each node's child count (for parent offsets).
+#[derive(Debug, Default, Clone)]
+struct Expectations {
+    rects: Vec<Expected>,
+    children: Vec<usize>,
+}
+
+fn expectations_from_xml(node: &XmlNode, out: &mut Expectations) {
+    let num = |name: &str| node.attr(name).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    out.rects
+        .push((num("x"), num("y"), num("width"), num("height")));
+    out.children.push(node.children.len());
+    for child in &node.children {
+        expectations_from_xml(child, out);
+    }
+}
+
+/// Parses one compact line: `name x,y,w,h/children ...`.
+fn expectations_from_line(fields: &str) -> Expectations {
+    let mut out = Expectations::default();
+    for item in fields.split_whitespace() {
+        let (rect, children) = item.split_once('/').unwrap_or((item, "0"));
+        let mut nums = rect.split(',').map(|v| v.parse().unwrap_or(0.0));
+        let mut next = || nums.next().unwrap_or(0.0);
+        out.rects.push((next(), next(), next(), next()));
+        out.children.push(children.parse().unwrap_or(0));
+    }
+    out
+}
+
+fn compact_line(exp: &Expectations) -> String {
+    let mut line = String::new();
+    for (rect, children) in exp.rects.iter().zip(&exp.children) {
+        let _ = write!(
+            line,
+            " {},{},{},{}/{children}",
+            rect.0, rect.1, rect.2, rect.3
+        );
+    }
+    line
+}
+
 fn compare(
-    expectation: &XmlNode,
+    exp: &Expectations,
     keys: &[NodeKey],
     next: &mut usize,
     tree: &bmux_layout::tree::FragmentTree,
@@ -188,32 +305,19 @@ fn compare(
     tolerance: f32,
     errors: &mut Vec<String>,
 ) {
-    let key = keys[*next];
+    let index = *next;
     *next += 1;
+    let Some(&key) = keys.get(index) else {
+        errors.push(format!("node {index}: missing input node"));
+        return;
+    };
     let rect = tree
         .fragments_of(key)
         .first()
         .and_then(|&i| tree.get(i))
         .map_or(Rect::new(parent_abs.0, parent_abs.1, 0.0, 0.0), |f| f.rect);
     let actual = round_rect(rect, parent_abs);
-    let expected = (
-        expectation
-            .attr("x")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0),
-        expectation
-            .attr("y")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0),
-        expectation
-            .attr("width")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0),
-        expectation
-            .attr("height")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0),
-    );
+    let expected = exp.rects[index];
     let close = |a: f32, b: f32| (a - b).abs() <= tolerance + 0.001;
     if !(close(actual.0, expected.0)
         && close(actual.1, expected.1)
@@ -221,24 +325,23 @@ fn compare(
         && close(actual.3, expected.3))
     {
         errors.push(format!(
-            "node {}: expected {expected:?}, got {actual:?}",
-            *next - 1
+            "node {index}: expected {expected:?}, got {actual:?}"
         ));
     }
-    for child in &expectation.children {
-        compare(child, keys, next, tree, (rect.x, rect.y), tolerance, errors);
+    for _ in 0..exp.children[index] {
+        compare(exp, keys, next, tree, (rect.x, rect.y), tolerance, errors);
     }
 }
 
 /// Runs one fixture; returns the mismatches.
-fn run(test: &XmlNode) -> Vec<String> {
+fn run(test: &XmlNode, variant: Variant, exp: &Expectations) -> Vec<String> {
     let Some(input) = test.child("input").and_then(|i| i.children.first()) else {
         return vec!["no input".into()];
     };
     let scrollbar = test_scrollbar(input);
     let mut tree = SimpleTree::new();
     let mut keys = Vec::new();
-    build(input, None, &mut tree, &mut keys);
+    build(input, None, variant, &mut tree, &mut keys);
     let viewport = test.child("viewport");
     let viewport = Size::new(
         space(viewport.and_then(|v| v.attr("width"))),
@@ -256,10 +359,10 @@ fn run(test: &XmlNode) -> Vec<String> {
         .attr("fit-tolerance")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.0);
-    if let Some(expectations) = test.child("expectations").and_then(|e| e.children.first()) {
+    if !exp.rects.is_empty() {
         let mut next = 0;
         compare(
-            expectations,
+            exp,
             &keys,
             &mut next,
             &fragments,
@@ -290,9 +393,37 @@ const SUITES: &[(&str, &str)] = &[
     ("leaf", include_str!("taffy/leaf.xml")),
 ];
 
-#[test]
-fn taffy_fixtures() {
-    let expected_failures: BTreeSet<&str> = include_str!("taffy/expected-failures.txt")
+/// Compact expectations for the non-vendored variants, keyed by suite.
+fn variant_expectations(variant: Variant, suite: &str) -> &'static str {
+    macro_rules! table {
+        ($($v:literal),*) => {
+            match (variant.name(), suite) {
+                $(
+                    ($v, "block") => include_str!(concat!("taffy/variants/", $v, "/block.txt")),
+                    ($v, "blockflex") => include_str!(concat!("taffy/variants/", $v, "/blockflex.txt")),
+                    ($v, "blockgrid") => include_str!(concat!("taffy/variants/", $v, "/blockgrid.txt")),
+                    ($v, "contain") => include_str!(concat!("taffy/variants/", $v, "/contain.txt")),
+                    ($v, "flex") => include_str!(concat!("taffy/variants/", $v, "/flex.txt")),
+                    ($v, "float") => include_str!(concat!("taffy/variants/", $v, "/float.txt")),
+                    ($v, "grid") => include_str!(concat!("taffy/variants/", $v, "/grid.txt")),
+                    ($v, "gridflex") => include_str!(concat!("taffy/variants/", $v, "/gridflex.txt")),
+                    ($v, "leaf") => include_str!(concat!("taffy/variants/", $v, "/leaf.txt")),
+                )*
+                _ => "",
+            }
+        };
+    }
+    table!("border_box_rtl", "content_box_ltr", "content_box_rtl")
+}
+
+/// The base fixture name (without the `__border_box_ltr` suffix).
+fn base_name(name: &str) -> &str {
+    name.strip_suffix("__border_box_ltr").unwrap_or(name)
+}
+
+fn run_variant(variant: Variant) {
+    let expected_failures: BTreeSet<&str> = variant
+        .failures()
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -305,24 +436,43 @@ fn taffy_fixtures() {
     let mut failing_names = Vec::new();
     let (mut total_pass, mut total) = (0, 0);
     for (suite, source) in SUITES {
+        let compact: BTreeMap<&str, &str> = variant_expectations(variant, suite)
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .collect();
         let mut pass = 0;
         let mut count = 0;
         for suite_node in parse_xml(source) {
             for test in suite_node.children.iter().filter(|t| t.name == "test") {
-                let name = test.attr("name").unwrap_or("?").to_string();
-                if filter
-                    .as_ref()
-                    .is_some_and(|f| !format!("{suite}/{name}").contains(f.as_str()))
-                {
+                let name = test.attr("name").unwrap_or("?");
+                let base = base_name(name);
+                let id = if variant == Variant::BorderBoxLtr {
+                    format!("{suite}/{name}")
+                } else {
+                    format!("{suite}/{base}")
+                };
+                if filter.as_ref().is_some_and(|f| !id.contains(f.as_str())) {
                     continue;
                 }
+                let exp = if variant == Variant::BorderBoxLtr {
+                    let mut exp = Expectations::default();
+                    if let Some(node) = test.child("expectations").and_then(|e| e.children.first())
+                    {
+                        expectations_from_xml(node, &mut exp);
+                    }
+                    exp
+                } else {
+                    let Some(line) = compact.get(base) else {
+                        continue;
+                    };
+                    expectations_from_line(line)
+                };
                 count += 1;
                 if std::env::var("TAFFY_TRACE").is_ok() {
-                    eprintln!("running {suite}/{name}");
+                    eprintln!("running {id}");
                 }
-                let errors = std::panic::catch_unwind(|| run(test))
+                let errors = std::panic::catch_unwind(|| run(test, variant, &exp))
                     .unwrap_or_else(|_| vec!["panicked".into()]);
-                let id = format!("{suite}/{name}");
                 if errors.is_empty() {
                     pass += 1;
                     if expected_failures.contains(id.as_str()) {
@@ -339,29 +489,26 @@ fn taffy_fixtures() {
                 }
             }
         }
-        let _ = writeln!(report, "{suite}: {pass}/{count}");
+        let _ = writeln!(report, "{} {suite}: {pass}/{count}", variant.name());
         total_pass += pass;
         total += count;
     }
-    let _ = writeln!(report, "total: {total_pass}/{total}");
+    let _ = writeln!(report, "{} total: {total_pass}/{total}", variant.name());
     println!("{report}");
-    if std::env::var("TAFFY_WRITE_FAILURES").is_ok() {
-        let mut list = String::from(
-            "# Taffy fixtures bmux_layout does not pass yet (suite/test). Regenerate with\n# TAFFY_WRITE_FAILURES=1 cargo test -p bmux_layout --test taffy_fixtures.\n",
+    if std::env::var("TAFFY_WRITE_FAILURES").is_ok() && filter.is_none() {
+        let mut list = format!(
+            "# Taffy fixtures ({}) bmux_layout does not pass yet (suite/test). Regenerate with\n# TAFFY_WRITE_FAILURES=1 cargo test -p bmux_layout --test taffy_fixtures.\n",
+            variant.name()
         );
         for name in &failing_names {
             list.push_str(name);
             list.push('\n');
         }
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/taffy/expected-failures.txt"
-        );
-        std::fs::write(path, list).expect("write expected failures");
+        std::fs::write(variant.failures_path(), list).expect("write expected failures");
         return;
     }
     if !fixed.is_empty() {
-        println!("now passing (remove from expected-failures.txt): {fixed:?}");
+        println!("now passing (remove from expected-failures): {fixed:?}");
     }
     assert!(
         filter.is_some() || unexpected.is_empty(),
@@ -369,4 +516,73 @@ fn taffy_fixtures() {
         unexpected.len(),
         unexpected.join("\n")
     );
+}
+
+#[test]
+fn taffy_fixtures() {
+    run_variant(Variant::BorderBoxLtr);
+}
+
+#[test]
+fn taffy_fixtures_border_box_rtl() {
+    run_variant(Variant::BorderBoxRtl);
+}
+
+#[test]
+fn taffy_fixtures_content_box_ltr() {
+    run_variant(Variant::ContentBoxLtr);
+}
+
+#[test]
+fn taffy_fixtures_content_box_rtl() {
+    run_variant(Variant::ContentBoxRtl);
+}
+
+/// Regenerates `tests/taffy/variants/*/<suite>.txt` from a Taffy checkout:
+/// `TAFFY_SRC=/path/to/taffy cargo test -p bmux_layout --test taffy_fixtures -- --ignored`.
+#[test]
+#[ignore = "needs TAFFY_SRC pointing at a Taffy checkout"]
+fn generate_variant_expectations() {
+    let Ok(src) = std::env::var("TAFFY_SRC") else {
+        return;
+    };
+    for variant in Variant::ALL {
+        if variant == Variant::BorderBoxLtr {
+            continue;
+        }
+        let dir = format!(
+            "{}/tests/taffy/variants/{}",
+            env!("CARGO_MANIFEST_DIR"),
+            variant.name()
+        );
+        std::fs::create_dir_all(&dir).expect("create variant dir");
+        for (suite, source) in SUITES {
+            let mut out = String::new();
+            for suite_node in parse_xml(source) {
+                for test in suite_node.children.iter().filter(|t| t.name == "test") {
+                    let base = base_name(test.attr("name").unwrap_or("?"));
+                    let path = format!("{src}/tests/xml/{suite}/{base}__{}.xml", variant.name());
+                    let Ok(xml) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let parsed = parse_xml(&xml);
+                    let Some(node) = parsed
+                        .first()
+                        .and_then(|t| t.child("expectations"))
+                        .and_then(|e| e.children.first())
+                    else {
+                        continue;
+                    };
+                    let mut exp = Expectations::default();
+                    expectations_from_xml(node, &mut exp);
+                    let _ = writeln!(out, "{base}{}", compact_line(&exp));
+                }
+            }
+            std::fs::write(format!("{dir}/{suite}.txt"), out).expect("write variant");
+        }
+        let failures = format!("{dir}/expected-failures.txt");
+        if std::fs::metadata(&failures).is_err() {
+            std::fs::write(failures, "").expect("write failures");
+        }
+    }
 }

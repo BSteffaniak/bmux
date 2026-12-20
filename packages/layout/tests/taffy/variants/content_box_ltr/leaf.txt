@@ -1,0 +1,15 @@
+leaf_overflow_scrollbars_affect_available_space_x_axis 0,0,45,45/0
+leaf_overflow_scrollbars_affect_available_space_y_axis 0,0,45,45/0
+leaf_overflow_scrollbars_overridden_by_available_space 0,0,2,4/1 0,0,2,4/0
+leaf_overflow_scrollbars_overridden_by_max_size 0,0,2,4/0
+leaf_overflow_scrollbars_overridden_by_size 0,0,2,4/0
+leaf_overflow_scrollbars_take_up_space_both_axis 0,0,35,25/0
+leaf_overflow_scrollbars_take_up_space_x_axis 0,0,20,25/0
+leaf_overflow_scrollbars_take_up_space_y_axis 0,0,35,10/0
+leaf_padding_border_overrides_max_size 0,0,22,14/0
+leaf_padding_border_overrides_min_size 0,0,22,14/0
+leaf_padding_border_overrides_size 0,0,34,26/0
+leaf_root_shrink_to_fit_excludes_margin 20,0,80,30/0
+leaf_with_content_and_border 0,0,52,18/0
+leaf_with_content_and_padding_border 0,0,62,24/0
+leaf_with_content_and_padding 0,0,52,18/0

@@ -1,0 +1,59 @@
+float_after_sibling_bottom_margin 0,0,200,86/3 0,0,200,20/0 0,36,50,50/0 0,36,200,30/0
+float_align_content_center_float_only_height 0,0,200,60/1 0,0,200,20/1 0,0,50,60/0
+float_align_content_center_with_float 0,0,200,200/3 0,60,50,80/0 0,60,200,20/0 50,80,100,20/0
+float_align_content_end_nested_float_in_child 0,0,200,200/2 0,140,200,20/1 150,0,50,60/0 0,160,100,20/0
+float_between_collapsing_margins 0,0,200,90/3 0,0,200,20/0 0,36,50,50/0 0,60,200,30/0
+float_bfc_auto_width_padding_border_fits_beside_float 0,0,300,50/2 0,0,280,50/0 280,0,20,20/0
+float_bfc_auto_width_padding_border_moves_below_float 0,0,300,70/2 0,0,290,50/0 0,50,300,20/0
+float_bfc_avoids_float_from_sibling_subtree 0,0,100,100/2 0,0,100,0/1 0,0,50,100/0 50,0,50,50/0
+float_bfc_clear_directly_below_cleared_float 0,0,200,200/4 0,0,100,100/0 100,0,100,100/0 0,100,200,100/0 0,100,0,10/0
+float_bfc_ignores_negative_width_float 0,0,200,40/5 0,0,50,10/0 50,0,50,40/0 0,0,200,20/0 0,20,100,10/0 0,30,200,10/0
+float_bfc_ignores_zero_width_float 0,0,200,40/5 0,0,50,10/0 50,0,0,40/0 0,0,200,20/0 0,20,100,10/0 0,30,200,10/0
+float_bfc_large_negative_margin_moves_below_float 0,0,100,150/2 0,0,50,100/0 -60,100,160,50/0
+float_bfc_moves_below_float 0,0,300,300/2 0,0,150,150/0 0,150,200,150/0
+float_bfc_narrows_beside_float 0,0,100,100/2 0,0,50,100/0 50,0,50,50/0
+float_bfc_negative_margin_above_first_float_above_context_top 0,0,400,21/2 0,-29,400,0/1 0,0,100,50/0 0,-39,400,10/0
+float_bfc_negative_margin_above_first_float 0,0,400,150/3 0,0,400,100/0 0,100,100,50/0 0,20,400,10/0
+float_bfc_negative_margin_beside_float 0,0,100,100/2 0,0,50,100/0 50,0,50,100/0
+float_bfc_negative_margin_ignores_zero_width_floats 0,0,300,200/3 50,0,0,50/0 250,50,0,150/0 0,0,300,100/0
+float_bfc_negative_margin_opposite_float_moves_below 0,0,100,100/4 0,0,50,30/0 0,30,160,20/0 50,50,50,30/0 -60,80,160,20/0
+float_bfc_negative_margin_opposite_float_stays_beside 0,0,100,80/5 0,0,50,30/0 50,0,50,20/0 0,20,100,30/0 50,50,50,30/0 0,50,50,20/0
+float_bfc_negative_top_margin_beside_float 0,0,100,50/2 0,0,50,50/0 50,-25,50,50/0
+float_bfc_negative_top_margin_moves_below_float 0,0,100,100/2 0,0,50,50/0 0,50,60,50/0
+float_bfc_positive_margin_absorbed_by_float 0,0,100,100/2 0,0,50,100/0 50,0,50,50/0
+float_bfc_pushed_below_float_stays_below_margin 0,0,100,160/3 0,0,50,50/0 0,50,90,100/0 0,150,40,10/0
+float_bfc_root_padding_border_below_float_margin 0,0,100,55/2 0,0,100,10/0 0,10,20,30/0
+float_bfc_root_padding_border_below_floats 0,0,130,60/1 15,15,20,30/0
+float_bfc_separates_from_adjoining_float 0,0,200,201/1 0,0,200,201/2 0,0,200,0/1 0,0,200,200/0 0,200,200,1/0
+float_bfc_trailing_margin_auto_width 0,0,100,100/2 0,0,50,100/0 50,0,40,50/0
+float_bfc_trailing_margin_fixed_width 0,0,100,100/2 0,0,50,100/0 50,0,50,50/0
+float_child_padding_border_minimum 0,0,300,80/4 0,0,250,20/1 230,0,20,20/0 0,20,250,20/1 230,0,20,20/0 0,40,250,20/1 230,0,20,20/0 0,60,250,20/1 230,0,20,20/0
+float_clear_after_float_spanning_segments 0,0,150,190/7 0,0,50,50/0 0,0,150,40/0 100,40,50,50/0 0,50,100,40/0 100,90,50,50/0 0,90,50,50/0 100,140,50,50/0
+float_clear_empty_block_then_margin 0,0,100,141/3 0,1,100,20/0 0,21,100,0/0 0,121,100,20/0
+float_clear_negative_clearance 0,0,300,150/3 0,0,300,25/0 0,50,50,50/0 0,100,300,50/0
+float_clear_no_preceding_float 0,0,500,192/2 404,0,96,96/0 404,96,96,96/0
+float_clear_self_collapsing_margins 0,0,300,300/2 0,0,300,200/2 0,0,100,100/0 0,100,300,0/0 0,200,300,100/0
+float_extends_below_last_segment 0,0,400,120/3 0,0,100,50/0 300,0,100,100/0 0,100,350,20/0
+float_first_in_context_above_context_top 0,0,400,21/1 0,-29,400,0/1 0,0,100,50/0
+float_forced_clearance_adjoining_float 0,0,100,100/1 0,0,100,100/2 0,0,100,0/1 0,0,100,50/0 0,50,100,50/0
+float_in_pulled_up_block_above_context_top 0,0,400,20/2 0,0,400,50/0 0,-30,400,0/2 0,0,100,50/0 300,0,100,50/0
+float_intrinsic_width_child_margin 0,0,100,120/4 0,0,100,30/1 0,0,100,30/1 20,0,80,30/0 0,30,100,30/1 0,0,100,30/1 20,0,80,30/10 0,0,20,10/0 20,0,20,10/0 40,0,20,10/0 60,0,20,10/0 0,10,20,10/0 20,10,20,10/0 40,10,20,10/0 60,10,20,10/0 0,20,20,10/0 20,20,20,10/0 0,60,100,30/1 0,0,100,30/1 20,0,80,30/1 0,0,80,30/0 0,90,100,30/1 0,0,100,30/1 20,0,80,30/1 0,0,80,30/0
+float_negative_clearance_adjoining_float 0,0,100,100/1 0,0,100,100/2 0,0,100,50/2 0,0,100,50/0 0,50,100,0/0 0,50,100,50/0
+float_nested_float_padding_border_below_floats 4,4,78,78/1 9,9,60,60/0
+float_new_fc_separates 0,0,200,201/1 0,0,200,201/2 0,0,200,0/1 0,0,200,200/0 0,200,200,1/0
+float_overflowing_containing_block 0,0,100,50/1 0,0,300,0/3 0,0,120,30/0 180,0,120,50/0 120,0,60,40/0
+float_percentage_widths_and_margins_sum_to_container 0,0,1628,50/3 0,0,488,50/0 570,0,488,50/0 1140,0,488,50/0
+float_relative_inset_length 0,0,400,20/2 55,30,72,20/0 72,0,52,20/0
+float_relative_inset_percentage 0,0,450,250/2 65,45,50,20/0 75,25,52,20/0
+float_relative_inset_percentage_indefinite_height 0,0,450,150/3 65,25,50,20/0 335,25,50,20/0 75,25,300,100/0
+float_relative_inset_percentage_nested 0,0,420,170/1 40,10,250,150/2 45,35,50,20/0 155,15,50,20/0
+float_relative_inset_percentage_overconstrained 0,0,450,250/2 65,45,50,20/0 415,45,50,20/0
+float_relative_inset_percentage_right_bottom 0,0,450,250/2 295,-15,50,20/0 323,25,52,20/0
+float_shrink_to_fit_cleared_floats 0,0,400,200/2 280,0,120,40/2 20,0,100,20/0 0,20,120,20/0 0,0,90,40/3 0,0,50,20/0 0,20,60,20/0 60,20,30,20/0
+float_shrink_to_fit_contains_floats 0,0,400,200/3 0,0,51,12/3 0,0,17,12/0 17,0,17,12/0 34,0,17,12/0 0,12,400,0/0 0,12,400,24/4 0,0,122,12/0 122,0,122,12/0 244,0,122,12/0 0,12,122,12/0
+float_shrink_to_fit_excludes_margin 0,0,100,120/4 0,0,100,30/1 20,0,80,30/0 0,30,100,30/1 20,0,80,30/10 0,0,20,10/0 20,0,20,10/0 40,0,20,10/0 60,0,20,10/0 0,10,20,10/0 20,10,20,10/0 40,10,20,10/0 60,10,20,10/0 0,20,20,10/0 20,20,20,10/0 0,60,100,30/1 20,0,80,30/1 0,0,80,30/0 0,90,100,30/1 20,0,80,30/1 0,0,80,30/0
+float_simple 0,0,254,304/5 202,2,50,50/0 152,2,50,50/0 102,2,50,50/0 52,2,50,50/0 2,2,50,50/0
+float_zero_height_bfc_crossing_moves_below 0,0,500,70/3 0,0,10,30/0 0,30,100,0/0 0,30,450,40/0
+float_zero_height_bfc_crossing_narrows 0,0,500,40/3 0,0,10,30/0 0,30,100,0/0 100,0,350,40/0
+float_zero_height_later_float_same_y 0,0,500,50/3 0,0,10,30/0 0,30,100,0/0 0,30,50,20/0
+float_zero_inset_at_bfc_edge 0,0,100,50/1 0,0,300,0/2 100,0,200,30/0 0,30,101,20/0
