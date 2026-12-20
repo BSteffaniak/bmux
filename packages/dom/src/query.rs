@@ -103,7 +103,10 @@ impl Dom {
     ///
     /// * [`DomError::Syntax`] when the selectors do not parse.
     pub fn parse_selector_list(selectors: &str) -> DomResult<SelectorList> {
-        parse_selectors(selectors, &Namespaces::default()).map_err(|_| DomError::Syntax)
+        parse_selectors(selectors, &Namespaces::default())
+            .ok()
+            .filter(|list| !list.selectors().is_empty())
+            .ok_or(DomError::Syntax)
     }
 
     fn matches_list(&self, list: &SelectorList, element: NodeId, scope: Option<NodeId>) -> bool {

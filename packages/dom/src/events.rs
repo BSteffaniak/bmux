@@ -997,6 +997,26 @@ fn inner_invoke<H: EventHost + ?Sized>(
     found
 }
 
+/// `dispatchEvent(event)` as scripts call it: the event becomes untrusted, and dispatching
+/// an event that is being dispatched or was never initialized throws.
+///
+/// # Errors
+///
+/// * [`DomError::InvalidState`] when the event's dispatch flag is set or its initialized
+///   flag is not.
+pub fn dispatch_event<H: EventHost + ?Sized>(
+    dom: &mut Dom,
+    host: &mut H,
+    target: EventTarget,
+    event: &mut Event,
+) -> Result<bool, crate::error::DomError> {
+    if event.dispatching || !event.initialized {
+        return Err(crate::error::DomError::InvalidState);
+    }
+    event.is_trusted = false;
+    Ok(dispatch(dom, host, target, event))
+}
+
 /// *Fire an event* named `event_type` at `target` (an untrusted-flag-free, trusted event with
 /// the given init). Returns `false` when canceled.
 pub fn fire_event<H: EventHost + ?Sized>(

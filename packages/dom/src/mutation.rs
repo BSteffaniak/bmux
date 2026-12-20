@@ -573,7 +573,10 @@ impl Dom {
             // keeps `child` valid; link it now.
             self.link(parent, child, n);
             self.bump_version();
-            if self.is_named_shadow_host(parent) && self.is_slottable(n) {
+            // The standard assigns slots here for named shadow roots; manual roots are
+            // treated alike (`find a slot` looks the node up in manually assigned nodes), as
+            // engines that recompute assignments lazily behave.
+            if self.shadow_root(parent).is_some() && self.is_slottable(n) {
                 self.assign_a_slot(n);
             }
             if self.is_slot_in_shadow_tree(parent) && self.assigned_nodes_empty(parent) {

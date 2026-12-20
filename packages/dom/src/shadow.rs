@@ -186,13 +186,6 @@ impl Dom {
         self.is_slot(node) && self.in_shadow_tree(node)
     }
 
-    pub(crate) fn is_named_shadow_host(&self, node: NodeId) -> bool {
-        self.shadow_root(node).is_some_and(|s| {
-            self.shadow_data(s)
-                .is_some_and(|d| d.slot_assignment == SlotAssignmentMode::Named)
-        })
-    }
-
     pub(crate) fn assigned_nodes_empty(&self, slot: NodeId) -> bool {
         self.slot_states
             .get(&slot)
