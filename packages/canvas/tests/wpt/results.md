@@ -1,0 +1,15 @@
+| Category | Pass | Fail | Unsupported | Total |
+| --- | --- | --- | --- | --- |
+| compositing | 86 | 0 | 0 | 86 |
+| drawing-images-to-the-canvas | 22 | 0 | 9 | 31 |
+| drawing-rectangles-to-the-canvas | 32 | 0 | 0 | 32 |
+| fill-and-stroke-styles | 197 | 1 | 13 | 211 |
+| filters | 0 | 0 | 2 | 2 |
+| line-styles | 23 | 0 | 0 | 23 |
+| path-objects | 176 | 0 | 1 | 177 |
+| pixel-manipulation | 14 | 0 | 0 | 14 |
+| shadows | 47 | 0 | 0 | 47 |
+| text | 25 | 0 | 3 | 28 |
+| the-canvas-state | 5 | 0 | 0 | 5 |
+| transformations | 22 | 0 | 0 | 22 |
+| **Total** | **649** | **1** | **28** | **678** |
