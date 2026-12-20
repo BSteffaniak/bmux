@@ -122,6 +122,7 @@ shorthands! {
     TextWrap, "text-wrap" => [TextWrapMode, TextWrapStyle];
     Container, "container" => [ContainerName, ContainerType];
     Columns, "columns" => [ColumnWidth, ColumnCount];
+    ColumnRule, "column-rule" => [ColumnRuleWidth, ColumnRuleStyle, ColumnRuleColor];
 }
 
 /// Every physical longhand except `direction` and `unicode-bidi` (what `all` sets).
@@ -915,6 +916,42 @@ impl ShorthandId {
                     color.unwrap_or_else(|| initial(L::OutlineColor)),
                     style.unwrap_or_else(|| initial(L::OutlineStyle)),
                     width.map_or_else(|| initial(L::OutlineWidth), D::OutlineWidth),
+                ])
+            }
+            Self::ColumnRule => {
+                let mut color = None;
+                let mut style = None;
+                let mut width = None;
+                for _ in 0..3 {
+                    if width.is_none()
+                        && let Ok(value) = cursor.try_parse(BorderWidth::parse)
+                    {
+                        width = Some(value);
+                        continue;
+                    }
+                    if style.is_none()
+                        && let Ok(value) =
+                            cursor.try_parse(|c| parse_longhand(L::ColumnRuleStyle, c))
+                    {
+                        style = Some(value);
+                        continue;
+                    }
+                    if color.is_none()
+                        && let Ok(value) =
+                            cursor.try_parse(|c| parse_longhand(L::ColumnRuleColor, c))
+                    {
+                        color = Some(value);
+                        continue;
+                    }
+                    break;
+                }
+                if color.is_none() && style.is_none() && width.is_none() {
+                    return Err(cursor.error("column-rule"));
+                }
+                Ok(vec![
+                    width.map_or_else(|| initial(L::ColumnRuleWidth), D::ColumnRuleWidth),
+                    style.unwrap_or_else(|| initial(L::ColumnRuleStyle)),
+                    color.unwrap_or_else(|| initial(L::ColumnRuleColor)),
                 ])
             }
             Self::Background => parse_background(cursor),

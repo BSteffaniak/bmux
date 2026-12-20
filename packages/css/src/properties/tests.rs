@@ -254,3 +254,32 @@ fn style_attribute_blocks() {
         .count();
     assert_eq!(colors, 1);
 }
+
+#[test]
+fn flex_wrap_balance_and_line_count() {
+    use super::keywords::FlexWrap;
+    assert_eq!(
+        parse("flex-wrap", "balance"),
+        Some(vec![D::FlexWrap(FlexWrap::Balance)])
+    );
+    assert_eq!(
+        parse("flex-wrap", "wrap-reverse balance"),
+        Some(vec![D::FlexWrap(FlexWrap::BalanceReverse)])
+    );
+    assert_eq!(
+        parse("flex-wrap", "balance wrap"),
+        Some(vec![D::FlexWrap(FlexWrap::Balance)])
+    );
+    assert!(valid("flex-flow", "row balance"));
+    assert!(valid("flex-line-count", "3"));
+    assert!(!valid("flex-line-count", "0"));
+}
+
+#[test]
+fn multicol_properties() {
+    assert!(valid("column-rule", "1px solid red"));
+    assert!(valid("column-rule", "dotted"));
+    assert!(valid("column-span", "all"));
+    assert!(valid("column-fill", "auto"));
+    assert!(!valid("column-span", "2"));
+}

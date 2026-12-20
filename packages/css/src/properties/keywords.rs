@@ -297,6 +297,18 @@ keyword_enum! {
 }
 
 keyword_enum! {
+    /// `column-span` (CSS Multi-column Layout 1 §6.1).
+    ColumnSpan { None = "none", All = "all" }
+    default None
+}
+
+keyword_enum! {
+    /// `column-fill` (CSS Multi-column Layout 1 §7.1).
+    ColumnFill { Balance = "balance", Auto = "auto", BalanceAll = "balance-all" }
+    default Balance
+}
+
+keyword_enum! {
     /// `flex-wrap` (with the `balance` keyword of CSS Flexbox 2: `balance` alone or with
     /// `wrap` is [`FlexWrap::Balance`], with `wrap-reverse` [`FlexWrap::BalanceReverse`]).
     FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse", Balance = "balance", BalanceReverse = "wrap-reverse balance" }

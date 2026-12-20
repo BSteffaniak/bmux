@@ -13,13 +13,13 @@ use super::context::{ComputeContext, ComputedColor};
 use super::custom::UnparsedValue;
 use super::keywords::{
     Appearance, BackgroundAttachment, BackgroundBox, BorderCollapse, BorderStyle, BoxSizing,
-    CaptionSide, Clear, ContentVisibility, Direction, EmptyCells, FlexDirection, FlexWrap, Float,
-    FontKerning, FontVariantCaps, ForcedColorAdjust, Hyphens, ImageRendering, Isolation, LineBreak,
-    ListStylePosition, MixBlendMode, ObjectFit, Overflow, OverflowWrap, PointerEvents, Position,
-    Resize, ScrollBehavior, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast,
-    TextDecorationSkipInk, TextDecorationStyle, TextJustify, TextOrientation, TextRendering,
-    TextTransform, TextUnderlinePosition, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect,
-    Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
+    CaptionSide, Clear, ColumnFill, ColumnSpan, ContentVisibility, Direction, EmptyCells,
+    FlexDirection, FlexWrap, Float, FontKerning, FontVariantCaps, ForcedColorAdjust, Hyphens,
+    ImageRendering, Isolation, LineBreak, ListStylePosition, MixBlendMode, ObjectFit, Overflow,
+    OverflowWrap, PointerEvents, Position, Resize, ScrollBehavior, ScrollbarWidth, TableLayout,
+    TextAlign, TextAlignLast, TextDecorationSkipInk, TextDecorationStyle, TextJustify,
+    TextOrientation, TextRendering, TextTransform, TextUnderlinePosition, TextWrapMode,
+    TextWrapStyle, UnicodeBidi, UserSelect, Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
 };
 use super::values::{
     AlignKeyword, Alignment, AspectRatio, BackgroundRepeat, BackgroundSize, BorderWidth,
@@ -994,6 +994,16 @@ properties! {
         ColumnWidth, "column-width", column_width: Option<Length> => Option<f32> = None,
             parse super::values::parse_auto_or_length,
             compute |v, cx, _| v.as_ref().map(|l| cx.px_non_negative(l));
+        ColumnRuleStyle, "column-rule-style", column_rule_style: BorderStyle => BorderStyle = BorderStyle::None,
+            parse BorderStyle::parse, compute same;
+        ColumnRuleWidth, "column-rule-width", column_rule_width: BorderWidth => f32 = 3.0,
+            parse BorderWidth::parse, compute border_width;
+        ColumnRuleColor, "column-rule-color", column_rule_color: Color => ComputedColor = ComputedColor::CurrentColor,
+            parse Color::parse, compute color;
+        ColumnSpan, "column-span", column_span: ColumnSpan => ColumnSpan = ColumnSpan::None,
+            parse ColumnSpan::parse, compute same;
+        ColumnFill, "column-fill", column_fill: ColumnFill => ColumnFill = ColumnFill::Balance,
+            parse ColumnFill::parse, compute same;
         ScrollBehavior, "scroll-behavior", scroll_behavior: ScrollBehavior => ScrollBehavior = ScrollBehavior::Auto,
             parse ScrollBehavior::parse, compute same;
         ScrollbarWidth, "scrollbar-width", scrollbar_width: ScrollbarWidth => ScrollbarWidth = ScrollbarWidth::Auto,
