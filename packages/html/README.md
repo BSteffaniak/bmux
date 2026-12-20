@@ -158,6 +158,12 @@ quieter machine. Relayouts stay 1.0–1.5× Blitz.
   `colspan` or `open`) rebuild the whole box tree: `bmux_layout` has no subtree
   rebuild yet. Within one block formatting context, in-flow blocks relay out
   together (`bmux_layout` caches formatting context roots only).
+* Script geometry still lays out the cascade that includes the cell sheet
+  (computed values use the page's own cascade); `line-height: normal` and
+  widths follow the system fonts this machine has, which may differ from the
+  fonts a browser elsewhere picks.
+* Group opacity is applied per painted item (`bmux_layout` does not expose its
+  stacking context tree to `bmux_paint` yet).
 * Parse-time scripts report errors without stack traces.
 * Video and frames are placeholders; SVG and canvas pixels still use resvg and
   vello.
