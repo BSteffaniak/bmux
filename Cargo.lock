@@ -7596,6 +7596,7 @@ dependencies = [
  "bmux_html_models",
  "bmux_js",
  "rquickjs",
+ "switchy_deflate",
  "switchy_url",
 ]
 

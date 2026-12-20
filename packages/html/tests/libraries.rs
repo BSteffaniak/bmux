@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use bmux_html::models::{IslandKind, IslandSource, PagePolicy, PixelSize, Viewport};
 use bmux_html::{AssetRequest, HtmlEngine};
 
-const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/libraries");
+pub(crate) const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/libraries");
 
-fn libraries(request: &AssetRequest) -> Option<Vec<u8>> {
+pub(crate) fn libraries(request: &AssetRequest) -> Option<Vec<u8>> {
     let name = request.relative_path.as_deref()?;
     let file = match name {
         "chart.js" => "chart-4.4.1.umd.js",
@@ -24,17 +24,17 @@ fn libraries(request: &AssetRequest) -> Option<Vec<u8>> {
     std::fs::read(format!("{LIBRARIES}/{file}")).ok()
 }
 
-fn run_frames(document: &bmux_html::Document, frames: u64) {
+pub(crate) fn run_frames(document: &bmux_html::Document, frames: u64) {
     for frame in 1..=frames {
         document.tick(Duration::from_millis(frame * 16)).unwrap();
     }
 }
 
-fn eval(document: &bmux_html::Document, source: &str) -> String {
+pub(crate) fn eval(document: &bmux_html::Document, source: &str) -> String {
     document.evaluate(source).expect("evaluate")
 }
 
-const CHART: &str = r#"<!doctype html><html><body>
+pub(crate) const CHART: &str = r#"<!doctype html><html><body>
 <div id="wrap"><canvas id="c"></canvas></div>
 <script src="chart.js"></script>
 <script>
@@ -47,7 +47,7 @@ const CHART: &str = r#"<!doctype html><html><body>
   });
 </script></body></html>"#;
 
-const D3: &str = r#"<!doctype html><html><body>
+pub(crate) const D3: &str = r#"<!doctype html><html><body>
 <div id="chart"></div>
 <script src="d3.js"></script>
 <script>
@@ -65,7 +65,7 @@ const D3: &str = r#"<!doctype html><html><body>
   svg.selectAll('rect').transition().duration(200).attr('fill', 'orange');
 </script></body></html>"#;
 
-const MERMAID: &str = r#"<!doctype html><html><body>
+pub(crate) const MERMAID: &str = r#"<!doctype html><html><body>
 <div id="out"></div>
 <script src="mermaid.js"></script>
 <script>

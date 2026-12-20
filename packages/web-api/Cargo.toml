@@ -20,6 +20,22 @@ bmux_js = { workspace = true, optional = true }
 # quickjs
 rquickjs = { workspace = true, optional = true, features = ["loader"] }
 
+[[test]]
+harness           = false
+name              = "bench_engines"
+path              = "tests/bench_engines.rs"
+required-features = ["bmux_js", "quickjs"]
+
+[[test]]
+harness           = false
+name              = "test262_quickjs"
+path              = "tests/test262_quickjs.rs"
+required-features = ["quickjs"]
+
+[dev-dependencies]
+# Decompresses bmux_js's vendored test262 bundle for the QuickJS comparison run.
+switchy_deflate = { workspace = true }
+
 [features]
 default = []
 fail-on-warnings = ["bmux_html_models/fail-on-warnings", "bmux_js?/fail-on-warnings"]

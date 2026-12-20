@@ -36,6 +36,12 @@ bmux_web_api = { workspace = true, optional = true, features = ["quickjs"] }
 # canvas
 bmux_canvas = { workspace = true, optional = true }
 
+[[test]]
+harness           = false
+name              = "bench_engines"
+path              = "tests/bench_engines.rs"
+required-features = ["native", "quickjs"]
+
 [dev-dependencies]
 # Encodes PNG fixtures for the image island tests.
 bmux_raster = { workspace = true }

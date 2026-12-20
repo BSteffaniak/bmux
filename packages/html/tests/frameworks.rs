@@ -16,11 +16,11 @@ use std::time::Duration;
 use bmux_html::models::{CellPoint, InputEvent, LayoutSnapshot, Modifiers, PagePolicy, Viewport};
 use bmux_html::{AssetRequest, HtmlEngine};
 
-const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/libraries");
-const BASE: &str = "https://todo.test/app/";
-const VIEWPORT: Viewport = Viewport::new(80, 40);
+pub(crate) const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/libraries");
+pub(crate) const BASE: &str = "https://todo.test/app/";
+pub(crate) const VIEWPORT: Viewport = Viewport::new(80, 40);
 
-fn libraries(request: &AssetRequest) -> Option<Vec<u8>> {
+pub(crate) fn libraries(request: &AssetRequest) -> Option<Vec<u8>> {
     let file = match request.relative_path.as_deref()? {
         "react.js" => "react-18.3.1.production.min.js",
         "react-dom.js" => "react-dom-18.3.1.production.min.js",
@@ -32,12 +32,12 @@ fn libraries(request: &AssetRequest) -> Option<Vec<u8>> {
     std::fs::read(format!("{LIBRARIES}/{file}")).ok()
 }
 
-fn eval(document: &bmux_html::Document, source: &str) -> String {
+pub(crate) fn eval(document: &bmux_html::Document, source: &str) -> String {
     document.evaluate(source).expect("evaluate")
 }
 
 /// Run due timers and frames until nothing is scheduled.
-fn settle(document: &bmux_html::Document, clock: &mut u64) {
+pub(crate) fn settle(document: &bmux_html::Document, clock: &mut u64) {
     for _ in 0..500 {
         *clock += 1;
         document.tick(Duration::from_millis(*clock)).unwrap();
@@ -49,7 +49,7 @@ fn settle(document: &bmux_html::Document, clock: &mut u64) {
 }
 
 /// The painted text, one line per row, each cluster at its column.
-fn painted(snapshot: &LayoutSnapshot) -> String {
+pub(crate) fn painted(snapshot: &LayoutSnapshot) -> String {
     let mut rows: BTreeMap<u32, BTreeMap<u32, String>> = BTreeMap::new();
     for run in &snapshot.runs {
         for cluster in &run.clusters {
@@ -79,7 +79,7 @@ fn painted(snapshot: &LayoutSnapshot) -> String {
 
 /// The first cell of the `index`th element matching `selector` in the latest
 /// layout.
-fn cell_of(document: &bmux_html::Document, selector: &str, index: usize) -> CellPoint {
+pub(crate) fn cell_of(document: &bmux_html::Document, selector: &str, index: usize) -> CellPoint {
     let selector = selector.to_string();
     document
         .with_page(move |hosted| {
@@ -94,7 +94,7 @@ fn cell_of(document: &bmux_html::Document, selector: &str, index: usize) -> Cell
         .unwrap()
 }
 
-fn node_of(document: &bmux_html::Document, selector: &str) -> bmux_html::models::NodeId {
+pub(crate) fn node_of(document: &bmux_html::Document, selector: &str) -> bmux_html::models::NodeId {
     let selector = selector.to_string();
     document
         .with_page(move |hosted| {
@@ -107,30 +107,30 @@ fn node_of(document: &bmux_html::Document, selector: &str) -> bmux_html::models:
         .unwrap()
 }
 
-struct App<'a> {
-    document: bmux_html::Document,
-    clock: u64,
-    name: &'a str,
+pub(crate) struct App<'a> {
+    pub(crate) document: bmux_html::Document,
+    pub(crate) clock: u64,
+    pub(crate) name: &'a str,
 }
 
 impl App<'_> {
-    fn layout(&self) -> String {
+    pub(crate) fn layout(&self) -> String {
         painted(&self.document.layout(VIEWPORT))
     }
 
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         settle(&self.document, &mut self.clock);
         let _ = self.document.layout(VIEWPORT);
     }
 
-    fn click(&mut self, selector: &str, index: usize) {
+    pub(crate) fn click(&mut self, selector: &str, index: usize) {
         let _ = self.document.layout(VIEWPORT);
         let point = cell_of(&self.document, selector, index);
         self.document.dispatch(InputEvent::Click { point }).unwrap();
         self.settle();
     }
 
-    fn type_todo(&mut self, text: &str) {
+    pub(crate) fn type_todo(&mut self, text: &str) {
         let input = node_of(&self.document, ".new-todo");
         self.document
             .dispatch(InputEvent::Focus { node: Some(input) })
@@ -150,21 +150,21 @@ impl App<'_> {
         self.settle();
     }
 
-    fn items(&self) -> String {
+    pub(crate) fn items(&self) -> String {
         eval(
             &self.document,
             "Array.from(document.querySelectorAll('.todo-list li')).map((li) => (li.classList.contains('completed') ? 'x ' : '- ') + li.querySelector('label').textContent).join(' | ')",
         )
     }
 
-    fn count(&self) -> String {
+    pub(crate) fn count(&self) -> String {
         eval(
             &self.document,
             "document.querySelector('.todo-count').textContent.trim()",
         )
     }
 
-    fn errors(&self) -> Vec<String> {
+    pub(crate) fn errors(&self) -> Vec<String> {
         self.document
             .take_console()
             .unwrap()
@@ -175,7 +175,7 @@ impl App<'_> {
     }
 
     /// The TodoMVC script: add three items, toggle one, filter by hash.
-    fn run_todomvc(&mut self) {
+    pub(crate) fn run_todomvc(&mut self) {
         let name = self.name;
         self.settle();
         let first = self.layout();
@@ -252,11 +252,48 @@ impl App<'_> {
         let errors = self.errors();
         assert!(errors.is_empty(), "{name}: {errors:?}");
     }
+
+    /// The router script: render, navigate with links, then go back twice.
+    pub(crate) fn run_router(&mut self) {
+        self.settle();
+        let text = self.layout();
+        assert!(text.contains("Home page"), "{text}\n{:?}", self.errors());
+        self.click("nav a", 1);
+        assert_eq!(eval(&self.document, "location.pathname"), "/app/about");
+        assert_eq!(
+            self.document.location().unwrap(),
+            "https://todo.test/app/about"
+        );
+        assert!(self.layout().contains("About page"), "{}", self.layout());
+        self.click("nav a", 2);
+        assert!(
+            self.layout().contains("User 42 profile"),
+            "{}",
+            self.layout()
+        );
+        assert_eq!(
+            eval(
+                &self.document,
+                "[history.length, history.state.to, document.title].join()"
+            ),
+            "3,/app/users/42,Router /app/users/42"
+        );
+        eval(&self.document, "history.back()");
+        self.settle();
+        assert!(self.layout().contains("About page"), "{}", self.layout());
+        eval(&self.document, "history.go(-1)");
+        self.settle();
+        assert!(self.layout().contains("Home page"), "{}", self.layout());
+        assert_eq!(self.document.location().unwrap(), BASE);
+        assert!(self.document.take_activations().unwrap().is_empty());
+        let errors = self.errors();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
 }
 
-const FOOTER_NOTE: &str = "<p>Double-click to edit a todo</p>";
+pub(crate) const FOOTER_NOTE: &str = "<p>Double-click to edit a todo</p>";
 
-const REACT_TODO: &str = r#"<!doctype html><html><head><title>React TodoMVC</title></head><body>
+pub(crate) const REACT_TODO: &str = r#"<!doctype html><html><head><title>React TodoMVC</title></head><body>
 <div id="root"></div>
 <script src="react.js"></script>
 <script src="react-dom.js"></script>
@@ -301,7 +338,7 @@ const REACT_TODO: &str = r#"<!doctype html><html><head><title>React TodoMVC</tit
 </script>
 FOOTER</body></html>"#;
 
-const PREACT_TODO: &str = r#"<!doctype html><html><head><title>Preact TodoMVC</title>
+pub(crate) const PREACT_TODO: &str = r#"<!doctype html><html><head><title>Preact TodoMVC</title>
 <script type="importmap">{"imports": {"preact": "./preact.mjs", "preact/hooks": "./preact-hooks.mjs"}}</script>
 </head><body>
 <div id="root"></div>
@@ -345,7 +382,7 @@ const PREACT_TODO: &str = r#"<!doctype html><html><head><title>Preact TodoMVC</t
 </script>
 FOOTER</body></html>"#;
 
-const VUE_TODO: &str = r##"<!doctype html><html><head><title>Vue TodoMVC</title></head><body>
+pub(crate) const VUE_TODO: &str = r##"<!doctype html><html><head><title>Vue TodoMVC</title></head><body>
 <section id="app" class="todoapp">
   <header class="header">
     <h1>todos</h1>
@@ -385,7 +422,7 @@ const VUE_TODO: &str = r##"<!doctype html><html><head><title>Vue TodoMVC</title>
 </script>
 FOOTER</body></html>"##;
 
-const ROUTER: &str = r#"<!doctype html><html><head><title>Router</title></head><body>
+pub(crate) const ROUTER: &str = r#"<!doctype html><html><head><title>Router</title></head><body>
 <div id="root"></div>
 <script src="react.js"></script>
 <script src="react-dom.js"></script>
@@ -459,36 +496,7 @@ macro_rules! framework_suite {
 
             #[test]
             fn react_router_style_push_state_navigation() {
-                let mut app = open("router", ROUTER);
-                app.settle();
-                let text = app.layout();
-                assert!(text.contains("Home page"), "{text}\n{:?}", app.errors());
-                app.click("nav a", 1);
-                assert_eq!(eval(&app.document, "location.pathname"), "/app/about");
-                assert_eq!(
-                    app.document.location().unwrap(),
-                    "https://todo.test/app/about"
-                );
-                assert!(app.layout().contains("About page"), "{}", app.layout());
-                app.click("nav a", 2);
-                assert!(app.layout().contains("User 42 profile"), "{}", app.layout());
-                assert_eq!(
-                    eval(
-                        &app.document,
-                        "[history.length, history.state.to, document.title].join()"
-                    ),
-                    "3,/app/users/42,Router /app/users/42"
-                );
-                eval(&app.document, "history.back()");
-                app.settle();
-                assert!(app.layout().contains("About page"), "{}", app.layout());
-                eval(&app.document, "history.go(-1)");
-                app.settle();
-                assert!(app.layout().contains("Home page"), "{}", app.layout());
-                assert_eq!(app.document.location().unwrap(), BASE);
-                assert!(app.document.take_activations().unwrap().is_empty());
-                let errors = app.errors();
-                assert!(errors.is_empty(), "{errors:?}");
+                open("router", ROUTER).run_router();
             }
         }
     };
