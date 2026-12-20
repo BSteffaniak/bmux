@@ -1,0 +1,211 @@
+//! Pure-Rust Mermaid: parsing, layout, and rendering to SVG or terminal cells.
+//!
+//! The pipeline is `source → parse → AST → layout → Scene → render`:
+//!
+//! - [`parse`] runs shared preprocessing ([`source`]: front matter, `%%{init}%%`
+//!   directives, comments, accessibility statements, type detection) and the diagram's own
+//!   hand-written parser, producing a typed AST ([`Diagram`]) with source spans and
+//!   [`ParseError`]s that point at the problem.
+//! - [`ParsedDiagram::layout`] turns the AST into a backend-neutral [`Scene`] using owned
+//!   algorithms (layered Sugiyama layout for graphs, linear layout for sequences, axis /
+//!   chart layout for the rest). Text is measured through [`text::TextMeasurer`], so the same
+//!   layout serves pixels ([`Metrics::pixels`]) and terminal cells ([`Metrics::cells`]).
+//! - [`render::svg::render_svg`] and [`render::cells::render_cells`] draw a scene.
+//!
+//! [`render_svg`] and [`render_cells`] do all of it in one call. The [`compat`] module mirrors
+//! the old `bmux_mermaid_render` API for drop-in replacement.
+//!
+//! There is no JavaScript, WASM, or third-party code. Untrusted input is safe: text is
+//! sanitized (no control characters or escape sequences reach a terminal), SVG output is
+//! escaped, links are limited to safe schemes, and CSS that could inject or load resources is
+//! dropped.
+
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+pub mod compat;
+pub mod config;
+pub mod diagrams;
+pub mod error;
+pub mod geometry;
+pub mod layout;
+mod parse_util;
+pub mod render;
+pub mod scene;
+pub mod source;
+pub mod style;
+pub mod text;
+
+pub use compat::{
+    MermaidCancellationToken, MermaidDiagnostic, MermaidDiagnosticSeverity, MermaidRenderCache,
+    MermaidRenderError, MermaidRenderLimits, MermaidRenderRequest, MermaidRendered,
+    MermaidRenderedOutput, MermaidSource, render_mermaid,
+};
+pub use config::Config;
+pub use error::{ParseError, Span};
+pub use layout::Metrics;
+pub use render::cells::{CellGrid, CellOptions};
+pub use render::svg::SvgOptions;
+pub use render::theme::Theme;
+pub use scene::Scene;
+pub use source::{Accessibility, DiagramKind};
+
+/// A parsed diagram's AST.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Diagram {
+    /// `flowchart` / `graph`.
+    Flowchart(diagrams::flowchart::Flowchart),
+}
+
+impl Diagram {
+    /// The diagram type.
+    #[must_use]
+    pub const fn kind(&self) -> DiagramKind {
+        match self {
+            Self::Flowchart(_) => DiagramKind::Flowchart,
+        }
+    }
+
+    /// Number of laid-out elements (nodes, edges, messages, tasks, ...), for resource limits.
+    #[must_use]
+    pub fn element_count(&self) -> usize {
+        match self {
+            Self::Flowchart(chart) => chart.nodes.len() + chart.edges.len() + chart.subgraphs.len(),
+        }
+    }
+}
+
+/// A parsed diagram with its configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedDiagram {
+    /// The AST.
+    pub diagram: Diagram,
+    /// Merged configuration (front matter and directives).
+    pub config: Config,
+    /// Accessibility metadata.
+    pub accessibility: Accessibility,
+}
+
+/// Parse Mermaid source.
+///
+/// # Errors
+/// Returns a [`ParseError`] with line, column, a snippet and usually a hint.
+pub fn parse(source: &str) -> Result<ParsedDiagram, ParseError> {
+    let pre = source::preprocess(source)?;
+    let diagram = match pre.kind {
+        DiagramKind::Flowchart => Diagram::Flowchart(diagrams::flowchart::parse(&pre).map_err(|e| e.locate(source))?),
+        other => {
+            return Err(ParseError::new(
+                pre.keyword_span,
+                format!("the `{}` diagram type is not supported yet", other.keyword()),
+            )
+            .locate(source));
+        }
+    };
+    Ok(ParsedDiagram {
+        diagram,
+        config: pre.config,
+        accessibility: pre.accessibility,
+    })
+}
+
+impl ParsedDiagram {
+    /// Lay the diagram out with the given metrics.
+    #[must_use]
+    pub fn layout(&self, metrics: &Metrics<'_>) -> Scene {
+        let mut metrics = *metrics;
+        if !metrics.is_cells() {
+            if let Some(size) = self.config.font_size {
+                metrics.font_size = size.clamp(6.0, 64.0);
+            }
+            if let Some(spacing) = self.config.node_spacing {
+                metrics.node_sep_x = spacing;
+                metrics.node_sep_y = spacing;
+            }
+            if let Some(spacing) = self.config.rank_spacing {
+                metrics.rank_sep_x = spacing;
+                metrics.rank_sep_y = spacing;
+            }
+            if let Some(pad) = self.config.diagram_padding {
+                metrics.diagram_pad = pad;
+            }
+        }
+        let mut scene = match &self.diagram {
+            Diagram::Flowchart(chart) => {
+                layout::graph::layout_graph(&diagrams::flowchart::to_graph(chart, &self.config), &metrics)
+            }
+        };
+        scene.title = self.accessibility.title.clone().or_else(|| self.config.title.clone());
+        scene.description.clone_from(&self.accessibility.description);
+        add_title(&mut scene, self.config.title.as_deref(), &metrics);
+        scene
+    }
+
+    /// The theme the configuration selects.
+    #[must_use]
+    pub fn theme(&self) -> Theme {
+        Theme::from_config(&self.config)
+    }
+
+    /// Render to SVG with default pixel metrics.
+    #[must_use]
+    pub fn to_svg(&self, options: &SvgOptions) -> String {
+        render::svg::render_svg(&self.layout(&Metrics::pixels()), &self.theme(), options)
+    }
+
+    /// Render to a cell grid with default cell metrics.
+    #[must_use]
+    pub fn to_cells(&self, options: &CellOptions) -> CellGrid {
+        render::cells::render_cells(&self.layout(&Metrics::cells()), &self.theme(), options)
+    }
+}
+
+/// Add a front-matter title above the diagram.
+fn add_title(scene: &mut Scene, title: Option<&str>, metrics: &Metrics<'_>) {
+    let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
+        return;
+    };
+    let label = text::Label::plain(title);
+    let (w, h) = metrics.label_size(&label);
+    let gap = metrics.pick(10.0, 1.0);
+    let shift = h + gap;
+    scene.translate(0.0, shift);
+    scene.height += shift;
+    scene.width = scene.width.max(w + 2.0 * metrics.diagram_pad);
+    let x = if metrics.is_cells() { (scene.width / 2.0).floor() } else { scene.width / 2.0 };
+    scene.items.push(scene::Item::Text(scene::TextItem {
+        pos: scene::Point::new(x, metrics.diagram_pad + h / 2.0 - metrics.pick(0.0, 0.5)),
+        anchor: scene::Anchor::Middle,
+        label,
+        role: scene::Role::Title,
+        scale: 1.0,
+        bold: true,
+        ..scene::TextItem::default()
+    }));
+}
+
+/// Parse, lay out, and render to SVG.
+///
+/// # Errors
+/// Returns parse errors.
+pub fn render_svg(source: &str, options: &SvgOptions) -> Result<String, ParseError> {
+    Ok(parse(source)?.to_svg(options))
+}
+
+/// Parse, lay out, and render to a cell grid.
+///
+/// # Errors
+/// Returns parse errors.
+pub fn render_cells(source: &str, options: &CellOptions) -> Result<CellGrid, ParseError> {
+    Ok(parse(source)?.to_cells(options))
+}
+
+/// Parse, lay out, and render to plain text (box drawing).
+///
+/// # Errors
+/// Returns parse errors.
+pub fn render_text(source: &str) -> Result<String, ParseError> {
+    Ok(render_cells(source, &CellOptions::default())?.to_text())
+}

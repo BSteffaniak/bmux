@@ -6120,6 +6120,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_mermaid"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "bmux_mermaid_render"
 version = "0.0.1-alpha.5"
 dependencies = [

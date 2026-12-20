@@ -1,0 +1,23 @@
+[package]
+authors     = { workspace = true }
+categories  = ["parser-implementations", "rendering", "visualization"]
+description = "Pure-Rust Mermaid parsing, layout, and SVG / terminal cell rendering for BMUX"
+edition     = { workspace = true }
+keywords    = ["bmux", "diagram", "mermaid", "terminal"]
+license     = { workspace = true }
+name        = "bmux_mermaid"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[package.metadata.switchy.simulation]
+reason = "Pure, deterministic diagram parsing and layout; no simulation renders Mermaid yet."
+runs   = false
+
+[features]
+default          = []
+fail-on-warnings = []
+
+[dev-dependencies]
+# Property tests for layout invariants and parser robustness on random input.
+proptest = { workspace = true }
