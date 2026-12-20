@@ -191,13 +191,24 @@ impl Converter<'_> {
         value: &str,
         state: &State,
     ) -> Option<Vec<Arc<Filter>>> {
+        // An unresolvable reference or an invalid function voids the whole list (the
+        // element renders unfiltered); an invalid referenced filter hides the element.
         let mut out = Vec::new();
         for item in split_functions(value) {
             if item.starts_with("url(") {
-                let target = self.doc.resolve_ref(&item)?;
+                let Some(target) = self
+                    .doc
+                    .resolve_ref(&item)
+                    .filter(|&t| self.doc.is(t, "filter"))
+                else {
+                    return Some(Vec::new());
+                };
                 out.push(self.convert_filter_element(target, state)?);
             } else {
-                out.push(Arc::new(self.filter_function(node, &item, state)?));
+                let Some(f) = self.filter_function(node, &item, state) else {
+                    return Some(Vec::new());
+                };
+                out.push(Arc::new(f));
             }
         }
         Some(out)
@@ -548,11 +559,13 @@ impl Converter<'_> {
                 return Some(default);
             }
             let l = parse_length(args)?;
-            match l.unit {
-                Unit::None => Some(l.n),
-                Unit::Percent => Some(l.n / 100.0),
-                _ => None,
-            }
+            let v = match l.unit {
+                Unit::None => l.n,
+                Unit::Percent => l.n / 100.0,
+                _ => return None,
+            };
+            // Negative amounts are invalid.
+            (v >= 0.0).then_some(v)
         };
         let input = Input::SourceGraphic;
         let matrix = |m: Vec<f32>| PrimitiveKind::ColorMatrix {
@@ -593,8 +606,11 @@ impl Converter<'_> {
             },
             "hue-rotate" => PrimitiveKind::ColorMatrix {
                 input,
-                kind: ColorMatrixKind::HueRotate(if args.is_empty() {
+                kind: ColorMatrixKind::HueRotate(if args.is_empty() || args == "0" {
                     0.0
+                } else if args.ends_with(|c: char| c.is_ascii_digit() || c == '.') {
+                    // An angle needs a unit.
+                    return None;
                 } else {
                     parse_angle(args)?
                 }),

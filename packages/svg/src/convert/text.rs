@@ -54,6 +54,9 @@ struct PlacedGlyph {
     rotate: f32,
     font_size: f32,
     metrics: (f32, f32, f32, f32),
+    /// The line box top and bottom (ascent and descent around the shifted baseline).
+    top: f32,
+    bottom: f32,
 }
 
 fn font_weight(v: &str, parent: f32) -> f32 {
@@ -369,7 +372,8 @@ impl Converter<'_> {
                 }
                 prev_space = true;
             } else {
-                prev_space = false;
+                // A preserved space still absorbs collapsible spaces after it.
+                prev_space = ch == ' ';
             }
             map.push(Some(chars.len()));
             chars.push(Char {
@@ -516,7 +520,6 @@ impl Converter<'_> {
             let word_spacing = self
                 .length_prop(owner, "word-spacing", Axis::X, state)
                 .unwrap_or(0.0);
-            let baseline_shift = self.baseline_shift(owner, state);
             let text: String = chars[run.start..run.end].iter().map(|c| c.ch).collect();
             let byte_to_char: Vec<usize> = {
                 let mut v = vec![0usize; text.len() + 1];
@@ -593,6 +596,7 @@ impl Converter<'_> {
             let (script, rtl) = detect_script(&text);
             let shaped = shape_directed(&text, script, rtl, None, &features, &face);
             let baseline_offset = self.dominant_baseline_offset(owner, &metrics) * scale;
+            let baseline_shift = self.baseline_shift(owner, state, script_offsets(&face, upem));
             let x_height = metrics.x_height.unwrap_or(metrics.ascent * 0.5);
             let glyph_metrics = (
                 metrics.underline_position * scale,
@@ -663,6 +667,16 @@ impl Converter<'_> {
                     rotate: chars[char_index].rotate,
                     font_size,
                     metrics: glyph_metrics,
+                    top: f32::mul_add(
+                        metrics.ascent,
+                        -scale,
+                        pen_y + baseline_offset - baseline_shift,
+                    ),
+                    bottom: f32::mul_add(
+                        metrics.descent,
+                        -scale,
+                        pen_y + baseline_offset - baseline_shift,
+                    ),
                 });
                 pen_x += advance;
                 last_cluster = Some(ci);
@@ -700,7 +714,24 @@ impl Converter<'_> {
 
         // Spans: one path per owner run, plus decorations.
         let mut nodes: Vec<Node> = Vec::new();
+        // The text bounding box is the union of the glyph cells (advance by line box), as
+        // browsers use for objectBoundingBox units and effects.
         let mut text_bbox: Option<Rect> = None;
+        for g in &glyphs {
+            let cell = if g.text_path.is_some() {
+                super::path_bbox(&g.path)
+            } else {
+                Some(Rect::new(
+                    g.x0.min(g.x1),
+                    g.top,
+                    (g.x1 - g.x0).abs(),
+                    g.bottom - g.top,
+                ))
+            };
+            if let Some(b) = cell {
+                text_bbox = Some(text_bbox.map_or(b, |t| t.union(&b)));
+            }
+        }
         let mut spans: Vec<(NodeId, Path)> = Vec::new();
         for g in &glyphs {
             if g.path.is_empty() {
@@ -719,9 +750,6 @@ impl Converter<'_> {
                 if !p.visible {
                     continue;
                 }
-                if let Some(b) = p.bbox {
-                    text_bbox = Some(text_bbox.map_or(b, |t| t.union(&b)));
-                }
                 p.id = String::new();
                 nodes.push(Node::Path(Box::new(p)));
             }
@@ -734,6 +762,16 @@ impl Converter<'_> {
                 p.paint_bbox = text_bbox;
             }
         }
+        if let Some(b) = text_bbox
+            && !all.is_empty()
+        {
+            // An invisible cell so group bounding boxes see the text box.
+            if let Node::Path(mut cell) = super::rect_path_node(b) {
+                cell.visible = false;
+                cell.fill = None;
+                all.push(Node::Path(cell));
+            }
+        }
         if !all.is_empty() {
             out.push(Node::Group(Box::new(Group {
                 children: all,
@@ -742,16 +780,22 @@ impl Converter<'_> {
         }
     }
 
-    fn baseline_shift(&mut self, owner: NodeId, state: &State) -> f32 {
+    /// `baseline-shift` in user units; `offsets` are the face's (subscript, superscript)
+    /// offsets as fractions of the em.
+    fn baseline_shift(&mut self, owner: NodeId, state: &State, offsets: (f32, f32)) -> f32 {
         // baseline-shift accumulates over tspan ancestors within the text element.
         let mut total = 0.0;
         let mut cur = Some(owner);
         while let Some(n) = cur {
+            // The text element itself has no baseline to shift from.
+            if self.doc.is(n, "text") {
+                break;
+            }
             if let Some(v) = self.doc.attr(n, "baseline-shift").map(str::trim) {
                 let fs = self.font_size(n);
                 total += match v {
-                    "sub" => -0.2 * fs,
-                    "super" => 0.4 * fs,
+                    "sub" => -offsets.0 * fs,
+                    "super" => offsets.1 * fs,
                     "baseline" => 0.0,
                     s => parse_length(s).map_or(0.0, |l| {
                         if l.unit == Unit::Percent {
@@ -911,4 +955,17 @@ impl Converter<'_> {
             }
         }
     }
+}
+
+/// The `OS/2` subscript and superscript y offsets as fractions of the em (defaults when the
+/// table is missing, matching common browser fallbacks).
+fn script_offsets(face: &Face<'_>, upem: f32) -> (f32, f32) {
+    let read = |table: &[u8], at: usize| -> Option<f32> {
+        let b = table.get(at..at + 2)?;
+        Some(f32::from(i16::from_be_bytes([b[0], b[1]])))
+    };
+    face.table(bmux_fonts::face::tags::OS2)
+        .and_then(|t| Some((read(t, 16)? / upem, read(t, 24)? / upem)))
+        .filter(|(sub, sup)| *sub > 0.0 && *sup > 0.0)
+        .unwrap_or((0.2, 1.0 / 3.0))
 }
