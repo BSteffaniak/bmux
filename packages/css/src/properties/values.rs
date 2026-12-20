@@ -1900,12 +1900,14 @@ impl Alignment {
                             "anchor-center" => AlignKeyword::AnchorCenter,
                             _ => return Err(cursor.error("invalid alignment")),
                         });
-                        if !overflow && !allowed.contains(&AlignKeyword::Legacy) {
-                            break;
+                        if !overflow
+                            && !legacy
+                            && allowed.contains(&AlignKeyword::Legacy)
+                            && cursor.expect_ident_matching("legacy").is_ok()
+                        {
+                            legacy = true;
                         }
-                        if overflow {
-                            break;
-                        }
+                        break;
                     }
                     _ => return Err(cursor.error("invalid alignment")),
                 }
