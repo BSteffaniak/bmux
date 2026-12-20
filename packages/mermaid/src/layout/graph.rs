@@ -6,17 +6,20 @@
 use std::collections::BTreeMap;
 
 use super::Metrics;
-use super::sugiyama::{
-    Direction, LayoutCluster, LayoutEdge, LayoutGraph, LayoutNode, LayoutOptions, layout,
-};
 use crate::config::CurveStyle;
 use crate::geometry::clip_route;
+use crate::model::Direction;
 use crate::scene::{
     ClusterItem, EdgeItem, Item, LineItem, LineKind, Marker, NodeItem, NodeShape, PlacedLabel,
     Point, Rect, Role, Scene,
 };
 use crate::style::Style;
 use crate::text::Label;
+use bmux_arrange::Flow;
+use bmux_arrange::layered::{
+    Cluster as LayoutCluster, Edge as LayoutEdge, Graph as LayoutGraph, Node as LayoutNode,
+    Options as LayoutOptions, layout,
+};
 
 /// A node to lay out.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -693,7 +696,12 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
     }
 
     let options = LayoutOptions {
-        direction,
+        flow: match direction {
+            Direction::TopBottom => Flow::TopToBottom,
+            Direction::BottomTop => Flow::BottomToTop,
+            Direction::LeftRight => Flow::LeftToRight,
+            Direction::RightLeft => Flow::RightToLeft,
+        },
         node_sep: if direction.is_horizontal() {
             metrics.node_sep_y
         } else {
@@ -720,7 +728,7 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
     };
     let rect_of = |v: usize| -> Rect {
         let (w, h) = sizes[v];
-        let c = result.nodes[v];
+        let c = Point::new(result.nodes[v].0, result.nodes[v].1);
         if cells {
             Rect::new((c.x - w / 2.0).round(), (c.y - h / 2.0).round(), w, h)
         } else {
@@ -774,7 +782,8 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
     let mut cluster_rect = vec![Rect::default(); cluster_count];
     for c in 0..cluster_count {
         if cluster_index[c] != usize::MAX {
-            cluster_rect[c] = snap_rect(result.clusters[cluster_index[c]]);
+            let r = result.clusters[cluster_index[c]];
+            cluster_rect[c] = snap_rect(Rect::new(r.min_x, r.min_y, r.width(), r.height()));
         } else if layout_of_compound[c] != usize::MAX {
             cluster_rect[c] = rect_of(layout_of_compound[c]);
         }
@@ -817,7 +826,11 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
             continue;
         };
         let routed_edge = &result.edges[*layout_index];
-        let mut points = routed_edge.points.clone();
+        let mut points: Vec<Point> = routed_edge
+            .points
+            .iter()
+            .map(|&(x, y)| Point::new(x, y))
+            .collect();
         if points.len() < 2 {
             continue;
         }
@@ -893,7 +906,7 @@ fn layout_inner(spec: &GraphSpec, metrics: &Metrics<'_>, depth: usize) -> Scene 
             start_clip,
             end_clip,
             routed_edge.self_loop,
-            routed_edge.label,
+            routed_edge.label.map(|(x, y)| Point::new(x, y)),
         ));
     }
     if cells {

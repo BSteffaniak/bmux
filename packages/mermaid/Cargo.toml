@@ -31,8 +31,9 @@ fail-on-warnings = [
     "bmux_tui?/fail-on-warnings",
     "bmux_tui_components?/fail-on-warnings",
 ]
-# The crate's own layout: `ParsedDiagram::layout` to a `scene::Scene`.
-layout = []
+# Layout to a `scene::Scene` (`ParsedDiagram::layout`); graph diagrams use `bmux_arrange`'s
+# layered engine.
+layout = ["dep:bmux_arrange"]
 # `bmux_tui_components` plane input for any graph diagram (interactive, pannable, foldable).
 plane = ["arrange", "dep:bmux_color", "dep:bmux_tui", "dep:bmux_tui_components"]
 # Self-contained SVG text (`render::svg`).

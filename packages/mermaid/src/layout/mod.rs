@@ -1,7 +1,6 @@
 //! Layout: owned algorithms that turn diagram ASTs into a [`crate::scene::Scene`].
 
 pub mod graph;
-pub mod sugiyama;
 
 use crate::scene::Units;
 use crate::text::{

@@ -2,10 +2,12 @@
 //! overlaps nodes, and boxes clusters around exactly their members; whole-pipeline renders of
 //! generated flowcharts never panic and never overlap nodes.
 
-use bmux_mermaid::layout::sugiyama::{
-    Direction, LayoutCluster, LayoutEdge, LayoutGraph, LayoutNode, LayoutOptions, layout,
+use bmux_arrange::Flow;
+use bmux_arrange::layered::{
+    Cluster as LayoutCluster, Edge as LayoutEdge, Graph as LayoutGraph, Node as LayoutNode,
+    Options as LayoutOptions, layout,
 };
-use bmux_mermaid::scene::Rect;
+use bmux_mermaid::scene::{Point, Rect};
 use bmux_mermaid::{CellOptions, Metrics, SvgOptions};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
@@ -22,7 +24,7 @@ fn config(cases: u32) -> Config {
 #[derive(Debug, Clone)]
 struct Case {
     graph: LayoutGraph,
-    direction: Direction,
+    flow: Flow,
 }
 
 fn case() -> impl Strategy<Value = Case> {
@@ -79,11 +81,11 @@ fn case() -> impl Strategy<Value = Case> {
                     label,
                 })
                 .collect();
-            let direction = match direction {
-                0 => Direction::TopBottom,
-                1 => Direction::BottomTop,
-                2 => Direction::LeftRight,
-                _ => Direction::RightLeft,
+            let flow = match direction {
+                0 => Flow::TopToBottom,
+                1 => Flow::BottomToTop,
+                2 => Flow::LeftToRight,
+                _ => Flow::RightToLeft,
             };
             Case {
                 graph: LayoutGraph {
@@ -91,7 +93,7 @@ fn case() -> impl Strategy<Value = Case> {
                     edges,
                     clusters,
                 },
-                direction,
+                flow,
             }
         })
 }
@@ -117,7 +119,7 @@ proptest! {
 
     #[test]
     fn layered_layout_invariants(case in case()) {
-        let options = LayoutOptions { direction: case.direction, ..LayoutOptions::default() };
+        let options = LayoutOptions { flow: case.flow, ..LayoutOptions::default() };
         let result = layout(&case.graph, &options);
         prop_assert_eq!(result.nodes.len(), case.graph.nodes.len());
         prop_assert_eq!(result.edges.len(), case.graph.edges.len());
@@ -126,7 +128,7 @@ proptest! {
             .nodes
             .iter()
             .zip(&result.nodes)
-            .map(|(node, center)| Rect::centered(*center, node.width, node.height))
+            .map(|(node, &(x, y))| Rect::centered(Point::new(x, y), node.width, node.height))
             .collect();
         for rect in &rects {
             prop_assert!(rect.x.is_finite() && rect.y.is_finite());
@@ -145,6 +147,7 @@ proptest! {
         }
         // Clusters contain their members and exclude everything else.
         for (c, rect) in result.clusters.iter().enumerate() {
+            let rect = &Rect::new(rect.min_x, rect.min_y, rect.width(), rect.height());
             let has_members = (0..rects.len()).any(|v| in_cluster(&case.graph, v, c));
             if !has_members {
                 continue;
@@ -163,7 +166,7 @@ proptest! {
         }
         for edge in &result.edges {
             for point in &edge.points {
-                prop_assert!(point.x.is_finite() && point.y.is_finite());
+                prop_assert!(point.0.is_finite() && point.1.is_finite());
             }
         }
     }
