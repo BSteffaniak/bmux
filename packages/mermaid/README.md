@@ -4,8 +4,9 @@ A pure-Rust Mermaid implementation written from the
 [Mermaid syntax documentation](https://mermaid.js.org/syntax/). It parses diagram
 source, lays it out with owned algorithms, and renders SVG text or a terminal cell
 grid. There is no JavaScript, no WASM guest, and no third-party runtime dependency
-(`proptest` is a dev-dependency for tests only). The optional `arrange` and `plane`
-features use the workspace's own `bmux_arrange` and `bmux_tui_components`.
+(`proptest` is a dev-dependency for tests only). Layout uses the workspace's own
+`bmux_arrange` (its layered engine, and its zone arrangement for the `arrange` and
+`plane` features); `plane` also uses `bmux_tui_components`.
 
 It replaced `bmux_mermaid_render`, an embedded WASM guest running mermaid.js, which has
 been removed.
@@ -48,38 +49,33 @@ source ─▶ parse ─▶ ParsedDiagram
 | Feature | Adds | Implies |
 | --- | --- | --- |
 | *(none)* | parsing, typed ASTs, `graph::Graph`, `Theme`, `Config`, text measurers | |
-| `layout` | `ParsedDiagram::layout` → `scene::Scene`, `layout::{graph, sugiyama}`, `Metrics` | |
+| `layout` | `ParsedDiagram::layout` → `scene::Scene`, `layout::graph`, `Metrics` (graph diagrams via `bmux_arrange::layered`) | |
 | `svg` | `render::svg`, `render_svg`, `ParsedDiagram::to_svg` | `layout` |
 | `cells` | `render::cells`, `render_cells`, `render_text`, `ParsedDiagram::to_cells` | `layout` |
 | `arrange` | `arrange::arrange_graph` / `arrange_graph_with`: a `Graph` laid out by `bmux_arrange` | |
 | `plane` | `plane::MermaidPlane`: any graph as `bmux_tui_components` plane input | `arrange` |
 
 `arrange` maps groups to arrange zones (foldable by group id), the graph direction to
-arrange's flow (mirrored afterwards for `BT` / `RL`), and sizes nodes with a caller-supplied
-`TextMeasurer`; `GraphArrangement` maps placements and connectors back to graph ids.
+arrange's `Flow` (all four directions are native), groups with their own direction to
+zones with their own flow (kept when no edge crosses the group, as Mermaid specifies),
+and sizes nodes with a caller-supplied `TextMeasurer`; `ArrangeOptions::cells()` uses
+arrange's refined stages (network simplex, barycenter with transposition, Brandes–Köpf).
+`GraphArrangement` maps placements and connectors back to graph ids.
 `plane` turns that into an `ArrangedPlane`, plane items labelled and toned from Mermaid
 styles, classes and the theme (with card interiors showing labels, members and fields),
 connectors inked from `linkStyle` or the theme, and zones for groups;
 `MermaidPlane::set_folded` folds groups and re-arranges close to the previous arrangement.
+Planes keep groups in the graph's flow (`ArrangeOptions::plane()` turns
+`group_directions` off), since a plane draws every connector in one flow.
 
-### The two layered layouts
+### One layered layout
 
-`layout::sugiyama` (this crate) and `bmux_arrange` both lay out layered graphs. They are
-not merged yet; a follow-up should unify them into one layered layout in `bmux_arrange`.
-
-| | `layout::sugiyama` | `bmux_arrange` |
-| --- | --- | --- |
-| Layering | network simplex per component, seeded by longest path | longest path, sources pulled next to their first dependent |
-| Edge length | per-edge `min_len`, Dagre-style length doubling for label ranks | one layer per link |
-| Ordering | barycenter sweeps with adjacent transposition | median sweeps, keeping the ordering with the fewest crossings |
-| Coordinates | Brandes–Köpf (four alignments, type-1 conflicts, compaction, balancing) | pull-to-neighbours sweeps plus weighted isotonic regression |
-| Directions | TB, BT, LR, RL | left to right, top to bottom |
-| Groups | clusters with border dummies; recursive layout of subgraphs with their own direction | nested zones kept contiguous per layer, reported as per-layer region spans |
-| Folding | none | folded zones drawn as one item, links merged |
-| Changing input | none (from scratch each time) | `Hints`: previous layers, order and component positions stay; pinned items |
-| Components | laid out side by side | shelf-packed toward a target aspect ratio; unlinked items share a grid |
-| Edges | routed through dummies, edge labels, self loops, node ports in cells | connectors alternating gap and layer segments; no labels or self loops |
-| Extras | | `Input::key` digests, reachability and lineage queries, unique suffix labels |
+There is one layered layout, in `bmux_arrange`. Scenes (`layout`) use its cluster
+pipeline, `bmux_arrange::layered::layout`, the layered engine this crate used to carry
+as `layout::sugiyama`; arrangements and planes (`arrange`, `plane`) use its zone
+pipeline, `bmux_arrange::arrange_with`, with zones, folds, stable re-arrangement and
+pins. Both share network simplex ranking, crossing counting, transposition and
+Brandes–Köpf (see the `bmux_arrange` README).
 
 ## Pipeline
 
@@ -102,8 +98,8 @@ source ─▶ source::preprocess ─▶ diagrams::<type>::parse ─▶ AST (Diag
   `diagrams::common`.
 - **Layout** (`layout`) turns an AST into a backend-neutral `Scene`, with float
   coordinates in either pixels or terminal cells:
-  - Flowchart, class, state, ER, requirement and C4 diagrams use `layout::graph` on
-    top of a layered (Sugiyama) layout in `layout::sugiyama`:
+  - Flowchart, class, state, ER, requirement and C4 diagrams (and sankey in cells) use
+    `layout::graph` on top of `bmux_arrange::layered`, a layered (Sugiyama) layout:
     - DFS cycle breaking.
     - Network-simplex layer assignment, seeded by longest path and run per connected
       component.
@@ -122,7 +118,11 @@ source ─▶ source::preprocess ─▶ diagrams::<type>::parse ─▶ AST (Diag
   - Sequence, timeline and journey diagrams use linear layouts. Gantt uses a time
     axis. Pie, quadrant, XY, radar and sankey are chart layouts. Mindmap uses a
     balanced two-sided tree, gitGraph uses lanes, block, packet, kanban and
-    architecture use grids, and treemap is squarified.
+    architecture use grids, and treemap is squarified. Mindmap, gitGraph, block,
+    kanban and architecture are graphs too, but Mermaid places them by their own rules
+    (a tree, commit lanes, `columns` grids, `L`/`R`/`T`/`B` sides), so their scenes keep
+    those layouts; through `arrange` and `plane`, every graph-shaped type is laid out
+    by `bmux_arrange`.
   - All text is measured through `text::TextMeasurer`. `CellMeasurer` counts terminal
     columns, wide-character aware. `HeuristicFontMeasurer` approximates a 16 px
     sans-serif, and `MonospaceMeasurer` measures a monospace font by its advance.
@@ -349,8 +349,8 @@ Key types:
   - Each item carries a semantic `Role` for theming and an optional `Style`.
   - `Scene::nodes()`, `Scene::edges()` and `Scene::clusters()` iterate the matching
     items.
-- `layout::sugiyama::{layout, LayoutGraph, LayoutOptions, Direction}`: the layered
-  layout, usable on its own.
+- `bmux_arrange::layered::{layout, Graph, Options}` with `bmux_arrange::Flow`: the
+  layered layout, usable on its own.
 - `layout::graph::{layout_graph, GraphSpec, GraphNode, GraphEdge, GraphCluster}`:
   node–edge diagrams with shapes, clusters and labels.
 - `CellGrid`:

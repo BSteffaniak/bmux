@@ -22,23 +22,34 @@
 //!
 //! 1. Break cycles: a depth-first walk in sort-key order reverses each link
 //!    that closes a cycle.
-//! 2. Assign layers by longest path, then pull each source right next to
-//!    its first dependent so it does not dangle at the start.
+//! 2. Assign layers ([`Options::ranking`]): by default by longest path, then
+//!    pull each source right next to its first dependent so it does not
+//!    dangle at the start; or by network simplex.
 //! 3. Split links spanning several layers into chains of *dummy* points.
-//! 4. Order each layer to reduce crossings: start grouped by zone (when
-//!    [`Options::contiguous_zones`] is set) and in sort-key order within a
-//!    zone, then alternate median sweeps (keeping every zone, at every
-//!    depth, contiguous in each layer), keeping the ordering with the
-//!    fewest crossings seen.
-//! 5. Place items across the flow: repeated sweeps pull each item toward
-//!    the mean position of its neighbors, and a weighted isotonic
-//!    regression keeps the layer order and minimum gaps while moving items
-//!    as little as possible.
+//! 4. Order each layer to reduce crossings ([`Options::ordering`]): start
+//!    grouped by zone (when [`Options::contiguous_zones`] is set) and in
+//!    sort-key order within a zone, then alternate median (or barycenter,
+//!    plus adjacent transposition) sweeps, keeping every zone, at every
+//!    depth, contiguous in each layer, and keep the ordering with the fewest
+//!    crossings seen.
+//! 5. Place items across the flow ([`Options::coordinates`]): by default,
+//!    repeated sweeps pull each item toward the mean position of its
+//!    neighbors, and a weighted isotonic regression keeps the layer order
+//!    and minimum gaps while moving items as little as possible; or by
+//!    Brandes–Köpf. [`Options::refined`] picks the refined stages.
 //!
+//! Layers advance along [`Input::direction`], or against it with
+//! [`Input::reversed`] (see [`Flow`]). A zone in [`Input::zone_flows`] that
+//! no link crosses is arranged on its own in its flow, as one block.
 //! Components are then packed onto shelves, biggest first, aiming for a
 //! wide overall shape (see [`Options::aspect`]); items with no links at all
 //! share one grid. Coordinates are abstract world units; the caller decides
 //! how big a unit is.
+//!
+//! [`layered`] is the layered engine for graphs with clusters and edge
+//! labels (what Mermaid's graph diagrams use); it shares network simplex,
+//! crossing counting, transposition and Brandes–Köpf with the pipeline
+//! above.
 //!
 //! # Arranging a changing input
 //!
