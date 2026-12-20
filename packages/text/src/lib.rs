@@ -10,6 +10,7 @@
 #![allow(clippy::multiple_crate_versions)]
 pub mod bidi;
 pub mod dictionary;
+pub mod linebreak;
 pub mod props;
 mod tables;
 pub mod word;
