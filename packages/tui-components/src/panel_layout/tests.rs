@@ -1089,3 +1089,49 @@ mod properties {
         }
     }
 }
+
+#[test]
+fn dragging_a_tab_into_its_own_stack_splits_it_out() {
+    let harness = Harness::new(
+        PanelLayout::new(row([stack(["one", "two"]).fill()])),
+        40,
+        10,
+    );
+    let (rows, _) = harness.render();
+    let column =
+        u16::try_from(rows[0].chars().position(|c| c == 't').expect("tab")).expect("narrow");
+    // Drag the `two` tab down into the stack's own lower half.
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), column, 0);
+    harness.mouse(MouseEventKind::Drag(MouseButton::Left), column, 3);
+    harness.mouse(MouseEventKind::Drag(MouseButton::Left), 20, 8);
+    let preview = harness
+        .layout
+        .borrow()
+        .drop_preview()
+        .expect("a drop target");
+    assert!(preview.contains(Point::new(20, 8)), "{preview:?}");
+    harness.mouse(MouseEventKind::Up(MouseButton::Left), 20, 8);
+    let arrangement = harness.layout.borrow().arrange(Rect::new(0, 0, 40, 10));
+    let one = arrangement.panel(&"one").expect("shown");
+    let two = arrangement.panel(&"two").expect("shown");
+    assert!(one.tabs.len() < 2 && two.tabs.len() < 2, "{arrangement:?}");
+    assert!(two.rect.y > one.rect.y, "{two:?} below {one:?}");
+}
+
+#[test]
+fn dropping_a_tab_on_an_earlier_tab_takes_its_place() {
+    let mut layout = PanelLayout::new(row([stack(["a", "b", "c"]).fill()]));
+    layout
+        .move_panel(&"c", &Target::Stack("a"))
+        .expect("reorder");
+    let arrangement = layout.arrange(Rect::new(0, 0, 40, 5));
+    assert_eq!(arrangement.panels[0].tabs, ["c", "a", "b"]);
+    assert_eq!(arrangement.panels[0].key, "c");
+    layout
+        .move_panel(&"c", &Target::Stack("b"))
+        .expect("reorder");
+    assert_eq!(
+        layout.arrange(Rect::new(0, 0, 40, 5)).panels[0].tabs,
+        ["a", "b", "c"]
+    );
+}

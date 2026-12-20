@@ -840,12 +840,11 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
                 .then(|| (target, Rect::new(rect.x, rect.y, rect.width, 1)));
         }
         if in_stack {
-            // Out of its own stack: dock beside it.
+            // Out of its own stack: dock beside it (beside the tabs it leaves behind, as it
+            // cannot dock beside itself).
             let side = nearest_side(rect, point);
-            let target = Target::Edge {
-                of: placed.key.clone(),
-                side,
-            };
+            let of = placed.tabs.iter().find(|tab| *tab != key)?.clone();
+            let target = Target::Edge { of, side };
             return (self.features.dock && self.allowed(layout, key, &target))
                 .then(|| (target, half(rect, side, 2)));
         }

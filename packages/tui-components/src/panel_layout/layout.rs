@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::arrange::{Arrangement, arrange};
 use super::spec::{CloseBehavior, Direction, PanelEvent, PanelRefusal, PanelSpec, Target};
 use super::tree::{
-    self, Location, Member, Node, Size, Stack, locate, member_at, member_at_mut, node_at,
+    self, Location, Member, Node, Path, Size, Stack, locate, member_at, member_at_mut, node_at,
     node_at_mut, normalize,
 };
 use crate::panel_chrome::WindowControls;
@@ -923,6 +923,14 @@ impl<K: Ord + Clone> PanelLayout<K> {
         }
         if let Target::Swap(other) = target {
             self.swap(key, other);
+        } else if let Some((path, from, to)) = self.same_stack(key, target) {
+            // A tab dropped on another of its stack takes that tab's place.
+            if let Some(Node::Stack(stack)) = node_at_mut(&mut self.root, &path) {
+                let moved = stack.tabs.remove(from);
+                stack.tabs.insert(to, moved);
+                stack.active = to;
+            }
+            self.touch();
         } else {
             let size = self.take(key);
             normalize(&mut self.root);
@@ -949,6 +957,17 @@ impl<K: Ord + Clone> PanelLayout<K> {
     pub fn move_direction(&mut self, key: &K, direction: Direction) -> Result<(), PanelRefusal> {
         let neighbor = self.neighbor(key, direction)?;
         self.move_panel(key, &Target::Swap(neighbor))
+    }
+
+    /// For `key` dropped on another tab of its own stack: the stack's path, and the tab
+    /// positions it moves from and to.
+    fn same_stack(&self, key: &K, target: &Target<K>) -> Option<(Path, usize, usize)> {
+        let Target::Stack(other) = target else {
+            return None;
+        };
+        let (from, to) = (locate(&self.root, key)?, locate(&self.root, other)?);
+        (from.path == to.path).then_some(())?;
+        Some((from.path, from.tab?, to.tab?))
     }
 
     /// Exchange the places (and sizes) of two panels.
