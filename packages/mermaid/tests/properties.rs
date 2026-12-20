@@ -155,7 +155,7 @@ proptest! {
 }
 
 fn flowchart_source() -> impl Strategy<Value = String> {
-    let shapes = prop::sample::select(vec!["[{}]", "({})", "([{}])", "[[{}]]", "[({})]", "(({}))", ">{}]", "{{{}}}", "{{{{{}}}}}", "[/{}/]", "[\\{}\\]", "@{{ shape: hex, label: \"{}\" }}"]);
+    let shapes = prop::sample::select(vec!["[@]", "(@)", "([@])", "[[@]]", "[(@)]", "((@))", ">@]", "{@}", "{{@}}", "[/@/]", "[\\@\\]", "@{ shape: hex, label: \"@\" }"]);
     let links = prop::sample::select(vec!["-->", "---", "-.->", "==>", "--o", "--x", "<-->", "~~~", "--->", "-->|yes|", "-- no -->"]);
     let directions = prop::sample::select(vec!["TD", "LR", "BT", "RL"]);
     (
@@ -169,7 +169,11 @@ fn flowchart_source() -> impl Strategy<Value = String> {
                 if subgraphs > 0 && i % 7 == 0 {
                     source.push_str(&format!("subgraph s{i} [Group {i}]\n"));
                 }
-                let decorated = shape.map_or_else(|| format!("n{from}"), |s| format!("n{from}{}", s.replace("{}", &format!("Node {from}"))));
+                let decorated = shape.map_or_else(|| format!("n{from}"), |s| {
+                    let text = format!("Node {from}");
+                    let body = if s.starts_with("@{") { format!("@{{ shape: hex, label: \"{text}\" }}") } else { s.replace('@', &text) };
+                    format!("n{from}{body}")
+                });
                 source.push_str(&format!("  {decorated} {link} n{to}\n"));
                 if subgraphs > 0 && i % 7 == 3 {
                     source.push_str("end\n");

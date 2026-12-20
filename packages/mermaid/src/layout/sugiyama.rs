@@ -476,7 +476,8 @@ pub fn layout(graph: &LayoutGraph, options: &LayoutOptions) -> LayoutResult {
         let keys: Vec<f64> = position_keys(layer, total);
         *layer = sort_layer(&work, layer, &keys);
     }
-    let layers = reduce_crossings(&work, layers, options.max_sweeps);
+    let mut layers = reduce_crossings(&work, layers, options.max_sweeps);
+    unify_cluster_order(&work, &mut layers);
     let mut order = vec![0usize; total];
     for layer in &layers {
         for (i, &v) in layer.iter().enumerate() {
@@ -1158,8 +1159,53 @@ fn position_keys(layer: &[usize], total: usize) -> Vec<f64> {
 /// Sort a layer by `keys`, keeping cluster members contiguous (recursively) and each cluster's
 /// border dummies at its ends. Ties keep the current order.
 fn sort_layer(work: &Work, layer: &[usize], keys: &[f64]) -> Vec<usize> {
+    sort_layer_with(work, layer, keys, None)
+}
+
+fn sort_layer_with(work: &Work, layer: &[usize], keys: &[f64], cluster_rank: Option<&[f64]>) -> Vec<usize> {
     let current: BTreeMap<usize, usize> = layer.iter().enumerate().map(|(i, &v)| (v, i)).collect();
-    sort_group(work, None, layer.to_vec(), keys, &current, 0)
+    sort_group(work, None, layer.to_vec(), keys, &current, 0, cluster_rank)
+}
+
+/// Give sibling clusters the same relative order in every layer (so their boxes can be
+/// aligned), ranking clusters by the mean relative position of their members.
+fn unify_cluster_order(work: &Work, layers: &mut [Vec<usize>]) {
+    let clusters = work.cluster_parent.len();
+    if clusters == 0 {
+        return;
+    }
+    let mut sum = vec![0.0f64; clusters];
+    let mut count = vec![0.0f64; clusters];
+    for layer in layers.iter() {
+        #[allow(clippy::cast_precision_loss)] // Layer sizes are small.
+        let len = layer.len().max(1) as f64;
+        for (i, &v) in layer.iter().enumerate() {
+            if work.is_border(v) {
+                continue;
+            }
+            let mut current = work.cluster[v];
+            let mut guard = 0;
+            while let Some(c) = current {
+                #[allow(clippy::cast_precision_loss)] // Orders are small.
+                let position = i as f64 / len;
+                sum[c] += position;
+                count[c] += 1.0;
+                current = work.cluster_parent[c];
+                guard += 1;
+                if guard > clusters {
+                    break;
+                }
+            }
+        }
+    }
+    let rank: Vec<f64> = (0..clusters)
+        .map(|c| if count[c] > 0.0 { sum[c] / count[c] } else { 0.5 })
+        .collect();
+    let total = work.width.len();
+    for layer in layers.iter_mut() {
+        let keys = position_keys(layer, total);
+        *layer = sort_layer_with(work, layer, &keys, Some(&rank));
+    }
 }
 
 fn path_child(work: &Work, group: Option<usize>, cluster: Option<usize>) -> Option<usize> {
@@ -1186,6 +1232,7 @@ fn sort_group(
     keys: &[f64],
     current: &BTreeMap<usize, usize>,
     depth: usize,
+    cluster_rank: Option<&[f64]>,
 ) -> Vec<usize> {
     enum Entry {
         Node(usize),
@@ -1230,12 +1277,30 @@ fn sort_group(
         entries.push((key, first, Entry::Cluster(child, members)));
     }
     entries.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    if let Some(rank) = cluster_rank {
+        // Keep node slots; permute the cluster slots into the global cluster order.
+        let slots: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| matches!(e.2, Entry::Cluster(..))).map(|(i, _)| i).collect();
+        let mut blocks: Vec<(f64, usize, Entry)> = Vec::new();
+        for &slot in slots.iter().rev() {
+            blocks.push(entries.remove(slot));
+        }
+        blocks.sort_by(|a, b| {
+            let key = |e: &Entry| match e {
+                Entry::Cluster(c, _) => rank.get(*c).copied().unwrap_or(0.0),
+                Entry::Node(_) => 0.0,
+            };
+            key(&a.2).total_cmp(&key(&b.2)).then(a.1.cmp(&b.1))
+        });
+        for (slot, block) in slots.into_iter().zip(blocks) {
+            entries.insert(slot, block);
+        }
+    }
     let mut out = Vec::new();
     for (_, _, entry) in entries {
         match entry {
             Entry::Node(v) => out.push(v),
             Entry::Cluster(child, members) => {
-                out.extend(sort_group(work, Some(child), members, keys, current, depth + 1));
+                out.extend(sort_group(work, Some(child), members, keys, current, depth + 1, cluster_rank));
             }
         }
     }
@@ -1526,14 +1591,39 @@ fn brandes_kopf(work: &Work, layers: &[Vec<usize>], order: &[usize], options: &L
         values.sort_by(f64::total_cmp);
         out[v] = f64::midpoint(values[1], values[2]);
     }
-    // Balancing can, rarely, violate separation; restore it layer by layer.
-    for layer in layers {
-        for i in 1..layer.len() {
-            let (u, v) = (layer[i - 1], layer[i]);
-            let need = work.separation(u, v, options);
-            if out[v] - out[u] < need - 1e-6 {
-                out[v] = out[u] + need;
+    // Balancing can violate separation, and Brandes–Köpf need not align a cluster's border
+    // dummies across layers. Align each cluster's borders to its rightmost ones and restore
+    // separation by pushing right, until stable: every move is rightward, so this converges
+    // and leaves cluster boxes that no other node overlaps.
+    let mut borders: BTreeMap<(usize, bool), Vec<usize>> = BTreeMap::new();
+    for v in 0..total {
+        if let (Some(c), true) = (work.cluster[v], work.is_border(v)) {
+            borders.entry((c, work.kind[v] == Kind::BorderLeft)).or_default().push(v);
+        }
+    }
+    for _ in 0..(4 * work.cluster_parent.len() + 8) {
+        let mut changed = false;
+        for layer in layers {
+            for i in 1..layer.len() {
+                let (u, v) = (layer[i - 1], layer[i]);
+                let need = work.separation(u, v, options);
+                if out[v] - out[u] < need - 1e-6 {
+                    out[v] = out[u] + need;
+                    changed = true;
+                }
             }
+        }
+        for members in borders.values() {
+            let max = members.iter().map(|&v| out[v]).fold(f64::NEG_INFINITY, f64::max);
+            for &v in members {
+                if out[v] < max - 1e-6 {
+                    out[v] = max;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
         }
     }
     out
