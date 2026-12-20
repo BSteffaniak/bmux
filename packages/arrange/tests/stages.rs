@@ -206,3 +206,97 @@ fn arranging_again_keeps_layers_against_the_axis_and_with_refined_stages() {
     let fresh = arrange(&input);
     assert_eq!(arranger.arrange(&input), &fresh);
 }
+
+fn zoned(specs: &[(&'static str, &[&'static str])]) -> Input<&'static str, &'static str> {
+    let mut input = Input::default();
+    for (id, zones) in specs {
+        input
+            .items
+            .push(Item::new(*id, 20.0, 3.0).in_zones(zones.to_vec()));
+    }
+    input
+}
+
+#[test]
+fn a_zone_with_its_own_flow_is_laid_out_in_it() {
+    let mut input = zoned(&[
+        ("a", &["z"]),
+        ("b", &["z"]),
+        ("c", &["z"]),
+        ("x", &[]),
+        ("y", &[]),
+    ]);
+    input.links = vec![("a", "b"), ("b", "c"), ("x", "y")];
+    input.zone_flows.insert(vec!["z"], Flow::TopToBottom);
+    let a = arrange(&input);
+    let r = |id: &str| a.placement(&id).unwrap().rect();
+    // Inside the zone, links run top to bottom; outside, left to right.
+    assert!(r("a").max_y < r("b").min_y && r("b").max_y < r("c").min_y);
+    assert!((r("a").min_x - r("b").min_x).abs() < 1e-9);
+    assert!(r("x").max_x < r("y").min_x);
+    assert_eq!(a.placement(&"c").unwrap().layer, 2);
+    assert_eq!(a.zone_flows.get(&vec!["z"]), Some(&Flow::TopToBottom));
+    // The zone's region has one span per row.
+    let region = a.regions.iter().find(|g| g.zone == ["z"]).unwrap();
+    assert_eq!(region.spans.len(), 3);
+    assert_eq!(region.count, 3);
+    for (i, p) in a.items.iter().enumerate() {
+        for q in &a.items[i + 1..] {
+            assert!(!overlaps(p.rect(), q.rect()), "{} overlaps {}", p.id, q.id);
+        }
+    }
+    // Routes inside the zone run from a bottom edge to a top edge.
+    let c = &a.connectors[a.outgoing[a.position(&"a").unwrap()][0]];
+    assert!((c.points[0].1 - r("a").max_y).abs() < 1e-9);
+    assert!((c.points.last().unwrap().1 - r("b").min_y).abs() < 1e-9);
+    assert_eq!(arrange(&input), a);
+}
+
+#[test]
+fn zone_flows_are_ignored_when_links_cross_or_the_zone_is_folded() {
+    let mut input = zoned(&[("a", &["z"]), ("b", &["z"]), ("x", &[])]);
+    input.links = vec![("a", "b"), ("b", "x")];
+    input.zone_flows.insert(vec!["z"], Flow::TopToBottom);
+    let crossing = arrange(&input);
+    assert!(crossing.zone_flows.is_empty());
+    let mut plain = input.clone();
+    plain.zone_flows.clear();
+    assert_eq!(crossing.items, arrange(&plain).items);
+
+    input.links = vec![("a", "b")];
+    input.folded.insert(vec!["z"]);
+    let folded = arrange(&input);
+    assert!(folded.zone_flows.is_empty());
+    assert_eq!(folded.folds.len(), 1);
+}
+
+#[test]
+fn zones_inside_a_flowed_zone_can_flow_their_own_way() {
+    let mut input = zoned(&[
+        ("a", &["z"]),
+        ("b", &["z"]),
+        ("c", &["z", "w"]),
+        ("d", &["z", "w"]),
+        ("e", &["v"]),
+    ]);
+    input.links = vec![("a", "b"), ("c", "d")];
+    input.zone_flows.insert(vec!["z"], Flow::TopToBottom);
+    input.zone_flows.insert(vec!["z", "w"], Flow::RightToLeft);
+    let a = arrange(&input);
+    let r = |id: &str| a.placement(&id).unwrap().rect();
+    assert!(r("a").max_y < r("b").min_y);
+    assert!(r("c").min_x > r("d").max_x);
+    assert_eq!(a.zone_flows.len(), 2);
+    let depths: Vec<(usize, Vec<&str>)> = a
+        .regions
+        .iter()
+        .map(|g| (g.depth, g.zone.clone()))
+        .collect();
+    assert_eq!(
+        depths,
+        vec![(0, vec!["v"]), (0, vec!["z"]), (1, vec!["z", "w"])]
+    );
+    let outer = a.regions.iter().find(|g| g.zone == ["z"]).unwrap();
+    assert_eq!(outer.count, 4);
+    assert_eq!(outer.outermost, 1);
+}

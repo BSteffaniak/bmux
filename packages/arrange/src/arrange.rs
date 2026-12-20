@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::hints::{Hints, Prior};
-use crate::input::{Direction, Flow, Input, Options, Size};
+use crate::input::{Direction, Flow, Input, Item, Options, Size};
 use crate::layers::{Block, Context, layout_component};
 use crate::output::{Arrangement, Connector, Fold, Placement, Rect, Region};
 
@@ -195,6 +195,22 @@ where
     let mut blocks: Vec<Block> = Vec::new();
     let mut singletons: Vec<usize> = Vec::new();
 
+    // Zones in a flow of their own: each arranged on its own, as one block.
+    let flowed = flowed_zones(input, flow, &zones_of, &edges);
+    let mut flowed_of: Vec<Option<usize>> = vec![None; n];
+    let mut flowed_blocks: Vec<(usize, Arrangement<Id, Z>)> = Vec::with_capacity(flowed.len());
+    for (k, (zone, zone_flow)) in flowed.iter().enumerate() {
+        for (l, z) in zones_of.iter().enumerate() {
+            if z.starts_with(zone) {
+                flowed_of[l] = Some(k);
+            }
+        }
+        let arranged = arrange_zone(input, zone, *zone_flow, &ordinal_of, &members);
+        let block = zone_block(&arranged, &ordinal_of, &local_of, &zone_keys);
+        flowed_blocks.push((blocks.len(), arranged));
+        blocks.push(block);
+    }
+
     let unchanged = match hints {
         Some(h) if stable => {
             unchanged_components(h, &components, &edges, &prior_of, &pin_of, &sizes, |l| {
@@ -204,6 +220,9 @@ where
         _ => BTreeSet::new(),
     };
     for (root, component) in &components {
+        if flowed_of[component[0]].is_some() {
+            continue;
+        }
         if component.len() == 1 {
             singletons.push(component[0]);
             continue;
@@ -272,6 +291,20 @@ where
         let all: Vec<usize> = (0..blocks.len()).collect();
         pack_shelves(&blocks, &all, &sizes, options, None)
     };
+    // Each flowed zone's block, where it was packed (blocks of zones have
+    // their origin at (0, 0)).
+    let flowed_rects: Vec<Rect> = flowed_blocks
+        .iter()
+        .map(|(bi, _)| {
+            let ((x, y), block) = (offsets[*bi], &blocks[*bi]);
+            Rect {
+                min_x: x,
+                min_y: y,
+                max_x: x + block.width,
+                max_y: y + block.height,
+            }
+        })
+        .collect();
     for (block, (x, y)) in blocks.iter().zip(offsets) {
         for (l, (bx, by, layer)) in &block.nodes {
             placed[*l] = Some((x + bx, y + by, *layer));
@@ -338,8 +371,214 @@ where
             },
         );
     }
-    out.regions = regions(&out, &zones_of, &fold_depth);
+    let in_flowed: Vec<bool> = flowed_of.iter().map(Option::is_some).collect();
+    let flowed_entries: Vec<(Rect, &[Z], usize)> = flowed
+        .iter()
+        .zip(&flowed_rects)
+        .map(|((zone, _), rect)| {
+            let count = (0..members.len())
+                .filter(|m| item(*m).zones.starts_with(zone))
+                .count();
+            (*rect, *zone, count)
+        })
+        .collect();
+    out.regions = regions(&out, &zones_of, &fold_depth, &in_flowed, &flowed_entries);
+    if !flowed.is_empty() {
+        // Zones in their own flow, and the zones inside them, take their
+        // regions from their own arrangement.
+        let outermost = outermost_ids(&zones_of);
+        for (((zone, zone_flow), (_, arranged)), rect) in
+            flowed.iter().zip(&flowed_blocks).zip(&flowed_rects)
+        {
+            let (dx, dy) = (
+                rect.min_x - arranged.bounds.min_x,
+                rect.min_y - arranged.bounds.min_y,
+            );
+            out.zone_flows.insert(zone.to_vec(), *zone_flow);
+            out.zone_flows.extend(arranged.zone_flows.clone());
+            for region in &arranged.regions {
+                if region.depth + 1 < zone.len() {
+                    continue;
+                }
+                let mut region = region.clone();
+                region.outermost = outermost[&region.zone[0]];
+                for span in &mut region.spans {
+                    span.min_x += dx;
+                    span.max_x += dx;
+                    span.min_y += dy;
+                    span.max_y += dy;
+                }
+                out.regions.push(region);
+            }
+        }
+        out.regions
+            .sort_by(|a, b| (a.depth, &a.zone).cmp(&(b.depth, &b.zone)));
+    }
     out
+}
+
+/// Zones of `input.zone_flows` laid out in their own flow: those flowing
+/// otherwise than `flow`, with placements, not folded or inside a folded
+/// zone, that no link crosses, outermost first (a zone inside a chosen one is
+/// left to that zone's own arrangement).
+fn flowed_zones<'a, Id, Z: Ord, K>(
+    input: &'a Input<Id, Z, K>,
+    flow: Flow,
+    zones_of: &[&[Z]],
+    edges: &[(usize, usize)],
+) -> Vec<(&'a [Z], Flow)> {
+    let mut chosen: Vec<(&[Z], Flow)> = Vec::new();
+    for (zone, zone_flow) in &input.zone_flows {
+        let zone = zone.as_slice();
+        if *zone_flow == flow
+            || zone.is_empty()
+            || (1..=zone.len()).any(|k| input.folded.contains(&zone[..k]))
+            || chosen.iter().any(|(c, _)| zone.starts_with(c))
+        {
+            continue;
+        }
+        let inside = |l: usize| zones_of[l].starts_with(zone);
+        if !(0..zones_of.len()).any(inside) || edges.iter().any(|(a, b)| inside(*a) != inside(*b)) {
+            continue;
+        }
+        chosen.push((zone, *zone_flow));
+    }
+    chosen
+}
+
+/// The items of `zone` arranged on their own in `flow` (sort keys become
+/// dense ranks, so ties stay ties).
+fn arrange_zone<Id, Z, K>(
+    input: &Input<Id, Z, K>,
+    zone: &[Z],
+    flow: Flow,
+    ordinal_of: &BTreeMap<&Id, usize>,
+    members: &[usize],
+) -> Arrangement<Id, Z>
+where
+    Id: Ord + Clone,
+    Z: Ord + Clone,
+    K: Ord,
+{
+    let item = |m: usize| &input.items[members[m]];
+    let inside: Vec<usize> = (0..members.len())
+        .filter(|m| item(*m).zones.starts_with(zone))
+        .collect();
+    let mut by_key: Vec<usize> = inside.clone();
+    by_key.sort_by(|a, b| item(*a).sort_key.cmp(&item(*b).sort_key));
+    let mut rank: BTreeMap<usize, usize> = BTreeMap::new();
+    for (i, m) in by_key.iter().enumerate() {
+        let r = if i > 0 && item(by_key[i - 1]).sort_key == item(*m).sort_key {
+            rank[&by_key[i - 1]]
+        } else {
+            i
+        };
+        rank.insert(*m, r);
+    }
+    let mut sub: Input<Id, Z, usize> = Input {
+        direction: flow.direction(),
+        reversed: flow.is_reversed(),
+        options: input.options,
+        ..Input::default()
+    };
+    for m in &inside {
+        let it = item(*m);
+        sub.items.push(Item {
+            id: it.id.clone(),
+            size: it.size,
+            zones: it.zones.clone(),
+            sort_key: rank[m],
+        });
+    }
+    let member_set: BTreeSet<usize> = inside.iter().copied().collect();
+    for (from, to) in &input.links {
+        if let (Some(a), Some(b)) = (ordinal_of.get(from), ordinal_of.get(to))
+            && member_set.contains(a)
+            && member_set.contains(b)
+        {
+            sub.links.push((from.clone(), to.clone()));
+        }
+    }
+    sub.folded = input
+        .folded
+        .iter()
+        .filter(|f| f.starts_with(zone))
+        .cloned()
+        .collect();
+    sub.fold_sizes = input
+        .fold_sizes
+        .iter()
+        .filter(|(f, _)| f.starts_with(zone))
+        .map(|(f, s)| (f.clone(), *s))
+        .collect();
+    sub.zone_flows = input
+        .zone_flows
+        .iter()
+        .filter(|(z, _)| z.len() > zone.len() && z.starts_with(zone))
+        .map(|(z, f)| (z.clone(), *f))
+        .collect();
+    arrange_inner(&sub, None)
+}
+
+/// A zone's own arrangement as a block (local ids, its corner at (0, 0)).
+fn zone_block<Id: Ord, Z>(
+    arranged: &Arrangement<Id, Z>,
+    ordinal_of: &BTreeMap<&Id, usize>,
+    local_of: &[usize],
+    zone_keys: &[Vec<usize>],
+) -> Block {
+    let b = arranged.bounds;
+    let local = |id: &Id| {
+        ordinal_of
+            .get(id)
+            .map(|m| local_of[*m])
+            .filter(|l| *l != usize::MAX)
+    };
+    let nodes: Vec<(usize, (f64, f64, usize))> = arranged
+        .items
+        .iter()
+        .filter_map(|p| local(&p.id).map(|l| (l, (p.x - b.min_x, p.y - b.min_y, p.layer))))
+        .collect();
+    let routes = arranged
+        .connectors
+        .iter()
+        .filter_map(|c| {
+            let key = (
+                local(&arranged.items[c.from].id)?,
+                local(&arranged.items[c.to].id)?,
+            );
+            let points = c
+                .points
+                .iter()
+                .map(|(x, y)| (x - b.min_x, y - b.min_y))
+                .collect();
+            Some((key, points))
+        })
+        .collect();
+    let first = nodes.iter().map(|(l, _)| *l).min().unwrap_or(0);
+    Block {
+        nodes,
+        routes,
+        width: b.width(),
+        height: b.height(),
+        grid: false,
+        origin: (0.0, 0.0),
+        zones: zone_keys.get(first).cloned().unwrap_or_default(),
+        first,
+    }
+}
+
+/// Index of each outermost zone among the outermost zones placed, in zone
+/// order.
+fn outermost_ids<'a, Z: Ord>(zones_of: &[&'a [Z]]) -> BTreeMap<&'a Z, usize> {
+    zones_of
+        .iter()
+        .filter_map(|z| z.first())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .enumerate()
+        .map(|(i, z)| (z, i))
+        .collect()
 }
 
 /// Components (by root) whose items all were placed before at their current
@@ -668,10 +907,16 @@ fn clear_of(taken: &[Rect], at: (f64, f64), size: (f64, f64), gap: f64) -> (f64,
 }
 
 /// Layer spans of every zone.
+///
+/// Items in a zone laid out in its own flow (`in_flowed`) are left out; each
+/// such zone (`flowed`: its block, path and item count) adds its block to the
+/// zones around it instead.
 fn regions<Id, Z: Ord + Clone>(
     out: &Arrangement<Id, Z>,
     zones_of: &[&[Z]],
     fold_depth: &BTreeMap<usize, usize>,
+    in_flowed: &[bool],
+    flowed: &[(Rect, &[Z], usize)],
 ) -> Vec<Region<Z>> {
     // (depth, zone) → layer start (as bits, exact) → (layer end, cross
     // start, cross end). Against the axis, items in a layer share their far
@@ -681,14 +926,28 @@ fn regions<Id, Z: Ord + Clone>(
     let reversed = out.reversed;
     let mut spans: BTreeMap<(usize, &[Z]), Spans> = BTreeMap::new();
     let mut counts: BTreeMap<(usize, &[Z]), usize> = BTreeMap::new();
-    for (i, p) in out.items.iter().enumerate() {
-        let zones = zones_of[i];
-        // A fold already names its zone: it adds to the zones around it,
-        // and always to its outermost zone.
-        let depths = fold_depth
-            .get(&i)
-            .map_or(zones.len(), |k| k.saturating_sub(1).max(1));
-        let r = p.rect();
+    // (rect, zones, depths it adds to, item count) per entry.
+    let entries = out
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !in_flowed[*i])
+        .map(|(i, p)| {
+            let zones = zones_of[i];
+            // A fold already names its zone: it adds to the zones around it,
+            // and always to its outermost zone.
+            let depths = fold_depth
+                .get(&i)
+                .map_or(zones.len(), |k| k.saturating_sub(1).max(1));
+            let count = out.folds.get(&i).map_or(1, |f| f.members.len());
+            (p.rect(), zones, depths, count)
+        })
+        .chain(
+            flowed
+                .iter()
+                .map(|(rect, zone, count)| (*rect, *zone, zone.len() - 1, *count)),
+        );
+    for (r, zones, depths, count) in entries {
         let (along, along_end, across, across_end) = if horizontal {
             (r.min_x, r.max_x, r.min_y, r.max_y)
         } else {
@@ -721,51 +980,14 @@ fn regions<Id, Z: Ord + Clone>(
             };
             span.1 = span.1.min(across);
             span.2 = span.2.max(across_end);
-            *counts.entry(key).or_default() += out.folds.get(&i).map_or(1, |f| f.members.len());
+            *counts.entry(key).or_default() += count;
         }
     }
-    let outermost: BTreeMap<&Z, usize> = zones_of
-        .iter()
-        .filter_map(|z| z.first())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .enumerate()
-        .map(|(i, z)| (z, i))
-        .collect();
+    let outermost = outermost_ids(zones_of);
     spans
         .into_iter()
         .map(|((depth, zone), columns)| {
-            let mut spans: Vec<Rect> = columns
-                .into_iter()
-                .map(|(start, (end, c0, c1))| {
-                    let start = f64::from_bits(start);
-                    let (start, end) = if reversed { (end, start) } else { (start, end) };
-                    if horizontal {
-                        Rect {
-                            min_x: start,
-                            min_y: c0,
-                            max_x: end,
-                            max_y: c1,
-                        }
-                    } else {
-                        Rect {
-                            min_x: c0,
-                            min_y: start,
-                            max_x: c1,
-                            max_y: end,
-                        }
-                    }
-                })
-                .collect();
-            if horizontal {
-                spans.sort_by(|a, b| a.min_x.total_cmp(&b.min_x));
-            } else {
-                spans.sort_by(|a, b| a.min_y.total_cmp(&b.min_y));
-            }
-            if reversed {
-                // In flow order.
-                spans.reverse();
-            }
+            let spans = layer_spans(columns, horizontal, reversed);
             Region {
                 depth,
                 zone: zone.to_vec(),
@@ -775,6 +997,47 @@ fn regions<Id, Z: Ord + Clone>(
             }
         })
         .collect()
+}
+
+/// A zone's spans in flow order, from layer key (start, or far end against
+/// the axis, as bits) to (other end, cross start, cross end).
+fn layer_spans(
+    columns: BTreeMap<u64, (f64, f64, f64)>,
+    horizontal: bool,
+    reversed: bool,
+) -> Vec<Rect> {
+    let mut spans: Vec<Rect> = columns
+        .into_iter()
+        .map(|(start, (end, c0, c1))| {
+            let start = f64::from_bits(start);
+            let (start, end) = if reversed { (end, start) } else { (start, end) };
+            if horizontal {
+                Rect {
+                    min_x: start,
+                    min_y: c0,
+                    max_x: end,
+                    max_y: c1,
+                }
+            } else {
+                Rect {
+                    min_x: c0,
+                    min_y: start,
+                    max_x: c1,
+                    max_y: end,
+                }
+            }
+        })
+        .collect();
+    if horizontal {
+        spans.sort_by(|a, b| a.min_x.total_cmp(&b.min_x));
+    } else {
+        spans.sort_by(|a, b| a.min_y.total_cmp(&b.min_y));
+    }
+    if reversed {
+        // In flow order.
+        spans.reverse();
+    }
+    spans
 }
 
 /// Unlinked items as a grid of equal cells, in `members` order.
