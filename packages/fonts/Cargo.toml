@@ -1,9 +1,9 @@
 [package]
 authors     = { workspace = true }
 categories  = ["development-tools"]
-description = "Bundled and preset font handling for bmux renderers"
+description = "Owned OpenType parsing, shaping, rasterization, WOFF decoding and system font discovery for BMUX"
 edition     = { workspace = true }
-keywords    = ["bmux", "fonts", "nerd-fonts", "terminal"]
+keywords    = ["bmux", "fonts", "opentype", "shaping", "woff"]
 license     = { workspace = true }
 name        = "bmux_fonts"
 readme      = "README.md"
