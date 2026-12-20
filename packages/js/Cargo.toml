@@ -8,9 +8,9 @@ license     = { workspace = true }
 name        = "bmux_js"
 readme      = "README.md"
 # The conformance data and generators are not part of the published crate.
-exclude     = ["tests/", "tools/"]
-repository  = { workspace = true }
-version     = { workspace = true }
+exclude    = ["tests/", "tools/"]
+repository = { workspace = true }
+version    = { workspace = true }
 
 [features]
 default          = []
@@ -31,4 +31,4 @@ path = "tools/bundle_test262.rs"
 
 [dev-dependencies]
 # The vendored test262 subset is stored as one gzip-compressed bundle.
-bmux_deflate = { workspace = true }
+switchy_deflate = { workspace = true }

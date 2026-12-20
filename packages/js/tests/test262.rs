@@ -122,7 +122,8 @@ fn is_fixture(path: &str) -> bool {
 fn load_bundle() -> Vec<(String, String)> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/test262.bundle.gz");
     let gz = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let raw = bmux_deflate::decompress(bmux_deflate::Format::Gzip, &gz, 1 << 30).expect("bundle");
+    let raw =
+        switchy_deflate::decompress(switchy_deflate::Format::Gzip, &gz, 1 << 30).expect("bundle");
     let mut out = Vec::new();
     let mut i = 0;
     let take = |i: &mut usize| -> Vec<u8> {

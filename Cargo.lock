@@ -6084,7 +6084,7 @@ dependencies = [
 name = "bmux_js"
 version = "0.0.1-alpha.5"
 dependencies = [
- "bmux_deflate",
+ "switchy_deflate",
 ]
 
 [[package]]

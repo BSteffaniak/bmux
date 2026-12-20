@@ -250,9 +250,9 @@ fn bundle_test262() {
             .replace('\\', "/");
         push_entry(&mut raw, &rel, &std::fs::read(f).expect("read test"));
     }
-    let gz = bmux_deflate::compress(
-        bmux_deflate::Format::Gzip,
-        bmux_deflate::Level::Balanced,
+    let gz = switchy_deflate::compress(
+        switchy_deflate::Format::Gzip,
+        switchy_deflate::Level::Balanced,
         &raw,
     );
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
