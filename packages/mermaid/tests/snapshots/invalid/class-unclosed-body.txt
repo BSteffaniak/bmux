@@ -1,0 +1,4 @@
+line 2, column 3: class `Duck` body is not closed
+  |   class Duck {
+  |   ^^^^^^^^^^^^
+  = help: close the class body with }

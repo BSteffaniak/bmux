@@ -1,0 +1,11 @@
+classDiagram
+    Animal "1" <|-- "many" Duck : inherits
+    Animal <|-- Fish
+    Animal <|-- Zebra
+    Duck : +String beakColor
+    Duck : +swim()
+    Duck : +quack()
+    Fish : -int sizeInFeet
+    Fish : -canEat()
+    Zebra : +bool is_wild
+    Zebra : +run()

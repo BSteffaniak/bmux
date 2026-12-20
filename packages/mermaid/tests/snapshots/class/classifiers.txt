@@ -1,0 +1,11 @@
+┌──────────────────────┐
+│      «abstract»      │
+│        Shape         │
+├──────────────────────┤
+│ String someField     │
+├──────────────────────┤
+│ someAbstractMethod() │
+│ someStaticMethod()   │
+│ +getArea() double    │
+└──────────────────────┘
+

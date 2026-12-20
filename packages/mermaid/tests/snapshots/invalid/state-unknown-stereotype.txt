@@ -1,0 +1,4 @@
+line 2, column 3: unknown state type `<<weird>>`
+  |   state x <<weird>>
+  |   ^^^^^^^^^^^^^^^^^
+  = help: use <<choice>>, <<fork>> or <<join>>

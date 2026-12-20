@@ -1,0 +1,29 @@
+          ┌──────────────┐
+          │ MANUFACTURER │
+          └──────────────┘
+                  ╪
+                  │
+               makes
+                  │
+                  o
+                  Λ                     ┌────────────────────────────────────────────────────────────────┐
+┌──────────────────────────────────┐    │                             PERSON                             │
+│               CAR                │    ├────────────────────────────────────────────────────────────────┤
+├──────────────────────────────────┤    │ string      driversLicense  PK  The license #                  │
+│ string    registrationNumber  PK │    │ string(99)  firstName           Only 99 characters are allowed │
+│ string    make                   │    │ string      lastName                                           │
+│ string    model                  │    │ string      phone           UK                                 │
+│ string[]  parts                  │    │ int         age                                                │
+└──────────────────────────────────┘    └────────────────────────────────────────────────────────────────┘
+                  ╪                                                      ╪
+                  │                                                      │
+               allows                                                   is
+                  └────────o                                    o────────┘
+                           Λ                                    Λ
+                          ┌──────────────────────────────────────┐
+                          │             NAMED-DRIVER             │
+                          ├──────────────────────────────────────┤
+                          │ string  carRegistrationNumber  PK,FK │
+                          │ string  driverLicence          PK,FK │
+                          └──────────────────────────────────────┘
+

@@ -1,0 +1,20 @@
+     ┌───────────────────┐
+     │      PERSON       │
+     ├───────────────────┤
+     │ string  firstName │
+     │ string  lastName  │
+     │ int     age       │
+     └───────────────────┘
+               ╪
+               │
+             owns
+               │
+               ╪
+┌────────────────────────────┐
+│            CAR             │
+├────────────────────────────┤
+│ string  registrationNumber │
+│ string  make               │
+│ string  model              │
+└────────────────────────────┘
+

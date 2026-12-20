@@ -1,0 +1,14 @@
+┌──────────────────────────────────────┐
+│            Square<Shape>             │
+├──────────────────────────────────────┤
+│ int id                               │
+│ List<int> position                   │
+│ -List<string> messages               │
+├──────────────────────────────────────┤
+│ setPoints(List<int> points)          │
+│ getPoints() List<int>                │
+│ +setMessages(List<string> messages)  │
+│ +getMessages() List<string>          │
+│ +getDistanceMatrix() List<List<int>> │
+└──────────────────────────────────────┘
+

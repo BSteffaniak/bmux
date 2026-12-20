@@ -1,0 +1,18 @@
+erDiagram
+    CAR {
+        string registrationNumber
+        string make
+        string model
+    }
+    PERSON {
+        string firstName
+        string lastName
+        int age
+    }
+    PERSON ||--|| CAR : owns
+    classDef foo stroke:#f00
+    classDef bar stroke:#0f0
+    classDef foobar stroke:#00f
+    class PERSON foo
+    class CAR bar,foobar
+    style PERSON fill:#f9f,stroke:#333,stroke-width:4px

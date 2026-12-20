@@ -1,0 +1,4 @@
+line 3, column 5: invalid attribute `string`
+  |     string
+  |     ^^^^^^
+  = help: attributes look like `string name PK "comment"`

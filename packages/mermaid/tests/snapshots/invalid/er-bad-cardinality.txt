@@ -1,0 +1,4 @@
+line 2, column 3: expected a relationship after `CUSTOMER`, found `||--xx ORDER : places`
+  |   CUSTOMER ||--xx ORDER : places
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: relationships look like CUSTOMER ||--o{ ORDER : places

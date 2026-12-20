@@ -1,0 +1,31 @@
+   ┌────────────────────┐
+   │      CUSTOMER      │
+   ├────────────────────┤
+   │ string  name       │
+   │ string  custNumber │
+   │ string  sector     │
+   └────────────────────┘
+             ╪
+             │
+          places
+             o
+             Λ
+┌─────────────────────────┐
+│          ORDER          │
+├─────────────────────────┤
+│ int     orderNumber     │
+│ string  deliveryAddress │
+└─────────────────────────┘
+             ╪
+             │
+         contains
+             ╪
+             Λ
+  ┌──────────────────────┐
+  │      LINE-ITEM       │
+  ├──────────────────────┤
+  │ string  productCode  │
+  │ int     quantity     │
+  │ float   pricePerUnit │
+  └──────────────────────┘
+

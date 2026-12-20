@@ -1,0 +1,4 @@
+line 2, column 3: composite state `Open` is not closed
+  |   state Open {
+  |   ^^^^^^^^^^^^
+  = help: close it with }

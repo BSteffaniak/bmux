@@ -1,0 +1,4 @@
+line 2, column 10: unexpected `<|~~`
+  |   Animal <|~~ Duck
+  |          ^^
+  = help: relations look like A <|-- B, A *-- B, A o-- B, A --> B, A ..> B, A ..|> B, A -- B or A .. B

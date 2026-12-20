@@ -811,6 +811,13 @@ fn allocate_ports(routes: &mut [Route], vertical: bool) {
             Side::Top | Side::Bottom => (rect.x + 1.0, rect.x + rect.width - 2.0 - reserve),
             Side::Left | Side::Right => (rect.y + 1.0, rect.y + rect.height - 2.0 - reserve),
         };
+        // Boxes under three cells wide (or tall) have one port: their middle cell.
+        let (lo, hi) = if hi < lo {
+            let mid = f64::midpoint(lo, hi).floor();
+            (mid, mid)
+        } else {
+            (lo, hi)
+        };
         #[allow(clippy::cast_possible_truncation)] // Grid coordinates are small integers.
         let (lo, hi) = (lo as i64, (hi as i64).max(lo as i64));
         let slots = hi - lo + 1;

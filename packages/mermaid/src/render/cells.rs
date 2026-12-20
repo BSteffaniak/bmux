@@ -771,8 +771,30 @@ fn plot_line(canvas: &mut Canvas<'_>, a: Point, b: Point, ch: char, style: CellS
     }
 }
 
+/// Where an orthogonal route from `a` to `b` (along one axis) bends: midway, but at least
+/// `lead` cells after `a` and `reserve` cells before `b`, relaxing both when the gap is short.
+fn jog_at(a: i64, b: i64, lead: i64, reserve: i64) -> i64 {
+    let dir = (b - a).signum();
+    let mid = (a + b).div_euclid(2);
+    let feasible = |lo: i64, hi: i64| (dir > 0 && lo <= hi) || (dir < 0 && lo >= hi);
+    // Keep the end reservation (the arrow cell) over the lead; relax the lead first, and
+    // bend at `a` itself when even a one-cell lead does not fit.
+    for r in (reserve.min(2)..=reserve).rev() {
+        for l in (1..=lead).rev() {
+            let (lo, hi) = (a + dir * l, b - dir * r);
+            if feasible(lo, hi) {
+                return mid.clamp(lo.min(hi), lo.max(hi));
+            }
+        }
+    }
+    if lead > 1 && feasible(a + dir, b - dir) {
+        return (a + dir).clamp((a + dir).min(b - dir), (a + dir).max(b - dir));
+    }
+    a
+}
+
 /// Expand a route into adjacent cells, bending orthogonally.
-fn route_cells(points: &[(i64, i64)], vertical: bool) -> Vec<(i64, i64)> {
+fn route_cells(points: &[(i64, i64)], vertical: bool, start_cells: i64, end_cells: i64) -> Vec<(i64, i64)> {
     let mut path: Vec<(i64, i64)> = Vec::new();
     let push = |path: &mut Vec<(i64, i64)>, p: (i64, i64)| {
         if path.last() != Some(&p) {
@@ -804,30 +826,16 @@ fn route_cells(points: &[(i64, i64)], vertical: bool) -> Vec<(i64, i64)> {
             walk(&mut path, a, b);
             continue;
         }
-        let reserve = if k == last_index { 2 } else { 1 };
+        // End markers occupy the cells next to the border; bend before / after them.
+        let reserve = if k == last_index { 1 + end_cells.max(1) } else { 1 };
+        let lead = if k == 1 { 1 + start_cells } else { 1 };
         if vertical {
-            let dir = (b.1 - a.1).signum();
-            let lo = a.1 + dir;
-            let hi = b.1 - reserve * dir;
-            let mid = (a.1 + b.1).div_euclid(2);
-            let jog = if (dir > 0 && lo <= hi) || (dir < 0 && lo >= hi) {
-                mid.clamp(lo.min(hi), lo.max(hi))
-            } else {
-                a.1
-            };
+            let jog = jog_at(a.1, b.1, lead, reserve);
             walk(&mut path, a, (a.0, jog));
             walk(&mut path, (a.0, jog), (b.0, jog));
             walk(&mut path, (b.0, jog), b);
         } else {
-            let dir = (b.0 - a.0).signum();
-            let lo = a.0 + dir;
-            let hi = b.0 - reserve * dir;
-            let mid = (a.0 + b.0).div_euclid(2);
-            let jog = if (dir > 0 && lo <= hi) || (dir < 0 && lo >= hi) {
-                mid.clamp(lo.min(hi), lo.max(hi))
-            } else {
-                a.0
-            };
+            let jog = jog_at(a.0, b.0, lead, reserve);
             walk(&mut path, a, (jog, a.1));
             walk(&mut path, (jog, a.1), (jog, b.1));
             walk(&mut path, (jog, b.1), b);
@@ -876,7 +884,12 @@ fn draw_edge(canvas: &mut Canvas<'_>, edge: &EdgeItem) {
     let label_style = canvas.style(Role::EdgeLabel, Some(edge.style.color().unwrap_or(colors.text)), None, false, false);
     if edge.line != LineKind::Invisible && edge.points.len() >= 2 {
         let points: Vec<(i64, i64)> = edge.points.iter().map(|p| (cell(p.x), cell(p.y))).collect();
-        let path = route_cells(&points, edge.vertical);
+        let marker_cells = |marker: Marker| match marker {
+            Marker::None => 0,
+            Marker::OneOrMore | Marker::ZeroOrMore => 2,
+            _ => 1,
+        };
+        let path = route_cells(&points, edge.vertical, marker_cells(edge.start), marker_cells(edge.end));
         let n = path.len();
         if n >= 2 {
             let has_end = edge.end != Marker::None && n >= 3;
