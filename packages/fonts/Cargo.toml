@@ -11,15 +11,18 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-ab_glyph = { workspace = true }
-fontdb   = { workspace = true }
+ab_glyph     = { workspace = true }
+bmux_deflate = { workspace = true, optional = true }
+fontdb       = { workspace = true }
 
 [features]
 bundled-fonts         = []
 bundled-ghostty-fonts = ["bundled-nerd-fonts"]
 bundled-nerd-fonts    = ["bundled-fonts"]
 default               = []
-fail-on-warnings      = []
+fail-on-warnings      = ["bmux_deflate?/fail-on-warnings"]
+woff                  = ["dep:bmux_deflate"]
+woff2                 = []
 
 [[example]]
 name = "font_info"
@@ -32,3 +35,7 @@ name = "layout_dump"
 
 [[example]]
 name = "render"
+
+[[test]]
+name = "woff"
+required-features = ["woff", "woff2"]

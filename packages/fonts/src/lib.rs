@@ -18,6 +18,10 @@ pub mod reader;
 pub mod sfnt;
 pub mod shape;
 pub mod tables;
+#[cfg(feature = "woff")]
+pub mod woff;
+#[cfg(feature = "woff2")]
+pub mod woff2;
 
 pub use face::{Face, FontMetrics, OutlineFormat};
 pub use outline::{OutlineSink, Path, PathCommand, Point, Transform};
@@ -131,4 +135,33 @@ fn nerd_jetbrains_fonts() -> &'static [EmbeddedFont] {
 #[cfg(not(feature = "bundled-nerd-fonts"))]
 const fn nerd_jetbrains_fonts() -> &'static [EmbeddedFont] {
     &[]
+}
+
+/// SFNT bytes for any supported container: SFNT and collections are borrowed, WOFF and
+/// WOFF2 are decoded (with the `woff` / `woff2` features), refusing output over `limit`.
+///
+/// # Errors
+///
+/// Returns [`FontError::UnknownFormat`] for unrecognised data, [`FontError::Unsupported`]
+/// when the needed feature is not compiled in, and decoding errors from the WOFF decoders.
+pub fn decode_font(data: &[u8], limit: usize) -> Result<std::borrow::Cow<'_, [u8]>, FontError> {
+    match sfnt::container(data) {
+        Some(
+            sfnt::Container::TrueType | sfnt::Container::OpenTypeCff | sfnt::Container::Collection,
+        ) => Ok(std::borrow::Cow::Borrowed(data)),
+        #[cfg(feature = "woff")]
+        Some(sfnt::Container::Woff) => woff::decode(data, limit).map(std::borrow::Cow::Owned),
+        #[cfg(not(feature = "woff"))]
+        Some(sfnt::Container::Woff) => {
+            let _ = limit;
+            Err(FontError::Unsupported("WOFF needs the `woff` feature"))
+        }
+        #[cfg(feature = "woff2")]
+        Some(sfnt::Container::Woff2) => woff2::decode(data, limit).map(std::borrow::Cow::Owned),
+        #[cfg(not(feature = "woff2"))]
+        Some(sfnt::Container::Woff2) => {
+            Err(FontError::Unsupported("WOFF2 needs the `woff2` feature"))
+        }
+        None => Err(FontError::UnknownFormat),
+    }
 }
