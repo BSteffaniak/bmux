@@ -16,7 +16,7 @@ const EPSILON: f32 = 0.001;
 
 /// Axis set-up of a flex container.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct FlexAxes {
+pub struct FlexAxes {
     pub main: Axis,
     pub cross: Axis,
     /// Items flow from the main end (physical coordinates decrease).
@@ -26,7 +26,7 @@ pub(crate) struct FlexAxes {
     pub wrap: bool,
 }
 
-pub(crate) fn axes(style: &ComputedValues) -> FlexAxes {
+pub fn axes(style: &ComputedValues) -> FlexAxes {
     let rtl = style.is_rtl();
     let wrap_reverse = style.reset.flex_wrap == FlexWrap::WrapReverse;
     let (main, reversed) = match style.reset.flex_direction {
@@ -85,15 +85,15 @@ struct Item {
 }
 
 impl Item {
-    fn margin_main(&self, axes: &FlexAxes) -> f32 {
+    fn margin_main(&self, axes: FlexAxes) -> f32 {
         self.used_margin.sum(axes.main)
     }
 
-    fn margin_cross(&self, axes: &FlexAxes) -> f32 {
+    fn margin_cross(&self, axes: FlexAxes) -> f32 {
         self.used_margin.sum(axes.cross)
     }
 
-    fn outer_hypothetical(&self, axes: &FlexAxes) -> f32 {
+    fn outer_hypothetical(&self, axes: FlexAxes) -> f32 {
         self.hypothetical + self.margin_main(axes)
     }
 }
@@ -105,21 +105,27 @@ struct Line {
     baseline: f32,
 }
 
-pub(crate) fn resolve_gap(gap: &Gap<bmux_css::values::length::ComputedLengthPercentage>, basis: Option<f32>) -> f32 {
+pub fn resolve_gap(
+    gap: &Gap<bmux_css::values::length::ComputedLengthPercentage>,
+    basis: Option<f32>,
+) -> f32 {
     match gap {
         Gap::Normal => 0.0,
         Gap::LengthPercentage(lp) => resolve_lp(lp, basis).unwrap_or(0.0),
     }
 }
 
-fn cross_align(container: &ComputedValues, item: &ComputedValues, axes: &FlexAxes) -> CrossAlign {
+fn cross_align(container: &ComputedValues, item: &ComputedValues, axes: FlexAxes) -> CrossAlign {
     let mut keyword = item.reset.align_self.keyword;
     if keyword == AlignKeyword::Auto {
         keyword = container.reset.align_items.keyword;
     }
     let wrap_reverse = container.reset.flex_wrap == FlexWrap::WrapReverse;
     match keyword {
-        AlignKeyword::Normal | AlignKeyword::Stretch | AlignKeyword::Auto | AlignKeyword::Legacy => CrossAlign::Stretch,
+        AlignKeyword::Normal
+        | AlignKeyword::Stretch
+        | AlignKeyword::Auto
+        | AlignKeyword::Legacy => CrossAlign::Stretch,
         AlignKeyword::Center | AlignKeyword::AnchorCenter => CrossAlign::Center,
         AlignKeyword::Baseline | AlignKeyword::LastBaseline => {
             if axes.main == Axis::Horizontal {
@@ -128,32 +134,47 @@ fn cross_align(container: &ComputedValues, item: &ComputedValues, axes: &FlexAxe
                 CrossAlign::Start
             }
         }
-        AlignKeyword::FlexStart => CrossAlign::Start,
         AlignKeyword::FlexEnd => CrossAlign::End,
         // `start` / `end` follow the writing mode, not `wrap-reverse`.
         AlignKeyword::Start | AlignKeyword::SelfStart | AlignKeyword::Left => {
-            if wrap_reverse { CrossAlign::End } else { CrossAlign::Start }
+            if wrap_reverse {
+                CrossAlign::End
+            } else {
+                CrossAlign::Start
+            }
         }
         AlignKeyword::End | AlignKeyword::SelfEnd | AlignKeyword::Right => {
-            if wrap_reverse { CrossAlign::Start } else { CrossAlign::End }
+            if wrap_reverse {
+                CrossAlign::Start
+            } else {
+                CrossAlign::End
+            }
         }
-        AlignKeyword::SpaceBetween | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => CrossAlign::Start,
+        AlignKeyword::FlexStart
+        | AlignKeyword::SpaceBetween
+        | AlignKeyword::SpaceAround
+        | AlignKeyword::SpaceEvenly => CrossAlign::Start,
     }
 }
 
 /// Content distribution: `(leading space, extra space between items)` for `count` items and
 /// `free` space, in flow order from the start edge. `flex-start` / `start` style keywords
 /// must already be mapped to `FlexStart` / `FlexEnd`.
-pub(crate) fn distribute(keyword: AlignKeyword, free: f32, count: usize, safe: bool) -> (f32, f32) {
+pub fn distribute(keyword: AlignKeyword, free: f32, count: usize, safe: bool) -> (f32, f32) {
     #[allow(clippy::cast_precision_loss)]
     // Item counts are small.
     let n = count as f32;
-    let spacing = matches!(keyword, AlignKeyword::SpaceBetween | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly);
+    let spacing = matches!(
+        keyword,
+        AlignKeyword::SpaceBetween | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly
+    );
     if free < 0.0 && (safe || spacing) {
         return (0.0, 0.0);
     }
     match keyword {
-        AlignKeyword::FlexEnd | AlignKeyword::End | AlignKeyword::SelfEnd | AlignKeyword::Right => (free, 0.0),
+        AlignKeyword::FlexEnd | AlignKeyword::End | AlignKeyword::SelfEnd | AlignKeyword::Right => {
+            (free, 0.0)
+        }
         AlignKeyword::Center | AlignKeyword::AnchorCenter => (free / 2.0, 0.0),
         AlignKeyword::SpaceBetween => {
             if free > 0.0 && count > 1 {
@@ -181,30 +202,48 @@ pub(crate) fn distribute(keyword: AlignKeyword, free: f32, count: usize, safe: b
 }
 
 /// Maps `justify-content` to a flow-relative keyword.
-fn justify_keyword(style: &ComputedValues, axes: &FlexAxes) -> AlignKeyword {
+fn justify_keyword(style: &ComputedValues, axes: FlexAxes) -> AlignKeyword {
     let flipped = matches!(
         style.reset.flex_direction,
         FlexDirection::RowReverse | FlexDirection::ColumnReverse
     );
     match style.reset.justify_content.keyword {
         AlignKeyword::Left if axes.main == Axis::Horizontal => {
-            if axes.main_reversed { AlignKeyword::FlexEnd } else { AlignKeyword::FlexStart }
+            if axes.main_reversed {
+                AlignKeyword::FlexEnd
+            } else {
+                AlignKeyword::FlexStart
+            }
         }
         AlignKeyword::Right if axes.main == Axis::Horizontal => {
-            if axes.main_reversed { AlignKeyword::FlexStart } else { AlignKeyword::FlexEnd }
+            if axes.main_reversed {
+                AlignKeyword::FlexStart
+            } else {
+                AlignKeyword::FlexEnd
+            }
         }
-        AlignKeyword::Left | AlignKeyword::Right | AlignKeyword::Normal | AlignKeyword::Stretch => AlignKeyword::FlexStart,
+        AlignKeyword::Left | AlignKeyword::Right | AlignKeyword::Normal | AlignKeyword::Stretch => {
+            AlignKeyword::FlexStart
+        }
         AlignKeyword::Start | AlignKeyword::SelfStart => {
-            if flipped { AlignKeyword::FlexEnd } else { AlignKeyword::FlexStart }
+            if flipped {
+                AlignKeyword::FlexEnd
+            } else {
+                AlignKeyword::FlexStart
+            }
         }
         AlignKeyword::End | AlignKeyword::SelfEnd => {
-            if flipped { AlignKeyword::FlexStart } else { AlignKeyword::FlexEnd }
+            if flipped {
+                AlignKeyword::FlexStart
+            } else {
+                AlignKeyword::FlexEnd
+            }
         }
         other => other,
     }
 }
 
-fn gaps_between(count: usize) -> f32 {
+const fn gaps_between(count: usize) -> f32 {
     #[allow(clippy::cast_precision_loss)]
     // Counts are small.
     let gaps = count.saturating_sub(1) as f32;
@@ -214,7 +253,7 @@ fn gaps_between(count: usize) -> f32 {
 /// Lays out a flex container.
 #[allow(clippy::too_many_lines)]
 // The flex algorithm is one long sequence of spec steps sharing state.
-pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
+pub fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
     let tree = e.tree;
     let container = tree.get(id);
     let style = &container.style;
@@ -224,43 +263,73 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
     let border = style.border();
     let pb = padding + border;
     let gutter = style.scrollbar_gutter(e.config.scrollbar_width);
-    let pb_sum = Size::new(pb.horizontal() + gutter.width, pb.vertical() + gutter.height);
+    let pb_sum = Size::new(
+        pb.horizontal() + gutter.width,
+        pb.vertical() + gutter.height,
+    );
     let container_margin = style.margin_or_zero(input.parent.width);
 
     // Container border-box sizes known up front.
-    let mut border_width = own.preferred.width.map(|w| clamp_opt(w, own.min.width, own.max.width).max(pb_sum.width));
-    if border_width.is_none() && input.available.width.is_definite() && input.sizing == Sizing::Inherent {
+    let mut border_width = own
+        .preferred
+        .width
+        .map(|w| clamp_opt(w, own.min.width, own.max.width).max(pb_sum.width));
+    if border_width.is_none()
+        && input.available.width.is_definite()
+        && input.sizing == Sizing::Inherent
+    {
         border_width = Some(e.resolve_inline_size(id, &input, &own).max(pb_sum.width));
     }
-    let border_height = own.preferred.height.map(|h| clamp_opt(h, own.min.height, own.max.height).max(pb_sum.height));
+    let border_height = own
+        .preferred
+        .height
+        .map(|h| clamp_opt(h, own.min.height, own.max.height).max(pb_sum.height));
     let inner = Size::new(
         border_width.map(|w| (w - pb_sum.width).max(0.0)),
         border_height.map(|h| (h - pb_sum.height).max(0.0)),
     );
-    let inner_min = Size::new(
+    let min_inner = Size::new(
         own.min.width.map(|v| (v - pb_sum.width).max(0.0)),
         own.min.height.map(|v| (v - pb_sum.height).max(0.0)),
     );
-    let inner_max = Size::new(
+    let max_inner = Size::new(
         own.max.width.map(|v| (v - pb_sum.width).max(0.0)),
         own.max.height.map(|v| (v - pb_sum.height).max(0.0)),
     );
     let available_inner = Size::new(
         inner.width.map_or_else(
-            || input.available.width.shrink(pb_sum.width + container_margin.horizontal()),
+            || {
+                input
+                    .available
+                    .width
+                    .shrink(pb_sum.width + container_margin.horizontal())
+            },
             AvailableSpace::Definite,
         ),
         inner.height.map_or_else(
-            || input.available.height.shrink(pb_sum.height + container_margin.vertical()),
+            || {
+                input
+                    .available
+                    .height
+                    .shrink(pb_sum.height + container_margin.vertical())
+            },
             AvailableSpace::Definite,
         ),
     );
     let main_gap = resolve_gap(
-        if axes.main == Axis::Horizontal { &style.reset.column_gap } else { &style.reset.row_gap },
+        if axes.main == Axis::Horizontal {
+            &style.reset.column_gap
+        } else {
+            &style.reset.row_gap
+        },
         inner.get(axes.main),
     );
     let cross_gap = resolve_gap(
-        if axes.main == Axis::Horizontal { &style.reset.row_gap } else { &style.reset.column_gap },
+        if axes.main == Axis::Horizontal {
+            &style.reset.row_gap
+        } else {
+            &style.reset.column_gap
+        },
         inner.get(axes.cross),
     );
 
@@ -301,7 +370,7 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
             violation: 0.0,
             hypothetical_cross: 0.0,
             cross: 0.0,
-            align: cross_align(style, cs, &axes),
+            align: cross_align(style, cs, axes),
             baseline: 0.0,
             main_pos: 0.0,
             cross_pos: 0.0,
@@ -319,8 +388,12 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
             && !axes.wrap
         {
             inner.get(axes.cross).map(|c| {
-                clamp_opt(c - item.used_margin.sum(axes.cross), item.min.get(axes.cross), item.max.get(axes.cross))
-                    .max(item.pb.sum(axes.cross))
+                clamp_opt(
+                    c - item.used_margin.sum(axes.cross),
+                    item.min.get(axes.cross),
+                    item.max.get(axes.cross),
+                )
+                .max(item.pb.sum(axes.cross))
             })
         } else {
             None
@@ -334,20 +407,40 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
         let cs = &c.style;
         let main_pb = item.pb.sum(axes.main);
         let basis = match &cs.reset.flex_basis {
-            FlexBasis::Size(CssSize::LengthPercentage(lp)) => resolve_lp(lp, inner.get(axes.main)).map(|v| {
-                if cs.is_border_box() { v.max(main_pb) } else { v + main_pb }
-            }),
+            FlexBasis::Size(CssSize::LengthPercentage(lp)) => resolve_lp(lp, inner.get(axes.main))
+                .map(|v| {
+                    if cs.is_border_box() {
+                        v.max(main_pb)
+                    } else {
+                        v + main_pb
+                    }
+                }),
             FlexBasis::Size(CssSize::Auto) => item.preferred.get(axes.main),
             _ => None,
         };
-        let cross_known = item.preferred.get(axes.cross).or_else(|| stretch_cross(item));
+        let cross_known = item
+            .preferred
+            .get(axes.cross)
+            .or_else(|| stretch_cross(item));
         let base = if let Some(basis) = basis {
             basis
         } else if let (Some(ratio), Some(cross)) = (item.ratio, cross_known) {
             let cross_pb = item.pb.sum(axes.cross);
-            let content_cross = if cs.is_border_box() { cross } else { cross - cross_pb };
-            let content_main = if axes.main == Axis::Horizontal { content_cross * ratio } else { content_cross / ratio };
-            if cs.is_border_box() { content_main } else { content_main + main_pb }
+            let content_cross = if cs.is_border_box() {
+                cross
+            } else {
+                cross - cross_pb
+            };
+            let content_main = if axes.main == Axis::Horizontal {
+                content_cross * ratio
+            } else {
+                content_cross / ratio
+            };
+            if cs.is_border_box() {
+                content_main
+            } else {
+                content_main + main_pb
+            }
         } else if axes.main == Axis::Horizontal {
             let space = match main_space {
                 AvailableSpace::MinContent => AvailableSpace::MinContent,
@@ -365,12 +458,20 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
             } else {
                 e.intrinsic(
                     item.id,
-                    if space == AvailableSpace::MinContent { Constraint::Min } else { Constraint::Max },
+                    if space == AvailableSpace::MinContent {
+                        Constraint::Min
+                    } else {
+                        Constraint::Max
+                    },
                 )
             }
         } else {
             let width = cross_known.unwrap_or_else(|| {
-                let measure = Input::size(Size::NONE, cb, Size::new(available_inner.width, AvailableSpace::MaxContent));
+                let measure = Input::size(
+                    Size::NONE,
+                    cb,
+                    Size::new(available_inner.width, AvailableSpace::MaxContent),
+                );
                 e.layout_box(item.id, measure).size.width
             });
             let measure = Input {
@@ -384,13 +485,14 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
         };
         item.base = base.max(main_pb);
         // Automatic minimum size (§4.5).
-        let min_main = match item.min.get(axes.main) {
-            Some(min) => Some(min),
-            None if is_auto_min(cs, axes.main) && !item.scroll_container => {
-                Some(automatic_min(e, item, &axes, cb, available_inner, cross_known))
-            }
-            None => None,
-        };
+        let min_main =
+            match item.min.get(axes.main) {
+                Some(min) => Some(min),
+                None if is_auto_min(cs, axes.main) && !item.scroll_container => Some(
+                    automatic_min(e, item, axes, cb, available_inner, cross_known),
+                ),
+                None => None,
+            };
         item.min.set(axes.main, min_main);
         item.hypothetical = clamp_opt(item.base, min_main, item.max.get(axes.main)).max(main_pb);
     }
@@ -398,18 +500,31 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
     // The container's inner main size.
     let inner_main = match inner.get(axes.main) {
         Some(main) => main,
-        None if axes.main == Axis::Horizontal => intrinsic_main(e, &items, &axes, main_gap, input.available.width),
+        None if axes.main == Axis::Horizontal => {
+            intrinsic_main(e, &items, axes, main_gap, input.available.width)
+        }
         None => {
-            let total: f32 = items.iter().map(|i| i.outer_hypothetical(&axes)).sum::<f32>()
-                + main_gap * gaps_between(items.len());
+            let total: f32 = main_gap.mul_add(
+                gaps_between(items.len()),
+                items
+                    .iter()
+                    .map(|i| i.outer_hypothetical(axes))
+                    .sum::<f32>(),
+            );
             total
         }
     };
-    let inner_main = clamp_opt(inner_main, inner_min.get(axes.main), inner_max.get(axes.main));
+    let inner_main = clamp_opt(
+        inner_main,
+        min_inner.get(axes.main),
+        max_inner.get(axes.main),
+    );
     let line_space = match inner.get(axes.main) {
         Some(main) => AvailableSpace::Definite(main),
         None if axes.main == Axis::Vertical => match main_space {
-            AvailableSpace::Definite(_) if inner_max.height.is_some() => AvailableSpace::Definite(inner_main),
+            AvailableSpace::Definite(_) if max_inner.height.is_some() => {
+                AvailableSpace::Definite(inner_main)
+            }
             AvailableSpace::Definite(space) => AvailableSpace::Definite(space),
             other => other,
         },
@@ -427,7 +542,7 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
         let mut end = start;
         let mut used = 0.0;
         while end < items.len() {
-            let size = items[end].outer_hypothetical(&axes);
+            let size = items[end].outer_hypothetical(axes);
             let gap = if end > start { main_gap } else { 0.0 };
             if axes.wrap && end > start {
                 let breaks = match line_space {
@@ -456,18 +571,23 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
         let longest = lines
             .iter()
             .map(|l| {
-                items[l.items.clone()].iter().map(|i| i.outer_hypothetical(&axes)).sum::<f32>()
-                    + main_gap * gaps_between(l.items.len())
+                main_gap.mul_add(
+                    gaps_between(l.items.len()),
+                    items[l.items.clone()]
+                        .iter()
+                        .map(|i| i.outer_hypothetical(axes))
+                        .sum::<f32>(),
+                )
             })
             .fold(0.0f32, f32::max);
-        clamp_opt(longest, inner_min.height, inner_max.height)
+        clamp_opt(longest, min_inner.height, max_inner.height)
     } else {
         inner_main
     };
 
     // §9.7 resolve flexible lengths.
     for line in &lines {
-        resolve_flexible_lengths(&mut items[line.items.clone()], &axes, inner_main, main_gap);
+        resolve_flexible_lengths(&mut items[line.items.clone()], axes, inner_main, main_gap);
     }
 
     // §9.4 hypothetical cross sizes.
@@ -476,10 +596,11 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
         let cross = match item.preferred.get(axes.cross) {
             Some(cross) if item.ratio.is_none() || item.preferred.get(axes.main).is_some() => cross,
             Some(cross) => cross,
-            None => measure_cross(e, item, &axes, cb, available_inner, known_main),
+            None => measure_cross(e, item, axes, cb, available_inner, known_main),
         };
         item.hypothetical_cross =
-            clamp_opt(cross, item.min.get(axes.cross), item.max.get(axes.cross)).max(item.pb.sum(axes.cross));
+            clamp_opt(cross, item.min.get(axes.cross), item.max.get(axes.cross))
+                .max(item.pb.sum(axes.cross));
         if item.align == CrossAlign::Baseline {
             let out = e.layout_box(
                 item.id,
@@ -489,7 +610,9 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
                     available_inner,
                 ),
             );
-            item.baseline = out.first_baseline.unwrap_or(out.size.get(axes.cross));
+            item.baseline = out
+                .first_baseline
+                .unwrap_or_else(|| out.size.get(axes.cross));
         }
     }
 
@@ -500,8 +623,9 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
         let mut max_below: f32 = 0.0;
         let mut largest: f32 = 0.0;
         for item in &items[line.items.clone()] {
-            let outer = item.hypothetical_cross + item.margin_cross(&axes);
-            let auto_margin = item.margin.start(axes.cross).is_none() || item.margin.end(axes.cross).is_none();
+            let outer = item.hypothetical_cross + item.margin_cross(axes);
+            let auto_margin =
+                item.margin.start(axes.cross).is_none() || item.margin.end(axes.cross).is_none();
             if item.align == CrossAlign::Baseline && !auto_margin {
                 let above = item.baseline + item.used_margin.start(axes.cross);
                 max_above = max_above.max(above);
@@ -516,11 +640,14 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
             line.cross = cross;
         }
     }
-    let lines_cross: f32 = lines.iter().map(|l| l.cross).sum::<f32>() + cross_gap * gaps_between(lines.len());
+    let lines_cross: f32 = cross_gap.mul_add(
+        gaps_between(lines.len()),
+        lines.iter().map(|l| l.cross).sum::<f32>(),
+    );
     let inner_cross = clamp_opt(
         inner.get(axes.cross).unwrap_or(lines_cross),
-        inner_min.get(axes.cross),
-        inner_max.get(axes.cross),
+        min_inner.get(axes.cross),
+        max_inner.get(axes.cross),
     );
     if single_line && let Some(line) = lines.first_mut() {
         line.cross = inner_cross;
@@ -534,7 +661,11 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
         align_keyword = AlignKeyword::Stretch;
     }
     let free_cross = inner_cross - lines_cross;
-    if !single_line && align_keyword == AlignKeyword::Stretch && free_cross > 0.0 && !lines.is_empty() {
+    if !single_line
+        && align_keyword == AlignKeyword::Stretch
+        && free_cross > 0.0
+        && !lines.is_empty()
+    {
         #[allow(clippy::cast_precision_loss)]
         // Line counts are small.
         let extra = free_cross / lines.len() as f32;
@@ -546,14 +677,18 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
         (0.0, 0.0)
     } else {
         let keyword = match align_keyword {
-            AlignKeyword::Stretch | AlignKeyword::Left => AlignKeyword::FlexStart,
             AlignKeyword::Start if wrap_reverse => AlignKeyword::FlexEnd,
             AlignKeyword::End if wrap_reverse => AlignKeyword::FlexStart,
-            AlignKeyword::Start => AlignKeyword::FlexStart,
+            AlignKeyword::Stretch | AlignKeyword::Left | AlignKeyword::Start => {
+                AlignKeyword::FlexStart
+            }
             AlignKeyword::End | AlignKeyword::Right => AlignKeyword::FlexEnd,
             other => other,
         };
-        let free = inner_cross - lines.iter().map(|l| l.cross).sum::<f32>() - cross_gap * gaps_between(lines.len());
+        let free = cross_gap.mul_add(
+            -gaps_between(lines.len()),
+            inner_cross - lines.iter().map(|l| l.cross).sum::<f32>(),
+        );
         distribute(keyword, free, lines.len(), content_align.safe)
     };
     let mut cursor = lead;
@@ -574,13 +709,13 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
                 && !auto_end
             {
                 item.cross = clamp_opt(
-                    line.cross - item.margin_cross(&axes),
+                    line.cross - item.margin_cross(axes),
                     item.min.get(axes.cross),
                     item.max.get(axes.cross),
                 )
                 .max(item.pb.sum(axes.cross));
             }
-            let outer = item.cross + item.margin_cross(&axes);
+            let outer = item.cross + item.margin_cross(axes);
             let free = line.cross - outer;
             let offset = if auto_start || auto_end {
                 if free > 0.0 {
@@ -599,7 +734,9 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
                     CrossAlign::Start | CrossAlign::Stretch => 0.0,
                     CrossAlign::End => free,
                     CrossAlign::Center => free / 2.0,
-                    CrossAlign::Baseline => line.baseline - item.baseline - item.used_margin.start(axes.cross),
+                    CrossAlign::Baseline => {
+                        line.baseline - item.baseline - item.used_margin.start(axes.cross)
+                    }
                 }
             };
             item.cross_pos = line.cross_pos + offset;
@@ -607,16 +744,24 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
     }
 
     // §9.5 main-axis alignment.
-    let justify = justify_keyword(style, &axes);
+    let justify = justify_keyword(style, axes);
     let justify_safe = style.reset.justify_content.safe;
     for line in &lines {
         let line_items = &mut items[line.items.clone()];
-        let used: f32 = line_items.iter().map(|i| i.target + i.margin_main(&axes)).sum::<f32>()
-            + main_gap * gaps_between(line_items.len());
+        let used: f32 = main_gap.mul_add(
+            gaps_between(line_items.len()),
+            line_items
+                .iter()
+                .map(|i| i.target + i.margin_main(axes))
+                .sum::<f32>(),
+        );
         let free = inner_main - used;
         let auto_count: usize = line_items
             .iter()
-            .map(|i| usize::from(i.margin.start(axes.main).is_none()) + usize::from(i.margin.end(axes.main).is_none()))
+            .map(|i| {
+                usize::from(i.margin.start(axes.main).is_none())
+                    + usize::from(i.margin.end(axes.main).is_none())
+            })
             .sum();
         let (lead, between) = if auto_count > 0 {
             if free > 0.0 {
@@ -639,15 +784,23 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
         let mut cursor = lead;
         for item in line_items.iter_mut() {
             item.main_pos = cursor;
-            cursor += item.target + item.margin_main(&axes) + between + main_gap;
+            cursor += item.target + item.margin_main(axes) + between + main_gap;
         }
     }
 
     // Container size.
     let content = Size::from_main_cross(axes.main, inner_main, inner_cross);
     let border_size = Size::new(
-        border_width.unwrap_or_else(|| clamp_opt(content.width + pb_sum.width, own.min.width, own.max.width)),
-        border_height.unwrap_or_else(|| clamp_opt(content.height + pb_sum.height, own.min.height, own.max.height)),
+        border_width.unwrap_or_else(|| {
+            clamp_opt(content.width + pb_sum.width, own.min.width, own.max.width)
+        }),
+        border_height.unwrap_or_else(|| {
+            clamp_opt(
+                content.height + pb_sum.height,
+                own.min.height,
+                own.max.height,
+            )
+        }),
     );
     let inner_size = Size::new(
         (border_size.width - pb_sum.width).max(0.0),
@@ -688,7 +841,10 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
             let item_input = Input {
                 known: Size::new(Some(size.width), Some(size.height)),
                 parent: items_cb,
-                available: Size::new(AvailableSpace::Definite(size.width), AvailableSpace::Definite(size.height)),
+                available: Size::new(
+                    AvailableSpace::Definite(size.width),
+                    AvailableSpace::Definite(size.height),
+                ),
                 mode: input.mode,
                 sizing: Sizing::Inherent,
             };
@@ -734,13 +890,21 @@ pub(crate) fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output
             AlignKeyword::Center | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => 0.5,
             _ => 0.0,
         };
-        let main_fraction = if axes.main_reversed { 1.0 - main_fraction } else { main_fraction };
-        let cross_fraction = match cross_align(style, abs_style, &axes) {
+        let main_fraction = if axes.main_reversed {
+            1.0 - main_fraction
+        } else {
+            main_fraction
+        };
+        let cross_fraction = match cross_align(style, abs_style, axes) {
             CrossAlign::End => 1.0,
             CrossAlign::Center => 0.5,
             _ => 0.0,
         };
-        let cross_fraction = if axes.cross_reversed { 1.0 - cross_fraction } else { cross_fraction };
+        let cross_fraction = if axes.cross_reversed {
+            1.0 - cross_fraction
+        } else {
+            cross_fraction
+        };
         let (x, y) = match axes.main {
             Axis::Horizontal => (main_fraction, cross_fraction),
             Axis::Vertical => (cross_fraction, main_fraction),
@@ -788,7 +952,7 @@ fn is_auto_min(style: &ComputedValues, axis: Axis) -> bool {
 fn automatic_min(
     e: &mut Engine<'_>,
     item: &Item,
-    axes: &FlexAxes,
+    axes: FlexAxes,
     cb: Size<Option<f32>>,
     available: Size<AvailableSpace>,
     cross_known: Option<f32>,
@@ -810,7 +974,11 @@ fn automatic_min(
         }
     } else {
         let width = cross_known.unwrap_or_else(|| {
-            let measure = Input::size(Size::NONE, cb, Size::new(available.width, AvailableSpace::MaxContent));
+            let measure = Input::size(
+                Size::NONE,
+                cb,
+                Size::new(available.width, AvailableSpace::MaxContent),
+            );
             e.layout_box(item.id, measure).size.width
         });
         let input = Input {
@@ -824,7 +992,13 @@ fn automatic_min(
     };
     if let (Some(ratio), Some(_)) = (item.ratio, cross_known) {
         // Limits transferred from the cross min / max.
-        let to_main = |v: f32| if axes.main == Axis::Horizontal { v * ratio } else { v / ratio };
+        let to_main = |v: f32| {
+            if axes.main == Axis::Horizontal {
+                v * ratio
+            } else {
+                v / ratio
+            }
+        };
         if let Some(max) = item.max.get(axes.cross) {
             content = content.min(to_main(max));
         }
@@ -838,7 +1012,11 @@ fn automatic_min(
     let specified = item.preferred.get(axes.main);
     let transferred = match (item.ratio, cross_known) {
         (Some(ratio), Some(cross)) if specified.is_none() => {
-            Some(if axes.main == Axis::Horizontal { cross * ratio } else { cross / ratio })
+            Some(if axes.main == Axis::Horizontal {
+                cross * ratio
+            } else {
+                cross / ratio
+            })
         }
         _ => None,
     };
@@ -853,7 +1031,13 @@ fn automatic_min(
 
 /// The max- / min-content main size of a row container: the sum of item contributions on
 /// one line, or the largest contribution when wrapping under a min-content constraint.
-fn intrinsic_main(e: &mut Engine<'_>, items: &[Item], axes: &FlexAxes, gap: f32, space: AvailableSpace) -> f32 {
+fn intrinsic_main(
+    e: &mut Engine<'_>,
+    items: &[Item],
+    axes: FlexAxes,
+    gap: f32,
+    space: AvailableSpace,
+) -> f32 {
     let constraint = match space {
         AvailableSpace::MinContent => Constraint::Min,
         _ => Constraint::Max,
@@ -868,13 +1052,18 @@ fn intrinsic_main(e: &mut Engine<'_>, items: &[Item], axes: &FlexAxes, gap: f32,
     if axes.wrap && constraint == Constraint::Min {
         largest
     } else {
-        sum + gap * gaps_between(items.len())
+        gap.mul_add(gaps_between(items.len()), sum)
     }
 }
 
 /// The outer main-size contribution of an item (§9.9.1), limited by its flex base size when
 /// it cannot grow or shrink.
-fn item_contribution(e: &mut Engine<'_>, item: &Item, axes: &FlexAxes, constraint: Constraint) -> f32 {
+fn item_contribution(
+    e: &mut Engine<'_>,
+    item: &Item,
+    axes: FlexAxes,
+    constraint: Constraint,
+) -> f32 {
     let margin = item.used_margin.sum(axes.main);
     let content = item
         .preferred
@@ -893,7 +1082,7 @@ fn item_contribution(e: &mut Engine<'_>, item: &Item, axes: &FlexAxes, constrain
 fn measure_cross(
     e: &mut Engine<'_>,
     item: &Item,
-    axes: &FlexAxes,
+    axes: FlexAxes,
     cb: Size<Option<f32>>,
     available: Size<AvailableSpace>,
     known_main: Option<f32>,
@@ -904,7 +1093,7 @@ fn measure_cross(
         parent: cb,
         available: Size::from_main_cross(
             axes.main,
-            known_main.map_or(available.get(axes.main), AvailableSpace::Definite),
+            known_main.map_or_else(|| available.get(axes.main), AvailableSpace::Definite),
             available_cross,
         ),
         mode: Mode::Size,
@@ -914,9 +1103,13 @@ fn measure_cross(
 }
 
 /// §9.7 Resolving flexible lengths for one line.
-fn resolve_flexible_lengths(items: &mut [Item], axes: &FlexAxes, inner_main: f32, gap: f32) {
+fn resolve_flexible_lengths(items: &mut [Item], axes: FlexAxes, inner_main: f32, gap: f32) {
     let gaps = gap * gaps_between(items.len());
-    let hypothetical_sum: f32 = items.iter().map(|i| i.outer_hypothetical(axes)).sum::<f32>() + gaps;
+    let hypothetical_sum: f32 = items
+        .iter()
+        .map(|i| i.outer_hypothetical(axes))
+        .sum::<f32>()
+        + gaps;
     let growing = hypothetical_sum < inner_main;
     for item in items.iter_mut() {
         item.target = item.hypothetical;
@@ -981,8 +1174,12 @@ fn resolve_flexible_lengths(items: &mut [Item], axes: &FlexAxes, inner_main: f32
         // Fix min / max violations.
         let mut total = 0.0;
         for item in items.iter_mut().filter(|i| !i.frozen) {
-            let clamped = clamp_opt(item.target, item.min.get(axes.main), item.max.get(axes.main))
-                .max(item.pb.sum(axes.main));
+            let clamped = clamp_opt(
+                item.target,
+                item.min.get(axes.main),
+                item.max.get(axes.main),
+            )
+            .max(item.pb.sum(axes.main));
             item.violation = clamped - item.target;
             item.target = clamped;
             total += item.violation;
@@ -1008,9 +1205,18 @@ mod tests {
 
     #[test]
     fn distribute_space_between_and_evenly() {
-        assert_eq!(distribute(AlignKeyword::SpaceBetween, 30.0, 4, false), (0.0, 10.0));
-        assert_eq!(distribute(AlignKeyword::SpaceEvenly, 30.0, 2, false), (10.0, 10.0));
-        assert_eq!(distribute(AlignKeyword::SpaceAround, 40.0, 2, false), (10.0, 20.0));
+        assert_eq!(
+            distribute(AlignKeyword::SpaceBetween, 30.0, 4, false),
+            (0.0, 10.0)
+        );
+        assert_eq!(
+            distribute(AlignKeyword::SpaceEvenly, 30.0, 2, false),
+            (10.0, 10.0)
+        );
+        assert_eq!(
+            distribute(AlignKeyword::SpaceAround, 40.0, 2, false),
+            (10.0, 20.0)
+        );
         assert_eq!(distribute(AlignKeyword::Center, -10.0, 1, true), (0.0, 0.0));
     }
 }

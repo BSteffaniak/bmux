@@ -12,7 +12,7 @@ const DEFAULT_WIDTH: f32 = 300.0;
 const DEFAULT_HEIGHT: f32 = 150.0;
 
 /// The used border-box size of a replaced element.
-pub(crate) fn replaced_size(e: &mut Engine<'_>, id: BoxId, input: &Input) -> Size {
+pub fn replaced_size(e: &mut Engine<'_>, id: BoxId, input: &Input) -> Size {
     let tree = e.tree;
     let b = tree.get(id);
     let style = &b.style;
@@ -25,14 +25,14 @@ pub(crate) fn replaced_size(e: &mut Engine<'_>, id: BoxId, input: &Input) -> Siz
         (Some(ratio), _, _) => Some(ratio),
         (None, _, natural) => natural,
     };
-    let border_box = style.is_border_box();
-    let to_content = |v: f32, p: f32| if border_box { (v - p).max(0.0) } else { (v - p).max(0.0) };
-    let mut own = e.own_sizes(id, input);
+    let to_content = |v: f32, p: f32| (v - p).max(0.0);
+    let own = e.own_sizes(id, input);
     // own_sizes returns border-box values; convert to content sizes.
-    let preferred = own.preferred.zip_map(pb, |v, p| v.map(|v| to_content(v, p)));
+    let preferred = own
+        .preferred
+        .zip_map(pb, |v, p| v.map(|v| to_content(v, p)));
     let min = own.min.zip_map(pb, |v, p| v.map(|v| to_content(v, p)));
     let max = own.max.zip_map(pb, |v, p| v.map(|v| to_content(v, p)));
-    own.preferred = preferred;
     let natural_w = content.natural_width;
     let natural_h = content.natural_height;
     let (w, h) = match (preferred.width, preferred.height) {
@@ -77,13 +77,21 @@ pub(crate) fn replaced_size(e: &mut Engine<'_>, id: BoxId, input: &Input) -> Siz
 }
 
 /// The CSS 2.1 §10.4 table for replaced elements with an intrinsic ratio.
-fn constrain_with_ratio(w: f32, h: f32, min: Size<Option<f32>>, max: Size<Option<f32>>) -> (f32, f32) {
+fn constrain_with_ratio(
+    w: f32,
+    h: f32,
+    min: Size<Option<f32>>,
+    max: Size<Option<f32>>,
+) -> (f32, f32) {
     let min_w = min.width.unwrap_or(0.0);
     let min_h = min.height.unwrap_or(0.0);
     let max_w = max.width.unwrap_or(f32::INFINITY).max(min_w);
     let max_h = max.height.unwrap_or(f32::INFINITY).max(min_h);
     if w <= 0.0 || h <= 0.0 {
-        return (clamp_opt(w, Some(min_w), Some(max_w)), clamp_opt(h, Some(min_h), Some(max_h)));
+        return (
+            clamp_opt(w, Some(min_w), Some(max_w)),
+            clamp_opt(h, Some(min_h), Some(max_h)),
+        );
     }
     if w > max_w && h > max_h {
         if max_w / w <= max_h / h {
@@ -115,7 +123,7 @@ fn constrain_with_ratio(w: f32, h: f32, min: Size<Option<f32>>, max: Size<Option
 }
 
 /// Lays out a replaced element.
-pub(crate) fn layout_replaced(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
+pub fn layout_replaced(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
     let size = replaced_size(e, id, &input);
     let size = Size::new(
         input.known.width.unwrap_or(size.width),
@@ -142,7 +150,7 @@ pub(crate) fn layout_replaced(e: &mut Engine<'_>, id: BoxId, input: Input) -> Ou
 }
 
 /// The intrinsic inline size of a replaced element's border box.
-pub(crate) fn intrinsic_replaced(e: &mut Engine<'_>, id: BoxId, _constraint: Constraint) -> f32 {
+pub fn intrinsic_replaced(e: &mut Engine<'_>, id: BoxId, _constraint: Constraint) -> f32 {
     let input = Input::size(
         Size::NONE,
         Size::NONE,

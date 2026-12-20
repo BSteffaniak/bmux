@@ -37,7 +37,13 @@ impl Doc {
 
 /// Lays out markup in a viewport of `width` x 600 with Ahem-like metrics (1em advance).
 pub fn layout(markup_text: &str, width: f32) -> Doc {
-    layout_with(markup_text, Size::new(AvailableSpace::Definite(width), AvailableSpace::Definite(600.0)))
+    layout_with(
+        markup_text,
+        Size::new(
+            AvailableSpace::Definite(width),
+            AvailableSpace::Definite(600.0),
+        ),
+    )
 }
 
 /// Lays out markup in a viewport.
@@ -45,7 +51,11 @@ pub fn layout_with(markup_text: &str, viewport: Size<AvailableSpace>) -> Doc {
     let (source, nodes) = markup::parse(markup_text);
     let mut layout = LayoutTree::new(&source);
     let tree = layout.layout(viewport, &MonospaceMeasurer::ahem());
-    Doc { layout, tree, nodes }
+    Doc {
+        layout,
+        tree,
+        nodes,
+    }
 }
 
 /// Asserts `(x, y, w, h)` within 0.01px.
@@ -53,7 +63,10 @@ pub fn layout_with(markup_text: &str, viewport: Size<AvailableSpace>) -> Doc {
 pub fn assert_xywh(actual: (f32, f32, f32, f32), expected: (f32, f32, f32, f32)) {
     let close = |a: f32, b: f32| (a - b).abs() < 0.01;
     assert!(
-        close(actual.0, expected.0) && close(actual.1, expected.1) && close(actual.2, expected.2) && close(actual.3, expected.3),
+        close(actual.0, expected.0)
+            && close(actual.1, expected.1)
+            && close(actual.2, expected.2)
+            && close(actual.3, expected.3),
         "expected {expected:?}, got {actual:?}"
     );
 }

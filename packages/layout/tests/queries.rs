@@ -28,11 +28,17 @@ fn offset_client_and_scroll_metrics() {
 
 #[test]
 fn client_rects_of_inline_split_across_lines() {
-    let doc = layout(r#"<div style="width:30px;font-size:10px;line-height:10px"><span>aa bb cc</span></div>"#, 300.0);
+    let doc = layout(
+        r#"<div style="width:30px;font-size:10px;line-height:10px"><span>aa bb cc</span></div>"#,
+        300.0,
+    );
     let rects = doc.rects(1);
     assert_eq!(rects.len(), 3);
     let bounds = doc.rect(1);
-    assert_xywh((bounds.x, bounds.y, bounds.width, bounds.height), (0.0, 0.0, 20.0, 30.0));
+    assert_xywh(
+        (bounds.x, bounds.y, bounds.width, bounds.height),
+        (0.0, 0.0, 20.0, 30.0),
+    );
 }
 
 #[test]
@@ -72,9 +78,14 @@ fn sticky_follows_scroll_within_containing_block() {
         r#"<div><div style="height:50px"></div><div style="height:200px"><div style="position:sticky;top:0;height:10px"></div></div><div style="height:1000px"></div></div>"#,
     );
     let mut layout = LayoutTree::new(&source);
-    let viewport = Size::new(AvailableSpace::Definite(100.0), AvailableSpace::Definite(100.0));
-    let mut scroll = ScrollState::default();
-    scroll.viewport = Point::new(0.0, 120.0);
+    let viewport = Size::new(
+        AvailableSpace::Definite(100.0),
+        AvailableSpace::Definite(100.0),
+    );
+    let mut scroll = ScrollState {
+        viewport: Point::new(0.0, 120.0),
+        ..ScrollState::default()
+    };
     let tree = layout.layout_with_scroll(viewport, &MonospaceMeasurer::ahem(), &scroll);
     // Stuck to the top of the viewport (client y 0).
     let rect = tree.bounding_client_rect(nodes[3]).unwrap();
@@ -88,11 +99,18 @@ fn sticky_follows_scroll_within_containing_block() {
 
 #[test]
 fn fixed_boxes_ignore_viewport_scroll() {
-    let (source, nodes) = markup::parse(r#"<div style="height:2000px"><div style="position:fixed;top:5px;width:10px;height:10px"></div></div>"#);
+    let (source, nodes) = markup::parse(
+        r#"<div style="height:2000px"><div style="position:fixed;top:5px;width:10px;height:10px"></div></div>"#,
+    );
     let mut layout = LayoutTree::new(&source);
-    let viewport = Size::new(AvailableSpace::Definite(100.0), AvailableSpace::Definite(100.0));
-    let mut scroll = ScrollState::default();
-    scroll.viewport = Point::new(0.0, 300.0);
+    let viewport = Size::new(
+        AvailableSpace::Definite(100.0),
+        AvailableSpace::Definite(100.0),
+    );
+    let scroll = ScrollState {
+        viewport: Point::new(0.0, 300.0),
+        ..ScrollState::default()
+    };
     let tree = layout.layout_with_scroll(viewport, &MonospaceMeasurer::ahem(), &scroll);
     let rect = tree.bounding_client_rect(nodes[1]).unwrap();
     assert!((rect.y - 5.0).abs() < 0.01, "{rect:?}");

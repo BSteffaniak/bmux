@@ -266,10 +266,6 @@ impl LayoutTree {
                 cache: &mut self.cache,
                 measurer,
                 config: &self.config,
-                viewport: Size::new(
-                    viewport.width.definite().unwrap_or(0.0),
-                    viewport.height.definite().unwrap_or(0.0),
-                ),
                 stats: &mut self.stats,
             };
             layout_document(&mut engine, viewport)
@@ -294,19 +290,19 @@ fn classify_change(old: &ComputedValues, new: &ComputedValues) -> StyleChange {
     let mut paint_old = (**o).clone();
     let paint_new = &**n;
     // Paint-only properties.
-    paint_old.background_color = paint_new.background_color.clone();
+    paint_old.background_color = paint_new.background_color;
     paint_old.background_image = paint_new.background_image.clone();
-    paint_old.border_top_color = paint_new.border_top_color.clone();
-    paint_old.border_right_color = paint_new.border_right_color.clone();
-    paint_old.border_bottom_color = paint_new.border_bottom_color.clone();
-    paint_old.border_left_color = paint_new.border_left_color.clone();
-    paint_old.outline_color = paint_new.outline_color.clone();
+    paint_old.border_top_color = paint_new.border_top_color;
+    paint_old.border_right_color = paint_new.border_right_color;
+    paint_old.border_bottom_color = paint_new.border_bottom_color;
+    paint_old.border_left_color = paint_new.border_left_color;
+    paint_old.outline_color = paint_new.outline_color;
     paint_old.outline_style = paint_new.outline_style;
     paint_old.outline_width = paint_new.outline_width;
     paint_old.opacity = paint_new.opacity;
     paint_old.box_shadow = paint_new.box_shadow.clone();
     paint_old.text_decoration_line = paint_new.text_decoration_line;
-    paint_old.text_decoration_color = paint_new.text_decoration_color.clone();
+    paint_old.text_decoration_color = paint_new.text_decoration_color;
     paint_old.text_decoration_style = paint_new.text_decoration_style;
     paint_old.z_index = paint_new.z_index;
     let mut inherited_old = (*old.inherited).clone();
@@ -345,7 +341,8 @@ fn layout_document(e: &mut Engine<'_>, viewport: Viewport) -> Arc<Fragment> {
         let known_width = match icb.width {
             Some(width) if !root_is_abs => {
                 let stretch = !matches!(tree.get(root).kind, BoxKind::Table);
-                let (w, ml, mr) = engine::block::resolve_flow_width(e, root, width, icb.height, width, stretch);
+                let (w, ml, mr) =
+                    engine::block::resolve_flow_width(e, root, width, icb.height, width, stretch);
                 margin.left = ml;
                 margin.right = mr;
                 Some(w)

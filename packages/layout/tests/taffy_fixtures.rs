@@ -30,7 +30,10 @@ struct XmlNode {
 
 impl XmlNode {
     fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 
     fn child(&self, name: &str) -> Option<&Self> {
@@ -72,7 +75,9 @@ fn parse_xml(input: &str) -> Vec<XmlNode> {
             while let Some(eq) = attr_rest.find('=') {
                 let key = attr_rest[..eq].trim().to_string();
                 let after_eq = &attr_rest[eq + 1..];
-                let Some(open) = after_eq.find('"') else { break };
+                let Some(open) = after_eq.find('"') else {
+                    break;
+                };
                 let value_start = &after_eq[open + 1..];
                 let close = value_start.find('"').unwrap_or(value_start.len());
                 attrs.push((key, value_start[..close].to_string()));
@@ -98,8 +103,14 @@ fn parse_xml(input: &str) -> Vec<XmlNode> {
     stack.pop().map(|root| root.children).unwrap_or_default()
 }
 
-const BASE: &str = "display:flex;position:relative;box-sizing:border-box;border:0 solid;margin:0;padding:0;";
-const IGNORED: &[&str] = &["fit-tolerance", "flex-line-count", "grid-lanes-direction", "scrollbar-width"];
+const BASE: &str =
+    "display:flex;position:relative;box-sizing:border-box;border:0 solid;margin:0;padding:0;";
+const IGNORED: &[&str] = &[
+    "fit-tolerance",
+    "flex-line-count",
+    "grid-lanes-direction",
+    "scrollbar-width",
+];
 
 fn css_for(node: &XmlNode, root: bool) -> String {
     let mut css = String::from(BASE);
@@ -113,7 +124,9 @@ fn css_for(node: &XmlNode, root: bool) -> String {
             continue;
         }
         let property = match key.as_str() {
-            "border-top" | "border-right" | "border-bottom" | "border-left" => format!("{key}-width"),
+            "border-top" | "border-right" | "border-bottom" | "border-left" => {
+                format!("{key}-width")
+            }
             other => other.to_string(),
         };
         if root && property == "position" {
@@ -125,7 +138,12 @@ fn css_for(node: &XmlNode, root: bool) -> String {
     css
 }
 
-fn build(node: &XmlNode, parent: Option<(NodeKey, &ComputedValues)>, tree: &mut SimpleTree, keys: &mut Vec<NodeKey>) {
+fn build(
+    node: &XmlNode,
+    parent: Option<(NodeKey, &ComputedValues)>,
+    tree: &mut SimpleTree,
+    keys: &mut Vec<NodeKey>,
+) {
     let css = css_for(node, parent.is_none());
     let style = style_from_css(parent.map(|(_, s)| s), &css);
     let key = tree.element(parent.map(|(k, _)| k), style.clone());
@@ -143,7 +161,10 @@ fn build(node: &XmlNode, parent: Option<(NodeKey, &ComputedValues)>, tree: &mut 
 
 fn space(value: Option<&str>) -> AvailableSpace {
     match value {
-        Some(v) if v.ends_with("px") => v.trim_end_matches("px").parse().map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
+        Some(v) if v.ends_with("px") => v
+            .trim_end_matches("px")
+            .parse()
+            .map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
         Some("min-content") => AvailableSpace::MinContent,
         _ => AvailableSpace::MaxContent,
     }
@@ -176,14 +197,33 @@ fn compare(
         .map_or(Rect::new(parent_abs.0, parent_abs.1, 0.0, 0.0), |f| f.rect);
     let actual = round_rect(rect, parent_abs);
     let expected = (
-        expectation.attr("x").and_then(|v| v.parse().ok()).unwrap_or(0.0),
-        expectation.attr("y").and_then(|v| v.parse().ok()).unwrap_or(0.0),
-        expectation.attr("width").and_then(|v| v.parse().ok()).unwrap_or(0.0),
-        expectation.attr("height").and_then(|v| v.parse().ok()).unwrap_or(0.0),
+        expectation
+            .attr("x")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
+        expectation
+            .attr("y")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
+        expectation
+            .attr("width")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
+        expectation
+            .attr("height")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
     );
     let close = |a: f32, b: f32| (a - b).abs() <= tolerance + 0.001;
-    if !(close(actual.0, expected.0) && close(actual.1, expected.1) && close(actual.2, expected.2) && close(actual.3, expected.3)) {
-        errors.push(format!("node {}: expected {expected:?}, got {actual:?}", *next - 1));
+    if !(close(actual.0, expected.0)
+        && close(actual.1, expected.1)
+        && close(actual.2, expected.2)
+        && close(actual.3, expected.3))
+    {
+        errors.push(format!(
+            "node {}: expected {expected:?}, got {actual:?}",
+            *next - 1
+        ));
     }
     for child in &expectation.children {
         compare(child, keys, next, tree, (rect.x, rect.y), tolerance, errors);
@@ -200,14 +240,33 @@ fn run(test: &XmlNode) -> Vec<String> {
     let mut keys = Vec::new();
     build(input, None, &mut tree, &mut keys);
     let viewport = test.child("viewport");
-    let viewport = Size::new(space(viewport.and_then(|v| v.attr("width"))), space(viewport.and_then(|v| v.attr("height"))));
-    let mut layout = LayoutTree::with_config(&tree, LayoutConfig { scrollbar_width: scrollbar });
+    let viewport = Size::new(
+        space(viewport.and_then(|v| v.attr("width"))),
+        space(viewport.and_then(|v| v.attr("height"))),
+    );
+    let mut layout = LayoutTree::with_config(
+        &tree,
+        LayoutConfig {
+            scrollbar_width: scrollbar,
+        },
+    );
     let fragments = layout.layout(viewport, &MonospaceMeasurer::ahem());
     let mut errors = Vec::new();
-    let tolerance = input.attr("fit-tolerance").and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let tolerance = input
+        .attr("fit-tolerance")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0);
     if let Some(expectations) = test.child("expectations").and_then(|e| e.children.first()) {
         let mut next = 0;
-        compare(expectations, &keys, &mut next, &fragments, (0.0, 0.0), tolerance, &mut errors);
+        compare(
+            expectations,
+            &keys,
+            &mut next,
+            &fragments,
+            (0.0, 0.0),
+            tolerance,
+            &mut errors,
+        );
     }
     errors
 }
@@ -251,12 +310,18 @@ fn taffy_fixtures() {
         for suite_node in parse_xml(source) {
             for test in suite_node.children.iter().filter(|t| t.name == "test") {
                 let name = test.attr("name").unwrap_or("?").to_string();
-                if filter.as_ref().is_some_and(|f| !format!("{suite}/{name}").contains(f.as_str())) {
+                if filter
+                    .as_ref()
+                    .is_some_and(|f| !format!("{suite}/{name}").contains(f.as_str()))
+                {
                     continue;
                 }
                 count += 1;
-                if std::env::var("TAFFY_TRACE").is_ok() { eprintln!("running {suite}/{name}"); }
-                let errors = std::panic::catch_unwind(|| run(test)).unwrap_or_else(|_| vec!["panicked".into()]);
+                if std::env::var("TAFFY_TRACE").is_ok() {
+                    eprintln!("running {suite}/{name}");
+                }
+                let errors = std::panic::catch_unwind(|| run(test))
+                    .unwrap_or_else(|_| vec!["panicked".into()]);
                 let id = format!("{suite}/{name}");
                 if errors.is_empty() {
                     pass += 1;
@@ -288,7 +353,10 @@ fn taffy_fixtures() {
             list.push_str(name);
             list.push('\n');
         }
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/taffy/expected-failures.txt");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/taffy/expected-failures.txt"
+        );
         std::fs::write(path, list).expect("write expected failures");
         return;
     }

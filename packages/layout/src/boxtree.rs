@@ -274,7 +274,12 @@ impl BoxTree {
             indent = depth * 2
         );
         if let Some(marker) = b.outside_marker {
-            let _ = writeln!(out, "{:indent$}(outside marker)", "", indent = depth * 2 + 2);
+            let _ = writeln!(
+                out,
+                "{:indent$}(outside marker)",
+                "",
+                indent = depth * 2 + 2
+            );
             self.dump_box(marker, depth + 2, out);
         }
         for &child in &b.children {
@@ -325,9 +330,7 @@ fn is_collapsible_whitespace(text: &str, style: &ComputedValues) -> bool {
         WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::Discard => text
             .chars()
             .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}')),
-        WhiteSpaceCollapse::PreserveBreaks => {
-            text.chars().all(|c| matches!(c, ' ' | '\t' | '\r'))
-        }
+        WhiteSpaceCollapse::PreserveBreaks => text.chars().all(|c| matches!(c, ' ' | '\t' | '\r')),
         _ => text.is_empty(),
     }
 }
@@ -464,7 +467,12 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
         for item in items {
             match item {
                 Item::Text(key, text) => {
-                    boxes.push(self.new_box(BoxKind::Text(text), Some(key), anonymous_style(style, Display::INLINE), true));
+                    boxes.push(self.new_box(
+                        BoxKind::Text(text),
+                        Some(key),
+                        anonymous_style(style, Display::INLINE),
+                        true,
+                    ));
                 }
                 Item::Element(key, data) => {
                     if let Some(id) = self.build_element(key, data, context) {
@@ -508,16 +516,14 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
             }
         );
         let id = match data.kind {
-            ElementKind::Replaced(content) => {
-                self.new_box(BoxKind::Replaced(content), Some(node), style, inline_level)
+            ElementKind::Replaced(replaced) => {
+                self.new_box(BoxKind::Replaced(replaced), Some(node), style, inline_level)
             }
             ElementKind::LineBreak => self.new_box(BoxKind::LineBreak, Some(node), style, true),
             ElementKind::Normal => match display {
                 Display::None | Display::Contents => return None,
                 Display::Normal {
-                    inside,
-                    list_item,
-                    ..
+                    inside, list_item, ..
                 } => {
                     let inside = match inside {
                         DisplayInside::Ruby | DisplayInside::Math => DisplayInside::Flow,
@@ -531,10 +537,18 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                             self.bm(id).children = children;
                             id
                         }
-                        DisplayInside::Flow | DisplayInside::FlowRoot | DisplayInside::Ruby
+                        DisplayInside::Flow
+                        | DisplayInside::FlowRoot
+                        | DisplayInside::Ruby
                         | DisplayInside::Math => {
-                            let id = self.new_box(BoxKind::Block, Some(node), style.clone(), inline_level);
-                            let mut children = self.build_children(node, &style, ParentContext::Flow);
+                            let id = self.new_box(
+                                BoxKind::Block,
+                                Some(node),
+                                style.clone(),
+                                inline_level,
+                            );
+                            let mut children =
+                                self.build_children(node, &style, ParentContext::Flow);
                             if list_item {
                                 self.add_marker(id, node, &style, &mut children);
                             }
@@ -558,7 +572,12 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                             id
                         }
                         DisplayInside::Table => {
-                            let id = self.new_box(BoxKind::Table, Some(node), style.clone(), inline_level);
+                            let id = self.new_box(
+                                BoxKind::Table,
+                                Some(node),
+                                style.clone(),
+                                inline_level,
+                            );
                             let children = self.build_children(node, &style, ParentContext::Table);
                             let children = self.fixup_table_children(children, &style);
                             self.bm(id).children = children;
@@ -571,12 +590,14 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                         DisplayInternal::TableRowGroup => {
                             (BoxKind::RowGroup(RowGroupKind::Body), ParentContext::Table)
                         }
-                        DisplayInternal::TableHeaderGroup => {
-                            (BoxKind::RowGroup(RowGroupKind::Header), ParentContext::Table)
-                        }
-                        DisplayInternal::TableFooterGroup => {
-                            (BoxKind::RowGroup(RowGroupKind::Footer), ParentContext::Table)
-                        }
+                        DisplayInternal::TableHeaderGroup => (
+                            BoxKind::RowGroup(RowGroupKind::Header),
+                            ParentContext::Table,
+                        ),
+                        DisplayInternal::TableFooterGroup => (
+                            BoxKind::RowGroup(RowGroupKind::Footer),
+                            ParentContext::Table,
+                        ),
                         DisplayInternal::TableRow => (BoxKind::Row, ParentContext::Table),
                         DisplayInternal::TableCell => (BoxKind::Cell, ParentContext::Flow),
                         DisplayInternal::TableColumnGroup => {
@@ -587,7 +608,12 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                         // Ruby internals render as inline boxes.
                         _ => (BoxKind::Inline, ParentContext::Flow),
                     };
-                    let id = self.new_box(kind.clone(), Some(node), style.clone(), kind == BoxKind::Inline);
+                    let id = self.new_box(
+                        kind.clone(),
+                        Some(node),
+                        style.clone(),
+                        kind == BoxKind::Inline,
+                    );
                     self.bm(id).spans = data.spans;
                     if kind != BoxKind::Column {
                         let children = self.build_children(node, &style, child_context);
@@ -600,7 +626,7 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                                     children,
                                     &style,
                                     |b| b.kind == BoxKind::Cell,
-                                    BoxKind::Cell,
+                                    &BoxKind::Cell,
                                     Display::Internal(DisplayInternal::TableCell),
                                 );
                                 self.bm(id).children = children;
@@ -610,13 +636,11 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                                     children,
                                     &style,
                                     |b| b.kind == BoxKind::Row,
-                                    BoxKind::Row,
+                                    &BoxKind::Row,
                                     Display::Internal(DisplayInternal::TableRow),
                                 );
-                                let children = children
-                                    .into_iter()
-                                    .map(|row| self.fix_row(row))
-                                    .collect();
+                                let children =
+                                    children.into_iter().map(|row| self.fix_row(row)).collect();
                                 self.bm(id).children = children;
                             }
                             BoxKind::ColumnGroup => {
@@ -650,7 +674,7 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
             children,
             &style,
             |b| b.kind == BoxKind::Cell,
-            BoxKind::Cell,
+            &BoxKind::Cell,
             Display::Internal(DisplayInternal::TableCell),
         );
         self.bm(row).children = children;
@@ -664,7 +688,7 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
         children: Vec<BoxId>,
         style: &ComputedValues,
         proper: impl Fn(&LayoutBox) -> bool,
-        kind: BoxKind,
+        kind: &BoxKind,
         display: Display,
     ) -> Vec<BoxId> {
         let mut out = Vec::new();
@@ -731,7 +755,7 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                 items,
                 style,
                 |b| b.kind == BoxKind::Row,
-                BoxKind::Row,
+                &BoxKind::Row,
                 Display::Internal(DisplayInternal::TableRow),
             );
             let rows = rows.into_iter().map(|row| builder.fix_row(row)).collect();
@@ -741,7 +765,10 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
         for child in children {
             let kind = self.b(child).kind.clone();
             match kind {
-                BoxKind::Caption | BoxKind::ColumnGroup | BoxKind::Column | BoxKind::RowGroup(_) => {
+                BoxKind::Caption
+                | BoxKind::ColumnGroup
+                | BoxKind::Column
+                | BoxKind::RowGroup(_) => {
                     flush(self, &mut run, &mut out);
                     out.push(child);
                 }
@@ -800,7 +827,12 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                     list_item: false,
                 }
             };
-            let table = builder.new_box(BoxKind::Table, None, anonymous_style(style, display), inline);
+            let table = builder.new_box(
+                BoxKind::Table,
+                None,
+                anonymous_style(style, display),
+                inline,
+            );
             let items = std::mem::take(run);
             let children = builder.fixup_table_children(items, style);
             builder.bm(table).children = children;
@@ -836,7 +868,12 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                 run.clear();
                 return;
             }
-            let anon = builder.new_box(BoxKind::Block, None, anonymous_style(style, Display::BLOCK), false);
+            let anon = builder.new_box(
+                BoxKind::Block,
+                None,
+                anonymous_style(style, Display::BLOCK),
+                false,
+            );
             let items = std::mem::take(run);
             builder.finish_block_container(anon, items);
             out.push(anon);
@@ -900,7 +937,12 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                 run.clear();
                 return;
             }
-            let anon = builder.new_box(BoxKind::Block, None, anonymous_style(&style, Display::BLOCK), false);
+            let anon = builder.new_box(
+                BoxKind::Block,
+                None,
+                anonymous_style(&style, Display::BLOCK),
+                false,
+            );
             builder.bm(anon).children = std::mem::take(run);
             builder.bm(anon).inline_content = true;
             out.push(anon);
@@ -946,10 +988,7 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                 })
             };
             builder.bm(part).children = items;
-            builder.bm(part).split = InlineSplit {
-                first,
-                last: false,
-            };
+            builder.bm(part).split = InlineSplit { first, last: false };
             part
         };
         for child in children {
@@ -1055,7 +1094,11 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
     /// The 1-based position of a list item among its parent's list-item children.
     fn list_ordinal(&self, node: NodeKey) -> i64 {
         // The source tree has no parent links, so search from the root.
-        fn find<S: LayoutSource + ?Sized>(source: &S, current: NodeKey, target: NodeKey) -> Option<i64> {
+        fn find<S: LayoutSource + ?Sized>(
+            source: &S,
+            current: NodeKey,
+            target: NodeKey,
+        ) -> Option<i64> {
             let mut children = Vec::new();
             source.children(current, &mut children);
             let mut ordinal = 0;
@@ -1069,7 +1112,9 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                     return Some(ordinal.max(1));
                 }
             }
-            children.iter().find_map(|&child| find(source, child, target))
+            children
+                .iter()
+                .find_map(|&child| find(source, child, target))
         }
         self.source
             .root()

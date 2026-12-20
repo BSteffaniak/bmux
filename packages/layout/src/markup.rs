@@ -12,8 +12,10 @@ use crate::simple::{SimpleTree, style_from_css};
 /// User-agent declarations for a tag.
 fn ua_css(tag: &str) -> &'static str {
     match tag {
-        "div" | "p" | "section" | "article" | "header" | "footer" | "nav" | "main" | "ul" | "ol"
-        | "h1" | "h2" | "h3" | "body" | "html" | "blockquote" | "pre" | "figure" => "display:block;",
+        "div" | "p" | "section" | "article" | "header" | "footer" | "nav" | "main" | "ul"
+        | "ol" | "h1" | "h2" | "h3" | "body" | "html" | "blockquote" | "pre" | "figure" => {
+            "display:block;"
+        }
         "li" => "display:list-item;",
         "table" => "display:table;",
         "tr" => "display:table-row;",
@@ -78,7 +80,9 @@ fn decode_entities(text: &str) -> String {
             "quot" => Some('"'),
             "nbsp" => Some('\u{a0}'),
             "ZeroWidthSpace" => Some('\u{200b}'),
-            _ if entity.starts_with("#x") => u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32),
+            _ if entity.starts_with("#x") => u32::from_str_radix(&entity[2..], 16)
+                .ok()
+                .and_then(char::from_u32),
             _ if entity.starts_with('#') => entity[1..].parse().ok().and_then(char::from_u32),
             _ => None,
         };
@@ -97,6 +101,8 @@ fn decode_entities(text: &str) -> String {
 /// Parses markup into a [`SimpleTree`]. Returns the tree and the element keys in document
 /// order (for test lookups).
 #[must_use]
+#[allow(clippy::too_many_lines)]
+// One loop over tags, attributes and text.
 pub fn parse(markup: &str) -> (SimpleTree, Vec<NodeKey>) {
     let mut tree = SimpleTree::new();
     let mut elements = Vec::new();
@@ -105,7 +111,6 @@ pub fn parse(markup: &str) -> (SimpleTree, Vec<NodeKey>) {
         pos: 0,
     };
     let mut stack: Vec<NodeKey> = Vec::new();
-    let mut names: Vec<String> = Vec::new();
     while reader.pos < markup.len() {
         if reader.rest().starts_with("</") {
             reader.pos += 2;
@@ -114,7 +119,6 @@ pub fn parse(markup: &str) -> (SimpleTree, Vec<NodeKey>) {
                 reader.pos += end + 1;
             }
             stack.pop();
-            names.pop();
             continue;
         }
         if reader.rest().starts_with('<') {
@@ -149,14 +153,22 @@ pub fn parse(markup: &str) -> (SimpleTree, Vec<NodeKey>) {
                     let quote = reader.rest().chars().next().unwrap_or('"');
                     if quote == '"' || quote == '\'' {
                         reader.pos += 1;
-                        let end = reader.rest().find(quote).unwrap_or(reader.rest().len());
+                        let end = reader
+                            .rest()
+                            .find(quote)
+                            .unwrap_or_else(|| reader.rest().len());
                         value = decode_entities(&reader.rest()[..end]);
                         reader.pos += end + 1;
                     }
                 }
                 attributes.push((name, value));
             }
-            let attr = |n: &str| attributes.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
+            let attr = |n: &str| {
+                attributes
+                    .iter()
+                    .find(|(k, _)| k == n)
+                    .map(|(_, v)| v.as_str())
+            };
             let parent = stack.last().copied();
             let parent_style = parent.and_then(|p| tree.style(p)).cloned();
             let css = format!("{}{}", ua_css(&tag), attr("style").unwrap_or(""));
@@ -181,7 +193,10 @@ pub fn parse(markup: &str) -> (SimpleTree, Vec<NodeKey>) {
                 _ => None,
             };
             let spans = TableSpans {
-                colspan: attr("colspan").or_else(|| attr("span")).and_then(|v| v.parse().ok()).unwrap_or(1),
+                colspan: attr("colspan")
+                    .or_else(|| attr("span"))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1),
                 rowspan: attr("rowspan").and_then(|v| v.parse().ok()).unwrap_or(1),
             };
             let key = tree.element_with(parent, style, kind, pseudo, spans);
@@ -189,17 +204,19 @@ pub fn parse(markup: &str) -> (SimpleTree, Vec<NodeKey>) {
             let void = matches!(tag.as_str(), "img" | "br" | "col" | "canvas" | "hr");
             if !self_closing && !void {
                 stack.push(key);
-                names.push(tag);
             }
             continue;
         }
-        let end = reader.rest().find('<').unwrap_or(reader.rest().len());
+        let end = reader
+            .rest()
+            .find('<')
+            .unwrap_or_else(|| reader.rest().len());
         let text = decode_entities(&reader.rest()[..end]);
         reader.pos += end;
-        if let Some(&parent) = stack.last() {
-            if !text.is_empty() {
-                tree.text(parent, &text);
-            }
+        if let Some(&parent) = stack.last()
+            && !text.is_empty()
+        {
+            tree.text(parent, &text);
         }
     }
     (tree, elements)
@@ -212,7 +229,9 @@ mod tests {
 
     #[test]
     fn parses_nested_elements_and_text() {
-        let (tree, elements) = parse(r#"<div style="width:10px"><span>a &amp; b</span><img width="4" height="2"/></div>"#);
+        let (tree, elements) = parse(
+            r#"<div style="width:10px"><span>a &amp; b</span><img width="4" height="2"/></div>"#,
+        );
         assert_eq!(elements.len(), 3);
         let mut children = Vec::new();
         tree.children(elements[1], &mut children);

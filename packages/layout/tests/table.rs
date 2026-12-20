@@ -69,5 +69,8 @@ fn collapsed_borders_are_shared() {
     );
     let first = doc.rect(2);
     let second = doc.rect(3);
-    assert!((second.x - first.right()).abs() < 0.01, "{first:?} {second:?}");
+    assert!(
+        (second.x - first.right()).abs() < 0.01,
+        "{first:?} {second:?}"
+    );
 }

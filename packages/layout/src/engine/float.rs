@@ -8,7 +8,7 @@ use crate::geom::{Point, Rect, Size};
 
 /// Which side a float sits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Side {
+pub enum Side {
     Left,
     Right,
 }
@@ -22,7 +22,7 @@ struct PlacedFloat {
 
 /// The floats placed so far in one block formatting context.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct FloatContext {
+pub struct FloatContext {
     floats: Vec<PlacedFloat>,
     /// No float may be placed above this (rule 5: not higher than earlier floats).
     ceiling: f32,
@@ -32,18 +32,18 @@ const EPSILON: f32 = 0.01;
 
 impl FloatContext {
     /// Whether no floats exist.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.floats.is_empty()
     }
 
     /// The bottom of the lowest float margin box.
-    pub(crate) fn bottom(&self) -> Option<f32> {
+    pub fn bottom(&self) -> Option<f32> {
         self.floats.iter().map(|f| f.rect.bottom()).reduce(f32::max)
     }
 
     /// The inline extent available between floats for the band `[y, y + height)`, within
     /// `[left, right]`.
-    pub(crate) fn available(&self, y: f32, height: f32, left: f32, right: f32) -> (f32, f32) {
+    pub fn available(&self, y: f32, height: f32, left: f32, right: f32) -> (f32, f32) {
         let mut l = left;
         let mut r = right;
         let bottom = y + height.max(EPSILON);
@@ -61,13 +61,13 @@ impl FloatContext {
     }
 
     /// Whether any float narrows the band.
-    pub(crate) fn intrudes(&self, y: f32, height: f32, left: f32, right: f32) -> bool {
+    pub fn intrudes(&self, y: f32, height: f32, left: f32, right: f32) -> bool {
         let (l, r) = self.available(y, height, left, right);
         l > left + EPSILON || r < right - EPSILON
     }
 
     /// The smallest float bottom below `y` (the next place the band may widen).
-    pub(crate) fn next_bottom_after(&self, y: f32) -> Option<f32> {
+    pub fn next_bottom_after(&self, y: f32) -> Option<f32> {
         self.floats
             .iter()
             .map(|f| f.rect.bottom())
@@ -77,47 +77,46 @@ impl FloatContext {
 
     /// Places a float margin box of `size` no higher than `min_y`, inside `[left, right]`.
     /// Returns the margin box origin.
-    pub(crate) fn place(&mut self, size: Size, side: Side, min_y: f32, left: f32, right: f32) -> Point {
+    pub fn place(&mut self, outer: Size, side: Side, min_y: f32, left: f32, right: f32) -> Point {
         let mut y = min_y.max(self.ceiling);
         // A float may not be higher than an earlier float on its own side either; the
         // ceiling covers both sides.
         loop {
-            let (l, r) = self.available(y, size.height, left, right);
-            let fits = r - l + EPSILON >= size.width;
-            let blocked = !fits && self.intrudes(y, size.height, left, right);
+            let (l, r) = self.available(y, outer.height, left, right);
+            let fits = r - l + EPSILON >= outer.width;
+            let blocked = !fits && self.intrudes(y, outer.height, left, right);
             if !blocked {
                 let x = match side {
                     Side::Left => l,
-                    Side::Right => r - size.width,
+                    Side::Right => r - outer.width,
                 };
-                let rect = Rect::new(x, y, size.width, size.height);
+                let rect = Rect::new(x, y, outer.width, outer.height);
                 self.floats.push(PlacedFloat { rect, side });
                 self.ceiling = y;
                 return rect.origin();
             }
-            match self.next_bottom_after(y) {
-                Some(next) => y = next,
-                None => {
-                    let x = match side {
-                        Side::Left => left,
-                        Side::Right => right - size.width,
-                    };
-                    let rect = Rect::new(x, y, size.width, size.height);
-                    self.floats.push(PlacedFloat { rect, side });
-                    self.ceiling = y;
-                    return rect.origin();
-                }
+            if let Some(next) = self.next_bottom_after(y) {
+                y = next;
+            } else {
+                let x = match side {
+                    Side::Left => left,
+                    Side::Right => right - outer.width,
+                };
+                let rect = Rect::new(x, y, outer.width, outer.height);
+                self.floats.push(PlacedFloat { rect, side });
+                self.ceiling = y;
+                return rect.origin();
             }
         }
     }
 
     /// Raises the ceiling (floats after a line or block may not be placed above it).
-    pub(crate) fn raise_ceiling(&mut self, y: f32) {
+    pub const fn raise_ceiling(&mut self, y: f32) {
         self.ceiling = self.ceiling.max(y);
     }
 
     /// The position below which a box with `clear` must sit, if any float applies.
-    pub(crate) fn clear_position(&self, clear: Clear, rtl: bool) -> Option<f32> {
+    pub fn clear_position(&self, clear: Clear, rtl: bool) -> Option<f32> {
         let (left, right) = match clear {
             Clear::None => return None,
             Clear::Left => (true, false),
@@ -138,7 +137,7 @@ impl FloatContext {
 
     /// Finds the first position at or below `min_y` where a box of `width` (if known) and
     /// `height` fits between floats. Returns `(y, left, right)`.
-    pub(crate) fn find_space(
+    pub fn find_space(
         &self,
         min_y: f32,
         width: Option<f32>,
@@ -192,7 +191,13 @@ mod tests {
     fn find_space_skips_narrow_bands() {
         let mut floats = FloatContext::default();
         floats.place(Size::new(80.0, 10.0), Side::Left, 0.0, 0.0, 100.0);
-        assert_eq!(floats.find_space(0.0, Some(50.0), 5.0, 0.0, 100.0), (10.0, 0.0, 100.0));
-        assert_eq!(floats.find_space(0.0, Some(20.0), 5.0, 0.0, 100.0), (0.0, 80.0, 100.0));
+        assert_eq!(
+            floats.find_space(0.0, Some(50.0), 5.0, 0.0, 100.0),
+            (10.0, 0.0, 100.0)
+        );
+        assert_eq!(
+            floats.find_space(0.0, Some(20.0), 5.0, 0.0, 100.0),
+            (0.0, 80.0, 100.0)
+        );
     }
 }

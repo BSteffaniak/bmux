@@ -46,10 +46,11 @@ impl ReplacedContent {
     /// The natural ratio, derived from the natural size when not given.
     #[must_use]
     pub fn ratio(&self) -> Option<f32> {
-        self.natural_ratio.or_else(|| match (self.natural_width, self.natural_height) {
-            (Some(w), Some(h)) if h > 0.0 && w > 0.0 => Some(w / h),
-            _ => None,
-        })
+        self.natural_ratio
+            .or_else(|| match (self.natural_width, self.natural_height) {
+                (Some(w), Some(h)) if h > 0.0 && w > 0.0 => Some(w / h),
+                _ => None,
+            })
     }
 }
 

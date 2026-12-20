@@ -1,13 +1,18 @@
-//! A [`TextMeasurer`] backed by `bmux_text`: UAX #14 line breaking with the CSS
-//! `line-break` / `word-break` / `hyphens` tailorings, UAX #9 bidi levels (used to reorder
-//! line content visually), and advances from a `bmux_text` [`ShapingFont`] through its
-//! shaper.
+//! A [`TextMeasurer`] backed by `bmux_text`.
+//!
+//! It provides UAX #14 line breaking with the CSS `line-break` / `word-break` / `hyphens`
+//! tailorings, UAX #9 bidi levels (used to reorder line content visually), and advances from
+//! a `bmux_text` [`ShapingFont`] through its shaper.
 
 use bmux_css::properties::ComputedValues;
-use bmux_css::properties::keywords::{Hyphens as CssHyphens, LineBreak as CssLineBreak, WhiteSpaceCollapse, WordBreak};
+use bmux_css::properties::keywords::{
+    Hyphens as CssHyphens, LineBreak as CssLineBreak, WhiteSpaceCollapse, WordBreak,
+};
 use bmux_text::bidi::{BidiParagraphs, Direction};
 use bmux_text::font::ShapingFont;
-use bmux_text::linebreak::{Hyphens, LineBreakOptions, LineBreakStrictness, WordBreakMode, line_breaks};
+use bmux_text::linebreak::{
+    Hyphens, LineBreakOptions, LineBreakStrictness, WordBreakMode, line_breaks,
+};
 use bmux_text::props::Script;
 use bmux_text::shape::{ShapeRequest, shape};
 
@@ -127,12 +132,17 @@ impl TextMeasurer for TextEngineMeasurer<'_> {
                 cluster_start = cluster_end;
                 cluster += 1;
             }
-            let opportunities = u32::try_from(text[start..end].matches(' ').count()).unwrap_or(u32::MAX);
+            let opportunities =
+                u32::try_from(text[start..end].matches(' ').count()).unwrap_or(u32::MAX);
             out.push(TextSegment {
                 end,
                 width,
                 hanging_width: hanging,
-                break_after: if end < text.len() { BreakAfter::Allowed } else { BreakAfter::None },
+                break_after: if end < text.len() {
+                    BreakAfter::Allowed
+                } else {
+                    BreakAfter::None
+                },
                 expansion_opportunities: opportunities,
             });
             start = end;
@@ -144,7 +154,10 @@ impl TextMeasurer for TextEngineMeasurer<'_> {
     }
 
     fn bidi_levels(&self, text: &str, rtl: bool) -> Option<Vec<u8>> {
-        let analysis = BidiParagraphs::new(text, Some(if rtl { Direction::Rtl } else { Direction::Ltr }));
+        let analysis = BidiParagraphs::new(
+            text,
+            Some(if rtl { Direction::Rtl } else { Direction::Ltr }),
+        );
         (rtl || analysis.has_rtl()).then_some(analysis.levels)
     }
 }

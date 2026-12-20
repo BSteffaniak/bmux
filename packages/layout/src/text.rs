@@ -159,7 +159,7 @@ fn char_cells(ch: char) -> u8 {
     1
 }
 
-fn is_space(ch: char) -> bool {
+const fn is_space(ch: char) -> bool {
     matches!(ch, ' ' | '\t')
 }
 

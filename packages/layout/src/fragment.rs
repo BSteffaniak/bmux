@@ -56,6 +56,8 @@ pub enum FragmentKind {
 }
 
 /// Bit flags describing a box fragment.
+#[allow(clippy::struct_excessive_bools)]
+// Independent flags, kept as plain fields for readability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FragmentFlags {
     /// The box is a scroll container (overflow not visible).

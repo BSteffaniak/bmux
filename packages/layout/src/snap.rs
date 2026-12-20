@@ -139,7 +139,15 @@ mod tests {
         assert!(parent.contains(&child));
         assert!(parent.contains(&sibling));
         assert!(child.col_end() <= sibling.col);
-        assert_eq!(parent, CellRect { col: 0, row: 0, cols: 13, rows: 3 });
+        assert_eq!(
+            parent,
+            CellRect {
+                col: 0,
+                row: 0,
+                cols: 13,
+                rows: 3
+            }
+        );
     }
 
     #[test]

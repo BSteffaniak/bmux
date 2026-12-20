@@ -6,7 +6,10 @@ use common::{assert_xywh, layout};
 
 #[test]
 fn block_fills_width_and_stacks() {
-    let doc = layout(r#"<div><div style="height:10px"></div><div style="height:20px"></div></div>"#, 100.0);
+    let doc = layout(
+        r#"<div><div style="height:10px"></div><div style="height:20px"></div></div>"#,
+        100.0,
+    );
     assert_xywh(doc.xywh(0), (0.0, 0.0, 100.0, 30.0));
     assert_xywh(doc.xywh(1), (0.0, 0.0, 100.0, 10.0));
     assert_xywh(doc.xywh(2), (0.0, 10.0, 100.0, 20.0));
@@ -102,7 +105,10 @@ fn bfc_root_contains_floats_and_avoids_them() {
         300.0,
     );
     assert_xywh(doc.xywh(2), (30.0, 0.0, 70.0, 10.0));
-    let doc = layout(r#"<div style="display:flow-root;width:100px"><div style="float:left;width:30px;height:20px"></div></div>"#, 300.0);
+    let doc = layout(
+        r#"<div style="display:flow-root;width:100px"><div style="float:left;width:30px;height:20px"></div></div>"#,
+        300.0,
+    );
     assert_xywh(doc.xywh(0), (0.0, 0.0, 100.0, 20.0));
 }
 
@@ -117,7 +123,10 @@ fn clearance_separates_margins() {
 
 #[test]
 fn inline_text_wraps_into_lines() {
-    let doc = layout(r#"<div style="width:50px;font-size:10px;line-height:10px">aaa bbb ccc</div>"#, 300.0);
+    let doc = layout(
+        r#"<div style="width:50px;font-size:10px;line-height:10px">aaa bbb ccc</div>"#,
+        300.0,
+    );
     assert_xywh(doc.xywh(0), (0.0, 0.0, 50.0, 30.0));
 }
 
@@ -133,10 +142,20 @@ fn lines_shorten_next_to_floats() {
 
 #[test]
 fn text_align_center_and_right() {
-    let doc = layout(r#"<div style="width:100px;font-size:10px;text-align:center"><span>ab</span></div>"#, 300.0);
+    let doc = layout(
+        r#"<div style="width:100px;font-size:10px;text-align:center"><span>ab</span></div>"#,
+        300.0,
+    );
     let (x, _, w, _) = doc.xywh(1);
-    assert!((x - 40.0).abs() < 0.01 && (w - 20.0).abs() < 0.01, "{:?}", doc.xywh(1));
-    let doc = layout(r#"<div style="width:100px;font-size:10px;text-align:right"><span>ab</span></div>"#, 300.0);
+    assert!(
+        (x - 40.0).abs() < 0.01 && (w - 20.0).abs() < 0.01,
+        "{:?}",
+        doc.xywh(1)
+    );
+    let doc = layout(
+        r#"<div style="width:100px;font-size:10px;text-align:right"><span>ab</span></div>"#,
+        300.0,
+    );
     assert!((doc.xywh(1).0 - 80.0).abs() < 0.01);
 }
 
@@ -209,13 +228,19 @@ fn absolute_static_position_and_auto_width() {
 
 #[test]
 fn relative_offsets() {
-    let doc = layout(r#"<div><div style="position:relative;left:10px;top:-5px;height:10px"></div></div>"#, 100.0);
+    let doc = layout(
+        r#"<div><div style="position:relative;left:10px;top:-5px;height:10px"></div></div>"#,
+        100.0,
+    );
     assert_xywh(doc.xywh(1), (10.0, -5.0, 100.0, 10.0));
 }
 
 #[test]
 fn list_item_outside_marker() {
-    let doc = layout(r#"<ul style="font-size:10px;line-height:10px;padding-left:40px"><li>a</li></ul>"#, 300.0);
+    let doc = layout(
+        r#"<ul style="font-size:10px;line-height:10px;padding-left:40px"><li>a</li></ul>"#,
+        300.0,
+    );
     assert_xywh(doc.xywh(1), (40.0, 0.0, 260.0, 10.0));
     let markers = doc
         .tree

@@ -29,7 +29,10 @@ const EPSILON: f32 = 0.01;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ItemKind {
     /// Text `[start, end)` of the context string.
-    Text { start: usize, end: usize },
+    Text {
+        start: usize,
+        end: usize,
+    },
     Open,
     Close,
     Atomic,
@@ -74,15 +77,28 @@ enum PieceKind {
         end: usize,
         width: f32,
         hanging: f32,
-        opportunities: u32,
         whitespace: bool,
     },
-    Open { item: usize, width: f32 },
-    Close { item: usize, width: f32 },
-    Atomic { item: usize },
-    Float { item: usize },
-    Abs { item: usize },
-    Break { item: usize },
+    Open {
+        item: usize,
+        width: f32,
+    },
+    Close {
+        item: usize,
+        width: f32,
+    },
+    Atomic {
+        item: usize,
+    },
+    Float {
+        item: usize,
+    },
+    Abs {
+        item: usize,
+    },
+    Break {
+        item: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -112,14 +128,18 @@ struct Collector {
 fn collapses_spaces(style: &ComputedValues) -> bool {
     matches!(
         style.inherited.white_space_collapse,
-        WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks | WhiteSpaceCollapse::Discard
+        WhiteSpaceCollapse::Collapse
+            | WhiteSpaceCollapse::PreserveBreaks
+            | WhiteSpaceCollapse::Discard
     )
 }
 
 fn preserves_breaks(style: &ComputedValues) -> bool {
     matches!(
         style.inherited.white_space_collapse,
-        WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::PreserveBreaks | WhiteSpaceCollapse::BreakSpaces
+        WhiteSpaceCollapse::Preserve
+            | WhiteSpaceCollapse::PreserveBreaks
+            | WhiteSpaceCollapse::BreakSpaces
     )
 }
 
@@ -195,6 +215,8 @@ impl Collector {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
+    // White space processing is one character loop with its mapping state.
     fn push_text(&mut self, box_id: BoxId, source: &str, style: &ComputedValues) {
         let collapse = collapses_spaces(style);
         let breaks = preserves_breaks(style);
@@ -206,7 +228,11 @@ impl Collector {
         let mut start = self.text.len();
         let mut delta_known = false;
         let mut last_delta: isize = 0;
-        let record = |text_len: usize, src: usize, map: &mut SourceMap, delta_known: &mut bool, last_delta: &mut isize| {
+        let record = |text_len: usize,
+                      src: usize,
+                      map: &mut SourceMap,
+                      delta_known: &mut bool,
+                      last_delta: &mut isize| {
             #[allow(clippy::cast_possible_wrap)]
             // Offsets are far below isize::MAX.
             let delta = src as isize - text_len as isize;
@@ -248,14 +274,26 @@ impl Collector {
             }
             if is_ws && collapse {
                 if !self.prev_space {
-                    record(self.text.len(), index, &mut map, &mut delta_known, &mut last_delta);
+                    record(
+                        self.text.len(),
+                        index,
+                        &mut map,
+                        &mut delta_known,
+                        &mut last_delta,
+                    );
                     self.text.push(' ');
                     self.prev_space = true;
                 }
                 continue;
             }
             if ch == '\t' && !collapse {
-                record(self.text.len(), index, &mut map, &mut delta_known, &mut last_delta);
+                record(
+                    self.text.len(),
+                    index,
+                    &mut map,
+                    &mut delta_known,
+                    &mut last_delta,
+                );
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 // tab_spaces is a small rounded non-negative number.
                 let count = tab_spaces as usize;
@@ -266,8 +304,18 @@ impl Collector {
                 self.prev_space = false;
                 continue;
             }
-            let ch = if matches!(ch, '\n' | '\r' | '\u{c}') { ' ' } else { ch };
-            record(self.text.len(), index, &mut map, &mut delta_known, &mut last_delta);
+            let ch = if matches!(ch, '\n' | '\r' | '\u{c}') {
+                ' '
+            } else {
+                ch
+            };
+            record(
+                self.text.len(),
+                index,
+                &mut map,
+                &mut delta_known,
+                &mut last_delta,
+            );
             self.text.push(ch);
             self.prev_space = false;
         }
@@ -305,6 +353,8 @@ fn inline_edges(e: &Engine<'_>, id: BoxId, cb_width: Option<f32>) -> (f32, f32) 
     )
 }
 
+#[allow(clippy::too_many_lines)]
+// Collection, measurement and break opportunities of one context.
 fn prepare(e: &Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Prepared {
     let mut collector = Collector {
         text: String::new(),
@@ -332,17 +382,15 @@ fn prepare(e: &Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Prepared 
                 let count = segments.len();
                 for (n, segment) in segments.iter().enumerate() {
                     let seg_end = start + segment.end;
-                    let ends_in_space = segment.hanging_width > 0.0
-                        || text[seg_start..seg_end].ends_with(' ');
-                    let mut break_after = match segment.break_after {
-                        BreakAfter::Allowed => true,
-                        BreakAfter::None => n + 1 == count && ends_in_space,
-                    };
-                    if nowrap {
-                        break_after = false;
-                    }
-                    let whitespace = collapse
-                        && text[seg_start..seg_end].bytes().all(|b| b == b' ');
+                    let ends_in_space =
+                        segment.hanging_width > 0.0 || text[seg_start..seg_end].ends_with(' ');
+                    let break_after = !nowrap
+                        && match segment.break_after {
+                            BreakAfter::Allowed => true,
+                            BreakAfter::None => n + 1 == count && ends_in_space,
+                        };
+                    let whitespace =
+                        collapse && text[seg_start..seg_end].bytes().all(|b| b == b' ');
                     pieces.push(Piece {
                         kind: PieceKind::Text {
                             item: index,
@@ -350,7 +398,6 @@ fn prepare(e: &Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Prepared 
                             end: seg_end,
                             width: segment.width,
                             hanging: segment.hanging_width,
-                            opportunities: segment.expansion_opportunities,
                             whitespace,
                         },
                         break_after,
@@ -383,7 +430,9 @@ fn prepare(e: &Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Prepared 
                 for piece in pieces.iter_mut().rev() {
                     match piece.kind {
                         PieceKind::Open { .. } => {}
-                        PieceKind::Text { .. } | PieceKind::Atomic { .. } | PieceKind::Close { .. } => {
+                        PieceKind::Text { .. }
+                        | PieceKind::Atomic { .. }
+                        | PieceKind::Close { .. } => {
                             if !matches!(piece.kind, PieceKind::Close { .. }) || piece.break_after {
                                 piece.break_after = true;
                             }
@@ -413,7 +462,8 @@ fn prepare(e: &Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Prepared 
     }
     // Close pieces stick to the text before them: move break opportunities past them.
     for i in 1..pieces.len() {
-        if matches!(pieces[i].kind, PieceKind::Close { .. }) && pieces[i - 1].break_after
+        if matches!(pieces[i].kind, PieceKind::Close { .. })
+            && pieces[i - 1].break_after
             && !matches!(pieces[i - 1].kind, PieceKind::Break { .. })
         {
             pieces[i - 1].break_after = false;
@@ -472,7 +522,10 @@ fn layout_atomic(e: &mut Engine<'_>, id: BoxId, cb: FlowCb) -> AtomicLayout {
     let input = Input {
         known: Size::NONE,
         parent: Size::new(Some(cb.width), cb.height),
-        available: Size::new(AvailableSpace::Definite(cb.width), AvailableSpace::MaxContent),
+        available: Size::new(
+            AvailableSpace::Definite(cb.width),
+            AvailableSpace::MaxContent,
+        ),
         mode: cb.mode,
         sizing: Sizing::Inherent,
     };
@@ -516,10 +569,22 @@ enum Placed {
         x: f32,
         width: f32,
     },
-    Open { item: usize, x: f32 },
-    Close { item: usize, x: f32 },
-    Atomic { item: usize, x: f32 },
-    Abs { item: usize, x: f32 },
+    Open {
+        item: usize,
+        x: f32,
+    },
+    Close {
+        item: usize,
+        x: f32,
+    },
+    Atomic {
+        item: usize,
+        x: f32,
+    },
+    Abs {
+        item: usize,
+        x: f32,
+    },
 }
 
 /// One inline box on a line during vertical alignment.
@@ -555,7 +620,7 @@ fn vertical_shift(
         VerticalAlign::TextTop => (-parent_metrics.ascent - bounds.top, None),
         VerticalAlign::TextBottom => (parent_metrics.descent - bounds.bottom, None),
         VerticalAlign::Middle => (
-            -(parent_metrics.x_height / 2.0) - (bounds.top + bounds.bottom) / 2.0,
+            -(parent_metrics.x_height / 2.0) - f32::midpoint(bounds.top, bounds.bottom),
             None,
         ),
         VerticalAlign::LengthPercentage(v) => (-v, None),
@@ -564,8 +629,7 @@ fn vertical_shift(
     }
 }
 
-struct LineState<'p> {
-    prepared: &'p Prepared,
+struct LineState {
     cursor: usize,
     /// Byte offset into the text piece at `cursor` (emergency breaks).
     offset: Option<usize>,
@@ -577,7 +641,7 @@ struct LineState<'p> {
 /// Lays out an inline formatting context into line boxes.
 #[allow(clippy::too_many_lines)]
 // Line breaking, vertical alignment and fragment building share per-line state.
-pub(crate) fn layout_inline_content(
+pub fn layout_inline_content(
     e: &mut Engine<'_>,
     container: BoxId,
     bfc: &mut Bfc,
@@ -606,7 +670,6 @@ pub(crate) fn layout_inline_content(
         }
     }
     let mut state = LineState {
-        prepared: &prepared,
         cursor: 0,
         offset: None,
         open: Vec::new(),
@@ -636,7 +699,10 @@ pub(crate) fn layout_inline_content(
             match piece.kind {
                 PieceKind::Break { item } => {
                     let _ = item;
-                    placed.push(Placed::Abs { item: usize::MAX, x: width });
+                    placed.push(Placed::Abs {
+                        item: usize::MAX,
+                        x: width,
+                    });
                     state.cursor += 1;
                     forced = true;
                     visible = true;
@@ -648,9 +714,15 @@ pub(crate) fn layout_inline_content(
                     if width + size.width <= avail + EPSILON || !has_content {
                         let (origin, fragment, hoisted) =
                             layout_float(e, id, bfc, cb, line_top_guess);
-                        out.hoisted.extend(hoisted.into_iter().map(|h| h.translated(origin)));
+                        out.hoisted
+                            .extend(hoisted.into_iter().map(|h| h.translated(origin)));
                         out.children.push((origin, fragment));
-                        let band = bfc.floats.available(line_top_guess, strut_height, cb.x, cb.x + cb.width);
+                        let band = bfc.floats.available(
+                            line_top_guess,
+                            strut_height,
+                            cb.x,
+                            cb.x + cb.width,
+                        );
                         left = band.0;
                         right = band.1;
                     } else {
@@ -674,7 +746,9 @@ pub(crate) fn layout_inline_content(
                 }
                 PieceKind::Close { item, width: w } => {
                     placed.push(Placed::Close { item, x: width });
-                    state.open.retain(|&i| i != prepared_open_of(&prepared, item));
+                    state
+                        .open
+                        .retain(|&i| i != prepared_open_of(&prepared, item));
                     width += w;
                     if w > 0.0 {
                         visible = true;
@@ -686,12 +760,13 @@ pub(crate) fn layout_inline_content(
                 }
                 PieceKind::Atomic { item } => {
                     let w = state.atomics[item].as_ref().map_or(0.0, |a| a.outer.width);
-                    if has_content && width + w > avail + EPSILON {
-                        if let Some(bp) = last_break {
-                            rollback(&mut state, &mut placed, bp, &prepared);
-                            width = bp.3;
-                            break;
-                        }
+                    if has_content
+                        && width + w > avail + EPSILON
+                        && let Some(bp) = last_break
+                    {
+                        rollback(&mut state, &mut placed, bp, &prepared);
+                        width = bp.3;
+                        break;
                     }
                     placed.push(Placed::Atomic { item, x: width });
                     width += w;
@@ -729,21 +804,26 @@ pub(crate) fn layout_inline_content(
                         trailing_close_width(pieces, state.cursor)
                     };
                     let fits = width + w - hanging + sticky <= avail + EPSILON;
-                    if !fits && has_content {
-                        if let Some(bp) = last_break {
-                            rollback(&mut state, &mut placed, bp, &prepared);
-                            width = bp.3;
-                            break;
-                        }
+                    if !fits
+                        && has_content
+                        && let Some(bp) = last_break
+                    {
+                        rollback(&mut state, &mut placed, bp, &prepared);
+                        width = bp.3;
+                        break;
                     }
                     if !fits
-                        && matches!(overflow_wrap, OverflowWrap::Anywhere | OverflowWrap::BreakWord)
+                        && matches!(
+                            overflow_wrap,
+                            OverflowWrap::Anywhere | OverflowWrap::BreakWord
+                        )
                         && last_break.is_none()
                     {
                         // Emergency break inside the segment.
                         let style = &tree.get(prepared.items[item].box_id).style;
                         let mut clusters = Vec::new();
-                        e.measurer.clusters(&prepared.text[start..end], style, &mut clusters);
+                        e.measurer
+                            .clusters(&prepared.text[start..end], style, &mut clusters);
                         let mut used = 0.0;
                         let mut split = None;
                         for (n, &(cluster_end, cw)) in clusters.iter().enumerate() {
@@ -764,7 +844,6 @@ pub(crate) fn layout_inline_content(
                                 });
                                 width += used;
                                 state.offset = Some(split);
-                                has_content = true;
                                 visible = true;
                                 break;
                             }
@@ -794,7 +873,10 @@ pub(crate) fn layout_inline_content(
                 }
             }
         }
-        if placed.is_empty() && state.cursor == line_start_cursor.0 && state.offset == line_start_cursor.1 {
+        if placed.is_empty()
+            && state.cursor == line_start_cursor.0
+            && state.offset == line_start_cursor.1
+        {
             // Nothing fit and nothing advanced: force progress.
             state.cursor += 1;
             continue;
@@ -803,7 +885,13 @@ pub(crate) fn layout_inline_content(
         let mut trailing = 0.0;
         for p in placed.iter().rev() {
             match p {
-                Placed::Text { item, start, end, width: w, .. } => {
+                Placed::Text {
+                    item,
+                    start,
+                    end,
+                    width: w,
+                    ..
+                } => {
                     let style = &tree.get(prepared.items[*item].box_id).style;
                     if style.inherited.white_space_collapse == WhiteSpaceCollapse::BreakSpaces {
                         break;
@@ -846,17 +934,26 @@ pub(crate) fn layout_inline_content(
         }];
         let mut stack: Vec<usize> = vec![0];
         let mut box_of_item: Vec<(usize, usize)> = Vec::new();
-        let mut open_box = |boxes: &mut Vec<LineBox>, stack: &mut Vec<usize>, item: usize, x: f32, continued: bool| {
+        let open_box = |boxes: &mut Vec<LineBox>,
+                        stack: &mut Vec<usize>,
+                        item: usize,
+                        x: f32,
+                        continued: bool| {
             let id = prepared.items[item].box_id;
             let b = tree.get(id);
             let metrics = e.measurer.metrics(&b.style);
             let bounds = strut_bounds(&b.style, &metrics);
             let parent = *stack.last().unwrap_or(&0);
             let parent_metrics = boxes[parent].metrics;
-            let parent_font = boxes[parent]
-                .box_id
-                .map_or(style.inherited.font_size, |p| tree.get(p).style.inherited.font_size);
-            let (shift, edge) = vertical_shift(&b.style.reset.vertical_align, &parent_metrics, parent_font, bounds);
+            let parent_font = boxes[parent].box_id.map_or(style.inherited.font_size, |p| {
+                tree.get(p).style.inherited.font_size
+            });
+            let (shift, edge) = vertical_shift(
+                &b.style.reset.vertical_align,
+                &parent_metrics,
+                parent_font,
+                bounds,
+            );
             boxes.push(LineBox {
                 box_id: Some(id),
                 parent: Some(parent),
@@ -889,8 +986,11 @@ pub(crate) fn layout_inline_content(
                 }
                 Placed::Close { item, x } => {
                     let open_item = prepared_open_of(&prepared, *item);
-                    if let Some(&(_, index)) = box_of_item.iter().rev().find(|(i, _)| *i == open_item) {
-                        let (_, end) = inline_edges(e, prepared.items[*item].box_id, Some(cb.width));
+                    if let Some(&(_, index)) =
+                        box_of_item.iter().rev().find(|(i, _)| *i == open_item)
+                    {
+                        let (_, end) =
+                            inline_edges(e, prepared.items[*item].box_id, Some(cb.width));
                         boxes[index].end_x = *x + end;
                         boxes[index].last = tree.get(prepared.items[*item].box_id).split.last;
                         if let Some(pos) = stack.iter().rposition(|&s| s == index) {
@@ -902,18 +1002,23 @@ pub(crate) fn layout_inline_content(
                     let id = prepared.items[*item].box_id;
                     let b = tree.get(id);
                     let layout = state.atomics[*item].as_ref();
-                    let (outer_h, baseline) = layout.map_or((0.0, 0.0), |a| (a.outer.height, a.baseline));
+                    let (outer_h, baseline) =
+                        layout.map_or((0.0, 0.0), |a| (a.outer.height, a.baseline));
                     let bounds = Bounds {
                         top: -baseline,
                         bottom: outer_h - baseline,
                     };
                     let parent = *stack.last().unwrap_or(&0);
                     let parent_metrics = boxes[parent].metrics;
-                    let parent_font = boxes[parent]
-                        .box_id
-                        .map_or(style.inherited.font_size, |p| tree.get(p).style.inherited.font_size);
-                    let (shift, edge) =
-                        vertical_shift(&b.style.reset.vertical_align, &parent_metrics, parent_font, bounds);
+                    let parent_font = boxes[parent].box_id.map_or(style.inherited.font_size, |p| {
+                        tree.get(p).style.inherited.font_size
+                    });
+                    let (shift, edge) = vertical_shift(
+                        &b.style.reset.vertical_align,
+                        &parent_metrics,
+                        parent_font,
+                        bounds,
+                    );
                     boxes.push(LineBox {
                         box_id: Some(id),
                         parent: Some(parent),
@@ -1006,20 +1111,46 @@ pub(crate) fn layout_inline_content(
             TextAlign::Left | TextAlign::WebkitLeft => 0.0,
             TextAlign::Right | TextAlign::WebkitRight => free,
             TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
-            TextAlign::End => if rtl { 0.0 } else { free },
+            TextAlign::End => {
+                if rtl {
+                    0.0
+                } else {
+                    free
+                }
+            }
             TextAlign::Justify => {
-                let opportunities = count_opportunities(&placed, &prepared, &trailing);
+                let opportunities = count_opportunities(&placed, &prepared);
                 if opportunities > 0 && free > 0.0 {
                     #[allow(clippy::cast_precision_loss)]
                     // Opportunity counts are small.
                     let per = free / opportunities as f32;
                     justify_extra = per;
                 }
-                if rtl && justify_extra == 0.0 { free } else { 0.0 }
+                if rtl && justify_extra == 0.0 {
+                    free
+                } else {
+                    0.0
+                }
             }
-            _ => if rtl { free } else { 0.0 },
+            _ => {
+                if rtl {
+                    free
+                } else {
+                    0.0
+                }
+            }
         };
-        let offset = if free < 0.0 && !matches!(align, TextAlign::Right | TextAlign::WebkitRight | TextAlign::End) && !rtl { 0.0 } else { offset };
+        let offset = if free < 0.0
+            && !matches!(
+                align,
+                TextAlign::Right | TextAlign::WebkitRight | TextAlign::End
+            )
+            && !rtl
+        {
+            0.0
+        } else {
+            offset
+        };
         let line_x0 = left - cb.x + offset;
 
         // Justification shifts every piece by the expansion before it.
@@ -1028,17 +1159,23 @@ pub(crate) fn layout_inline_content(
         let mut acc = 0.0;
         for p in &placed {
             shifts.push(acc);
-            let mut grow = 0.0;
-            if justify_extra > 0.0
-                && let Placed::Text { start, end, .. } = p
-            {
-                let n = prepared.text[*start..*end].trim_end_matches(' ').matches(' ').count()
-                    + usize::from(prepared.text[*start..*end].ends_with(' ') && *end < trailing_end(&placed, &prepared));
-                #[allow(clippy::cast_precision_loss)]
-                // Counts are small.
-                let n = n as f32;
-                grow = justify_extra * n;
-            }
+            let grow = match p {
+                Placed::Text { start, end, .. } if justify_extra > 0.0 => {
+                    let n = prepared.text[*start..*end]
+                        .trim_end_matches(' ')
+                        .matches(' ')
+                        .count()
+                        + usize::from(
+                            prepared.text[*start..*end].ends_with(' ')
+                                && *end < trailing_end(&placed, &prepared),
+                        );
+                    #[allow(clippy::cast_precision_loss)]
+                    // Counts are small.
+                    let n = n as f32;
+                    justify_extra * n
+                }
+                _ => 0.0,
+            };
             grown.push(grow);
             acc += grow;
         }
@@ -1047,8 +1184,11 @@ pub(crate) fn layout_inline_content(
             let mut s = 0.0;
             for (i, p) in placed.iter().enumerate() {
                 let px = match p {
-                    Placed::Text { x, .. } | Placed::Open { x, .. } | Placed::Close { x, .. }
-                    | Placed::Atomic { x, .. } | Placed::Abs { x, .. } => *x,
+                    Placed::Text { x, .. }
+                    | Placed::Open { x, .. }
+                    | Placed::Close { x, .. }
+                    | Placed::Atomic { x, .. }
+                    | Placed::Abs { x, .. } => *x,
                 };
                 if px <= x + EPSILON {
                     s = shifts[i];
@@ -1062,12 +1202,21 @@ pub(crate) fn layout_inline_content(
         // Fragments.
         let mut frames: Vec<(usize, Vec<Child>)> = vec![(0, Vec::new())];
         for &item in &open_at_start {
-            let index = box_of_item.iter().find(|(i, _)| *i == item).map_or(0, |&(_, b)| b);
+            let index = box_of_item
+                .iter()
+                .find(|(i, _)| *i == item)
+                .map_or(0, |&(_, b)| b);
             frames.push((index, Vec::new()));
         }
         for (pi, p) in placed.iter().enumerate() {
             match p {
-                Placed::Text { item, start, end, x, width: w } => {
+                Placed::Text {
+                    item,
+                    start,
+                    end,
+                    x,
+                    width: w,
+                } => {
                     let text_box = prepared.items[*item].box_id;
                     let frame_box = frames.last().map_or(0, |f| f.0);
                     let metrics = boxes[frame_box].metrics;
@@ -1090,7 +1239,14 @@ pub(crate) fn layout_inline_content(
                     fragment.node = tree.get(text_box).node;
                     let abs = Point::new(line_x0 + *x + shifts[pi], baseline_y - metrics.ascent);
                     if !merge_text(&mut frames, &fragment, abs) {
-                        push_frame_child(&mut frames, &boxes, line_x0, abs, Arc::new(fragment), &shift_at);
+                        push_frame_child(
+                            &mut frames,
+                            &boxes,
+                            line_x0,
+                            abs,
+                            Arc::new(fragment),
+                            &shift_at,
+                        );
                     }
                 }
                 Placed::Open { .. } => {
@@ -1109,7 +1265,9 @@ pub(crate) fn layout_inline_content(
                     let id = prepared.items[*item].box_id;
                     let b = tree.get(id);
                     let margin_top_y = boxes[box_index].baseline - layout.baseline;
-                    let relative = b.style.relative_offset(Size::new(Some(cb.width), cb.height));
+                    let relative = b
+                        .style
+                        .relative_offset(Size::new(Some(cb.width), cb.height));
                     let abs = Point::new(
                         line_x0 + *x + shifts[pi] + layout.margin_left,
                         margin_top_y + layout.margin_top,
@@ -1122,7 +1280,14 @@ pub(crate) fn layout_inline_content(
                                 .iter()
                                 .map(|h| h.translated(line_origin + abs)),
                         );
-                        push_frame_child(&mut frames, &boxes, line_x0, abs, fragment.clone(), &shift_at);
+                        push_frame_child(
+                            &mut frames,
+                            &boxes,
+                            line_x0,
+                            abs,
+                            fragment.clone(),
+                            &shift_at,
+                        );
                     }
                 }
                 Placed::Abs { item, x } => {
@@ -1158,16 +1323,18 @@ pub(crate) fn layout_inline_content(
             out.last_baseline = Some(line_top + baseline);
         }
         if !line.children.is_empty() || visible {
-            out.children.push((Point::new(cb.x, line_top), Arc::new(line)));
+            out.children
+                .push((Point::new(cb.x, line_top), Arc::new(line)));
         }
         let _ = abs_here;
         state.first_line = false;
         // Floats that did not fit go below the line.
-        for item in deferred_floats.drain(..) {
+        for item in std::mem::take(&mut deferred_floats) {
             let id = prepared.items[item].box_id;
             let min_y = line_top + line_height;
             let (origin, fragment, hoisted) = layout_float(e, id, bfc, cb, min_y);
-            out.hoisted.extend(hoisted.into_iter().map(|h| h.translated(origin)));
+            out.hoisted
+                .extend(hoisted.into_iter().map(|h| h.translated(origin)));
             out.children.push((origin, fragment));
         }
     }
@@ -1212,7 +1379,13 @@ fn reorder_line(
     };
     for piece in placed.drain(..) {
         match piece {
-            Placed::Text { item, start, end, width, .. } => {
+            Placed::Text {
+                item,
+                start,
+                end,
+                width,
+                ..
+            } => {
                 let style = &tree.get(prepared.items[item].box_id).style;
                 let level_at = |i: usize| -> u8 {
                     if i >= trailing_end && prepared.text.as_bytes().get(i) == Some(&b' ') {
@@ -1236,8 +1409,22 @@ fn reorder_line(
                 runs.push((run_start, end, current));
                 let single = runs.len() == 1;
                 for (a, b, level) in runs {
-                    let w = if single { width } else { e.measurer.width(&prepared.text[a..b], style) };
-                    group.push((Placed::Text { item, start: a, end: b, x: 0.0, width: w }, level, w));
+                    let w = if single {
+                        width
+                    } else {
+                        e.measurer.width(&prepared.text[a..b], style)
+                    };
+                    group.push((
+                        Placed::Text {
+                            item,
+                            start: a,
+                            end: b,
+                            x: 0.0,
+                            width: w,
+                        },
+                        level,
+                        w,
+                    ));
                 }
             }
             Placed::Atomic { item, x } => {
@@ -1261,7 +1448,12 @@ fn visual_order(levels: &[u8]) -> Vec<usize> {
     let Some(&max) = levels.iter().max() else {
         return order;
     };
-    let min_odd = levels.iter().copied().filter(|l| l & 1 == 1).min().unwrap_or(max + 1);
+    let min_odd = levels
+        .iter()
+        .copied()
+        .filter(|l| l & 1 == 1)
+        .min()
+        .unwrap_or(max + 1);
     let mut level = max;
     while level >= min_odd && level > 0 {
         let mut i = 0;
@@ -1307,7 +1499,9 @@ fn merge_text(frames: &mut [(usize, Vec<Child>)], fragment: &Fragment, abs: Poin
     let Some(previous) = frame.1.last_mut() else {
         return false;
     };
-    let (FragmentKind::Text(prev), FragmentKind::Text(next)) = (&previous.fragment.kind, &fragment.kind) else {
+    let (FragmentKind::Text(prev), FragmentKind::Text(next)) =
+        (&previous.fragment.kind, &fragment.kind)
+    else {
         return false;
     };
     if previous.fragment.box_id != fragment.box_id
@@ -1339,7 +1533,7 @@ fn trailing_end(placed: &[Placed], prepared: &Prepared) -> usize {
     0
 }
 
-fn count_opportunities(placed: &[Placed], prepared: &Prepared, _trailing: &f32) -> usize {
+fn count_opportunities(placed: &[Placed], prepared: &Prepared) -> usize {
     let end_limit = trailing_end(placed, prepared);
     let mut count = 0;
     for p in placed {
@@ -1362,13 +1556,13 @@ fn effective_align(style: &ComputedValues, last_line: bool) -> TextAlign {
                     align
                 }
             }
-            TextAlignLast::Start => TextAlign::Start,
+
             TextAlignLast::End => TextAlign::End,
             TextAlignLast::Left => TextAlign::Left,
             TextAlignLast::Right => TextAlign::Right,
             TextAlignLast::Center => TextAlign::Center,
             TextAlignLast::Justify => TextAlign::Justify,
-            TextAlignLast::MatchParent => TextAlign::Start,
+            TextAlignLast::Start | TextAlignLast::MatchParent => TextAlign::Start,
         }
     } else {
         align
@@ -1385,7 +1579,7 @@ fn prepared_open_of(prepared: &Prepared, close_item: usize) -> usize {
 }
 
 fn rollback(
-    state: &mut LineState<'_>,
+    state: &mut LineState,
     placed: &mut Vec<Placed>,
     bp: (usize, usize, Option<usize>, f32),
     prepared: &Prepared,
@@ -1413,12 +1607,18 @@ fn float_outer_size(e: &mut Engine<'_>, id: BoxId, cb: FlowCb) -> Size {
     let input = Input {
         known: Size::NONE,
         parent: Size::new(Some(cb.width), cb.height),
-        available: Size::new(AvailableSpace::Definite(cb.width), AvailableSpace::MaxContent),
+        available: Size::new(
+            AvailableSpace::Definite(cb.width),
+            AvailableSpace::MaxContent,
+        ),
         mode: Mode::Size,
         sizing: Sizing::Inherent,
     };
     let size = e.layout_box(id, input).size;
-    Size::new(size.width + margin.horizontal(), size.height + margin.vertical())
+    Size::new(
+        size.width + margin.horizontal(),
+        size.height + margin.vertical(),
+    )
 }
 
 /// Adds a child (positioned in line coordinates) to the innermost open frame.
@@ -1467,7 +1667,9 @@ fn close_frame(
     let x1 = line_x0 + end + shift_at(line_box.end_x);
     let top = line_box.baseline - line_box.metrics.ascent - padding.top - border.top;
     let height = line_box.metrics.content_height() + padding.vertical() + border.vertical();
-    let relative = b.style.relative_offset(Size::new(Some(cb.width), cb.height));
+    let relative = b
+        .style
+        .relative_offset(Size::new(Some(cb.width), cb.height));
     let origin = Point::new(x0, top) + relative;
     let mut fragment = Fragment::new(
         FragmentKind::InlineBox { first, last },
@@ -1509,7 +1711,9 @@ fn close_frame(
 }
 
 /// The intrinsic inline size of an inline formatting context's content.
-pub(crate) fn intrinsic_inline(e: &mut Engine<'_>, container: BoxId, constraint: Constraint) -> f32 {
+#[allow(clippy::too_many_lines)]
+// One pass per constraint over the same pieces.
+pub fn intrinsic_inline(e: &mut Engine<'_>, container: BoxId, constraint: Constraint) -> f32 {
     let tree = e.tree;
     let style = &tree.get(container).style;
     let prepared = prepare(e, container, None);
@@ -1569,7 +1773,8 @@ pub(crate) fn intrinsic_inline(e: &mut Engine<'_>, container: BoxId, constraint:
                         if anywhere {
                             let style = &tree.get(prepared.items[item].box_id).style;
                             let mut clusters = Vec::new();
-                            e.measurer.clusters(&prepared.text[start..end], style, &mut clusters);
+                            e.measurer
+                                .clusters(&prepared.text[start..end], style, &mut clusters);
                             for &(_, w) in &clusters {
                                 best = best.max(w);
                             }
@@ -1626,8 +1831,9 @@ mod tests {
 
     #[test]
     fn source_map_tracks_collapsed_runs() {
-        let mut map = SourceMap::default();
-        map.points = vec![(0, 0), (2, 4)];
+        let map = SourceMap {
+            points: vec![(0, 0), (2, 4)],
+        };
         assert_eq!(map.source(1), 1);
         assert_eq!(map.source(2), 4);
         assert_eq!(map.source(3), 5);

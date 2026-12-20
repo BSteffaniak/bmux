@@ -4,11 +4,10 @@
 //! are converted by adding padding and border, so algorithms work in one box.
 
 use bmux_css::properties::ComputedValues;
-use bmux_css::properties::keywords::{
-    BoxSizing, Direction, Float, Overflow, Position,
-};
+use bmux_css::properties::keywords::{BoxSizing, Direction, Float, Overflow, Position};
 use bmux_css::properties::values::{
-    ComputedLengthPercentageOrAuto, ComputedSize, Display, DisplayInside, DisplayOutside, Size as CssSize,
+    ComputedLengthPercentageOrAuto, ComputedSize, Display, DisplayInside, DisplayOutside,
+    Size as CssSize,
 };
 use bmux_css::values::length::ComputedLengthPercentage;
 
@@ -59,7 +58,11 @@ pub trait StyleExt {
     fn border(&self) -> Sides {
         let r = &self.css().reset;
         let width = |style: bmux_css::properties::keywords::BorderStyle, width: f32| {
-            if style.is_none_or_hidden() { 0.0 } else { width }
+            if style.is_none_or_hidden() {
+                0.0
+            } else {
+                width
+            }
         };
         Sides::new(
             width(r.border_top_style, r.border_top_width),
@@ -204,8 +207,13 @@ pub trait StyleExt {
     /// Whether overflow is not visible / clip in either axis (a scroll container).
     fn is_scroll_container(&self) -> bool {
         let r = &self.css().reset;
-        matches!(r.overflow_x, Overflow::Hidden | Overflow::Scroll | Overflow::Auto)
-            || matches!(r.overflow_y, Overflow::Hidden | Overflow::Scroll | Overflow::Auto)
+        matches!(
+            r.overflow_x,
+            Overflow::Hidden | Overflow::Scroll | Overflow::Auto
+        ) || matches!(
+            r.overflow_y,
+            Overflow::Hidden | Overflow::Scroll | Overflow::Auto
+        )
     }
 
     /// Whether `overflow` clips content in either axis (including `clip`).

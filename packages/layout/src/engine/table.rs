@@ -58,7 +58,12 @@ fn structure(e: &Engine<'_>, table: BoxId) -> Structure {
         match b.kind {
             BoxKind::Caption => captions.push(child),
             BoxKind::RowGroup(kind) => {
-                let rows: Vec<BoxId> = b.children.iter().copied().filter(|&r| tree.get(r).kind == BoxKind::Row).collect();
+                let rows: Vec<BoxId> = b
+                    .children
+                    .iter()
+                    .copied()
+                    .filter(|&r| tree.get(r).kind == BoxKind::Row)
+                    .collect();
                 match kind {
                     RowGroupKind::Header if header.is_none() => header = Some((child, rows)),
                     RowGroupKind::Footer if footer.is_none() => footer = Some((child, rows)),
@@ -128,7 +133,9 @@ fn resolve_collapsed(candidates: &[(BorderStyle, f32)]) -> f32 {
         best = match best {
             None => Some((style, width)),
             Some((bs, bw)) => {
-                if width > bw || ((width - bw).abs() < f32::EPSILON && style_rank(style) > style_rank(bs)) {
+                if width > bw
+                    || ((width - bw).abs() < f32::EPSILON && style_rank(style) > style_rank(bs))
+                {
                     Some((style, width))
                 } else {
                     Some((bs, bw))
@@ -140,14 +147,18 @@ fn resolve_collapsed(candidates: &[(BorderStyle, f32)]) -> f32 {
 }
 
 /// Lays out a table.
-#[allow(clippy::too_many_lines)]
-// The table algorithm's phases share the slot grid.
-pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+// The table algorithm's phases share the slot grid; short names index rows and columns.
+pub fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
     let tree = e.tree;
     let table = tree.get(id);
     let style = &table.style;
     let collapse = style.inherited.border_collapse == BorderCollapse::Collapse;
-    let (hs, vs) = if collapse { (0.0, 0.0) } else { style.inherited.border_spacing };
+    let (hs, vs) = if collapse {
+        (0.0, 0.0)
+    } else {
+        style.inherited.border_spacing
+    };
     let s = structure(e, id);
 
     // Slot grid.
@@ -185,8 +196,8 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
                     if occupied[rr].len() < col + colspan {
                         occupied[rr].resize(col + colspan, false);
                     }
-                    for c in col..col + colspan {
-                        occupied[rr][c] = true;
+                    for slot in &mut occupied[rr][col..col + colspan] {
+                        *slot = true;
                     }
                 }
                 cells.push(Cell {
@@ -206,7 +217,12 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
         }
     }
     let spec_cols: usize = s.column_specs.iter().map(|(_, n)| n).sum();
-    let ncols = cells.iter().map(|c| c.col + c.colspan).max().unwrap_or(0).max(spec_cols);
+    let ncols = cells
+        .iter()
+        .map(|c| c.col + c.colspan)
+        .max()
+        .unwrap_or(0)
+        .max(spec_cols);
     let nrows = rows.len();
 
     // Collapsed borders.
@@ -214,7 +230,11 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
     let mut padding = style.padding(input.parent.width);
     if collapse {
         padding = Sides::ZERO;
-        let cell_at = |r: usize, c: usize, cells: &[Cell]| cells.iter().position(|x| r >= x.row && r < x.row + x.rowspan && c >= x.col && c < x.col + x.colspan);
+        let cell_at = |r: usize, c: usize, cells: &[Cell]| {
+            cells.iter().position(|x| {
+                r >= x.row && r < x.row + x.rowspan && c >= x.col && c < x.col + x.colspan
+            })
+        };
         let snapshot = cells.clone();
         for cell in &mut cells {
             let own = &tree.get(cell.id).style;
@@ -223,10 +243,16 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
             for (index, value) in used.iter_mut().enumerate() {
                 let mut candidates = vec![side(own, index)];
                 let neighbor = match index {
-                    0 => cell.row.checked_sub(1).and_then(|r| cell_at(r, cell.col, &snapshot)),
+                    0 => cell
+                        .row
+                        .checked_sub(1)
+                        .and_then(|r| cell_at(r, cell.col, &snapshot)),
                     1 => cell_at(cell.row, cell.col + cell.colspan, &snapshot),
                     2 => cell_at(cell.row + cell.rowspan, cell.col, &snapshot),
-                    _ => cell.col.checked_sub(1).and_then(|c| cell_at(cell.row, c, &snapshot)),
+                    _ => cell
+                        .col
+                        .checked_sub(1)
+                        .and_then(|c| cell_at(cell.row, c, &snapshot)),
                 };
                 if let Some(n) = neighbor {
                     candidates.push(side(&tree.get(snapshot[n].id).style, (index + 2) % 4));
@@ -259,7 +285,12 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
                 .fold(0.0f32, f32::max)
         };
         if !cells.is_empty() {
-            table_border = Sides::new(edge(0, &cells), edge(1, &cells), edge(2, &cells), edge(3, &cells));
+            table_border = Sides::new(
+                edge(0, &cells),
+                edge(1, &cells),
+                edge(2, &cells),
+                edge(3, &cells),
+            );
         }
     }
     let pb = padding + table_border;
@@ -272,7 +303,9 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
         let max = e.intrinsic(cell.id, Constraint::Max) + border_delta;
         let pb_cell = cs.padding(None).horizontal() + cell.border.horizontal();
         let specified = match &cs.reset.width {
-            CssSize::LengthPercentage(lp) => lp.as_length().map(|w| if cs.is_border_box() { w } else { w + pb_cell }),
+            CssSize::LengthPercentage(lp) => lp
+                .as_length()
+                .map(|w| if cs.is_border_box() { w } else { w + pb_cell }),
             _ => None,
         };
         cell.min = min.max(pb_cell);
@@ -286,11 +319,14 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
         if let Some(col_box) = col_box {
             let cs = &tree.get(col_box).style;
             if let CssSize::LengthPercentage(lp) = &cs.reset.width {
-                for c in index..(index + span).min(ncols) {
+                for column in &mut columns[index.min(ncols)..(index + span).min(ncols)] {
                     if let Some(w) = lp.as_length() {
-                        columns[c].fixed = Some(w);
-                    } else if let bmux_css::values::length::ComputedLengthPercentage::Percentage(p) = lp {
-                        columns[c].percent = Some(*p);
+                        column.fixed = Some(w);
+                    } else if let bmux_css::values::length::ComputedLengthPercentage::Percentage(
+                        p,
+                    ) = lp
+                    {
+                        column.percent = Some(*p);
                     }
                 }
             }
@@ -313,7 +349,11 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
     for col in &mut columns {
         if let Some(f) = col.fixed {
             col.max = col.max.max(f).max(col.min);
-            col.min = col.min.max(if col.max > col.min { col.min } else { f.min(col.max) });
+            col.min = col.min.max(if col.max > col.min {
+                col.min
+            } else {
+                f.min(col.max)
+            });
         }
         col.max = col.max.max(col.min);
     }
@@ -332,25 +372,38 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
             #[allow(clippy::cast_precision_loss)]
             let n = cell.colspan as f32;
             for col in &mut columns[range.clone()] {
-                col.min += if weight > 0.0 { extra * col.max / weight } else { extra / n };
+                col.min += if weight > 0.0 {
+                    extra * col.max / weight
+                } else {
+                    extra / n
+                };
                 col.max = col.max.max(col.min);
             }
         }
-        let current_max = current_max.max(columns[range.clone()].iter().map(|c| c.max).sum::<f32>() + spacing);
+        let current_max =
+            current_max.max(columns[range.clone()].iter().map(|c| c.max).sum::<f32>() + spacing);
         if cell.max > current_max {
             let extra = cell.max - current_max;
             let weight: f32 = columns[range.clone()].iter().map(|c| c.max).sum();
             #[allow(clippy::cast_precision_loss)]
             let n = cell.colspan as f32;
             for col in &mut columns[range] {
-                col.max += if weight > 0.0 { extra * col.max / weight } else { extra / n };
+                col.max += if weight > 0.0 {
+                    extra * col.max / weight
+                } else {
+                    extra / n
+                };
             }
         }
     }
 
     #[allow(clippy::cast_precision_loss)]
     // Column counts are small.
-    let spacing_total = if ncols > 0 { hs * (ncols + 1) as f32 } else { 0.0 };
+    let spacing_total = if ncols > 0 {
+        hs * (ncols + 1) as f32
+    } else {
+        0.0
+    };
     let min_cols: f32 = columns.iter().map(|c| c.min).sum();
     let max_cols: f32 = columns.iter().map(|c| c.max).sum();
     let min_width = min_cols + spacing_total + pb.horizontal();
@@ -359,17 +412,24 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
     // Table width.
     let own = e.own_sizes(id, &input);
     let margin = style.margin_or_zero(input.parent.width);
-    let fixed_layout = style.reset.table_layout == TableLayout::Fixed && own.preferred.width.is_some();
-    let width = if let Some(w) = input.known.width {
-        w.max(if fixed_layout { 0.0 } else { min_width })
-    } else if let Some(w) = own.preferred.width {
-        if fixed_layout { w } else { w.max(min_width) }
-    } else {
-        match input.available.width {
+    let fixed_layout =
+        style.reset.table_layout == TableLayout::Fixed && own.preferred.width.is_some();
+    let width = match (input.known.width, own.preferred.width) {
+        (Some(w), _) => w.max(if fixed_layout { 0.0 } else { min_width }),
+        (None, Some(w)) => {
+            if fixed_layout {
+                w
+            } else {
+                w.max(min_width)
+            }
+        }
+        (None, None) => match input.available.width {
             AvailableSpace::MinContent => min_width,
             AvailableSpace::MaxContent => max_width,
-            AvailableSpace::Definite(available) => max_width.min(available - margin.horizontal()).max(min_width),
-        }
+            AvailableSpace::Definite(available) => max_width
+                .min(available - margin.horizontal())
+                .max(min_width),
+        },
     };
     let width = if input.sizing == Sizing::Content {
         match input.available.width {
@@ -377,7 +437,11 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
             _ => max_width,
         }
     } else {
-        clamp_opt(width, own.min.width, own.max.width).max(if fixed_layout { pb.horizontal() } else { min_width })
+        clamp_opt(width, own.min.width, own.max.width).max(if fixed_layout {
+            pb.horizontal()
+        } else {
+            min_width
+        })
     };
     let available_cols = (width - pb.horizontal() - spacing_total).max(0.0);
 
@@ -388,7 +452,11 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
             let cs = &tree.get(cell.id).style;
             if let CssSize::LengthPercentage(lp) = &cs.reset.width {
                 let w = crate::style::resolve_lp(lp, Some(available_cols)).unwrap_or(0.0);
-                let w = if cs.is_border_box() { w } else { w + cs.padding(None).horizontal() + cell.border.horizontal() };
+                let w = if cs.is_border_box() {
+                    w
+                } else {
+                    w + cs.padding(None).horizontal() + cell.border.horizontal()
+                };
                 #[allow(clippy::cast_precision_loss)]
                 let each = w / cell.colspan as f32;
                 for col in &mut columns[cell.col..cell.col + cell.colspan] {
@@ -401,7 +469,11 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
         let fixed_sum: f32 = columns.iter().filter_map(|c| c.fixed).sum();
         let auto_count = columns.iter().filter(|c| c.fixed.is_none()).count();
         #[allow(clippy::cast_precision_loss)]
-        let share = if auto_count > 0 { (available_cols - fixed_sum).max(0.0) / auto_count as f32 } else { 0.0 };
+        let share = if auto_count > 0 {
+            (available_cols - fixed_sum).max(0.0) / auto_count as f32
+        } else {
+            0.0
+        };
         for col in &mut columns {
             col.width = col.fixed.unwrap_or(share);
         }
@@ -418,15 +490,29 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
                 col.width = (p * available_cols).max(col.min);
             }
         }
-        let percent_sum: f32 = columns.iter().filter(|c| c.percent.is_some()).map(|c| c.width).sum();
+        let percent_sum: f32 = columns
+            .iter()
+            .filter(|c| c.percent.is_some())
+            .map(|c| c.width)
+            .sum();
         let rest = (available_cols - percent_sum).max(0.0);
-        let others: Vec<usize> = (0..ncols).filter(|&i| columns[i].percent.is_none()).collect();
+        let others: Vec<usize> = (0..ncols)
+            .filter(|&i| columns[i].percent.is_none())
+            .collect();
         let min_sum: f32 = others.iter().map(|&i| columns[i].min).sum();
         let max_sum: f32 = others.iter().map(|&i| columns[i].max).sum();
         if rest >= max_sum {
             let extra = rest - max_sum;
-            let auto: Vec<usize> = others.iter().copied().filter(|&i| columns[i].fixed.is_none()).collect();
-            let targets = if auto.is_empty() { others.clone() } else { auto };
+            let auto: Vec<usize> = others
+                .iter()
+                .copied()
+                .filter(|&i| columns[i].fixed.is_none())
+                .collect();
+            let targets = if auto.is_empty() {
+                others.clone()
+            } else {
+                auto
+            };
             let weight: f32 = targets.iter().map(|&i| columns[i].max).sum();
             for &i in &others {
                 columns[i].width = columns[i].max;
@@ -434,12 +520,17 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
             #[allow(clippy::cast_precision_loss)]
             let n = targets.len().max(1) as f32;
             for &i in &targets {
-                columns[i].width += if weight > 0.0 { extra * columns[i].max / weight } else { extra / n };
+                columns[i].width += if weight > 0.0 {
+                    extra * columns[i].max / weight
+                } else {
+                    extra / n
+                };
             }
         } else if rest > min_sum && max_sum > min_sum {
             let ratio = (rest - min_sum) / (max_sum - min_sum);
             for &i in &others {
-                columns[i].width = columns[i].min + (columns[i].max - columns[i].min) * ratio;
+                columns[i].width =
+                    f32::mul_add(columns[i].max - columns[i].min, ratio, columns[i].min);
             }
         } else {
             for &i in &others {
@@ -461,7 +552,11 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
     let cell_width = |cell: &Cell| -> f32 {
         #[allow(clippy::cast_precision_loss)]
         let spacing = hs * (cell.colspan - 1) as f32;
-        columns[cell.col..cell.col + cell.colspan].iter().map(|c| c.width).sum::<f32>() + spacing
+        columns[cell.col..cell.col + cell.colspan]
+            .iter()
+            .map(|c| c.width)
+            .sum::<f32>()
+            + spacing
     };
 
     // Row heights.
@@ -485,9 +580,10 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
         let border_delta = cell.border.vertical() - cs.border().vertical();
         cell.height = out.size.height + border_delta;
         let content_top = cell.border.top + cs.padding(Some(grid_width)).top;
-        cell.baseline = out
-            .first_baseline
-            .map_or(cell.height - cell.border.bottom - cs.padding(Some(grid_width)).bottom, |b| b + cell.border.top - cs.border().top);
+        cell.baseline = out.first_baseline.map_or_else(
+            || cell.height - cell.border.bottom - cs.padding(Some(grid_width)).bottom,
+            |b| b + cell.border.top - cs.border().top,
+        );
         let _ = content_top;
         if cell.rowspan == 1 {
             if matches!(cs.reset.vertical_align, VerticalAlign::Baseline) {
@@ -507,13 +603,20 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
     for cell in cells.iter().filter(|c| c.rowspan > 1) {
         #[allow(clippy::cast_precision_loss)]
         let spacing = vs * (cell.rowspan - 1) as f32;
-        let current: f32 = row_heights[cell.row..cell.row + cell.rowspan].iter().sum::<f32>() + spacing;
+        let current: f32 = row_heights[cell.row..cell.row + cell.rowspan]
+            .iter()
+            .sum::<f32>()
+            + spacing;
         if cell.height > current {
             row_heights[cell.row + cell.rowspan - 1] += cell.height - current;
         }
     }
     #[allow(clippy::cast_precision_loss)]
-    let v_spacing_total = if nrows > 0 { vs * (nrows + 1) as f32 } else { 0.0 };
+    let v_spacing_total = if nrows > 0 {
+        vs * (nrows + 1) as f32
+    } else {
+        0.0
+    };
     let rows_total: f32 = row_heights.iter().sum::<f32>() + v_spacing_total;
     let grid_height_content = own
         .preferred
@@ -529,7 +632,11 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
         #[allow(clippy::cast_precision_loss)]
         let n = nrows as f32;
         for h in &mut row_heights {
-            *h += if total > 0.0 { extra * *h / total } else { extra / n };
+            *h += if total > 0.0 {
+                extra * *h / total
+            } else {
+                extra / n
+            };
         }
     }
     let mut row_y = Vec::with_capacity(nrows + 1);
@@ -571,7 +678,15 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
     let size = Size::new(width, top_captions + grid_height + bottom_captions);
     let grid_origin = Point::new(pb.left, top_captions + pb.top);
     let first_baseline = if nrows > 0 {
-        Some(grid_origin.y + row_y[0] + if row_baselines[0] > 0.0 { row_baselines[0] } else { row_heights[0] })
+        Some(
+            grid_origin.y
+                + row_y[0]
+                + if row_baselines[0] > 0.0 {
+                    row_baselines[0]
+                } else {
+                    row_heights[0]
+                },
+        )
     } else {
         None
     };
@@ -591,7 +706,9 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
     let mut top_y = 0.0;
     let mut bottom_y = top_captions + grid_height;
     for (top, m, out) in caption_layouts {
-        let Some(fragment) = out.fragment else { continue };
+        let Some(fragment) = out.fragment else {
+            continue;
+        };
         let y = if top { top_y } else { bottom_y };
         let offset = Point::new(m.left, y + m.top);
         hoisted.extend(out.hoisted.iter().map(|h| h.translated(offset)));
@@ -613,7 +730,7 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
         let group_y = row_y[first];
         let group_h = row_y[last] + row_heights[last] - group_y;
         let group_x = hs;
-        let group_w = (grid_width - 2.0 * hs).max(0.0);
+        let group_w = 2.0f32.mul_add(-hs, grid_width).max(0.0);
         let mut row_fragments = Vec::new();
         for r in first..=last {
             let row_box = rows[r].0;
@@ -621,18 +738,29 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
             for cell in cells.iter().filter(|c| c.row == r) {
                 let w = cell_width(cell);
                 #[allow(clippy::cast_precision_loss)]
-                let h = row_heights[cell.row..cell.row + cell.rowspan].iter().sum::<f32>() + vs * (cell.rowspan - 1) as f32;
+                let h = f32::mul_add(
+                    vs,
+                    (cell.rowspan - 1) as f32,
+                    row_heights[cell.row..cell.row + cell.rowspan]
+                        .iter()
+                        .sum::<f32>(),
+                );
                 let out = e.layout_box(
                     cell.id,
                     Input {
                         known: Size::new(Some(w), None),
                         parent: cb,
-                        available: Size::new(AvailableSpace::Definite(w), AvailableSpace::MaxContent),
+                        available: Size::new(
+                            AvailableSpace::Definite(w),
+                            AvailableSpace::MaxContent,
+                        ),
                         mode: Mode::Layout,
                         sizing: Sizing::Inherent,
                     },
                 );
-                let Some(fragment) = out.fragment else { continue };
+                let Some(fragment) = out.fragment else {
+                    continue;
+                };
                 let cs = &tree.get(cell.id).style;
                 let delta = match cs.reset.vertical_align {
                     VerticalAlign::Top => 0.0,
@@ -642,9 +770,13 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
                     _ => 0.0,
                 };
                 let mut fragment = (*fragment).clone();
-                let border_shift = Point::new(cell.border.left - fragment.border.left, cell.border.top - fragment.border.top);
+                let border_shift = Point::new(
+                    cell.border.left - fragment.border.left,
+                    cell.border.top - fragment.border.top,
+                );
                 for child in &mut fragment.children {
-                    child.offset = child.offset + Point::new(border_shift.x, border_shift.y + delta.max(0.0));
+                    child.offset =
+                        child.offset + Point::new(border_shift.x, border_shift.y + delta.max(0.0));
                 }
                 fragment.size = Size::new(w, h);
                 fragment.border = cell.border;
@@ -652,13 +784,18 @@ pub(crate) fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Outpu
                 let x = mirror(col_x[cell.col], w);
                 // Cells are positioned relative to the row.
                 let offset = Point::new(x - group_x, 0.0);
-                hoisted.extend(out.hoisted.iter().map(|hh| hh.translated(grid_origin + Point::new(x, row_y[r]))));
+                hoisted.extend(
+                    out.hoisted
+                        .iter()
+                        .map(|hh| hh.translated(grid_origin + Point::new(x, row_y[r]))),
+                );
                 cell_fragments.push(Child {
                     offset,
                     fragment: Arc::new(fragment),
                 });
             }
-            let mut row_fragment = Fragment::new(FragmentKind::Box, Size::new(group_w, row_heights[r]));
+            let mut row_fragment =
+                Fragment::new(FragmentKind::Box, Size::new(group_w, row_heights[r]));
             row_fragment.box_id = Some(row_box);
             row_fragment.node = tree.get(row_box).node;
             row_fragment.children = cell_fragments;
@@ -704,8 +841,19 @@ mod tests {
 
     #[test]
     fn collapsed_border_conflicts() {
-        assert!((resolve_collapsed(&[(BorderStyle::Solid, 2.0), (BorderStyle::Solid, 4.0)]) - 4.0).abs() < 0.01);
-        assert!(resolve_collapsed(&[(BorderStyle::Hidden, 1.0), (BorderStyle::Solid, 4.0)]).abs() < 0.01);
-        assert!((resolve_collapsed(&[(BorderStyle::None, 9.0), (BorderStyle::Dotted, 1.0)]) - 1.0).abs() < 0.01);
+        assert!(
+            (resolve_collapsed(&[(BorderStyle::Solid, 2.0), (BorderStyle::Solid, 4.0)]) - 4.0)
+                .abs()
+                < 0.01
+        );
+        assert!(
+            resolve_collapsed(&[(BorderStyle::Hidden, 1.0), (BorderStyle::Solid, 4.0)]).abs()
+                < 0.01
+        );
+        assert!(
+            (resolve_collapsed(&[(BorderStyle::None, 9.0), (BorderStyle::Dotted, 1.0)]) - 1.0)
+                .abs()
+                < 0.01
+        );
     }
 }

@@ -8,12 +8,12 @@ use std::sync::Arc;
 use bmux_css::properties::keywords::{Isolation, MixBlendMode, Position, Visibility};
 use bmux_css::properties::values::{Contain, ZIndex};
 
+use crate::Viewport;
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::fragment::{Fragment, FragmentKind};
 use crate::geom::{Point, Rect, Size};
 use crate::input::NodeKey;
 use crate::style::StyleExt;
-use crate::Viewport;
 
 /// Scroll offsets: the viewport's and each scroll container's (by node).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -25,6 +25,8 @@ pub struct ScrollState {
 }
 
 /// One fragment in document coordinates.
+#[allow(clippy::struct_excessive_bools)]
+// Independent per-fragment flags read by queries and painting.
 #[derive(Debug, Clone)]
 pub struct FlatFragment {
     /// The fragment (sizes, kind, text, box model).
@@ -144,6 +146,8 @@ pub struct FragmentTree {
 }
 
 /// Style data the queries and paint order need, captured per fragment.
+#[allow(clippy::struct_excessive_bools)]
+// Independent style flags.
 #[derive(Debug, Clone, Copy)]
 struct StyleInfo {
     stacking: Option<i32>,
@@ -193,10 +197,20 @@ fn creates_stacking_context(boxes: &BoxTree, id: BoxId) -> Option<i32> {
 }
 
 impl Builder<'_> {
-    fn flatten(&mut self, fragment: &Arc<Fragment>, origin: Point, parent: Option<usize>, clip: Option<Rect>, fixed: bool) -> usize {
+    fn flatten(
+        &mut self,
+        fragment: &Arc<Fragment>,
+        origin: Point,
+        parent: Option<usize>,
+        clip: Option<Rect>,
+        fixed: bool,
+    ) -> usize {
         let index = self.out.len();
         let info = fragment.box_id.and_then(|id| {
-            if !matches!(fragment.kind, FragmentKind::Box | FragmentKind::InlineBox { .. }) {
+            if !matches!(
+                fragment.kind,
+                FragmentKind::Box | FragmentKind::InlineBox { .. }
+            ) {
                 return None;
             }
             let b = self.boxes.get(id);
@@ -222,7 +236,9 @@ impl Builder<'_> {
             clip,
             fixed: is_fixed,
             positioned: info.is_some_and(|i| i.positioned),
-            table_part: b.is_some_and(|b| matches!(b.kind, BoxKind::Table | BoxKind::Cell | BoxKind::Caption)),
+            table_part: b.is_some_and(|b| {
+                matches!(b.kind, BoxKind::Table | BoxKind::Cell | BoxKind::Caption)
+            }),
             visible: b.is_none_or(|b| b.style.inherited.visibility == Visibility::Visible),
         });
         self.styles.push(info);
@@ -236,8 +252,9 @@ impl Builder<'_> {
             Point::ZERO
         };
         let child_clip = if fragment.flags.scroll_container
-            || b.is_some_and(|b| b.style.clips_overflow() && matches!(fragment.kind, FragmentKind::Box))
-        {
+            || b.is_some_and(|b| {
+                b.style.clips_overflow() && matches!(fragment.kind, FragmentKind::Box)
+            }) {
             let padding = rect.deflate(&fragment.border);
             Some(clip.map_or(padding, |c| c.intersect(&padding)))
         } else {
@@ -246,13 +263,21 @@ impl Builder<'_> {
         for child in &fragment.children {
             let child_fixed = is_fixed;
             let child_origin = origin + child.offset - scroll_offset;
-            let child_index = self.flatten(&child.fragment, child_origin, Some(index), child_clip, child_fixed);
+            let child_index = self.flatten(
+                &child.fragment,
+                child_origin,
+                Some(index),
+                child_clip,
+                child_fixed,
+            );
             self.out[index].children.push(child_index);
         }
         index
     }
 
     /// Applies sticky offsets (CSS Position 3 §3.4) top-down.
+    #[allow(clippy::useless_let_if_seq)]
+    // Each inset refines the offset in turn, as the specification describes.
     fn apply_sticky(&mut self) {
         for index in 0..self.out.len() {
             let Some(info) = self.styles[index] else {
@@ -267,7 +292,12 @@ impl Builder<'_> {
             let style = &self.boxes.get(id).style;
             // The nearest scrollport.
             let mut ancestor = self.out[index].parent;
-            let mut view = Rect::new(self.scroll.viewport.x, self.scroll.viewport.y, self.viewport.width, self.viewport.height);
+            let mut view = Rect::new(
+                self.scroll.viewport.x,
+                self.scroll.viewport.y,
+                self.viewport.width,
+                self.viewport.height,
+            );
             while let Some(a) = ancestor {
                 if self.styles[a].is_some_and(|i| i.scroll_container) {
                     view = self.out[a].padding_rect();
@@ -286,23 +316,27 @@ impl Builder<'_> {
             if let Some(top) = inset.top
                 && rect.y < view.y + top
             {
-                dy = (view.y + top - rect.y).min((cb.bottom() - rect.bottom() - margin.bottom).max(0.0));
+                dy = (view.y + top - rect.y)
+                    .min((cb.bottom() - rect.bottom() - margin.bottom).max(0.0));
             }
             if let Some(bottom) = inset.bottom
                 && rect.bottom() > view.bottom() - bottom
             {
-                dy = (view.bottom() - bottom - rect.bottom()).max(-(rect.y - margin.top - cb.y).max(0.0));
+                dy = (view.bottom() - bottom - rect.bottom())
+                    .max(-(rect.y - margin.top - cb.y).max(0.0));
             }
             let mut dx = 0.0f32;
             if let Some(left) = inset.left
                 && rect.x < view.x + left
             {
-                dx = (view.x + left - rect.x).min((cb.right() - rect.right() - margin.right).max(0.0));
+                dx = (view.x + left - rect.x)
+                    .min((cb.right() - rect.right() - margin.right).max(0.0));
             }
             if let Some(right) = inset.right
                 && rect.right() > view.right() - right
             {
-                dx = (view.right() - right - rect.right()).max(-(rect.x - margin.left - cb.x).max(0.0));
+                dx = (view.right() - right - rect.right())
+                    .max(-(rect.x - margin.left - cb.x).max(0.0));
             }
             if dx != 0.0 || dy != 0.0 {
                 self.shift_subtree(index, Point::new(dx, dy));
@@ -326,10 +360,8 @@ impl Builder<'_> {
             return;
         }
         for index in 0..self.out.len() {
-            let is_top_fixed = self.out[index].fixed
-                && self.out[index]
-                    .parent
-                    .is_none_or(|p| !self.out[p].fixed);
+            let is_top_fixed =
+                self.out[index].fixed && self.out[index].parent.is_none_or(|p| !self.out[p].fixed);
             if is_top_fixed {
                 self.shift_subtree(index, delta);
             }
@@ -340,7 +372,12 @@ impl Builder<'_> {
 impl FragmentTree {
     /// Flattens a document fragment.
     #[must_use]
-    pub fn new(document: &Arc<Fragment>, boxes: &BoxTree, viewport: Viewport, scroll: &ScrollState) -> Self {
+    pub fn new(
+        document: &Arc<Fragment>,
+        boxes: &BoxTree,
+        viewport: Viewport,
+        scroll: &ScrollState,
+    ) -> Self {
         let viewport_size = Size::new(
             viewport.width.definite().unwrap_or(document.size.width),
             viewport.height.definite().unwrap_or(document.size.height),
@@ -461,7 +498,9 @@ impl FragmentTree {
                 let candidate = &self.fragments[a];
                 if candidate.fragment.node.is_some()
                     && matches!(candidate.fragment.kind, FragmentKind::Box)
-                    && (candidate.positioned || (candidate.table_part && !f.positioned) || candidate.parent == Some(0))
+                    && (candidate.positioned
+                        || (candidate.table_part && !f.positioned)
+                        || candidate.parent == Some(0))
                 {
                     parent = Some(a);
                     break;
@@ -469,14 +508,18 @@ impl FragmentTree {
                 ancestor = candidate.parent;
             }
         }
-        let (left, top, parent_node) = match parent {
-            Some(p) => {
+        let (left, top, parent_node) = parent.map_or(
+            (
+                rect.x + self.scroll.viewport.x,
+                rect.y + self.scroll.viewport.y,
+                None,
+            ),
+            |p| {
                 let pf = &self.fragments[p];
                 let origin = self.to_client(pf.padding_rect()).origin();
                 (rect.x - origin.x, rect.y - origin.y, pf.fragment.node)
-            }
-            None => (rect.x + self.scroll.viewport.x, rect.y + self.scroll.viewport.y, None),
-        };
+            },
+        );
         Some(OffsetMetrics {
             parent: parent_node,
             left,
@@ -528,7 +571,12 @@ impl FragmentTree {
         let client = self.client_metrics(node)?;
         let padding = f.fragment.padding_rect();
         let overflow = f.fragment.overflow;
-        let offset = self.scroll.containers.get(&node).copied().unwrap_or(Point::ZERO);
+        let offset = self
+            .scroll
+            .containers
+            .get(&node)
+            .copied()
+            .unwrap_or(Point::ZERO);
         Some(ScrollMetrics {
             left: offset.x,
             top: offset.y,
@@ -580,7 +628,13 @@ impl FragmentTree {
         let mut inlines = Vec::new();
         let mut positioned = Vec::new();
         for &child in &self.fragments[context.fragment].children {
-            self.classify(child, &mut blocks, &mut floats, &mut inlines, &mut positioned);
+            self.classify(
+                child,
+                &mut blocks,
+                &mut floats,
+                &mut inlines,
+                &mut positioned,
+            );
         }
         out.extend(blocks);
         for f in floats {
@@ -588,9 +642,15 @@ impl FragmentTree {
         }
         out.extend(inlines);
         // Positioned descendants and zero z-index contexts, in tree order.
-        let zero: Vec<&StackingContext> = context.children.iter().filter(|c| c.z_index == 0).collect();
-        let mut layered: Vec<(usize, Option<&StackingContext>)> = positioned.into_iter().map(|p| (p, None)).collect();
-        layered.extend(zero.into_iter().map(|c| (c.fragment, Some(c))));
+        let mut layered: Vec<(usize, Option<&StackingContext>)> =
+            positioned.into_iter().map(|p| (p, None)).collect();
+        layered.extend(
+            context
+                .children
+                .iter()
+                .filter(|c| c.z_index == 0)
+                .map(|c| (c.fragment, Some(c))),
+        );
         layered.sort_by_key(|(i, _)| *i);
         for (index, ctx) in layered {
             match ctx {
@@ -603,7 +663,14 @@ impl FragmentTree {
         }
     }
 
-    fn classify(&self, index: usize, blocks: &mut Vec<usize>, floats: &mut Vec<usize>, inlines: &mut Vec<usize>, positioned: &mut Vec<usize>) {
+    fn classify(
+        &self,
+        index: usize,
+        blocks: &mut Vec<usize>,
+        floats: &mut Vec<usize>,
+        inlines: &mut Vec<usize>,
+        positioned: &mut Vec<usize>,
+    ) {
         let info = self.styles[index];
         if info.is_some_and(|i| i.stacking.is_some()) {
             return;
@@ -617,7 +684,8 @@ impl FragmentTree {
             return;
         }
         let f = &self.fragments[index];
-        let is_block = matches!(f.fragment.kind, FragmentKind::Box) && info.is_some_and(|i| i.block_level);
+        let is_block =
+            matches!(f.fragment.kind, FragmentKind::Box) && info.is_some_and(|i| i.block_level);
         if is_block {
             blocks.push(index);
             for &child in &f.children {
@@ -631,7 +699,13 @@ impl FragmentTree {
         }
     }
 
-    fn classify_inline(&self, index: usize, floats: &mut Vec<usize>, inlines: &mut Vec<usize>, positioned: &mut Vec<usize>) {
+    fn classify_inline(
+        &self,
+        index: usize,
+        floats: &mut Vec<usize>,
+        inlines: &mut Vec<usize>,
+        positioned: &mut Vec<usize>,
+    ) {
         let info = self.styles[index];
         if info.is_some_and(|i| i.stacking.is_some()) {
             return;
@@ -668,7 +742,10 @@ impl FragmentTree {
     /// The topmost fragment at a point in viewport coordinates.
     #[must_use]
     pub fn hit_test(&self, point: Point) -> Option<Hit> {
-        let doc_point = Point::new(point.x + self.scroll.viewport.x, point.y + self.scroll.viewport.y);
+        let doc_point = Point::new(
+            point.x + self.scroll.viewport.x,
+            point.y + self.scroll.viewport.y,
+        );
         let order = self.paint_order();
         for &index in order.iter().rev() {
             let f = &self.fragments[index];
@@ -686,8 +763,16 @@ impl FragmentTree {
             let text_offset = match &f.fragment.kind {
                 FragmentKind::Text(text) => {
                     let len = text.source_range.end - text.source_range.start;
-                    let fraction = if f.rect.width > 0.0 { (local.x / f.rect.width).clamp(0.0, 1.0) } else { 0.0 };
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+                    let fraction = if f.rect.width > 0.0 {
+                        (local.x / f.rect.width).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        clippy::cast_precision_loss
+                    )]
                     // Text lengths are far below f32 precision limits for this estimate.
                     let offset = (fraction * len as f32).round() as usize;
                     Some(text.source_range.start + offset.min(len))

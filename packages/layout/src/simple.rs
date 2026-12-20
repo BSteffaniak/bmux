@@ -4,20 +4,28 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bmux_css::cascade::{ApplicableDeclaration, CascadeInputs, LayerPosition, cascade, cascade_rank};
+use bmux_css::cascade::{
+    ApplicableDeclaration, CascadeInputs, LayerPosition, cascade, cascade_rank,
+};
 use bmux_css::media::Device;
 use bmux_css::properties::{ComputedValues, PropertyDeclarationBlock};
 use bmux_css::stylesheet::Origin;
 
 use crate::input::{
-    ElementData, ElementKind, LayoutSource, NodeData, NodeKey, PseudoKind, ReplacedContent, TableSpans,
+    ElementData, ElementKind, LayoutSource, NodeData, NodeKey, PseudoKind, ReplacedContent,
+    TableSpans,
 };
 
 /// Computes the style of an element from CSS declarations (as in a `style` attribute),
 /// inheriting from `parent`.
 #[must_use]
 pub fn style_from_css(parent: Option<&ComputedValues>, css: &str) -> ComputedValues {
-    style_from_css_with(parent, css, &Device::with_viewport(800.0, 600.0), parent.is_none())
+    style_from_css_with(
+        parent,
+        css,
+        &Device::with_viewport(800.0, 600.0),
+        parent.is_none(),
+    )
 }
 
 /// Like [`style_from_css`] with an explicit device and root flag.
@@ -150,8 +158,19 @@ impl SimpleTree {
     }
 
     /// Adds a replaced element.
-    pub fn replaced(&mut self, parent: Option<NodeKey>, style: ComputedValues, content: ReplacedContent) -> NodeKey {
-        self.element_with(parent, style, ElementKind::Replaced(content), None, TableSpans::default())
+    pub fn replaced(
+        &mut self,
+        parent: Option<NodeKey>,
+        style: ComputedValues,
+        content: ReplacedContent,
+    ) -> NodeKey {
+        self.element_with(
+            parent,
+            style,
+            ElementKind::Replaced(content),
+            None,
+            TableSpans::default(),
+        )
     }
 
     /// Adds a text node.
@@ -193,7 +212,9 @@ impl SimpleTree {
     /// The children of a node.
     #[must_use]
     pub fn child_keys(&self, node: NodeKey) -> &[NodeKey] {
-        self.nodes.get(index(node)).map_or(&[], |n| n.children.as_slice())
+        self.nodes
+            .get(index(node))
+            .map_or(&[], |n| n.children.as_slice())
     }
 }
 

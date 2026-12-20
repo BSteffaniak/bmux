@@ -205,7 +205,12 @@ impl Rect {
     /// Translates by an offset.
     #[must_use]
     pub fn translate(&self, offset: Point) -> Self {
-        Self::new(self.x + offset.x, self.y + offset.y, self.width, self.height)
+        Self::new(
+            self.x + offset.x,
+            self.y + offset.y,
+            self.width,
+            self.height,
+        )
     }
 
     /// The smallest rectangle containing both.
@@ -448,7 +453,7 @@ impl From<Option<f32>> for AvailableSpace {
 
 /// Clamps `value` between optional bounds; the minimum wins over the maximum (CSS 2.1 §10.4).
 #[must_use]
-pub fn clamp_opt(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
+pub const fn clamp_opt(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
     let mut value = value;
     if let Some(max) = max {
         value = value.min(max);
@@ -461,7 +466,11 @@ pub fn clamp_opt(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
 
 /// Clamps an optional size.
 #[must_use]
-pub fn clamp_size(value: Size<Option<f32>>, min: Size<Option<f32>>, max: Size<Option<f32>>) -> Size<Option<f32>> {
+pub fn clamp_size(
+    value: Size<Option<f32>>,
+    min: Size<Option<f32>>,
+    max: Size<Option<f32>>,
+) -> Size<Option<f32>> {
     Size::new(
         value.width.map(|w| clamp_opt(w, min.width, max.width)),
         value.height.map(|h| clamp_opt(h, min.height, max.height)),
@@ -490,7 +499,13 @@ mod tests {
 
     #[test]
     fn available_space_shrinks() {
-        assert_eq!(AvailableSpace::Definite(10.0).shrink(4.0), AvailableSpace::Definite(6.0));
-        assert_eq!(AvailableSpace::MinContent.shrink(4.0), AvailableSpace::MinContent);
+        assert_eq!(
+            AvailableSpace::Definite(10.0).shrink(4.0),
+            AvailableSpace::Definite(6.0)
+        );
+        assert_eq!(
+            AvailableSpace::MinContent.shrink(4.0),
+            AvailableSpace::MinContent
+        );
     }
 }
