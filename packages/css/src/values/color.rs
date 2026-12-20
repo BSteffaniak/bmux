@@ -1278,7 +1278,7 @@ fn parse_color_mix(cursor: &mut Cursor<'_>) -> ParseResult<Color> {
         }
         cursor.expect_comma()?;
     }
-    let mut stop = |cursor: &mut Cursor<'_>| -> ParseResult<(Color, Option<f64>)> {
+    let stop = |cursor: &mut Cursor<'_>| -> ParseResult<(Color, Option<f64>)> {
         let mut percentage = cursor.try_parse(parse_percentage).ok();
         let color = Color::parse(cursor)?;
         if percentage.is_none() {

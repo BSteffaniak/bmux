@@ -109,6 +109,11 @@ impl<'i> Cursor<'i> {
         result
     }
 
+    /// Moves to the end of the input.
+    pub const fn skip_to_end(&mut self) {
+        self.pos = self.items.len();
+    }
+
     /// Skips whitespace.
     pub fn skip_whitespace(&mut self) {
         while self

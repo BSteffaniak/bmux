@@ -1,0 +1,557 @@
+//! Selector matching against a host tree.
+
+use super::bloom::BloomFilter;
+use super::parser::{
+    AttributeCase, AttributeOperator, AttributeSelector, Combinator, Compound, Direction,
+    ElementState, HTML_NAMESPACE, NamespaceConstraint, Nth, NthKind, PseudoClass,
+    RelativeSelector, Selector, SelectorList, SimpleSelector,
+};
+
+/// The document's quirks mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum QuirksMode {
+    /// Standards mode.
+    #[default]
+    NoQuirks,
+    /// Limited quirks mode.
+    LimitedQuirks,
+    /// Quirks mode: ids and classes match ASCII case-insensitively.
+    Quirks,
+}
+
+/// The host's element tree, as selector matching sees it.
+pub trait Element: Clone + PartialEq {
+    /// The parent element, or `None` at the root (or when the parent is not an element).
+    fn parent_element(&self) -> Option<Self>;
+
+    /// The previous sibling element.
+    fn prev_sibling_element(&self) -> Option<Self>;
+
+    /// The next sibling element.
+    fn next_sibling_element(&self) -> Option<Self>;
+
+    /// The first child element.
+    fn first_child_element(&self) -> Option<Self>;
+
+    /// The local name, as stored (lowercase for HTML elements).
+    fn local_name(&self) -> &str;
+
+    /// The namespace URL (`HTML_NAMESPACE` for HTML elements).
+    fn namespace(&self) -> &str;
+
+    /// The id attribute.
+    fn id(&self) -> Option<&str>;
+
+    /// Whether the element has `class` (ASCII case-insensitively when `case_sensitive` is
+    /// false).
+    fn has_class(&self, class: &str, case_sensitive: bool) -> bool;
+
+    /// Calls `f` for each class.
+    fn for_each_class(&self, f: &mut dyn FnMut(&str));
+
+    /// The value of an attribute. `namespace` is `None` for any namespace and `Some("")` for no
+    /// namespace. For HTML elements in HTML documents, `local_name` is lowercase.
+    fn attribute(&self, namespace: Option<&str>, local_name: &str) -> Option<&str>;
+
+    /// State flags for user-action, form and other dynamic pseudo-classes.
+    fn state(&self) -> ElementState;
+
+    /// Whether this is an HTML element in an HTML document (type and attribute names then
+    /// match ASCII case-insensitively).
+    fn is_html_element_in_html_document(&self) -> bool {
+        self.namespace() == HTML_NAMESPACE
+    }
+
+    /// Whether the element has no element children and no non-empty text (`:empty`).
+    fn is_empty(&self) -> bool;
+
+    /// Whether this is the document element (`:root`).
+    fn is_root(&self) -> bool {
+        self.parent_element().is_none()
+    }
+
+    /// Whether this is a link (`a` or `area` with `href`, for `:any-link`).
+    fn is_link(&self) -> bool {
+        self.is_html_element_in_html_document()
+            && matches!(self.local_name(), "a" | "area")
+            && self.attribute(Some(""), "href").is_some()
+    }
+
+    /// The element's language, inherited from ancestors' `lang` / `xml:lang`.
+    fn lang(&self) -> Option<String> {
+        let mut current = Some(self.clone());
+        while let Some(element) = current {
+            if let Some(lang) = element
+                .attribute(Some("http://www.w3.org/XML/1998/namespace"), "lang")
+                .or_else(|| element.attribute(Some(""), "lang"))
+            {
+                return Some(lang.to_string());
+            }
+            current = element.parent_element();
+        }
+        None
+    }
+
+    /// The element's directionality (`:dir()`), inherited from ancestors' `dir`.
+    fn direction(&self) -> Direction {
+        let mut current = Some(self.clone());
+        while let Some(element) = current {
+            if let Some(dir) = element.attribute(Some(""), "dir") {
+                if dir.eq_ignore_ascii_case("rtl") {
+                    return Direction::Rtl;
+                }
+                if dir.eq_ignore_ascii_case("ltr") {
+                    return Direction::Ltr;
+                }
+            }
+            current = element.parent_element();
+        }
+        Direction::Ltr
+    }
+}
+
+/// Options and caches for matching.
+#[derive(Debug)]
+pub struct MatchingContext<'a, E: Element> {
+    /// Ancestor identifiers of the element being matched, when the caller maintains them.
+    pub bloom: Option<&'a BloomFilter>,
+    /// The `:scope` element; the root when `None`.
+    pub scope: Option<E>,
+    /// The quirks mode.
+    pub quirks_mode: QuirksMode,
+    /// The anchor of the relative selector being matched (internal).
+    relative_anchor: Option<E>,
+}
+
+impl<'a, E: Element> MatchingContext<'a, E> {
+    /// A context with no bloom filter and no scope.
+    #[must_use]
+    pub const fn new(quirks_mode: QuirksMode) -> Self {
+        Self {
+            bloom: None,
+            scope: None,
+            quirks_mode,
+            relative_anchor: None,
+        }
+    }
+
+    /// A context using `bloom` for ancestor rejection.
+    #[must_use]
+    pub const fn with_bloom(quirks_mode: QuirksMode, bloom: &'a BloomFilter) -> Self {
+        Self {
+            bloom: Some(bloom),
+            scope: None,
+            quirks_mode,
+            relative_anchor: None,
+        }
+    }
+
+    fn nested(&self) -> MatchingContext<'_, E> {
+        MatchingContext {
+            bloom: None,
+            scope: self.scope.clone(),
+            quirks_mode: self.quirks_mode,
+            relative_anchor: self.relative_anchor.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchResult {
+    Matched,
+    NotMatchedAndRestartFromClosestLaterSibling,
+    NotMatchedAndRestartFromClosestDescendant,
+    NotMatchedGlobally,
+}
+
+/// Whether `selector` matches `element` (ignoring its pseudo-element, which the caller handles).
+pub fn matches_selector<E: Element>(
+    selector: &Selector,
+    element: &E,
+    context: &mut MatchingContext<'_, E>,
+) -> bool {
+    if context.quirks_mode != QuirksMode::Quirks
+        && let Some(bloom) = context.bloom
+        && !bloom.might_contain_all(&selector.ancestor_hashes)
+    {
+        return false;
+    }
+    match_complex(&selector.compounds, 0, element, context) == MatchResult::Matched
+}
+
+/// Whether any selector of `list` matches `element`.
+pub fn matches_selector_list<E: Element>(
+    list: &SelectorList,
+    element: &E,
+    context: &mut MatchingContext<'_, E>,
+) -> bool {
+    list.selectors()
+        .iter()
+        .any(|selector| matches_selector(selector, element, context))
+}
+
+fn match_complex<E: Element>(
+    compounds: &[Compound],
+    index: usize,
+    element: &E,
+    context: &mut MatchingContext<'_, E>,
+) -> MatchResult {
+    let compound = &compounds[index];
+    if !compound
+        .simple
+        .iter()
+        .all(|simple| match_simple(simple, element, context))
+    {
+        return MatchResult::NotMatchedAndRestartFromClosestLaterSibling;
+    }
+    let Some(combinator) = compound.combinator else {
+        return MatchResult::Matched;
+    };
+    let candidate_not_found = if combinator.is_sibling() {
+        MatchResult::NotMatchedAndRestartFromClosestDescendant
+    } else {
+        MatchResult::NotMatchedGlobally
+    };
+    let mut next = element.clone();
+    loop {
+        let candidate = match combinator {
+            Combinator::Child | Combinator::Descendant => next.parent_element(),
+            Combinator::NextSibling | Combinator::SubsequentSibling => next.prev_sibling_element(),
+        };
+        let Some(candidate) = candidate else {
+            return candidate_not_found;
+        };
+        let result = match_complex(compounds, index + 1, &candidate, context);
+        match (result, combinator) {
+            (MatchResult::Matched | MatchResult::NotMatchedGlobally, _)
+            | (_, Combinator::NextSibling) => return result,
+            (_, Combinator::Child) => {
+                return MatchResult::NotMatchedAndRestartFromClosestDescendant;
+            }
+            (
+                MatchResult::NotMatchedAndRestartFromClosestDescendant,
+                Combinator::SubsequentSibling,
+            ) => return result,
+            _ => {}
+        }
+        next = candidate;
+    }
+}
+
+fn namespace_matches<E: Element>(constraint: &NamespaceConstraint, element: &E) -> bool {
+    match constraint {
+        NamespaceConstraint::Any => true,
+        NamespaceConstraint::Exact(url) => element.namespace() == &**url,
+    }
+}
+
+fn match_simple<E: Element>(
+    simple: &SimpleSelector,
+    element: &E,
+    context: &mut MatchingContext<'_, E>,
+) -> bool {
+    match simple {
+        SimpleSelector::Universal(namespace) => namespace_matches(namespace, element),
+        SimpleSelector::Type {
+            name,
+            lower_name,
+            namespace,
+        } => {
+            let name_matches = if element.is_html_element_in_html_document() {
+                element.local_name() == &**lower_name
+            } else {
+                element.local_name() == &**name
+            };
+            name_matches && namespace_matches(namespace, element)
+        }
+        SimpleSelector::Id(id) => element.id().is_some_and(|own| {
+            if context.quirks_mode == QuirksMode::Quirks {
+                own.eq_ignore_ascii_case(id)
+            } else {
+                own == &**id
+            }
+        }),
+        SimpleSelector::Class(class) => {
+            element.has_class(class, context.quirks_mode != QuirksMode::Quirks)
+        }
+        SimpleSelector::Attribute(attribute) => match_attribute(attribute, element),
+        SimpleSelector::PseudoClass(pseudo) => match_pseudo_class(pseudo, element, context),
+        SimpleSelector::Nesting => match &context.scope {
+            Some(scope) => scope == element,
+            None => element.is_root(),
+        },
+        SimpleSelector::RelativeAnchor => context.relative_anchor.as_ref() == Some(element),
+    }
+}
+
+fn match_attribute<E: Element>(selector: &AttributeSelector, element: &E) -> bool {
+    let html = element.is_html_element_in_html_document();
+    let name = if html {
+        &selector.lower_name
+    } else {
+        &selector.name
+    };
+    let Some(value) = element.attribute(selector.namespace.as_deref(), name) else {
+        return false;
+    };
+    let Some((operator, expected)) = &selector.operation else {
+        return true;
+    };
+    let insensitive = match selector.case {
+        AttributeCase::Sensitive => false,
+        AttributeCase::AsciiInsensitive => true,
+        AttributeCase::HtmlDefault => html,
+    };
+    let eq = |a: &str, b: &str| {
+        if insensitive {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    let expected = &**expected;
+    match operator {
+        AttributeOperator::Equals => eq(value, expected),
+        AttributeOperator::Includes => {
+            !expected.is_empty()
+                && !expected.contains([' ', '\t', '\n', '\r', '\u{c}'])
+                && value
+                    .split([' ', '\t', '\n', '\r', '\u{c}'])
+                    .any(|word| eq(word, expected))
+        }
+        AttributeOperator::DashMatch => {
+            eq(value, expected)
+                || (value.len() > expected.len()
+                    && value.as_bytes()[expected.len()] == b'-'
+                    && value.is_char_boundary(expected.len())
+                    && eq(&value[..expected.len()], expected))
+        }
+        AttributeOperator::Prefix => {
+            !expected.is_empty()
+                && value.len() >= expected.len()
+                && value.is_char_boundary(expected.len())
+                && eq(&value[..expected.len()], expected)
+        }
+        AttributeOperator::Suffix => {
+            !expected.is_empty()
+                && value.len() >= expected.len()
+                && value.is_char_boundary(value.len() - expected.len())
+                && eq(&value[value.len() - expected.len()..], expected)
+        }
+        AttributeOperator::Substring => {
+            !expected.is_empty()
+                && if insensitive {
+                    value
+                        .to_ascii_lowercase()
+                        .contains(&expected.to_ascii_lowercase())
+                } else {
+                    value.contains(expected)
+                }
+        }
+    }
+}
+
+fn same_type<E: Element>(a: &E, b: &E) -> bool {
+    a.local_name() == b.local_name() && a.namespace() == b.namespace()
+}
+
+fn nth_index<E: Element>(
+    nth: &Nth,
+    element: &E,
+    context: &mut MatchingContext<'_, E>,
+) -> Option<i32> {
+    if let Some(of) = &nth.of {
+        let mut nested = context.nested();
+        if !matches_selector_list(of, element, &mut nested) {
+            return None;
+        }
+    }
+    let from_end = matches!(nth.kind, NthKind::LastChild | NthKind::LastOfType);
+    let of_type = matches!(nth.kind, NthKind::OfType | NthKind::LastOfType);
+    let mut index = 1i32;
+    let mut sibling = if from_end {
+        element.next_sibling_element()
+    } else {
+        element.prev_sibling_element()
+    };
+    while let Some(current) = sibling {
+        let counts = if of_type {
+            same_type(&current, element)
+        } else if let Some(of) = &nth.of {
+            let mut nested = context.nested();
+            matches_selector_list(of, &current, &mut nested)
+        } else {
+            true
+        };
+        if counts {
+            index = index.saturating_add(1);
+        }
+        sibling = if from_end {
+            current.next_sibling_element()
+        } else {
+            current.prev_sibling_element()
+        };
+    }
+    Some(index)
+}
+
+/// Whether a language matches a `:lang()` range (RFC 4647 extended filtering, simplified to
+/// prefix matching on subtag boundaries, with `*` wildcards).
+fn lang_matches(lang: &str, range: &str) -> bool {
+    if range == "*" {
+        return !lang.is_empty();
+    }
+    let range = range.strip_prefix("*-").unwrap_or(range);
+    if range.is_empty() {
+        return lang.is_empty();
+    }
+    let lang_lower = lang.to_ascii_lowercase();
+    let range_lower = range.to_ascii_lowercase();
+    lang_lower == range_lower
+        || (lang_lower.starts_with(&range_lower)
+            && lang_lower.as_bytes().get(range_lower.len()) == Some(&b'-'))
+}
+
+fn match_has<E: Element>(
+    relatives: &[RelativeSelector],
+    element: &E,
+    context: &MatchingContext<'_, E>,
+) -> bool {
+    relatives.iter().any(|relative| {
+        let mut nested = MatchingContext {
+            bloom: None,
+            scope: context.scope.clone(),
+            quirks_mode: context.quirks_mode,
+            relative_anchor: Some(element.clone()),
+        };
+        // Sibling-led relative selectors may still descend afterwards (for example
+        // `:has(+ a b)`), so the search domain follows the leading combinator and the rest of
+        // the selector.
+        let reaches_descendants = relative
+            .selector
+            .compounds
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|c| matches!(c.combinator, Some(Combinator::Child | Combinator::Descendant)))
+            || matches!(relative.leading, Combinator::Child | Combinator::Descendant);
+        match relative.leading {
+            Combinator::Child | Combinator::Descendant => {
+                let only_children = relative.leading == Combinator::Child
+                    && relative.selector.compounds.len() == 2;
+                any_descendant(element, only_children, &mut |candidate| {
+                    matches_selector(&relative.selector, candidate, &mut nested)
+                })
+            }
+            Combinator::NextSibling | Combinator::SubsequentSibling => {
+                let mut sibling = element.next_sibling_element();
+                while let Some(current) = sibling {
+                    if matches_selector(&relative.selector, &current, &mut nested) {
+                        return true;
+                    }
+                    if reaches_descendants
+                        && any_descendant(&current, false, &mut |candidate| {
+                            matches_selector(&relative.selector, candidate, &mut nested)
+                        })
+                    {
+                        return true;
+                    }
+                    if relative.leading == Combinator::NextSibling && !reaches_descendants {
+                        break;
+                    }
+                    sibling = current.next_sibling_element();
+                }
+                false
+            }
+        }
+    })
+}
+
+/// Walks the descendants of `root` in tree order (iteratively).
+fn any_descendant<E: Element>(root: &E, only_children: bool, f: &mut dyn FnMut(&E) -> bool) -> bool {
+    let mut current = root.first_child_element();
+    while let Some(element) = current {
+        if f(&element) {
+            return true;
+        }
+        if !only_children && let Some(child) = element.first_child_element() {
+            current = Some(child);
+            continue;
+        }
+        // Next sibling, or climb.
+        let mut climb = Some(element);
+        current = None;
+        while let Some(node) = climb {
+            if let Some(next) = node.next_sibling_element() {
+                current = Some(next);
+                break;
+            }
+            let parent = node.parent_element();
+            climb = match parent {
+                Some(parent) if &parent != root => Some(parent),
+                _ => None,
+            };
+        }
+    }
+    false
+}
+
+fn match_pseudo_class<E: Element>(
+    pseudo: &PseudoClass,
+    element: &E,
+    context: &mut MatchingContext<'_, E>,
+) -> bool {
+    match pseudo {
+        PseudoClass::Is(list) | PseudoClass::Where(list) => {
+            let mut nested = context.nested();
+            matches_selector_list(list, element, &mut nested)
+        }
+        PseudoClass::Not(list) => {
+            let mut nested = context.nested();
+            !matches_selector_list(list, element, &mut nested)
+        }
+        PseudoClass::Has(relatives) => match_has(relatives, element, context),
+        PseudoClass::Nth(nth) => nth_index(nth, element, context).is_some_and(|i| nth.matches_index(i)),
+        PseudoClass::OnlyChild => {
+            element.prev_sibling_element().is_none() && element.next_sibling_element().is_none()
+        }
+        PseudoClass::OnlyOfType => {
+            let mut sibling = element.prev_sibling_element();
+            while let Some(current) = sibling {
+                if same_type(&current, element) {
+                    return false;
+                }
+                sibling = current.prev_sibling_element();
+            }
+            let mut sibling = element.next_sibling_element();
+            while let Some(current) = sibling {
+                if same_type(&current, element) {
+                    return false;
+                }
+                sibling = current.next_sibling_element();
+            }
+            true
+        }
+        PseudoClass::Empty => element.is_empty(),
+        PseudoClass::Root => element.is_root(),
+        PseudoClass::Scope => match &context.scope {
+            Some(scope) => scope == element,
+            None => element.is_root(),
+        },
+        PseudoClass::Link => element.is_link() && !element.state().contains(ElementState::VISITED),
+        PseudoClass::AnyLink => element.is_link(),
+        PseudoClass::Lang(ranges) => {
+            let lang = element.lang().unwrap_or_default();
+            ranges.iter().any(|range| lang_matches(&lang, range))
+        }
+        PseudoClass::Dir(direction) => element.direction() == *direction,
+        PseudoClass::State(state) => {
+            if *state == ElementState::VISITED {
+                element.is_link() && element.state().contains(ElementState::VISITED)
+            } else {
+                element.state().contains(*state)
+            }
+        }
+        PseudoClass::Never => false,
+    }
+}

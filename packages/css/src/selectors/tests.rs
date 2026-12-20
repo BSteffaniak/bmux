@@ -1,0 +1,354 @@
+use super::*;
+use crate::test_tree::Tree;
+
+fn list(text: &str) -> SelectorList {
+    parse_selectors(text, &Namespaces::default()).unwrap_or_else(|e| panic!("{text}: {e}"))
+}
+
+fn invalid(text: &str) -> bool {
+    parse_selectors(text, &Namespaces::default()).is_err()
+}
+
+fn spec(text: &str) -> (u32, u32, u32) {
+    list(text).selectors()[0].specificity.parts()
+}
+
+fn matches(tree: &Tree, selector: &str, id: &str) -> bool {
+    let list = list(selector);
+    let element = tree.by_id(id);
+    let mut context = MatchingContext::new(QuirksMode::NoQuirks);
+    matches_selector_list(&list, &element, &mut context)
+}
+
+const DOC: &str = "html#html { body#body.main { \
+    div#a.x.y[lang=en] { p#p1.first p#p2[title=hello-world] span#s1 p#p3.last } \
+    div#b[dir=rtl] { ul#ul { li#l1 li#l2.odd li#l3 li#l4 li#l5 } em#empty } \
+    section#c { h1#h1 text!#t } \
+} }";
+
+#[test]
+fn parses_valid_selectors() {
+    for text in [
+        "*",
+        "div",
+        "div.a#b[c]",
+        "a > b + c ~ d e",
+        "[a=b i]",
+        "[a='b' s]",
+        "[a|=b]",
+        "[a~=b]",
+        "[a^=b]",
+        "[a$=b]",
+        "[a*=b]",
+        "[*|a]",
+        "[|a]",
+        ":is(a, b)",
+        ":where(.a, #b)",
+        ":not(a, .b > c)",
+        ":has(> a, + b, ~ c, d e)",
+        ":nth-child(2n+1 of .a, .b)",
+        ":nth-last-child(odd)",
+        ":nth-of-type(3)",
+        ":nth-last-of-type(-n+2)",
+        ":first-child:last-child:only-child:first-of-type:last-of-type:only-of-type",
+        ":empty:root:scope:defined:target",
+        ":link:visited:any-link:hover:active:focus:focus-within:focus-visible",
+        ":checked:disabled:enabled:required:optional:placeholder-shown",
+        ":lang(en, \"fr-CA\")",
+        ":dir(rtl)",
+        "::before",
+        "a::after",
+        "li::marker",
+        "input::placeholder",
+        "::selection",
+        "p:first-line",
+        "a:hover::before",
+        "::before:hover",
+        "::-webkit-scrollbar",
+        "& > a",
+    ] {
+        assert!(!invalid(text), "should parse: {text}");
+    }
+}
+
+#[test]
+fn rejects_invalid_selectors() {
+    for text in [
+        "",
+        "a,",
+        ",a",
+        "a >",
+        "> a",
+        "a > > b",
+        "#1a",
+        ".",
+        "[a=]",
+        "[a=b x]",
+        "[a b]",
+        ":unknown",
+        ":nth-child(foo)",
+        ":not()",
+        ":has()",
+        ":has(:has(a))",
+        ":has(::before)",
+        "::before a",
+        "::before.a",
+        "::unknown",
+        "ns|a",
+        "a:dir(up)",
+    ] {
+        assert!(invalid(text), "should fail: {text:?}");
+    }
+}
+
+#[test]
+fn forgiving_lists() {
+    // Invalid arguments are dropped from :is() and :where(), but not from :not().
+    assert!(!invalid(":is(:unknown, a)"));
+    assert!(!invalid(":where(:unknown)"));
+    assert!(invalid(":not(:unknown, a)"));
+}
+
+#[test]
+fn specificity() {
+    assert_eq!(spec("*"), (0, 0, 0));
+    assert_eq!(spec("li"), (0, 0, 1));
+    assert_eq!(spec("ul li"), (0, 0, 2));
+    assert_eq!(spec("ul ol+li"), (0, 0, 3));
+    assert_eq!(spec("h1 + *[rel=up]"), (0, 1, 1));
+    assert_eq!(spec("ul ol li.red"), (0, 1, 3));
+    assert_eq!(spec("li.red.level"), (0, 2, 1));
+    assert_eq!(spec("#x34y"), (1, 0, 0));
+    assert_eq!(spec("#s12:not(FOO)"), (1, 0, 1));
+    assert_eq!(spec(".foo :is(.bar, #baz)"), (1, 1, 0));
+    assert_eq!(spec(":where(#a, .b) c"), (0, 0, 1));
+    assert_eq!(spec(":has(> #a, .b)"), (1, 0, 0));
+    assert_eq!(spec(":nth-child(2n of #a, .b)"), (1, 1, 0));
+    assert_eq!(spec(":nth-child(2n)"), (0, 1, 0));
+    assert_eq!(spec("a::before"), (0, 0, 2));
+    assert_eq!(spec("p:first-line"), (0, 0, 2));
+}
+
+#[test]
+fn simple_matching() {
+    let tree = Tree::parse(DOC);
+    assert!(matches(&tree, "p", "p1"));
+    assert!(matches(&tree, "P", "p1"));
+    assert!(matches(&tree, "*", "p1"));
+    assert!(matches(&tree, "#p1", "p1"));
+    assert!(!matches(&tree, "#P1", "p1"));
+    assert!(matches(&tree, ".x.y", "a"));
+    assert!(!matches(&tree, ".x.z", "a"));
+    assert!(matches(&tree, "div.x#a[lang]", "a"));
+}
+
+#[test]
+fn attribute_matching() {
+    let tree = Tree::parse(DOC);
+    assert!(matches(&tree, "[title]", "p2"));
+    assert!(matches(&tree, "[title=hello-world]", "p2"));
+    assert!(matches(&tree, "[title|=hello]", "p2"));
+    assert!(!matches(&tree, "[title|=hell]", "p2"));
+    assert!(matches(&tree, "[title^=hel]", "p2"));
+    assert!(matches(&tree, "[title$=rld]", "p2"));
+    assert!(matches(&tree, "[title*=o-w]", "p2"));
+    assert!(!matches(&tree, "[title^='']", "p2"));
+    assert!(matches(&tree, "[class~=y]", "a"));
+    assert!(!matches(&tree, "[class~='x y']", "a"));
+    assert!(!matches(&tree, "[title=HELLO-WORLD]", "p2"));
+    assert!(matches(&tree, "[title=HELLO-WORLD i]", "p2"));
+    // `lang` and `dir` are case-insensitive HTML attributes by default.
+    assert!(matches(&tree, "[lang=EN]", "a"));
+    assert!(!matches(&tree, "[lang=EN s]", "a"));
+    assert!(matches(&tree, "[DIR=RTL]", "b"));
+}
+
+#[test]
+fn combinators() {
+    let tree = Tree::parse(DOC);
+    assert!(matches(&tree, "body p", "p1"));
+    assert!(matches(&tree, "html p", "p1"));
+    assert!(matches(&tree, "div > p", "p1"));
+    assert!(!matches(&tree, "body > p", "p1"));
+    assert!(matches(&tree, "#p1 + p", "p2"));
+    assert!(!matches(&tree, "#p1 + p", "p3"));
+    assert!(matches(&tree, "#p1 ~ p", "p3"));
+    assert!(matches(&tree, "p ~ span + p", "p3"));
+    assert!(matches(&tree, ".main > div ul > li", "l3"));
+    assert!(!matches(&tree, ".main > ul li", "l3"));
+    // Backtracking across descendant combinators.
+    assert!(matches(&tree, "div div li", "l1") == false);
+    assert!(matches(&tree, "body div li", "l1"));
+    assert!(matches(&tree, "div#b * li", "l1"));
+    assert!(matches(&tree, "#a ~ div > ul > li ~ li", "l5"));
+}
+
+#[test]
+fn structural_pseudo_classes() {
+    let tree = Tree::parse(DOC);
+    assert!(matches(&tree, "li:first-child", "l1"));
+    assert!(matches(&tree, "li:last-child", "l5"));
+    assert!(matches(&tree, "li:nth-child(2n+1)", "l3"));
+    assert!(!matches(&tree, "li:nth-child(2n+1)", "l2"));
+    assert!(matches(&tree, "li:nth-child(odd)", "l5"));
+    assert!(matches(&tree, "li:nth-child(even)", "l4"));
+    assert!(matches(&tree, "li:nth-child(-n+2)", "l2"));
+    assert!(!matches(&tree, "li:nth-child(-n+2)", "l3"));
+    assert!(matches(&tree, "li:nth-last-child(1)", "l5"));
+    assert!(matches(&tree, "li:nth-last-child(2)", "l4"));
+    assert!(matches(&tree, "p:nth-of-type(3)", "p3"));
+    assert!(matches(&tree, "p:last-of-type", "p3"));
+    assert!(matches(&tree, "span:only-of-type", "s1"));
+    assert!(!matches(&tree, "p:only-of-type", "p1"));
+    assert!(matches(&tree, "ul:only-child", "ul") == false);
+    assert!(matches(&tree, "li:nth-child(1 of .odd)", "l2"));
+    assert!(!matches(&tree, "li:nth-child(2 of .odd)", "l2"));
+    assert!(matches(&tree, "li:nth-last-child(1 of :not(.odd))", "l5"));
+    assert!(matches(&tree, ":root", "html"));
+    assert!(!matches(&tree, ":root", "body"));
+    assert!(matches(&tree, ":empty", "empty"));
+    assert!(!matches(&tree, ":empty", "t"));
+    assert!(!matches(&tree, ":empty", "ul"));
+    assert!(matches(&tree, ":scope", "html"));
+}
+
+#[test]
+fn logical_pseudo_classes() {
+    let tree = Tree::parse(DOC);
+    assert!(matches(&tree, ":is(.first, .last)", "p3"));
+    assert!(matches(&tree, ":where(div) > :is(p)", "p1"));
+    assert!(matches(&tree, "p:not(.first)", "p2"));
+    assert!(!matches(&tree, "p:not(.first, [title])", "p2"));
+    assert!(matches(&tree, ":not(div *) > p", "p1"));
+    assert!(!matches(&tree, ":not(body *) > p", "p1"));
+    assert!(matches(&tree, ":is(div *)", "l1"));
+    assert!(matches(&tree, "p:is(:unknown, .last)", "p3"));
+}
+
+#[test]
+fn has_pseudo_class() {
+    let tree = Tree::parse(DOC);
+    assert!(matches(&tree, "div:has(> p)", "a"));
+    assert!(!matches(&tree, "div:has(> li)", "b"));
+    assert!(matches(&tree, "div:has(li)", "b"));
+    assert!(matches(&tree, "div:has(ul > .odd)", "b"));
+    assert!(matches(&tree, "p:has(+ p)", "p1"));
+    assert!(!matches(&tree, "p:has(+ p)", "p2"));
+    assert!(matches(&tree, "p:has(~ .last)", "p1"));
+    assert!(matches(&tree, "div:has(+ div ul)", "a"));
+    assert!(!matches(&tree, "div:has(+ div p)", "a"));
+    assert!(matches(&tree, "body:has(#t)", "body"));
+    assert!(matches(&tree, ":has(> #l3) li", "l1"));
+}
+
+#[test]
+fn state_lang_and_dir() {
+    let mut tree = Tree::parse(DOC);
+    let index = tree.by_id("p1").index;
+    tree.nodes[index].state = ElementState::HOVER.union(ElementState::FOCUS);
+    assert!(matches(&tree, "p:hover:focus", "p1"));
+    assert!(!matches(&tree, "p:active", "p1"));
+    assert!(matches(&tree, "p:defined", "p2"));
+    assert!(matches(&tree, ":lang(en)", "p1"));
+    assert!(!matches(&tree, ":lang(fr)", "p1"));
+    assert!(matches(&tree, ":lang(\"*\")", "p1"));
+    assert!(matches(&tree, ":dir(rtl)", "l1"));
+    assert!(matches(&tree, ":dir(ltr)", "p1"));
+}
+
+#[test]
+fn links() {
+    let mut tree = Tree::new();
+    let root = tree.add(None, "html", &[]);
+    let a = tree.add(Some(root), "a", &[("href", "/x"), ("id", "a")]);
+    tree.add(Some(root), "a", &[("id", "anchor")]);
+    assert!(matches(&tree, ":link", "a"));
+    assert!(matches(&tree, ":any-link", "a"));
+    assert!(!matches(&tree, ":visited", "a"));
+    assert!(!matches(&tree, ":link", "anchor"));
+    tree.nodes[a].state = ElementState::VISITED;
+    assert!(matches(&tree, ":visited", "a"));
+    assert!(!matches(&tree, ":link", "a"));
+}
+
+#[test]
+fn namespaces() {
+    let mut namespaces = Namespaces::default();
+    namespaces
+        .prefixes
+        .insert("h".into(), HTML_NAMESPACE.into());
+    namespaces.prefixes.insert("svg".into(), SVG_NAMESPACE.into());
+    let tree = Tree::parse(DOC);
+    let element = tree.by_id("p1");
+    let mut context = MatchingContext::new(QuirksMode::NoQuirks);
+    for (text, expected) in [("h|p", true), ("svg|p", false), ("*|p", true), ("|p", false), ("h|*", true)] {
+        let list = parse_selectors(text, &namespaces).unwrap();
+        assert_eq!(matches_selector_list(&list, &element, &mut context), expected, "{text}");
+    }
+    namespaces.default = Some(SVG_NAMESPACE.into());
+    let list = parse_selectors("p", &namespaces).unwrap();
+    assert!(!matches_selector_list(&list, &element, &mut context));
+}
+
+#[test]
+fn quirks_mode_classes() {
+    let tree = Tree::parse(DOC);
+    let element = tree.by_id("a");
+    let list = list(".X#A");
+    let mut context = MatchingContext::new(QuirksMode::Quirks);
+    assert!(matches_selector_list(&list, &element, &mut context));
+    let mut context = MatchingContext::new(QuirksMode::NoQuirks);
+    assert!(!matches_selector_list(&list, &element, &mut context));
+}
+
+#[test]
+fn bloom_filter_rejects_missing_ancestors() {
+    let tree = Tree::parse(DOC);
+    let element = tree.by_id("l1");
+    let mut bloom = BloomFilter::new();
+    // Ancestors of l1: ul, div#b, body.main, html.
+    for (name, id, classes) in [
+        ("html", Some("html"), vec![]),
+        ("body", Some("body"), vec!["main"]),
+        ("div", Some("b"), vec![]),
+        ("ul", Some("ul"), vec![]),
+    ] {
+        bloom.insert_hash(bloom::type_hash(name));
+        if let Some(id) = id {
+            bloom.insert_hash(bloom::id_hash(id));
+        }
+        for class in classes {
+            bloom.insert_hash(bloom::class_hash(class));
+        }
+    }
+    let check = |bloom: &BloomFilter, text: &str| {
+        let list = list(text);
+        let mut context = MatchingContext::with_bloom(QuirksMode::NoQuirks, bloom);
+        matches_selector_list(&list, &element, &mut context)
+    };
+    assert!(check(&bloom, ".main #b li"));
+    assert!(!check(&bloom, "section li"));
+    assert!(!check(&bloom, ".missing li"));
+    // Sibling compounds are not ancestors, so they are not in the hash list.
+    assert!(check(&bloom, "#a ~ div > ul > li"));
+    bloom.remove_hash(bloom::id_hash("b"));
+    assert!(!check(&bloom, "#b li"));
+}
+
+#[test]
+fn nesting_resolution() {
+    let parent = list(".card, #main");
+    let nested = list("& > .title");
+    let resolved = nested.selectors()[0].resolve_nesting(Some(&parent));
+    assert_eq!(resolved.specificity.parts(), (1, 1, 0));
+    let tree = Tree::parse("div.card { span.title#t }");
+    let mut context = MatchingContext::new(QuirksMode::NoQuirks);
+    assert!(matches_selector(&resolved, &tree.by_id("t"), &mut context));
+}
+
+#[test]
+fn hostile_nesting_is_bounded() {
+    let text = format!("{}a{}", ":is(".repeat(300), ")".repeat(300));
+    // Deep nesting either parses within the component value limit or fails cleanly.
+    let _ = parse_selectors(&text, &Namespaces::default());
+}
