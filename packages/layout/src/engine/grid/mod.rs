@@ -1335,7 +1335,7 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
     fragment.flags.scroll_container = style.is_scroll_container();
 
     // Absolutely positioned children: the grid area (or padding box) is the containing block.
-    let padding_box = fragment.padding_rect();
+    let padding_box = positioned::scrollport_rect(e, id, &fragment);
     let col_count = columns.len() / 2;
     let row_count = rows.len() / 2;
     // Logical line edges: a line as a start edge is the start of the following track, as an

@@ -173,6 +173,8 @@ impl LayoutBox {
                     || self.style.css().reset.contain.0 != 0
                     || self.style.css().reset.column_count.is_some()
                     || self.style.css().reset.column_width.is_some()
+                    || self.style.css().reset.align_content.keyword
+                        != bmux_css::properties::values::AlignKeyword::Normal
             }
             BoxKind::Inline | BoxKind::Text(_) | BoxKind::LineBreak => false,
             _ => true,

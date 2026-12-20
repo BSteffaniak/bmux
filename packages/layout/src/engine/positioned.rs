@@ -26,6 +26,22 @@ pub fn is_containing_block_for(e: &Engine<'_>, cb: BoxId, abs: BoxId) -> bool {
     }
 }
 
+/// The padding box of `cb` less its scrollbar gutters (the containing block of its
+/// absolutely positioned descendants).
+pub fn scrollport_rect(e: &Engine<'_>, cb: BoxId, fragment: &Fragment) -> Rect {
+    let style = &e.tree.get(cb).style;
+    let gutter = style.scrollbar_gutter(e.config.scrollbar_width);
+    let padding = fragment.padding_rect();
+    let width = (padding.width - gutter.width).max(0.0);
+    let height = (padding.height - gutter.height).max(0.0);
+    let x = if style.is_rtl() {
+        padding.x + (padding.width - width)
+    } else {
+        padding.x
+    };
+    Rect::new(x, padding.y, width, height)
+}
+
 /// Lays out hoisted boxes whose containing block is `cb` (adding them to `fragment`), and
 /// returns the rest.
 pub fn layout_hoisted(
@@ -37,7 +53,7 @@ pub fn layout_hoisted(
     let mut remaining = Vec::new();
     let mut queue = hoisted;
     queue.reverse();
-    let cb_rect = fragment.padding_rect();
+    let cb_rect = scrollport_rect(e, cb, fragment);
     while let Some(h) = queue.pop() {
         if is_containing_block_for(e, cb, h.id) {
             let (offset, child, nested) = layout_absolute(e, &h, cb_rect);

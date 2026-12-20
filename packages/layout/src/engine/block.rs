@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use bmux_css::properties::keywords::Clear;
-use bmux_css::properties::values::Size as CssSize;
+use bmux_css::properties::keywords::{Clear, TextAlign};
+use bmux_css::properties::values::{AlignKeyword, Size as CssSize};
 
 use super::float::{FloatContext, Side};
 use super::inline;
@@ -121,6 +121,18 @@ pub struct FlowOut {
 }
 
 impl FlowOut {
+    /// Moves all content down by `dy`.
+    fn shift_y(&mut self, dy: f32) {
+        for (point, _) in &mut self.children {
+            point.y += dy;
+        }
+        for h in &mut self.hoisted {
+            h.static_pos.y += dy;
+        }
+        self.first_baseline = self.first_baseline.map(|b| b + dy);
+        self.last_baseline = self.last_baseline.map(|b| b + dy);
+    }
+
     fn add_baselines(&mut self, origin_y: f32, first: Option<f32>, last: Option<f32>) {
         if self.first_baseline.is_none() {
             self.first_baseline = first.map(|b| origin_y + b);
@@ -157,7 +169,70 @@ impl FlowOut {
     }
 }
 
-/// Used width and horizontal margins of an in-flow block-level box (CSS 2.1 §10.3.3).
+/// `justify-self` of a block-level box in a block container (CSS Box Alignment 3 §6.1),
+/// resolved against the parent's `justify-items`; `None` for `normal` / `stretch`.
+fn block_justify(tree: &crate::boxtree::BoxTree, id: BoxId) -> Option<(AlignKeyword, bool)> {
+    let b = tree.get(id);
+    let parent = b.parent.map(|p| &tree.get(p).style);
+    let own = b.style.reset.justify_self;
+    let chosen = if own.keyword == AlignKeyword::Auto {
+        parent.map_or(own, |p| p.reset.justify_items)
+    } else {
+        own
+    };
+    let parent_rtl = parent.map_or_else(|| b.style.is_rtl(), StyleExt::is_rtl);
+    let flip = b.style.is_rtl() != parent_rtl;
+    // Fractions are resolved later; map to start / end / center here.
+    let keyword = match chosen.keyword {
+        AlignKeyword::Auto
+        | AlignKeyword::Normal
+        | AlignKeyword::Stretch
+        | AlignKeyword::Legacy
+        | AlignKeyword::Baseline
+        | AlignKeyword::LastBaseline
+        | AlignKeyword::SpaceBetween
+        | AlignKeyword::SpaceAround
+        | AlignKeyword::SpaceEvenly => return None,
+        AlignKeyword::Center | AlignKeyword::AnchorCenter => AlignKeyword::Center,
+        AlignKeyword::End | AlignKeyword::FlexEnd => AlignKeyword::End,
+        AlignKeyword::SelfStart => {
+            if flip {
+                AlignKeyword::End
+            } else {
+                AlignKeyword::Start
+            }
+        }
+        AlignKeyword::SelfEnd => {
+            if flip {
+                AlignKeyword::Start
+            } else {
+                AlignKeyword::End
+            }
+        }
+        AlignKeyword::Left => {
+            if parent_rtl {
+                AlignKeyword::End
+            } else {
+                AlignKeyword::Start
+            }
+        }
+        AlignKeyword::Right => {
+            if parent_rtl {
+                AlignKeyword::Start
+            } else {
+                AlignKeyword::End
+            }
+        }
+        AlignKeyword::Start | AlignKeyword::FlexStart => AlignKeyword::Start,
+    };
+    Some((keyword, chosen.safe))
+}
+
+/// Used width and horizontal margins of an in-flow block-level box (CSS 2.1 §10.3.3, with
+/// `justify-self` from CSS Box Alignment 3 and the legacy `-webkit-` `text-align` values).
+/// Alignment offsets are folded into the returned margins.
+#[allow(clippy::too_many_lines)]
+// The CSS 2.1 width cases and the alignment cases share the margin state.
 pub fn resolve_flow_width(
     e: &mut Engine<'_>,
     id: BoxId,
@@ -181,9 +256,13 @@ pub fn resolve_flow_width(
     let own = e.own_sizes(id, &input);
     let ml0 = margin.left.unwrap_or(0.0);
     let mr0 = margin.right.unwrap_or(0.0);
+    let justify = block_justify(tree, id);
     let (width, auto_width) = match own.preferred.width {
         Some(width) => (width, false),
-        None if stretch && !matches!(style.reset.width, CssSize::FitContent(_)) => {
+        None if stretch
+            && justify.is_none()
+            && !matches!(style.reset.width, CssSize::FitContent(_)) =>
+        {
             (available - ml0 - mr0, true)
         }
         None => (e.resolve_inline_size(id, &input, &own), false),
@@ -191,14 +270,32 @@ pub fn resolve_flow_width(
     let clamped = clamp_opt(width, own.min.width, own.max.width).max(pb);
     let auto_width = auto_width && (clamped - width).abs() < EPSILON;
     let width = clamped;
-    if auto_width {
-        return (width, ml0, mr0);
-    }
     let rtl = tree
         .get(id)
         .parent
         .map_or_else(|| style.is_rtl(), |p| tree.get(p).style.is_rtl());
+    if auto_width {
+        return (width, ml0, mr0);
+    }
     let free = available - width;
+    if let Some((keyword, safe)) = justify
+        && margin.left.is_some()
+        && margin.right.is_some()
+    {
+        let space = free - ml0 - mr0;
+        let keyword = if safe && space < 0.0 {
+            AlignKeyword::Start
+        } else {
+            keyword
+        };
+        let offset = match keyword {
+            AlignKeyword::Center => space / 2.0,
+            AlignKeyword::End if !rtl => space,
+            AlignKeyword::Start if rtl => space,
+            _ => 0.0,
+        };
+        return (width, ml0 + offset, free - ml0 - offset);
+    }
     let (ml, mr) = match (margin.left, margin.right) {
         (None, None) => {
             if free >= 0.0 {
@@ -226,11 +323,30 @@ pub fn resolve_flow_width(
             }
         }
         (Some(l), Some(r)) => {
-            if rtl {
-                (free - r, r)
+            // Legacy `-webkit-` alignment from the parent's `text-align`.
+            let legacy = tree
+                .get(id)
+                .parent
+                .map(|p| tree.get(p).style.inherited.text_align);
+            let space = (free - l - r).max(0.0);
+            let fraction = match legacy {
+                Some(TextAlign::WebkitCenter) => 0.5,
+                Some(TextAlign::WebkitRight) => 1.0,
+                Some(TextAlign::WebkitLeft) => 0.0,
+                _ => {
+                    if rtl {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+            };
+            let ml = if rtl && space <= 0.0 {
+                free - r
             } else {
-                (l, free - l)
-            }
+                space.mul_add(fraction, l)
+            };
+            (ml, free - ml)
         }
     };
     (width, ml, mr)
@@ -729,14 +845,12 @@ pub fn layout_independent_block(e: &mut Engine<'_>, id: BoxId, input: Input) -> 
     let border = style.border();
     let pb = padding + border;
     let gutter = style.scrollbar_gutter(e.config.scrollbar_width);
-    let width = e
-        .resolve_inline_size(id, &input, &own)
-        .max(pb.horizontal() + gutter.width);
+    let width = e.resolve_inline_size(id, &input, &own).max(pb.horizontal());
     let content_w = (width - pb.horizontal() - gutter.width).max(0.0);
     let fixed_h = own
         .preferred
         .height
-        .map(|h| clamp_opt(h, own.min.height, own.max.height).max(pb.vertical() + gutter.height));
+        .map(|h| clamp_opt(h, own.min.height, own.max.height).max(pb.vertical()));
     // A known but indefinite height (a flex item sized from an indefinite basis) is not a
     // percentage basis for the children.
     let content_cb_h = fixed_h
@@ -762,10 +876,22 @@ pub fn layout_independent_block(e: &mut Engine<'_>, id: BoxId, input: Input) -> 
             own.min.height,
             own.max.height,
         )
-        .max(pb.vertical() + gutter.height)
+        .max(pb.vertical())
     });
+    // `align-content` on a block container shifts its content as one group (CSS Box
+    // Alignment 3 §5.1).
+    let content_align = style.reset.align_content;
+    if content_align.keyword != AlignKeyword::Normal {
+        let free = height - pb.vertical() - gutter.height - end;
+        let offset = block_content_offset(content_align.keyword, content_align.safe, free);
+        if offset != 0.0 {
+            inner.shift_y(offset);
+        }
+    }
     let size = Size::new(width, height);
-    let origin = Point::new(-pb.left, -pb.top);
+    // In rtl the vertical scrollbar sits on the left.
+    let scrollbar_left = if style.is_rtl() { gutter.width } else { 0.0 };
+    let origin = Point::new(-pb.left - scrollbar_left, -pb.top);
     let (children, hoisted, first, last) = inner.into_children(origin);
     // Inline-blocks that clip use their bottom margin edge as the baseline; that is applied
     // by the inline layout, which knows the margin.
@@ -796,6 +922,24 @@ pub fn layout_independent_block(e: &mut Engine<'_>, id: BoxId, input: Input) -> 
         last_baseline: last,
         fragment: Some(Arc::new(fragment)),
         hoisted: remaining,
+    }
+}
+
+/// The offset of a block container.s content for `align-content` with `free` space.
+fn block_content_offset(keyword: AlignKeyword, safe: bool, free: f32) -> f32 {
+    let (keyword, safe) = match keyword {
+        AlignKeyword::Stretch => (AlignKeyword::Start, safe),
+        AlignKeyword::SpaceBetween => (AlignKeyword::Start, true),
+        AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => (AlignKeyword::Center, true),
+        other => (other, safe),
+    };
+    if free <= 0.0 && safe {
+        return 0.0;
+    }
+    match keyword {
+        AlignKeyword::End | AlignKeyword::FlexEnd => free,
+        AlignKeyword::Center | AlignKeyword::AnchorCenter => free / 2.0,
+        _ => 0.0,
     }
 }
 
