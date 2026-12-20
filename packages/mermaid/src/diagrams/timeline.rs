@@ -4,15 +4,18 @@
 //! periods, and the period's events stacked below. Sections band their periods together and
 //! share a colour.
 
+#[cfg(feature = "layout")]
 use crate::config::Config;
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
+use crate::model::{LineKind, Marker, NodeShape, Role};
 use crate::parse_util::{after_keyword_line, lines_from};
-use crate::scene::{
-    Anchor, EdgeItem, Item, LineItem, LineKind, Marker, NodeItem, NodeShape, Point, Rect, Role,
-    Scene, TextItem,
-};
+#[cfg(feature = "layout")]
+use crate::scene::{Anchor, EdgeItem, Item, LineItem, NodeItem, Point, Rect, Scene, TextItem};
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
 use crate::text::{Label, decode_entities, parse_label, sanitize};
 
@@ -128,6 +131,7 @@ fn keyword<'a>(line: &'a str, word: &str) -> Option<&'a str> {
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
+#[cfg(feature = "layout")]
 /// Wrap a label's lines so none is wider than `max` (measured with `metrics`).
 fn wrap(label: &Label, max: f64, metrics: &Metrics<'_>) -> Label {
     let mut out = Label::default();
@@ -151,6 +155,7 @@ fn wrap(label: &Label, max: f64, metrics: &Metrics<'_>) -> Label {
     out
 }
 
+#[cfg(feature = "layout")]
 /// One period of a `timeline TD`: its box, its events (label, width, height) and row height.
 struct Row {
     period: Label,
@@ -160,6 +165,7 @@ struct Row {
     height: f64,
 }
 
+#[cfg(feature = "layout")]
 /// `timeline TD`: periods top to bottom along a downward axis, each period's events in a row
 /// to the right of it, and sections as bands on the left spanning their periods.
 #[allow(clippy::too_many_lines)] // Columns left to right, then rows.
@@ -363,6 +369,7 @@ fn layout_vertical(timeline: &Timeline, metrics: &Metrics<'_>) -> Scene {
     scene
 }
 
+#[cfg(feature = "layout")]
 struct Column {
     period: Label,
     events: Vec<Label>,
@@ -370,6 +377,7 @@ struct Column {
     width: f64,
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a timeline.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Rows top to bottom.
@@ -594,6 +602,7 @@ mod tests {
         assert!(parse(&preprocess("timeline sideways\n 2001 : x").unwrap()).is_err());
     }
 
+    #[cfg(feature = "layout")]
     #[test]
     fn columns_do_not_overlap() {
         let t = parse(&preprocess("timeline\n  2002 : LinkedIn\n  2004 : Facebook\n").unwrap())

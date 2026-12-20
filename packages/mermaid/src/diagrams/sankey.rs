@@ -8,21 +8,30 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "layout")]
 use super::pie::format_number;
+#[cfg(feature = "layout")]
 use crate::config::{Config, ConfigValue};
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
 use crate::layout::graph::{Endpoint, GraphEdge, GraphNode, GraphSpec, layout_graph};
-use crate::layout::sugiyama::Direction;
+#[cfg(feature = "layout")]
+use crate::model::Direction;
+#[cfg(feature = "layout")]
+use crate::model::{LineKind, Marker, NodeShape, Role};
 use crate::parse_util::lines_from;
+#[cfg(feature = "layout")]
 use crate::render::theme::Theme;
-use crate::scene::{
-    Anchor, Item, LineKind, Marker, NodeShape, Point, PolygonItem, Rect, RectItem, Role, Scene,
-    TextItem,
-};
+#[cfg(feature = "layout")]
+use crate::scene::{Anchor, Item, Point, PolygonItem, Rect, RectItem, Scene, TextItem};
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
-use crate::text::{Label, sanitize};
+#[cfg(feature = "layout")]
+use crate::text::Label;
+use crate::text::sanitize;
 
 /// One flow between two nodes.
 #[derive(Debug, Clone, PartialEq)]
@@ -244,6 +253,7 @@ pub const fn element_count(sankey: &Sankey) -> usize {
     sankey.nodes.len() + sankey.links.len()
 }
 
+#[cfg(feature = "layout")]
 /// `sankey.nodeAlignment`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Alignment {
@@ -253,6 +263,7 @@ enum Alignment {
     Right,
 }
 
+#[cfg(feature = "layout")]
 /// `sankey.linkColor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LinkColor {
@@ -262,6 +273,7 @@ enum LinkColor {
     Fixed(String),
 }
 
+#[cfg(feature = "layout")]
 struct Options {
     width: f64,
     height: f64,
@@ -272,6 +284,7 @@ struct Options {
     link_color: LinkColor,
 }
 
+#[cfg(feature = "layout")]
 fn options(config: &Config) -> Options {
     let section = config.raw.get("sankey");
     let get = |key: &str| section.and_then(|s| s.get(key));
@@ -305,10 +318,12 @@ fn options(config: &Config) -> Options {
     }
 }
 
+#[cfg(feature = "layout")]
 fn series(index: usize) -> u8 {
     u8::try_from(index % 12).unwrap_or(0)
 }
 
+#[cfg(feature = "layout")]
 /// Column of every node, following d3-sankey's alignments.
 fn columns(sankey: &Sankey, alignment: Alignment) -> (Vec<usize>, usize) {
     let n = sankey.nodes.len();
@@ -365,6 +380,7 @@ fn columns(sankey: &Sankey, alignment: Alignment) -> (Vec<usize>, usize) {
     (column, last)
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a sankey diagram.
 #[must_use]
 pub fn layout(sankey: &Sankey, config: &Config, metrics: &Metrics<'_>) -> Scene {
@@ -376,6 +392,7 @@ pub fn layout(sankey: &Sankey, config: &Config, metrics: &Metrics<'_>) -> Scene 
     }
 }
 
+#[cfg(feature = "layout")]
 fn value_text(options: &Options, value: f64) -> String {
     format!(
         "{}{}{}",
@@ -385,6 +402,7 @@ fn value_text(options: &Options, value: f64) -> String {
     )
 }
 
+#[cfg(feature = "layout")]
 /// Sample a cubic Bézier from `a` to `b` with horizontal tangents.
 fn band_edge(a: Point, b: Point, steps: usize) -> Vec<Point> {
     let mid = f64::midpoint(a.x, b.x);
@@ -402,6 +420,7 @@ fn band_edge(a: Point, b: Point, steps: usize) -> Vec<Point> {
         .collect()
 }
 
+#[cfg(feature = "layout")]
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss)] // Columns, relaxation, bands, labels.
 fn layout_pixels(
     sankey: &Sankey,
@@ -629,6 +648,7 @@ fn layout_pixels(
     scene
 }
 
+#[cfg(feature = "layout")]
 /// Cells: the flow as a left-to-right layered graph whose edges are labelled with values.
 fn layout_cells(sankey: &Sankey, options: &Options, metrics: &Metrics<'_>) -> Scene {
     let max = sankey.links.iter().map(|l| l.value).fold(0.0, f64::max);
@@ -711,6 +731,7 @@ mod tests {
         assert!(cycle.message.contains("circular"));
     }
 
+    #[cfg(feature = "layout")]
     #[test]
     fn columns_follow_alignment() {
         let s = sankey("sankey-beta\nA,B,1\nB,C,1\nA,D,1").unwrap();

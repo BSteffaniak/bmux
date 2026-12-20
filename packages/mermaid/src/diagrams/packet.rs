@@ -4,16 +4,22 @@
 //! relative `+8: "Length"`). The layout wraps the fields into rows of `packet.bitsPerRow` bits
 //! (32 by default), splitting a field that crosses a row boundary into one block per row.
 
+#[cfg(feature = "layout")]
 use super::gantt::{text_item, truncate};
+#[cfg(feature = "layout")]
 use crate::config::{Config, ConfigValue};
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
+use crate::model::{NodeShape, Role};
 use crate::parse_util::lines_from;
-use crate::scene::{
-    Anchor, Item, NodeItem, NodeShape, Point, Rect, RectItem, Role, Scene, TextItem, Units,
-};
+#[cfg(feature = "layout")]
+use crate::scene::{Anchor, Item, NodeItem, Point, Rect, RectItem, Scene, TextItem, Units};
 use crate::source::Preprocessed;
-use crate::text::{Label, decode_entities, sanitize, str_cells};
+#[cfg(feature = "layout")]
+use crate::text::{Label, str_cells};
+use crate::text::{decode_entities, sanitize};
 
 /// One bit field.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +162,7 @@ pub fn element_count(packet: &Packet) -> usize {
     packet.fields.len() + usize::try_from(packet.total_bits() / 8).unwrap_or(usize::MAX)
 }
 
+#[cfg(feature = "layout")]
 struct Options {
     bits_per_row: u32,
     row_height: f64,
@@ -165,6 +172,7 @@ struct Options {
     show_bits: bool,
 }
 
+#[cfg(feature = "layout")]
 fn options(config: &Config) -> Options {
     let section = config.raw.get("packet");
     let number = |key: &str| {
@@ -186,6 +194,7 @@ fn options(config: &Config) -> Options {
     }
 }
 
+#[cfg(feature = "layout")]
 /// One block: a field's part within one row (row, first bit, last bit, field index).
 fn blocks(packet: &Packet, bits_per_row: u32) -> Vec<(u32, u32, u32, usize)> {
     let mut out = Vec::new();
@@ -202,6 +211,7 @@ fn blocks(packet: &Packet, bits_per_row: u32) -> Vec<(u32, u32, u32, usize)> {
     out
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a packet diagram.
 #[must_use]
 pub fn layout(packet: &Packet, config: &Config, metrics: &Metrics<'_>) -> Scene {
@@ -213,6 +223,7 @@ pub fn layout(packet: &Packet, config: &Config, metrics: &Metrics<'_>) -> Scene 
     }
 }
 
+#[cfg(feature = "layout")]
 #[allow(clippy::cast_precision_loss)] // Bit and row counts are small.
 fn layout_pixels(packet: &Packet, options: &Options, metrics: &Metrics<'_>) -> Scene {
     let pad = metrics.diagram_pad.max(8.0);
@@ -292,6 +303,7 @@ fn layout_pixels(packet: &Packet, options: &Options, metrics: &Metrics<'_>) -> S
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )] // Small cell counts.
+#[cfg(feature = "layout")]
 fn layout_cells(packet: &Packet, options: &Options) -> Scene {
     // Two columns per bit, so adjacent blocks share their border column.
     let cols_per_bit = 2.0;
@@ -419,6 +431,7 @@ mod tests {
         assert!(packet("packet-beta\n+0: \"Empty\"").is_err());
     }
 
+    #[cfg(feature = "layout")]
     #[test]
     fn splits_fields_across_rows() {
         let p = packet("packet-beta\n0-15: \"A\"\n16-47: \"B\"").unwrap();

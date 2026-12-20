@@ -4,15 +4,26 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "layout")]
 use crate::config::Config;
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
 use crate::layout::graph::{Endpoint, GraphCluster, GraphEdge, GraphNode, GraphSpec, layout_graph};
+#[cfg(feature = "layout")]
+use crate::model::NodeShape;
+#[cfg(feature = "layout")]
+use crate::model::{Marker, Role};
 use crate::parse_util::{after_keyword_line, lines_from};
-use crate::scene::{Anchor, Item, Marker, NodeShape, Point, Role, Scene, TextItem};
+#[cfg(feature = "layout")]
+use crate::scene::{Anchor, Item, Point, Scene, TextItem};
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
-use crate::text::{Label, TextRun, decode_entities, parse_label, sanitize, wrap_words};
+#[cfg(feature = "layout")]
+use crate::text::{Label, TextRun, parse_label, wrap_words};
+use crate::text::{decode_entities, sanitize};
 
 /// Which C4 diagram.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -642,6 +653,7 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<C4Diagram> {
     Ok(diagram)
 }
 
+#[cfg(feature = "layout")]
 fn run(text: &str, bold: bool, italic: bool) -> Vec<TextRun> {
     vec![TextRun {
         text: text.to_string(),
@@ -651,6 +663,7 @@ fn run(text: &str, bold: bool, italic: bool) -> Vec<TextRun> {
     }]
 }
 
+#[cfg(feature = "layout")]
 /// Description lines: `<br>` breaks, then word wrap.
 fn wrapped(text: &str, max: usize) -> Vec<String> {
     parse_label(text, false)
@@ -660,6 +673,7 @@ fn wrapped(text: &str, max: usize) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "layout")]
 fn element_label(element: &C4Element) -> Label {
     let mut label = Label::default();
     label.lines.push(run(
@@ -683,6 +697,7 @@ fn element_label(element: &C4Element) -> Label {
     label
 }
 
+#[cfg(feature = "layout")]
 /// Mermaid's C4 palette: (fill, stroke).
 const fn palette(kind: ElementKind, external: bool) -> (&'static str, &'static str) {
     if external {
@@ -705,6 +720,7 @@ const fn palette(kind: ElementKind, external: bool) -> (&'static str, &'static s
     }
 }
 
+#[cfg(feature = "layout")]
 const fn shape(kind: ElementKind) -> NodeShape {
     match kind {
         ElementKind::Person => NodeShape::RoundRect,
@@ -718,6 +734,7 @@ const fn shape(kind: ElementKind) -> NodeShape {
     }
 }
 
+#[cfg(feature = "layout")]
 fn element_style(element: &C4Element) -> Style {
     let (fill, stroke) = palette(element.kind, element.external);
     let text = if matches!(
@@ -743,6 +760,7 @@ fn element_style(element: &C4Element) -> Style {
     style
 }
 
+#[cfg(feature = "layout")]
 /// Convert a C4 diagram into a graph layout spec.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Boundaries, elements, then relationships.
@@ -856,6 +874,7 @@ pub fn to_graph(diagram: &C4Diagram, config: &Config) -> GraphSpec {
     spec
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a C4 diagram.
 #[must_use]
 pub fn layout(diagram: &C4Diagram, config: &Config, metrics: &Metrics<'_>) -> Scene {

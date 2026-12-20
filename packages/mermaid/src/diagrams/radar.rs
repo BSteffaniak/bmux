@@ -1,21 +1,32 @@
 //! Radar charts (`radar-beta` / `radar`): AST, parser, and layout (a polar chart in pixels, a
 //! per-axis bar table in cells).
 
+#[cfg(feature = "layout")]
 use super::gantt::text_item;
+#[cfg(feature = "layout")]
 use super::pie::format_number;
+#[cfg(feature = "layout")]
 use crate::config::{Config, ConfigValue};
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::geometry::{PI, cosine, sine};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
+use crate::model::Role;
 use crate::parse_util::lines_from;
+#[cfg(feature = "layout")]
 use crate::render::theme::Theme;
+#[cfg(feature = "layout")]
 use crate::scene::{
-    Anchor, CircleItem, Item, LineItem, Point, PolygonItem, Rect, RectItem, Role, Scene, TextItem,
-    Units,
+    Anchor, CircleItem, Item, LineItem, Point, PolygonItem, Rect, RectItem, Scene, TextItem, Units,
 };
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
-use crate::text::{Label, decode_entities, sanitize, str_cells};
+#[cfg(feature = "layout")]
+use crate::text::{Label, str_cells};
+use crate::text::{decode_entities, sanitize};
 
 /// An axis (a spoke of the chart).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,10 +316,12 @@ pub const fn element_count(radar: &Radar) -> usize {
     radar.axes.len() * (radar.curves.len() + 1) + radar.ticks
 }
 
+#[cfg(feature = "layout")]
 fn series(index: usize) -> u8 {
     u8::try_from(index % 12).unwrap_or(0)
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a radar chart.
 #[must_use]
 pub fn layout(radar: &Radar, config: &Config, metrics: &Metrics<'_>) -> Scene {
@@ -319,6 +332,7 @@ pub fn layout(radar: &Radar, config: &Config, metrics: &Metrics<'_>) -> Scene {
     }
 }
 
+#[cfg(feature = "layout")]
 fn config_number(config: &Config, key: &str) -> Option<f64> {
     config
         .raw
@@ -327,6 +341,7 @@ fn config_number(config: &Config, key: &str) -> Option<f64> {
         .and_then(ConfigValue::as_f64)
 }
 
+#[cfg(feature = "layout")]
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss)] // Rings, spokes, curves, legend.
 fn layout_pixels(radar: &Radar, config: &Config, metrics: &Metrics<'_>) -> Scene {
     let theme = Theme::from_config(config);
@@ -506,6 +521,7 @@ fn layout_pixels(radar: &Radar, config: &Config, metrics: &Metrics<'_>) -> Scene
     clippy::cast_sign_loss,
     clippy::too_many_lines
 )] // Small cell counts; title, legend, then one bar row per curve and axis.
+#[cfg(feature = "layout")]
 fn layout_cells(radar: &Radar, config: &Config) -> Scene {
     let theme = Theme::from_config(config);
     let (min, max) = radar.range();

@@ -3,17 +3,25 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::{Config, ConfigValue, CurveStyle};
+use crate::config::ConfigValue;
+#[cfg(feature = "layout")]
+use crate::config::{Config, CurveStyle};
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
 use crate::layout::graph::finish_scene;
+#[cfg(feature = "layout")]
+use crate::model::{LineKind, Marker, Role};
 use crate::parse_util::Cursor;
+#[cfg(feature = "layout")]
 use crate::scene::{
-    Anchor, CircleItem, EdgeItem, Item, LineItem, LineKind, Marker, Point, Rect, RectItem, Role,
-    Scene, TextItem,
+    Anchor, CircleItem, EdgeItem, Item, LineItem, Point, Rect, RectItem, Scene, TextItem,
 };
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
+#[cfg(feature = "layout")]
 use crate::text::Label;
 
 /// Commit rendering type.
@@ -394,6 +402,7 @@ pub const fn element_count(diagram: &GitGraph) -> usize {
     diagram.commits.len() * 2 + diagram.branches.len()
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a gitGraph.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Lanes, connections, commits, labels.
@@ -745,6 +754,7 @@ pub fn layout(diagram: &GitGraph, config: &Config, metrics: &Metrics<'_>) -> Sce
     scene
 }
 
+#[cfg(feature = "layout")]
 /// Flip a scene top to bottom (cell scenes: points are cell indexes, text centres are
 /// half-way into their row).
 fn mirror_vertically(scene: &mut Scene, cells: bool) {

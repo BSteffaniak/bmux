@@ -5,16 +5,22 @@
 //! `kanban.ticketBaseUrl` configuration value (with `#TICKET#` substituted) turns its ticket
 //! into a link.
 
-use crate::config::{Config, ConfigValue};
+#[cfg(feature = "layout")]
+use crate::config::Config;
+use crate::config::ConfigValue;
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
-use crate::scene::{
-    Anchor, Item, LineItem, LineKind, NodeItem, NodeShape, Point, Rect, RectItem, Role, Scene,
-    TextItem,
-};
+#[cfg(feature = "layout")]
+use crate::model::{LineKind, NodeShape, Role};
+#[cfg(feature = "layout")]
+use crate::scene::{Anchor, Item, LineItem, NodeItem, Point, Rect, RectItem, Scene, TextItem};
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
-use crate::text::{Label, decode_entities, label_from_raw, sanitize, str_cells, unquote};
+#[cfg(feature = "layout")]
+use crate::text::str_cells;
+use crate::text::{Label, decode_entities, label_from_raw, sanitize, unquote};
 
 /// A card's priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -320,6 +326,7 @@ pub fn element_count(board: &Kanban) -> usize {
     board.columns.iter().map(|c| 1 + c.cards.len()).sum()
 }
 
+#[cfg(feature = "layout")]
 const fn priority_color(priority: Priority) -> &'static str {
     match priority {
         Priority::VeryHigh => "#e03131",
@@ -329,6 +336,7 @@ const fn priority_color(priority: Priority) -> &'static str {
     }
 }
 
+#[cfg(feature = "layout")]
 const fn priority_glyph(priority: Priority) -> &'static str {
     match priority {
         Priority::VeryHigh => "‼",
@@ -338,6 +346,7 @@ const fn priority_glyph(priority: Priority) -> &'static str {
     }
 }
 
+#[cfg(feature = "layout")]
 /// Greedily wrap every line of a label to `max` (measured by `width`).
 fn wrap(label: &Label, max: f64, width: &dyn Fn(&str) -> f64) -> Vec<String> {
     let mut out = Vec::new();
@@ -361,11 +370,13 @@ fn wrap(label: &Label, max: f64, width: &dyn Fn(&str) -> f64) -> Vec<String> {
     out
 }
 
+#[cfg(feature = "layout")]
 /// The card's metadata line: ticket (left) and assignee (right).
 fn meta_text(card: &Card) -> (Option<String>, Option<String>) {
     (card.ticket.clone(), card.assigned.clone())
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a kanban board.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Columns, then cards, for two unit systems.

@@ -3,17 +3,27 @@
 
 use std::collections::BTreeMap;
 
-use super::common::{parse_class_assign, parse_class_def, resolve_style};
+#[cfg(feature = "layout")]
+use super::common::resolve_style;
+use super::common::{parse_class_assign, parse_class_def};
+#[cfg(feature = "layout")]
 use crate::config::Config;
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
 use crate::layout::graph::{Endpoint, GraphEdge, GraphNode, GraphSpec, layout_graph};
-use crate::layout::sugiyama::Direction;
+use crate::model::Direction;
+#[cfg(feature = "layout")]
+use crate::model::{LineKind, Marker, NodeShape, Role};
 use crate::parse_util::{after_keyword_line, lines_from};
-use crate::scene::{LineKind, Marker, NodeShape, Role, Scene};
+#[cfg(feature = "layout")]
+use crate::scene::Scene;
 use crate::source::Preprocessed;
 use crate::style::Style;
-use crate::text::{Label, TextRun, decode_entities, parse_label, sanitize, unquote};
+#[cfg(feature = "layout")]
+use crate::text::TextRun;
+use crate::text::{Label, decode_entities, parse_label, sanitize, unquote};
 
 /// The kind of a requirement block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -576,6 +586,7 @@ fn parse_relationship(line: &str, span: Span) -> ParseResult<Option<Relationship
     }))
 }
 
+#[cfg(feature = "layout")]
 fn run(text: &str, bold: bool) -> Vec<TextRun> {
     vec![TextRun {
         text: text.to_string(),
@@ -584,6 +595,7 @@ fn run(text: &str, bold: bool) -> Vec<TextRun> {
     }]
 }
 
+#[cfg(feature = "layout")]
 /// The box text: stereotype, name, then fields.
 fn block_label(header: &str, name: &Label, fields: &[(&str, Option<&str>)]) -> Label {
     let mut label = Label::default();
@@ -606,6 +618,7 @@ fn block_label(header: &str, name: &Label, fields: &[(&str, Option<&str>)]) -> L
     label
 }
 
+#[cfg(feature = "layout")]
 /// Convert a requirement diagram into a graph layout spec.
 #[must_use]
 pub fn to_graph(diagram: &RequirementDiagram, config: &Config) -> GraphSpec {
@@ -683,6 +696,7 @@ pub fn to_graph(diagram: &RequirementDiagram, config: &Config) -> GraphSpec {
     spec
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a requirement diagram.
 #[must_use]
 pub fn layout(diagram: &RequirementDiagram, config: &Config, metrics: &Metrics<'_>) -> Scene {

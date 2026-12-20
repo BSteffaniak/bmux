@@ -4,18 +4,24 @@
 //! There are no icon packs: a service's icon is shown as its name in brackets above the
 //! title.
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "layout")]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
+#[cfg(feature = "layout")]
 use crate::config::{Config, CurveStyle};
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
+use crate::model::{LineKind, Marker, NodeShape, Role};
 use crate::parse_util::{after_keyword_line, lines_from};
-use crate::scene::{
-    ClusterItem, EdgeItem, Item, LineKind, Marker, NodeItem, NodeShape, PlacedLabel, Point, Rect,
-    Role, Scene,
-};
+#[cfg(feature = "layout")]
+use crate::scene::{ClusterItem, EdgeItem, Item, NodeItem, PlacedLabel, Point, Rect, Scene};
 use crate::source::Preprocessed;
-use crate::text::{Label, TextRun, label_from_raw, sanitize};
+#[cfg(feature = "layout")]
+use crate::text::TextRun;
+use crate::text::{Label, label_from_raw, sanitize};
 
 /// A side of a service, junction or group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,12 +47,15 @@ impl Side {
         })
     }
 
-    const fn is_vertical(self) -> bool {
+    /// Whether this is the top or bottom side.
+    #[must_use]
+    pub const fn is_vertical(self) -> bool {
         matches!(self, Self::Top | Self::Bottom)
     }
 
     /// Grid step from a node towards whatever is attached on this side.
-    const fn step(self) -> (i64, i64) {
+    #[must_use]
+    pub const fn step(self) -> (i64, i64) {
         match self {
             Self::Left => (-1, 0),
             Self::Right => (1, 0),
@@ -353,6 +362,7 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<Architecture> {
     Ok(diagram)
 }
 
+#[cfg(feature = "layout")]
 /// Grid position of every node: each edge places its far end one step past the near end's
 /// port side, pushed further along that direction past occupied cells; components are laid
 /// side by side.
@@ -442,11 +452,13 @@ fn grid(diagram: &Architecture) -> Vec<(i64, i64)> {
         .collect()
 }
 
+#[cfg(feature = "layout")]
 fn icon_text(icon: &str) -> String {
     let name = icon.rsplit(':').next().unwrap_or(icon);
     format!("[{name}]")
 }
 
+#[cfg(feature = "layout")]
 /// A group's title, prefixed with its icon name.
 fn group_title(group: &ArchGroup) -> Label {
     let mut label = Label::default();
@@ -471,6 +483,7 @@ fn group_title(group: &ArchGroup) -> Label {
     label
 }
 
+#[cfg(feature = "layout")]
 fn node_label(node: &ArchNode) -> Label {
     let mut label = Label::default();
     if let ArchNodeKind::Service { icon, title } = &node.kind {
@@ -490,6 +503,7 @@ fn node_label(node: &ArchNode) -> Label {
     label
 }
 
+#[cfg(feature = "layout")]
 /// Lay out an architecture diagram.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Size, grid, groups, edges.
@@ -842,6 +856,7 @@ mod tests {
         assert_eq!(d.edges[2].label.as_ref().unwrap().to_plain(), "uses");
     }
 
+    #[cfg(feature = "layout")]
     #[test]
     fn grid_follows_ports() {
         let d = diagram(

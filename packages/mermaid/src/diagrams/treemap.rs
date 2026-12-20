@@ -7,14 +7,24 @@
 
 use std::collections::BTreeMap;
 
-use super::common::{parse_class_def, resolve_style};
-use crate::config::{Config, ConfigValue};
+use super::common::parse_class_def;
+#[cfg(feature = "layout")]
+use super::common::resolve_style;
+#[cfg(feature = "layout")]
+use crate::config::Config;
+use crate::config::ConfigValue;
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
-use crate::scene::{Anchor, Item, Point, Rect, RectItem, Role, Scene, TextItem};
+#[cfg(feature = "layout")]
+use crate::model::Role;
+#[cfg(feature = "layout")]
+use crate::scene::{Anchor, Item, Point, Rect, RectItem, Scene, TextItem};
 use crate::source::Preprocessed;
 use crate::style::Style;
-use crate::text::{Label, decode_entities, sanitize, str_cells};
+#[cfg(feature = "layout")]
+use crate::text::{Label, str_cells};
+use crate::text::{decode_entities, sanitize};
 
 /// A node: a section (with children) or a leaf (with a value).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -353,6 +363,7 @@ pub fn element_count(treemap: &Treemap) -> usize {
     treemap.roots.iter().map(TreemapNode::count).sum()
 }
 
+#[cfg(feature = "layout")]
 /// Squarify `values` (all positive, any order) into `rect`; returns one rect per value, in the
 /// order given.
 #[must_use]
@@ -421,6 +432,7 @@ pub fn squarify(values: &[f64], rect: Rect) -> Vec<Rect> {
     out
 }
 
+#[cfg(feature = "layout")]
 struct Ctx<'a> {
     treemap: &'a Treemap,
     metrics: &'a Metrics<'a>,
@@ -433,6 +445,7 @@ struct Ctx<'a> {
     recolor: Option<Span>,
 }
 
+#[cfg(feature = "layout")]
 impl Ctx<'_> {
     fn style(&self, node: &TreemapNode) -> Style {
         resolve_style(&self.treemap.class_defs, &node.classes, &Style::default())
@@ -658,6 +671,7 @@ impl Ctx<'_> {
     }
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a treemap.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Configuration, then two unit systems.
@@ -772,6 +786,7 @@ pub fn layout(treemap: &Treemap, config: &Config, metrics: &Metrics<'_>) -> Scen
     }
 }
 
+#[cfg(feature = "layout")]
 fn count_leaves(node: &TreemapNode) -> usize {
     if node.children.is_empty() {
         1
@@ -823,6 +838,7 @@ mod tests {
         assert_eq!(ValueFormat::default().format(12.0), "12");
     }
 
+    #[cfg(feature = "layout")]
     #[test]
     fn squarify_tiles_the_rectangle() {
         let rects = squarify(

@@ -2,17 +2,26 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "layout")]
 use super::gantt::text_item;
+#[cfg(feature = "layout")]
 use crate::config::Config;
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
+use crate::model::Role;
 use crate::parse_util::lines_from;
+#[cfg(feature = "layout")]
 use crate::scene::{
-    Anchor, CircleItem, Item, LineItem, Point, Rect, RectItem, Role, Scene, TextItem, Units,
+    Anchor, CircleItem, Item, LineItem, Point, Rect, RectItem, Scene, TextItem, Units,
 };
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
-use crate::text::{Label, decode_entities, sanitize, str_cells};
+#[cfg(feature = "layout")]
+use crate::text::{Label, str_cells};
+use crate::text::{decode_entities, sanitize};
 
 /// A point.
 #[derive(Debug, Clone, PartialEq)]
@@ -188,6 +197,7 @@ pub const fn element_count(chart: &QuadrantChart) -> usize {
     chart.points.len() + 4
 }
 
+#[cfg(feature = "layout")]
 fn point_style(chart: &QuadrantChart, point: &QuadrantPoint) -> (f64, Style) {
     let mut merged = point
         .class
@@ -214,6 +224,7 @@ fn point_style(chart: &QuadrantChart, point: &QuadrantPoint) -> (f64, Style) {
     (radius, Style::parse(&css.join(",")))
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a quadrant chart.
 #[must_use]
 pub fn layout(chart: &QuadrantChart, _config: &Config, metrics: &Metrics<'_>) -> Scene {
@@ -224,8 +235,10 @@ pub fn layout(chart: &QuadrantChart, _config: &Config, metrics: &Metrics<'_>) ->
     }
 }
 
+#[cfg(feature = "layout")]
 const QUADRANT_ORIGIN: [(f64, f64); 4] = [(0.5, 0.0), (0.0, 0.0), (0.0, 0.5), (0.5, 0.5)];
 
+#[cfg(feature = "layout")]
 #[allow(clippy::too_many_lines)] // Background, labels, axes, points.
 fn layout_pixels(chart: &QuadrantChart, metrics: &Metrics<'_>) -> Scene {
     let pad = metrics.diagram_pad.max(8.0);
@@ -384,6 +397,7 @@ fn layout_pixels(chart: &QuadrantChart, metrics: &Metrics<'_>) -> Scene {
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )] // Small cell counts.
+#[cfg(feature = "layout")]
 fn layout_cells(chart: &QuadrantChart) -> Scene {
     let width: f64 = 56.0;
     let height: f64 = 20.0;
@@ -547,6 +561,7 @@ mod tests {
         parse(&preprocess(source).unwrap())
     }
 
+    #[cfg(feature = "layout")]
     #[test]
     fn parses_doc_example() {
         let c = chart(

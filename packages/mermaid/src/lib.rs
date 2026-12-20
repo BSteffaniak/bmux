@@ -1,18 +1,15 @@
-//! Pure-Rust Mermaid: parsing, layout, and rendering to SVG or terminal cells.
+//! Pure-Rust Mermaid: parsing to typed data, plus opt-in layout and rendering backends.
 //!
-//! The pipeline is `source → parse → AST → layout → Scene → render`:
-//!
-//! - [`parse`] runs shared preprocessing ([`source`]: front matter, `%%{init}%%`
-//!   directives, comments, accessibility statements, type detection) and the diagram's own
-//!   hand-written parser, producing a typed AST ([`Diagram`]) with source spans and
-//!   [`ParseError`]s that point at the problem.
-//! - [`ParsedDiagram::layout`] turns the AST into a backend-neutral [`Scene`] using owned
-//!   algorithms (layered Sugiyama layout for graphs, linear layout for sequences, axis /
-//!   chart layout for the rest). Text is measured through [`text::TextMeasurer`], so the same
-//!   layout serves pixels ([`Metrics::pixels`]) and terminal cells ([`Metrics::cells`]).
-//! - [`render::svg::render_svg`] and [`render::cells::render_cells`] draw a scene.
-//!
-//! [`render_svg`] and [`render_cells`] do all of it in one call.
+//! - [`parse`] (always available) runs shared preprocessing ([`source`]: front matter,
+//!   `%%{init}%%` directives, comments, accessibility statements, type detection) and the
+//!   diagram's own hand-written parser, producing a typed AST ([`Diagram`]) with source spans
+//!   and [`ParseError`]s that point at the problem.
+//! - Feature `layout`: `ParsedDiagram::layout` turns the AST into a backend-neutral
+//!   `scene::Scene` using owned algorithms (layered Sugiyama layout for graphs, linear layout
+//!   for sequences, axis / chart layout for the rest). Text is measured through
+//!   [`text::TextMeasurer`], so the same layout serves pixels and terminal cells.
+//! - Features `svg` and `cells`: `render::svg::render_svg` and `render::cells::render_cells`
+//!   draw a scene; `render_svg`, `render_cells` and `render_text` do all of it in one call.
 //!
 //! There is no JavaScript, WASM, or third-party code. Untrusted input is safe: text is
 //! sanitized (no control characters or escape sequences reach a terminal), SVG output is
@@ -26,23 +23,33 @@
 pub mod config;
 pub mod diagrams;
 pub mod error;
+#[cfg(feature = "layout")]
 pub mod geometry;
+#[cfg(feature = "layout")]
 pub mod layout;
+pub mod model;
 mod parse_util;
+#[cfg(feature = "layout")]
 pub mod render;
+#[cfg(feature = "layout")]
 pub mod scene;
 pub mod source;
 pub mod style;
 pub mod text;
+pub mod theme;
 
 pub use config::Config;
 pub use error::{ParseError, Span};
+#[cfg(feature = "layout")]
 pub use layout::Metrics;
+#[cfg(feature = "cells")]
 pub use render::cells::{CellGrid, CellOptions};
+#[cfg(feature = "svg")]
 pub use render::svg::SvgOptions;
-pub use render::theme::Theme;
+#[cfg(feature = "layout")]
 pub use scene::Scene;
 pub use source::{Accessibility, DiagramKind};
+pub use theme::Theme;
 
 /// A parsed diagram's AST.
 #[derive(Debug, Clone, PartialEq)]
@@ -153,6 +160,7 @@ impl Diagram {
         }
     }
 
+    #[cfg(feature = "layout")]
     fn layout(&self, config: &Config, metrics: &Metrics<'_>) -> Scene {
         match self {
             Self::Flowchart(d) => diagrams::flowchart::layout(d, config, metrics),
@@ -266,6 +274,7 @@ pub fn parse_with(source: &str, options: &ParseOptions) -> Result<ParsedDiagram,
 
 impl ParsedDiagram {
     /// Lay the diagram out with the given metrics.
+    #[cfg(feature = "layout")]
     #[must_use]
     pub fn layout(&self, metrics: &Metrics<'_>) -> Scene {
         let mut metrics = *metrics;
@@ -305,12 +314,14 @@ impl ParsedDiagram {
     }
 
     /// Render to SVG with default pixel metrics.
+    #[cfg(feature = "svg")]
     #[must_use]
     pub fn to_svg(&self, options: &SvgOptions) -> String {
         render::svg::render_svg(&self.layout(&Metrics::pixels()), &self.theme(), options)
     }
 
     /// Render to a cell grid with default cell metrics.
+    #[cfg(feature = "cells")]
     #[must_use]
     pub fn to_cells(&self, options: &CellOptions) -> CellGrid {
         render::cells::render_cells(&self.layout(&Metrics::cells()), &self.theme(), options)
@@ -318,6 +329,7 @@ impl ParsedDiagram {
 }
 
 /// Add a front-matter title above the diagram.
+#[cfg(feature = "layout")]
 fn add_title(scene: &mut Scene, title: Option<&str>, metrics: &Metrics<'_>) {
     let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
         return;
@@ -346,6 +358,7 @@ fn add_title(scene: &mut Scene, title: Option<&str>, metrics: &Metrics<'_>) {
 }
 
 /// Parse, lay out, and render to SVG.
+#[cfg(feature = "svg")]
 ///
 /// # Errors
 /// Returns parse errors.
@@ -354,6 +367,7 @@ pub fn render_svg(source: &str, options: &SvgOptions) -> Result<String, ParseErr
 }
 
 /// Parse, lay out, and render to a cell grid.
+#[cfg(feature = "cells")]
 ///
 /// # Errors
 /// Returns parse errors.
@@ -362,6 +376,7 @@ pub fn render_cells(source: &str, options: &CellOptions) -> Result<CellGrid, Par
 }
 
 /// Parse, lay out, and render to plain text (box drawing).
+#[cfg(feature = "cells")]
 ///
 /// # Errors
 /// Returns parse errors.

@@ -2,13 +2,20 @@
 
 use std::collections::BTreeMap;
 
-use super::common::{parse_class_assign, parse_class_def, parse_click, resolve_style};
-use crate::config::{Config, CurveStyle};
+#[cfg(feature = "layout")]
+use super::common::resolve_style;
+use super::common::{parse_class_assign, parse_class_def, parse_click};
+#[cfg(feature = "layout")]
+use crate::config::Config;
+use crate::config::CurveStyle;
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::graph::{Endpoint, GraphCluster, GraphEdge, GraphNode, GraphSpec};
-use crate::layout::sugiyama::Direction;
+use crate::model::Direction;
+#[cfg(feature = "layout")]
+use crate::model::Role;
+use crate::model::{LineKind, Marker, NodeShape};
 use crate::parse_util::Cursor;
-use crate::scene::{LineKind, Marker, NodeShape, Role};
 use crate::source::Preprocessed;
 use crate::style::Style;
 use crate::text::{Label, label_from_raw, parse_label, unquote};
@@ -990,6 +997,7 @@ fn find_closer(text: &str, close: &str) -> Option<usize> {
     text[..line_end].find(close)
 }
 
+#[cfg(feature = "layout")]
 /// Convert a flowchart into a graph layout spec.
 #[must_use]
 pub fn to_graph(chart: &Flowchart, config: &Config) -> GraphSpec {
@@ -1087,6 +1095,7 @@ pub fn to_graph(chart: &Flowchart, config: &Config) -> GraphSpec {
     spec
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a flowchart.
 #[must_use]
 pub fn layout(

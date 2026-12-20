@@ -3,18 +3,27 @@
 
 use std::collections::BTreeMap;
 
-use super::common::{parse_class_assign, parse_class_def, resolve_style};
+#[cfg(feature = "layout")]
+use super::common::resolve_style;
+use super::common::{parse_class_assign, parse_class_def};
+#[cfg(feature = "layout")]
 use crate::config::Config;
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
 use crate::layout::graph::{Endpoint, GraphEdge, GraphNode, GraphSpec, layout_graph};
-use crate::layout::sugiyama::Direction;
-use crate::scene::{
-    Anchor, Item, LineItem, LineKind, Marker, NodeShape, Point, Rect, RectItem, Role, Scene,
-    TextItem,
-};
+use crate::model::Direction;
+#[cfg(feature = "layout")]
+use crate::model::Marker;
+#[cfg(feature = "layout")]
+use crate::model::{LineKind, NodeShape, Role};
+#[cfg(feature = "layout")]
+use crate::scene::{Anchor, Item, LineItem, Point, Rect, RectItem, Scene, TextItem};
 use crate::style::Style;
-use crate::text::{Label, TextRun, decode_entities, sanitize};
+#[cfg(feature = "layout")]
+use crate::text::{Label, TextRun};
+use crate::text::{decode_entities, sanitize};
 
 /// One side of a relationship.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,7 +40,8 @@ pub enum Cardinality {
 }
 
 impl Cardinality {
-    const fn marker(self) -> Marker {
+    #[cfg(feature = "layout")]
+    pub(crate) const fn marker(self) -> Marker {
         match self {
             Self::ZeroOrOne => Marker::ZeroOrOne,
             Self::ExactlyOne => Marker::ExactlyOne,
@@ -467,6 +477,7 @@ fn take_relationship(
     None
 }
 
+#[cfg(feature = "layout")]
 fn cell_label(text: &str, bold: bool) -> Label {
     Label {
         lines: vec![vec![TextRun {
@@ -478,6 +489,7 @@ fn cell_label(text: &str, bold: bool) -> Label {
     }
 }
 
+#[cfg(feature = "layout")]
 /// Build an entity table: name header, then rows of type | name | keys | comment.
 fn entity_box(entity: &Entity, style: &Style, metrics: &Metrics<'_>) -> ((f64, f64), Vec<Item>) {
     let cells = metrics.is_cells();
@@ -578,6 +590,7 @@ fn entity_box(entity: &Entity, style: &Style, metrics: &Metrics<'_>) -> ((f64, f
     ((width, height), all)
 }
 
+#[cfg(feature = "layout")]
 /// Convert an ER diagram into a graph layout spec.
 #[must_use]
 pub fn to_graph(diagram: &ErDiagram, config: &Config, metrics: &Metrics<'_>) -> GraphSpec {
@@ -631,6 +644,7 @@ pub fn to_graph(diagram: &ErDiagram, config: &Config, metrics: &Metrics<'_>) -> 
     spec
 }
 
+#[cfg(feature = "layout")]
 /// Lay out an ER diagram.
 #[must_use]
 pub fn layout(diagram: &ErDiagram, config: &Config, metrics: &Metrics<'_>) -> Scene {

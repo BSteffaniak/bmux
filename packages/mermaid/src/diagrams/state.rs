@@ -5,20 +5,29 @@
 
 use std::collections::BTreeMap;
 
-use super::common::{parse_class_assign, parse_class_def, resolve_style};
+#[cfg(feature = "layout")]
+use super::common::resolve_style;
+use super::common::{parse_class_assign, parse_class_def};
+#[cfg(feature = "layout")]
 use crate::config::Config;
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
 use crate::layout::graph::{
     Beside, BesideSide, Endpoint, GraphCluster, GraphEdge, GraphNode, GraphSpec, layout_graph,
 };
-use crate::layout::sugiyama::Direction;
-use crate::scene::{
-    Anchor, Item, LineItem, LineKind, Marker, NodeShape, Point, Rect, RectItem, Role, Scene,
-    TextItem,
-};
+use crate::model::Direction;
+#[cfg(feature = "layout")]
+use crate::model::{LineKind, Marker, NodeShape, Role};
+#[cfg(feature = "layout")]
+use crate::scene::{Anchor, Item, LineItem, Point, Rect, RectItem, Scene, TextItem};
 use crate::style::Style;
-use crate::text::{Label, TextRun, decode_entities, parse_label, sanitize, unquote};
+#[cfg(feature = "layout")]
+use crate::text::parse_label;
+#[cfg(feature = "layout")]
+use crate::text::{Label, TextRun};
+use crate::text::{decode_entities, sanitize, unquote};
 
 /// What kind of state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -510,6 +519,7 @@ fn split_word(line: &str) -> (&str, &str) {
         .map_or((line, ""), |at| (&line[..at], line[at..].trim()))
 }
 
+#[cfg(feature = "layout")]
 fn plain_run(text: &str, bold: bool) -> Label {
     Label {
         lines: vec![vec![TextRun {
@@ -521,6 +531,7 @@ fn plain_run(text: &str, bold: bool) -> Label {
     }
 }
 
+#[cfg(feature = "layout")]
 /// A state with descriptions: name, divider, description lines.
 fn described_box(
     name: &str,
@@ -586,6 +597,7 @@ fn described_box(
     ((width, height), all)
 }
 
+#[cfg(feature = "layout")]
 /// Convert a state diagram into a graph layout spec.
 #[must_use]
 #[allow(clippy::too_many_lines)] // One arm per state kind.
@@ -755,6 +767,7 @@ pub fn to_graph(diagram: &StateDiagram, config: &Config, metrics: &Metrics<'_>) 
     spec
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a state diagram.
 #[must_use]
 pub fn layout(diagram: &StateDiagram, config: &Config, metrics: &Metrics<'_>) -> Scene {

@@ -11,7 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_mermaid                 = { workspace = true }
+bmux_mermaid                 = { workspace = true, features = ["svg"] }
 bmux_syntax_render           = { workspace = true }
 bmux_tui                     = { workspace = true }
 bmux_unicode_segmentation    = { workspace = true }

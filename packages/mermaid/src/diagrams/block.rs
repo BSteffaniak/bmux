@@ -8,19 +8,31 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::common::{parse_class_assign, parse_class_def, resolve_style};
+#[cfg(feature = "layout")]
+use super::common::resolve_style;
+use super::common::{parse_class_assign, parse_class_def};
+#[cfg(feature = "layout")]
 use crate::config::{Config, CurveStyle};
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
 use crate::layout::graph::node_size;
-use crate::layout::sugiyama::Direction;
+#[cfg(feature = "layout")]
+use crate::model::Direction;
+#[cfg(feature = "layout")]
+use crate::model::Role;
+use crate::model::{LineKind, Marker, NodeShape};
+#[cfg(feature = "layout")]
 use crate::scene::{
-    Anchor, ClusterItem, EdgeItem, Item, LineKind, Marker, NodeItem, NodeShape, PlacedLabel, Point,
-    PolygonItem, Rect, Role, Scene, TextItem,
+    Anchor, ClusterItem, EdgeItem, Item, NodeItem, PlacedLabel, Point, PolygonItem, Rect, Scene,
+    TextItem,
 };
 use crate::source::Preprocessed;
 use crate::style::Style;
-use crate::text::{Label, label_from_raw, str_cells};
+#[cfg(feature = "layout")]
+use crate::text::str_cells;
+use crate::text::{Label, label_from_raw};
 
 /// Where a block arrow points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -825,6 +837,7 @@ pub fn element_count(diagram: &BlockDiagram) -> usize {
     count(&diagram.blocks) + diagram.edges.len()
 }
 
+#[cfg(feature = "layout")]
 /// Grid spacing for one unit system.
 struct Spacing {
     gap_x: f64,
@@ -833,6 +846,7 @@ struct Spacing {
     pad_y: f64,
 }
 
+#[cfg(feature = "layout")]
 /// A grid: column count, each child's (column, row), and row count.
 struct Grid {
     columns: usize,
@@ -840,6 +854,7 @@ struct Grid {
     rows: usize,
 }
 
+#[cfg(feature = "layout")]
 fn grid(children: &[Block], columns: Option<usize>) -> Grid {
     let columns = columns
         .unwrap_or_else(|| children.iter().map(|c| c.width).sum::<usize>())
@@ -867,6 +882,7 @@ fn grid(children: &[Block], columns: Option<usize>) -> Grid {
     }
 }
 
+#[cfg(feature = "layout")]
 struct Layouter<'a> {
     metrics: &'a Metrics<'a>,
     space: Spacing,
@@ -874,6 +890,7 @@ struct Layouter<'a> {
     rects: BTreeMap<String, Rect>,
 }
 
+#[cfg(feature = "layout")]
 impl Layouter<'_> {
     fn arrow_text(label: &Label, direction: ArrowDirection) -> String {
         let text = label.to_plain().replace('\n', " ");
@@ -1089,6 +1106,7 @@ impl Layouter<'_> {
     }
 }
 
+#[cfg(feature = "layout")]
 /// Route an edge between two rectangles: (points, vertical flow).
 fn route(a: Rect, b: Rect, cells: bool) -> (Vec<Point>, bool) {
     let inset = if cells { 1.0 } else { 0.0 };
@@ -1163,6 +1181,7 @@ fn route(a: Rect, b: Rect, cells: bool) -> (Vec<Point>, bool) {
     )
 }
 
+#[cfg(feature = "layout")]
 #[allow(clippy::many_single_char_names)] // Polygon corners as x, y, w, h, l, r, t, b.
 fn arrow_polygon(rect: Rect, direction: ArrowDirection) -> Vec<Point> {
     let p = Point::new;
@@ -1233,6 +1252,7 @@ fn arrow_polygon(rect: Rect, direction: ArrowDirection) -> Vec<Point> {
     }
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a block diagram.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Grid, blocks, then edges.

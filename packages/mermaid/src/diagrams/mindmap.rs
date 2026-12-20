@@ -1,14 +1,20 @@
 //! `mindmap`: an indentation-defined tree, laid out as a balanced two-sided tree around the
 //! root (branches alternate right and left by size), each root branch in its own colour.
 
+#[cfg(feature = "layout")]
 use crate::config::Config;
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
 use crate::layout::graph::finish_scene;
-use crate::scene::{
-    EdgeItem, Item, LineKind, Marker, NodeItem, NodeShape, Point, Rect, Role, Scene,
-};
+use crate::model::NodeShape;
+#[cfg(feature = "layout")]
+use crate::model::{LineKind, Marker, Role};
+#[cfg(feature = "layout")]
+use crate::scene::{EdgeItem, Item, NodeItem, Point, Rect, Scene};
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
 use crate::text::{Label, label_from_raw, parse_label};
 
@@ -227,17 +233,20 @@ pub fn element_count(diagram: &Mindmap) -> usize {
     count(&diagram.root) * 2
 }
 
+#[cfg(feature = "layout")]
 struct Placed {
     rect: Rect,
     branch: Option<u8>,
     depth: usize,
 }
 
+#[cfg(feature = "layout")]
 struct Ctx<'m, 'a> {
     metrics: &'m Metrics<'a>,
     placed: Vec<(Placed, Option<usize>, &'m MindmapNode)>,
 }
 
+#[cfg(feature = "layout")]
 fn node_size(node: &MindmapNode, metrics: &Metrics<'_>, depth: usize) -> (f64, f64) {
     let (lw, lh) = metrics.label_size(&node.label);
     let lh = lh.max(metrics.line_height());
@@ -264,6 +273,7 @@ fn node_size(node: &MindmapNode, metrics: &Metrics<'_>, depth: usize) -> (f64, f
     }
 }
 
+#[cfg(feature = "layout")]
 /// Total extent of a subtree across the stacking axis.
 fn extent(node: &MindmapNode, metrics: &Metrics<'_>, depth: usize, gap: f64) -> f64 {
     let own = node_size(node, metrics, depth).1;
@@ -281,6 +291,7 @@ fn extent(node: &MindmapNode, metrics: &Metrics<'_>, depth: usize, gap: f64) -> 
     own.max(children)
 }
 
+#[cfg(feature = "layout")]
 impl<'m> Ctx<'m, '_> {
     /// Place `node` with its centre-y at `cy`, its near edge at `x` growing in `dir`.
     #[allow(clippy::too_many_arguments, clippy::many_single_char_names)] // Recursive placement state.
@@ -347,6 +358,7 @@ impl<'m> Ctx<'m, '_> {
     }
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a mindmap.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Balance, place, then emit edges and nodes.

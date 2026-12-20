@@ -1,17 +1,28 @@
 //! Pie charts (`pie`): AST, parser, and layout (wedges and a legend in pixels, a bar chart in
 //! cells).
 
+#[cfg(feature = "layout")]
 use super::gantt::{text_item, truncate};
+#[cfg(feature = "layout")]
 use crate::config::{Config, ConfigValue};
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::geometry::{PI, cosine, sine};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
+use crate::model::Role;
 use crate::parse_util::lines_from;
+#[cfg(feature = "layout")]
 use crate::render::theme::Theme;
-use crate::scene::{Anchor, Item, Point, Rect, RectItem, Role, Scene, TextItem, Units, WedgeItem};
+#[cfg(feature = "layout")]
+use crate::scene::{Anchor, Item, Point, Rect, RectItem, Scene, TextItem, Units, WedgeItem};
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
-use crate::text::{Label, decode_entities, sanitize, str_cells};
+#[cfg(feature = "layout")]
+use crate::text::{Label, str_cells};
+use crate::text::{decode_entities, sanitize};
 
 /// One slice.
 #[derive(Debug, Clone, PartialEq)]
@@ -144,10 +155,12 @@ pub const fn element_count(pie: &Pie) -> usize {
     pie.slices.len()
 }
 
+#[cfg(feature = "layout")]
 fn series(index: usize) -> u8 {
     u8::try_from(index % 12).unwrap_or(0)
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a pie chart.
 #[must_use]
 pub fn layout(pie: &Pie, config: &Config, metrics: &Metrics<'_>) -> Scene {
@@ -158,6 +171,7 @@ pub fn layout(pie: &Pie, config: &Config, metrics: &Metrics<'_>) -> Scene {
     }
 }
 
+#[cfg(feature = "layout")]
 #[allow(clippy::too_many_lines)] // Wedges, labels, legend, title.
 fn layout_pixels(pie: &Pie, config: &Config, metrics: &Metrics<'_>) -> Scene {
     let pad = metrics.diagram_pad.max(8.0);
@@ -279,6 +293,7 @@ fn layout_pixels(pie: &Pie, config: &Config, metrics: &Metrics<'_>) -> Scene {
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )] // Small cell counts.
+#[cfg(feature = "layout")]
 fn layout_cells(pie: &Pie, config: &Config) -> Scene {
     let theme = Theme::from_config(config);
     let total = pie.total();

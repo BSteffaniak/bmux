@@ -1,19 +1,30 @@
 //! XY charts (`xychart-beta`): AST, parser, and a bar / line plot layout with axes.
 
+#[cfg(feature = "layout")]
 use super::gantt::{text_item, truncate};
 use super::pie::format_number;
+#[cfg(feature = "layout")]
 use crate::config::Config;
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
+use crate::model::LineKind;
+#[cfg(feature = "layout")]
+use crate::model::Role;
 use crate::parse_util::lines_from;
+#[cfg(feature = "layout")]
 use crate::render::theme::Theme;
+#[cfg(feature = "layout")]
 use crate::scene::{
-    Anchor, Item, LineItem, LineKind, Point, PolylineItem, Rect, RectItem, Role, Scene, TextItem,
-    Units,
+    Anchor, Item, LineItem, Point, PolylineItem, Rect, RectItem, Scene, TextItem, Units,
 };
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
-use crate::text::{Label, decode_entities, sanitize, str_cells};
+#[cfg(feature = "layout")]
+use crate::text::{Label, str_cells};
+use crate::text::{decode_entities, sanitize};
 
 /// The x axis.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -279,6 +290,7 @@ impl XyChart {
     }
 }
 
+#[cfg(feature = "layout")]
 /// "Nice" ticks covering `[min, max]` with about `count` steps.
 fn nice_ticks(min: f64, max: f64, count: usize) -> Vec<f64> {
     #[allow(clippy::cast_precision_loss)] // Small counts.
@@ -313,6 +325,7 @@ fn nice_ticks(min: f64, max: f64, count: usize) -> Vec<f64> {
     ticks
 }
 
+#[cfg(feature = "layout")]
 /// Lay out an XY chart.
 #[must_use]
 pub fn layout(chart: &XyChart, config: &Config, metrics: &Metrics<'_>) -> Scene {
@@ -323,10 +336,12 @@ pub fn layout(chart: &XyChart, config: &Config, metrics: &Metrics<'_>) -> Scene 
     }
 }
 
+#[cfg(feature = "layout")]
 fn series_role(index: usize) -> Role {
     Role::Series(u8::try_from((index + 1) % 12).unwrap_or(0))
 }
 
+#[cfg(feature = "layout")]
 /// Plot geometry: maps category index and value to scene coordinates.
 struct Plot {
     rect: Rect,
@@ -336,6 +351,7 @@ struct Plot {
     max: f64,
 }
 
+#[cfg(feature = "layout")]
 impl Plot {
     #[allow(clippy::cast_precision_loss)] // Small counts.
     fn band(&self) -> f64 {
@@ -374,6 +390,7 @@ impl Plot {
     }
 }
 
+#[cfg(feature = "layout")]
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss)] // Axes, grid, series; small counts.
 fn layout_pixels(chart: &XyChart, metrics: &Metrics<'_>) -> Scene {
     let pad = metrics.diagram_pad.max(8.0);
@@ -613,6 +630,7 @@ fn layout_pixels(chart: &XyChart, metrics: &Metrics<'_>) -> Scene {
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )] // Small cell counts.
+#[cfg(feature = "layout")]
 fn layout_cells(chart: &XyChart, config: &Config) -> Scene {
     const EIGHTHS: [&str; 8] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇"];
     let theme = Theme::from_config(config);
@@ -954,6 +972,7 @@ mod tests {
         assert_eq!(h.categories(), vec!["1", "3", "5"]);
     }
 
+    #[cfg(feature = "layout")]
     #[test]
     fn ticks_and_errors() {
         assert_eq!(

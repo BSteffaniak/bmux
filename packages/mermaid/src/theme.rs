@@ -2,7 +2,7 @@
 //! `themeVariables` overrides.
 
 use crate::config::{Config, ThemeName};
-use crate::scene::{Role, TaskState};
+use crate::model::{Role, TaskState};
 use crate::style::{Rgb, hsl};
 
 /// Resolved colours for one role.

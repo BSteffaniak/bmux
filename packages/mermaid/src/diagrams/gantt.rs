@@ -8,17 +8,25 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+#[cfg(feature = "layout")]
 use crate::config::{Config, ConfigValue};
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+use crate::model::TaskState;
+#[cfg(feature = "layout")]
+use crate::model::{LineKind, Role};
 use crate::parse_util::{after_keyword_line, lines_from};
-use crate::scene::{
-    Anchor, Item, LineItem, LineKind, Point, PolygonItem, Rect, RectItem, Role, Scene, TaskState,
-    TextItem,
-};
+#[cfg(feature = "layout")]
+use crate::scene::{Anchor, Item, LineItem, Point, PolygonItem, Rect, RectItem, Scene, TextItem};
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
-use crate::text::{Label, decode_entities, sanitize, str_cells};
+#[cfg(feature = "layout")]
+use crate::text::Label;
+#[cfg(feature = "layout")]
+use crate::text::str_cells;
+use crate::text::{decode_entities, sanitize};
 
 const SECOND: i64 = 1000;
 const MINUTE: i64 = 60 * SECOND;
@@ -906,6 +914,7 @@ fn resolve(gantt: &mut Gantt, pending: Vec<Pending>) -> ParseResult<()> {
     Ok(())
 }
 
+#[cfg(feature = "layout")]
 const fn unit_millis(unit: TimeUnit) -> i64 {
     match unit {
         TimeUnit::Millisecond => 1,
@@ -919,6 +928,7 @@ const fn unit_millis(unit: TimeUnit) -> i64 {
     }
 }
 
+#[cfg(feature = "layout")]
 /// Floor `time` to the interval grid.
 fn floor_to(time: i64, interval: Interval, week_start: u8) -> i64 {
     match interval.unit {
@@ -946,6 +956,7 @@ fn floor_to(time: i64, interval: Interval, week_start: u8) -> i64 {
     }
 }
 
+#[cfg(feature = "layout")]
 fn next_tick(time: i64, interval: Interval) -> i64 {
     match interval.unit {
         TimeUnit::Month => add_months(time, interval.step),
@@ -954,6 +965,7 @@ fn next_tick(time: i64, interval: Interval) -> i64 {
     }
 }
 
+#[cfg(feature = "layout")]
 /// Tick times in `[t0, t1]`, either for the configured interval or the coarsest-fine-enough
 /// standard interval giving at most `target` ticks.
 fn ticks(
@@ -1018,6 +1030,7 @@ fn ticks(
     (out, interval)
 }
 
+#[cfg(feature = "layout")]
 const fn default_axis_format(interval: Interval) -> &'static str {
     match interval.unit {
         TimeUnit::Millisecond => "%H:%M:%S.%L",
@@ -1033,6 +1046,7 @@ pub const fn element_count(gantt: &Gantt) -> usize {
     gantt.tasks.len() + gantt.sections.len()
 }
 
+#[cfg(feature = "layout")]
 fn config_number(config: &Config, key: &str) -> Option<f64> {
     config
         .raw
@@ -1041,6 +1055,7 @@ fn config_number(config: &Config, key: &str) -> Option<f64> {
         .and_then(ConfigValue::as_f64)
 }
 
+#[cfg(feature = "layout")]
 fn is_compact(config: &Config) -> bool {
     let read = |v: Option<&ConfigValue>| {
         v.and_then(ConfigValue::as_string)
@@ -1050,6 +1065,7 @@ fn is_compact(config: &Config) -> bool {
         || read(config.raw.get("gantt").and_then(|g| g.get("displayMode")))
 }
 
+#[cfg(feature = "layout")]
 /// Truncate `text` to `max` cells with an ellipsis.
 pub(crate) fn truncate(text: &str, max: usize) -> String {
     if str_cells(text) <= max {
@@ -1066,6 +1082,7 @@ pub(crate) fn truncate(text: &str, max: usize) -> String {
     out
 }
 
+#[cfg(feature = "layout")]
 pub(crate) fn text_item(x: f64, y: f64, anchor: Anchor, text: &str, role: Role) -> Item {
     Item::Text(TextItem {
         pos: Point::new(x, y),
@@ -1077,6 +1094,7 @@ pub(crate) fn text_item(x: f64, y: f64, anchor: Anchor, text: &str, role: Role) 
     })
 }
 
+#[cfg(feature = "layout")]
 /// Assign each task a row: one per task, or (compact) packed per section.
 fn rows(gantt: &Gantt, compact: bool) -> (Vec<usize>, Vec<(usize, usize)>) {
     let mut row_of = vec![0usize; gantt.tasks.len()];
@@ -1127,6 +1145,7 @@ fn rows(gantt: &Gantt, compact: bool) -> (Vec<usize>, Vec<(usize, usize)>) {
     (row_of, section_rows)
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a gantt chart.
 #[must_use]
 pub fn layout(gantt: &Gantt, config: &Config, metrics: &Metrics<'_>) -> Scene {
@@ -1137,6 +1156,7 @@ pub fn layout(gantt: &Gantt, config: &Config, metrics: &Metrics<'_>) -> Scene {
     }
 }
 
+#[cfg(feature = "layout")]
 fn time_range(gantt: &Gantt) -> (i64, i64) {
     let t0 = gantt.tasks.iter().map(|t| t.start).min().unwrap_or(0);
     let mut t1 = gantt.tasks.iter().map(|t| t.end).max().unwrap_or(DAY);
@@ -1146,6 +1166,7 @@ fn time_range(gantt: &Gantt) -> (i64, i64) {
     (t0, t1)
 }
 
+#[cfg(feature = "layout")]
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss)] // Times are mapped to floats deliberately.
 fn layout_pixels(gantt: &Gantt, config: &Config, metrics: &Metrics<'_>) -> Scene {
     let scale = 0.75;
@@ -1365,6 +1386,7 @@ fn layout_pixels(gantt: &Gantt, config: &Config, metrics: &Metrics<'_>) -> Scene
     scene
 }
 
+#[cfg(feature = "layout")]
 /// Today, when it is known, inside the chart's time range, and not switched off.
 fn today_in_range(gantt: &Gantt, t0: i64, t1: i64) -> Option<i64> {
     if gantt.today_marker.as_deref().map(str::trim) == Some("off") {
@@ -1373,6 +1395,7 @@ fn today_in_range(gantt: &Gantt, t0: i64, t1: i64) -> Option<i64> {
     gantt.today.filter(|today| (t0..=t1).contains(today))
 }
 
+#[cfg(feature = "layout")]
 /// The today line's style: Mermaid's red line, overlaid with the `todayMarker` style.
 fn today_style(gantt: &Gantt) -> Style {
     let mut style = Style::default();
@@ -1382,6 +1405,7 @@ fn today_style(gantt: &Gantt) -> Style {
     style
 }
 
+#[cfg(feature = "layout")]
 /// A task's name in cells, prefixed with its state (`!` critical, `✓` done, `▸` active).
 fn cell_name(task: &Task) -> String {
     let marker = match task.state() {
@@ -1398,6 +1422,7 @@ fn cell_name(task: &Task) -> String {
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation
 )] // Cell math on small values.
+#[cfg(feature = "layout")]
 fn layout_cells(gantt: &Gantt, config: &Config) -> Scene {
     let compact = is_compact(config);
     let (row_of, section_rows) = rows(gantt, compact);
@@ -1622,6 +1647,7 @@ mod tests {
         parse(&preprocess(source).unwrap()).unwrap()
     }
 
+    #[cfg(feature = "layout")]
     fn gantt_with(source: &str, options: &crate::ParseOptions) -> Gantt {
         match crate::parse_with(source, options).unwrap().diagram {
             crate::Diagram::Gantt(gantt) => gantt,
@@ -1629,6 +1655,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "layout")]
     #[test]
     fn today_comes_from_the_caller_or_configuration_never_a_clock() {
         let source = "gantt\n    todayMarker stroke:#00f\n    A : 2024-01-01, 5d";

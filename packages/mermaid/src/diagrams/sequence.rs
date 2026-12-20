@@ -7,17 +7,27 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::{Config, ConfigValue, CurveStyle, parse_json};
+#[cfg(feature = "layout")]
+use crate::config::{Config, CurveStyle};
+use crate::config::{ConfigValue, parse_json};
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+use crate::model::{LineKind, Marker};
+#[cfg(feature = "layout")]
+use crate::model::{NodeShape, Role};
 use crate::parse_util::{after_keyword_line, lines_from};
+#[cfg(feature = "layout")]
 use crate::scene::{
-    Anchor, CircleItem, EdgeItem, Item, LineItem, LineKind, Marker, NodeItem, NodeShape, Point,
-    PolygonItem, Rect, RectItem, Role, Scene, TextItem,
+    Anchor, CircleItem, EdgeItem, Item, LineItem, NodeItem, Point, PolygonItem, Rect, RectItem,
+    Scene, TextItem,
 };
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
-use crate::text::{Label, decode_entities, label_from_raw, parse_label, sanitize, wrap_words};
+#[cfg(feature = "layout")]
+use crate::text::wrap_words;
+use crate::text::{Label, decode_entities, label_from_raw, parse_label, sanitize};
 
 /// Participant variants (`participant`, `actor`, and the v11 `@{ "type": ... }` types).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -779,6 +789,7 @@ fn split_color(text: &str) -> (Option<String>, &str) {
     (None, text)
 }
 
+#[cfg(feature = "layout")]
 /// Spacing constants for one unit system.
 struct Spacing {
     actor_h: f64,
@@ -801,6 +812,7 @@ struct Spacing {
     box_pad: f64,
 }
 
+#[cfg(feature = "layout")]
 impl Spacing {
     fn new(metrics: &Metrics<'_>) -> Self {
         if metrics.is_cells() {
@@ -849,6 +861,7 @@ impl Spacing {
     }
 }
 
+#[cfg(feature = "layout")]
 struct Frame {
     kind: BlockKind,
     label: Label,
@@ -859,6 +872,7 @@ struct Frame {
     max_x: f64,
 }
 
+#[cfg(feature = "layout")]
 struct Layout<'m> {
     metrics: &'m Metrics<'m>,
     cells: bool,
@@ -871,6 +885,7 @@ struct Layout<'m> {
     open: Vec<Frame>,
 }
 
+#[cfg(feature = "layout")]
 impl Layout<'_> {
     fn extend_x(&mut self, lo: f64, hi: f64) {
         self.min_x = self.min_x.min(lo);
@@ -893,6 +908,7 @@ impl Layout<'_> {
     }
 }
 
+#[cfg(feature = "layout")]
 fn wrap_label(label: &Label, config: &Config, metrics: &Metrics<'_>) -> Label {
     if !config.wrap {
         return label.clone();
@@ -907,6 +923,7 @@ fn wrap_label(label: &Label, config: &Config, metrics: &Metrics<'_>) -> Label {
     out
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a sequence diagram.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Columns, then events top to bottom, then assembly.
@@ -1621,10 +1638,12 @@ pub fn layout(diagram: &SequenceDiagram, config: &Config, metrics: &Metrics<'_>)
     scene
 }
 
+#[cfg(feature = "layout")]
 fn frame_tag(frame: &Frame) -> String {
     frame.kind.keyword().to_string()
 }
 
+#[cfg(feature = "layout")]
 #[allow(clippy::too_many_lines)] // Pixel and cell frame drawing side by side.
 fn draw_frame(lay: &mut Layout<'_>, frame: &Frame, rect: Rect, tag: &str) {
     let cells = lay.cells;
@@ -1756,6 +1775,7 @@ fn draw_frame(lay: &mut Layout<'_>, frame: &Frame, rect: Rect, tag: &str) {
     }
 }
 
+#[cfg(feature = "layout")]
 fn bracket(label: &mut Label) {
     if let Some(first) = label.lines.first_mut().and_then(|l| l.first_mut()) {
         first.text.insert(0, '[');
@@ -1765,6 +1785,7 @@ fn bracket(label: &mut Label) {
     }
 }
 
+#[cfg(feature = "layout")]
 fn number_badge(x: f64, y: f64, value: u64) -> Item {
     Item::Circle(CircleItem {
         center: Point::new(x, y),
@@ -1775,6 +1796,7 @@ fn number_badge(x: f64, y: f64, value: u64) -> Item {
     })
 }
 
+#[cfg(feature = "layout")]
 fn message_edge(message: &Message, points: Vec<Point>, cells: bool) -> Item {
     Item::Edge(EdgeItem {
         id: String::new(),
@@ -1793,6 +1815,7 @@ fn message_edge(message: &Message, points: Vec<Point>, cells: bool) -> Item {
     })
 }
 
+#[cfg(feature = "layout")]
 /// Draw a participant box (or figure) in `rect`.
 #[allow(clippy::too_many_lines)] // One figure per participant kind.
 fn actor(
@@ -2046,6 +2069,7 @@ mod tests {
         assert_eq!(m.text.to_plain(), "a ; b");
     }
 
+    #[cfg(feature = "layout")]
     #[test]
     fn layouts_do_not_overlap_actors() {
         let d = parse_str("sequenceDiagram\n  participant Alice\n  participant Bob\n  Alice->>Bob: a much longer message text here\n").unwrap();

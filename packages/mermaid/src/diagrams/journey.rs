@@ -4,15 +4,21 @@
 //! face above the task (higher scores sit higher; happy, neutral or sad), and the actors who
 //! take part appear as coloured dots, explained by a legend on the left.
 
+#[cfg(feature = "layout")]
 use crate::config::Config;
 use crate::error::{ParseError, ParseResult, Span};
+#[cfg(feature = "layout")]
 use crate::layout::Metrics;
+#[cfg(feature = "layout")]
+use crate::model::{LineKind, Marker, NodeShape, Role};
 use crate::parse_util::{after_keyword_line, lines_from};
+#[cfg(feature = "layout")]
 use crate::scene::{
-    Anchor, CircleItem, EdgeItem, Item, LineItem, LineKind, Marker, NodeItem, NodeShape, Point,
-    PolylineItem, Rect, Role, Scene, TextItem,
+    Anchor, CircleItem, EdgeItem, Item, LineItem, NodeItem, Point, PolylineItem, Rect, Scene,
+    TextItem,
 };
 use crate::source::Preprocessed;
+#[cfg(feature = "layout")]
 use crate::style::Style;
 use crate::text::{Label, decode_entities, parse_label, sanitize};
 
@@ -134,6 +140,7 @@ fn keyword<'a>(line: &'a str, word: &str) -> Option<&'a str> {
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
+#[cfg(feature = "layout")]
 fn wrap(label: &Label, max: f64, metrics: &Metrics<'_>) -> Label {
     let mut out = Label::default();
     for line in label.plain_lines() {
@@ -156,10 +163,12 @@ fn wrap(label: &Label, max: f64, metrics: &Metrics<'_>) -> Label {
     out
 }
 
+#[cfg(feature = "layout")]
 fn series(index: usize) -> u8 {
     u8::try_from(index % 12).unwrap_or(0)
 }
 
+#[cfg(feature = "layout")]
 /// Lay out a user journey.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Legend, headers, faces, tasks, axis.
@@ -366,6 +375,7 @@ pub fn layout(journey: &Journey, _config: &Config, metrics: &Metrics<'_>) -> Sce
     scene
 }
 
+#[cfg(feature = "layout")]
 /// A face for `score` centred at (`x`, `y`): happy (≥ 4), neutral (3) or sad (≤ 2).
 fn face(items: &mut Vec<Item>, x: f64, y: f64, score: i64, cells: bool) {
     if cells {
@@ -467,6 +477,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "layout")]
     #[test]
     fn higher_scores_sit_higher() {
         let j = parse(&preprocess("journey\n  A: 5: Me\n  B: 1: Me\n").unwrap()).unwrap();

@@ -18,41 +18,8 @@
 
 use std::collections::BTreeMap;
 
+pub use crate::model::Direction;
 use crate::scene::{Point, Rect};
-
-/// Rank direction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub enum Direction {
-    /// Top to bottom (`TB` / `TD`).
-    #[default]
-    TopBottom,
-    /// Bottom to top (`BT`).
-    BottomTop,
-    /// Left to right (`LR`).
-    LeftRight,
-    /// Right to left (`RL`).
-    RightLeft,
-}
-
-impl Direction {
-    /// Parse `TB`, `TD`, `BT`, `LR`, `RL` (and `>`, `<`, `^`, `v`).
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        Some(match text.trim() {
-            "TB" | "TD" | "v" => Self::TopBottom,
-            "BT" | "^" => Self::BottomTop,
-            "LR" | ">" => Self::LeftRight,
-            "RL" | "<" => Self::RightLeft,
-            _ => return None,
-        })
-    }
-
-    /// Whether ranks run horizontally.
-    #[must_use]
-    pub const fn is_horizontal(self) -> bool {
-        matches!(self, Self::LeftRight | Self::RightLeft)
-    }
-}
 
 /// A node to lay out.
 #[derive(Debug, Clone, PartialEq, Default)]

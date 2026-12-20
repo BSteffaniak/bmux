@@ -15,9 +15,35 @@ reason = "Pure, deterministic diagram parsing and layout; no simulation renders 
 runs   = false
 
 [features]
-default          = []
+default = []
+# Box-drawing terminal cell grids (`render::cells`).
+cells = ["layout"]
 fail-on-warnings = []
+# The crate's own layout: `ParsedDiagram::layout` to a `scene::Scene`.
+layout = []
+# Self-contained SVG text (`render::svg`).
+svg = ["layout"]
 
 [dev-dependencies]
 # Property tests for layout invariants and parser robustness on random input.
 proptest = { workspace = true }
+
+[[example]]
+name              = "render"
+required-features = ["cells", "svg"]
+
+[[test]]
+name              = "edge_clearance"
+required-features = ["layout"]
+
+[[test]]
+name              = "fuzz"
+required-features = ["cells", "svg"]
+
+[[test]]
+name              = "properties"
+required-features = ["cells", "svg"]
+
+[[test]]
+name              = "snapshots"
+required-features = ["cells", "svg"]
