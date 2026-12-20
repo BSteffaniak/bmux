@@ -28,6 +28,8 @@ pub mod shape;
 #[cfg(feature = "system")]
 pub mod system;
 pub mod tables;
+#[cfg(feature = "text")]
+pub mod text;
 #[cfg(feature = "woff")]
 pub mod woff;
 #[cfg(feature = "woff2")]

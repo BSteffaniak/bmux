@@ -437,7 +437,6 @@ fn mirror(cp: u32) -> u32 {
 ///
 /// `language` selects the OpenType language system; `features` adjust the default
 /// features (see [`Feature`]). The result is in font units and visual order.
-#[allow(clippy::too_many_lines)] // The shaping pipeline, stage by stage.
 #[must_use]
 pub fn shape(
     text: &str,
@@ -446,7 +445,21 @@ pub fn shape(
     features: &[Feature],
     face: &Face<'_>,
 ) -> Vec<GlyphPosition> {
-    let rtl = script.is_rtl();
+    shape_directed(text, script, script.is_rtl(), language, features, face)
+}
+
+/// Like [`shape`], with the run direction given explicitly (`rtl`), for callers that run
+/// the bidi algorithm themselves. Right-to-left output is in visual order.
+#[allow(clippy::too_many_lines)] // The shaping pipeline, stage by stage.
+#[must_use]
+pub fn shape_directed(
+    text: &str,
+    script: Script,
+    rtl: bool,
+    language: Option<Language>,
+    features: &[Feature],
+    face: &Face<'_>,
+) -> Vec<GlyphPosition> {
     let gdef = face.table(tags::GDEF).map(Gdef::parse).unwrap_or_default();
     let gsub = face
         .table(tags::GSUB)
