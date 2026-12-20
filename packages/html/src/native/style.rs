@@ -156,6 +156,8 @@ pub struct Styles {
     pub generation: u64,
     /// What changed since the box tree last took it ([`Styles::take_changes`]).
     changes: StyleChanges,
+    /// Counters of the latest restyle.
+    pub restyle_stats: bmux_css::stylist::RestyleStats,
 }
 
 /// Prepared-style changes for incremental relayout.
@@ -233,6 +235,7 @@ impl Styles {
             generated: BTreeMap::new(),
             generation: 0,
             changes: StyleChanges::default(),
+            restyle_stats: bmux_css::stylist::RestyleStats::default(),
         }
     }
 
@@ -298,7 +301,7 @@ impl Styles {
         };
         let restyle = self.map.has_pending() || self.map.primary(root.to_bits()).is_none();
         if restyle && let Some(element) = Hinted::new(dom, root) {
-            self.stylist.restyle(&element, &mut self.map, &NoContainers);
+            self.restyle_stats = self.stylist.restyle(&element, &mut self.map, &NoContainers);
         }
         dom.clear_style_dirty(document);
         // Nothing to prepare when neither the styles nor the DOM changed since last time.
@@ -328,9 +331,14 @@ impl Styles {
                     }
                     let text = dom.descendant_text_content(node);
                     dependent |= viewport_dependent(&text);
-                    let key = fingerprint(&text) ^ u64::from(node.index_bits());
-                    if let Some((_, sheet)) = self.sheets.iter().find(|(k, _)| *k == key) {
-                        found.push((key, Arc::clone(sheet)));
+                    // Identical text shares one parsed sheet (the stylist then keeps only the
+                    // last copy's rules).
+                    let key = fingerprint(&text);
+                    if let Some((_, sheet)) =
+                        found.iter().chain(&self.sheets).find(|(k, _)| *k == key)
+                    {
+                        let sheet = Arc::clone(sheet);
+                        found.push((key, sheet));
                         continue;
                     }
                     let mut imports = Imports {
@@ -566,19 +574,6 @@ fn media_matches(dom: &Arena, node: Id, stylist: &Stylist) -> bool {
     dom.get_attribute(node, "media").is_none_or(|media| {
         bmux_css::media::MediaQueryList::parse_str(&media).matches(stylist.device())
     })
-}
-
-trait IndexBits {
-    fn index_bits(self) -> u32;
-}
-
-impl IndexBits for Id {
-    fn index_bits(self) -> u32 {
-        #[allow(clippy::cast_possible_truncation)]
-        // The low half of the packed id is the slot index.
-        let index = self.to_bits() as u32;
-        index
-    }
 }
 
 /// The text `content` generates for a pseudo-element of `element`.

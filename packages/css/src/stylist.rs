@@ -10,7 +10,7 @@ use crate::cascade::{
 };
 use crate::media::{ContainerCondition, Device, Kleene, QueryContainer, evaluate_container};
 use crate::properties::values::{ContainerType, Content};
-use crate::properties::{ComputedValues, PropertyDeclarationBlock};
+use crate::properties::{ComputedValues, LonghandId, PropertyDeclarationBlock};
 use crate::selectors::bloom::{class_hash, id_hash, type_hash};
 use crate::selectors::{
     BloomFilter, Element, ElementState, MatchingContext, PseudoClass, PseudoElement, QuirksMode,
@@ -66,6 +66,9 @@ struct RuleEntry {
     layer: LayerPosition,
     layer_node: Option<usize>,
     containers: Option<ContainerConditions>,
+    /// Whether the declarations set `content` (only such rules can make `::before` /
+    /// `::after` generate boxes).
+    sets_content: bool,
 }
 
 /// Rules bucketed by the most selective key of their subject compound.
@@ -115,28 +118,35 @@ impl RuleMap {
     }
 
     fn candidates<E: Element>(&self, element: &E, quirks: bool, out: &mut Vec<u32>) {
-        let lookup = |s: &str| -> String {
-            if quirks {
-                s.to_ascii_lowercase()
+        // Keys are stored lowercase in quirks mode; elsewhere they match exactly, so look
+        // them up without allocating.
+        let lookup = |map: &BTreeMap<Arc<str>, Vec<u32>>, key: &str, out: &mut Vec<u32>| {
+            let list = if quirks && key.bytes().any(|b| b.is_ascii_uppercase()) {
+                map.get(key.to_ascii_lowercase().as_str())
             } else {
-                s.to_string()
+                map.get(key)
+            };
+            if let Some(list) = list {
+                out.extend_from_slice(list);
             }
         };
-        if let Some(id) = element.id()
-            && let Some(list) = self.by_id.get(lookup(id).as_str())
+        if !self.by_id.is_empty()
+            && let Some(id) = element.id()
         {
-            out.extend_from_slice(list);
+            lookup(&self.by_id, id, out);
         }
         if !self.by_class.is_empty() {
-            element.for_each_class(&mut |class| {
-                if let Some(list) = self.by_class.get(lookup(class).as_str()) {
+            element.for_each_class(&mut |class| lookup(&self.by_class, class, out));
+        }
+        if !self.by_name.is_empty() {
+            let name = element.local_name();
+            if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                if let Some(list) = self.by_name.get(name.to_ascii_lowercase().as_str()) {
                     out.extend_from_slice(list);
                 }
-            });
-        }
-        let name = element.local_name().to_ascii_lowercase();
-        if let Some(list) = self.by_name.get(name.as_str()) {
-            out.extend_from_slice(list);
+            } else if let Some(list) = self.by_name.get(name) {
+                out.extend_from_slice(list);
+            }
         }
         out.extend_from_slice(&self.universal);
     }
@@ -470,6 +480,9 @@ impl Collector<'_> {
                 layer: LayerPosition::Unlayered,
                 layer_node,
                 containers: containers.cloned(),
+                sets_content: declarations
+                    .iter()
+                    .any(|(declaration, _)| declaration.id() == Some(LonghandId::Content)),
             });
             self.order += 1;
         }
@@ -509,6 +522,17 @@ impl Collector<'_> {
         }
     }
 }
+
+/// A shared pseudo-element style's inputs: the pseudo-element, the originating style's
+/// address and the matched rules.
+type PseudoKey = (PseudoElement, usize, Vec<u32>);
+
+/// A shared pseudo-element style (none when it generates nothing) and the originating style
+/// its key points at, kept alive.
+type PseudoEntry = (Option<Arc<ComputedValues>>, Arc<ComputedValues>);
+
+/// The most styles one restyle keeps for sharing.
+const SHARING_CACHE_LIMIT: usize = 4096;
 
 /// A style cached for sharing between elements with identical cascade inputs.
 type SharingKey = (usize, Vec<(u32, bool)>, usize, usize, bool);
@@ -716,7 +740,18 @@ impl Stylist {
         }
         let mut sheets = self.sheets.clone();
         sheets.sort_by_key(|sheet| sheet.origin);
-        for sheet in &sheets {
+        for (index, sheet) in sheets.iter().enumerate() {
+            // A sheet that appears again later (the same parsed sheet, as hosts share them for
+            // identical `<style>` text) contributes nothing at its earlier position: every rule
+            // it has is repeated later with the same selector and declarations, so it always
+            // loses to the later copy. Sheets that order cascade layers keep every position
+            // (layer order follows first appearance).
+            let repeated = sheets[index + 1..]
+                .iter()
+                .any(|later| Arc::ptr_eq(later, sheet));
+            if repeated && !declares_layers(&sheet.rules) {
+                continue;
+            }
             collector.rules(&sheet.rules, sheet.origin, None, None);
         }
         collector.finish_layers();
@@ -982,7 +1017,14 @@ impl Stylist {
         let mut stats = RestyleStats::default();
         let full = std::mem::take(&mut map.full);
         let mut bloom = BloomFilter::new();
-        let mut cache: Vec<(SharingKey, Arc<ComputedValues>)> = Vec::new();
+        // Styles by their cascade inputs, shared by every element of this restyle with the
+        // same inputs (parent style, matched rules, style attribute, hints, rootness).
+        // Each entry keeps the parent style its key points at alive, so the address cannot be
+        // reused by another style during the restyle.
+        let mut cache: BTreeMap<SharingKey, (Arc<ComputedValues>, Option<Arc<ComputedValues>>)> =
+            BTreeMap::new();
+        // Pseudo-element styles by pseudo-element, originating style and matched rules.
+        let mut pseudo_cache: BTreeMap<PseudoKey, PseudoEntry> = BTreeMap::new();
         // Seed the bloom filter with the root's ancestors.
         let mut ancestors = Vec::new();
         let mut current = root.parent_element();
@@ -1058,10 +1100,7 @@ impl Stylist {
                 let cacheable =
                     style_attribute.is_none() && hints.is_none() && !self.data.has_container_rules;
                 let cached = if cacheable {
-                    cache
-                        .iter()
-                        .find(|(k, _)| *k == key)
-                        .map(|(_, v)| v.clone())
+                    cache.get(&key).map(|(style, _)| style.clone())
                 } else {
                     None
                 };
@@ -1083,25 +1122,46 @@ impl Stylist {
                             container,
                         ),
                     ));
-                    if cacheable {
-                        if cache.len() >= 32 {
-                            cache.remove(0);
-                        }
-                        cache.push((key, style.clone()));
+                    if cacheable && cache.len() < SHARING_CACHE_LIMIT {
+                        cache.insert(key, (style.clone(), parent_style.clone()));
                     }
                     style
                 };
                 let mut pseudos = BTreeMap::new();
                 for (pseudo, pseudo_map) in &self.data.pseudo_rules {
-                    if pseudo_map.is_empty() {
+                    if pseudo_map.is_empty() || !pseudo_applies(pseudo, &element, &primary) {
                         continue;
                     }
                     let matched =
                         self.matched_entries(&element, pseudo_map, Some(&bloom), &|_| true);
-                    if let Some(style) =
-                        self.pseudo_from_matched(pseudo, &matched, &primary, root_style.as_deref())
+                    // `::before` / `::after` without a `content` declaration compute to
+                    // `content: normal` and generate nothing: skip their cascade.
+                    if matches!(pseudo, PseudoElement::Before | PseudoElement::After)
+                        && !matched
+                            .iter()
+                            .any(|&index| self.data.entries[index as usize].sets_content)
                     {
-                        pseudos.insert(pseudo.clone(), Arc::new(style));
+                        continue;
+                    }
+                    let pseudo_key = (pseudo.clone(), Arc::as_ptr(&primary) as usize, matched);
+                    let style = if let Some((cached, _)) = pseudo_cache.get(&pseudo_key) {
+                        cached.clone()
+                    } else {
+                        let style = self
+                            .pseudo_from_matched(
+                                pseudo,
+                                &pseudo_key.2,
+                                &primary,
+                                root_style.as_deref(),
+                            )
+                            .map(Arc::new);
+                        if pseudo_cache.len() < SHARING_CACHE_LIMIT {
+                            pseudo_cache.insert(pseudo_key, (style.clone(), primary.clone()));
+                        }
+                        style
+                    };
+                    if let Some(style) = style {
+                        pseudos.insert(pseudo.clone(), style);
                     }
                 }
                 // Children must recompute when anything they inherit changed.
@@ -1200,6 +1260,52 @@ impl Stylist {
     }
 }
 
+/// Whether rules (or rules they nest or import) name cascade layers.
+fn declares_layers(rules: &[CssRule]) -> bool {
+    rules.iter().any(|rule| match rule {
+        CssRule::LayerBlock(..) | CssRule::LayerStatement(_) => true,
+        CssRule::Import(import) => {
+            import.layer.is_some()
+                || import
+                    .stylesheet
+                    .as_ref()
+                    .is_some_and(|sheet| declares_layers(&sheet.rules))
+        }
+        CssRule::Media(_, rules)
+        | CssRule::Supports(_, rules)
+        | CssRule::Container(_, _, rules) => declares_layers(rules),
+        CssRule::Style(style) => declares_layers(&style.rules),
+        _ => false,
+    })
+}
+
+/// Whether `pseudo` can exist on `element` whose style is `primary` (CSS Pseudo-Elements 4
+/// and the HTML rendering rules): `::marker` on list items, `::placeholder` on text
+/// controls, `::file-selector-button` on inputs, `::backdrop` on dialogs, `::first-line` /
+/// `::first-letter` on block containers; unknown `::-webkit-` pseudo-elements never.
+fn pseudo_applies<E: Element>(
+    pseudo: &PseudoElement,
+    element: &E,
+    primary: &ComputedValues,
+) -> bool {
+    let html = element.is_html_element_in_html_document();
+    let named = |name: &str| html && element.local_name().eq_ignore_ascii_case(name);
+    let display = primary.reset.display;
+    match pseudo {
+        PseudoElement::Before | PseudoElement::After | PseudoElement::Selection => true,
+        PseudoElement::Marker => display.is_list_item(),
+        PseudoElement::Placeholder => named("input") || named("textarea"),
+        PseudoElement::FileSelectorButton => named("input"),
+        PseudoElement::Backdrop => named("dialog"),
+        PseudoElement::FirstLine | PseudoElement::FirstLetter => {
+            !display.is_none()
+                && display != crate::properties::values::Display::Contents
+                && !display.is_inline_level()
+        }
+        PseudoElement::Webkit(_) => false,
+    }
+}
+
 fn push_hashes<E: Element>(bloom: &mut BloomFilter, element: &E, insert: bool) {
     let mut apply = |hash: u32| {
         if insert {
@@ -1208,7 +1314,12 @@ fn push_hashes<E: Element>(bloom: &mut BloomFilter, element: &E, insert: bool) {
             bloom.remove_hash(hash);
         }
     };
-    apply(type_hash(&element.local_name().to_ascii_lowercase()));
+    let name = element.local_name();
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        apply(type_hash(&name.to_ascii_lowercase()));
+    } else {
+        apply(type_hash(name));
+    }
     if let Some(id) = element.id() {
         apply(id_hash(id));
     }

@@ -1157,4 +1157,52 @@ mod tests {
         assert_eq!(incremental.boxes, expected.boxes);
         assert_eq!(incremental.rows, expected.rows);
     }
+
+    /// Times each stage of loading the benchmark's large document (release builds):
+    /// `cargo test --release -p bmux_html --features native --lib -- --ignored --nocapture
+    /// profile_large_document`.
+    #[test]
+    #[ignore = "profiling aid"]
+    fn profile_large_document() {
+        use std::time::Instant;
+        const PAGES: [&str; 4] = [
+            include_str!("../../tests/fixtures/streaming/guide.html"),
+            include_str!("../../tests/fixtures/streaming/dashboard.html"),
+            include_str!("../../tests/fixtures/streaming/long-article.html"),
+            include_str!("../../tests/fixtures/streaming/report.html"),
+        ];
+        let mut body = String::new();
+        for _ in 0..100 {
+            for page in PAGES {
+                let start = page
+                    .find("<body")
+                    .map_or(0, |at| page[at..].find('>').map_or(0, |end| at + end + 1));
+                let end = page.rfind("</body>").unwrap_or(page.len());
+                body.push_str(&page[start..end]);
+            }
+        }
+        let source = format!("<!doctype html><html><body>{body}</body></html>");
+        let viewport = Viewport::new(100, 40);
+        let mut best = [std::time::Duration::MAX; 3];
+        let mut stats = None;
+        for _ in 0..12 {
+            let started = Instant::now();
+            let mut page = page(&source);
+            let parsed = started.elapsed();
+            let at = Instant::now();
+            page.restyle(viewport);
+            let restyled = at.elapsed();
+            let at = Instant::now();
+            let _ = page.relayout(viewport).expect("layout");
+            let laid = at.elapsed();
+            for (best, time) in best.iter_mut().zip([parsed, restyled, laid]) {
+                *best = (*best).min(time);
+            }
+            stats = Some(page.styles.restyle_stats);
+        }
+        println!(
+            "best of 12: parse {:?} restyle {:?} boxes+layout+paint {:?}; {stats:?}",
+            best[0], best[1], best[2]
+        );
+    }
 }

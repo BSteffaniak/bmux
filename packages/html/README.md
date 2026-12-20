@@ -111,20 +111,29 @@ reports the default 8px body margin and unsnapped boxes).
 
 `cargo test --release -p bmux_html --features native,blitz --test
 bench_backends -- --ignored --nocapture`: median load + first layout and
-relayout at a new width, on a shared machine under load (load average about
-20), two runs:
+relayout at a new width, on a shared machine under load (load average 12–19),
+two runs:
 
 | Page | Blitz load | Native load | Blitz relayout | Native relayout |
 | --- | --- | --- | --- | --- |
-| guide | 2.3–2.4 ms | 2.4 ms | 0.31–0.33 ms | 0.50 ms |
-| dashboard | 1.7–1.9 ms | 1.8–2.0 ms | 0.24 ms | 0.31–0.34 ms |
-| long-article | 1.7–2.1 ms | 1.7–1.9 ms | 0.25–0.28 ms | 0.34–0.38 ms |
-| report | 2.0–2.3 ms | 1.8–1.9 ms | 0.25–0.26 ms | 0.34–0.36 ms |
-| large (400 pages) | 386–395 ms | 420–486 ms | 97–100 ms | 129–138 ms |
+| guide | 1.3–1.8 ms | 1.0–1.8 ms | 0.16–0.31 ms | 0.24–0.47 ms |
+| dashboard | 0.85–1.7 ms | 0.86–1.7 ms | 0.11–0.22 ms | 0.17–0.35 ms |
+| long-article | 0.90–1.9 ms | 0.81–1.5 ms | 0.14–0.28 ms | 0.17–0.34 ms |
+| report | 1.1–1.4 ms | 0.94–1.5 ms | 0.13–0.19 ms | 0.19–0.32 ms |
+| large (400 pages) | 227–395 ms | 154–179 ms | 67–102 ms | 93–107 ms |
 
-Loads are on par with Blitz for ordinary pages and within about 25% on the
-large document, where the `bmux_css` restyle is about two thirds of the time;
-relayouts are 1.3–1.6× Blitz.
+Native loads are on par with Blitz for ordinary pages and well under it on the
+large document. Restyle there went from about 156 ms to 31 ms (best of 12,
+`profile_large_document` in `src/native/mod.rs`): the large document repeats
+each page's `<style>` 100 times, and identical sheets now share one parse and
+cascade only at their last position, so its `:has()` rule is matched once per
+element instead of 100 times; styles are shared between all elements (and
+pseudo-elements) with identical cascade inputs in a restyle, not only the last
+32; `::marker`, `::placeholder`, `::backdrop`, `::first-line` and friends are
+only styled where they can exist, and `::before` / `::after` only when a matched
+rule sets `content`; rule-hash and bloom lookups no longer allocate. Before
+this work the same table read 312 ms (Blitz) against 305 ms (native) on a
+quieter machine. Relayouts stay 1.0–1.5× Blitz.
 
 ### Known gaps
 

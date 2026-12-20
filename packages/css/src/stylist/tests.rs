@@ -276,7 +276,8 @@ fn style_attribute_wins() {
 #[test]
 fn pseudo_elements() {
     let s = stylist(
-        "p::before { content: \"x\"; color: red } span::after { color: blue } p::first-line { color: green }",
+        "p { display: block } p::before { content: \"x\"; color: red } \
+         span::after { color: blue } p::first-line { color: green } span::first-line { color: red }",
     );
     let tree = Tree::parse(DOC);
     let mut map = StyleMap::new();
@@ -285,7 +286,7 @@ fn pseudo_elements() {
     let before = p.pseudos.get(&PseudoElement::Before).expect("::before");
     assert_eq!(before.color().to_rgba8(), [255, 0, 0, 255]);
     assert!(p.pseudos.contains_key(&PseudoElement::FirstLine));
-    // ::after without content generates nothing.
+    // ::after without content generates nothing, and ::first-line needs a block container.
     let span = map.get(tree.by_id("s").index as u64).unwrap();
     assert!(span.pseudos.is_empty());
 }
@@ -482,4 +483,61 @@ fn style_sharing_between_siblings() {
 fn has_invalidates_everything() {
     let s = stylist("div:has(.on) { color: red }");
     assert!(s.hint_for_class("on").intersects(RestyleHint::DOCUMENT));
+}
+
+#[test]
+fn repeated_sheets_cascade_at_their_last_position() {
+    let a = sheet("#p { color: rgb(255, 0, 0) }", Origin::Author);
+    let b = sheet("#p { color: rgb(0, 0, 255) }", Origin::Author);
+    let tree = Tree::parse(DOC);
+    let mut s = Stylist::without_user_agent_sheet(Device::default());
+    s.set_stylesheets(vec![a.clone(), b.clone()]);
+    assert_eq!(rgb(&style(&s, &tree, "p")), [0, 0, 255, 255]);
+    s.set_stylesheets(vec![a.clone(), b.clone(), a.clone()]);
+    assert_eq!(rgb(&style(&s, &tree, "p")), [255, 0, 0, 255]);
+    assert_eq!(s.rule_count(), 2, "the earlier copy is not indexed");
+    // Layer order follows first appearance, so sheets declaring layers keep every copy.
+    let layered = sheet(
+        "@layer one, two; @layer two { #p { color: rgb(0, 128, 0) } }",
+        Origin::Author,
+    );
+    s.set_stylesheets(vec![layered.clone(), b, layered]);
+    assert_eq!(s.rule_count(), 3);
+}
+
+#[test]
+fn markers_and_placeholders_only_where_they_exist() {
+    let s = stylist(
+        "#a { display: list-item } ::marker { color: red } ::placeholder { color: blue } \
+         ::-webkit-scrollbar { width: 0 }",
+    );
+    let tree = Tree::parse(DOC);
+    let mut map = StyleMap::new();
+    s.restyle(&tree.node(0), &mut map, &NoContainers);
+    let list_item = map.get(tree.by_id("a").index as u64).unwrap();
+    assert!(list_item.pseudos.contains_key(&PseudoElement::Marker));
+    let div = map.get(tree.by_id("b").index as u64).unwrap();
+    assert!(!div.pseudos.contains_key(&PseudoElement::Marker));
+    assert!(!div.pseudos.contains_key(&PseudoElement::Placeholder));
+    assert!(
+        div.pseudos
+            .keys()
+            .all(|p| !matches!(p, PseudoElement::Webkit(_)))
+    );
+}
+
+#[test]
+fn identical_inputs_share_one_style() {
+    let s = stylist(".x { color: rgb(1, 2, 3) } .x::before { content: \"-\" }");
+    let tree = Tree::parse("html#root { body#body { div#a.x div#b.x div#c.x } }");
+    let mut map = StyleMap::new();
+    let stats = s.restyle(&tree.node(0), &mut map, &NoContainers);
+    assert_eq!(stats.shared, 2, "{stats:?}");
+    let style_of = |id: &str| map.get(tree.by_id(id).index as u64).unwrap().clone();
+    let (a, c) = (style_of("a"), style_of("c"));
+    assert!(Arc::ptr_eq(&a.primary, &c.primary));
+    assert!(Arc::ptr_eq(
+        &a.pseudos[&PseudoElement::Before],
+        &c.pseudos[&PseudoElement::Before]
+    ));
 }
