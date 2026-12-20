@@ -138,6 +138,7 @@ members = [
     "packages/raster",
     "packages/gif",
     "packages/deflate",
+    "packages/css",
     "packages/toml",
     "packages/connections-admin",
     "packages/recording-bootstrap",
@@ -325,6 +326,7 @@ bmux_config_composition = { version = "0.0.1-alpha.5", default-features = false,
 bmux_config_doc = { version = "0.0.1-alpha.5", default-features = false, path = "packages/config-doc" }
 bmux_config_doc_derive = { version = "0.0.1-alpha.5", default-features = false, path = "packages/config-doc-derive" }
 bmux_context_state = { version = "0.0.1-alpha.5", default-features = false, path = "packages/context-state" }
+bmux_css = { version = "0.0.1-alpha.5", default-features = false, path = "packages/css" }
 bmux_deflate = { version = "0.0.1-alpha.5", default-features = false, path = "packages/deflate" }
 bmux_diagnostic_log = { version = "0.0.1-alpha.5", default-features = false, path = "packages/diagnostic-log" }
 bmux_env = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bmux-env" }

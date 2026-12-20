@@ -5660,6 +5660,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_css"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "bmux_decoration_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [

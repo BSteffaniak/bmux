@@ -1,0 +1,19 @@
+[package]
+authors     = { workspace = true }
+categories  = ["parser-implementations", "web-programming"]
+description = "Owned CSS engine for BMUX: syntax, selectors, cascade and computed values"
+edition     = { workspace = true }
+keywords    = ["bmux", "css", "selectors", "cascade", "style"]
+license     = { workspace = true }
+name        = "bmux_css"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []
+
+[dev-dependencies]
+# Reads the vendored css-parsing-tests JSON suites.
+serde_json = { workspace = true }
