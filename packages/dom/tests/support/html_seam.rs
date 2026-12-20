@@ -1,0 +1,231 @@
+//! A `bmux_html::Dom` seam adapter over `bmux_dom::Dom`.
+//!
+//! bmux_html's native backend will depend on bmux_dom, so bmux_dom cannot depend on bmux_html
+//! (that would be a cycle). This adapter therefore lives with bmux_dom's tests, which may
+//! dev-depend on bmux_html, and is meant to be moved verbatim into bmux_html's `native`
+//! backend module (`packages/html/src/native/dom.rs`) when that backend is created: the
+//! backend owns a `NativeDom`, implements `StyleEngine` on top of it with `bmux_css`, and the
+//! facade's `NodeId(u64)` is `bmux_dom::NodeId::to_bits()`, so ids are never reused within a
+//! document (generations make a freed slot's next id differ).
+
+use bmux_dom::{Dom as Arena, DomError, NodeData, NodeId as Id};
+use bmux_html::models::{ErrorKind, HtmlError, NodeId};
+use bmux_html::{Dom, HTML_NAMESPACE, NodeKind};
+
+/// The native engine's document behind the `bmux_html::Dom` seam.
+#[derive(Debug, Default)]
+pub struct NativeDom {
+    /// The arena; its main document is the page.
+    pub dom: Arena,
+}
+
+impl NativeDom {
+    /// Parse `html` as the page.
+    #[must_use]
+    pub fn parse(html: &str) -> Self {
+        Self {
+            dom: Arena::parse_html(html.as_bytes(), bmux_html_parser::ParseOpts::default()),
+        }
+    }
+
+    fn id(&self, node: NodeId) -> Option<Id> {
+        Id::from_bits(node.0).filter(|&id| self.dom.is_alive(id))
+    }
+
+    fn require(&self, node: NodeId) -> Result<Id, HtmlError> {
+        self.id(node)
+            .ok_or_else(|| HtmlError::new(ErrorKind::NotFound, format!("no node {node}")))
+    }
+}
+
+const fn ext(id: Id) -> NodeId {
+    NodeId(id.to_bits())
+}
+
+fn error(err: DomError) -> HtmlError {
+    HtmlError::new(ErrorKind::NotFound, err.to_string())
+}
+
+impl Dom for NativeDom {
+    fn document(&self) -> NodeId {
+        ext(self.dom.document())
+    }
+
+    fn parent(&self, node: NodeId) -> Option<NodeId> {
+        self.id(node).and_then(|id| self.dom.parent(id)).map(ext)
+    }
+
+    fn children(&self, node: NodeId) -> Vec<NodeId> {
+        self.id(node)
+            .map(|id| self.dom.children(id).map(ext).collect())
+            .unwrap_or_default()
+    }
+
+    fn kind(&self, node: NodeId) -> Option<NodeKind> {
+        let id = self.id(node)?;
+        Some(match self.dom.node(id).data {
+            NodeData::Document(_) => NodeKind::Document,
+            NodeData::Element(_) => NodeKind::Element,
+            NodeData::Text(_) | NodeData::CData(_) => NodeKind::Text,
+            NodeData::Comment(_) => NodeKind::Comment,
+            _ => NodeKind::Other,
+        })
+    }
+
+    fn tag_name(&self, node: NodeId) -> Option<String> {
+        self.id(node)
+            .and_then(|id| self.dom.local_name(id))
+            .map(str::to_ascii_lowercase)
+    }
+
+    fn attribute(&self, node: NodeId, name: &str) -> Option<String> {
+        self.id(node)
+            .and_then(|id| self.dom.get_attribute(id, name))
+    }
+
+    fn attribute_names(&self, node: NodeId) -> Vec<String> {
+        self.id(node)
+            .map(|id| self.dom.attribute_names(id))
+            .unwrap_or_default()
+    }
+
+    fn text_content(&self, node: NodeId) -> String {
+        self.id(node).map_or_else(String::new, |id| {
+            self.dom
+                .text_content(id)
+                .unwrap_or_else(|| self.dom.descendant_text_content(id))
+        })
+    }
+
+    fn element_by_id(&self, id: &str) -> Option<NodeId> {
+        self.dom.get_element_by_id(self.dom.document(), id).map(ext)
+    }
+
+    fn query_selector_all(&self, selector: &str) -> Result<Vec<NodeId>, HtmlError> {
+        self.query_selector_all_in(self.document(), selector)
+    }
+
+    fn query_selector_all_in(
+        &self,
+        root: NodeId,
+        selector: &str,
+    ) -> Result<Vec<NodeId>, HtmlError> {
+        let root = self.require(root)?;
+        let found = self
+            .dom
+            .query_selector_all(root, selector)
+            .map_err(|_| HtmlError::new(ErrorKind::NotFound, format!("bad selector {selector}")))?;
+        Ok(found.into_iter().map(ext).collect())
+    }
+
+    fn matches(&self, node: NodeId, selector: &str) -> Result<bool, HtmlError> {
+        let id = self.require(node)?;
+        self.dom
+            .matches(id, selector)
+            .map_err(|_| HtmlError::new(ErrorKind::NotFound, format!("bad selector {selector}")))
+    }
+
+    fn create_element(&mut self, tag: &str) -> NodeId {
+        let document = self.dom.document();
+        let id = self
+            .dom
+            .create_element(document, tag)
+            .or_else(|_| self.dom.create_element(document, "span"))
+            .unwrap_or(document);
+        ext(id)
+    }
+
+    fn create_element_ns(&mut self, namespace: &str, tag: &str) -> NodeId {
+        let document = self.dom.document();
+        match self.dom.create_element_ns(document, Some(namespace), tag) {
+            Ok(id) => ext(id),
+            Err(_) => self.create_element(tag),
+        }
+    }
+
+    fn create_text(&mut self, text: &str) -> NodeId {
+        let document = self.dom.document();
+        ext(self.dom.create_text(document, text))
+    }
+
+    fn create_comment(&mut self, text: &str) -> NodeId {
+        let document = self.dom.document();
+        ext(self.dom.create_comment(document, text))
+    }
+
+    fn insert_before(
+        &mut self,
+        parent: NodeId,
+        child: NodeId,
+        before: Option<NodeId>,
+    ) -> Result<(), HtmlError> {
+        let parent = self.require(parent)?;
+        let child = self.require(child)?;
+        let before = before.map(|b| self.require(b)).transpose()?;
+        self.dom
+            .insert_before(parent, child, before)
+            .map(|_| ())
+            .map_err(error)
+    }
+
+    fn remove(&mut self, node: NodeId) -> Result<(), HtmlError> {
+        let id = self.require(node)?;
+        self.dom.remove(id);
+        Ok(())
+    }
+
+    fn set_attribute(&mut self, node: NodeId, name: &str, value: &str) -> Result<(), HtmlError> {
+        let id = self.require(node)?;
+        self.dom.set_attribute(id, name, value).map_err(error)
+    }
+
+    fn remove_attribute(&mut self, node: NodeId, name: &str) -> Result<(), HtmlError> {
+        let id = self.require(node)?;
+        if !self.dom.node(id).is_element() {
+            return Err(error(DomError::InvalidNodeType));
+        }
+        self.dom.remove_attribute(id, name);
+        Ok(())
+    }
+
+    fn set_text_content(&mut self, node: NodeId, text: &str) -> Result<(), HtmlError> {
+        let id = self.require(node)?;
+        self.dom.set_text_content(id, text);
+        Ok(())
+    }
+
+    fn release(&mut self, node: NodeId) {
+        if let Some(id) = self.id(node)
+            && self.dom.parent(id).is_none()
+            && !self.dom.is_connected(id)
+        {
+            let _ = self.dom.free(id);
+        }
+    }
+
+    fn namespace(&self, node: NodeId) -> Option<String> {
+        let id = self.id(node)?;
+        self.dom.node(id).is_element().then(|| {
+            self.dom
+                .namespace_uri(id)
+                .unwrap_or(if self.dom.is_html_namespace(id) {
+                    HTML_NAMESPACE
+                } else {
+                    ""
+                })
+                .to_string()
+        })
+    }
+
+    fn set_inner_html(&mut self, node: NodeId, html: &str) -> Result<(), HtmlError> {
+        let id = self.require(node)?;
+        if !self.dom.node(id).is_element() {
+            return Err(error(DomError::InvalidNodeType));
+        }
+        self.dom.set_inner_html(id, html).map_err(error)
+    }
+
+    fn is_connected(&self, node: NodeId) -> bool {
+        self.id(node).is_some_and(|id| self.dom.is_connected(id))
+    }
+}
