@@ -769,7 +769,8 @@
     constructor(owner) { Object.defineProperty(this, "_owner", { value: owner }); }
     _read() { return splitDeclarations(H.getAttr(this._owner[ID], "style") || ""); }
     _write(decls) {
-      const text = decls.map(([n, v, p]) => n + ": " + v + (p ? " !important" : "")).join("; ");
+      // Serialized as browsers do: `name: value;` declarations separated by spaces.
+      const text = decls.map(([n, v, p]) => n + ": " + v + (p ? " !important" : "") + ";").join(" ");
       const old = H.getAttr(this._owner[ID], "style");
       if (text) H.setAttr(this._owner[ID], "style", text);
       else if (old !== undefined && old !== null) H.setAttr(this._owner[ID], "style", "");
