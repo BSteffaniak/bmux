@@ -13,7 +13,7 @@ use bmux_css::values::length::ComputedLengthPercentage;
 
 use super::super::{Engine, Input, Mode, Sizing, apply_ratio, child_first_baseline};
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
-use crate::geom::{AvailableSpace, Axis, Size, clamp_opt};
+use crate::geom::{AvailableSpace, Axis, Sides, Size, clamp_opt};
 use crate::style::{StyleExt, resolve_lp};
 
 pub type Lp = ComputedLengthPercentage;
@@ -222,6 +222,12 @@ pub struct Item {
     /// Final position results (relative to the container's border box).
     pub y: f32,
     pub height: f32,
+    /// Whether the item contributes to track sizing in (columns, rows).
+    pub contributes: Size<bool>,
+    /// A subgrid's item flattened into this grid for sizing only (never positioned).
+    pub flattened: bool,
+    /// Extra margins at subgrid edges (the subgrid's margin, border and padding).
+    pub edge_extra: Sides,
 }
 
 impl Item {
@@ -257,6 +263,9 @@ impl Item {
             minimum_cache: Size::new(None, None),
             y: 0.0,
             height: 0.0,
+            contributes: Size::new(true, true),
+            flattened: false,
+            edge_extra: Sides::ZERO,
         }
     }
 
@@ -282,7 +291,7 @@ impl Item {
 
     /// `align-self: baseline` with no auto block margins and no cyclic block size.
     pub fn participates_in_baseline(&self, tree: &BoxTree) -> bool {
-        if self.align.keyword != AlignKeyword::Baseline {
+        if self.flattened || self.align.keyword != AlignKeyword::Baseline {
             return false;
         }
         let style = &tree.get(self.id).style;
@@ -313,8 +322,11 @@ pub fn contribution_margins(tree: &BoxTree, item: &Item, width: Option<f32>) -> 
     let h = style.margin(Some(0.0));
     let v = style.margin(width);
     Size::new(
-        h.left.unwrap_or(0.0) + h.right.unwrap_or(0.0),
-        v.top.unwrap_or(0.0) + v.bottom.unwrap_or(0.0) + item.baseline_shim,
+        h.left.unwrap_or(0.0) + h.right.unwrap_or(0.0) + item.edge_extra.horizontal(),
+        v.top.unwrap_or(0.0)
+            + v.bottom.unwrap_or(0.0)
+            + item.baseline_shim
+            + item.edge_extra.vertical(),
     )
 }
 
@@ -858,11 +870,14 @@ fn resolve_intrinsic(
     };
     // Items not crossing flexible tracks by span, then all items crossing them.
     let mut order: Vec<usize> = (0..items.len())
-        .filter(|&i| !items[i].crosses_flex.get(axis))
+        .filter(|&i| items[i].contributes.get(axis) && !items[i].crosses_flex.get(axis))
         .collect();
     order.sort_by_key(|&i| items[i].span(axis));
     let flex_start = order.len();
-    order.extend((0..items.len()).filter(|&i| items[i].crosses_flex.get(axis)));
+    order.extend(
+        (0..items.len())
+            .filter(|&i| items[i].contributes.get(axis) && items[i].crosses_flex.get(axis)),
+    );
     let mut batches: Vec<(Range<usize>, bool)> = Vec::new();
     let mut i = 0;
     while i < flex_start {
@@ -1359,7 +1374,10 @@ fn expand_flexible(
                     }
                 })
                 .fold(0.0, f32::max);
-            for item in items.iter_mut().filter(|i| i.crosses_flex.get(axis)) {
+            for item in items
+                .iter_mut()
+                .filter(|i| i.contributes.get(axis) && i.crosses_flex.get(axis))
+            {
                 let max_content = sizer.max_content(e, item, tracks);
                 fraction = fraction.max(find_fr_size(&tracks[item.range(axis)], max_content));
             }

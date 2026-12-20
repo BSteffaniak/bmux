@@ -72,3 +72,39 @@ fn grid_minmax_and_alignment() {
     assert_xywh(doc.xywh(1), (15.0, 40.0, 10.0, 10.0));
     assert_xywh(doc.xywh(2), (65.0, 40.0, 10.0, 10.0));
 }
+
+#[test]
+fn subgrid_items_size_parent_tracks() {
+    // The subgrid's second item (80px) sizes the parent's max-content column, which the
+    // parent's own item in the next row then fills.
+    let doc = layout(
+        r#"<div style="display:grid;width:300px;grid-template-columns:50px max-content"><div style="display:grid;grid-column:1 / 3;grid-template-columns:subgrid"><div style="height:10px"></div><div style="width:80px;height:10px"></div></div><div style="grid-column:2;height:10px"></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(1), (0.0, 0.0, 130.0, 10.0));
+    assert_xywh(doc.xywh(2), (0.0, 0.0, 50.0, 10.0));
+    assert_xywh(doc.xywh(3), (50.0, 0.0, 80.0, 10.0));
+    assert_xywh(doc.xywh(4), (50.0, 10.0, 80.0, 10.0));
+}
+
+#[test]
+fn subgrid_padding_adds_to_edge_tracks() {
+    let doc = layout(
+        r#"<div style="display:grid;width:300px;grid-template-columns:max-content max-content"><div style="display:grid;grid-column:span 2;grid-template-columns:subgrid;padding-left:10px"><div style="width:30px;height:10px"></div><div style="width:20px;height:10px"></div></div><div style="height:10px"></div></div>"#,
+        400.0,
+    );
+    // Column 1 holds the subgrid padding plus its first item: 40px.
+    assert_xywh(doc.xywh(4), (0.0, 10.0, 40.0, 10.0));
+    assert_xywh(doc.xywh(2), (10.0, 0.0, 30.0, 10.0));
+    assert_xywh(doc.xywh(3), (40.0, 0.0, 20.0, 10.0));
+}
+
+#[test]
+fn subgrid_rows_follow_parent_rows() {
+    let doc = layout(
+        r#"<div style="display:grid;width:100px;grid-template-columns:50px 50px;grid-template-rows:max-content max-content"><div style="display:grid;grid-row:1 / 3;grid-template-rows:subgrid"><div style="height:30px"></div><div style="height:20px"></div></div><div style="grid-column:2;grid-row:2"></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(4), (50.0, 30.0, 50.0, 20.0));
+    assert_xywh(doc.xywh(3), (0.0, 30.0, 50.0, 20.0));
+}

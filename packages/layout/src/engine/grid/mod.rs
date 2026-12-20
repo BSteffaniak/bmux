@@ -1,7 +1,8 @@
 //! Grid layout (CSS Grid Layout Module Level 1): explicit and implicit grids, line names and
 //! areas, `repeat()` with `auto-fill` / `auto-fit`, auto-placement (sparse and dense), the
-//! track sizing algorithm (§12, in [`sizing`]), alignment and gaps. Subgrids are laid out as
-//! `none`.
+//! track sizing algorithm (§12, in [`sizing`]), alignment and gaps, and
+//! subgrids (CSS Grid 2 §9): a subgrid adopts its parent's tracks and its items take part in
+//! the parent's track sizing.
 
 mod sizing;
 
@@ -10,14 +11,14 @@ use std::sync::Arc;
 use bmux_css::properties::ComputedValues;
 use bmux_css::properties::values::{
     AlignKeyword, Gap, GridLine, GridTemplate, GridTemplateAreas, RepeatCount, Size as CssSize,
-    TrackListItem, TrackSize,
+    TrackBreadth, TrackListItem, TrackSize,
 };
 
 use super::{
     Engine, Hoisted, Input, Mode, Output, Sizing, StaticAlign, apply_ratio, child_first_baseline,
     positioned,
 };
-use crate::boxtree::BoxId;
+use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::fragment::{Child, Fragment, FragmentKind};
 use crate::geom::{AvailableSpace, Axis, Point, Rect, Sides, Size, clamp_opt};
 use crate::style::{StyleExt, resolve_lp};
@@ -877,6 +878,223 @@ fn align_tracks(tracks: &mut [Track], content: f32, keyword: AlignKeyword, safe:
     }
 }
 
+/// Track sizes of one subgridded axis handed down by the parent grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AxisTracks {
+    /// The parent's spanned track sizes.
+    pub sizes: Vec<f32>,
+    /// The parent's gap in this axis.
+    pub gap: f32,
+}
+
+/// The parent tracks a subgrid adopts (CSS Grid 2 §9).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SubgridTracks {
+    pub columns: Option<AxisTracks>,
+    pub rows: Option<AxisTracks>,
+}
+
+/// The `subgrid` line names of a grid container in `axis`, if that axis is subgridded.
+fn subgrid_names(tree: &BoxTree, id: BoxId, axis: Axis) -> Option<&[Vec<Arc<str>>]> {
+    let b = tree.get(id);
+    if !matches!(b.kind, BoxKind::Grid) {
+        return None;
+    }
+    let template = match axis {
+        Axis::Horizontal => &b.style.reset.grid_template_columns,
+        Axis::Vertical => &b.style.reset.grid_template_rows,
+    };
+    match template {
+        GridTemplate::Subgrid(names) => Some(names),
+        _ => None,
+    }
+}
+
+/// The template of a subgridded axis: one fixed track per spanned parent track.
+fn subgrid_template(names: &[Vec<Arc<str>>], sizes: &[f32]) -> AxisTemplate {
+    AxisTemplate {
+        tracks: sizes
+            .iter()
+            .map(|&s| TrackSize::Breadth(TrackBreadth::Length(Lp::Length(s.max(0.0)))))
+            .collect(),
+        names: (0..=sizes.len())
+            .map(|i| names.get(i).cloned().unwrap_or_default())
+            .collect(),
+        auto_fit: None,
+        areas: Vec::new(),
+    }
+}
+
+/// The in-flow children of a grid container placed on its grid.
+struct PlacedChildren {
+    children: Vec<BoxId>,
+    absolutes: Vec<BoxId>,
+    areas: Vec<Area>,
+    counts: Size<usize>,
+    offset: Size<usize>,
+}
+
+/// Places a grid container's children (§8.5).
+fn place_children(
+    tree: &BoxTree,
+    container: BoxId,
+    columns_template: &AxisTemplate,
+    rows_template: &AxisTemplate,
+) -> PlacedChildren {
+    let style = &tree.get(container).style;
+    let mut children: Vec<(i32, usize, BoxId)> = Vec::new();
+    let mut absolutes: Vec<BoxId> = Vec::new();
+    for (index, &child) in tree.get(container).children.iter().enumerate() {
+        let c = tree.get(child);
+        if c.style.is_absolutely_positioned() {
+            absolutes.push(child);
+        } else {
+            children.push((c.style.reset.order, index, child));
+        }
+    }
+    children.sort_by_key(|&(order, index, _)| (order, index));
+    let placements: Vec<(Placement, Placement)> = children
+        .iter()
+        .map(|&(_, _, child)| {
+            let r = &tree.get(child).style.reset;
+            (
+                resolve_placement(&r.grid_column_start, &r.grid_column_end, columns_template),
+                resolve_placement(&r.grid_row_start, &r.grid_row_end, rows_template),
+            )
+        })
+        .collect();
+    let flow = style.reset.grid_auto_flow;
+    let explicit = Size::new(
+        columns_template.explicit_count(),
+        rows_template.explicit_count(),
+    );
+    let (areas, counts, offset) = place_items(&placements, explicit, flow.column, flow.dense);
+    PlacedChildren {
+        children: children.into_iter().map(|(_, _, c)| c).collect(),
+        absolutes,
+        areas,
+        counts,
+        offset,
+    }
+}
+
+/// The items of a subgrid flattened into its parent's sizing (CSS Grid 2 §9.2): each one
+/// spans the parent tracks under its subgrid area in the subgridded axes, with the
+/// subgrid's margin, border and padding added at the subgrid's edges.
+fn subgrid_virtual_items(
+    tree: &BoxTree,
+    subgrid: &Item,
+    sub_axes: Size<bool>,
+    parent_width: Option<f32>,
+) -> Vec<Item> {
+    let id = subgrid.id;
+    let style = &tree.get(id).style;
+    let span = Size::new(
+        subgrid.column.1 - subgrid.column.0,
+        subgrid.row.1 - subgrid.row.0,
+    );
+    let template = |axis: Axis| -> AxisTemplate {
+        subgrid_names(tree, id, axis).map_or_else(
+            || {
+                let (t, gap) = match axis {
+                    Axis::Horizontal => {
+                        (&style.reset.grid_template_columns, &style.reset.column_gap)
+                    }
+                    Axis::Vertical => (&style.reset.grid_template_rows, &style.reset.row_gap),
+                };
+                let mut out = expand_template(t, None, gap, false);
+                out.areas = template_areas(&style.reset.grid_template_areas, axis);
+                out
+            },
+            |names| subgrid_template(names, &vec![0.0; span.get(axis)]),
+        )
+    };
+    let placed = place_children(
+        tree,
+        id,
+        &template(Axis::Horizontal),
+        &template(Axis::Vertical),
+    );
+    let margin = style.margin_or_zero(parent_width);
+    let edges = margin + style.padding_border(parent_width);
+    let local = |(s, e): (usize, usize), off: usize, n: usize| {
+        let s = s.saturating_sub(off).min(n.saturating_sub(1));
+        let e = e.saturating_sub(off).clamp(s + 1, n.max(s + 1));
+        (s, e)
+    };
+    placed
+        .children
+        .iter()
+        .zip(&placed.areas)
+        .filter(|&(&gc, _)| !tree.get(gc).style.is_absolutely_positioned())
+        .map(|(&gc, &(cols, rows))| {
+            let lc = local(cols, placed.offset.width, span.width);
+            let lr = local(rows, placed.offset.height, span.height);
+            let column = if sub_axes.width {
+                (subgrid.column.0 + lc.0, subgrid.column.0 + lc.1)
+            } else {
+                subgrid.column
+            };
+            let row = if sub_axes.height {
+                (subgrid.row.0 + lr.0, subgrid.row.0 + lr.1)
+            } else {
+                subgrid.row
+            };
+            let gcs = &tree.get(gc).style;
+            let mut item = Item::new(
+                tree,
+                gc,
+                column,
+                row,
+                self_alignment(style, gcs, Axis::Horizontal),
+                self_alignment(style, gcs, Axis::Vertical),
+            );
+            item.flattened = true;
+            item.contributes = sub_axes;
+            if sub_axes.width {
+                if lc.0 == 0 {
+                    item.edge_extra.left = edges.left;
+                }
+                if lc.1 >= span.width {
+                    item.edge_extra.right = edges.right;
+                }
+            }
+            if sub_axes.height {
+                if lr.0 == 0 {
+                    item.edge_extra.top = edges.top;
+                }
+                if lr.1 >= span.height {
+                    item.edge_extra.bottom = edges.bottom;
+                }
+            }
+            item
+        })
+        .collect()
+}
+
+/// Hands the parent's track sizes to a subgrid item; drops its cached layouts when they
+/// change.
+fn hand_down_tracks(
+    e: &mut Engine<'_>,
+    item: &Item,
+    sub_axes: Size<bool>,
+    columns: &[Track],
+    rows: &[Track],
+) {
+    let axis_tracks = |tracks: &[Track], span: (usize, usize)| AxisTracks {
+        sizes: (span.0..span.1).map(|i| tracks[2 * i + 1].base).collect(),
+        gap: tracks.get(2).map_or(0.0, |t| t.base),
+    };
+    let tracks = SubgridTracks {
+        columns: sub_axes.width.then(|| axis_tracks(columns, item.column)),
+        rows: sub_axes.height.then(|| axis_tracks(rows, item.row)),
+    };
+    if e.subgrids.get(&item.id) != Some(&tracks) {
+        e.cache[item.id.index()].clear();
+        e.subgrids.insert(item.id, tracks);
+    }
+}
+
 /// Lays out a grid container.
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
 // The grid algorithm's phases share many locals.
@@ -1019,37 +1237,72 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
     let auto_columns: Vec<TrackSize<Lp>> = style.reset.grid_auto_columns.to_vec();
     let auto_rows: Vec<TrackSize<Lp>> = style.reset.grid_auto_rows.to_vec();
 
-    // Items and placement.
-    let mut children: Vec<(i32, usize, BoxId)> = Vec::new();
-    let mut absolutes: Vec<BoxId> = Vec::new();
-    for (index, &child) in container.children.iter().enumerate() {
-        let c = tree.get(child);
-        if c.style.is_absolutely_positioned() {
-            absolutes.push(child);
-        } else {
-            children.push((c.style.reset.order, index, child));
+    // A subgrid adopts its parent's tracks in subgridded axes, less its own margin, border
+    // and padding at the edges (CSS Grid 2 §9).
+    let handed = e.subgrids.get(&id).cloned().unwrap_or_default();
+    let own_margin = style.margin_or_zero(input.parent.width);
+    let adopt = |axis: Axis, tracks: Option<&AxisTracks>| -> Option<(AxisTemplate, f32)> {
+        let names = subgrid_names(tree, id, axis)?;
+        let tracks = tracks?;
+        let (start, end) = match axis {
+            Axis::Horizontal if rtl => (own_margin.right + pb.right, own_margin.left + pb.left),
+            Axis::Horizontal => (own_margin.left + pb.left, own_margin.right + pb.right),
+            Axis::Vertical => (own_margin.top + pb.top, own_margin.bottom + pb.bottom),
+        };
+        let mut sizes = tracks.sizes.clone();
+        if let Some(first) = sizes.first_mut() {
+            *first -= start;
         }
+        if let Some(last) = sizes.last_mut() {
+            *last -= end;
+        }
+        Some((subgrid_template(names, &sizes), tracks.gap))
+    };
+    let sub_columns = adopt(Axis::Horizontal, handed.columns.as_ref());
+    let sub_rows = adopt(Axis::Vertical, handed.rows.as_ref());
+    if let Some((t, _)) = &sub_columns {
+        columns_template = t.clone();
     }
-    children.sort_by_key(|&(order, index, _)| (order, index));
-    let placements: Vec<(Placement, Placement)> = children
-        .iter()
-        .map(|&(_, _, child)| {
-            let r = &tree.get(child).style.reset;
-            (
-                resolve_placement(&r.grid_column_start, &r.grid_column_end, &columns_template),
-                resolve_placement(&r.grid_row_start, &r.grid_row_end, &rows_template),
-            )
-        })
-        .collect();
-    let flow = style.reset.grid_auto_flow;
-    let explicit = Size::new(
-        columns_template.explicit_count(),
-        rows_template.explicit_count(),
-    );
-    let (placed, counts, offset) = place_items(&placements, explicit, flow.column, flow.dense);
+    if let Some((t, _)) = &sub_rows {
+        rows_template = t.clone();
+    }
 
-    let column_gap = gap_func(&style.reset.column_gap);
-    let row_gap = gap_func(&style.reset.row_gap);
+    // Items and placement.
+    let PlacedChildren {
+        children,
+        absolutes,
+        areas: mut placed,
+        mut counts,
+        mut offset,
+    } = place_children(tree, id, &columns_template, &rows_template);
+    // Subgrids have no implicit tracks in subgridded axes: clamp into the adopted span.
+    let clamp_span = |(s, e): (usize, usize), off: usize, n: usize| {
+        let s = s.saturating_sub(off).min(n.saturating_sub(1));
+        (s, e.saturating_sub(off).clamp(s + 1, n.max(s + 1)))
+    };
+    if sub_columns.is_some() {
+        let n = columns_template.tracks.len();
+        for area in &mut placed {
+            area.0 = clamp_span(area.0, offset.width, n);
+        }
+        counts.width = n.max(1);
+        offset.width = 0;
+    }
+    if sub_rows.is_some() {
+        let n = rows_template.tracks.len();
+        for area in &mut placed {
+            area.1 = clamp_span(area.1, offset.height, n);
+        }
+        counts.height = n.max(1);
+        offset.height = 0;
+    }
+
+    let subgrid_gap = |own: &Gap<Lp>, parent: Option<f32>| match (own, parent) {
+        (Gap::Normal, Some(g)) => Func::Length(Lp::Length(g)),
+        _ => gap_func(own),
+    };
+    let column_gap = subgrid_gap(&style.reset.column_gap, sub_columns.as_ref().map(|s| s.1));
+    let row_gap = subgrid_gap(&style.reset.row_gap, sub_rows.as_ref().map(|s| s.1));
     let mut columns = build_axis(
         &columns_template,
         &auto_columns,
@@ -1070,7 +1323,7 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
     let mut items: Vec<Item> = children
         .iter()
         .zip(&placed)
-        .map(|(&(_, _, child), &(column, row))| {
+        .map(|(&child, &(column, row))| {
             let cs = &tree.get(child).style;
             let mut item = Item::new(
                 tree,
@@ -1093,6 +1346,33 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
             item
         })
         .collect();
+    // Subgrid items: their own items size this grid's tracks in subgridded axes.
+    let mut subgrid_items: Vec<(usize, Size<bool>)> = Vec::new();
+    let mut virtual_items: Vec<Item> = Vec::new();
+    for (index, item) in items.iter_mut().enumerate() {
+        let sub_axes = Size::new(
+            subgrid_names(tree, item.id, Axis::Horizontal).is_some(),
+            subgrid_names(tree, item.id, Axis::Vertical).is_some(),
+        );
+        if sub_axes.width || sub_axes.height {
+            item.contributes = Size::new(!sub_axes.width, !sub_axes.height);
+            virtual_items.extend(subgrid_virtual_items(tree, item, sub_axes, inner.width));
+            subgrid_items.push((index, sub_axes));
+        }
+    }
+    for item in &mut virtual_items {
+        let cr = item.range(Axis::Horizontal);
+        let rr = item.range(Axis::Vertical);
+        item.crosses_flex = Size::new(
+            columns[cr.clone()].iter().any(Track::is_flex),
+            rows[rr.clone()].iter().any(Track::is_flex),
+        );
+        item.crosses_intrinsic = Size::new(
+            columns[cr].iter().any(Track::has_intrinsic),
+            rows[rr].iter().any(Track::has_intrinsic),
+        );
+    }
+    items.extend(virtual_items);
     let has_baseline = items.iter().any(|i| i.participates_in_baseline(tree));
 
     let justify_content = style.reset.justify_content;
@@ -1131,6 +1411,15 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
         &mut items,
     );
     let column_sum: f32 = columns.iter().map(|t| t.base).sum();
+    for &(index, sub_axes) in &subgrid_items {
+        hand_down_tracks(
+            e,
+            &items[index],
+            Size::new(sub_axes.width, false),
+            &columns,
+            &rows,
+        );
+    }
     inner_size.width = inner_size.width.or(Some(column_sum));
     for item in &mut items {
         item.area_cache = None;
@@ -1299,21 +1588,31 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
     // Size, align and position items.
     let mut fragment_children: Vec<Child> = Vec::new();
     let mut hoisted: Vec<Hoisted> = Vec::new();
-    for item in &mut items {
+    for &(index, sub_axes) in &subgrid_items {
+        hand_down_tracks(e, &items[index], sub_axes, &columns, &rows);
+    }
+    for item in items.iter_mut().filter(|i| !i.flattened) {
         let area = area_rect(item.column, item.row);
         let (child, nested) = position_item(e, item, area, rtl, input.mode);
         hoisted.extend(nested);
         fragment_children.push(child);
     }
-    let first_baseline = items.iter().map(|i| i.row.0).min().map(|first_row| {
-        let mut row_items = items.iter().filter(|i| i.row.0 == first_row);
-        let first = row_items.next();
-        let chosen = first
-            .filter(|i| i.participates_in_baseline(tree))
-            .or_else(|| row_items.find(|i| i.participates_in_baseline(tree)))
-            .or(first);
-        chosen.map_or(0.0, |i| i.y + i.baseline.unwrap_or(i.height))
-    });
+    let first_baseline = items
+        .iter()
+        .filter(|i| !i.flattened)
+        .map(|i| i.row.0)
+        .min()
+        .map(|first_row| {
+            let mut row_items = items
+                .iter()
+                .filter(|i| !i.flattened && i.row.0 == first_row);
+            let first = row_items.next();
+            let chosen = first
+                .filter(|i| i.participates_in_baseline(tree))
+                .or_else(|| row_items.find(|i| i.participates_in_baseline(tree)))
+                .or(first);
+            chosen.map_or(0.0, |i| i.y + i.baseline.unwrap_or(i.height))
+        });
     if size_only {
         return Output {
             size: border_size,

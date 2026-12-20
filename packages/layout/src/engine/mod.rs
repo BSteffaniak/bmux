@@ -236,6 +236,8 @@ pub struct Engine<'a> {
     pub measurer: &'a dyn TextMeasurer,
     pub config: &'a LayoutConfig,
     pub stats: &'a mut LayoutStats,
+    /// Track sizes handed from grids to their subgrids (CSS Grid 2 §9), keyed by the subgrid.
+    pub subgrids: std::collections::BTreeMap<BoxId, grid::SubgridTracks>,
 }
 
 /// Sizes a box takes from its own style, as border-box values.

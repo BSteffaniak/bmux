@@ -267,6 +267,7 @@ impl LayoutTree {
                 measurer,
                 config: &self.config,
                 stats: &mut self.stats,
+                subgrids: std::collections::BTreeMap::new(),
             };
             layout_document(&mut engine, viewport)
         };
