@@ -21,10 +21,8 @@ use crate::node::{Atom, NodeData, NodeFlags, NodeId, Ns, QuirksMode};
 pub enum Invalidation {
     /// A subtree was inserted (it needs styling, and its parent's child list changed).
     Inserted(NodeId),
-    /// A child was removed from this parent.
+    /// This node's child list (or a child text node's data) changed.
     ChildrenChanged(NodeId),
-    /// A text node's data changed (`:empty` of its parent may change).
-    TextChanged(NodeId),
     /// An attribute (by local name) changed.
     Attribute(NodeId, Atom),
     /// The id changed.
@@ -462,7 +460,7 @@ impl Dom {
         }
     }
 
-    fn mark_style_dirty(&mut self, node: NodeId, subtree: bool) {
+    pub(crate) fn mark_style_dirty(&mut self, node: NodeId, subtree: bool) {
         let flags = &mut self.node_mut(node).flags;
         flags.set(NodeFlags::STYLE_DIRTY, true);
         if subtree {
@@ -532,7 +530,8 @@ impl Dom {
             root,
             NodeFlags::STYLE_DIRTY.0
                 | NodeFlags::SUBTREE_STYLE_DIRTY.0
-                | NodeFlags::DESCENDANT_STYLE_DIRTY.0,
+                | NodeFlags::DESCENDANT_STYLE_DIRTY.0
+                | NodeFlags::LATER_SIBLINGS_DIRTY.0,
         );
     }
 
@@ -558,35 +557,28 @@ impl Dom {
     ) -> Vec<(u64, RestyleHint)> {
         let pending = std::mem::take(&mut self.invalidations);
         let mut out: Vec<(NodeId, RestyleHint)> = Vec::new();
+        let mut result = Vec::new();
         let children_hint = hints.hint_for_children_changed();
         for invalidation in pending {
             match invalidation {
                 Invalidation::Inserted(node) => {
-                    if self.is_alive(node) && self.is_connected(node) {
-                        if self.node(node).is_element() {
-                            out.push((
-                                node,
-                                RestyleHint(RestyleHint::SELF.0 | RestyleHint::DESCENDANTS.0),
-                            ));
-                        } else {
-                            out.extend(self.element_children(node).map(|c| {
-                                (
-                                    c,
-                                    RestyleHint(RestyleHint::SELF.0 | RestyleHint::DESCENDANTS.0),
-                                )
-                            }));
-                        }
-                        if let Some(parent) = self.parent(node) {
-                            out.push((parent, children_hint));
-                        }
+                    // The dirty bits were set at insertion; report the subtree.
+                    if self.is_alive(node)
+                        && self.is_connected(node)
+                        && self.node(node).is_element()
+                    {
+                        result.push((
+                            node.to_bits(),
+                            RestyleHint(RestyleHint::SELF.0 | RestyleHint::DESCENDANTS.0),
+                        ));
                     }
                 }
-                Invalidation::ChildrenChanged(node) => out.push((node, children_hint)),
-                Invalidation::TextChanged(node) => {
-                    if self.is_alive(node)
-                        && let Some(parent) = self.parent(node)
-                    {
-                        out.push((parent, children_hint));
+                Invalidation::ChildrenChanged(node) => {
+                    if self.is_alive(node) {
+                        self.node_mut(node)
+                            .flags
+                            .set(NodeFlags::CHILDREN_CHANGED_PENDING, false);
+                        out.push((node, children_hint));
                     }
                 }
                 Invalidation::Attribute(node, local) => {
@@ -610,7 +602,6 @@ impl Dom {
                 }
             }
         }
-        let mut result = Vec::new();
         for (node, hint) in out {
             if hint.is_empty() || !self.is_alive(node) || !self.is_connected(node) {
                 continue;
@@ -638,10 +629,23 @@ impl Dom {
                 child = self.next_element_sibling(c);
             }
         }
-        if hint.intersects(RestyleHint::LATER_SIBLINGS) {
-            let mut next = self.next_element_sibling(node);
+        if hint.intersects(RestyleHint::LATER_SIBLINGS)
+            && let Some(first) = self.next_element_sibling(node)
+        {
+            let mut next = Some(first);
             while let Some(sibling) = next {
+                if self
+                    .node(sibling)
+                    .flags
+                    .contains(NodeFlags::LATER_SIBLINGS_DIRTY)
+                {
+                    break;
+                }
                 self.mark_style_dirty(sibling, true);
+                // Everything from here on is (or will be) marked.
+                self.node_mut(sibling)
+                    .flags
+                    .set(NodeFlags::LATER_SIBLINGS_DIRTY, true);
                 next = self.next_element_sibling(sibling);
             }
         }
@@ -757,7 +761,17 @@ mod tests {
     fn insertion_marks_layout_dirty() {
         let (mut dom, html, div) = styled();
         let doc = dom.document();
+        // Inside a subtree that is already pending a restyle, insertions are covered.
+        let covered = dom.create_element(doc, "i").unwrap();
+        dom.append_child(div, covered).unwrap();
+        assert!(dom.needs_restyle(covered));
+        assert!(
+            !dom.flush_invalidations(&ConservativeHints)
+                .iter()
+                .any(|&(id, _)| id == covered.to_bits())
+        );
         dom.clear_layout_dirty(doc);
+        dom.clear_style_dirty(doc);
         let p = dom.create_element(doc, "p").unwrap();
         dom.append_child(div, p).unwrap();
         assert!(dom.has_layout_dirt(doc));

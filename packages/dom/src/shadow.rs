@@ -179,7 +179,7 @@ impl Dom {
     /// Whether `node` is a `slot` element.
     #[must_use]
     pub fn is_slot(&self, node: NodeId) -> bool {
-        self.is_html_element(node, "slot")
+        self.is_html_atom(node, self.known.slot)
     }
 
     pub(crate) fn is_slot_in_shadow_tree(&self, node: NodeId) -> bool {

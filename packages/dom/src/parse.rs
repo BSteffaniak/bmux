@@ -81,7 +81,7 @@ impl<'a> DomSink<'a> {
     /// declarative shadow root. Returns whether it did.
     fn try_declarative_shadow_root(&mut self, parent: NodeId, template: NodeId) -> bool {
         let dom = &mut *self.dom;
-        if !dom.is_html_element(template, "template") || !dom.node(parent).is_element() {
+        if !dom.is_html_atom(template, dom.known.template) || !dom.node(parent).is_element() {
             return false;
         }
         let mode = match dom
@@ -189,8 +189,7 @@ impl TreeSink for DomSink<'_> {
         if let Some(prev) = prev
             && matches!(self.dom.node(prev).data, NodeData::Text(_))
         {
-            let len = self.dom.length(prev);
-            self.dom.replace_data_internal(prev, len, 0, text);
+            self.dom.append_data_internal(prev, text);
             return;
         }
         let node = self.dom.create_text(self.document, text);
@@ -248,9 +247,10 @@ impl TreeSink for DomSink<'_> {
 
     fn element_popped(&mut self, element: &NodeId) {
         let dom = &mut *self.dom;
-        if dom.is_html_element(*element, "option") {
+        let known = dom.known;
+        if dom.is_html_atom(*element, known.option) {
             dom.option_children_parsed(*element);
-        } else if dom.is_html_element(*element, "select") && dom.has_attr(*element, "multiple") {
+        } else if dom.is_html_atom(*element, known.select) && dom.has_attr(*element, "multiple") {
             dom.clone_options_into_selectedcontent(*element);
         }
     }

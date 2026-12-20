@@ -71,6 +71,31 @@ pub struct Dom {
     pub(crate) id_index: BTreeMap<(NodeId, Atom), Vec<NodeId>>,
     pub(crate) invalidations: Vec<Invalidation>,
     pub(crate) activations: Vec<Activation>,
+    pub(crate) known: KnownAtoms,
+}
+
+/// Atoms of element names the hot paths compare against.
+#[derive(Debug, Clone, Copy)]
+pub struct KnownAtoms {
+    pub(crate) select: Atom,
+    pub(crate) optgroup: Atom,
+    pub(crate) option: Atom,
+    pub(crate) script: Atom,
+    pub(crate) slot: Atom,
+    pub(crate) template: Atom,
+}
+
+impl KnownAtoms {
+    fn new(atoms: &mut Interner) -> Self {
+        Self {
+            select: atoms.intern("select"),
+            optgroup: atoms.intern("optgroup"),
+            option: atoms.intern("option"),
+            script: atoms.intern("script"),
+            slot: atoms.intern("slot"),
+            template: atoms.intern("template"),
+        }
+    }
 }
 
 impl Default for Dom {
@@ -83,11 +108,14 @@ impl Dom {
     /// An arena holding one empty HTML document with a browsing context.
     #[must_use]
     pub fn new() -> Self {
+        let mut atoms = Interner::default();
+        let known = KnownAtoms::new(&mut atoms);
         let mut dom = Self {
             slots: Vec::new(),
             free_slots: Vec::new(),
             live: 0,
-            atoms: Interner::default(),
+            atoms,
+            known,
             document: NodeId::new(0, NonZeroU32::MIN),
             version: 0,
             ranges: BTreeMap::new(),
@@ -263,6 +291,9 @@ impl Dom {
     }
 
     fn forget(&mut self, id: NodeId) {
+        if self.get(id).is_some_and(Node::is_shadow_root) {
+            self.id_index.retain(|(root, _), _| *root != id);
+        }
         self.listeners.remove(&EventTarget::Node(id));
         self.registrations.remove(&id);
         self.slottables.remove(&id);
@@ -697,6 +728,12 @@ impl Dom {
         self.element_data(node).is_some_and(|data| {
             data.name.ns == Ns::Html && self.atoms.resolve(data.name.local) == local
         })
+    }
+
+    /// Whether `node` is the HTML element whose local name is `local` (an interned atom).
+    pub(crate) fn is_html_atom(&self, node: NodeId, local: Atom) -> bool {
+        self.element_data(node)
+            .is_some_and(|data| data.name.ns == Ns::Html && data.name.local == local)
     }
 
     /// Whether `node` is an element in the HTML namespace.

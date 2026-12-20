@@ -397,6 +397,10 @@ impl NodeFlags {
     pub const LAYOUT_DIRTY: Self = Self(1 << 4);
     /// Some descendant needs layout.
     pub const DESCENDANT_LAYOUT_DIRTY: Self = Self(1 << 5);
+    /// A child-list change of this node is queued for invalidation.
+    pub const CHILDREN_CHANGED_PENDING: Self = Self(1 << 6);
+    /// This element and every later element sibling are style dirty (subtree included).
+    pub const LATER_SIBLINGS_DIRTY: Self = Self(1 << 7);
 
     /// Whether every bit of `other` is set.
     #[must_use]

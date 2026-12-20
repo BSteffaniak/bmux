@@ -544,21 +544,27 @@ impl Dom {
         suppress_observers: bool,
     ) {
         let is_fragment = self.node(node).is_fragment();
-        let nodes: Vec<NodeId> = if is_fragment {
-            self.children(node).collect()
+        let owned: Vec<NodeId>;
+        let nodes: &[NodeId] = if is_fragment {
+            owned = self.children(node).collect();
+            &owned
         } else {
-            vec![node]
+            std::slice::from_ref(&node)
         };
         if nodes.is_empty() {
             return;
         }
         if is_fragment {
-            for &c in &nodes {
+            for &c in nodes {
                 self.remove_node(c, true);
             }
-            self.queue_tree_mutation_record(node, Vec::new(), nodes.clone(), None, None);
+            if !self.registrations.is_empty() {
+                self.queue_tree_mutation_record(node, Vec::new(), nodes.to_vec(), None, None);
+            }
         }
-        if let Some(child) = child {
+        if let Some(child) = child
+            && !self.ranges.is_empty()
+        {
             let index = self.index(child);
             self.ranges_on_insert(parent, index, nodes.len());
         }
@@ -567,7 +573,7 @@ impl Dom {
             |c| self.node(c).prev_sibling,
         );
         let parent_document = self.node_document_for_create(parent);
-        for &n in &nodes {
+        for &n in nodes {
             self.adopt_into(n, parent_document);
             // Adoption may have removed `n` from a parent that is `child`'s parent, which
             // keeps `child` valid; link it now.
@@ -582,39 +588,21 @@ impl Dom {
             if self.is_slot_in_shadow_tree(parent) && self.assigned_nodes_empty(parent) {
                 self.signal_slot_change(parent);
             }
-            let root = self.root(n);
+            let root = self.root(parent);
             if self.node(root).is_shadow_root() && self.subtree_has_slot(n) {
                 self.assign_slottables_for_tree(root);
             }
-            self.insertion_steps(n, parent);
+            self.insertion_steps(n, parent, root);
         }
-        if !suppress_observers {
-            self.queue_tree_mutation_record(parent, nodes.clone(), Vec::new(), previous, child);
+        if !suppress_observers && !self.registrations.is_empty() {
+            self.queue_tree_mutation_record(parent, nodes.to_vec(), Vec::new(), previous, child);
         }
         self.children_changed_steps(parent);
-        // Post-connection steps.
-        for &n in &nodes {
-            if self
-                .get(n)
-                .is_some_and(|x| x.flags.contains(NodeFlags::CONNECTED))
-            {
-                for d in self.shadow_including_inclusive_descendants(n) {
-                    if self.is_html_element(d, "script")
-                        && self
-                            .element_data(d)
-                            .is_some_and(|e| !e.script.parser_inserted && !e.script.already_started)
-                    {
-                        self.activations.push(Activation::ScriptConnected(d));
-                    }
-                }
-            }
-        }
     }
 
     /// The insertion steps for `node` (just linked under `parent`) and its shadow-including
     /// descendants.
-    fn insertion_steps(&mut self, node: NodeId, parent: NodeId) {
-        let root = self.root(parent);
+    fn insertion_steps(&mut self, node: NodeId, parent: NodeId, root: NodeId) {
         if matches!(
             self.node(root).data,
             NodeData::Document(_) | NodeData::ShadowRoot(_)
@@ -623,12 +611,59 @@ impl Dom {
         }
         let connected = self.node(parent).flags.contains(NodeFlags::CONNECTED);
         if connected {
-            for d in self.shadow_including_inclusive_descendants(node) {
-                self.node_mut(d).flags.set(NodeFlags::CONNECTED, true);
+            let n = self.node(node);
+            let leaf =
+                n.first_child.is_none() && n.element().is_none_or(|e| e.shadow_root.is_none());
+            if leaf {
+                self.mark_connected(node);
+            } else {
+                for d in self.shadow_including_inclusive_descendants(node) {
+                    self.mark_connected(d);
+                }
             }
-            self.invalidations.push(Invalidation::Inserted(node));
+            self.note_inserted(node, parent);
         }
         self.mark_layout_dirty(parent);
+    }
+
+    /// Set the connected flag and run the post-connection steps: a connected script the
+    /// parser did not insert is ready to prepare.
+    fn mark_connected(&mut self, node: NodeId) {
+        self.node_mut(node).flags.set(NodeFlags::CONNECTED, true);
+        if self.is_html_atom(node, self.known.script)
+            && self
+                .element_data(node)
+                .is_some_and(|e| !e.script.parser_inserted && !e.script.already_started)
+        {
+            self.activations.push(Activation::ScriptConnected(node));
+        }
+    }
+
+    /// Mark a newly connected subtree for styling and queue its parent's child-list change.
+    fn note_inserted(&mut self, node: NodeId, parent: NodeId) {
+        if self
+            .node(parent)
+            .flags
+            .contains(NodeFlags::SUBTREE_STYLE_DIRTY)
+        {
+            // Already covered by the parent's pending subtree restyle.
+            self.node_mut(node).flags.0 |=
+                NodeFlags::STYLE_DIRTY.0 | NodeFlags::SUBTREE_STYLE_DIRTY.0;
+        } else {
+            self.mark_style_dirty(node, true);
+            self.invalidations.push(Invalidation::Inserted(node));
+        }
+        self.note_children_changed(parent);
+    }
+
+    /// Queue one child-list invalidation for `parent` per flush.
+    pub(crate) fn note_children_changed(&mut self, parent: NodeId) {
+        let flags = &mut self.node_mut(parent).flags;
+        if !flags.contains(NodeFlags::CHILDREN_CHANGED_PENDING) {
+            flags.set(NodeFlags::CHILDREN_CHANGED_PENDING, true);
+            self.invalidations
+                .push(Invalidation::ChildrenChanged(parent));
+        }
     }
 
     /// *Remove* `node` from its parent.
@@ -636,8 +671,10 @@ impl Dom {
         let Some(parent) = self.node(node).parent else {
             return;
         };
-        let index = self.index(node);
-        self.ranges_on_remove(node, parent, index);
+        if !self.ranges.is_empty() {
+            let index = self.index(node);
+            self.ranges_on_remove(node, parent, index);
+        }
         self.iterators_pre_remove(node);
         let old_previous = self.node(node).prev_sibling;
         let old_next = self.node(node).next_sibling;
@@ -656,16 +693,17 @@ impl Dom {
             self.assign_slottables_for_tree(node);
         }
         self.removing_steps(node, parent, old_root, was_connected);
-        let ancestors: Vec<NodeId> = self.inclusive_ancestors(parent).collect();
-        self.add_transient_observers(&ancestors, node);
-        if !suppress_observers {
+        if !self.registrations.is_empty() {
+            let ancestors: Vec<NodeId> = self.inclusive_ancestors(parent).collect();
+            self.add_transient_observers(&ancestors, node);
+        }
+        if !suppress_observers && !self.registrations.is_empty() {
             self.queue_tree_mutation_record(parent, Vec::new(), vec![node], old_previous, old_next);
         }
         self.children_changed_steps(parent);
         self.mark_layout_dirty(parent);
         if was_connected {
-            self.invalidations
-                .push(Invalidation::ChildrenChanged(parent));
+            self.note_children_changed(parent);
         }
     }
 
@@ -1032,8 +1070,7 @@ impl Dom {
     /// `appendData(data)`.
     pub fn append_data(&mut self, node: NodeId, data: &str) {
         if self.get(node).and_then(|n| n.character_data()).is_some() {
-            let length = self.length(node);
-            self.replace_data_internal(node, length, 0, data);
+            self.append_data_internal(node, data);
         }
     }
 
@@ -1088,24 +1125,47 @@ impl Dom {
     ) {
         let length = self.length(node);
         let count = count.min(length.saturating_sub(offset));
-        let old = self
-            .node(node)
-            .character_data()
-            .unwrap_or_default()
-            .to_string();
-        self.queue_character_data_record(node, &old);
-        let start = utf16_to_byte(&old, offset).unwrap_or(old.len());
-        let end = utf16_to_byte(&old, offset + count).unwrap_or(old.len());
+        if !self.registrations.is_empty() {
+            let old = self
+                .node(node)
+                .character_data()
+                .unwrap_or_default()
+                .to_string();
+            self.queue_character_data_record(node, &old);
+        }
         if let Some(text) = self.node_mut(node).character_data_mut() {
+            let start = utf16_to_byte(text, offset).unwrap_or(text.len());
+            let end = utf16_to_byte(text, offset + count).unwrap_or(text.len());
             text.replace_range(start..end, data);
         }
         self.bump_version();
-        self.ranges_on_replace_data(node, offset, count, utf16_len(data));
+        if !self.ranges.is_empty() {
+            self.ranges_on_replace_data(node, offset, count, utf16_len(data));
+        }
+        self.character_data_changed(node);
+    }
+
+    /// Append to character data (*replace data* at the end with count 0), without UTF-16
+    /// offset scans when no range or observer needs them.
+    pub(crate) fn append_data_internal(&mut self, node: NodeId, data: &str) {
+        if !self.ranges.is_empty() || !self.registrations.is_empty() {
+            let length = self.length(node);
+            self.replace_data_internal(node, length, 0, data);
+            return;
+        }
+        if let Some(text) = self.node_mut(node).character_data_mut() {
+            text.push_str(data);
+        }
+        self.bump_version();
+        self.character_data_changed(node);
+    }
+
+    fn character_data_changed(&mut self, node: NodeId) {
         if let Some(parent) = self.node(node).parent {
             self.children_changed_steps(parent);
             self.mark_layout_dirty(parent);
             if self.is_connected(node) && self.node(node).is_text() {
-                self.invalidations.push(Invalidation::TextChanged(node));
+                self.note_children_changed(parent);
             }
         }
     }

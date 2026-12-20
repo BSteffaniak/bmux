@@ -105,6 +105,9 @@ impl Dom {
 
     /// Initialize checkedness and selectedness from the attributes at creation.
     pub(crate) fn init_form_state(&mut self, element: NodeId) {
+        if self.form_state(element).is_none() {
+            return;
+        }
         let checked = self.has_attr(element, "checked");
         let selected = self.has_attr(element, "selected");
         if let Some(state) = self.form_state_mut(element) {
@@ -598,12 +601,14 @@ impl Dom {
     /// The *children changed steps*: options entering or leaving a select re-run the
     /// selectedness setting algorithm.
     pub(crate) fn children_changed_steps(&mut self, parent: NodeId) {
-        let select = if self.is_html_element(parent, "select") {
+        let known = self.known;
+        let select = if self.is_html_atom(parent, known.select) {
             Some(parent)
-        } else if self.is_html_element(parent, "optgroup") || self.is_html_element(parent, "option")
+        } else if self.is_html_atom(parent, known.optgroup)
+            || self.is_html_atom(parent, known.option)
         {
             self.ancestors(parent)
-                .find(|&a| self.is_html_element(a, "select"))
+                .find(|&a| self.is_html_atom(a, known.select))
         } else {
             None
         };
