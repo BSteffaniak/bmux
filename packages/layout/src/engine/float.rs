@@ -20,6 +20,34 @@ struct PlacedFloat {
     side: Side,
 }
 
+/// A query for [`FloatContext::bfc_slot`].
+#[derive(Debug, Clone, Copy)]
+pub struct SlotQuery {
+    pub min_y: f32,
+    pub min_height: f32,
+    /// The containing block's left and right edges.
+    pub cb: (f32, f32),
+    /// Non-auto left and right margins.
+    pub margins: (f32, f32),
+    pub rtl: bool,
+}
+
+/// Where a float-avoiding box may go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BfcSlot {
+    /// Whether floats affect the slot.
+    pub floats: bool,
+    /// The border box left edge.
+    pub x: f32,
+    pub y: f32,
+    /// The widest border box that fits.
+    pub border_width: f32,
+    /// The width an auto-width box stretches to.
+    pub stretch_width: f32,
+    /// How tall the slot is before floats narrow it.
+    pub height: f32,
+}
+
 /// The floats placed so far in one block formatting context.
 #[derive(Debug, Clone, Default)]
 pub struct FloatContext {
@@ -31,11 +59,6 @@ pub struct FloatContext {
 const EPSILON: f32 = 0.01;
 
 impl FloatContext {
-    /// Whether no floats exist.
-    pub const fn is_empty(&self) -> bool {
-        self.floats.is_empty()
-    }
-
     /// The bottom of the lowest float margin box.
     pub fn bottom(&self) -> Option<f32> {
         self.floats.iter().map(|f| f.rect.bottom()).reduce(f32::max)
@@ -135,27 +158,121 @@ impl FloatContext {
             .reduce(f32::max)
     }
 
-    /// Finds the first position at or below `min_y` where a box of `width` (if known) and
-    /// `height` fits between floats. Returns `(y, left, right)`.
-    pub fn find_space(
-        &self,
-        min_y: f32,
-        width: Option<f32>,
-        height: f32,
-        left: f32,
-        right: f32,
-    ) -> (f32, f32, f32) {
-        let mut y = min_y;
-        loop {
-            let (l, r) = self.available(y, height, left, right);
-            let fits = width.is_none_or(|w| r - l + EPSILON >= w);
-            if fits || !self.intrudes(y, height, left, right) {
-                return (y, l, r);
+    /// The right edge of left floats and the left edge of right floats overlapping the band
+    /// `[y, y + height)` (a zero height band overlaps floats containing `y`).
+    fn float_edges(&self, y: f32, height: f32) -> (Option<f32>, Option<f32>) {
+        let mut left: Option<f32> = None;
+        let mut right: Option<f32> = None;
+        let bottom = y + height.max(0.0);
+        for f in &self.floats {
+            let overlaps = if height > EPSILON {
+                f.rect.y < bottom - EPSILON && f.rect.bottom() > y + EPSILON
+            } else {
+                f.rect.y <= y + EPSILON && f.rect.bottom() > y + EPSILON
+            };
+            // Floats with an empty margin box do not narrow anything.
+            if !overlaps || f.rect.width <= EPSILON {
+                continue;
             }
-            match self.next_bottom_after(y) {
-                Some(next) => y = next,
-                None => return (y, left, right),
+            match f.side {
+                Side::Left => {
+                    left = Some(left.map_or_else(|| f.rect.right(), |l| l.max(f.rect.right())))
+                }
+                Side::Right => right = Some(right.map_or(f.rect.x, |r| r.min(f.rect.x))),
             }
+        }
+        (left, right)
+    }
+
+    /// Whether any float extends below `y`.
+    pub fn has_active(&self, y: f32) -> bool {
+        self.floats.iter().any(|f| f.rect.bottom() > y + EPSILON)
+    }
+
+    /// The slot for a box that establishes a new formatting context and must avoid floats
+    /// (CSS 2.1 §9.5): its border box may not overlap float margin boxes, but its margins
+    /// may. `cb` is the containing block's inline extent, `margins` the non-auto
+    /// (start-relative left, right) margins.
+    pub fn bfc_slot(&self, q: &SlotQuery) -> BfcSlot {
+        let (cb_l, cb_r) = q.cb;
+        let (ml, mr) = q.margins;
+        let no_floats = BfcSlot {
+            floats: false,
+            x: cb_l + ml,
+            y: q.min_y,
+            border_width: cb_r - cb_l - ml - mr,
+            stretch_width: cb_r - cb_l - ml - mr,
+            height: f32::INFINITY,
+        };
+        if !self.has_active(q.min_y) {
+            return no_floats;
+        }
+        let y = q.min_y;
+        let (left, right) = self.float_edges(y, q.min_height);
+        // The slot ends where a lower float narrows it.
+        let mut height = f32::INFINITY;
+        for f in &self.floats {
+            if f.rect.y + EPSILON < y + q.min_height.max(0.0) || f.rect.width <= EPSILON {
+                continue;
+            }
+            let narrows = match f.side {
+                Side::Left => left.is_none_or(|l| f.rect.right() > l + EPSILON),
+                Side::Right => right.is_none_or(|r| f.rect.x < r - EPSILON),
+            };
+            if narrows {
+                height = height.min(f.rect.y - y);
+            }
+        }
+        // Work in lead (inline start) / trail terms: distances from each containing
+        // block edge.
+        let (lead_float, trail_float, lead_cb, trail_cb, lead_m, trail_m) = if q.rtl {
+            (
+                right.map(|r| cb_r - r),
+                left.map(|l| l - cb_l),
+                0.0,
+                0.0,
+                mr,
+                ml,
+            )
+        } else {
+            (
+                left.map(|l| l - cb_l),
+                right.map(|r| cb_r - r),
+                0.0,
+                0.0,
+                ml,
+                mr,
+            )
+        };
+        let fit_lead = match (lead_float, trail_float) {
+            (Some(f), _) => f.max(lead_cb + lead_m),
+            (None, Some(_)) => (lead_cb + lead_m).max(lead_cb),
+            (None, None) => lead_cb + lead_m,
+        };
+        let fit_trail = match (lead_float, trail_float) {
+            (_, Some(f)) => f.max(trail_cb),
+            (Some(_), None) => trail_cb,
+            (None, None) => (trail_cb + trail_m).min(trail_cb),
+        };
+        let stretch_trail = match (lead_float, trail_float) {
+            (_, Some(f)) => f.max(trail_cb + trail_m),
+            (Some(_), None) => (trail_cb + trail_m).max(trail_cb),
+            (None, None) => trail_cb + trail_m,
+        };
+        let total = cb_r - cb_l;
+        let (fit_left, fit_right) = if q.rtl {
+            (fit_trail, fit_lead)
+        } else {
+            (fit_lead, fit_trail)
+        };
+        let stretch = total - fit_lead - stretch_trail;
+        BfcSlot {
+            floats: true,
+            x: cb_l + fit_left,
+            y,
+            border_width: total - fit_left - fit_right,
+            stretch_width: stretch,
+            height,
         }
     }
 }
@@ -185,19 +302,5 @@ mod tests {
         assert_eq!(floats.available(15.0, 5.0, 0.0, 100.0), (20.0, 100.0));
         assert_eq!(floats.clear_position(Clear::Right, false), Some(10.0));
         assert_eq!(floats.clear_position(Clear::Both, false), Some(30.0));
-    }
-
-    #[test]
-    fn find_space_skips_narrow_bands() {
-        let mut floats = FloatContext::default();
-        floats.place(Size::new(80.0, 10.0), Side::Left, 0.0, 0.0, 100.0);
-        assert_eq!(
-            floats.find_space(0.0, Some(50.0), 5.0, 0.0, 100.0),
-            (10.0, 0.0, 100.0)
-        );
-        assert_eq!(
-            floats.find_space(0.0, Some(20.0), 5.0, 0.0, 100.0),
-            (0.0, 80.0, 100.0)
-        );
     }
 }

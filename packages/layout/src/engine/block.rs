@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bmux_css::properties::keywords::{Clear, TextAlign};
 use bmux_css::properties::values::{AlignKeyword, Size as CssSize};
 
-use super::float::{FloatContext, Side};
+use super::float::{BfcSlot, FloatContext, Side, SlotQuery};
 use super::inline;
 use super::positioned;
 use super::{Constraint, Engine, Hoisted, Input, Mode, Output};
@@ -691,93 +691,182 @@ pub fn add_outside_marker(
 /// (it avoids floats and does not collapse margins with its children).
 #[allow(clippy::many_single_char_names)]
 // Band edges (l, r, y) and margins follow the float placement notation.
+#[allow(clippy::too_many_lines)]
+// Float avoidance searches slots and re-measures the box in narrower ones.
 fn layout_flow_root(e: &mut Engine<'_>, id: BoxId, bfc: &mut Bfc, cb: FlowCb, out: &mut FlowOut) {
     let tree = e.tree;
     let b = tree.get(id);
     let style = &b.style;
     let cb_size = Size::new(Some(cb.width), cb.height);
-    let margin = style.margin(Some(cb.width));
     let m0 = style.margin_or_zero(Some(cb.width));
     let before = bfc.margin;
     bfc.margin.adjoin(m0.top);
     let _ = apply_clearance(bfc, style.reset.clear, style.is_rtl(), before, m0.top);
     let top = bfc.commit();
     let stretch = !matches!(b.kind, BoxKind::Table | BoxKind::Replaced(_));
-    let left = cb.x;
-    let right = cb.x + cb.width;
-
-    let mut y = top;
-    let mut attempts = 0;
-    let (origin, output, margins) = loop {
-        attempts += 1;
-        let (band_y, l, r) = if bfc.floats.is_empty() {
-            (y, left, right)
-        } else {
-            let fixed = e
-                .own_sizes(
-                    id,
-                    &Input::layout(
-                        Size::NONE,
-                        cb_size,
-                        Size::new(
-                            AvailableSpace::Definite(cb.width),
-                            AvailableSpace::MaxContent,
-                        ),
-                    ),
-                )
-                .preferred
-                .width
-                .map(|w| w + m0.horizontal());
-            bfc.floats.find_space(y, fixed, 0.0, left, right)
-        };
-        let band = r - l;
-        let narrowed = band < cb.width - EPSILON;
-        // Margins resolve against the containing block; inside a narrowed band they apply
-        // from the band's edges.
-        let (width, ml, mr) = resolve_flow_width(e, id, cb.width, cb.height, band, stretch);
-        let known_width = if stretch || style.preferred_size(cb_size).width.is_some() {
+    let rtl = b
+        .parent
+        .map_or_else(|| style.is_rtl(), |p| tree.get(p).style.is_rtl());
+    let probe = Input::layout(
+        Size::NONE,
+        cb_size,
+        Size::new(
+            AvailableSpace::Definite(cb.width),
+            AvailableSpace::MaxContent,
+        ),
+    );
+    let own = e.own_sizes(id, &probe);
+    let pb = style.padding_border(Some(cb.width)).sums();
+    let fixed_width = own
+        .preferred
+        .width
+        .map(|w| clamp_opt(w, own.min.width, own.max.width).max(pb.width));
+    let min_height = own
+        .preferred
+        .height
+        .map(|h| clamp_opt(h, own.min.height, own.max.height))
+        .or(own.min.height)
+        .unwrap_or(0.0)
+        .max(pb.height);
+    let min_auto_width = -(m0.left + m0.right);
+    let query = |y: f32, height: f32| SlotQuery {
+        min_y: y,
+        min_height: height,
+        cb: (cb.x, cb.x + cb.width),
+        margins: (m0.left, m0.right),
+        rtl,
+    };
+    let auto_width = |slot: &BfcSlot| slot.stretch_width.max(min_auto_width).max(0.0);
+    let fits_in_slot = |slot: &BfcSlot| {
+        let width = fixed_width.unwrap_or_else(|| {
+            clamp_opt(auto_width(slot), own.min.width, own.max.width).max(pb.width)
+        });
+        width <= slot.border_width + 0.001
+    };
+    // Lays the box out in `stretch_width` and returns its height.
+    let measure = |e: &mut Engine<'_>, stretch_width: f32| {
+        let (width, _, _) = resolve_flow_width(
+            e,
+            id,
+            cb.width,
+            cb.height,
+            stretch_width + m0.left + m0.right,
+            stretch,
+        );
+        let known = if stretch || fixed_width.is_some() {
             Some(width)
         } else {
             None
         };
-        let input = Input {
-            known: Size::new(known_width, None),
-            parent: cb_size,
-            available: Size::new(
-                AvailableSpace::Definite((band - ml - mr).max(0.0)),
-                AvailableSpace::MaxContent,
+        e.layout_box(
+            id,
+            Input::size(
+                Size::new(known, None),
+                cb_size,
+                Size::new(
+                    AvailableSpace::Definite(stretch_width + m0.left + m0.right),
+                    AvailableSpace::MaxContent,
+                ),
             ),
-            mode: cb.mode,
-            sizing: super::Sizing::Inherent,
-            definite: crate::geom::Size::new(true, true),
-        };
-        let output = e.layout_box(id, input);
-        let width = output.size.width;
-        let (ml, mr) = if known_width.is_some() {
-            (ml, mr)
-        } else {
-            let free = band - width;
-            match (margin.left, margin.right) {
-                (None, None) => ((free / 2.0).max(0.0), (free / 2.0).max(0.0)),
-                (None, Some(r)) => ((free - r).max(0.0), r),
-                (Some(l), _) => (l, free - l),
-            }
-        };
-        let x = if narrowed && style.is_rtl() {
-            r - mr - width
-        } else {
-            l + ml
-        };
-        let fits = !bfc.floats.intrudes(band_y, output.size.height, l, r)
-            || bfc
-                .floats
-                .available(band_y, output.size.height, left, right)
-                == (l, r);
-        if fits || attempts > 32 || bfc.floats.next_bottom_after(band_y).is_none() {
-            break (Point::new(x, band_y), output, (ml, mr));
-        }
-        y = bfc.floats.next_bottom_after(band_y).unwrap_or(band_y);
+        )
+        .size
+        .height
     };
+    let slot = if bfc.floats.has_active(top) {
+        // Find the first slot beside the floats where the box fits (CSS 2.1 §9.5).
+        let mut y = top;
+        loop {
+            let slot = bfc.floats.bfc_slot(&query(y, min_height));
+            if !slot.floats {
+                break slot;
+            }
+            if fits_in_slot(&slot) {
+                let mut slot = slot;
+                let mut stretch_width = auto_width(&slot);
+                let fitted = loop {
+                    if slot.height == f32::INFINITY {
+                        break Some(slot);
+                    }
+                    let height = measure(e, stretch_width);
+                    if height <= slot.height + 0.001 {
+                        break Some(slot);
+                    }
+                    let next = bfc.floats.bfc_slot(&query(slot.y, height.max(min_height)));
+                    if !fits_in_slot(&next) {
+                        break None;
+                    }
+                    let narrower = auto_width(&next);
+                    if narrower >= stretch_width {
+                        break Some(next);
+                    }
+                    slot = next;
+                    stretch_width = narrower;
+                };
+                if let Some(slot) = fitted {
+                    break slot;
+                }
+            }
+            match bfc.floats.next_bottom_after(y) {
+                Some(next) => y = next,
+                None => break bfc.floats.bfc_slot(&query(f32::MAX / 4.0, min_height)),
+            }
+        }
+    } else {
+        bfc.floats.bfc_slot(&query(top, min_height))
+    };
+    let slot = if slot.floats || slot.y >= f32::MAX / 8.0 {
+        BfcSlot {
+            y: if slot.y >= f32::MAX / 8.0 {
+                bfc.floats.bottom().unwrap_or(top).max(top)
+            } else {
+                slot.y
+            },
+            ..slot
+        }
+    } else {
+        slot
+    };
+    let stretch_width = auto_width(&slot);
+    let available = stretch_width + m0.left + m0.right;
+    let (width, ml, mr) = resolve_flow_width(e, id, cb.width, cb.height, available, stretch);
+    let known_width = if stretch || fixed_width.is_some() {
+        Some(width)
+    } else {
+        None
+    };
+    let input = Input {
+        known: Size::new(known_width, None),
+        parent: cb_size,
+        available: Size::new(
+            AvailableSpace::Definite(available.max(0.0)),
+            AvailableSpace::MaxContent,
+        ),
+        mode: cb.mode,
+        sizing: super::Sizing::Inherent,
+        definite: Size::new(true, true),
+    };
+    let output = e.layout_box(id, input);
+    let width = output.size.width;
+    let (ml, mr) = if known_width.is_some() {
+        (ml, mr)
+    } else {
+        let margin = style.margin(Some(cb.width));
+        let free = available - width;
+        match (margin.left, margin.right) {
+            (None, None) => ((free / 2.0).max(0.0), (free / 2.0).max(0.0)),
+            (None, Some(r)) => ((free - r).max(0.0), r),
+            (Some(l), _) => (l, free - l),
+        }
+    };
+    // The slot already accounts for the non-auto margins; only auto margins and alignment
+    // offsets move the box within it.
+    let x = if rtl {
+        slot.x + slot.border_width - width - (mr - m0.right)
+    } else {
+        slot.x + (ml - m0.left)
+    };
+    let origin = Point::new(x, slot.y);
+    let margins = (ml, mr);
     bfc.pos = origin.y + output.size.height;
     bfc.margin = CollapsedMargin::ZERO;
     bfc.margin.adjoin(m0.bottom);
