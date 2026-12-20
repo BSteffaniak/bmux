@@ -229,8 +229,8 @@ impl Tree {
         nesting: u32,
     ) -> Result<Self, Error> {
         if data.starts_with(&[0x1f, 0x8b]) {
-            let inflated = bmux_deflate::decompress(
-                bmux_deflate::Format::Gzip,
+            let inflated = switchy_deflate::decompress(
+                switchy_deflate::Format::Gzip,
                 data,
                 options.limits.max_image_bytes,
             )

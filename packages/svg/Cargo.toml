@@ -13,12 +13,12 @@ repository = { workspace = true }
 version    = { workspace = true }
 
 [dependencies]
-bmux_css     = { workspace = true }
-bmux_deflate = { workspace = true }
-bmux_dom     = { workspace = true, optional = true }
-bmux_fonts   = { workspace = true, features = ["system"] }
-bmux_raster  = { workspace = true, features = ["formats", "vector"] }
-libm         = { workspace = true }
+bmux_css        = { workspace = true }
+bmux_dom        = { workspace = true, optional = true }
+bmux_fonts      = { workspace = true, features = ["system"] }
+bmux_raster     = { workspace = true, features = ["formats", "vector"] }
+libm            = { workspace = true }
+switchy_deflate = { workspace = true }
 
 [dev-dependencies]
 # Builds inline-SVG documents for the `from_dom` tests.
@@ -33,10 +33,10 @@ default = []
 dom = ["dep:bmux_dom"]
 fail-on-warnings = [
     "bmux_css/fail-on-warnings",
-    "bmux_deflate/fail-on-warnings",
     "bmux_dom?/fail-on-warnings",
     "bmux_fonts/fail-on-warnings",
     "bmux_raster/fail-on-warnings",
+    "switchy_deflate/fail-on-warnings",
 ]
 
 [[test]]
