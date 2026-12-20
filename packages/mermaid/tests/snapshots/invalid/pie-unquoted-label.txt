@@ -1,0 +1,4 @@
+line 2, column 5: unexpected `Dogs : 386`
+  |     Dogs : 386
+  |     ^^^^^^^^^^
+  = help: slices are written as "Label" : 42

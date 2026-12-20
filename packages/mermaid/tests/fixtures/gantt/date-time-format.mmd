@@ -1,0 +1,10 @@
+gantt
+    title Launch day
+    dateFormat YYYY-MM-DD HH:mm
+    axisFormat %H:%M
+    section Morning
+        Setup      :s, 2024-03-01 08:00, 90m
+        Rehearsal  :r, after s, 1.5h
+    section Afternoon
+        Launch     :crit, active, l, 2024-03-01 13:00, 2024-03-01 14:30
+        Retro      :done, after l, 45m

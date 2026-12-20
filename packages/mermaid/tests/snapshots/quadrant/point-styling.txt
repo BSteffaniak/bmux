@@ -1,0 +1,24 @@
+                           Reach and engagement of campaigns
+
+High Engagement ┌───────────────────────────┬──────────────────────────┐
+                │      Need to promote      │     We should expand     │
+                │                           │                          │
+                │                           │                          │
+                │                           │                          │
+                │                           │                          │
+                │                           │                          │
+                │                           │                          │
+                │                           │                          │
+                │                           │                          │
+                ├───────────────────────────┼──────────────────────────┤
+                │        Re-evaluate        │     May be improved      │
+                │                           │   ● Point D              │
+                │                           │                          │
+                │                           │         ● Point C        │
+                │                           │                          │
+                │                           │              ● Point B   │
+                │                           │                          │
+                │                           │           Point A ●      │
+Low Engagement  └───────────────────────────┴──────────────────────────┘
+                Low Reach                                   High Reach →
+

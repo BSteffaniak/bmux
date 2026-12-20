@@ -1,0 +1,8 @@
+gantt
+    dateFormat YYYY-MM-DD
+    excludes 2024-01-03, 2024-01-04, sunday
+    inclusiveEndDates
+    section Work
+        Plan   :p, 2024-01-01, 2024-01-02
+        Build  :b, after p, 4d
+        Ship   :milestone, after b, 0d

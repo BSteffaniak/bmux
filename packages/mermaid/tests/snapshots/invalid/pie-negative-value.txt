@@ -1,0 +1,4 @@
+line 2, column 5: slice "Dogs" has a negative value (-5)
+  |     "Dogs" : -5
+  |     ^^^^^^^^^^^
+  = help: pie values must be zero or positive

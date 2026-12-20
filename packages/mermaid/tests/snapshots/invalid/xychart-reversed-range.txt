@@ -1,0 +1,3 @@
+line 2, column 5: axis range minimum 100 is not below maximum 10
+  |     y-axis "Value" 100 --> 10
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^

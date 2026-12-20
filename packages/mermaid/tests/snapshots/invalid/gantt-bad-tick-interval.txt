@@ -1,0 +1,4 @@
+line 2, column 5: invalid tickInterval `fortnight`
+  |     tickInterval fortnight
+  |     ^^^^^^^^^^^^^^^^^^^^^^
+  = help: use a number and a unit, such as 1day, 2week or 1month

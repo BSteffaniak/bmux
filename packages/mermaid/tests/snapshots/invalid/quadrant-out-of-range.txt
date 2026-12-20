@@ -1,0 +1,3 @@
+line 2, column 5: coordinate 1.3 is outside 0..1
+  |     Campaign A: [1.3, 0.6]
+  |     ^^^^^^^^^^^^^^^^^^^^^^

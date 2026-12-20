@@ -1,0 +1,4 @@
+line 3, column 5: cannot read `three days` as an end date or duration
+  |     Task : 2024-01-01, three days
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: durations look like 3d, 12h, 1w; dates follow the dateFormat

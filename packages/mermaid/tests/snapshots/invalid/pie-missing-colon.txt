@@ -1,0 +1,3 @@
+line 2, column 5: expected `:` and a value after "Dogs"
+  |     "Dogs" 386
+  |     ^^^^^^^^^^
