@@ -1,0 +1,407 @@
+//! An owned CSS layout engine.
+//!
+//! `bmux_layout` turns a styled document tree into positioned fragments in CSS px:
+//!
+//! * [`input`]: the [`input::LayoutSource`] trait hosts implement (elements with
+//!   [`bmux_css`] computed values, text, replaced elements, generated content).
+//! * [`boxtree`]: box tree generation per CSS Display 3 (anonymous boxes, `display: contents`,
+//!   block-in-inline splitting, list markers, table fixup).
+//! * Formatting contexts: block (margin collapsing, floats, clearance), inline (line
+//!   breaking through the [`text::TextMeasurer`] boundary, `vertical-align`, `text-align`),
+//!   flexbox, grid, tables, absolute / fixed / relative / sticky positioning, replaced
+//!   elements and intrinsic sizing.
+//! * [`fragment`] and [`tree`]: the fragment tree, stacking contexts, geometry queries
+//!   (`getBoundingClientRect`, client / offset / scroll metrics) and hit testing.
+//! * [`snap`]: snapping fragments to a terminal cell grid.
+//!
+//! [`LayoutTree`] owns the box tree and a per-box layout cache, so style or text changes
+//! relayout only the affected formatting contexts.
+
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+pub mod boxtree;
+mod engine;
+pub mod fragment;
+pub mod geom;
+pub mod input;
+pub mod markup;
+pub mod simple;
+pub mod snap;
+pub mod style;
+pub mod text;
+pub mod tree;
+
+use std::sync::Arc;
+
+use bmux_css::properties::ComputedValues;
+
+use crate::boxtree::{BoxId, BoxKind, BoxTree};
+use crate::engine::{BoxCache, Engine, Input, Mode, Sizing, positioned};
+use crate::fragment::{Child, Fragment, FragmentKind};
+use crate::geom::{AvailableSpace, Point, Rect, Size};
+use crate::input::{LayoutSource, NodeKey};
+use crate::style::StyleExt;
+use crate::text::TextMeasurer;
+use crate::tree::{FragmentTree, ScrollState};
+
+/// Engine configuration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayoutConfig {
+    /// Width reserved by `overflow: scroll` scrollbars, in px (0 for overlay scrollbars and
+    /// terminals).
+    pub scrollbar_width: f32,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        Self {
+            scrollbar_width: 0.0,
+        }
+    }
+}
+
+/// Counters from the last layout passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LayoutStats {
+    /// Boxes laid out (cache misses).
+    pub layouts: usize,
+    /// Layout cache hits.
+    pub cache_hits: usize,
+}
+
+/// The viewport (initial containing block). Axes may be intrinsic: a `MaxContent` width
+/// lays the root out at its max-content width.
+pub type Viewport = Size<AvailableSpace>;
+
+/// How a style change affects layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyleChange {
+    /// Nothing layout-relevant changed (paint only).
+    Paint,
+    /// Box geometry may change; the box and its ancestors were invalidated.
+    Layout,
+    /// Box generation changed; the box tree must be rebuilt from the source.
+    Rebuild,
+}
+
+/// The layout state of one document.
+#[derive(Debug, Clone, Default)]
+pub struct LayoutTree {
+    boxes: BoxTree,
+    cache: Vec<BoxCache>,
+    config: LayoutConfig,
+    stats: LayoutStats,
+    needs_rebuild: bool,
+}
+
+impl LayoutTree {
+    /// Builds the box tree for a source document.
+    #[must_use]
+    pub fn new<S: LayoutSource + ?Sized>(source: &S) -> Self {
+        Self::with_config(source, LayoutConfig::default())
+    }
+
+    /// Builds the box tree with a configuration.
+    #[must_use]
+    pub fn with_config<S: LayoutSource + ?Sized>(source: &S, config: LayoutConfig) -> Self {
+        let boxes = BoxTree::build(source);
+        let cache = vec![BoxCache::default(); boxes.len()];
+        Self {
+            boxes,
+            cache,
+            config,
+            stats: LayoutStats::default(),
+            needs_rebuild: false,
+        }
+    }
+
+    /// Rebuilds the box tree (dropping all cached layout).
+    pub fn rebuild<S: LayoutSource + ?Sized>(&mut self, source: &S) {
+        self.boxes = BoxTree::build(source);
+        self.cache = vec![BoxCache::default(); self.boxes.len()];
+        self.needs_rebuild = false;
+    }
+
+    /// Whether a structural change requires [`LayoutTree::rebuild`].
+    #[must_use]
+    pub const fn needs_rebuild(&self) -> bool {
+        self.needs_rebuild
+    }
+
+    /// The box tree.
+    #[must_use]
+    pub const fn box_tree(&self) -> &BoxTree {
+        &self.boxes
+    }
+
+    /// The configuration.
+    #[must_use]
+    pub const fn config(&self) -> &LayoutConfig {
+        &self.config
+    }
+
+    /// Counters accumulated since the last [`LayoutTree::reset_stats`].
+    #[must_use]
+    pub const fn stats(&self) -> LayoutStats {
+        self.stats
+    }
+
+    /// Resets the counters.
+    pub const fn reset_stats(&mut self) {
+        self.stats = LayoutStats {
+            layouts: 0,
+            cache_hits: 0,
+        };
+    }
+
+    /// Invalidates the cached layout of a box and every ancestor.
+    fn invalidate(&mut self, id: BoxId) {
+        let mut current = Some(id);
+        while let Some(box_id) = current {
+            if let Some(cache) = self.cache.get_mut(box_id.index()) {
+                cache.clear();
+            }
+            current = self.boxes.get(box_id).parent;
+        }
+    }
+
+    /// Marks a node's boxes (and their ancestors) as needing layout.
+    pub fn mark_dirty(&mut self, node: NodeKey) {
+        let ids = self.boxes.boxes_of(node).to_vec();
+        for id in ids {
+            self.invalidate(id);
+        }
+    }
+
+    /// Applies a new computed style to a node. Changes that keep the box structure update
+    /// the boxes in place and invalidate only them and their ancestors (and, for inherited
+    /// properties, their descendants); others flag a rebuild.
+    pub fn update_style(&mut self, node: NodeKey, style: &ComputedValues) -> StyleChange {
+        let ids = self.boxes.boxes_of(node).to_vec();
+        if ids.is_empty() {
+            self.needs_rebuild = true;
+            return StyleChange::Rebuild;
+        }
+        let old = self.boxes.get(ids[0]).style.clone();
+        let change = classify_change(&old, style);
+        match change {
+            StyleChange::Rebuild => {
+                self.needs_rebuild = true;
+            }
+            StyleChange::Layout | StyleChange::Paint => {
+                for &id in &ids {
+                    let display = self.boxes.get(id).style.reset.display;
+                    let mut new_style = style.clone();
+                    if new_style.reset.display != display {
+                        // Keep the used (blockified) display of the box.
+                        Arc::make_mut(&mut new_style.reset).display = display;
+                    }
+                    self.boxes.get_mut(id).style = new_style;
+                    if change == StyleChange::Layout {
+                        self.invalidate(id);
+                        if !Arc::ptr_eq(&old.inherited, &style.inherited) {
+                            self.propagate_inherited(id, style);
+                        }
+                    }
+                }
+            }
+        }
+        change
+    }
+
+    /// Text boxes and anonymous boxes take inherited values from their parent.
+    fn propagate_inherited(&mut self, id: BoxId, style: &ComputedValues) {
+        let children = self.boxes.get(id).children.clone();
+        for child in children {
+            let b = self.boxes.get(child);
+            if b.node.is_some() && !matches!(b.kind, BoxKind::Text(_)) {
+                continue;
+            }
+            let mut child_style = b.style.clone();
+            child_style.inherited = style.inherited.clone();
+            self.boxes.get_mut(child).style = child_style;
+            self.invalidate(child);
+            self.propagate_inherited(child, style);
+        }
+    }
+
+    /// Replaces the text of a text node.
+    pub fn update_text(&mut self, node: NodeKey, text: &str) {
+        let ids = self.boxes.boxes_of(node).to_vec();
+        if ids.is_empty() {
+            self.needs_rebuild = true;
+            return;
+        }
+        for id in ids {
+            if let BoxKind::Text(current) = &mut self.boxes.get_mut(id).kind {
+                *current = Arc::from(text);
+            }
+            self.invalidate(id);
+        }
+    }
+
+    /// Lays out the document and returns its fragment tree.
+    pub fn layout(&mut self, viewport: Viewport, measurer: &dyn TextMeasurer) -> FragmentTree {
+        self.layout_with_scroll(viewport, measurer, &ScrollState::default())
+    }
+
+    /// Lays out the document with scroll offsets (for sticky positioning and client
+    /// coordinates).
+    pub fn layout_with_scroll(
+        &mut self,
+        viewport: Viewport,
+        measurer: &dyn TextMeasurer,
+        scroll: &ScrollState,
+    ) -> FragmentTree {
+        if self.cache.len() != self.boxes.len() {
+            self.cache = vec![BoxCache::default(); self.boxes.len()];
+        }
+        let document = {
+            let mut engine = Engine {
+                tree: &self.boxes,
+                cache: &mut self.cache,
+                measurer,
+                config: &self.config,
+                viewport: Size::new(
+                    viewport.width.definite().unwrap_or(0.0),
+                    viewport.height.definite().unwrap_or(0.0),
+                ),
+                stats: &mut self.stats,
+            };
+            layout_document(&mut engine, viewport)
+        };
+        FragmentTree::new(&document, &self.boxes, viewport, scroll)
+    }
+}
+
+/// Classifies a style change by the properties that differ.
+fn classify_change(old: &ComputedValues, new: &ComputedValues) -> StyleChange {
+    let (o, n) = (&old.reset, &new.reset);
+    if o.display != n.display
+        || o.position != n.position
+        || o.float != n.float
+        || o.content != n.content
+        || old.inherited.list_style_type != new.inherited.list_style_type
+        || old.inherited.list_style_position != new.inherited.list_style_position
+        || old.inherited.white_space_collapse != new.inherited.white_space_collapse
+    {
+        return StyleChange::Rebuild;
+    }
+    let mut paint_old = (**o).clone();
+    let paint_new = &**n;
+    // Paint-only properties.
+    paint_old.background_color = paint_new.background_color.clone();
+    paint_old.background_image = paint_new.background_image.clone();
+    paint_old.border_top_color = paint_new.border_top_color.clone();
+    paint_old.border_right_color = paint_new.border_right_color.clone();
+    paint_old.border_bottom_color = paint_new.border_bottom_color.clone();
+    paint_old.border_left_color = paint_new.border_left_color.clone();
+    paint_old.outline_color = paint_new.outline_color.clone();
+    paint_old.outline_style = paint_new.outline_style;
+    paint_old.outline_width = paint_new.outline_width;
+    paint_old.opacity = paint_new.opacity;
+    paint_old.box_shadow = paint_new.box_shadow.clone();
+    paint_old.text_decoration_line = paint_new.text_decoration_line;
+    paint_old.text_decoration_color = paint_new.text_decoration_color.clone();
+    paint_old.text_decoration_style = paint_new.text_decoration_style;
+    paint_old.z_index = paint_new.z_index;
+    let mut inherited_old = (*old.inherited).clone();
+    inherited_old.color = new.inherited.color;
+    inherited_old.visibility = new.inherited.visibility;
+    inherited_old.cursor = new.inherited.cursor.clone();
+    if paint_old == *paint_new && inherited_old == *new.inherited {
+        StyleChange::Paint
+    } else {
+        StyleChange::Layout
+    }
+}
+
+/// Lays out the root box in the initial containing block and positions everything whose
+/// containing block is the viewport.
+fn layout_document(e: &mut Engine<'_>, viewport: Viewport) -> Arc<Fragment> {
+    let tree = e.tree;
+    let icb = Size::new(viewport.width.definite(), viewport.height.definite());
+    let Some(root) = tree.root() else {
+        return Arc::new(Fragment::new(FragmentKind::Box, icb.unwrap_or(Size::ZERO)));
+    };
+    let style = &tree.get(root).style;
+    let margin = style.margin_or_zero(icb.width);
+    let mut children: Vec<Child> = Vec::new();
+    let mut hoisted = Vec::new();
+    let mut root_outer = Size::ZERO;
+    let root_is_abs = style.is_absolutely_positioned();
+    if root_is_abs && icb.width.is_some() {
+        hoisted.push(engine::Hoisted {
+            id: root,
+            static_pos: Point::ZERO,
+            align: None,
+        });
+    } else {
+        let mut margin = margin;
+        let known_width = match icb.width {
+            Some(width) if !root_is_abs => {
+                let stretch = !matches!(tree.get(root).kind, BoxKind::Table);
+                let (w, ml, mr) = engine::block::resolve_flow_width(e, root, width, icb.height, width, stretch);
+                margin.left = ml;
+                margin.right = mr;
+                Some(w)
+            }
+            _ => {
+                let own = e.own_sizes(root, &Input::layout(Size::NONE, icb, viewport));
+                own.preferred.width
+            }
+        };
+        let input = Input {
+            known: Size::new(known_width, None),
+            parent: icb,
+            available: Size::new(
+                viewport.width.shrink(margin.horizontal()),
+                viewport.height.shrink(margin.vertical()),
+            ),
+            mode: Mode::Layout,
+            sizing: Sizing::Inherent,
+        };
+        let output = e.layout_box(root, input);
+        let mut offset = Point::new(margin.left, margin.top);
+        if root_is_abs {
+            let inset = style.inset(icb);
+            offset.x += inset.left.unwrap_or(0.0);
+            offset.y += inset.top.unwrap_or(0.0);
+        } else {
+            offset = offset + style.relative_offset(icb);
+        }
+        root_outer = Size::new(
+            output.size.width + margin.horizontal(),
+            output.size.height + margin.vertical(),
+        );
+        if let Some(fragment) = output.fragment {
+            let mut fragment = (*fragment).clone();
+            fragment.margin = margin;
+            children.push(Child {
+                offset,
+                fragment: Arc::new(fragment),
+            });
+        }
+        hoisted.extend(output.hoisted.into_iter().map(|h| h.translated(offset)));
+    }
+    let size = Size::new(
+        icb.width.unwrap_or(root_outer.width),
+        icb.height.unwrap_or(root_outer.height),
+    );
+    let cb = Rect::from_origin_size(Point::ZERO, size);
+    let mut queue = hoisted;
+    queue.reverse();
+    while let Some(h) = queue.pop() {
+        let (offset, fragment, nested) = positioned::layout_absolute(e, &h, cb);
+        children.push(Child { offset, fragment });
+        for n in nested.into_iter().rev() {
+            queue.push(n.translated(offset));
+        }
+    }
+    let mut document = Fragment::new(FragmentKind::Box, size);
+    document.children = children;
+    document.compute_overflow();
+    Arc::new(document)
+}

@@ -1,0 +1,756 @@
+//! Block formatting contexts (CSS 2.1 §9.4.1, §10.3.3, §10.6.3, §8.3.1).
+//!
+//! In-flow block boxes that do not establish a new formatting context are laid out inside
+//! their parent's [`Bfc`]: one state that tracks the committed block position, the margins
+//! still collapsing, and the floats. Positions are recorded in the formatting context's
+//! coordinates and converted to fragment-relative offsets when each box finishes.
+
+use std::sync::Arc;
+
+use bmux_css::properties::keywords::Clear;
+use bmux_css::properties::values::Size as CssSize;
+
+use super::float::{FloatContext, Side};
+use super::inline;
+use super::positioned;
+use super::{Constraint, Engine, Hoisted, Input, Mode, Output};
+use crate::boxtree::{BoxId, BoxKind, LayoutBox};
+use crate::fragment::{Child, Fragment, FragmentFlags, FragmentKind};
+use crate::geom::{AvailableSpace, Point, Sides, Size, clamp_opt};
+use crate::style::StyleExt;
+
+const EPSILON: f32 = 0.001;
+
+/// A set of adjoining margins (CSS 2.1 §8.3.1): the largest positive and the most negative.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct CollapsedMargin {
+    positive: f32,
+    negative: f32,
+}
+
+impl CollapsedMargin {
+    pub(crate) const ZERO: Self = Self {
+        positive: 0.0,
+        negative: 0.0,
+    };
+
+    pub(crate) fn adjoin(&mut self, margin: f32) {
+        if margin > 0.0 {
+            self.positive = self.positive.max(margin);
+        } else {
+            self.negative = self.negative.min(margin);
+        }
+    }
+
+    pub(crate) fn adjoined(mut self, margin: f32) -> Self {
+        self.adjoin(margin);
+        self
+    }
+
+    pub(crate) fn solve(self) -> f32 {
+        self.positive + self.negative
+    }
+}
+
+/// The state of one block formatting context.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Bfc {
+    /// Floats placed so far.
+    pub floats: FloatContext,
+    /// The committed block position (the end of the last content).
+    pub pos: f32,
+    /// Margins collapsing at `pos`, not yet applied.
+    pub margin: CollapsedMargin,
+    /// Border-top positions of open blocks whose top margin is still collapsing.
+    slots: Vec<Option<f32>>,
+}
+
+impl Bfc {
+    /// Applies the pending margins: content starts here.
+    pub(crate) fn commit(&mut self) -> f32 {
+        self.pos += self.margin.solve();
+        self.margin = CollapsedMargin::ZERO;
+        for slot in self.slots.iter_mut().rev() {
+            if slot.is_some() {
+                break;
+            }
+            *slot = Some(self.pos);
+        }
+        self.pos
+    }
+
+    /// The position content would start at if committed now.
+    pub(crate) fn current(&self) -> f32 {
+        self.pos + self.margin.solve()
+    }
+
+    fn push_slot(&mut self) {
+        self.slots.push(None);
+    }
+
+    fn pop_slot(&mut self) -> Option<f32> {
+        self.slots.pop().flatten()
+    }
+}
+
+/// The containing block of flow children, in formatting-context coordinates.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FlowCb {
+    /// Left edge of the content box.
+    pub x: f32,
+    /// Content box width.
+    pub width: f32,
+    /// Content box height when definite (the percentage basis for heights).
+    pub height: Option<f32>,
+    /// Layout or size only.
+    pub mode: Mode,
+}
+
+/// Fragments and metadata collected while laying out flow children, in formatting-context
+/// coordinates.
+#[derive(Debug, Default)]
+pub(crate) struct FlowOut {
+    /// Child fragments with their border-box origins.
+    pub children: Vec<(Point, Arc<Fragment>)>,
+    /// Absolutely positioned descendants (static positions in context coordinates).
+    pub hoisted: Vec<Hoisted>,
+    /// The first baseline position.
+    pub first_baseline: Option<f32>,
+    /// The last baseline position.
+    pub last_baseline: Option<f32>,
+}
+
+impl FlowOut {
+    fn add_baselines(&mut self, origin_y: f32, first: Option<f32>, last: Option<f32>) {
+        if self.first_baseline.is_none() {
+            self.first_baseline = first.map(|b| origin_y + b);
+        }
+        if let Some(last) = last.or(first) {
+            self.last_baseline = Some(origin_y + last);
+        }
+    }
+
+    /// Converts the collected children to fragment children relative to `origin`.
+    pub(crate) fn into_children(self, origin: Point) -> (Vec<Child>, Vec<Hoisted>, Option<f32>, Option<f32>) {
+        let children = self
+            .children
+            .into_iter()
+            .map(|(point, fragment)| Child {
+                offset: point - origin,
+                fragment,
+            })
+            .collect();
+        let hoisted = self
+            .hoisted
+            .into_iter()
+            .map(|h| h.translated(Point::new(-origin.x, -origin.y)))
+            .collect();
+        (
+            children,
+            hoisted,
+            self.first_baseline.map(|b| b - origin.y),
+            self.last_baseline.map(|b| b - origin.y),
+        )
+    }
+}
+
+/// Used width and horizontal margins of an in-flow block-level box (CSS 2.1 §10.3.3).
+pub(crate) fn resolve_flow_width(
+    e: &mut Engine<'_>,
+    id: BoxId,
+    cb_width: f32,
+    cb_height: Option<f32>,
+    available: f32,
+    stretch: bool,
+) -> (f32, f32, f32) {
+    let tree = e.tree;
+    let style = &tree.get(id).style;
+    let margin = style.margin(Some(cb_width));
+    let pb = style.padding_border(Some(cb_width)).horizontal();
+    let input = Input::layout(
+        Size::NONE,
+        Size::new(Some(cb_width), cb_height),
+        Size::new(AvailableSpace::Definite(available), AvailableSpace::MaxContent),
+    );
+    let own = e.own_sizes(id, &input);
+    let ml0 = margin.left.unwrap_or(0.0);
+    let mr0 = margin.right.unwrap_or(0.0);
+    let (width, auto_width) = match own.preferred.width {
+        Some(width) => (width, false),
+        None if stretch && !matches!(style.reset.width, CssSize::FitContent(_)) => {
+            (available - ml0 - mr0, true)
+        }
+        None => (e.resolve_inline_size(id, &input, &own), false),
+    };
+    let clamped = clamp_opt(width, own.min.width, own.max.width).max(pb);
+    let auto_width = auto_width && (clamped - width).abs() < EPSILON;
+    let width = clamped;
+    if auto_width {
+        return (width, ml0, mr0);
+    }
+    let rtl = tree
+        .get(id)
+        .parent
+        .map_or(style.is_rtl(), |p| tree.get(p).style.is_rtl());
+    let free = available - width;
+    let (ml, mr) = match (margin.left, margin.right) {
+        (None, None) => {
+            if free >= 0.0 {
+                (free / 2.0, free / 2.0)
+            } else if rtl {
+                (free, 0.0)
+            } else {
+                (0.0, free)
+            }
+        }
+        (None, Some(r)) => {
+            let ml = free - r;
+            if ml >= 0.0 || rtl { (ml, r) } else { (0.0, free) }
+        }
+        (Some(l), None) => {
+            let mr = free - l;
+            if mr >= 0.0 || !rtl { (l, mr) } else { (free, 0.0) }
+        }
+        (Some(l), Some(r)) => {
+            if rtl {
+                (free - r, r)
+            } else {
+                (l, free - l)
+            }
+        }
+    };
+    (width, ml, mr)
+}
+
+/// Resolved vertical sizes of a box: preferred, min and max border-box heights.
+fn vertical_sizes(style: &impl StyleExt, cb: Size<Option<f32>>) -> (Option<f32>, Option<f32>, Option<f32>) {
+    (
+        style.preferred_size(cb).height,
+        style.min_size(cb).height,
+        style.max_size(cb).height,
+    )
+}
+
+/// Lays out the children of a block container whose children are block-level.
+pub(crate) fn layout_flow_children(
+    e: &mut Engine<'_>,
+    container: BoxId,
+    bfc: &mut Bfc,
+    cb: FlowCb,
+    out: &mut FlowOut,
+) {
+    let tree = e.tree;
+    for &child in &tree.get(container).children {
+        layout_flow_child(e, child, bfc, cb, out);
+    }
+}
+
+/// Lays out one block-level child (in flow, float or absolutely positioned).
+pub(crate) fn layout_flow_child(e: &mut Engine<'_>, child: BoxId, bfc: &mut Bfc, cb: FlowCb, out: &mut FlowOut) {
+    let tree = e.tree;
+    let b = tree.get(child);
+    if b.style.is_absolutely_positioned() {
+        let margin_top = b.style.margin_or_zero(Some(cb.width)).top;
+        let y = bfc.pos + bfc.margin.adjoined(margin_top).solve() - margin_top;
+        out.hoisted.push(Hoisted {
+            id: child,
+            static_pos: Point::new(cb.x, y),
+            align: None,
+        });
+        return;
+    }
+    if b.style.is_floated() {
+        let min_y = bfc.current();
+        let (origin, fragment, hoisted) = layout_float(e, child, bfc, cb, min_y);
+        push_child(out, origin, fragment, hoisted);
+        return;
+    }
+    if matches!(b.kind, BoxKind::Text(_) | BoxKind::Inline | BoxKind::LineBreak) {
+        // Inline-level content never reaches here after box tree fixup.
+        return;
+    }
+    if b.establishes_independent_context() {
+        layout_flow_root(e, child, bfc, cb, out);
+    } else {
+        layout_flow_block(e, child, bfc, cb, out);
+    }
+}
+
+fn push_child(out: &mut FlowOut, origin: Point, fragment: Arc<Fragment>, hoisted: Vec<Hoisted>) {
+    out.hoisted
+        .extend(hoisted.into_iter().map(|h| h.translated(origin)));
+    out.children.push((origin, fragment));
+}
+
+/// Applies `clear` before a block whose top margin has just been adjoined. Returns whether
+/// clearance was introduced.
+fn apply_clearance(bfc: &mut Bfc, clear: Clear, rtl: bool, before: CollapsedMargin, margin_top: f32) -> bool {
+    let Some(clear_y) = bfc.floats.clear_position(clear, rtl) else {
+        return false;
+    };
+    let hypothetical = bfc.current();
+    if hypothetical + EPSILON >= clear_y {
+        return false;
+    }
+    // Clearance places the border edge at the float bottom; margins above no longer
+    // collapse with the box's own top margin.
+    let _ = before.solve() + margin_top;
+    bfc.pos = clear_y;
+    bfc.margin = CollapsedMargin::ZERO;
+    bfc.commit();
+    true
+}
+
+/// Lays out an in-flow block container that participates in the parent's formatting context.
+#[allow(clippy::too_many_lines)]
+// The block algorithm keeps margin collapsing state in one place.
+fn layout_flow_block(e: &mut Engine<'_>, id: BoxId, bfc: &mut Bfc, cb: FlowCb, out: &mut FlowOut) {
+    let tree = e.tree;
+    let b = tree.get(id);
+    let style = &b.style;
+    let cb_size = Size::new(Some(cb.width), cb.height);
+    let padding = style.padding(Some(cb.width));
+    let border = style.border();
+    let pb = padding + border;
+    let (width, ml, mr) = resolve_flow_width(e, id, cb.width, cb.height, cb.width, true);
+    let margin_sides = style.margin_or_zero(Some(cb.width));
+    let (mt, mb) = (margin_sides.top, margin_sides.bottom);
+    let (preferred_h, min_h, max_h) = vertical_sizes(style, cb_size);
+    let x = cb.x + ml;
+
+    let before = bfc.margin;
+    bfc.margin.adjoin(mt);
+    let rtl = style.is_rtl();
+    let cleared = apply_clearance(bfc, style.reset.clear, rtl, before, mt);
+    let separated_top = pb.top > 0.0 || cleared;
+    let mut border_top = None;
+    if separated_top {
+        let top = bfc.commit();
+        border_top = Some(top);
+        bfc.pos = top + pb.top;
+    } else {
+        bfc.push_slot();
+    }
+
+    let content_x = x + pb.left;
+    let content_w = (width - pb.horizontal()).max(0.0);
+    let content_cb_h = preferred_h.map(|h| (clamp_opt(h, min_h, max_h) - pb.vertical()).max(0.0));
+    let child_cb = FlowCb {
+        x: content_x,
+        width: content_w,
+        height: content_cb_h,
+        mode: cb.mode,
+    };
+    let mut inner = FlowOut::default();
+    if b.inline_content {
+        inline::layout_inline_content(e, id, bfc, child_cb, &mut inner);
+    } else {
+        layout_flow_children(e, id, bfc, child_cb, &mut inner);
+    }
+
+    if !separated_top {
+        border_top = bfc.pop_slot();
+    }
+    let auto_height = preferred_h.is_none();
+    let zero_height = preferred_h.is_some_and(|h| h - pb.vertical() <= EPSILON);
+    let bottom_separated = pb.bottom > 0.0 || !auto_height;
+    let can_collapse_through =
+        pb.bottom <= 0.0 && (auto_height || zero_height) && min_h.is_none_or(|m| m <= EPSILON);
+    let (border_top, border_h, collapsed_through) = if let Some(top) = border_top {
+        let content_top = top + pb.top;
+        let content_end = if auto_height {
+            if bottom_separated { bfc.commit() } else { bfc.pos }
+        } else {
+            content_top
+        };
+        let content_h = match preferred_h {
+            Some(h) if !auto_height => (h - pb.vertical()).max(0.0),
+            _ => (content_end - content_top).max(0.0),
+        };
+        let border_h = clamp_opt(content_h + pb.vertical(), min_h, max_h).max(pb.vertical());
+        (top, border_h, false)
+    } else if can_collapse_through {
+        // The box collapses through: its margins and its children's adjoin.
+        (bfc.current(), clamp_opt(0.0, min_h, max_h), true)
+    } else {
+        let top = bfc.commit();
+        let content_h = match preferred_h {
+            Some(h) if !auto_height => (h - pb.vertical()).max(0.0),
+            _ => 0.0,
+        };
+        let border_h = clamp_opt(content_h + pb.vertical(), min_h, max_h).max(pb.vertical());
+        (top, border_h, false)
+    };
+    let border_bottom = border_top + border_h;
+    if !collapsed_through {
+        let keeps_margin = !bottom_separated && border_bottom <= bfc.pos + EPSILON;
+        bfc.pos = border_bottom;
+        if !keeps_margin {
+            bfc.margin = CollapsedMargin::ZERO;
+        }
+    }
+    bfc.margin.adjoin(mb);
+
+    let origin = Point::new(x, border_top);
+    let size = Size::new(width, border_h);
+    finish_flow_fragment(
+        e,
+        FinishFlow {
+            id,
+            b,
+            origin,
+            size,
+            padding,
+            border,
+            margin: Sides::new(mt, mr, mb, ml),
+            inner,
+            cb_size,
+        },
+        out,
+    );
+}
+
+struct FinishFlow<'a> {
+    id: BoxId,
+    b: &'a LayoutBox,
+    origin: Point,
+    size: Size,
+    padding: Sides,
+    border: Sides,
+    margin: Sides,
+    inner: FlowOut,
+    cb_size: Size<Option<f32>>,
+}
+
+/// Builds the fragment of an in-flow block, lays out the absolutely positioned boxes it
+/// contains, and records it in the parent's output.
+fn finish_flow_fragment(e: &mut Engine<'_>, finish: FinishFlow<'_>, out: &mut FlowOut) {
+    let FinishFlow {
+        id,
+        b,
+        origin,
+        size,
+        padding,
+        border,
+        margin,
+        inner,
+        cb_size,
+    } = finish;
+    let (children, hoisted, first, last) = inner.into_children(origin);
+    let mut fragment = Fragment::new(FragmentKind::Box, size);
+    fragment.box_id = Some(id);
+    fragment.node = b.node;
+    fragment.padding = padding;
+    fragment.border = border;
+    fragment.margin = margin;
+    fragment.children = children;
+    fragment.baseline = first;
+    fragment.flags = FragmentFlags {
+        scroll_container: b.style.is_scroll_container(),
+        ..FragmentFlags::default()
+    };
+    add_outside_marker(e, id, &mut fragment, first);
+    let remaining = positioned::layout_hoisted(e, id, &mut fragment, hoisted);
+    fragment.compute_overflow();
+    let relative = b.style.relative_offset(cb_size);
+    let placed = origin + relative;
+    out.add_baselines(placed.y, first, last);
+    push_child(out, placed, Arc::new(fragment), remaining);
+}
+
+/// Places an outside list marker next to the first line of a list item.
+pub(crate) fn add_outside_marker(e: &mut Engine<'_>, id: BoxId, fragment: &mut Fragment, baseline: Option<f32>) {
+    let tree = e.tree;
+    let Some(marker) = tree.get(id).outside_marker else {
+        return;
+    };
+    let input = Input::layout(
+        Size::NONE,
+        Size::new(Some(fragment.size.width), None),
+        Size::new(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+    );
+    let output = e.layout_box(marker, input);
+    let Some(marker_fragment) = output.fragment else {
+        return;
+    };
+    let content = fragment.content_rect();
+    let rtl = tree.get(id).style.is_rtl();
+    let x = if rtl {
+        content.right()
+    } else {
+        content.x - output.size.width
+    };
+    let y = match (baseline, output.first_baseline) {
+        (Some(line), Some(own)) => line - own,
+        _ => content.y,
+    };
+    let mut marker_fragment = (*marker_fragment).clone();
+    marker_fragment.flags.marker = true;
+    fragment.children.insert(
+        0,
+        Child {
+            offset: Point::new(x, y),
+            fragment: Arc::new(marker_fragment),
+        },
+    );
+}
+
+/// Lays out an in-flow block-level box that establishes an independent formatting context
+/// (it avoids floats and does not collapse margins with its children).
+fn layout_flow_root(e: &mut Engine<'_>, id: BoxId, bfc: &mut Bfc, cb: FlowCb, out: &mut FlowOut) {
+    let tree = e.tree;
+    let b = tree.get(id);
+    let style = &b.style;
+    let cb_size = Size::new(Some(cb.width), cb.height);
+    let margin = style.margin(Some(cb.width));
+    let m0 = style.margin_or_zero(Some(cb.width));
+    let before = bfc.margin;
+    bfc.margin.adjoin(m0.top);
+    let _ = apply_clearance(bfc, style.reset.clear, style.is_rtl(), before, m0.top);
+    let top = bfc.commit();
+    let stretch = !matches!(b.kind, BoxKind::Table | BoxKind::Replaced(_));
+    let left = cb.x;
+    let right = cb.x + cb.width;
+
+    let mut y = top;
+    let mut attempts = 0;
+    let (origin, output, margins) = loop {
+        attempts += 1;
+        let (band_y, l, r) = if bfc.floats.is_empty() {
+            (y, left, right)
+        } else {
+            let fixed = e
+                .own_sizes(
+                    id,
+                    &Input::layout(
+                        Size::NONE,
+                        cb_size,
+                        Size::new(AvailableSpace::Definite(cb.width), AvailableSpace::MaxContent),
+                    ),
+                )
+                .preferred
+                .width
+                .map(|w| w + m0.horizontal());
+            bfc.floats.find_space(y, fixed, 0.0, left, right)
+        };
+        let band = r - l;
+        let narrowed = band < cb.width - EPSILON;
+        // Margins resolve against the containing block; inside a narrowed band they apply
+        // from the band's edges.
+        let (width, ml, mr) = resolve_flow_width(e, id, cb.width, cb.height, band, stretch);
+        let known_width = if stretch || style.preferred_size(cb_size).width.is_some() {
+            Some(width)
+        } else {
+            None
+        };
+        let input = Input {
+            known: Size::new(known_width, None),
+            parent: cb_size,
+            available: Size::new(AvailableSpace::Definite((band - ml - mr).max(0.0)), AvailableSpace::MaxContent),
+            mode: cb.mode,
+            sizing: super::Sizing::Inherent,
+        };
+        let output = e.layout_box(id, input);
+        let width = output.size.width;
+        let (ml, mr) = if known_width.is_some() {
+            (ml, mr)
+        } else {
+            let free = band - width;
+            match (margin.left, margin.right) {
+                (None, None) => ((free / 2.0).max(0.0), (free / 2.0).max(0.0)),
+                (None, Some(r)) => ((free - r).max(0.0), r),
+                (Some(l), _) => (l, free - l),
+            }
+        };
+        let x = if narrowed && style.is_rtl() { r - mr - width } else { l + ml };
+        let fits = !bfc.floats.intrudes(band_y, output.size.height, l, r)
+            || bfc.floats.available(band_y, output.size.height, left, right)
+                == (l, r);
+        if fits || attempts > 32 || bfc.floats.next_bottom_after(band_y).is_none() {
+            break (Point::new(x, band_y), output, (ml, mr));
+        }
+        y = bfc.floats.next_bottom_after(band_y).unwrap_or(band_y);
+    };
+    bfc.pos = origin.y + output.size.height;
+    bfc.margin = CollapsedMargin::ZERO;
+    bfc.margin.adjoin(m0.bottom);
+
+    let relative = style.relative_offset(cb_size);
+    let placed = origin + relative;
+    out.add_baselines(placed.y, output.first_baseline, output.last_baseline);
+    if let Some(fragment) = output.fragment {
+        let mut fragment = (*fragment).clone();
+        fragment.margin = Sides::new(m0.top, margins.1, m0.bottom, margins.0);
+        push_child(out, placed, Arc::new(fragment), output.hoisted);
+    }
+}
+
+/// Lays out and places a float. Returns its border-box origin (context coordinates), its
+/// fragment and its hoisted descendants (relative to the border box).
+pub(crate) fn layout_float(
+    e: &mut Engine<'_>,
+    id: BoxId,
+    bfc: &mut Bfc,
+    cb: FlowCb,
+    min_y: f32,
+) -> (Point, Arc<Fragment>, Vec<Hoisted>) {
+    let tree = e.tree;
+    let b = tree.get(id);
+    let style = &b.style;
+    let cb_size = Size::new(Some(cb.width), cb.height);
+    let margin = style.margin_or_zero(Some(cb.width));
+    let input = Input {
+        known: Size::NONE,
+        parent: cb_size,
+        available: Size::new(AvailableSpace::Definite(cb.width), AvailableSpace::MaxContent),
+        mode: cb.mode,
+        sizing: super::Sizing::Inherent,
+    };
+    let output = e.layout_box(id, input);
+    let rtl = tree.get(id).parent.is_some_and(|p| tree.get(p).style.is_rtl());
+    let side = match style.reset.float {
+        bmux_css::properties::keywords::Float::Right => Side::Right,
+        bmux_css::properties::keywords::Float::InlineEnd if !rtl => Side::Right,
+        bmux_css::properties::keywords::Float::InlineStart if rtl => Side::Right,
+        _ => Side::Left,
+    };
+    let mut min_y = min_y;
+    if let Some(clear_y) = bfc.floats.clear_position(style.reset.clear, style.is_rtl()) {
+        min_y = min_y.max(clear_y);
+    }
+    let outer = Size::new(
+        output.size.width + margin.horizontal(),
+        output.size.height + margin.vertical(),
+    );
+    let origin = bfc.floats.place(outer, side, min_y, cb.x, cb.x + cb.width);
+    let border_origin = Point::new(origin.x + margin.left, origin.y + margin.top);
+    let relative = style.relative_offset(cb_size);
+    let mut fragment = output
+        .fragment
+        .map_or_else(|| Fragment::new(FragmentKind::Box, output.size), |f| (*f).clone());
+    fragment.margin = margin;
+    fragment.flags.float = true;
+    (border_origin + relative, Arc::new(fragment), output.hoisted)
+}
+
+/// Lays out a block container that establishes a new block formatting context.
+pub(crate) fn layout_independent_block(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
+    let tree = e.tree;
+    let b = tree.get(id);
+    let style = &b.style;
+    let own = e.own_sizes(id, &input);
+    let padding = style.padding(input.parent.width);
+    let border = style.border();
+    let pb = padding + border;
+    let gutter = style.scrollbar_gutter(e.config.scrollbar_width);
+    let width = e.resolve_inline_size(id, &input, &own).max(pb.horizontal() + gutter.width);
+    let content_w = (width - pb.horizontal() - gutter.width).max(0.0);
+    let fixed_h = own
+        .preferred
+        .height
+        .map(|h| clamp_opt(h, own.min.height, own.max.height).max(pb.vertical() + gutter.height));
+    let content_cb_h = fixed_h.map(|h| (h - pb.vertical() - gutter.height).max(0.0));
+    let mut bfc = Bfc::default();
+    let cb = FlowCb {
+        x: 0.0,
+        width: content_w,
+        height: content_cb_h,
+        mode: input.mode,
+    };
+    let mut inner = FlowOut::default();
+    if b.inline_content {
+        inline::layout_inline_content(e, id, &mut bfc, cb, &mut inner);
+    } else {
+        layout_flow_children(e, id, &mut bfc, cb, &mut inner);
+    }
+    let end = bfc.commit().max(bfc.floats.bottom().unwrap_or(0.0));
+    let height = fixed_h.unwrap_or_else(|| {
+        clamp_opt(end + pb.vertical() + gutter.height, own.min.height, own.max.height)
+            .max(pb.vertical() + gutter.height)
+    });
+    let size = Size::new(width, height);
+    let origin = Point::new(-pb.left, -pb.top);
+    let (children, hoisted, first, last) = inner.into_children(origin);
+    // Inline-blocks that clip use their bottom margin edge as the baseline; that is applied
+    // by the inline layout, which knows the margin.
+    if input.mode == Mode::Size {
+        return Output {
+            size,
+            first_baseline: first,
+            last_baseline: last,
+            fragment: None,
+            hoisted: Vec::new(),
+        };
+    }
+    let mut fragment = Fragment::new(FragmentKind::Box, size);
+    fragment.box_id = Some(id);
+    fragment.node = b.node;
+    fragment.padding = padding;
+    fragment.border = border;
+    fragment.margin = style.margin_or_zero(input.parent.width);
+    fragment.children = children;
+    fragment.baseline = first;
+    fragment.flags.scroll_container = style.is_scroll_container();
+    add_outside_marker(e, id, &mut fragment, first);
+    let remaining = positioned::layout_hoisted(e, id, &mut fragment, hoisted);
+    fragment.compute_overflow();
+    Output {
+        size,
+        first_baseline: first,
+        last_baseline: last,
+        fragment: Some(Arc::new(fragment)),
+        hoisted: remaining,
+    }
+}
+
+/// The content-based intrinsic inline size of a block container's border box.
+pub(crate) fn intrinsic_block(e: &mut Engine<'_>, id: BoxId, constraint: Constraint) -> f32 {
+    let tree = e.tree;
+    let b = tree.get(id);
+    let pb = b.style.padding_border(None).horizontal()
+        + b.style.scrollbar_gutter(e.config.scrollbar_width).width;
+    let content = if b.inline_content {
+        inline::intrinsic_inline(e, id, constraint)
+    } else {
+        let mut best: f32 = 0.0;
+        let mut float_run: f32 = 0.0;
+        for &child in &b.children {
+            let c = tree.get(child);
+            if c.style.is_absolutely_positioned() {
+                continue;
+            }
+            let contribution = e.contribution(child, constraint);
+            if c.style.is_floated() {
+                if c.style.reset.clear != Clear::None {
+                    float_run = 0.0;
+                }
+                match constraint {
+                    Constraint::Max => {
+                        float_run += contribution;
+                        best = best.max(float_run);
+                    }
+                    Constraint::Min => best = best.max(contribution),
+                }
+            } else {
+                if c.establishes_independent_context() && constraint == Constraint::Max {
+                    best = best.max(float_run + contribution);
+                } else {
+                    best = best.max(contribution);
+                }
+                float_run = 0.0;
+            }
+        }
+        best
+    };
+    content + pb
+}
+
+/// The height a block container needs at a given width (used by intrinsic block sizing).
+pub(crate) fn height_for_width(e: &mut Engine<'_>, id: BoxId, width: f32, parent: Size<Option<f32>>) -> f32 {
+    let input = Input::size(
+        Size::new(Some(width), None),
+        parent,
+        Size::new(AvailableSpace::Definite(width), AvailableSpace::MaxContent),
+    );
+    e.layout_box(id, input).size.height
+}

@@ -1,0 +1,18 @@
+[package]
+authors     = { workspace = true }
+categories  = ["gui", "web-programming"]
+description = "Owned CSS layout engine for BMUX: box tree, block, inline, flex, grid, tables and positioning"
+edition     = { workspace = true }
+keywords    = ["bmux", "css", "layout", "flexbox", "grid"]
+license     = { workspace = true }
+name        = "bmux_layout"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = ["bmux_css/fail-on-warnings"]
+
+[dependencies]
+bmux_css = { workspace = true }

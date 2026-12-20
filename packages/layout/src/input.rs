@@ -1,0 +1,135 @@
+//! The box-tree builder input: a host document exposed as a tree of styled nodes.
+//!
+//! Hosts (a DOM, a simulator, tests) implement [`LayoutSource`]. The layout engine only reads
+//! it while building the box tree; afterwards the box tree keeps the [`NodeKey`]s so geometry
+//! queries can be answered per node.
+
+use bmux_css::properties::ComputedValues;
+
+/// An opaque host node identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeKey(pub u64);
+
+/// The kind of a generated (pseudo-element) node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PseudoKind {
+    /// `::before`.
+    Before,
+    /// `::after`.
+    After,
+    /// `::marker`.
+    Marker,
+}
+
+/// Intrinsic dimensions of a replaced element (image, video, canvas, iframe...).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ReplacedContent {
+    /// Natural width in px.
+    pub natural_width: Option<f32>,
+    /// Natural height in px.
+    pub natural_height: Option<f32>,
+    /// Natural aspect ratio (width / height).
+    pub natural_ratio: Option<f32>,
+}
+
+impl ReplacedContent {
+    /// A replaced element with a natural size.
+    #[must_use]
+    pub fn sized(width: f32, height: f32) -> Self {
+        Self {
+            natural_width: Some(width),
+            natural_height: Some(height),
+            natural_ratio: (height > 0.0).then(|| width / height),
+        }
+    }
+
+    /// The natural ratio, derived from the natural size when not given.
+    #[must_use]
+    pub fn ratio(&self) -> Option<f32> {
+        self.natural_ratio.or_else(|| match (self.natural_width, self.natural_height) {
+            (Some(w), Some(h)) if h > 0.0 && w > 0.0 => Some(w / h),
+            _ => None,
+        })
+    }
+}
+
+/// What kind of element a node is, beyond its style.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ElementKind {
+    /// An ordinary element whose children generate its content.
+    #[default]
+    Normal,
+    /// A replaced element; its children are ignored.
+    Replaced(ReplacedContent),
+    /// A forced line break (`<br>`).
+    LineBreak,
+}
+
+/// Table spans from HTML attributes (`colspan`, `rowspan`, `<col span>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableSpans {
+    /// Columns spanned by a cell, or columns represented by a column (group).
+    pub colspan: u32,
+    /// Rows spanned by a cell (0 means "to the end of the row group").
+    pub rowspan: u32,
+}
+
+impl Default for TableSpans {
+    fn default() -> Self {
+        Self {
+            colspan: 1,
+            rowspan: 1,
+        }
+    }
+}
+
+/// An element node.
+#[derive(Debug, Clone, Copy)]
+pub struct ElementData<'a> {
+    /// The computed style.
+    pub style: &'a ComputedValues,
+    /// Replaced / line break / normal.
+    pub kind: ElementKind,
+    /// The pseudo-element this node represents, if generated.
+    pub pseudo: Option<PseudoKind>,
+    /// Table spans (only read for table cells and columns).
+    pub spans: TableSpans,
+}
+
+impl<'a> ElementData<'a> {
+    /// A normal element.
+    #[must_use]
+    pub fn new(style: &'a ComputedValues) -> Self {
+        Self {
+            style,
+            kind: ElementKind::Normal,
+            pseudo: None,
+            spans: TableSpans::default(),
+        }
+    }
+}
+
+/// One node of the host tree.
+#[derive(Debug, Clone, Copy)]
+pub enum NodeData<'a> {
+    /// An element (or pseudo-element).
+    Element(ElementData<'a>),
+    /// A text node; it is styled by its parent element.
+    Text(&'a str),
+}
+
+/// A host tree that can be turned into a box tree.
+///
+/// `children` must report nodes in tree order with generated content included where it
+/// belongs: `::marker` first, then `::before`, the element's children, and `::after`. When a
+/// list item has no `::marker` child, the engine generates one from `list-style-type`.
+pub trait LayoutSource {
+    /// The root element, if the document has one.
+    fn root(&self) -> Option<NodeKey>;
+
+    /// The data of a node.
+    fn node(&self, node: NodeKey) -> NodeData<'_>;
+
+    /// Appends the children of `node` to `out`.
+    fn children(&self, node: NodeKey, out: &mut Vec<NodeKey>);
+}

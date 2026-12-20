@@ -6115,6 +6115,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_layout"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_css",
+]
+
+[[package]]
 name = "bmux_local_terminal"
 version = "0.0.1-alpha.5"
 dependencies = [

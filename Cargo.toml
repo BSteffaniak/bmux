@@ -142,6 +142,7 @@ members = [
     "packages/css",
     "packages/text",
     "packages/dom",
+    "packages/layout",
     "packages/toml",
     "packages/connections-admin",
     "packages/recording-bootstrap",
@@ -352,6 +353,7 @@ bmux_image = { version = "0.0.1-alpha.5", default-features = false, path = "pack
 bmux_ipc = { version = "0.0.1-alpha.5", default-features = false, path = "packages/ipc" }
 bmux_keybind = { version = "0.0.1-alpha.5", default-features = false, path = "packages/keybind" }
 bmux_keyboard = { version = "0.0.1-alpha.5", default-features = false, path = "packages/keyboard" }
+bmux_layout = { version = "0.0.1-alpha.5", default-features = false, path = "packages/layout" }
 bmux_local_terminal = { version = "0.0.1-alpha.5", default-features = false, path = "packages/local-terminal" }
 bmux_markdown = { version = "0.0.1-alpha.5", default-features = false, path = "packages/markdown" }
 bmux_mermaid = { version = "0.0.1-alpha.5", default-features = false, path = "packages/mermaid" }

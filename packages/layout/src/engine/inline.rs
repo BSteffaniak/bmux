@@ -1,0 +1,1527 @@
+//! Inline formatting contexts (CSS 2.1 §9.4.2, §10.8; CSS Text 3 §4 white space processing).
+//!
+//! The inline-level content of a block container is flattened into items (text, inline box
+//! start / end, atomic inlines, floats, absolutely positioned boxes and forced breaks), its
+//! text is white-space processed into one string, measured through the [`TextMeasurer`],
+//! broken into line boxes greedily, aligned vertically (`vertical-align`, `line-height`) and
+//! horizontally (`text-align`), and turned into line fragments.
+//!
+//! [`TextMeasurer`]: crate::text::TextMeasurer
+
+use std::sync::Arc;
+
+use bmux_css::properties::ComputedValues;
+use bmux_css::properties::keywords::{
+    Overflow, OverflowWrap, TextAlign, TextAlignLast, TextWrapMode, WhiteSpaceCollapse, WordBreak,
+};
+use bmux_css::properties::values::VerticalAlign;
+
+use super::block::{Bfc, FlowCb, FlowOut, layout_float};
+use super::{Constraint, Engine, Hoisted, Input, Mode, Sizing};
+use crate::boxtree::{BoxId, BoxKind};
+use crate::fragment::{Child, Fragment, FragmentKind, TextFragment};
+use crate::geom::{AvailableSpace, Point, Size};
+use crate::style::{StyleExt, resolve_lp_or_zero};
+use crate::text::{BreakAfter, FontMetrics, TextSegment};
+
+const EPSILON: f32 = 0.01;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemKind {
+    /// Text `[start, end)` of the context string.
+    Text { start: usize, end: usize },
+    Open,
+    Close,
+    Atomic,
+    Float,
+    Abs,
+    /// A forced line break; `visible` when it gives the line height (`<br>`, preserved
+    /// newline).
+    Break,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Item {
+    kind: ItemKind,
+    box_id: BoxId,
+    /// Index into `Prepared::maps` for text items.
+    map: usize,
+}
+
+/// Mapping from context-string offsets to source text offsets for one text box.
+#[derive(Debug, Clone, Default)]
+struct SourceMap {
+    /// `(context offset, source offset)` breakpoints, ascending.
+    points: Vec<(usize, usize)>,
+}
+
+impl SourceMap {
+    fn source(&self, offset: usize) -> usize {
+        let index = self.points.partition_point(|&(c, _)| c <= offset);
+        if index == 0 {
+            return 0;
+        }
+        let (c, s) = self.points[index - 1];
+        s + (offset - c)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PieceKind {
+    Text {
+        item: usize,
+        start: usize,
+        end: usize,
+        width: f32,
+        hanging: f32,
+        opportunities: u32,
+        whitespace: bool,
+    },
+    Open { item: usize, width: f32 },
+    Close { item: usize, width: f32 },
+    Atomic { item: usize },
+    Float { item: usize },
+    Abs { item: usize },
+    Break { item: usize },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Piece {
+    kind: PieceKind,
+    break_after: bool,
+}
+
+/// The prepared content of one inline formatting context.
+struct Prepared {
+    text: Arc<str>,
+    items: Vec<Item>,
+    maps: Vec<SourceMap>,
+    pieces: Vec<Piece>,
+}
+
+struct Collector {
+    text: String,
+    items: Vec<Item>,
+    maps: Vec<SourceMap>,
+    /// The last emitted character is a collapsible space.
+    prev_space: bool,
+}
+
+fn collapses_spaces(style: &ComputedValues) -> bool {
+    matches!(
+        style.inherited.white_space_collapse,
+        WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks | WhiteSpaceCollapse::Discard
+    )
+}
+
+fn preserves_breaks(style: &ComputedValues) -> bool {
+    matches!(
+        style.inherited.white_space_collapse,
+        WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::PreserveBreaks | WhiteSpaceCollapse::BreakSpaces
+    )
+}
+
+impl Collector {
+    fn collect(&mut self, e: &Engine<'_>, container: BoxId) {
+        let tree = e.tree;
+        for &child in &tree.get(container).children {
+            let b = tree.get(child);
+            if b.style.is_absolutely_positioned() {
+                self.items.push(Item {
+                    kind: ItemKind::Abs,
+                    box_id: child,
+                    map: 0,
+                });
+                continue;
+            }
+            if b.style.is_floated() {
+                self.items.push(Item {
+                    kind: ItemKind::Float,
+                    box_id: child,
+                    map: 0,
+                });
+                continue;
+            }
+            match &b.kind {
+                BoxKind::Text(text) => self.push_text(child, text, &b.style),
+                BoxKind::Inline => {
+                    self.items.push(Item {
+                        kind: ItemKind::Open,
+                        box_id: child,
+                        map: 0,
+                    });
+                    self.collect(e, child);
+                    self.items.push(Item {
+                        kind: ItemKind::Close,
+                        box_id: child,
+                        map: 0,
+                    });
+                }
+                BoxKind::LineBreak => {
+                    self.trim_trailing_space();
+                    self.items.push(Item {
+                        kind: ItemKind::Break,
+                        box_id: child,
+                        map: 0,
+                    });
+                    self.prev_space = true;
+                }
+                _ => {
+                    self.items.push(Item {
+                        kind: ItemKind::Atomic,
+                        box_id: child,
+                        map: 0,
+                    });
+                    self.prev_space = false;
+                }
+            }
+        }
+    }
+
+    /// Removes a collapsible space emitted just before a preserved break.
+    fn trim_trailing_space(&mut self) {
+        if !self.prev_space || !self.text.ends_with(' ') {
+            return;
+        }
+        if let Some(item) = self.items.last_mut()
+            && let ItemKind::Text { start, end } = &mut item.kind
+            && *end == self.text.len()
+            && *end > *start
+        {
+            *end -= 1;
+            self.text.pop();
+        }
+    }
+
+    fn push_text(&mut self, box_id: BoxId, source: &str, style: &ComputedValues) {
+        let collapse = collapses_spaces(style);
+        let breaks = preserves_breaks(style);
+        let tab_spaces = match style.inherited.tab_size {
+            bmux_css::properties::values::TabSize::Number(n) => n.max(0.0).round(),
+            bmux_css::properties::values::TabSize::Length(_) => 8.0,
+        };
+        let mut map = SourceMap::default();
+        let mut start = self.text.len();
+        let mut delta_known = false;
+        let mut last_delta: isize = 0;
+        let record = |text_len: usize, src: usize, map: &mut SourceMap, delta_known: &mut bool, last_delta: &mut isize| {
+            #[allow(clippy::cast_possible_wrap)]
+            // Offsets are far below isize::MAX.
+            let delta = src as isize - text_len as isize;
+            if !*delta_known || delta != *last_delta {
+                map.points.push((text_len, src));
+                *last_delta = delta;
+                *delta_known = true;
+            }
+        };
+        let mut chars = source.char_indices().peekable();
+        while let Some((index, ch)) = chars.next() {
+            let is_ws = matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{c}');
+            if ch == '\n' && breaks {
+                // A preserved segment break: end the text item, emit a break.
+                if collapse {
+                    self.trim_trailing_space_in_progress(start);
+                }
+                let end = self.text.len();
+                if end > start {
+                    self.items.push(Item {
+                        kind: ItemKind::Text { start, end },
+                        box_id,
+                        map: self.maps.len(),
+                    });
+                    self.maps.push(std::mem::take(&mut map));
+                    delta_known = false;
+                }
+                self.items.push(Item {
+                    kind: ItemKind::Break,
+                    box_id,
+                    map: 0,
+                });
+                start = self.text.len();
+                self.prev_space = collapse;
+                continue;
+            }
+            if ch == '\r' && chars.peek().is_some_and(|&(_, n)| n == '\n') {
+                continue;
+            }
+            if is_ws && collapse {
+                if !self.prev_space {
+                    record(self.text.len(), index, &mut map, &mut delta_known, &mut last_delta);
+                    self.text.push(' ');
+                    self.prev_space = true;
+                }
+                continue;
+            }
+            if ch == '\t' && !collapse {
+                record(self.text.len(), index, &mut map, &mut delta_known, &mut last_delta);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                // tab_spaces is a small rounded non-negative number.
+                let count = tab_spaces as usize;
+                for _ in 0..count.max(1) {
+                    self.text.push(' ');
+                }
+                delta_known = false;
+                self.prev_space = false;
+                continue;
+            }
+            let ch = if matches!(ch, '\n' | '\r' | '\u{c}') { ' ' } else { ch };
+            record(self.text.len(), index, &mut map, &mut delta_known, &mut last_delta);
+            self.text.push(ch);
+            self.prev_space = false;
+        }
+        let end = self.text.len();
+        if end > start {
+            self.items.push(Item {
+                kind: ItemKind::Text { start, end },
+                box_id,
+                map: self.maps.len(),
+            });
+            self.maps.push(map);
+        }
+    }
+
+    fn trim_trailing_space_in_progress(&mut self, start: usize) {
+        if self.prev_space && self.text.len() > start && self.text.ends_with(' ') {
+            self.text.pop();
+        } else {
+            self.trim_trailing_space();
+        }
+    }
+}
+
+/// Inline start / end widths of an inline box (margin + border + padding), honouring split
+/// flags.
+fn inline_edges(e: &Engine<'_>, id: BoxId, cb_width: Option<f32>) -> (f32, f32) {
+    let b = e.tree.get(id);
+    let margin = b.style.margin_or_zero(cb_width);
+    let pb = b.style.padding_border(cb_width);
+    let start = margin.left + pb.left;
+    let end = margin.right + pb.right;
+    (
+        if b.split.first { start } else { 0.0 },
+        if b.split.last { end } else { 0.0 },
+    )
+}
+
+fn prepare(e: &Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Prepared {
+    let mut collector = Collector {
+        text: String::new(),
+        items: Vec::new(),
+        maps: Vec::new(),
+        prev_space: true,
+    };
+    collector.collect(e, container);
+    let Collector {
+        text, items, maps, ..
+    } = collector;
+    let tree = e.tree;
+    let mut pieces: Vec<Piece> = Vec::with_capacity(items.len() * 2);
+    let mut segments: Vec<TextSegment> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        match item.kind {
+            ItemKind::Text { start, end } => {
+                let style = &tree.get(item.box_id).style;
+                let slice = &text[start..end];
+                segments.clear();
+                e.measurer.segments(slice, style, &mut segments);
+                let nowrap = style.inherited.text_wrap_mode == TextWrapMode::Nowrap;
+                let collapse = collapses_spaces(style);
+                let mut seg_start = start;
+                let count = segments.len();
+                for (n, segment) in segments.iter().enumerate() {
+                    let seg_end = start + segment.end;
+                    let ends_in_space = segment.hanging_width > 0.0
+                        || text[seg_start..seg_end].ends_with(' ');
+                    let mut break_after = match segment.break_after {
+                        BreakAfter::Allowed => true,
+                        BreakAfter::None => n + 1 == count && ends_in_space,
+                    };
+                    if nowrap {
+                        break_after = false;
+                    }
+                    let whitespace = collapse
+                        && text[seg_start..seg_end].bytes().all(|b| b == b' ');
+                    pieces.push(Piece {
+                        kind: PieceKind::Text {
+                            item: index,
+                            start: seg_start,
+                            end: seg_end,
+                            width: segment.width,
+                            hanging: segment.hanging_width,
+                            opportunities: segment.expansion_opportunities,
+                            whitespace,
+                        },
+                        break_after,
+                    });
+                    seg_start = seg_end;
+                }
+            }
+            ItemKind::Open => {
+                let (start, _) = inline_edges(e, item.box_id, cb_width);
+                pieces.push(Piece {
+                    kind: PieceKind::Open {
+                        item: index,
+                        width: start,
+                    },
+                    break_after: false,
+                });
+            }
+            ItemKind::Close => {
+                let (_, end) = inline_edges(e, item.box_id, cb_width);
+                pieces.push(Piece {
+                    kind: PieceKind::Close {
+                        item: index,
+                        width: end,
+                    },
+                    break_after: false,
+                });
+            }
+            ItemKind::Atomic => {
+                // A break is allowed before and after an atomic inline.
+                for piece in pieces.iter_mut().rev() {
+                    match piece.kind {
+                        PieceKind::Open { .. } => {}
+                        PieceKind::Text { .. } | PieceKind::Atomic { .. } | PieceKind::Close { .. } => {
+                            if !matches!(piece.kind, PieceKind::Close { .. }) || piece.break_after {
+                                piece.break_after = true;
+                            }
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+                pieces.push(Piece {
+                    kind: PieceKind::Atomic { item: index },
+                    break_after: true,
+                });
+            }
+            ItemKind::Float => pieces.push(Piece {
+                kind: PieceKind::Float { item: index },
+                break_after: false,
+            }),
+            ItemKind::Abs => pieces.push(Piece {
+                kind: PieceKind::Abs { item: index },
+                break_after: false,
+            }),
+            ItemKind::Break => pieces.push(Piece {
+                kind: PieceKind::Break { item: index },
+                break_after: true,
+            }),
+        }
+    }
+    // Close pieces stick to the text before them: move break opportunities past them.
+    for i in 1..pieces.len() {
+        if matches!(pieces[i].kind, PieceKind::Close { .. }) && pieces[i - 1].break_after
+            && !matches!(pieces[i - 1].kind, PieceKind::Break { .. })
+        {
+            pieces[i - 1].break_after = false;
+            pieces[i].break_after = true;
+        }
+    }
+    Prepared {
+        text: Arc::from(text),
+        items,
+        maps,
+        pieces,
+    }
+}
+
+/// The layout bounds of an inline box relative to its own baseline.
+#[derive(Debug, Clone, Copy)]
+struct Bounds {
+    top: f32,
+    bottom: f32,
+}
+
+fn line_height_px(style: &ComputedValues, metrics: &FontMetrics) -> f32 {
+    match style.inherited.line_height {
+        bmux_css::properties::values::ComputedLineHeight::Normal => metrics.normal_line_height(),
+        _ => style.line_height_px(),
+    }
+}
+
+fn strut_bounds(style: &ComputedValues, metrics: &FontMetrics) -> Bounds {
+    let line_height = line_height_px(style, metrics);
+    let half_leading = (line_height - metrics.content_height()) / 2.0;
+    Bounds {
+        top: -(metrics.ascent + half_leading),
+        bottom: metrics.descent + half_leading,
+    }
+}
+
+/// Atomic inline placement data.
+#[derive(Debug, Clone)]
+struct AtomicLayout {
+    /// Margin-box size.
+    outer: Size,
+    /// Baseline from the margin-box top.
+    baseline: f32,
+    margin_left: f32,
+    margin_top: f32,
+    fragment: Option<Arc<Fragment>>,
+    hoisted: Vec<Hoisted>,
+}
+
+fn layout_atomic(e: &mut Engine<'_>, id: BoxId, cb: FlowCb) -> AtomicLayout {
+    let tree = e.tree;
+    let b = tree.get(id);
+    let margin = b.style.margin_or_zero(Some(cb.width));
+    let input = Input {
+        known: Size::NONE,
+        parent: Size::new(Some(cb.width), cb.height),
+        available: Size::new(AvailableSpace::Definite(cb.width), AvailableSpace::MaxContent),
+        mode: cb.mode,
+        sizing: Sizing::Inherent,
+    };
+    let output = e.layout_box(id, input);
+    let outer = Size::new(
+        output.size.width + margin.horizontal(),
+        output.size.height + margin.vertical(),
+    );
+    let clips = b.style.css().reset.overflow_x != Overflow::Visible
+        || b.style.css().reset.overflow_y != Overflow::Visible;
+    let own_baseline = match b.kind {
+        BoxKind::Block if clips => None,
+        BoxKind::Block => output.last_baseline,
+        BoxKind::Flex | BoxKind::Grid | BoxKind::Table => output.first_baseline,
+        _ => None,
+    };
+    let baseline = own_baseline.map_or(outer.height, |b| margin.top + b);
+    let mut fragment = output.fragment;
+    if let Some(f) = &mut fragment {
+        let mut owned = (**f).clone();
+        owned.margin = margin;
+        *f = Arc::new(owned);
+    }
+    AtomicLayout {
+        outer,
+        baseline,
+        margin_left: margin.left,
+        margin_top: margin.top,
+        fragment,
+        hoisted: output.hoisted,
+    }
+}
+
+/// A piece placed on a line.
+#[derive(Debug, Clone)]
+enum Placed {
+    Text {
+        item: usize,
+        start: usize,
+        end: usize,
+        x: f32,
+        width: f32,
+    },
+    Open { item: usize, x: f32 },
+    Close { item: usize, x: f32 },
+    Atomic { item: usize, x: f32 },
+    Abs { item: usize, x: f32 },
+}
+
+/// One inline box on a line during vertical alignment.
+#[derive(Debug, Clone)]
+struct LineBox {
+    /// The box (`None` for the root inline box).
+    box_id: Option<BoxId>,
+    parent: Option<usize>,
+    bounds: Bounds,
+    metrics: FontMetrics,
+    /// Baseline shift relative to the parent's baseline (positive is down).
+    shift: f32,
+    /// `top` / `bottom` alignment.
+    edge: Option<bool>,
+    /// Final baseline position from the line top.
+    baseline: f32,
+    start_x: f32,
+    end_x: f32,
+    first: bool,
+    last: bool,
+}
+
+fn vertical_shift(
+    va: &VerticalAlign<f32>,
+    parent_metrics: &FontMetrics,
+    parent_font_size: f32,
+    bounds: Bounds,
+) -> (f32, Option<bool>) {
+    match va {
+        VerticalAlign::Baseline => (0.0, None),
+        VerticalAlign::Sub => (parent_font_size / 5.0 + 1.0, None),
+        VerticalAlign::Super => (-(parent_font_size / 3.0 + 1.0), None),
+        VerticalAlign::TextTop => (-parent_metrics.ascent - bounds.top, None),
+        VerticalAlign::TextBottom => (parent_metrics.descent - bounds.bottom, None),
+        VerticalAlign::Middle => (
+            -(parent_metrics.x_height / 2.0) - (bounds.top + bounds.bottom) / 2.0,
+            None,
+        ),
+        VerticalAlign::LengthPercentage(v) => (-v, None),
+        VerticalAlign::Top => (0.0, Some(true)),
+        VerticalAlign::Bottom => (0.0, Some(false)),
+    }
+}
+
+struct LineState<'p> {
+    prepared: &'p Prepared,
+    cursor: usize,
+    /// Byte offset into the text piece at `cursor` (emergency breaks).
+    offset: Option<usize>,
+    open: Vec<usize>,
+    atomics: Vec<Option<AtomicLayout>>,
+    first_line: bool,
+}
+
+/// Lays out an inline formatting context into line boxes.
+#[allow(clippy::too_many_lines)]
+// Line breaking, vertical alignment and fragment building share per-line state.
+pub(crate) fn layout_inline_content(
+    e: &mut Engine<'_>,
+    container: BoxId,
+    bfc: &mut Bfc,
+    cb: FlowCb,
+    out: &mut FlowOut,
+) {
+    let tree = e.tree;
+    let container_box = tree.get(container);
+    let style = &container_box.style;
+    let prepared = prepare(e, container, Some(cb.width));
+    if prepared.pieces.is_empty() {
+        return;
+    }
+    let root_metrics = e.measurer.metrics(style);
+    let root_bounds = strut_bounds(style, &root_metrics);
+    let strut_height = root_bounds.bottom - root_bounds.top;
+    let indent = resolve_lp_or_zero(&style.inherited.text_indent, Some(cb.width));
+    let rtl = style.is_rtl();
+    let overflow_wrap = style.inherited.overflow_wrap;
+    let mut atomics = vec![None; prepared.items.len()];
+    for (index, item) in prepared.items.iter().enumerate() {
+        if item.kind == ItemKind::Atomic {
+            atomics[index] = Some(layout_atomic(e, item.box_id, cb));
+        }
+    }
+    let mut state = LineState {
+        prepared: &prepared,
+        cursor: 0,
+        offset: None,
+        open: Vec::new(),
+        atomics,
+        first_line: true,
+    };
+    let mut deferred_floats: Vec<usize> = Vec::new();
+    let pieces = &prepared.pieces;
+    while state.cursor < pieces.len() {
+        let line_top_guess = bfc.current();
+        let (mut left, mut right) =
+            bfc.floats
+                .available(line_top_guess, strut_height, cb.x, cb.x + cb.width);
+        let line_indent = if state.first_line { indent } else { 0.0 };
+        let mut placed: Vec<Placed> = Vec::new();
+        let mut width = line_indent;
+        let mut has_content = false;
+        let mut visible = false;
+        let mut last_break: Option<(usize, usize, Option<usize>, f32)> = None;
+        let mut forced = false;
+        let line_start_cursor = (state.cursor, state.offset);
+        let open_at_start = state.open.clone();
+        let mut abs_here: Vec<(usize, f32)> = Vec::new();
+        while state.cursor < pieces.len() {
+            let piece = pieces[state.cursor];
+            let avail = right - left;
+            match piece.kind {
+                PieceKind::Break { item } => {
+                    let _ = item;
+                    placed.push(Placed::Abs { item: usize::MAX, x: width });
+                    state.cursor += 1;
+                    forced = true;
+                    visible = true;
+                    break;
+                }
+                PieceKind::Float { item } => {
+                    let id = prepared.items[item].box_id;
+                    let size = float_outer_size(e, id, cb);
+                    if width + size.width <= avail + EPSILON || !has_content {
+                        let (origin, fragment, hoisted) =
+                            layout_float(e, id, bfc, cb, line_top_guess);
+                        out.hoisted.extend(hoisted.into_iter().map(|h| h.translated(origin)));
+                        out.children.push((origin, fragment));
+                        let band = bfc.floats.available(line_top_guess, strut_height, cb.x, cb.x + cb.width);
+                        left = band.0;
+                        right = band.1;
+                    } else {
+                        deferred_floats.push(item);
+                    }
+                    state.cursor += 1;
+                }
+                PieceKind::Abs { item } => {
+                    abs_here.push((item, width));
+                    placed.push(Placed::Abs { item, x: width });
+                    state.cursor += 1;
+                }
+                PieceKind::Open { item, width: w } => {
+                    placed.push(Placed::Open { item, x: width });
+                    state.open.push(item);
+                    width += w;
+                    if w > 0.0 {
+                        visible = true;
+                    }
+                    state.cursor += 1;
+                }
+                PieceKind::Close { item, width: w } => {
+                    placed.push(Placed::Close { item, x: width });
+                    state.open.retain(|&i| i != prepared_open_of(&prepared, item));
+                    width += w;
+                    if w > 0.0 {
+                        visible = true;
+                    }
+                    state.cursor += 1;
+                    if piece.break_after {
+                        last_break = Some((placed.len(), state.cursor, None, width));
+                    }
+                }
+                PieceKind::Atomic { item } => {
+                    let w = state.atomics[item].as_ref().map_or(0.0, |a| a.outer.width);
+                    if has_content && width + w > avail + EPSILON {
+                        if let Some(bp) = last_break {
+                            rollback(&mut state, &mut placed, bp, &prepared);
+                            width = bp.3;
+                            break;
+                        }
+                    }
+                    placed.push(Placed::Atomic { item, x: width });
+                    width += w;
+                    has_content = true;
+                    visible = true;
+                    state.cursor += 1;
+                    last_break = Some((placed.len(), state.cursor, None, width));
+                }
+                PieceKind::Text {
+                    item,
+                    start,
+                    end,
+                    width: w,
+                    hanging,
+                    whitespace,
+                    ..
+                } => {
+                    let start = state.offset.unwrap_or(start);
+                    let (w, hanging) = if state.offset.is_some() {
+                        let style = &tree.get(prepared.items[item].box_id).style;
+                        let w = e.measurer.width(&prepared.text[start..end], style);
+                        (w, hanging.min(w))
+                    } else {
+                        (w, hanging)
+                    };
+                    // Collapsible white space at the start of a line is removed.
+                    if whitespace && !has_content {
+                        state.cursor += 1;
+                        state.offset = None;
+                        continue;
+                    }
+                    let sticky = if piece.break_after {
+                        0.0
+                    } else {
+                        trailing_close_width(pieces, state.cursor)
+                    };
+                    let fits = width + w - hanging + sticky <= avail + EPSILON;
+                    if !fits && has_content {
+                        if let Some(bp) = last_break {
+                            rollback(&mut state, &mut placed, bp, &prepared);
+                            width = bp.3;
+                            break;
+                        }
+                    }
+                    if !fits
+                        && matches!(overflow_wrap, OverflowWrap::Anywhere | OverflowWrap::BreakWord)
+                        && last_break.is_none()
+                    {
+                        // Emergency break inside the segment.
+                        let style = &tree.get(prepared.items[item].box_id).style;
+                        let mut clusters = Vec::new();
+                        e.measurer.clusters(&prepared.text[start..end], style, &mut clusters);
+                        let mut used = 0.0;
+                        let mut split = None;
+                        for (n, &(cluster_end, cw)) in clusters.iter().enumerate() {
+                            if width + used + cw > avail + EPSILON && (n > 0 || has_content) {
+                                break;
+                            }
+                            used += cw;
+                            split = Some(start + cluster_end);
+                        }
+                        match split {
+                            Some(split) if split < end => {
+                                placed.push(Placed::Text {
+                                    item,
+                                    start,
+                                    end: split,
+                                    x: width,
+                                    width: used,
+                                });
+                                width += used;
+                                state.offset = Some(split);
+                                has_content = true;
+                                visible = true;
+                                break;
+                            }
+                            None if has_content => break,
+                            _ => {}
+                        }
+                    }
+                    placed.push(Placed::Text {
+                        item,
+                        start,
+                        end,
+                        x: width,
+                        width: w,
+                    });
+                    width += w;
+                    if !whitespace {
+                        has_content = true;
+                        visible = true;
+                    } else if !collapses_spaces(&tree.get(prepared.items[item].box_id).style) {
+                        visible = true;
+                    }
+                    state.cursor += 1;
+                    state.offset = None;
+                    if piece.break_after {
+                        last_break = Some((placed.len(), state.cursor, None, width));
+                    }
+                }
+            }
+        }
+        if placed.is_empty() && state.cursor == line_start_cursor.0 && state.offset == line_start_cursor.1 {
+            // Nothing fit and nothing advanced: force progress.
+            state.cursor += 1;
+            continue;
+        }
+        // Trailing white space hangs.
+        let mut trailing = 0.0;
+        for p in placed.iter().rev() {
+            match p {
+                Placed::Text { item, start, end, width: w, .. } => {
+                    let style = &tree.get(prepared.items[*item].box_id).style;
+                    if style.inherited.white_space_collapse == WhiteSpaceCollapse::BreakSpaces {
+                        break;
+                    }
+                    let text = &prepared.text[*start..*end];
+                    let trimmed = text.trim_end_matches(' ');
+                    if trimmed.len() == text.len() {
+                        break;
+                    }
+                    let space_w = e.measurer.width(&text[trimmed.len()..], style);
+                    trailing += space_w.min(*w);
+                    if !trimmed.is_empty() {
+                        break;
+                    }
+                }
+                Placed::Close { .. } | Placed::Abs { .. } => {}
+                _ => break,
+            }
+        }
+        let content_width = width - trailing;
+
+        // Vertical alignment.
+        let mut boxes: Vec<LineBox> = vec![LineBox {
+            box_id: None,
+            parent: None,
+            bounds: root_bounds,
+            metrics: root_metrics,
+            shift: 0.0,
+            edge: None,
+            baseline: 0.0,
+            start_x: 0.0,
+            end_x: content_width,
+            first: true,
+            last: true,
+        }];
+        let mut stack: Vec<usize> = vec![0];
+        let mut box_of_item: Vec<(usize, usize)> = Vec::new();
+        let mut open_box = |boxes: &mut Vec<LineBox>, stack: &mut Vec<usize>, item: usize, x: f32, continued: bool| {
+            let id = prepared.items[item].box_id;
+            let b = tree.get(id);
+            let metrics = e.measurer.metrics(&b.style);
+            let bounds = strut_bounds(&b.style, &metrics);
+            let parent = *stack.last().unwrap_or(&0);
+            let parent_metrics = boxes[parent].metrics;
+            let parent_font = boxes[parent]
+                .box_id
+                .map_or(style.inherited.font_size, |p| tree.get(p).style.inherited.font_size);
+            let (shift, edge) = vertical_shift(&b.style.reset.vertical_align, &parent_metrics, parent_font, bounds);
+            boxes.push(LineBox {
+                box_id: Some(id),
+                parent: Some(parent),
+                bounds,
+                metrics,
+                shift,
+                edge,
+                baseline: 0.0,
+                start_x: x,
+                end_x: x,
+                first: b.split.first && !continued,
+                last: false,
+            });
+            let index = boxes.len() - 1;
+            stack.push(index);
+            index
+        };
+        for &item in &open_at_start {
+            let index = open_box(&mut boxes, &mut stack, item, 0.0, true);
+            box_of_item.push((item, index));
+        }
+        // Atomic inlines are leaves with their own bounds.
+        let mut placed_box: Vec<usize> = vec![usize::MAX; placed.len()];
+        for (pi, p) in placed.iter().enumerate() {
+            match p {
+                Placed::Open { item, x } => {
+                    let index = open_box(&mut boxes, &mut stack, *item, *x, false);
+                    box_of_item.push((*item, index));
+                    placed_box[pi] = index;
+                }
+                Placed::Close { item, x } => {
+                    let open_item = prepared_open_of(&prepared, *item);
+                    if let Some(&(_, index)) = box_of_item.iter().rev().find(|(i, _)| *i == open_item) {
+                        let (_, end) = inline_edges(e, prepared.items[*item].box_id, Some(cb.width));
+                        boxes[index].end_x = *x + end;
+                        boxes[index].last = tree.get(prepared.items[*item].box_id).split.last;
+                        if let Some(pos) = stack.iter().rposition(|&s| s == index) {
+                            stack.truncate(pos);
+                        }
+                    }
+                }
+                Placed::Atomic { item, .. } => {
+                    let id = prepared.items[*item].box_id;
+                    let b = tree.get(id);
+                    let layout = state.atomics[*item].as_ref();
+                    let (outer_h, baseline) = layout.map_or((0.0, 0.0), |a| (a.outer.height, a.baseline));
+                    let bounds = Bounds {
+                        top: -baseline,
+                        bottom: outer_h - baseline,
+                    };
+                    let parent = *stack.last().unwrap_or(&0);
+                    let parent_metrics = boxes[parent].metrics;
+                    let parent_font = boxes[parent]
+                        .box_id
+                        .map_or(style.inherited.font_size, |p| tree.get(p).style.inherited.font_size);
+                    let (shift, edge) =
+                        vertical_shift(&b.style.reset.vertical_align, &parent_metrics, parent_font, bounds);
+                    boxes.push(LineBox {
+                        box_id: Some(id),
+                        parent: Some(parent),
+                        bounds,
+                        metrics: parent_metrics,
+                        shift,
+                        edge,
+                        baseline: 0.0,
+                        start_x: 0.0,
+                        end_x: 0.0,
+                        first: true,
+                        last: true,
+                    });
+                    placed_box[pi] = boxes.len() - 1;
+                }
+                _ => {}
+            }
+        }
+        for &index in &stack[1..] {
+            boxes[index].end_x = content_width.max(boxes[index].start_x);
+        }
+        // Baselines relative to the alignment root (root or a top/bottom aligned ancestor).
+        let count = boxes.len();
+        let mut rel = vec![0.0f32; count];
+        let mut root_of = vec![0usize; count];
+        for i in 1..count {
+            let parent = boxes[i].parent.unwrap_or(0);
+            if boxes[i].edge.is_some() {
+                rel[i] = 0.0;
+                root_of[i] = i;
+            } else {
+                rel[i] = rel[parent] + boxes[i].shift;
+                root_of[i] = root_of[parent];
+            }
+        }
+        let mut top = f32::INFINITY;
+        let mut bottom = f32::NEG_INFINITY;
+        let mut extents: Vec<(f32, f32)> = vec![(f32::INFINITY, f32::NEG_INFINITY); count];
+        for i in 0..count {
+            let r = root_of[i];
+            let t = rel[i] + boxes[i].bounds.top;
+            let bt = rel[i] + boxes[i].bounds.bottom;
+            extents[r].0 = extents[r].0.min(t);
+            extents[r].1 = extents[r].1.max(bt);
+        }
+        if visible {
+            top = top.min(extents[0].0);
+            bottom = bottom.max(extents[0].1);
+        }
+        if !top.is_finite() {
+            top = 0.0;
+            bottom = 0.0;
+        }
+        let mut line_height = bottom - top;
+        for i in 1..count {
+            if boxes[i].edge.is_some() && visible {
+                line_height = line_height.max(extents[i].1 - extents[i].0);
+            }
+        }
+        // Absolute baselines from the line top.
+        let root_baseline = -top;
+        for i in 0..count {
+            let r = root_of[i];
+            let base = if r == 0 {
+                root_baseline
+            } else if boxes[r].edge == Some(true) {
+                -extents[r].0
+            } else {
+                line_height - extents[r].1
+            };
+            boxes[i].baseline = base + rel[i];
+        }
+        if !visible {
+            line_height = 0.0;
+        }
+
+        let line_top = if visible { bfc.commit() } else { bfc.current() };
+        if visible {
+            bfc.pos = line_top + line_height;
+            bfc.floats.raise_ceiling(line_top);
+        }
+
+        // Horizontal alignment.
+        let avail = right - left;
+        let last_line = forced || state.cursor >= pieces.len();
+        let align = effective_align(style, last_line);
+        let free = avail - content_width;
+        let mut justify_extra = 0.0;
+        let offset = match align {
+            TextAlign::Left | TextAlign::WebkitLeft => 0.0,
+            TextAlign::Right | TextAlign::WebkitRight => free,
+            TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
+            TextAlign::End => if rtl { 0.0 } else { free },
+            TextAlign::Justify => {
+                let opportunities = count_opportunities(&placed, &prepared, &trailing);
+                if opportunities > 0 && free > 0.0 {
+                    #[allow(clippy::cast_precision_loss)]
+                    // Opportunity counts are small.
+                    let per = free / opportunities as f32;
+                    justify_extra = per;
+                }
+                if rtl && justify_extra == 0.0 { free } else { 0.0 }
+            }
+            _ => if rtl { free } else { 0.0 },
+        };
+        let offset = if free < 0.0 && !matches!(align, TextAlign::Right | TextAlign::WebkitRight | TextAlign::End) && !rtl { 0.0 } else { offset };
+        let line_x0 = left - cb.x + offset;
+
+        // Justification shifts every piece by the expansion before it.
+        let mut shifts: Vec<f32> = Vec::with_capacity(placed.len());
+        let mut grown: Vec<f32> = Vec::with_capacity(placed.len());
+        let mut acc = 0.0;
+        for p in &placed {
+            shifts.push(acc);
+            let mut grow = 0.0;
+            if justify_extra > 0.0
+                && let Placed::Text { start, end, .. } = p
+            {
+                let n = prepared.text[*start..*end].trim_end_matches(' ').matches(' ').count()
+                    + usize::from(prepared.text[*start..*end].ends_with(' ') && *end < trailing_end(&placed, &prepared));
+                #[allow(clippy::cast_precision_loss)]
+                // Counts are small.
+                let n = n as f32;
+                grow = justify_extra * n;
+            }
+            grown.push(grow);
+            acc += grow;
+        }
+        let shift_at = |x: f32| -> f32 {
+            // The expansion accumulated before position x.
+            let mut s = 0.0;
+            for (i, p) in placed.iter().enumerate() {
+                let px = match p {
+                    Placed::Text { x, .. } | Placed::Open { x, .. } | Placed::Close { x, .. }
+                    | Placed::Atomic { x, .. } | Placed::Abs { x, .. } => *x,
+                };
+                if px <= x + EPSILON {
+                    s = shifts[i];
+                } else {
+                    break;
+                }
+            }
+            s
+        };
+
+        // Fragments.
+        let mut frames: Vec<(usize, Vec<Child>)> = vec![(0, Vec::new())];
+        for &item in &open_at_start {
+            let index = box_of_item.iter().find(|(i, _)| *i == item).map_or(0, |&(_, b)| b);
+            frames.push((index, Vec::new()));
+        }
+        for (pi, p) in placed.iter().enumerate() {
+            match p {
+                Placed::Text { item, start, end, x, width: w } => {
+                    let text_box = prepared.items[*item].box_id;
+                    let frame_box = frames.last().map_or(0, |f| f.0);
+                    let metrics = boxes[frame_box].metrics;
+                    let baseline_y = boxes[frame_box].baseline;
+                    let map = &prepared.maps[prepared.items[*item].map];
+                    let mut fragment = Fragment::new(
+                        FragmentKind::Text(TextFragment {
+                            text: prepared.text.clone(),
+                            range: *start..*end,
+                            source_range: map.source(*start)..map.source(*end),
+                            baseline: metrics.ascent,
+                        }),
+                        Size::new(*w + grown[pi], metrics.content_height()),
+                    );
+                    fragment.box_id = Some(text_box);
+                    fragment.node = tree.get(text_box).node;
+                    let abs = Point::new(line_x0 + *x + shifts[pi], baseline_y - metrics.ascent);
+                    if !merge_text(&mut frames, &fragment, abs) {
+                        push_frame_child(&mut frames, &boxes, line_x0, abs, Arc::new(fragment), &shift_at);
+                    }
+                }
+                Placed::Open { .. } => {
+                    frames.push((placed_box[pi], Vec::new()));
+                }
+                Placed::Close { .. } => {
+                    if frames.len() > 1 {
+                        close_frame(e, &mut frames, &boxes, line_x0, cb, &shift_at);
+                    }
+                }
+                Placed::Atomic { item, x } => {
+                    let box_index = placed_box[pi];
+                    let Some(layout) = state.atomics[*item].as_ref() else {
+                        continue;
+                    };
+                    let id = prepared.items[*item].box_id;
+                    let b = tree.get(id);
+                    let margin_top_y = boxes[box_index].baseline - layout.baseline;
+                    let relative = b.style.relative_offset(Size::new(Some(cb.width), cb.height));
+                    let abs = Point::new(
+                        line_x0 + *x + shifts[pi] + layout.margin_left,
+                        margin_top_y + layout.margin_top,
+                    ) + relative;
+                    if let Some(fragment) = &layout.fragment {
+                        let line_origin = Point::new(cb.x, line_top);
+                        out.hoisted.extend(
+                            layout
+                                .hoisted
+                                .iter()
+                                .map(|h| h.translated(line_origin + abs)),
+                        );
+                        push_frame_child(&mut frames, &boxes, line_x0, abs, fragment.clone(), &shift_at);
+                    }
+                }
+                Placed::Abs { item, x } => {
+                    if *item == usize::MAX {
+                        continue;
+                    }
+                    let id = prepared.items[*item].box_id;
+                    let static_pos = Point::new(cb.x + line_x0 + *x + shifts[pi], line_top);
+                    out.hoisted.push(Hoisted {
+                        id,
+                        static_pos,
+                        align: None,
+                    });
+                }
+            }
+        }
+        while frames.len() > 1 {
+            close_frame(e, &mut frames, &boxes, line_x0, cb, &shift_at);
+        }
+        let children = frames.pop().map(|f| f.1).unwrap_or_default();
+        let baseline = boxes[0].baseline;
+        let mut line = Fragment::new(
+            FragmentKind::Line { baseline },
+            Size::new(cb.width, line_height),
+        );
+        line.box_id = Some(container);
+        line.children = children;
+        line.compute_overflow();
+        if visible {
+            if out.first_baseline.is_none() {
+                out.first_baseline = Some(line_top + baseline);
+            }
+            out.last_baseline = Some(line_top + baseline);
+        }
+        if !line.children.is_empty() || visible {
+            out.children.push((Point::new(cb.x, line_top), Arc::new(line)));
+        }
+        let _ = abs_here;
+        state.first_line = false;
+        // Floats that did not fit go below the line.
+        for item in deferred_floats.drain(..) {
+            let id = prepared.items[item].box_id;
+            let min_y = line_top + line_height;
+            let (origin, fragment, hoisted) = layout_float(e, id, bfc, cb, min_y);
+            out.hoisted.extend(hoisted.into_iter().map(|h| h.translated(origin)));
+            out.children.push((origin, fragment));
+        }
+    }
+}
+
+/// Widths of the `Close` pieces directly after piece `index` (they stay on its line).
+fn trailing_close_width(pieces: &[Piece], index: usize) -> f32 {
+    let mut total = 0.0;
+    for piece in &pieces[index + 1..] {
+        match piece.kind {
+            PieceKind::Close { width, .. } => {
+                total += width;
+                if piece.break_after {
+                    break;
+                }
+            }
+            PieceKind::Abs { .. } => {}
+            _ => break,
+        }
+    }
+    total
+}
+
+/// Extends the previous text fragment of the same text box when this one continues it.
+fn merge_text(frames: &mut [(usize, Vec<Child>)], fragment: &Fragment, abs: Point) -> bool {
+    let Some(frame) = frames.last_mut() else {
+        return false;
+    };
+    let Some(previous) = frame.1.last_mut() else {
+        return false;
+    };
+    let (FragmentKind::Text(prev), FragmentKind::Text(next)) = (&previous.fragment.kind, &fragment.kind) else {
+        return false;
+    };
+    if previous.fragment.box_id != fragment.box_id
+        || prev.range.end != next.range.start
+        || (previous.offset.y - abs.y).abs() > EPSILON
+        || (previous.offset.x + previous.fragment.size.width - abs.x).abs() > EPSILON
+    {
+        return false;
+    }
+    let mut merged = (*previous.fragment).clone();
+    if let FragmentKind::Text(text) = &mut merged.kind {
+        text.range.end = next.range.end;
+        text.source_range.end = next.source_range.end;
+    }
+    merged.size.width += fragment.size.width;
+    merged.overflow = crate::geom::Rect::from_origin_size(Point::ZERO, merged.size);
+    previous.fragment = Arc::new(merged);
+    true
+}
+
+fn trailing_end(placed: &[Placed], prepared: &Prepared) -> usize {
+    for p in placed.iter().rev() {
+        if let Placed::Text { start, end, .. } = p {
+            let text = &prepared.text[*start..*end];
+            return start + text.trim_end_matches(' ').len();
+        }
+    }
+    0
+}
+
+fn count_opportunities(placed: &[Placed], prepared: &Prepared, _trailing: &f32) -> usize {
+    let end_limit = trailing_end(placed, prepared);
+    let mut count = 0;
+    for p in placed {
+        if let Placed::Text { start, end, .. } = p {
+            let limit = (*end).min(end_limit.max(*start));
+            count += prepared.text[*start..limit].matches(' ').count();
+        }
+    }
+    count
+}
+
+fn effective_align(style: &ComputedValues, last_line: bool) -> TextAlign {
+    let align = style.inherited.text_align;
+    if last_line {
+        match style.inherited.text_align_last {
+            TextAlignLast::Auto => {
+                if align == TextAlign::Justify {
+                    TextAlign::Start
+                } else {
+                    align
+                }
+            }
+            TextAlignLast::Start => TextAlign::Start,
+            TextAlignLast::End => TextAlign::End,
+            TextAlignLast::Left => TextAlign::Left,
+            TextAlignLast::Right => TextAlign::Right,
+            TextAlignLast::Center => TextAlign::Center,
+            TextAlignLast::Justify => TextAlign::Justify,
+            TextAlignLast::MatchParent => TextAlign::Start,
+        }
+    } else {
+        align
+    }
+}
+
+/// The item index of the `Open` matching a `Close` item.
+fn prepared_open_of(prepared: &Prepared, close_item: usize) -> usize {
+    let id = prepared.items[close_item].box_id;
+    (0..close_item)
+        .rev()
+        .find(|&i| prepared.items[i].kind == ItemKind::Open && prepared.items[i].box_id == id)
+        .unwrap_or(close_item)
+}
+
+fn rollback(
+    state: &mut LineState<'_>,
+    placed: &mut Vec<Placed>,
+    bp: (usize, usize, Option<usize>, f32),
+    prepared: &Prepared,
+) {
+    let (len, cursor, offset, _) = bp;
+    // Re-open boxes whose Open was rolled back off this line, and un-close boxes whose
+    // Close was rolled back.
+    for p in placed.drain(len..) {
+        match p {
+            Placed::Open { item, .. } => state.open.retain(|&i| i != item),
+            Placed::Close { item, .. } => {
+                let open = prepared_open_of(prepared, item);
+                state.open.push(open);
+            }
+            _ => {}
+        }
+    }
+    state.cursor = cursor;
+    state.offset = offset;
+}
+
+fn float_outer_size(e: &mut Engine<'_>, id: BoxId, cb: FlowCb) -> Size {
+    let tree = e.tree;
+    let margin = tree.get(id).style.margin_or_zero(Some(cb.width));
+    let input = Input {
+        known: Size::NONE,
+        parent: Size::new(Some(cb.width), cb.height),
+        available: Size::new(AvailableSpace::Definite(cb.width), AvailableSpace::MaxContent),
+        mode: Mode::Size,
+        sizing: Sizing::Inherent,
+    };
+    let size = e.layout_box(id, input).size;
+    Size::new(size.width + margin.horizontal(), size.height + margin.vertical())
+}
+
+/// Adds a child (positioned in line coordinates) to the innermost open frame.
+fn push_frame_child(
+    frames: &mut [(usize, Vec<Child>)],
+    _boxes: &[LineBox],
+    _line_x0: f32,
+    abs: Point,
+    fragment: Arc<Fragment>,
+    _shift_at: &dyn Fn(f32) -> f32,
+) {
+    if let Some(frame) = frames.last_mut() {
+        frame.1.push(Child {
+            offset: abs,
+            fragment,
+        });
+    }
+}
+
+/// Closes the innermost inline box frame into an inline box fragment.
+fn close_frame(
+    e: &Engine<'_>,
+    frames: &mut Vec<(usize, Vec<Child>)>,
+    boxes: &[LineBox],
+    line_x0: f32,
+    cb: FlowCb,
+    shift_at: &dyn Fn(f32) -> f32,
+) {
+    let Some((index, children)) = frames.pop() else {
+        return;
+    };
+    let line_box = &boxes[index];
+    let Some(id) = line_box.box_id else {
+        return;
+    };
+    let tree = e.tree;
+    let b = tree.get(id);
+    let margin = b.style.margin_or_zero(Some(cb.width));
+    let padding = b.style.padding(Some(cb.width));
+    let border = b.style.border();
+    let first = line_box.first;
+    let last = line_box.last;
+    let start = line_box.start_x + if first { margin.left } else { 0.0 };
+    let end = line_box.end_x - if last { margin.right } else { 0.0 };
+    let x0 = line_x0 + start + shift_at(line_box.start_x);
+    let x1 = line_x0 + end + shift_at(line_box.end_x);
+    let top = line_box.baseline - line_box.metrics.ascent - padding.top - border.top;
+    let height = line_box.metrics.content_height() + padding.vertical() + border.vertical();
+    let relative = b.style.relative_offset(Size::new(Some(cb.width), cb.height));
+    let origin = Point::new(x0, top) + relative;
+    let mut fragment = Fragment::new(
+        FragmentKind::InlineBox { first, last },
+        Size::new((x1 - x0).max(0.0), height),
+    );
+    fragment.box_id = Some(id);
+    fragment.node = b.node;
+    let mut used_padding = padding;
+    let mut used_border = border;
+    let mut used_margin = margin;
+    if !first {
+        used_padding.left = 0.0;
+        used_border.left = 0.0;
+        used_margin.left = 0.0;
+    }
+    if !last {
+        used_padding.right = 0.0;
+        used_border.right = 0.0;
+        used_margin.right = 0.0;
+    }
+    fragment.padding = used_padding;
+    fragment.border = used_border;
+    fragment.margin = used_margin;
+    fragment.baseline = Some(line_box.baseline - top);
+    fragment.children = children
+        .into_iter()
+        .map(|child| Child {
+            offset: child.offset - origin,
+            fragment: child.fragment,
+        })
+        .collect();
+    fragment.compute_overflow();
+    if let Some(parent) = frames.last_mut() {
+        parent.1.push(Child {
+            offset: origin,
+            fragment: Arc::new(fragment),
+        });
+    }
+}
+
+/// The intrinsic inline size of an inline formatting context's content.
+pub(crate) fn intrinsic_inline(e: &mut Engine<'_>, container: BoxId, constraint: Constraint) -> f32 {
+    let tree = e.tree;
+    let style = &tree.get(container).style;
+    let prepared = prepare(e, container, None);
+    let indent = resolve_lp_or_zero(&style.inherited.text_indent, None);
+    let anywhere = style.inherited.overflow_wrap == OverflowWrap::Anywhere
+        || style.inherited.word_break == WordBreak::BreakWord;
+    let mut best: f32 = 0.0;
+    match constraint {
+        Constraint::Max => {
+            let mut line = indent;
+            let mut trailing = 0.0;
+            for piece in &prepared.pieces {
+                match piece.kind {
+                    PieceKind::Text { width, hanging, .. } => {
+                        line += width;
+                        trailing = hanging;
+                    }
+                    PieceKind::Open { width, .. } | PieceKind::Close { width, .. } => {
+                        line += width;
+                        if matches!(piece.kind, PieceKind::Open { .. }) {
+                            trailing = 0.0;
+                        }
+                    }
+                    PieceKind::Atomic { item } => {
+                        line += e.contribution(prepared.items[item].box_id, Constraint::Max);
+                        trailing = 0.0;
+                    }
+                    PieceKind::Float { item } => {
+                        line += e.contribution(prepared.items[item].box_id, Constraint::Max);
+                    }
+                    PieceKind::Break { .. } => {
+                        best = best.max(line - trailing);
+                        line = 0.0;
+                        trailing = 0.0;
+                    }
+                    PieceKind::Abs { .. } => {}
+                }
+            }
+            best = best.max(line - trailing);
+        }
+        Constraint::Min => {
+            let mut run = indent;
+            for piece in &prepared.pieces {
+                match piece.kind {
+                    PieceKind::Text {
+                        item,
+                        start,
+                        end,
+                        width,
+                        hanging,
+                        whitespace,
+                        ..
+                    } => {
+                        if whitespace && run <= indent + EPSILON && piece.break_after {
+                            continue;
+                        }
+                        if anywhere {
+                            let style = &tree.get(prepared.items[item].box_id).style;
+                            let mut clusters = Vec::new();
+                            e.measurer.clusters(&prepared.text[start..end], style, &mut clusters);
+                            for &(_, w) in &clusters {
+                                best = best.max(w);
+                            }
+                            run = 0.0;
+                            continue;
+                        }
+                        if piece.break_after {
+                            best = best.max(run + width - hanging);
+                            run = 0.0;
+                        } else {
+                            run += width;
+                        }
+                    }
+                    PieceKind::Open { width, .. } => run += width,
+                    PieceKind::Close { width, .. } => {
+                        run += width;
+                        if piece.break_after {
+                            best = best.max(run);
+                            run = 0.0;
+                        }
+                    }
+                    PieceKind::Atomic { item } => {
+                        best = best.max(run);
+                        let c = e.contribution(prepared.items[item].box_id, Constraint::Min);
+                        best = best.max(c);
+                        run = 0.0;
+                    }
+                    PieceKind::Float { item } => {
+                        let c = e.contribution(prepared.items[item].box_id, Constraint::Min);
+                        best = best.max(c);
+                    }
+                    PieceKind::Break { .. } => {
+                        best = best.max(run);
+                        run = 0.0;
+                    }
+                    PieceKind::Abs { .. } => {}
+                }
+            }
+            best = best.max(run);
+        }
+    }
+    best.max(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_map_tracks_collapsed_runs() {
+        let mut map = SourceMap::default();
+        map.points = vec![(0, 0), (2, 4)];
+        assert_eq!(map.source(1), 1);
+        assert_eq!(map.source(2), 4);
+        assert_eq!(map.source(3), 5);
+    }
+
+    #[test]
+    fn vertical_shift_middle_centers_on_x_height() {
+        let metrics = FontMetrics {
+            ascent: 8.0,
+            descent: 2.0,
+            line_gap: 0.0,
+            x_height: 4.0,
+        };
+        let (shift, edge) = vertical_shift(
+            &VerticalAlign::Middle,
+            &metrics,
+            10.0,
+            Bounds {
+                top: -10.0,
+                bottom: 0.0,
+            },
+        );
+        assert!(edge.is_none());
+        assert!((shift - 3.0).abs() < 0.001);
+    }
+}

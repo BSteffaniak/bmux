@@ -1,0 +1,450 @@
+//! The layout engine core: inputs / outputs, the per-box cache, dispatch to formatting
+//! context algorithms, and shared sizing helpers.
+
+pub(crate) mod block;
+pub(crate) mod flex;
+pub(crate) mod float;
+pub(crate) mod grid;
+pub(crate) mod inline;
+pub(crate) mod positioned;
+pub(crate) mod replaced;
+pub(crate) mod table;
+
+use std::sync::Arc;
+
+use bmux_css::properties::values::Size as CssSize;
+
+use crate::boxtree::{BoxId, BoxKind, BoxTree};
+use crate::fragment::Fragment;
+use crate::geom::{AvailableSpace, Point, Size, clamp_opt};
+use crate::style::StyleExt;
+use crate::text::TextMeasurer;
+use crate::{LayoutConfig, LayoutStats};
+
+/// Whether a layout call must produce fragments or only a size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Mode {
+    /// Full layout with fragments.
+    Layout,
+    /// Size only.
+    Size,
+}
+
+/// Whether the box's own sizing properties apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Sizing {
+    /// `width` / `height` / min / max apply.
+    Inherent,
+    /// Ignore the box's own preferred / min / max sizes (content-based sizing).
+    Content,
+}
+
+/// An intrinsic size constraint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Constraint {
+    /// min-content.
+    Min,
+    /// max-content.
+    Max,
+}
+
+/// Inputs to laying out one box as an independent formatting context.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Input {
+    /// Border-box sizes fixed by the parent.
+    pub known: Size<Option<f32>>,
+    /// The containing block size (the percentage basis).
+    pub parent: Size<Option<f32>>,
+    /// The space available to the margin box.
+    pub available: Size<AvailableSpace>,
+    /// Layout or size only.
+    pub mode: Mode,
+    /// Whether own sizing properties apply.
+    pub sizing: Sizing,
+}
+
+impl Input {
+    /// A full layout input.
+    pub(crate) const fn layout(
+        known: Size<Option<f32>>,
+        parent: Size<Option<f32>>,
+        available: Size<AvailableSpace>,
+    ) -> Self {
+        Self {
+            known,
+            parent,
+            available,
+            mode: Mode::Layout,
+            sizing: Sizing::Inherent,
+        }
+    }
+
+    /// A size-only input.
+    pub(crate) const fn size(
+        known: Size<Option<f32>>,
+        parent: Size<Option<f32>>,
+        available: Size<AvailableSpace>,
+    ) -> Self {
+        Self {
+            known,
+            parent,
+            available,
+            mode: Mode::Size,
+            sizing: Sizing::Inherent,
+        }
+    }
+}
+
+/// Alignment of a static position inside a flex / grid container (fractions of the free
+/// space: 0 start, 0.5 center, 1 end).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StaticAlign {
+    /// The container's content box size.
+    pub area: Size,
+    /// Horizontal fraction.
+    pub x: f32,
+    /// Vertical fraction.
+    pub y: f32,
+}
+
+/// An absolutely positioned descendant waiting for its containing block.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Hoisted {
+    /// The box.
+    pub id: BoxId,
+    /// The static position of the margin box's top-left corner, relative to the border box
+    /// of the fragment currently carrying it.
+    pub static_pos: Point,
+    /// Flex / grid static-position alignment.
+    pub align: Option<StaticAlign>,
+}
+
+impl Hoisted {
+    pub(crate) fn translated(&self, offset: Point) -> Self {
+        Self {
+            id: self.id,
+            static_pos: self.static_pos + offset,
+            align: self.align,
+        }
+    }
+}
+
+/// The result of laying out a box.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Output {
+    /// The border-box size.
+    pub size: Size,
+    /// The first baseline from the border-box top.
+    pub first_baseline: Option<f32>,
+    /// The last baseline from the border-box top.
+    pub last_baseline: Option<f32>,
+    /// The fragment (layout mode only).
+    pub fragment: Option<Arc<Fragment>>,
+    /// Absolutely positioned descendants whose containing block is an ancestor.
+    pub hoisted: Vec<Hoisted>,
+}
+
+impl Output {
+    pub(crate) const fn sized(size: Size) -> Self {
+        Self {
+            size,
+            first_baseline: None,
+            last_baseline: None,
+            fragment: None,
+            hoisted: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CacheKey {
+    known: Size<Option<u32>>,
+    parent: Size<Option<u32>>,
+    available: Size<(u8, u32)>,
+    sizing: Sizing,
+}
+
+fn space_key(space: AvailableSpace) -> (u8, u32) {
+    match space {
+        AvailableSpace::Definite(v) => (0, v.to_bits()),
+        AvailableSpace::MinContent => (1, 0),
+        AvailableSpace::MaxContent => (2, 0),
+    }
+}
+
+impl CacheKey {
+    fn new(input: &Input) -> Self {
+        Self {
+            known: input.known.map(|v| v.map(f32::to_bits)),
+            parent: input.parent.map(|v| v.map(f32::to_bits)),
+            available: input.available.map(space_key),
+            sizing: input.sizing,
+        }
+    }
+}
+
+const CACHE_ENTRIES: usize = 8;
+
+/// Per-box layout cache.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BoxCache {
+    entries: Vec<(CacheKey, Output)>,
+    intrinsic: [Option<f32>; 2],
+}
+
+impl BoxCache {
+    fn lookup(&self, key: &CacheKey, mode: Mode) -> Option<&Output> {
+        self.entries
+            .iter()
+            .find(|(k, out)| k == key && (mode == Mode::Size || out.fragment.is_some()))
+            .map(|(_, out)| out)
+    }
+
+    fn store(&mut self, key: CacheKey, output: Output) {
+        if let Some(entry) = self.entries.iter_mut().find(|(k, _)| *k == key) {
+            if entry.1.fragment.is_none() || output.fragment.is_some() {
+                entry.1 = output;
+            }
+            return;
+        }
+        if self.entries.len() >= CACHE_ENTRIES {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, output));
+    }
+
+    /// Drops everything.
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.intrinsic = [None; 2];
+    }
+}
+
+/// The layout engine for one pass.
+pub(crate) struct Engine<'a> {
+    pub tree: &'a BoxTree,
+    pub cache: &'a mut [BoxCache],
+    pub measurer: &'a dyn TextMeasurer,
+    pub config: &'a LayoutConfig,
+    pub viewport: Size,
+    pub stats: &'a mut LayoutStats,
+}
+
+/// Sizes a box takes from its own style, as border-box values.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OwnSizes {
+    pub preferred: Size<Option<f32>>,
+    pub min: Size<Option<f32>>,
+    pub max: Size<Option<f32>>,
+}
+
+impl OwnSizes {
+    pub(crate) fn clamp(&self, size: Size) -> Size {
+        Size::new(
+            clamp_opt(size.width, self.min.width, self.max.width),
+            clamp_opt(size.height, self.min.height, self.max.height),
+        )
+    }
+}
+
+impl Engine<'_> {
+    /// Lays out a box that establishes an independent formatting context.
+    pub(crate) fn layout_box(&mut self, id: BoxId, input: Input) -> Output {
+        let key = CacheKey::new(&input);
+        if let Some(output) = self.cache[id.index()].lookup(&key, input.mode) {
+            self.stats.cache_hits += 1;
+            return output.clone();
+        }
+        self.stats.layouts += 1;
+        let tree = self.tree;
+        let b = tree.get(id);
+        let output = match b.kind {
+            BoxKind::Block | BoxKind::Cell | BoxKind::Caption => {
+                block::layout_independent_block(self, id, input)
+            }
+            BoxKind::Flex => flex::layout_flex(self, id, input),
+            BoxKind::Grid => grid::layout_grid(self, id, input),
+            BoxKind::Table => table::layout_table(self, id, input),
+            BoxKind::Replaced(_) => replaced::layout_replaced(self, id, input),
+            BoxKind::Inline
+            | BoxKind::Text(_)
+            | BoxKind::LineBreak
+            | BoxKind::RowGroup(_)
+            | BoxKind::Row
+            | BoxKind::Column
+            | BoxKind::ColumnGroup => Output::sized(input.known.unwrap_or(Size::ZERO)),
+        };
+        self.cache[id.index()].store(key, output.clone());
+        output
+    }
+
+    /// The content-based intrinsic inline size of a box's border box (ignoring its own
+    /// `width` / `min-width` / `max-width`).
+    pub(crate) fn intrinsic(&mut self, id: BoxId, constraint: Constraint) -> f32 {
+        let slot = match constraint {
+            Constraint::Min => 0,
+            Constraint::Max => 1,
+        };
+        if let Some(value) = self.cache[id.index()].intrinsic[slot] {
+            return value;
+        }
+        let tree = self.tree;
+        let b = tree.get(id);
+        let value = match b.kind {
+            BoxKind::Block | BoxKind::Cell | BoxKind::Caption => {
+                block::intrinsic_block(self, id, constraint)
+            }
+            BoxKind::Replaced(_) => replaced::intrinsic_replaced(self, id, constraint),
+            BoxKind::Flex | BoxKind::Grid | BoxKind::Table => {
+                let space = match constraint {
+                    Constraint::Min => AvailableSpace::MinContent,
+                    Constraint::Max => AvailableSpace::MaxContent,
+                };
+                let input = Input {
+                    known: Size::NONE,
+                    parent: Size::NONE,
+                    available: Size::new(space, AvailableSpace::MaxContent),
+                    mode: Mode::Size,
+                    sizing: Sizing::Content,
+                };
+                self.layout_box(id, input).size.width
+            }
+            _ => 0.0,
+        };
+        self.cache[id.index()].intrinsic[slot] = Some(value);
+        value
+    }
+
+    /// Resolves an intrinsic size keyword (`min-content`, `max-content`, `fit-content`) for
+    /// the inline axis to a border-box size.
+    pub(crate) fn width_keyword(
+        &mut self,
+        id: BoxId,
+        value: &CssSize<bmux_css::values::length::ComputedLengthPercentage>,
+        available: Option<f32>,
+        cb_width: Option<f32>,
+    ) -> Option<f32> {
+        match value {
+            CssSize::MinContent => Some(self.intrinsic(id, Constraint::Min)),
+            CssSize::MaxContent => Some(self.intrinsic(id, Constraint::Max)),
+            CssSize::FitContent(limit) => {
+                let min = self.intrinsic(id, Constraint::Min);
+                let max = self.intrinsic(id, Constraint::Max);
+                let limit = limit
+                    .as_ref()
+                    .and_then(|lp| crate::style::resolve_lp(lp, cb_width))
+                    .map(|v| {
+                        let style = &self.tree.get(id).style;
+                        if style.is_border_box() {
+                            v
+                        } else {
+                            v + style.padding_border(cb_width).horizontal()
+                        }
+                    })
+                    .or(available);
+                Some(limit.map_or(max, |limit| max.min(min.max(limit))))
+            }
+            _ => None,
+        }
+    }
+
+    /// The box's own sizes (border box), with `known` sizes applied, intrinsic keywords
+    /// resolved for widths, and the aspect ratio transferring a definite size.
+    pub(crate) fn own_sizes(&mut self, id: BoxId, input: &Input) -> OwnSizes {
+        let tree = self.tree;
+        let style = &tree.get(id).style;
+        if input.sizing == Sizing::Content {
+            return OwnSizes {
+                preferred: input.known,
+                min: Size::NONE,
+                max: Size::NONE,
+            };
+        }
+        let cb = input.parent;
+        let mut preferred = style.preferred_size(cb);
+        let mut min = style.min_size(cb);
+        let mut max = style.max_size(cb);
+        let available = input.available.width.definite();
+        let reset = &style.reset;
+        if preferred.width.is_none() {
+            preferred.width = self.width_keyword(id, &reset.width, available, cb.width);
+        }
+        if min.width.is_none() {
+            min.width = self.width_keyword(id, &reset.min_width, available, cb.width);
+        }
+        if max.width.is_none() {
+            max.width = self.width_keyword(id, &reset.max_width, available, cb.width);
+        }
+        // Heights in a size keyword behave as auto (block sizes are content based).
+        if let Some(ratio) = style.ratio() {
+            let pb = style.padding_border(cb.width).sums();
+            let to_content = |v: f32, axis_pb: f32| if style.is_border_box() { v } else { v - axis_pb };
+            let from_content = |v: f32, axis_pb: f32| if style.is_border_box() { v } else { v + axis_pb };
+            match (preferred.width.or(input.known.width), preferred.height.or(input.known.height)) {
+                (Some(w), None) => {
+                    let h = from_content(to_content(w, pb.width) / ratio, pb.height);
+                    preferred.height = Some(clamp_opt(h, min.height, max.height));
+                }
+                (None, Some(h)) => {
+                    let w = from_content(to_content(h, pb.height) * ratio, pb.width);
+                    preferred.width = Some(clamp_opt(w, min.width, max.width));
+                }
+                _ => {}
+            }
+        }
+        let preferred = input.known.or(preferred);
+        OwnSizes {
+            preferred,
+            min,
+            max,
+        }
+    }
+
+    /// The border-box width of an independent box whose parent did not fix it: its own
+    /// width, else fit-content against the available space.
+    pub(crate) fn resolve_inline_size(&mut self, id: BoxId, input: &Input, own: &OwnSizes) -> f32 {
+        if let Some(width) = input.known.width {
+            return width;
+        }
+        let tree = self.tree;
+        let style = &tree.get(id).style;
+        let pb = style.padding_border(input.parent.width).horizontal();
+        if let Some(width) = own.preferred.width {
+            return clamp_opt(width, own.min.width, own.max.width).max(pb);
+        }
+        let margins = style.margin_or_zero(input.parent.width).horizontal();
+        let width = match input.available.width {
+            AvailableSpace::MinContent => self.intrinsic(id, Constraint::Min),
+            AvailableSpace::MaxContent => self.intrinsic(id, Constraint::Max),
+            AvailableSpace::Definite(available) => {
+                let min = self.intrinsic(id, Constraint::Min);
+                let max = self.intrinsic(id, Constraint::Max);
+                max.min(min.max(available - margins))
+            }
+        };
+        clamp_opt(width, own.min.width, own.max.width).max(pb)
+    }
+
+    /// The outer (margin-box) inline-size contribution of a box to its parent's intrinsic
+    /// size (CSS Sizing 3 §5.2).
+    pub(crate) fn contribution(&mut self, id: BoxId, constraint: Constraint) -> f32 {
+        let tree = self.tree;
+        let b = tree.get(id);
+        let style = &b.style;
+        let pb = style.padding_border(None).horizontal();
+        let margins = style.margin_or_zero(None).horizontal();
+        let input = Input::size(Size::NONE, Size::NONE, Size::new(
+            match constraint {
+                Constraint::Min => AvailableSpace::MinContent,
+                Constraint::Max => AvailableSpace::MaxContent,
+            },
+            AvailableSpace::MaxContent,
+        ));
+        let own = self.own_sizes(id, &input);
+        let size = match own.preferred.width {
+            Some(width) => width,
+            None => self.intrinsic(id, constraint),
+        };
+        clamp_opt(size, own.min.width, own.max.width).max(pb) + margins
+    }
+}
