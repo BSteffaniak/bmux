@@ -1,0 +1,657 @@
+//! A recursive-descent parser for the complete ECMAScript grammar with early errors.
+//!
+//! Expressions use precedence climbing. Arrow parameters and destructuring assignment are parsed
+//! with a cover grammar: the parser reads an expression and reinterprets it as a pattern when an
+//! `=>` or `=` follows.
+
+mod expr;
+mod func;
+mod stmt;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use crate::ast::{Name, Program, Stmt};
+use crate::lexer::{Lexer, Punct, Span, SyntaxError, Token, TokenKind};
+
+/// Options for [`parse`].
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent switches mirroring the eval contexts.
+pub struct ParseOptions {
+    /// Parse with the `Module` goal.
+    pub module: bool,
+    /// Start in strict mode (for example, direct eval in strict code).
+    pub strict: bool,
+    /// Eval code inside a function: `new.target` is allowed.
+    pub allow_new_target: bool,
+    /// Eval code inside a method: `super.x` is allowed.
+    pub allow_super_property: bool,
+    /// Eval code inside a derived constructor: `super()` is allowed.
+    pub allow_super_call: bool,
+    /// Eval code inside a class field initializer: `arguments` is forbidden.
+    pub in_class_field: bool,
+    /// Private names visible to eval code from enclosing classes.
+    pub private_names_visible: bool,
+    /// Parse a function body for the `Function` constructor (allows `return`).
+    pub function_body: bool,
+    /// The body is a generator body (for `Function` constructor variants).
+    pub generator: bool,
+    /// The body is an async body.
+    pub is_async: bool,
+}
+
+/// Parses `src` as a script or module.
+///
+/// # Errors
+///
+/// * The source has a syntax error or violates an early error rule.
+pub fn parse(src: &str, options: ParseOptions) -> Result<Program, SyntaxError> {
+    let mut p = Parser::new(src, options)?;
+    p.parse_program()
+}
+
+/// Parses eval code with a set of private names visible from the enclosing class scopes.
+///
+/// # Errors
+///
+/// * The source has a syntax error or violates an early error rule.
+pub fn parse_with_private_names(
+    src: &str,
+    options: ParseOptions,
+    private_names: &[Name],
+) -> Result<Program, SyntaxError> {
+    let mut p = Parser::new(src, options)?;
+    if !private_names.is_empty() {
+        let mut scope = PrivateScope::default();
+        for n in private_names {
+            scope.declared.insert(n.clone(), PrivateKind::Field);
+        }
+        p.private_scopes.push(scope);
+    }
+    p.parse_program()
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent grammar parameters, as in the spec.
+pub(crate) struct Ctx {
+    pub strict: bool,
+    pub in_function: bool,
+    pub yield_kw: bool,
+    pub await_kw: bool,
+    pub module: bool,
+    pub return_ok: bool,
+    pub super_prop: bool,
+    pub super_call: bool,
+    pub new_target: bool,
+    pub class_field: bool,
+    pub static_block: bool,
+    /// `in` is allowed as a binary operator (false in `for (` initializers).
+    pub no_in: bool,
+    /// Inside formal parameters: `yield`/`await` expressions are errors.
+    pub in_params: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScopeKind {
+    Function,
+    Block,
+    Catch,
+    /// Top level of a script, eval code or function constructor body.
+    Script,
+    Module,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Scope {
+    pub kind: Option<ScopeKind>,
+    pub lexical: BTreeSet<Name>,
+    pub vars: BTreeSet<Name>,
+    pub params: BTreeSet<Name>,
+    /// Sloppy block-level function declarations, which may repeat.
+    pub block_functions: BTreeSet<Name>,
+    /// Names bound by a simple catch parameter (Annex B lets `var` redeclare them).
+    pub simple_catch: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrivateKind {
+    Field,
+    Method,
+    Getter,
+    Setter,
+    StaticGetter,
+    StaticSetter,
+    Accessor,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct PrivateScope {
+    pub declared: BTreeMap<Name, PrivateKind>,
+    pub referenced: Vec<(Name, u32)>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Label {
+    pub name: Name,
+    pub is_loop: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct FnFlags {
+    pub has_direct_eval: bool,
+    pub uses_arguments: bool,
+}
+
+pub(crate) struct Parser<'a> {
+    pub lx: Lexer<'a>,
+    pub tok: Token,
+    pub prev_end: u32,
+    pub ctx: Ctx,
+    pub scopes: Vec<Scope>,
+    pub labels: Vec<Label>,
+    pub breakable: u32,
+    pub iteration: u32,
+    pub private_scopes: Vec<PrivateScope>,
+    pub fn_flags: Vec<FnFlags>,
+    /// Offset of the first `CoverInitializedName` (`{a = 1}`) not yet reinterpreted as a pattern.
+    pub cover_init_error: Option<u32>,
+    /// Offset of the first `yield` or `await` expression seen (for arrow parameter checks).
+    pub yield_await_pos: Option<u32>,
+    /// Offset of an `await` used as an identifier (for async arrow parameter checks).
+    pub await_ident_pos: Option<u32>,
+    pub has_top_level_await: bool,
+    /// Arrow-only parenthesized parameter lists awaiting `=>`.
+    pub arrow_cover: Option<expr::ArrowCover>,
+    /// Start of an `async(...)` call that may become an async arrow.
+    pub async_arrow_cover: Option<u32>,
+    /// Array literals whose spread element is followed by a trailing comma.
+    pub array_trailing_comma: Vec<u32>,
+    /// The next `parse_assignment` may leave a cover-grammar error pending for its caller.
+    pub defer_cover: bool,
+    /// Parsing the body of `if`/loops/`with`/labels (not a statement list item).
+    pub in_substatement: bool,
+    pub options: ParseOptions,
+    /// Exported names (modules) for duplicate detection, and local names to check at the end.
+    pub exported: BTreeSet<Name>,
+    pub export_locals: Vec<(Name, u32)>,
+}
+
+impl<'a> Parser<'a> {
+    pub fn new(src: &'a str, options: ParseOptions) -> Result<Self, SyntaxError> {
+        let mut lx = Lexer::new(src, options.module);
+        lx.skip_hashbang();
+        let tok = lx.next_token()?;
+        let ctx = Ctx {
+            strict: options.module || options.strict,
+            module: options.module,
+            await_kw: options.module || options.is_async,
+            yield_kw: options.generator,
+            in_function: options.function_body,
+            return_ok: options.function_body,
+            new_target: options.allow_new_target || options.function_body,
+            super_prop: options.allow_super_property,
+            super_call: options.allow_super_call,
+            class_field: options.in_class_field,
+            ..Ctx::default()
+        };
+        Ok(Self {
+            lx,
+            tok,
+            prev_end: 0,
+            ctx,
+            scopes: Vec::new(),
+            labels: Vec::new(),
+            breakable: 0,
+            iteration: 0,
+            private_scopes: Vec::new(),
+            fn_flags: vec![FnFlags::default()],
+            cover_init_error: None,
+            yield_await_pos: None,
+            await_ident_pos: None,
+            has_top_level_await: false,
+            arrow_cover: None,
+            async_arrow_cover: None,
+            array_trailing_comma: Vec::new(),
+            defer_cover: false,
+            in_substatement: false,
+            options,
+            exported: BTreeSet::new(),
+            export_locals: Vec::new(),
+        })
+    }
+
+    // ----- token helpers -----
+
+    pub fn advance(&mut self) -> Result<Token, SyntaxError> {
+        let next = self.lx.next_token()?;
+        self.prev_end = self.tok.span.end;
+        Ok(std::mem::replace(&mut self.tok, next))
+    }
+
+    pub fn is(&self, p: Punct) -> bool {
+        self.tok.is(p)
+    }
+
+    pub fn eat(&mut self, p: Punct) -> Result<bool, SyntaxError> {
+        if self.is(p) {
+            self.advance()?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn expect(&mut self, p: Punct) -> Result<Token, SyntaxError> {
+        if self.is(p) {
+            self.advance()
+        } else {
+            self.unexpected()
+        }
+    }
+
+    pub fn is_kw(&self, kw: &str) -> bool {
+        self.tok.is_keyword(kw)
+    }
+
+    /// Identifier token with this name, escaped or not (for contextual keywords that must not
+    /// be escaped, use [`Self::is_kw`]).
+    pub fn is_name(&self, name: &str) -> bool {
+        matches!(&self.tok.kind, TokenKind::Identifier { name: n, .. } if n == name)
+    }
+
+    pub fn eat_kw(&mut self, kw: &str) -> Result<bool, SyntaxError> {
+        if self.is_kw(kw) {
+            self.advance()?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn expect_kw(&mut self, kw: &str) -> Result<(), SyntaxError> {
+        if self.eat_kw(kw)? {
+            Ok(())
+        } else {
+            self.unexpected()
+        }
+    }
+
+    pub fn unexpected<T>(&self) -> Result<T, SyntaxError> {
+        let what = match &self.tok.kind {
+            TokenKind::Eof => "end of input".to_string(),
+            TokenKind::Identifier { name, .. } => format!("identifier `{name}`"),
+            TokenKind::Punct(p) => format!("{p:?}"),
+            other => format!("{other:?}"),
+        };
+        Err(SyntaxError::new(
+            format!("unexpected {what}"),
+            self.tok.span.start,
+        ))
+    }
+
+    #[allow(clippy::unused_self)] // A method for call-site symmetry with `unexpected`.
+    pub fn error<T>(&self, msg: impl Into<String>, at: u32) -> Result<T, SyntaxError> {
+        Err(SyntaxError::new(msg, at))
+    }
+
+    pub const fn start(&self) -> u32 {
+        self.tok.span.start
+    }
+
+    pub const fn span_from(&self, start: u32) -> Span {
+        Span::new(start, self.prev_end)
+    }
+
+    /// Automatic semicolon insertion.
+    pub fn semicolon(&mut self) -> Result<(), SyntaxError> {
+        if self.eat(Punct::Semicolon)? {
+            return Ok(());
+        }
+        if self.is(Punct::RBrace)
+            || matches!(self.tok.kind, TokenKind::Eof)
+            || self.tok.newline_before
+        {
+            return Ok(());
+        }
+        self.unexpected()
+    }
+
+    /// Peeks at the token after the current one.
+    pub fn peek(&self) -> Result<Token, SyntaxError> {
+        let mut lx = self.lx.clone();
+        lx.next_token()
+    }
+
+    pub const fn source(&self) -> &'a str {
+        self.lx.source()
+    }
+
+    // ----- scope tracking for early errors -----
+
+    pub fn push_scope(&mut self, kind: ScopeKind) {
+        self.scopes.push(Scope {
+            kind: Some(kind),
+            ..Scope::default()
+        });
+    }
+
+    pub fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn redeclared<T>(&self, name: &str, at: u32) -> Result<T, SyntaxError> {
+        self.error(format!("identifier `{name}` has already been declared"), at)
+    }
+
+    pub fn declare_lexical(&mut self, name: &Name, at: u32) -> Result<(), SyntaxError> {
+        if &**name == "let" {
+            return self.error("`let` cannot be a lexically bound name", at);
+        }
+        let Some(scope) = self.scopes.last_mut() else {
+            return Ok(());
+        };
+        if scope.lexical.contains(name) || scope.vars.contains(name) || scope.params.contains(name)
+        {
+            return self.redeclared(name, at);
+        }
+        scope.lexical.insert(name.clone());
+        Ok(())
+    }
+
+    /// Declares a function in a block (lexical; sloppy duplicates allowed per Annex B).
+    pub fn declare_block_function(
+        &mut self,
+        name: &Name,
+        at: u32,
+        plain: bool,
+    ) -> Result<(), SyntaxError> {
+        let strict = self.ctx.strict;
+        let Some(scope) = self.scopes.last_mut() else {
+            return Ok(());
+        };
+        if !strict && plain && scope.block_functions.contains(name) {
+            return Ok(());
+        }
+        if scope.lexical.contains(name) || scope.vars.contains(name) || scope.params.contains(name)
+        {
+            return self.redeclared(name, at);
+        }
+        scope.lexical.insert(name.clone());
+        if !strict && plain {
+            scope.block_functions.insert(name.clone());
+        }
+        Ok(())
+    }
+
+    pub fn declare_var(&mut self, name: &Name, at: u32) -> Result<(), SyntaxError> {
+        let n = self.scopes.len();
+        for i in (0..n).rev() {
+            let scope = &self.scopes[i];
+            let is_catch_simple = scope.kind == Some(ScopeKind::Catch) && scope.simple_catch;
+            if scope.lexical.contains(name) && !is_catch_simple {
+                return self.redeclared(name, at);
+            }
+            self.scopes[i].vars.insert(name.clone());
+            if matches!(
+                self.scopes[i].kind,
+                Some(ScopeKind::Function | ScopeKind::Script | ScopeKind::Module)
+            ) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Declares a function at the top of a function body or script (var-scoped).
+    pub fn declare_top_function(&mut self, name: &Name, at: u32) -> Result<(), SyntaxError> {
+        let Some(scope) = self.scopes.last_mut() else {
+            return Ok(());
+        };
+        if scope.kind == Some(ScopeKind::Module) {
+            return self.declare_lexical(name, at);
+        }
+        if scope.lexical.contains(name) {
+            return self.redeclared(name, at);
+        }
+        scope.vars.insert(name.clone());
+        Ok(())
+    }
+
+    // ----- identifiers -----
+
+    pub fn is_reserved_word(&self, name: &str) -> bool {
+        matches!(
+            name,
+            "await"
+                | "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "debugger"
+                | "default"
+                | "delete"
+                | "do"
+                | "else"
+                | "enum"
+                | "export"
+                | "extends"
+                | "false"
+                | "finally"
+                | "for"
+                | "function"
+                | "if"
+                | "import"
+                | "in"
+                | "instanceof"
+                | "new"
+                | "null"
+                | "return"
+                | "super"
+                | "switch"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "typeof"
+                | "var"
+                | "void"
+                | "while"
+                | "with"
+                | "yield"
+        ) || (self.ctx.strict && is_strict_reserved(name))
+    }
+
+    /// Validates an identifier reference or binding name in the current context.
+    pub fn check_identifier(
+        &mut self,
+        name: &str,
+        at: u32,
+        binding: bool,
+    ) -> Result<(), SyntaxError> {
+        match name {
+            "yield" => {
+                if self.ctx.yield_kw || self.ctx.strict {
+                    return self.error("unexpected `yield`", at);
+                }
+            }
+            "await" => {
+                if self.ctx.await_kw || self.ctx.module || self.ctx.static_block {
+                    return self.error("unexpected `await`", at);
+                }
+                self.await_ident_pos.get_or_insert(at);
+            }
+            "arguments" | "eval" if binding && self.ctx.strict => {
+                return self.error(format!("cannot bind `{name}` in strict mode"), at);
+            }
+            "arguments" if !binding && self.ctx.class_field => {
+                return self.error("`arguments` in class field initializer", at);
+            }
+            _ => {
+                if self.is_reserved_word(name) {
+                    return self.error(format!("unexpected reserved word `{name}`"), at);
+                }
+            }
+        }
+        if name == "arguments"
+            && !binding
+            && let Some(f) = self.fn_flags.last_mut()
+        {
+            f.uses_arguments = true;
+        }
+        Ok(())
+    }
+
+    /// Validates a label name (only `yield` / `await` restrictions apply).
+    pub fn check_label(&self, name: &str, at: u32) -> Result<(), SyntaxError> {
+        match name {
+            "yield" if self.ctx.yield_kw || self.ctx.strict => self.error("unexpected `yield`", at),
+            "await" if self.ctx.await_kw || self.ctx.module || self.ctx.static_block => {
+                self.error("unexpected `await`", at)
+            }
+            "yield" | "await" => Ok(()),
+            _ if self.is_reserved_word(name) => {
+                self.error(format!("unexpected reserved word `{name}`"), at)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Parses a `BindingIdentifier`.
+    pub fn binding_identifier(&mut self) -> Result<(Name, Span), SyntaxError> {
+        let TokenKind::Identifier { name, .. } = &self.tok.kind else {
+            return self.unexpected();
+        };
+        let name: Name = Rc::from(name.as_str());
+        let span = self.tok.span;
+        self.check_identifier(&name, span.start, true)?;
+        self.advance()?;
+        Ok((name, span))
+    }
+
+    // ----- program -----
+
+    pub fn parse_program(&mut self) -> Result<Program, SyntaxError> {
+        let module = self.options.module;
+        self.push_scope(if module {
+            ScopeKind::Module
+        } else {
+            ScopeKind::Script
+        });
+        let mut body = Vec::new();
+        if !module {
+            self.parse_directives(&mut body)?;
+        }
+        while !matches!(self.tok.kind, TokenKind::Eof) {
+            let item = if module {
+                self.parse_module_item()?
+            } else {
+                self.parse_statement_list_item()?
+            };
+            body.push(item);
+        }
+        if module {
+            for (name, at) in std::mem::take(&mut self.export_locals) {
+                let scope = &self.scopes[0];
+                if !scope.lexical.contains(&name) && !scope.vars.contains(&name) {
+                    return self.error(format!("export of undeclared `{name}`"), at);
+                }
+            }
+        }
+        self.check_private_references_top()?;
+        self.pop_scope();
+        Ok(Program {
+            body,
+            module,
+            strict: self.ctx.strict,
+            has_top_level_await: self.has_top_level_await,
+            span: Span::new(0, u32::try_from(self.source().len()).unwrap_or(u32::MAX)),
+        })
+    }
+
+    fn check_private_references_top(&self) -> Result<(), SyntaxError> {
+        if let Some(scope) = self.private_scopes.last()
+            && self.private_scopes.len() == 1
+            && self.options.private_names_visible
+        {
+            for (name, at) in &scope.referenced {
+                if !scope.declared.contains_key(name) {
+                    return self.error(format!("undeclared private name #{name}"), *at);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Parses a directive prologue, switching to strict mode on `"use strict"`.
+    /// Returns whether `"use strict"` was found.
+    pub fn parse_directives(&mut self, body: &mut Vec<Stmt>) -> Result<bool, SyntaxError> {
+        let mut found_strict = false;
+        let mut octal_before: Option<u32> = None;
+        while let TokenKind::String { octal_escape, .. } = &self.tok.kind {
+            let octal_escape = *octal_escape;
+            let raw_span = self.tok.span;
+            let raw = &self.source()[raw_span.start as usize + 1..raw_span.end as usize - 1];
+            let is_use_strict = raw == "use strict";
+            // A directive is an expression statement consisting solely of a string literal.
+            let next = self.peek()?;
+            let ends = next.is(Punct::Semicolon)
+                || next.is(Punct::RBrace)
+                || matches!(next.kind, TokenKind::Eof)
+                || (next.newline_before && !starts_expression_continuation(&next));
+            if !ends {
+                break;
+            }
+            if is_use_strict {
+                found_strict = true;
+                self.ctx.strict = true;
+                if let Some(at) = octal_before.or(octal_escape) {
+                    return self.error("octal escape before \"use strict\"", at);
+                }
+            } else if let Some(at) = octal_escape {
+                if self.ctx.strict {
+                    return self.error("octal escape in strict mode", at);
+                }
+                octal_before.get_or_insert(at);
+            }
+            let stmt = self.parse_statement()?;
+            body.push(stmt);
+        }
+        Ok(found_strict)
+    }
+}
+
+/// Words reserved only in strict mode.
+#[must_use]
+pub fn is_strict_reserved(name: &str) -> bool {
+    matches!(
+        name,
+        "implements"
+            | "interface"
+            | "let"
+            | "package"
+            | "private"
+            | "protected"
+            | "public"
+            | "static"
+            | "yield"
+    )
+}
+
+/// Whether a token on a new line would continue the previous expression statement
+/// (so the previous string literal is not a complete directive).
+fn starts_expression_continuation(t: &Token) -> bool {
+    match &t.kind {
+        TokenKind::Punct(p) => !matches!(
+            p,
+            Punct::LBrace | Punct::Bang | Punct::Tilde | Punct::PlusPlus | Punct::MinusMinus
+        ),
+        TokenKind::Template(_) => true,
+        TokenKind::Identifier { name, .. } => name == "in" || name == "instanceof",
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;
