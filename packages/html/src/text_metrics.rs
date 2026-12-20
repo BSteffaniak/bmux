@@ -9,8 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use skrifa::instance::{LocationRef, Size};
-use skrifa::{FontRef, MetadataProvider};
+use bmux_fonts::Face;
 
 /// The font every measurement and drawing uses.
 pub const fn font_data() -> &'static [u8] {
@@ -24,15 +23,22 @@ struct UnitMetrics {
     descent: f32,
 }
 
+fn face() -> Option<&'static Face<'static>> {
+    static FACE: OnceLock<Option<Face<'static>>> = OnceLock::new();
+    FACE.get_or_init(|| Face::parse(font_data(), 0).ok())
+        .as_ref()
+}
+
 fn unit() -> Option<&'static UnitMetrics> {
     static UNIT: OnceLock<Option<UnitMetrics>> = OnceLock::new();
     UNIT.get_or_init(|| {
-        let font = FontRef::new(font_data()).ok()?;
-        let metrics = font.metrics(Size::new(1.0), LocationRef::default());
+        let face = face()?;
+        let metrics = face.metrics();
+        let upem = f32::from(face.units_per_em());
         Some(UnitMetrics {
             advances: Mutex::new(BTreeMap::new()),
-            ascent: metrics.ascent,
-            descent: -metrics.descent,
+            ascent: metrics.ascent / upem,
+            descent: -metrics.descent / upem,
         })
     })
     .as_ref()
@@ -56,13 +62,10 @@ fn glyph(ch: char) -> (u32, f32) {
     if let Some(&cached) = advances.get(&ch) {
         return cached;
     }
-    let entry = FontRef::new(font_data()).map_or((0, 0.5), |font| {
-        let id = font.charmap().map(ch).unwrap_or_default();
-        let advance = font
-            .glyph_metrics(Size::new(1.0), LocationRef::default())
-            .advance_width(id)
-            .unwrap_or(0.5);
-        (id.to_u32(), advance)
+    let entry = face().map_or((0, 0.5), |face| {
+        let id = face.glyph_index(ch);
+        let advance = face.advance(id) / f32::from(face.units_per_em());
+        (u32::from(id), advance)
     });
     // Bounded: one entry per distinct character a page measured.
     if advances.len() < 65_536 {

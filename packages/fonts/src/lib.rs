@@ -39,34 +39,46 @@ pub use raster::{FillRule, Mask};
 pub use reader::Tag;
 pub use sfnt::{FontError, FontRef, face_count};
 
+/// Family name of [`DIAGRAM_FONT`].
+pub const DIAGRAM_FONT_FAMILY: &str = "BMUX Diagram";
 /// Font shared by Mermaid measurement and SVG painting. Deliberately regular:
 /// the guest measures advances without style-dependent font selection.
-pub const DIAGRAM_FONT_FAMILY: &str = "BMUX Diagram";
 pub const DIAGRAM_FONT: &[u8] = include_bytes!("../assets/diagram/BmuxDiagram-Regular.ttf");
 
-use ab_glyph::{FontArc, FontVec};
-
+/// A preset font configuration for terminal renderers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontPreset {
+    /// The bundled `JetBrainsMono Nerd Font` (with the `bundled-nerd-fonts` feature).
     GhosttyNerd,
+    /// The platform monospace fonts only.
     SystemMonospace,
 }
 
+/// The style of a bundled face.
 #[derive(Debug, Clone, Copy)]
 pub enum FontStyle {
+    /// Regular.
     Regular,
+    /// Bold.
     Bold,
+    /// Italic.
     Italic,
+    /// Bold italic.
     BoldItalic,
 }
 
+/// A font compiled into the binary.
 #[derive(Debug, Clone, Copy)]
 pub struct EmbeddedFont {
+    /// Family name.
     pub family: &'static str,
+    /// Style.
     pub style: FontStyle,
+    /// SFNT data.
     pub data: &'static [u8],
 }
 
+/// Family names a preset prefers, in order.
 #[must_use]
 pub fn default_families_for_preset(preset: FontPreset) -> Vec<String> {
     match preset {
@@ -91,23 +103,17 @@ pub fn default_families_for_preset(preset: FontPreset) -> Vec<String> {
     }
 }
 
-pub fn register_preset_fonts(db: &mut fontdb::Database, preset: FontPreset) -> usize {
-    let mut count = 0usize;
-    for font in bundled_fonts_for_preset(preset) {
-        db.load_font_data(font.data.to_vec());
-        count = count.saturating_add(1);
+/// Add a preset's bundled fonts to `db`, returning how many were added.
+#[cfg(feature = "system")]
+pub fn register_preset_fonts(db: &mut system::FontDatabase, preset: FontPreset) -> usize {
+    let fonts = bundled_fonts_for_preset(preset);
+    for font in fonts {
+        db.load_font_data(font.data);
     }
-    count
+    fonts.len()
 }
 
-pub fn load_preset_fonts_for_ab_glyph(preset: FontPreset) -> Vec<FontArc> {
-    bundled_fonts_for_preset(preset)
-        .iter()
-        .filter_map(|font| FontVec::try_from_vec(font.data.to_vec()).ok())
-        .map(FontArc::new)
-        .collect()
-}
-
+/// The fonts a preset bundles (empty without the bundling features).
 #[must_use]
 pub const fn bundled_fonts_for_preset(preset: FontPreset) -> &'static [EmbeddedFont] {
     match preset {
@@ -117,7 +123,7 @@ pub const fn bundled_fonts_for_preset(preset: FontPreset) -> &'static [EmbeddedF
 }
 
 #[cfg(feature = "bundled-nerd-fonts")]
-fn nerd_jetbrains_fonts() -> &'static [EmbeddedFont] {
+const fn nerd_jetbrains_fonts() -> &'static [EmbeddedFont] {
     &[
         EmbeddedFont {
             family: "JetBrainsMono Nerd Font",

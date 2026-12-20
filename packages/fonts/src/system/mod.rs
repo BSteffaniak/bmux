@@ -538,16 +538,18 @@ impl FontDatabase {
     }
 
     /// Queue every font file under `dir` (recursively, in sorted order).
-    pub fn load_fonts_dir(&mut self, dir: &Path) {
+    pub fn load_fonts_dir(&mut self, dir: impl AsRef<Path>) {
+        let dir = dir.as_ref();
         let mut files = Vec::new();
         collect_files(dir, 0, &mut files);
         for f in files {
-            self.load_font_file(&f);
+            self.load_font_file(f);
         }
     }
 
     /// Queue one font file.
-    pub fn load_font_file(&mut self, path: &Path) {
+    pub fn load_font_file(&mut self, path: impl AsRef<Path>) {
+        let path = path.as_ref();
         let source = FontSource::File(path.to_path_buf());
         if !self.pending.contains(&source) && !self.entries.iter().any(|e| e.info.source == source)
         {

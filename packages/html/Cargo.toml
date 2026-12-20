@@ -38,7 +38,6 @@ resvg       = { workspace = true, optional = true }
 
 # quickjs
 bmux_web_api = { workspace = true, optional = true, features = ["quickjs"] }
-skrifa       = { workspace = true, optional = true }
 
 # vello
 vello_cpu = { workspace = true, optional = true }
@@ -77,7 +76,7 @@ resvg = [
     "dep:resvg",
 ]
 # Page scripts on QuickJS, bound to the seam traits (any backend).
-quickjs = ["dep:bmux_fonts", "dep:bmux_raster", "dep:bmux_web_api", "dep:skrifa"]
+quickjs = ["dep:bmux_fonts", "dep:bmux_raster", "dep:bmux_web_api"]
 serde   = ["bmux_html_models/serde"]
 # The deterministic in-memory backend consumers test against.
 simulator = []

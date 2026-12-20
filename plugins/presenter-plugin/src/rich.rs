@@ -357,11 +357,11 @@ mod tests {
         // Verify a real outline, not just pixels from a missing-glyph box.
         assert!(
             db.with_face_data(face, |data, index| {
-                let font = ttf_parser::Face::parse(data, index).unwrap();
+                let font = bmux_fonts::Face::parse(data, index).unwrap();
                 "Hello café Ελληνικά ✅🚀⚠❌✓"
                     .chars()
                     .filter(|c| !c.is_whitespace())
-                    .all(|c| font.glyph_index(c).is_some())
+                    .all(|c| font.glyph_index(c) != 0)
             })
             .unwrap()
         );

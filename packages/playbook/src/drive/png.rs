@@ -2,8 +2,11 @@
 //! layout, color and alignment problems are easier to see than to infer
 //! from text.
 
-use ab_glyph::{Font as _, FontArc, FontVec, PxScale, ScaleFont as _, point};
+use std::sync::Arc;
+
 use bmux_error::{Context as _, Result};
+use bmux_fonts::Face;
+use bmux_fonts::system::{Family, FontDatabase, FontQuery};
 use bmux_terminal_grid::{Color, GridSnapshot, Style};
 
 const FONT_PX: f32 = 18.0;
@@ -31,16 +34,29 @@ const ANSI: [[u8; 3]; 16] = [
     [0xff, 0xff, 0xff],
 ];
 
+/// Font data and the collection index of one face.
+#[derive(Clone)]
+struct LoadedFont {
+    data: Arc<[u8]>,
+    index: u32,
+}
+
 struct Fonts {
-    regular: Vec<FontArc>,
-    bold: Vec<FontArc>,
+    regular: Vec<LoadedFont>,
+    bold: Vec<LoadedFont>,
 }
 
 fn load_fonts() -> Fonts {
-    let mut regular =
-        bmux_fonts::load_preset_fonts_for_ab_glyph(bmux_fonts::FontPreset::GhosttyNerd);
+    let mut regular: Vec<LoadedFont> =
+        bmux_fonts::bundled_fonts_for_preset(bmux_fonts::FontPreset::GhosttyNerd)
+            .iter()
+            .map(|font| LoadedFont {
+                data: Arc::from(font.data),
+                index: 0,
+            })
+            .collect();
     let mut bold = Vec::new();
-    let mut db = fontdb::Database::new();
+    let mut db = FontDatabase::new();
     db.load_system_fonts();
     let mut families: Vec<String> =
         bmux_fonts::default_families_for_preset(bmux_fonts::FontPreset::SystemMonospace);
@@ -55,31 +71,25 @@ fn load_fonts() -> Fonts {
         ]
         .map(str::to_owned),
     );
-    let load = |family: fontdb::Family<'_>, weight: fontdb::Weight| -> Option<FontArc> {
-        let id = db.query(&fontdb::Query {
-            families: &[family],
+    let mut load = |family: Family, weight: f32| -> Option<LoadedFont> {
+        let id = db.query(&FontQuery {
+            families: vec![family],
             weight,
-            stretch: fontdb::Stretch::Normal,
-            style: fontdb::Style::Normal,
+            ..FontQuery::default()
         })?;
-        let mut font = None;
-        db.with_face_data(id, |data, index| {
-            font = FontVec::try_from_vec_and_index(data.to_vec(), index)
-                .ok()
-                .map(FontArc::new);
-        });
-        font
+        db.face_data(id)
+            .map(|(data, index)| LoadedFont { data, index })
     };
-    for family in families.iter().map(|name| fontdb::Family::Name(name)) {
-        if let Some(font) = load(family, fontdb::Weight::NORMAL) {
+    for family in &families {
+        if let Some(font) = load(Family::Name(family.clone()), 400.0) {
             regular.push(font);
-            if let Some(font) = load(family, fontdb::Weight::BOLD) {
+            if let Some(font) = load(Family::Name(family.clone()), 700.0) {
                 bold.push(font);
             }
             break;
         }
     }
-    if let Some(font) = load(fontdb::Family::Monospace, fontdb::Weight::NORMAL) {
+    if let Some(font) = load(Family::Monospace, 400.0) {
         regular.push(font);
     }
     // Fallbacks for symbols and CJK a monospace font may lack.
@@ -89,12 +99,17 @@ fn load_fonts() -> Fonts {
         "Noto Color Emoji",
         "DejaVu Sans",
     ] {
-        if let Some(font) = load(fontdb::Family::Name(family), fontdb::Weight::NORMAL) {
+        if let Some(font) = load(Family::Name(family.to_owned()), 400.0) {
             regular.push(font);
         }
     }
     bold.extend(regular.iter().cloned());
     Fonts { regular, bold }
+}
+fn parse_faces(list: &[LoadedFont]) -> Vec<Face<'_>> {
+    list.iter()
+        .filter_map(|font| Face::parse(&font.data, font.index).ok())
+        .collect()
 }
 
 fn resolve(color: Option<Color>, default: [u8; 3]) -> [u8; 3] {
@@ -196,14 +211,19 @@ impl Canvas {
 // Pixel geometry: small non-negative values converted between f32 and integers.
 pub fn render_png(snapshot: &GridSnapshot) -> Result<Vec<u8>> {
     let fonts = load_fonts();
-    let scale = PxScale::from(FONT_PX);
-    let (cell_w, cell_h, ascent) = fonts.regular.first().map_or((10.0, 20.0, 15.0), |font| {
-        let scaled = font.as_scaled(scale);
-        let advance = scaled.h_advance(font.glyph_id('M'));
+    let (regular, bold) = (parse_faces(&fonts.regular), parse_faces(&fonts.bold));
+    // Font units to pixels so the ascent-to-descent height is FONT_PX.
+    let scale_of = |face: &Face<'_>| {
+        let m = face.metrics();
+        FONT_PX / (m.ascent - m.descent).max(1.0)
+    };
+    let (cell_w, cell_h, ascent) = regular.first().map_or((10.0, 20.0, 15.0), |face| {
+        let s = scale_of(face);
+        let m = face.metrics();
         (
-            advance.ceil(),
-            (scaled.ascent() - scaled.descent() + scaled.line_gap()).ceil(),
-            scaled.ascent(),
+            (face.advance(face.glyph_index('M')) * s).ceil(),
+            ((m.ascent - m.descent + m.line_gap) * s).ceil(),
+            m.ascent * s,
         )
     });
     let cell_w = cell_w.max(1.0) as usize;
@@ -242,32 +262,29 @@ pub fn render_png(snapshot: &GridSnapshot) -> Result<Vec<u8>> {
             }
         }
         for (col, c, fg, style) in glyphs {
-            let candidates = if style.bold {
-                &fonts.bold
-            } else {
-                &fonts.regular
-            };
-            let Some(font) = candidates
+            let candidates = if style.bold { &bold } else { &regular };
+            let Some(face) = candidates
                 .iter()
-                .chain(fonts.regular.iter())
-                .find(|font| font.glyph_id(c).0 != 0)
+                .chain(regular.iter())
+                .find(|face| face.glyph_index(c) != 0)
             else {
                 continue;
             };
             let x = (PADDING + col * cell_w) as f32;
-            let glyph = font
-                .glyph_id(c)
-                .with_scale_and_position(scale, point(x, top as f32 + ascent));
-            if let Some(outline) = font.outline_glyph(glyph) {
-                let bounds = outline.px_bounds();
-                outline.draw(|gx, gy, coverage| {
-                    canvas.blend(
-                        i64::from(gx) + bounds.min.x as i64,
-                        i64::from(gy) + bounds.min.y as i64,
-                        coverage,
-                        fg,
-                    );
-                });
+            let px_per_em = scale_of(face) * f32::from(face.units_per_em());
+            let mask = face.rasterize(face.glyph_index(c), px_per_em, x, top as f32 + ascent);
+            for gy in 0..mask.height {
+                for gx in 0..mask.width {
+                    let coverage = mask.get(gx, gy);
+                    if coverage > 0 {
+                        canvas.blend(
+                            i64::from(mask.left) + gx as i64,
+                            i64::from(mask.top) + gy as i64,
+                            f32::from(coverage) / 255.0,
+                            fg,
+                        );
+                    }
+                }
             }
             if let Some(kind) = style.underline_kind() {
                 // Styled underlines are drawn single (double as two), in their own color.

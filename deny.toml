@@ -123,7 +123,7 @@ ignore = [
     { id = "RUSTSEC-2026-0542", reason = "humantime unmaintained — via env_logger 0.10 (pretty_env_logger in switchy_async_cargo, a dev-dependency of the pane runtime plugin)" },
     { id = "RUSTSEC-2026-0249", reason = "smartstring unmaintained — via swc_ecma_parser (hyperchad js bundler, bcode TypeScript stripping)" },
     { id = "RUSTSEC-2026-0058", reason = "tokio-io unmaintained — via futures-util's compat feature (accesskit_unix in bterm, actix-cors in docs site)" },
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained — direct dep of bmux_recording_plugin and via ab_glyph/lopdf; font parsing of bundled fonts" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained — only transitive now (resvg/usvg fontdb and lopdf); bmux code parses fonts with bmux_fonts" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained — via zbus (atspi accessibility in bterm's native platform layer)" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained — via zbus / atspi-common (bterm accessibility)" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained — via zvariant (bterm accessibility)" },

@@ -11,13 +11,12 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-ab_glyph = { workspace = true }
 bmux_attach_pipeline = { workspace = true }
 bmux_client = { workspace = true }
 bmux_codec = { workspace = true }
 bmux_config = { workspace = true }
 bmux_error = { workspace = true }
-bmux_fonts = { workspace = true }
+bmux_fonts = { workspace = true, features = ["system"] }
 bmux_ipc = { workspace = true }
 bmux_keyboard = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
@@ -32,7 +31,6 @@ bmux_recording_runtime = { workspace = true }
 bmux_terminal = { workspace = true }
 bmux_terminal_grid = { workspace = true }
 font8x8 = { workspace = true }
-fontdb = { workspace = true }
 libc = { workspace = true }
 resvg = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
@@ -53,7 +51,6 @@ switchy_digest = { workspace = true }
 switchy_error_derive = { workspace = true }
 switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
-ttf-parser = { workspace = true }
 
 [dev-dependencies]
 bmux_plugin_test  = { workspace = true }

@@ -1,6 +1,9 @@
-use ab_glyph::{Font, FontArc, FontVec, PxScale, ScaleFont, point};
 use bmux_error::{Context, Result};
+use bmux_fonts::Face;
 use bmux_fonts::FontPreset;
+use bmux_fonts::outline::Transform;
+use bmux_fonts::raster::{FillRule, Mask, rasterize};
+use bmux_fonts::system::{Family, FontDatabase, FontQuery};
 use bmux_raster::gif::{AnimationEncoder, AnimationOptions, Rect};
 use bmux_recording_protocol::{
     DisplayActivityKind, DisplayCursorShape, DisplayTrackEnvelope, DisplayTrackEvent,
@@ -10,6 +13,7 @@ use font8x8::UnicodeFonts;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 use switchy_uuid::Uuid;
 
@@ -2438,10 +2442,28 @@ struct FontGridMetrics {
     top_to_baseline_px: f32,
 }
 
+/// Font data and the collection index of one face, parsed on use.
+#[derive(Clone)]
+struct OwnedFont {
+    data: Arc<[u8]>,
+    index: u32,
+}
+
+impl OwnedFont {
+    fn face(&self) -> Option<Face<'_>> {
+        Face::parse(&self.data, self.index).ok()
+    }
+}
+
+/// Pixels per font unit for a "pixel scale" of 1: the ascent-to-descent height is one
+/// pixel (the scale model the export's cell metrics were tuned with).
+fn unit_height_scale(face: &Face<'_>) -> f32 {
+    let m = face.metrics();
+    1.0 / (m.ascent - m.descent).max(1.0)
+}
+
 struct PrimaryFontSource {
-    font: FontArc,
-    bytes: Vec<u8>,
-    face_index: u32,
+    font: OwnedFont,
 }
 
 fn compute_font_grid_metrics(
@@ -2450,29 +2472,16 @@ fn compute_font_grid_metrics(
     options: &RenderOptions,
 ) -> Option<FontGridMetrics> {
     let primary = primary_font_source_for_metrics(options)?;
-    let unit_scale = PxScale { x: 1.0, y: 1.0 };
-    let unit_face_width = ascii_cell_width(&primary.font, unit_scale).max(0.0001);
-    let (unit_ascent, unit_descent, unit_line_gap) =
-        font_vertical_metrics_px(&primary.bytes, primary.face_index, 1.0).unwrap_or_else(|| {
-            let scaled = primary.font.as_scaled(unit_scale);
-            (scaled.ascent(), scaled.descent(), scaled.line_gap())
-        });
+    let face = primary.font.face()?;
+    let unit_face_width = ascii_cell_width(&face, unit_height_scale(&face)).max(0.0001);
+    let (unit_ascent, unit_descent, unit_line_gap) = font_vertical_metrics_px(&face, 1.0)?;
     let unit_face_height = (unit_ascent - unit_descent + unit_line_gap).max(0.0001);
     let target_w = f32::from(cell_w).max(1.0);
     let target_h = f32::from(cell_h).max(1.0);
     let font_size =
         solve_font_size_for_target_cells(unit_face_width, unit_face_height, target_w, target_h)?;
 
-    let (ascent, descent, line_gap) =
-        font_vertical_metrics_px(&primary.bytes, primary.face_index, font_size).unwrap_or_else(
-            || {
-                let scaled = primary.font.as_scaled(PxScale {
-                    x: font_size,
-                    y: font_size,
-                });
-                (scaled.ascent(), scaled.descent(), scaled.line_gap())
-            },
-        );
+    let (ascent, descent, line_gap) = font_vertical_metrics_px(&face, font_size)?;
     let face_height = (ascent - descent + line_gap).max(0.0001);
     let half_line_gap = line_gap / 2.0;
     let face_baseline = half_line_gap - descent;
@@ -2486,38 +2495,35 @@ fn compute_font_grid_metrics(
     })
 }
 
-fn font_vertical_metrics_px(
-    font_data: &[u8],
-    face_index: u32,
-    size_px: f32,
-) -> Option<(f32, f32, f32)> {
+fn font_vertical_metrics_px(face: &Face<'_>, size_px: f32) -> Option<(f32, f32, f32)> {
     if !(size_px.is_finite() && size_px > 0.0) {
         return None;
     }
-    let face = ttf_parser::Face::parse(font_data, face_index).ok()?;
     let units_per_em = f32::from(face.units_per_em()).max(1.0);
     let px_per_unit = size_px / units_per_em;
-    let ascent = f32::from(face.ascender()) * px_per_unit;
-    let descent = f32::from(face.descender()) * px_per_unit;
-    let line_gap = f32::from(face.line_gap()) * px_per_unit;
-    Some((ascent, descent, line_gap))
+    let m = face.metrics();
+    Some((
+        m.ascent * px_per_unit,
+        m.descent * px_per_unit,
+        m.line_gap * px_per_unit,
+    ))
 }
 
-fn ascii_cell_width(font: &FontArc, scale: PxScale) -> f32 {
-    let scaled = font.as_scaled(scale);
+/// The widest printable ASCII advance at `scale` pixels per font unit.
+fn ascii_cell_width(face: &Face<'_>, scale: f32) -> f32 {
     let mut max_advance = 0.0_f32;
     for codepoint in 32_u32..127_u32 {
         let Some(ch) = char::from_u32(codepoint) else {
             continue;
         };
-        let glyph_id = font.glyph_id(ch);
-        if glyph_id.0 == 0 {
+        let glyph_id = face.glyph_index(ch);
+        if glyph_id == 0 {
             continue;
         }
-        max_advance = max_advance.max(scaled.h_advance(glyph_id));
+        max_advance = max_advance.max(face.advance(glyph_id) * scale);
     }
     if max_advance <= 0.0 {
-        scaled.h_advance(font.glyph_id('M')).max(0.0001)
+        (face.advance(face.glyph_index('M')) * scale).max(0.0001)
     } else {
         max_advance
     }
@@ -2567,10 +2573,9 @@ fn solve_font_size_for_target_cells(
     best.map(|(value, _)| value)
 }
 
-fn primary_font_source_for_metrics(options: &RenderOptions) -> Option<PrimaryFontSource> {
-    let preset = font_preset_for_options(options);
-
-    let mut db = fontdb::Database::new();
+/// A database of the preset's bundled fonts, the system fonts and `font_paths`.
+fn font_database(options: &RenderOptions, preset: FontPreset) -> FontDatabase {
+    let mut db = FontDatabase::new();
     let _ = bmux_fonts::register_preset_fonts(&mut db, preset);
     db.load_system_fonts();
     for path in &options.font_paths {
@@ -2580,9 +2585,15 @@ fn primary_font_source_for_metrics(options: &RenderOptions) -> Option<PrimaryFon
         if meta.is_dir() {
             db.load_fonts_dir(path);
         } else if meta.is_file() {
-            let _ = db.load_font_file(path);
+            db.load_font_file(path);
         }
     }
+    db
+}
+
+fn primary_font_source_for_metrics(options: &RenderOptions) -> Option<PrimaryFontSource> {
+    let preset = font_preset_for_options(options);
+    let mut db = font_database(options, preset);
 
     let mut families = Vec::<String>::new();
     if !options.font_families.is_empty() {
@@ -2595,8 +2606,8 @@ fn primary_font_source_for_metrics(options: &RenderOptions) -> Option<PrimaryFon
         if normalized.is_empty() || !seen.insert(normalized) {
             continue;
         }
-        if let Some(source) = load_font_family_source_from_db(&db, &family) {
-            return Some(source);
+        if let Some(font) = load_font_family_from_db(&mut db, &family) {
+            return Some(PrimaryFontSource { font });
         }
     }
 
@@ -2608,72 +2619,40 @@ fn primary_font_source_for_metrics(options: &RenderOptions) -> Option<PrimaryFon
             continue;
         }
         if let Ok(bytes) = std::fs::read(path)
-            && let Some(source) = primary_font_source_from_bytes(bytes, None)
+            && let Some(font) = first_face_from_bytes(bytes)
         {
-            return Some(source);
+            return Some(PrimaryFontSource { font });
         }
     }
 
-    for embedded in bmux_fonts::bundled_fonts_for_preset(preset) {
-        if let Some(source) = primary_font_source_from_bytes(embedded.data.to_vec(), None) {
-            return Some(source);
-        }
-    }
-
-    None
+    bmux_fonts::bundled_fonts_for_preset(preset)
+        .iter()
+        .find_map(|embedded| first_face_from_bytes(embedded.data.to_vec()))
+        .map(|font| PrimaryFontSource { font })
 }
 
-fn primary_font_source_from_bytes(
-    bytes: Vec<u8>,
-    preferred_face_index: Option<u32>,
-) -> Option<PrimaryFontSource> {
-    if let Some(face_index) = preferred_face_index
-        && let Ok(font) = FontVec::try_from_vec_and_index(bytes.clone(), face_index)
-    {
-        return Some(PrimaryFontSource {
-            font: FontArc::new(font),
-            bytes,
-            face_index,
-        });
-    }
-
-    let face_count = ttf_parser::fonts_in_collection(&bytes).unwrap_or(1);
-    for face_index in 0..face_count {
-        let Ok(font) = FontVec::try_from_vec_and_index(bytes.clone(), face_index) else {
-            continue;
-        };
-        return Some(PrimaryFontSource {
-            font: FontArc::new(font),
-            bytes,
-            face_index,
-        });
-    }
-
-    None
-}
-
-fn load_font_family_source_from_db(
-    db: &fontdb::Database,
-    family: &str,
-) -> Option<PrimaryFontSource> {
-    let query = fontdb::Query {
-        families: &[fontdb::Family::Name(family)],
-        weight: fontdb::Weight::NORMAL,
-        stretch: fontdb::Stretch::Normal,
-        style: fontdb::Style::Normal,
-    };
-    let face_id = db.query(&query)?;
-    db.with_face_data(face_id, |font_data, face_index| {
-        let bytes = font_data.to_vec();
-        let Ok(font) = FontVec::try_from_vec_and_index(bytes.clone(), face_index) else {
-            return None;
-        };
-        Some(PrimaryFontSource {
-            font: FontArc::new(font),
-            bytes,
-            face_index,
+/// The first face of font file data that parses.
+fn first_face_from_bytes(bytes: Vec<u8>) -> Option<OwnedFont> {
+    let data: Arc<[u8]> = Arc::from(bytes);
+    let count = bmux_fonts::face_count(&data).max(1);
+    (0..count).find_map(|index| {
+        Face::parse(&data, index).ok()?;
+        Some(OwnedFont {
+            data: Arc::clone(&data),
+            index,
         })
-    })?
+    })
+}
+
+/// The regular face of `family`, if installed.
+fn load_font_family_from_db(db: &mut FontDatabase, family: &str) -> Option<OwnedFont> {
+    let id = db.query(&FontQuery {
+        families: vec![Family::Name(family.to_owned())],
+        ..FontQuery::default()
+    })?;
+    let (data, index) = db.face_data(id)?;
+    Face::parse(&data, index).ok()?;
+    Some(OwnedFont { data, index })
 }
 
 fn svg_font_family_list(families: &[String]) -> String {
@@ -2934,40 +2913,46 @@ fn parse_csv_values(raw: &str) -> Vec<String> {
 }
 
 struct GlyphRenderer {
-    fonts: Vec<FontArc>,
-    scale: PxScale,
+    fonts: Vec<OwnedFont>,
+    /// Horizontal and vertical pixels per font unit for each font.
+    scales: Vec<(f32, f32)>,
     baseline_offset: f32,
     glyph_font_index: HashMap<char, Option<usize>>,
+    masks: HashMap<char, Option<Mask>>,
 }
 
 impl GlyphRenderer {
     fn new(cell_w: u16, cell_h: u16, options: &RenderOptions) -> Option<Self> {
         let fonts = load_monospace_fonts(options);
-        let font = fonts.first()?;
+        let face = fonts.first()?.face()?;
         let base_font_size = options
             .font_size_px
             .unwrap_or_else(|| f32::from(cell_h).max(8.0));
-        let base_scale = PxScale {
-            x: base_font_size,
-            y: base_font_size,
-        };
-        let scaled_base = font.as_scaled(base_scale);
-        let measured_advance = scaled_base.h_advance(font.glyph_id('M')).max(0.01);
+        let unit = unit_height_scale(&face);
+        let measured_advance =
+            (face.advance(face.glyph_index('M')) * base_font_size * unit).max(0.01);
         let target_advance = (f32::from(cell_w) * 0.92).max(1.0);
-        let x_scale = base_scale.x * (target_advance / measured_advance);
-        let scale = PxScale {
-            x: x_scale,
-            y: base_scale.y,
-        };
-        let scaled = font.as_scaled(scale);
-        let text_height = (scaled.ascent() - scaled.descent()).max(1.0);
+        let x_scale = base_font_size * (target_advance / measured_advance);
+        let metrics = face.metrics();
+        let ascent = metrics.ascent * base_font_size * unit;
+        let text_height = ((metrics.ascent - metrics.descent) * base_font_size * unit).max(1.0);
         let line_height = (text_height * options.line_height_mult.max(1.0)).max(text_height);
-        let baseline_offset = ((f32::from(cell_h) - line_height) / 2.0).max(0.0) + scaled.ascent();
+        let baseline_offset = ((f32::from(cell_h) - line_height) / 2.0).max(0.0) + ascent;
+        let scales = fonts
+            .iter()
+            .map(|font| {
+                font.face().map_or((0.0, 0.0), |face| {
+                    let unit = unit_height_scale(&face);
+                    (x_scale * unit, base_font_size * unit)
+                })
+            })
+            .collect();
         Some(Self {
             fonts,
-            scale,
+            scales,
             baseline_offset,
             glyph_font_index: HashMap::new(),
+            masks: HashMap::new(),
         })
     }
 
@@ -2975,16 +2960,34 @@ impl GlyphRenderer {
         if let Some(cached) = self.glyph_font_index.get(&glyph_char) {
             return *cached;
         }
-        let resolved = self
-            .fonts
-            .iter()
-            .enumerate()
-            .find_map(|(index, font)| (font.glyph_id(glyph_char).0 != 0).then_some(index));
+        let resolved = self.fonts.iter().enumerate().find_map(|(index, font)| {
+            font.face()
+                .is_some_and(|face| face.glyph_index(glyph_char) != 0)
+                .then_some(index)
+        });
         self.glyph_font_index.insert(glyph_char, resolved);
         resolved
     }
 
-    #[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+    /// The coverage mask of `glyph_char`, cached: every cell uses the same scale and
+    /// baseline phase.
+    fn mask(&mut self, glyph_char: char) -> Option<&Mask> {
+        if !self.masks.contains_key(&glyph_char) {
+            let mask = self.resolve_font_index(glyph_char).and_then(|index| {
+                let face = self.fonts[index].face()?;
+                let path = face.glyph_path(face.glyph_index(glyph_char))?;
+                let (sx, sy) = self.scales[index];
+                let transform = Transform {
+                    m: [sx, 0.0, 0.0, -sy, 0.0, self.baseline_offset.fract()],
+                };
+                Some(rasterize(&path, &transform, FillRule::NonZero))
+            });
+            self.masks.insert(glyph_char, mask);
+        }
+        self.masks.get(&glyph_char).and_then(Option::as_ref)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_cell(
         &mut self,
         rgba: &mut [u8],
@@ -2999,36 +3002,29 @@ impl GlyphRenderer {
         if glyph_char == ' ' {
             return false;
         }
-        let Some(font_index) = self.resolve_font_index(glyph_char) else {
+        let Some(mask) = self.mask(glyph_char) else {
             return false;
         };
-        let font = &self.fonts[font_index];
-        let glyph = font.glyph_id(glyph_char).with_scale_and_position(
-            self.scale,
-            point(x0 as f32, y0 as f32 + self.baseline_offset),
-        );
-        let Some(outlined) = font.outline_glyph(glyph) else {
-            return false;
-        };
-        outlined.draw(|gx, gy, coverage| {
-            if coverage <= 0.0 {
-                return;
+        // The glyph's pixel box is placed at the cell origin.
+        for gy in 0..mask.height {
+            for gx in 0..mask.width {
+                let coverage = mask.get(gx, gy);
+                if coverage == 0 {
+                    continue;
+                }
+                let x = x0.saturating_add(gx);
+                let y = y0.saturating_add(gy);
+                if x >= width || y >= height {
+                    continue;
+                }
+                let alpha = f32::from(coverage) / 255.0;
+                let idx = (y.saturating_mul(width) + x).saturating_mul(4);
+                rgba[idx] = blend_channel(fg_rgb.0, bg_rgb.0, alpha);
+                rgba[idx + 1] = blend_channel(fg_rgb.1, bg_rgb.1, alpha);
+                rgba[idx + 2] = blend_channel(fg_rgb.2, bg_rgb.2, alpha);
+                rgba[idx + 3] = 255;
             }
-            let x = x0.saturating_add(gx as usize);
-            let y = y0.saturating_add(gy as usize);
-            if x >= width || y >= height {
-                return;
-            }
-            let alpha = coverage;
-            if alpha <= 0.0 {
-                return;
-            }
-            let idx = (y.saturating_mul(width) + x).saturating_mul(4);
-            rgba[idx] = blend_channel(fg_rgb.0, bg_rgb.0, alpha);
-            rgba[idx + 1] = blend_channel(fg_rgb.1, bg_rgb.1, alpha);
-            rgba[idx + 2] = blend_channel(fg_rgb.2, bg_rgb.2, alpha);
-            rgba[idx + 3] = 255;
-        });
+        }
         true
     }
 }
@@ -3040,9 +3036,9 @@ fn blend_channel(fg: u8, bg: u8, alpha: f32) -> u8 {
         .round() as u8
 }
 
-fn load_monospace_fonts(options: &RenderOptions) -> Vec<FontArc> {
+fn load_monospace_fonts(options: &RenderOptions) -> Vec<OwnedFont> {
     let preset = font_preset_for_options(options);
-    let mut fonts = Vec::<FontArc>::new();
+    let mut fonts = Vec::<OwnedFont>::new();
 
     for path in &options.font_paths {
         let Ok(meta) = std::fs::metadata(path) else {
@@ -3054,27 +3050,23 @@ fn load_monospace_fonts(options: &RenderOptions) -> Vec<FontArc> {
         let Ok(bytes) = std::fs::read(path) else {
             continue;
         };
-        if let Ok(font) = FontVec::try_from_vec_and_index(bytes, 0) {
-            fonts.push(FontArc::new(font));
+        let data: Arc<[u8]> = Arc::from(bytes);
+        if Face::parse(&data, 0).is_ok() {
+            fonts.push(OwnedFont { data, index: 0 });
         }
     }
 
-    fonts.extend(bmux_fonts::load_preset_fonts_for_ab_glyph(preset));
+    fonts.extend(
+        bmux_fonts::bundled_fonts_for_preset(preset)
+            .iter()
+            .filter(|font| Face::parse(font.data, 0).is_ok())
+            .map(|font| OwnedFont {
+                data: Arc::from(font.data),
+                index: 0,
+            }),
+    );
 
-    let mut db = fontdb::Database::new();
-    let _ = bmux_fonts::register_preset_fonts(&mut db, preset);
-    db.load_system_fonts();
-    for path in &options.font_paths {
-        let Ok(meta) = std::fs::metadata(path) else {
-            continue;
-        };
-        if meta.is_dir() {
-            db.load_fonts_dir(path);
-        } else if meta.is_file() {
-            let _ = db.load_font_file(path);
-        }
-    }
-
+    let mut db = font_database(options, preset);
     let mut families = Vec::<String>::new();
     if !options.font_families.is_empty() {
         families.extend(options.font_families.iter().cloned());
@@ -3086,28 +3078,12 @@ fn load_monospace_fonts(options: &RenderOptions) -> Vec<FontArc> {
         if normalized.is_empty() || !seen.insert(normalized) {
             continue;
         }
-        if let Some(font) = load_font_family_from_db(&db, &family) {
+        if let Some(font) = load_font_family_from_db(&mut db, &family) {
             fonts.push(font);
         }
     }
 
     fonts
-}
-
-fn load_font_family_from_db(db: &fontdb::Database, family: &str) -> Option<FontArc> {
-    let query = fontdb::Query {
-        families: &[fontdb::Family::Name(family)],
-        weight: fontdb::Weight::NORMAL,
-        stretch: fontdb::Stretch::Normal,
-        style: fontdb::Style::Normal,
-    };
-    let face_id = db.query(&query)?;
-    db.with_face_data(face_id, |font_data, face_index| {
-        let Ok(font) = FontVec::try_from_vec_and_index(font_data.to_vec(), face_index) else {
-            return None;
-        };
-        Some(FontArc::new(font))
-    })?
 }
 
 const fn font_preset_for_options(_options: &RenderOptions) -> FontPreset {

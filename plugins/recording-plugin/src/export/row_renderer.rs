@@ -146,7 +146,9 @@ impl RowRenderer {
             ..usvg::Options::default()
         };
         let fontdb = options_usvg.fontdb_mut();
-        let _ = bmux_fonts::register_preset_fonts(fontdb, preset);
+        for font in bmux_fonts::bundled_fonts_for_preset(preset) {
+            fontdb.load_font_data(font.data.to_vec());
+        }
         fontdb.load_system_fonts();
         for path in &options.font_paths {
             let Ok(meta) = std::fs::metadata(path) else {

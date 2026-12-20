@@ -157,46 +157,33 @@ impl Fonts {
     }
 
     fn load_selected_system(&mut self, family: Option<&str>, fallback: &[String]) {
-        let mut db = fontdb::Database::new();
+        let mut db = bmux_fonts::system::FontDatabase::new();
         db.load_system_fonts();
         // Prefer color emoji and monospace fallbacks before other installed faces.
         let mut ids: Vec<_> = db
             .faces()
-            .map(|f| {
+            .map(|(id, f)| {
                 let emoji = f
                     .families
                     .iter()
-                    .any(|(name, _)| name.to_lowercase().contains("emoji"));
+                    .any(|name| name.to_lowercase().contains("emoji"));
                 (
                     (
-                        family_rank(
-                            &f.families
-                                .iter()
-                                .map(|(name, _)| name.clone())
-                                .collect::<Vec<_>>(),
-                            family,
-                            fallback,
-                            false,
-                        ),
+                        family_rank(&f.families, family, fallback, false),
                         !emoji,
-                        !f.monospaced,
+                        !f.monospace,
                     ),
-                    f.families
-                        .iter()
-                        .map(|(name, _)| name.clone())
-                        .collect::<Vec<_>>(),
-                    f.post_script_name.clone(),
+                    f.families.clone(),
+                    f.postscript_name.clone().unwrap_or_default(),
                     match &f.source {
-                        fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => {
-                            path.clone()
-                        }
-                        fontdb::Source::Binary(_) => std::path::PathBuf::new(),
+                        bmux_fonts::system::FontSource::File(path) => path.clone(),
+                        bmux_fonts::system::FontSource::Memory(_) => std::path::PathBuf::new(),
                     },
                     f.index,
-                    f.id,
+                    id,
                     TextStyle {
-                        bold: f.weight.0 >= 600,
-                        italic: f.style != fontdb::Style::Normal,
+                        bold: f.weight.0 >= 600.0,
+                        italic: f.style != bmux_fonts::system::Style::Normal,
                     },
                 )
             })

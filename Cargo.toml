@@ -530,7 +530,6 @@ git_sshripped_ssh_agent    = { version = "0.10.0", default-features = false }
 git_sshripped_ssh_identity = { version = "0.10.0", default-features = false }
 
 # External dependencies
-ab_glyph = { version = "0.2.32" }
 anyhow = { version = "1.0.104", default-features = false }
 async-trait = { version = "0.1.92", default-features = false }
 chrono = { version = "0.4.45", default-features = false }
@@ -538,7 +537,6 @@ flate2 = { version = "1", default-features = false, features = [
     "rust_backend",
 ] }
 font8x8 = { version = "0.3.1", features = ["unicode"] }
-fontdb = { version = "0.24.0" }
 # HTML engine (bmux_html `blitz`). Blitz pins exact Stylo and Parley versions;
 # keep these equal to its pins.
 blitz-dom    = { version = "=0.3.0-beta.6", default-features = false }
@@ -558,7 +556,6 @@ js-sys = { version = "0.3.107" }
 libc = { version = "0.2" }
 listeners = { version = "0.6.1" }
 rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
-skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 vello_cpu = { version = "0.5.0", default-features = false, features = [
     "std",
     "text",
@@ -599,7 +596,6 @@ tracing = { version = "0.1.44", default-features = false }
 tracing-core = { version = "0.1.36", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
 trybuild = { version = "1.0.125" }
-ttf-parser = { version = "0.25.1", default-features = true }
 uniffi = { version = "0.32.2" }
 wasm-bindgen = { version = "0.2.130" }
 wasm-bindgen-futures = { version = "0.4.80" }

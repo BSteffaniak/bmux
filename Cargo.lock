@@ -3,22 +3,6 @@
 version = 4
 
 [[package]]
-name = "ab_glyph"
-version = "0.2.32"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
-dependencies = [
- "ab_glyph_rasterizer",
- "owned_ttf_parser",
-]
-
-[[package]]
-name = "ab_glyph_rasterizer"
-version = "0.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
-
-[[package]]
 name = "accesskit"
 version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5965,10 +5949,8 @@ dependencies = [
 name = "bmux_fonts"
 version = "0.0.1-alpha.5"
 dependencies = [
- "ab_glyph",
  "bmux_deflate",
  "bmux_raster",
- "fontdb",
  "libm",
 ]
 
@@ -6017,7 +5999,6 @@ dependencies = [
  "icu_provider",
  "parley",
  "resvg",
- "skrifa 0.50.0",
  "stylo",
  "url 2.5.9",
  "vello_cpu",
@@ -6391,7 +6372,6 @@ dependencies = [
 name = "bmux_playbook"
 version = "0.0.1-alpha.5"
 dependencies = [
- "ab_glyph",
  "bmux_appearance",
  "bmux_attach_layout_protocol",
  "bmux_attach_pipeline",
@@ -6422,7 +6402,6 @@ dependencies = [
  "bmux_terminal_grid",
  "bmux_toml",
  "bmux_unicode_segmentation",
- "fontdb",
  "libc",
  "serde",
  "serde_json",
@@ -6789,7 +6768,6 @@ dependencies = [
  "switchy_digest",
  "switchy_fs 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
- "ttf-parser",
 ]
 
 [[package]]
@@ -6940,7 +6918,6 @@ dependencies = [
 name = "bmux_recording_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
- "ab_glyph",
  "bmux_attach_pipeline",
  "bmux_client",
  "bmux_codec",
@@ -6965,7 +6942,6 @@ dependencies = [
  "bmux_test_support",
  "bmux_test_tmp",
  "font8x8",
- "fontdb",
  "libc",
  "resvg",
  "serde",
@@ -6976,7 +6952,6 @@ dependencies = [
  "switchy_fs 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_log 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
- "ttf-parser",
  "windows-sys 0.61.2",
 ]
 
@@ -7929,7 +7904,6 @@ dependencies = [
  "bmux_tui_components",
  "bterm_native_platform",
  "bytemuck",
- "fontdb",
  "libm",
  "swash",
  "switchy_async 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -15205,15 +15179,6 @@ name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
-
-[[package]]
-name = "owned_ttf_parser"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
-dependencies = [
- "ttf-parser",
-]
 
 [[package]]
 name = "ownedbytes"

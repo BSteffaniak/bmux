@@ -98,7 +98,6 @@ bmux_socket_path    = { workspace = true }
 bmux_test_support   = { workspace = true }
 # Standalone TLS host tests sign a loopback certificate.
 rcgen      = { workspace = true }
-ttf-parser = { workspace = true }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
