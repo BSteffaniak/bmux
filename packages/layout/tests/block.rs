@@ -250,3 +250,23 @@ fn list_item_outside_marker() {
         .count();
     assert_eq!(markers, 1);
 }
+
+#[test]
+fn replaced_percentage_width_clamped_by_max_width_keeps_ratio() {
+    // CSS 2.1 §10.4: width 100% of 400px is clamped to 100px first; the auto height then
+    // follows the 2:1 ratio from the used width.
+    let doc = layout(
+        r#"<div><img width="200" height="100" style="display:block;width:100%;max-width:100px"/></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(1), (0.0, 0.0, 100.0, 50.0));
+}
+
+#[test]
+fn replaced_width_raised_by_min_width_keeps_ratio() {
+    let doc = layout(
+        r#"<div><img width="200" height="100" style="display:block;width:20px;min-width:60px"/></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(1), (0.0, 0.0, 60.0, 30.0));
+}

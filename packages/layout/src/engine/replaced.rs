@@ -37,11 +37,15 @@ pub fn replaced_size(e: &mut Engine<'_>, id: BoxId, input: &Input) -> Size {
     let natural_h = content.natural_height;
     let (w, h) = match (preferred.width, preferred.height) {
         (Some(w), Some(h)) => (w, h),
+        // CSS 2.1 §10.4: the specified size is clamped first, and the auto size follows the
+        // ratio from the used (clamped) size, then its own min / max.
         (Some(w), None) => {
+            let w = clamp_opt(w, min.width, max.width);
             let h = ratio.map_or_else(|| natural_h.unwrap_or(DEFAULT_HEIGHT), |r| w / r);
             (w, clamp_opt(h, min.height, max.height))
         }
         (None, Some(h)) => {
+            let h = clamp_opt(h, min.height, max.height);
             let w = ratio.map_or_else(|| natural_w.unwrap_or(DEFAULT_WIDTH), |r| h * r);
             (clamp_opt(w, min.width, max.width), h)
         }
