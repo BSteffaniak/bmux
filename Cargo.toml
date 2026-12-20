@@ -141,6 +141,7 @@ members = [
     "packages/css",
     "packages/text",
     "packages/dom",
+    "packages/svg",
     "packages/layout",
     "packages/toml",
     "packages/connections-admin",
@@ -396,6 +397,7 @@ bmux_slots = { version = "0.0.1-alpha.5", default-features = false, path = "pack
 bmux_snapshot_protocol = { version = "0.0.1-alpha.5", default-features = false, path = "packages/snapshot-protocol" }
 bmux_snapshot_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/snapshot-runtime" }
 bmux_socket_path = { version = "0.0.1-alpha.5", default-features = false, path = "packages/socket-path" }
+bmux_svg = { version = "0.0.1-alpha.5", default-features = false, path = "packages/svg" }
 bmux_syntax_render = { version = "0.0.1-alpha.5", default-features = false, path = "packages/syntax-render" }
 bmux_terminal = { version = "0.0.1-alpha.5", default-features = false, path = "packages/terminal" }
 bmux_terminal_grid = { version = "0.0.1-alpha.5", default-features = false, path = "packages/terminal-grid" }

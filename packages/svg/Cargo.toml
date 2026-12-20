@@ -1,0 +1,44 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::images", "rendering"]
+description = "Owned SVG 1.1 / SVG 2 static renderer for BMUX: XML, CSS styling, paint servers, masking, filters and text"
+edition     = { workspace = true }
+# The vendored resvg test suite only feeds the conformance tests.
+exclude    = ["tests/resvg"]
+keywords   = ["bmux", "svg", "vector", "raster"]
+license    = { workspace = true }
+name       = "bmux_svg"
+readme     = "README.md"
+repository = { workspace = true }
+version    = { workspace = true }
+
+[dependencies]
+bmux_css     = { workspace = true }
+bmux_deflate = { workspace = true }
+bmux_dom     = { workspace = true, optional = true }
+bmux_fonts   = { workspace = true, features = ["system"] }
+bmux_raster  = { workspace = true, features = ["formats", "vector"] }
+libm         = { workspace = true }
+
+[dev-dependencies]
+# Builds inline-SVG documents for the `from_dom` tests.
+bmux_dom         = { workspace = true }
+bmux_html_parser = { workspace = true }
+# The reference renderer this crate replaces: pixel tests compare against it.
+resvg = { workspace = true }
+
+[features]
+default = []
+# `Tree::from_dom`: inline SVG from a `bmux_dom` document.
+dom = ["dep:bmux_dom"]
+fail-on-warnings = [
+    "bmux_css/fail-on-warnings",
+    "bmux_deflate/fail-on-warnings",
+    "bmux_dom?/fail-on-warnings",
+    "bmux_fonts/fail-on-warnings",
+    "bmux_raster/fail-on-warnings",
+]
+
+[[test]]
+name              = "dom"
+required-features = ["dom"]

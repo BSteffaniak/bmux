@@ -7302,6 +7302,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_svg"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_css",
+ "bmux_deflate",
+ "bmux_dom",
+ "bmux_fonts",
+ "bmux_html_parser",
+ "bmux_raster",
+ "libm",
+ "resvg",
+]
+
+[[package]]
 name = "bmux_syntax_render"
 version = "0.0.1-alpha.5"
 dependencies = [
