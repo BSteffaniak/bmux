@@ -274,14 +274,8 @@ impl Path2D {
                 r.y *= scale;
             }
         }
-        if w < 0.0 {
-            std::mem::swap(&mut ul, &mut ur);
-            std::mem::swap(&mut ll, &mut lr);
-        }
-        if h < 0.0 {
-            std::mem::swap(&mut ul, &mut ll);
-            std::mem::swap(&mut ur, &mut lr);
-        }
+        // Radii follow the drawing order from (x, y): with a negative width or height the
+        // first radius still rounds the corner at (x, y), as browsers draw it.
         let (sx, sy) = (w.signum(), h.signum());
         let p = |px: f64, py: f64| Point::new(px, py).map(m);
         let corner = |path: &mut Self, from: Point, corner: Point, to: Point| {
@@ -360,6 +354,8 @@ impl Path2D {
             .multiply(&Matrix::rotation(rotation))
             .multiply(&Matrix::scaling(rx, ry));
         let unit = |angle: f64| Point::new(libm::cos(angle), libm::sin(angle));
+        // Reduce the start angle so huge angles keep their precision.
+        let start = start % core::f64::consts::TAU;
         let first = unit(start).map(&local);
         if self.current.is_some() {
             self.push_line(first);
@@ -634,19 +630,16 @@ fn arc_sweep(start: f64, end: f64, ccw: bool) -> f64 {
     if ccw && start - end >= tau {
         return -tau;
     }
-    let mut sweep = end - start;
-    if !ccw && sweep < 0.0 {
-        sweep = tau - (start - end) % tau;
-        if sweep >= tau {
-            sweep -= tau;
-        }
-    } else if ccw && sweep > 0.0 {
-        sweep = -(tau - (end - start) % tau);
-        if sweep <= -tau {
-            sweep += tau;
-        }
+    // Otherwise the arc runs from the start angle to the end angle in the given
+    // direction; coinciding angles a whole number of turns apart (other than equal ones)
+    // make a full turn, as browsers draw them.
+    if !ccw && start > end {
+        tau - (start - end) % tau
+    } else if ccw && start < end {
+        -(tau - (end - start) % tau)
+    } else {
+        end - start
     }
-    sweep
 }
 
 #[cfg(test)]

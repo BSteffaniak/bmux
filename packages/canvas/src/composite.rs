@@ -9,6 +9,8 @@ use bmux_raster::path::{BlendMode, Mask, Pixmap};
 /// A `globalCompositeOperation` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CompositeOp {
+    /// `clear` (Compositing Level 1): transparent where the source is drawn.
+    Clear,
     /// `source-over`.
     #[default]
     SourceOver,
@@ -64,7 +66,8 @@ pub enum CompositeOp {
     Luminosity,
 }
 
-const NAMES: [(&str, CompositeOp); 26] = [
+const NAMES: [(&str, CompositeOp); 27] = [
+    ("clear", CompositeOp::Clear),
     ("source-over", CompositeOp::SourceOver),
     ("source-in", CompositeOp::SourceIn),
     ("source-out", CompositeOp::SourceOut),
@@ -116,6 +119,7 @@ impl CompositeOp {
     #[must_use]
     pub const fn blend_mode(self) -> BlendMode {
         match self {
+            Self::Clear => BlendMode::Clear,
             Self::SourceOver => BlendMode::SourceOver,
             Self::SourceIn => BlendMode::SourceIn,
             Self::SourceOut => BlendMode::SourceOut,

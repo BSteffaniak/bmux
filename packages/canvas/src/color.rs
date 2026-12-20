@@ -33,6 +33,14 @@ impl Rgba {
     /// outside a document); system colours use their light-scheme values.
     #[must_use]
     pub fn parse_with(text: &str, current: Self) -> Option<Self> {
+        Self::parse_legacy(text, current).map(|(c, _)| c)
+    }
+
+    /// Parse like [`Rgba::parse_with`], also telling whether the colour used a legacy sRGB
+    /// syntax (named, hex, `rgb()`, `hsl()`, `hwb()`); gradients with other colours
+    /// interpolate in Oklab.
+    #[must_use]
+    pub fn parse_legacy(text: &str, current: Self) -> Option<(Self, bool)> {
         let source = preprocess(text);
         let values = parse_component_values(&source);
         let mut cursor = Cursor::new(&values);
@@ -51,8 +59,9 @@ impl Rgba {
             ),
             dark: false,
         };
-        let [r, g, b, a] = color.resolve(&context).to_rgba8();
-        Some(Self::new(r, g, b, a))
+        let resolved = color.resolve(&context);
+        let [r, g, b, a] = resolved.to_rgba8();
+        Some((Self::new(r, g, b, a), resolved.legacy))
     }
 
     /// Parse a CSS `<color>` with `currentcolor` as black.

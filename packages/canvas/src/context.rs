@@ -217,6 +217,7 @@ pub struct Canvas2d {
     overflow_saves: usize,
     path: Path2D,
     fonts: ProviderHandle,
+    element_rtl: bool,
 }
 
 fn finite(values: &[f64]) -> bool {
@@ -240,7 +241,14 @@ impl Canvas2d {
             overflow_saves: 0,
             path: Path2D::new(),
             fonts: ProviderHandle::default(),
+            element_rtl: false,
         }
+    }
+
+    /// Set the canvas element's own direction, which `direction = "inherit"` (the initial
+    /// value) resolves to; `false` (left to right) for canvases outside a document.
+    pub const fn set_element_direction(&mut self, rtl: bool) {
+        self.element_rtl = rtl;
     }
 
     /// Use `provider` to resolve fonts (the default is [`crate::BundledFonts`]).
@@ -264,8 +272,10 @@ impl Canvas2d {
     /// resets the context state and path.
     pub fn resize(&mut self, width: u32, height: u32) {
         let provider = self.fonts.clone();
+        let rtl = self.element_rtl;
         *self = Self::new(width, height);
         self.fonts = provider;
+        self.element_rtl = rtl;
     }
 
     /// The premultiplied RGBA8 bitmap.
@@ -1265,13 +1275,10 @@ impl Canvas2d {
         if !finite(&[x, y, w, h]) || (w == 0.0 && h == 0.0) {
             return;
         }
+        // With one zero side the closed rectangle collapses to a there-and-back line: joins
+        // at both ends and no caps, as browsers draw it.
         let mut path = Path2D::new();
-        if w == 0.0 || h == 0.0 {
-            path.move_to(x, y);
-            path.line_to(x + w, y + h);
-        } else {
-            path.rect(x, y, w, h);
-        }
+        path.rect(x, y, w, h);
         self.stroke_user(&path);
     }
 
@@ -1331,7 +1338,11 @@ impl Canvas2d {
         TextStyle {
             align: self.state.text_align,
             baseline: self.state.text_baseline,
-            direction: self.state.direction,
+            direction: match self.state.direction {
+                Direction::Inherit if self.element_rtl => Direction::Rtl,
+                Direction::Inherit => Direction::Ltr,
+                other => other,
+            },
             letter_spacing: self.state.letter_spacing.0,
             word_spacing: self.state.word_spacing.0,
             kerning: self.state.font_kerning,

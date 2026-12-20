@@ -43,6 +43,8 @@ pub enum GradientKind {
 pub struct CanvasGradient {
     kind: GradientKind,
     stops: Vec<(f64, Rgba)>,
+    /// A stop used a non-legacy colour: interpolate in premultiplied Oklab.
+    oklab: bool,
 }
 
 impl CanvasGradient {
@@ -52,6 +54,7 @@ impl CanvasGradient {
         Self {
             kind,
             stops: Vec::new(),
+            oklab: false,
         }
     }
 
@@ -77,8 +80,10 @@ impl CanvasGradient {
         if !(0.0..=1.0).contains(&offset) {
             return Err(CanvasError::IndexSize);
         }
-        let color = Rgba::parse(color).ok_or(CanvasError::Syntax)?;
-        self.add_color_stop_rgba(offset, color)
+        let (color, legacy) = Rgba::parse_legacy(color, Rgba::BLACK).ok_or(CanvasError::Syntax)?;
+        self.add_color_stop_rgba(offset, color)?;
+        self.oklab |= !legacy;
+        Ok(())
     }
 
     /// `addColorStop` with an already parsed colour.
@@ -117,6 +122,9 @@ impl CanvasGradient {
             } else {
                 1.0
             };
+            if self.oklab {
+                return oklab_mix(c0, c1, f);
+            }
             let (a, b) = (to_f32(c0), to_f32(c1));
             std::array::from_fn(|k| (b[k] - a[k]).mul_add(f, a[k]))
         };
@@ -162,6 +170,44 @@ impl CanvasGradient {
             GradientKind::Conic { .. } => false,
         }
     }
+}
+
+/// Interpolate two colours in premultiplied Oklab (CSS Color 4), returning premultiplied
+/// sRGB.
+fn oklab_mix(from: Rgba, to: Rgba, fraction: f32) -> [f32; 4] {
+    use bmux_css::values::color::{AbsoluteColor, ColorSpace};
+    let lab = |color: Rgba| {
+        let alpha = f64::from(color.a) / 255.0;
+        let oklab =
+            AbsoluteColor::from_rgba8(color.r, color.g, color.b, alpha).to_space(ColorSpace::Oklab);
+        let [l, a, b] = oklab.components.map(|k| k.unwrap_or(0.0) * alpha);
+        [l, a, b, alpha]
+    };
+    let (start, end) = (lab(from), lab(to));
+    let fraction = f64::from(fraction);
+    let mixed: [f64; 4] = std::array::from_fn(|k| (end[k] - start[k]).mul_add(fraction, start[k]));
+    let alpha = mixed[3];
+    if alpha <= 0.0 {
+        return [0.0; 4];
+    }
+    let color = AbsoluteColor {
+        space: ColorSpace::Oklab,
+        components: [
+            Some(mixed[0] / alpha),
+            Some(mixed[1] / alpha),
+            Some(mixed[2] / alpha),
+        ],
+        alpha: Some(alpha),
+        legacy: false,
+    };
+    #[allow(clippy::cast_possible_truncation)] // Channels in 0..1.
+    let srgb = color.to_srgb().map(|v| v as f32);
+    [
+        srgb[0] * srgb[3],
+        srgb[1] * srgb[3],
+        srgb[2] * srgb[3],
+        srgb[3],
+    ]
 }
 
 fn same_point(a: (f64, f64), b: (f64, f64)) -> bool {

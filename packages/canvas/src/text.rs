@@ -633,6 +633,10 @@ pub(crate) struct TextLayout {
     descent: f64,
     em_ascent: f64,
     em_descent: f64,
+    /// Hanging baseline above the alphabetic one, px.
+    hanging: f64,
+    /// Ideographic baseline below the alphabetic one, px (positive downward).
+    ideographic: f64,
 }
 
 fn script_of(ch: char) -> Option<Script> {
@@ -689,6 +693,9 @@ impl TextLayout {
         let scale = font.size / upem;
         layout.ascent = f64::from(metrics.ascent) * scale;
         layout.descent = -f64::from(metrics.descent) * scale;
+        let (hang, ideo) = base_baselines(&face);
+        layout.hanging = hang.map_or(layout.ascent * 0.8, |v| v * scale);
+        layout.ideographic = ideo.map_or(layout.descent, |v| -v * scale);
         let total = layout.ascent + layout.descent;
         if total > 0.0 {
             layout.em_ascent = font.size * layout.ascent / total;
@@ -772,9 +779,9 @@ impl TextLayout {
         match baseline {
             TextBaseline::Alphabetic => 0.0,
             TextBaseline::Top => self.em_ascent,
-            TextBaseline::Hanging => self.ascent * 0.8,
+            TextBaseline::Hanging => self.hanging,
             TextBaseline::Middle => (self.em_ascent - self.em_descent) / 2.0,
-            TextBaseline::Ideographic => -self.descent,
+            TextBaseline::Ideographic => -self.ideographic,
             TextBaseline::Bottom => -self.em_descent,
         }
     }
@@ -838,11 +845,70 @@ impl TextLayout {
             actual_bounding_box_descent: bottom + shift,
             em_height_ascent: self.em_ascent - shift,
             em_height_descent: self.em_descent + shift,
-            hanging_baseline: self.ascent.mul_add(0.8, -shift),
+            hanging_baseline: self.hanging - shift,
             alphabetic_baseline: -shift,
-            ideographic_baseline: -self.descent - shift,
+            ideographic_baseline: -self.ideographic - shift,
         }
     }
+}
+
+/// The hanging and ideographic baselines from the `BASE` table (font units, relative to
+/// the alphabetic baseline, y up), for the Latin script or the default one.
+fn base_baselines(face: &Face<'_>) -> (Option<f64>, Option<f64>) {
+    let Some(data) = face.table(bmux_fonts::Tag::new(b"BASE")) else {
+        return (None, None);
+    };
+    let u16_at = |at: usize| -> Option<usize> {
+        Some(usize::from(u16::from_be_bytes([
+            *data.get(at)?,
+            *data.get(at + 1)?,
+        ])))
+    };
+    let i16_at = |at: usize| -> Option<f64> {
+        Some(f64::from(i16::from_be_bytes([
+            *data.get(at)?,
+            *data.get(at + 1)?,
+        ])))
+    };
+    let tag_at = |at: usize| -> Option<[u8; 4]> { data.get(at..at + 4)?.try_into().ok() };
+    let parse = || -> Option<(Option<f64>, Option<f64>)> {
+        let axis = u16_at(4)?;
+        if axis == 0 {
+            return None;
+        }
+        let tag_list = axis + u16_at(axis)?;
+        let script_list = axis + u16_at(axis + 2)?;
+        let tags: Vec<[u8; 4]> = (0..u16_at(tag_list)?)
+            .map(|i| tag_at(tag_list + 2 + 4 * i))
+            .collect::<Option<_>>()?;
+        let scripts = u16_at(script_list)?;
+        let mut chosen = None;
+        for i in 0..scripts {
+            let record = script_list + 2 + 6 * i;
+            let tag = tag_at(record)?;
+            let offset = script_list + u16_at(record + 4)?;
+            if &tag == b"latn" || (chosen.is_none() && (&tag == b"DFLT" || i == 0)) {
+                chosen = Some(offset);
+            }
+        }
+        let script = chosen?;
+        let values = script + u16_at(script)?;
+        let count = u16_at(values + 2)?;
+        let coord = |name: &[u8; 4]| -> Option<f64> {
+            let index = tags.iter().position(|t| t == name)?;
+            if index >= count {
+                return None;
+            }
+            let at = values + u16_at(values + 4 + 2 * index)?;
+            i16_at(at + 2)
+        };
+        let roman = coord(b"romn").unwrap_or(0.0);
+        Some((
+            coord(b"hang").map(|v| v - roman),
+            coord(b"ideo").map(|v| v - roman),
+        ))
+    };
+    parse().unwrap_or((None, None))
 }
 
 /// Writes glyph outlines (font units, y up) into a canvas path through a matrix, closing
