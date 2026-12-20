@@ -42,7 +42,7 @@ use bmux_css::properties::ComputedValues;
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::engine::{BoxCache, Engine, Input, Mode, Sizing, positioned};
 use crate::fragment::{Child, Fragment, FragmentKind};
-use crate::geom::{AvailableSpace, Point, Rect, Size};
+use crate::geom::{AvailableSpace, Point, Rect, Size, clamp_opt};
 use crate::input::{LayoutSource, NodeKey};
 use crate::style::StyleExt;
 use crate::text::TextMeasurer;
@@ -349,7 +349,9 @@ fn layout_document(e: &mut Engine<'_>, viewport: Viewport) -> Arc<Fragment> {
             }
             _ => {
                 let own = e.own_sizes(root, &Input::layout(Size::NONE, icb, viewport));
-                own.preferred.width
+                own.preferred
+                    .width
+                    .map(|w| clamp_opt(w, own.min.width, own.max.width))
             }
         };
         let input = Input {
@@ -361,6 +363,7 @@ fn layout_document(e: &mut Engine<'_>, viewport: Viewport) -> Arc<Fragment> {
             ),
             mode: Mode::Layout,
             sizing: Sizing::Inherent,
+            definite: crate::geom::Size::new(true, true),
         };
         let output = e.layout_box(root, input);
         let mut offset = Point::new(margin.left, margin.top);

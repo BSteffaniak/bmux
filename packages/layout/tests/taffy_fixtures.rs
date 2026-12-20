@@ -105,12 +105,7 @@ fn parse_xml(input: &str) -> Vec<XmlNode> {
 
 const BASE: &str =
     "display:flex;position:relative;box-sizing:border-box;border:0 solid;margin:0;padding:0;";
-const IGNORED: &[&str] = &[
-    "fit-tolerance",
-    "flex-line-count",
-    "grid-lanes-direction",
-    "scrollbar-width",
-];
+const IGNORED: &[&str] = &["fit-tolerance", "grid-lanes-direction", "scrollbar-width"];
 
 /// One of Taffy's four fixture variants. Inputs are derived from the vendored
 /// `border_box_ltr` XML; the other variants' expected geometry lives in

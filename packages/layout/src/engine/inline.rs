@@ -528,6 +528,7 @@ fn layout_atomic(e: &mut Engine<'_>, id: BoxId, cb: FlowCb) -> AtomicLayout {
         ),
         mode: cb.mode,
         sizing: Sizing::Inherent,
+        definite: crate::geom::Size::new(true, true),
     };
     let output = e.layout_box(id, input);
     let outer = Size::new(
@@ -1613,6 +1614,7 @@ fn float_outer_size(e: &mut Engine<'_>, id: BoxId, cb: FlowCb) -> Size {
         ),
         mode: Mode::Size,
         sizing: Sizing::Inherent,
+        definite: crate::geom::Size::new(true, true),
     };
     let size = e.layout_box(id, input).size;
     Size::new(

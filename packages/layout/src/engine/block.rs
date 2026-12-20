@@ -620,6 +620,7 @@ fn layout_flow_root(e: &mut Engine<'_>, id: BoxId, bfc: &mut Bfc, cb: FlowCb, ou
             ),
             mode: cb.mode,
             sizing: super::Sizing::Inherent,
+            definite: crate::geom::Size::new(true, true),
         };
         let output = e.layout_box(id, input);
         let width = output.size.width;
@@ -685,6 +686,7 @@ pub fn layout_float(
         ),
         mode: cb.mode,
         sizing: super::Sizing::Inherent,
+        definite: crate::geom::Size::new(true, true),
     };
     let output = e.layout_box(id, input);
     let rtl = tree
@@ -735,7 +737,11 @@ pub fn layout_independent_block(e: &mut Engine<'_>, id: BoxId, input: Input) -> 
         .preferred
         .height
         .map(|h| clamp_opt(h, own.min.height, own.max.height).max(pb.vertical() + gutter.height));
-    let content_cb_h = fixed_h.map(|h| (h - pb.vertical() - gutter.height).max(0.0));
+    // A known but indefinite height (a flex item sized from an indefinite basis) is not a
+    // percentage basis for the children.
+    let content_cb_h = fixed_h
+        .filter(|_| input.definite.height || input.known.height.is_none())
+        .map(|h| (h - pb.vertical() - gutter.height).max(0.0));
     let mut bfc = Bfc::default();
     let cb = FlowCb {
         x: 0.0,

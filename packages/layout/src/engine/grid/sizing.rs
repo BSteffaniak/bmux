@@ -11,7 +11,7 @@ use bmux_css::properties::keywords::Overflow;
 use bmux_css::properties::values::{AlignKeyword, Size as CssSize, TrackBreadth, TrackSize};
 use bmux_css::values::length::ComputedLengthPercentage;
 
-use super::super::{Engine, Input, Mode, Sizing};
+use super::super::{Engine, Input, Mode, Sizing, apply_ratio, child_first_baseline};
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::geom::{AvailableSpace, Axis, Size, clamp_opt};
 use crate::style::{StyleExt, resolve_lp};
@@ -318,28 +318,6 @@ pub fn contribution_margins(tree: &BoxTree, item: &Item, width: Option<f32>) -> 
     )
 }
 
-/// Applies an aspect ratio to a border-box size pair.
-pub fn apply_ratio(
-    size: Size<Option<f32>>,
-    ratio: Option<f32>,
-    pb: Size,
-    border_box: bool,
-) -> Size<Option<f32>> {
-    let Some(ratio) = ratio else {
-        return size;
-    };
-    let (pw, ph) = if border_box {
-        (0.0, 0.0)
-    } else {
-        (pb.width, pb.height)
-    };
-    match (size.width, size.height) {
-        (Some(w), None) => Size::new(Some(w), Some((w - pw) / ratio + ph)),
-        (None, Some(h)) => Size::new(Some((h - ph).mul_add(ratio, pw)), Some(h)),
-        _ => size,
-    }
-}
-
 const fn is_keyword(size: &CssSize<Lp>) -> bool {
     matches!(
         size,
@@ -444,6 +422,7 @@ pub fn content_size(
             available: space,
             mode: Mode::Size,
             sizing: Sizing::Inherent,
+            definite: crate::geom::Size::new(true, true),
         },
     );
     out.size.get(axis)
@@ -766,6 +745,7 @@ fn resolve_baselines(e: &mut Engine<'_>, axis: Axis, items: &mut [Item], inner: 
                     available: Size::new(AvailableSpace::MinContent, AvailableSpace::MinContent),
                     mode: Mode::Size,
                     sizing: Sizing::Inherent,
+                    definite: crate::geom::Size::new(true, true),
                 },
             );
             let height = out.size.height;
@@ -790,15 +770,6 @@ fn resolve_baselines(e: &mut Engine<'_>, axis: Axis, items: &mut [Item], inner: 
             items[i].baseline_shim = max - margin_box_baseline(&items[i]);
             items[i].reset_known();
         }
-    }
-}
-
-/// A child's first baseline for alignment: scroll containers synthesize one within the box.
-pub fn child_first_baseline(baseline: Option<f32>, height: f32, scroll_y: bool) -> Option<f32> {
-    if scroll_y {
-        Some(baseline.unwrap_or(height).min(height).max(0.0))
-    } else {
-        baseline
     }
 }
 

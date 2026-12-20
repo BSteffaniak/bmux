@@ -71,6 +71,17 @@ impl<T> Size<T> {
     }
 }
 
+impl<T> Size<T> {
+    /// A reference to the value along an axis.
+    #[must_use]
+    pub const fn get_ref(&self, axis: Axis) -> &T {
+        match axis {
+            Axis::Horizontal => &self.width,
+            Axis::Vertical => &self.height,
+        }
+    }
+}
+
 impl<T: Copy> Size<T> {
     /// The value along an axis.
     #[must_use]

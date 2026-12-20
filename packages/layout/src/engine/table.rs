@@ -574,6 +574,7 @@ pub fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
                 available: Size::new(AvailableSpace::Definite(w), AvailableSpace::MaxContent),
                 mode: Mode::Size,
                 sizing: Sizing::Inherent,
+                definite: crate::geom::Size::new(true, true),
             },
         );
         let cs = &tree.get(cell.id).style;
@@ -664,6 +665,7 @@ pub fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
                 available: Size::new(AvailableSpace::Definite(w), AvailableSpace::MaxContent),
                 mode: input.mode,
                 sizing: Sizing::Inherent,
+                definite: crate::geom::Size::new(true, true),
             },
         );
         let outer = out.size.height + m.vertical();
@@ -756,6 +758,7 @@ pub fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
                         ),
                         mode: Mode::Layout,
                         sizing: Sizing::Inherent,
+                        definite: crate::geom::Size::new(true, true),
                     },
                 );
                 let Some(fragment) = out.fragment else {

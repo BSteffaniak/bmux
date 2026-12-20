@@ -175,6 +175,7 @@ pub fn layout_absolute(
         ),
         mode: super::Mode::Layout,
         sizing: Sizing::Inherent,
+        definite: crate::geom::Size::new(true, true),
     };
     let output = e.layout_box(id, input);
     let size = output.size;
@@ -189,7 +190,9 @@ pub fn layout_absolute(
         size: size.width,
         cb: cb.width,
         static_pos: static_pos.x,
-        static_align: h.align.map(|a| (a.area.width, a.x)),
+        static_align: h
+            .align
+            .map(|a| (a.area.width, a.x, a.fallback.map_or(a.x, |f| f.0))),
         reverse: rtl,
     });
     let (y, mt, mb) = solve_axis(&AxisSolve {
@@ -200,7 +203,9 @@ pub fn layout_absolute(
         size: size.height,
         cb: cb.height,
         static_pos: static_pos.y,
-        static_align: h.align.map(|a| (a.area.height, a.y)),
+        static_align: h
+            .align
+            .map(|a| (a.area.height, a.y, a.fallback.map_or(a.y, |f| f.1))),
         reverse: false,
     });
     let mut fragment = output
@@ -223,7 +228,8 @@ struct AxisSolve {
     size: f32,
     cb: f32,
     static_pos: f32,
-    static_align: Option<(f32, f32)>,
+    /// (area size, alignment fraction, fraction when overflowing).
+    static_align: Option<(f32, f32, f32)>,
     reverse: bool,
 }
 
@@ -235,8 +241,10 @@ fn solve_axis(a: &AxisSolve) -> (f32, f32, f32) {
     match (a.start, a.end) {
         (None, None) => {
             let pos = match a.static_align {
-                Some((area, fraction)) => {
-                    (area - (a.size + ms + me)).mul_add(fraction, a.static_pos)
+                Some((area, fraction, fallback)) => {
+                    let free = area - (a.size + ms + me);
+                    let fraction = if free < 0.0 { fallback } else { fraction };
+                    free.mul_add(fraction, a.static_pos)
                 }
                 None => a.static_pos,
             };

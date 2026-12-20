@@ -13,14 +13,17 @@ use bmux_css::properties::values::{
     TrackListItem, TrackSize,
 };
 
-use super::{Engine, Hoisted, Input, Mode, Output, Sizing, StaticAlign, positioned};
+use super::{
+    Engine, Hoisted, Input, Mode, Output, Sizing, StaticAlign, apply_ratio, child_first_baseline,
+    positioned,
+};
 use crate::boxtree::BoxId;
 use crate::fragment::{Child, Fragment, FragmentKind};
 use crate::geom::{AvailableSpace, Axis, Point, Rect, Sides, Size, clamp_opt};
 use crate::style::{StyleExt, resolve_lp};
 use sizing::{
-    AxisParams, Estimate, Func, Item, Lp, SelfAlign, Track, apply_ratio, child_first_baseline,
-    grid_area_size, size_tracks, track_funcs,
+    AxisParams, Estimate, Func, Item, Lp, SelfAlign, Track, grid_area_size, size_tracks,
+    track_funcs,
 };
 
 /// The largest number of tracks in one axis of the explicit grid.
@@ -1459,6 +1462,7 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
                 area: static_area.size(),
                 x: fraction(self_alignment(style, cs, Axis::Horizontal).keyword, rtl),
                 y: fraction(self_alignment(style, cs, Axis::Vertical).keyword, false),
+                fallback: None,
             }),
         };
         if is_cb {
@@ -1621,6 +1625,7 @@ fn position_item(
             ),
             mode,
             sizing: Sizing::Inherent,
+            definite: crate::geom::Size::new(true, true),
         },
     );
     let out_size = output.size;

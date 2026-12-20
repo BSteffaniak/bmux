@@ -61,6 +61,9 @@ pub struct Input {
     pub mode: Mode,
     /// Whether own sizing properties apply.
     pub sizing: Sizing,
+    /// Whether each `known` size is definite (a percentage basis for descendants). A
+    /// flex item sized from an indefinite flex basis has a known but indefinite height.
+    pub definite: Size<bool>,
 }
 
 impl Input {
@@ -76,6 +79,7 @@ impl Input {
             available,
             mode: Mode::Layout,
             sizing: Sizing::Inherent,
+            definite: crate::geom::Size::new(true, true),
         }
     }
 
@@ -91,6 +95,7 @@ impl Input {
             available,
             mode: Mode::Size,
             sizing: Sizing::Inherent,
+            definite: crate::geom::Size::new(true, true),
         }
     }
 }
@@ -105,6 +110,8 @@ pub struct StaticAlign {
     pub x: f32,
     /// Vertical fraction.
     pub y: f32,
+    /// Fractions used instead when the box overflows the area (`safe` alignment).
+    pub fallback: Option<(f32, f32)>,
 }
 
 /// An absolutely positioned descendant waiting for its containing block.
@@ -162,6 +169,7 @@ struct CacheKey {
     parent: Size<Option<u32>>,
     available: Size<(u8, u32)>,
     sizing: Sizing,
+    definite: Size<bool>,
 }
 
 const fn space_key(space: AvailableSpace) -> (u8, u32) {
@@ -179,6 +187,7 @@ impl CacheKey {
             parent: input.parent.map(|v| v.map(f32::to_bits)),
             available: input.available.map(space_key),
             sizing: input.sizing,
+            definite: input.definite,
         }
     }
 }
@@ -296,6 +305,7 @@ impl Engine<'_> {
                     available: Size::new(space, AvailableSpace::MaxContent),
                     mode: Mode::Size,
                     sizing: Sizing::Content,
+                    definite: crate::geom::Size::new(true, true),
                 };
                 self.layout_box(id, input).size.width
             }
@@ -473,5 +483,36 @@ impl Engine<'_> {
             .width
             .unwrap_or_else(|| self.intrinsic(id, constraint));
         clamp_opt(size, own.min.width, own.max.width).max(pb) + margins
+    }
+}
+
+/// Applies an aspect ratio to a border-box size pair.
+pub fn apply_ratio(
+    size: Size<Option<f32>>,
+    ratio: Option<f32>,
+    pb: Size,
+    border_box: bool,
+) -> Size<Option<f32>> {
+    let Some(ratio) = ratio else {
+        return size;
+    };
+    let (pw, ph) = if border_box {
+        (0.0, 0.0)
+    } else {
+        (pb.width, pb.height)
+    };
+    match (size.width, size.height) {
+        (Some(w), None) => Size::new(Some(w), Some((w - pw) / ratio + ph)),
+        (None, Some(h)) => Size::new(Some((h - ph).mul_add(ratio, pw)), Some(h)),
+        _ => size,
+    }
+}
+
+/// A child's first baseline for alignment: scroll containers synthesize one within the box.
+pub fn child_first_baseline(baseline: Option<f32>, height: f32, scroll_y: bool) -> Option<f32> {
+    if scroll_y {
+        Some(baseline.unwrap_or(height).min(height).max(0.0))
+    } else {
+        baseline
     }
 }
