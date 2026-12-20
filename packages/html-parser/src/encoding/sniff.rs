@@ -4,7 +4,7 @@ use super::{Confidence, Encoding};
 
 /// *BOM sniffing*: the encoding a byte order mark names, and the BOM's length.
 #[must_use]
-pub fn sniff_bom(bytes: &[u8]) -> Option<(Encoding, usize)> {
+pub const fn sniff_bom(bytes: &[u8]) -> Option<(Encoding, usize)> {
     match bytes {
         [0xEF, 0xBB, 0xBF, ..] => Some((Encoding::Utf8, 3)),
         [0xFE, 0xFF, ..] => Some((Encoding::Utf16be, 2)),
