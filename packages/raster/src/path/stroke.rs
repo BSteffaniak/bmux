@@ -74,7 +74,7 @@ fn scale(a: Point, s: f32) -> Point {
 }
 
 fn len(a: Point) -> f32 {
-    a.x.hypot(a.y)
+    libm::hypotf(a.x, a.y)
 }
 
 /// Emit `poly` as a closed contour with positive (counter-clockwise in y-up) orientation.

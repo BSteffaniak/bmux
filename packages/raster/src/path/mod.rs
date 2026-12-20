@@ -270,8 +270,10 @@ impl Path {
                     if out.is_empty() {
                         out.push((vec![current], false));
                     }
-                    let dd = (current.x - 2.0f32.mul_add(c1.x, -z.x))
-                        .hypot(current.y - 2.0f32.mul_add(c1.y, -z.y));
+                    let dd = libm::hypotf(
+                        current.x - 2.0f32.mul_add(c1.x, -z.x),
+                        current.y - 2.0f32.mul_add(c1.y, -z.y),
+                    );
                     let n = segments(dd, tolerance);
                     if let Some((poly, _)) = out.last_mut() {
                         for i in 1..=n {
@@ -286,10 +288,14 @@ impl Path {
                     if out.is_empty() {
                         out.push((vec![current], false));
                     }
-                    let d1 = (current.x - 2.0f32.mul_add(c1.x, -c2.x))
-                        .hypot(current.y - 2.0f32.mul_add(c1.y, -c2.y));
-                    let d2 = (c1.x - 2.0f32.mul_add(c2.x, -z.x))
-                        .hypot(c1.y - 2.0f32.mul_add(c2.y, -z.y));
+                    let d1 = libm::hypotf(
+                        current.x - 2.0f32.mul_add(c1.x, -c2.x),
+                        current.y - 2.0f32.mul_add(c1.y, -c2.y),
+                    );
+                    let d2 = libm::hypotf(
+                        c1.x - 2.0f32.mul_add(c2.x, -z.x),
+                        c1.y - 2.0f32.mul_add(c2.y, -z.y),
+                    );
                     let n = segments(d1.max(d2) * 1.5, tolerance);
                     if let Some((poly, _)) = out.last_mut() {
                         for i in 1..=n {
