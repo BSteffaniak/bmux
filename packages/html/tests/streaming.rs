@@ -1,7 +1,7 @@
 //! Streaming documents: every update re-parses the source and reconciles the document with
 //! it. Whatever prefixes came first, the full source lays out exactly as a fresh load.
 
-#![cfg(feature = "blitz")]
+#![cfg(any(feature = "blitz", feature = "native"))]
 
 use std::sync::Arc;
 
@@ -21,12 +21,21 @@ const CORPUS: [(&str, &str); 4] = [
     ),
 ];
 
+macro_rules! streaming {
+    ($name:ident, $engine:expr) => {
+        mod $name {
+            use super::*;
+
+            fn engine() -> HtmlEngine {
+                $engine
+            }
+
 fn viewport() -> Viewport {
     Viewport::new(72, 24)
 }
 
 fn fresh(source: &str) -> Arc<LayoutSnapshot> {
-    HtmlEngine::blitz()
+    engine()
         .load(source, None, PagePolicy::default())
         .unwrap()
         .layout(viewport())
@@ -88,7 +97,7 @@ fn cut_points(source: &str, count: usize, seed: u64) -> Vec<usize> {
 fn every_prefix_sequence_converges_on_a_fresh_load() {
     for (name, source) in CORPUS {
         let expected = comparable(&fresh(source));
-        let document = HtmlEngine::blitz()
+        let document = engine()
             .load_streaming(None, PagePolicy::default())
             .unwrap();
         for cut in cut_points(source, 24, name.len() as u64) {
@@ -109,7 +118,7 @@ fn every_prefix_sequence_converges_on_a_fresh_load() {
 #[test]
 fn going_back_to_a_shorter_source_converges_too() {
     let (_, source) = CORPUS[2];
-    let document = HtmlEngine::blitz()
+    let document = engine()
         .load_streaming(None, PagePolicy::default())
         .unwrap();
     document.update(source).unwrap();
@@ -134,7 +143,7 @@ fn node_of(snapshot: &LayoutSnapshot, text: &str) -> bmux_html::models::NodeId {
 
 #[test]
 fn unchanged_nodes_are_kept_and_growing_text_is_updated_in_place() {
-    let document = HtmlEngine::blitz()
+    let document = engine()
         .load_streaming(None, PagePolicy::default())
         .unwrap();
     document
@@ -176,7 +185,7 @@ fn restructuring_parses_reconcile_to_the_final_tree() {
         // Attributes complete after the element was first seen.
         ("<p class=\"wa", "<p class=\"wide\" title=\"t\">text</p>"),
     ] {
-        let document = HtmlEngine::blitz()
+        let document = engine()
             .load_streaming(None, PagePolicy::default())
             .unwrap();
         document.update(prefix).unwrap();
@@ -196,7 +205,7 @@ fn streaming_documents_never_run_scripts_and_report_links() {
         script: ScriptPolicy::On,
         ..PagePolicy::default()
     };
-    let document = HtmlEngine::blitz().load_streaming(None, policy).unwrap();
+    let document = engine().load_streaming(None, policy).unwrap();
     document
         .update(
             "<p><a href=\"https://example.com/\">link text</a></p>\
@@ -220,7 +229,7 @@ fn streaming_documents_never_run_scripts_and_report_links() {
 
 #[test]
 fn an_empty_streaming_document_lays_out_empty() {
-    let document = HtmlEngine::blitz()
+    let document = engine()
         .load_streaming(None, PagePolicy::default())
         .unwrap();
     let snapshot = document.layout(viewport());
@@ -252,7 +261,7 @@ fn bench_tail_appends_against_full_reloads() {
         .collect::<Vec<_>>();
     let tail = &steps[steps.len() - 50..];
 
-    let document = HtmlEngine::blitz()
+    let document = engine()
         .load_streaming(None, PagePolicy::default())
         .unwrap();
     for &cut in &steps[..steps.len() - 50] {
@@ -292,7 +301,7 @@ fn a_tail_append_changes_only_the_trailing_bands() {
     let paragraphs = (0..60)
         .map(|index| format!("<p>Paragraph {index} of a long page.</p>"))
         .collect::<String>();
-    let document = HtmlEngine::blitz()
+    let document = engine()
         .load_streaming(None, PagePolicy::default())
         .unwrap();
     document.update(&paragraphs).unwrap();
@@ -313,3 +322,13 @@ fn a_tail_append_changes_only_the_trailing_bands() {
     );
     assert!(after.changed_bands(&after).is_empty());
 }
+
+        }
+    };
+}
+
+#[cfg(feature = "blitz")]
+streaming!(blitz, HtmlEngine::blitz());
+
+#[cfg(feature = "native")]
+streaming!(native, HtmlEngine::native());

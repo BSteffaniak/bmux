@@ -1,6 +1,7 @@
-//! Blitz layout policy: cell snapping, table grids, and host colors.
+//! Layout policy of the backends that cascade real CSS (Blitz and native): cell
+//! snapping, table grids, and host colors.
 
-#![cfg(feature = "blitz")]
+#![cfg(any(feature = "blitz", feature = "native"))]
 
 use bmux_html::HtmlEngine;
 use bmux_html::models::{
@@ -8,8 +9,17 @@ use bmux_html::models::{
     Viewport,
 };
 
+macro_rules! layout_policy {
+    ($name:ident, $engine:expr) => {
+        mod $name {
+            use super::*;
+
+            fn engine() -> HtmlEngine {
+                $engine
+            }
+
 fn layout(source: &str, viewport: Viewport) -> std::sync::Arc<LayoutSnapshot> {
-    HtmlEngine::blitz()
+    engine()
         .load(source, None, PagePolicy::default())
         .unwrap()
         .layout(viewport)
@@ -251,7 +261,7 @@ fn thick_borders_draw_heavy_lines_one_cell_wide() {
         <div style=\"border:thick solid\">thick</div>\
         <div style=\"border:3px solid\">medium</div>\
         <div style=\"border:6px double\">double</div>";
-    let engine = HtmlEngine::blitz();
+    let engine = engine();
     let document = engine.load(source, None, PagePolicy::default()).unwrap();
     for cell_px in [
         CellPixels::DEFAULT,
@@ -309,7 +319,7 @@ fn checked_selectors_follow_clicks_on_labels() {
         <div class=tabs><input type=radio name=tab id=a checked><label for=a>Tab A</label>\
         <input type=radio name=tab id=b><label for=b>Tab B</label>\
         <div class=\"pane pa\">Pane A</div><div class=\"pane pb\">Pane B</div></div>";
-    let document = HtmlEngine::blitz()
+    let document = engine()
         .load(source, None, PagePolicy::default())
         .unwrap();
     let viewport = Viewport::new(60, 20);
@@ -536,3 +546,13 @@ fn a_fieldset_edge_runs_through_its_legend() {
     assert!(blanks.origin.col + blanks.width() > legend.origin.col + legend.width());
     assert!(blanks.origin.col + blanks.width() < fieldset.rect.right());
 }
+
+        }
+    };
+}
+
+#[cfg(feature = "blitz")]
+layout_policy!(blitz, HtmlEngine::blitz());
+
+#[cfg(feature = "native")]
+layout_policy!(native, HtmlEngine::native());

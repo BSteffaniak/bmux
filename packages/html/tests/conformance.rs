@@ -6,7 +6,7 @@
 //! honor the page's network policy, and report engine panics as error
 //! snapshots.
 
-#![cfg(any(feature = "simulator", feature = "blitz"))]
+#![cfg(any(feature = "simulator", feature = "blitz", feature = "native"))]
 
 use std::sync::{Arc, Mutex};
 
@@ -383,3 +383,6 @@ conformance!(simulator, HtmlEngine::simulator());
 
 #[cfg(feature = "blitz")]
 conformance!(blitz, HtmlEngine::blitz());
+
+#[cfg(feature = "native")]
+conformance!(native, HtmlEngine::native());

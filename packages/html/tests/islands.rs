@@ -1,6 +1,6 @@
-//! Raster islands from the Blitz backend with the resvg rasterizer.
+//! Raster islands with the resvg rasterizer, on Blitz and the native backend.
 
-#![cfg(feature = "resvg")]
+#![cfg(any(feature = "resvg", all(feature = "native", feature = "svg-raster")))]
 
 use std::sync::Arc;
 
@@ -8,6 +8,30 @@ use bmux_html::models::{
     CellRect, IslandKind, IslandSource, PagePolicy, PixelSize, ResourceLimits, Viewport,
 };
 use bmux_html::{AssetRequest, HtmlEngine};
+
+/// The bounding box of the opaque pixels of `rgba`, `width` pixels wide: `(x, y, w, h)`.
+fn painted_box(rgba: &[u8], width: u32) -> (u32, u32, u32, u32) {
+    let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
+    for (index, pixel) in rgba.chunks(4).enumerate() {
+        if pixel[3] > 200 {
+            let (x, y) = (index as u32 % width, index as u32 / width);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+    }
+    (left, top, right - left, bottom - top)
+}
+
+macro_rules! islands {
+    ($name:ident, $engine:expr) => {
+        mod $name {
+            use super::*;
+
+            fn engine() -> HtmlEngine {
+                $engine
+            }
 
 fn png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     let pixels: Vec<u8> = rgba.repeat((width * height) as usize);
@@ -22,9 +46,9 @@ const PAGE: &str = r##"<body>
 <p><a href="https://example.com"><img src="img/red.png" alt="linked"></a></p>
 </body>"##;
 
-fn engine() -> HtmlEngine {
+fn assets_engine() -> HtmlEngine {
     let red = png(80, 32, [255, 0, 0, 255]);
-    HtmlEngine::blitz().with_resolver(Arc::new(move |request: &AssetRequest| {
+    engine().with_resolver(Arc::new(move |request: &AssetRequest| {
         match request.relative_path.as_deref()? {
             "img/red.png" => Some(red.clone()),
             "diagram.svg" => Some(
@@ -38,7 +62,7 @@ fn engine() -> HtmlEngine {
 
 #[test]
 fn svg_and_images_become_sized_islands_with_fallback_text() {
-    let document = engine().load(PAGE, None, PagePolicy::default()).unwrap();
+    let document = assets_engine().load(PAGE, None, PagePolicy::default()).unwrap();
     let snapshot = document.layout(Viewport::new(80, 24));
     assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
     let islands = &snapshot.islands;
@@ -78,7 +102,7 @@ fn islands_rasterize_lazily_within_the_pixel_bound() {
         },
         ..PagePolicy::default()
     };
-    let document = engine().load(PAGE, None, policy).unwrap();
+    let document = assets_engine().load(PAGE, None, policy).unwrap();
     let snapshot = document.layout(Viewport::new(80, 24));
     let svg = document
         .rasterize(snapshot.islands[0].id, PixelSize::new(64, 32))
@@ -105,30 +129,26 @@ fn islands_rasterize_lazily_within_the_pixel_bound() {
     let _ = CellRect::default();
 }
 
-/// The bounding box of the opaque pixels of `rgba`, `width` pixels wide: `(x, y, w, h)`.
-fn painted_box(rgba: &[u8], width: u32) -> (u32, u32, u32, u32) {
-    let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
-    for (index, pixel) in rgba.chunks(4).enumerate() {
-        if pixel[3] > 200 {
-            let (x, y) = (index as u32 % width, index as u32 / width);
-            left = left.min(x);
-            top = top.min(y);
-            right = right.max(x + 1);
-            bottom = bottom.max(y + 1);
+
+
         }
-    }
-    (left, top, right - left, bottom - top)
+    };
 }
+
+#[cfg(feature = "resvg")]
+islands!(blitz, HtmlEngine::blitz());
+
+#[cfg(all(feature = "native", feature = "svg-raster"))]
+islands!(native, HtmlEngine::native());
 
 /// SVG sized as Mermaid sizes its diagrams (`width="100%"`, a `max-width` style and a
 /// viewBox), inline or as an image, gets an island with the viewBox's aspect ratio and draws
 /// at that ratio across the island: no stretched content, no empty band.
-#[test]
-fn percentage_width_viewbox_svg_keeps_its_aspect_ratio() {
+fn percentage_width_viewbox_svg_keeps_its_aspect_ratio(engine: HtmlEngine) {
     const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100%" style="max-width: 400px;" viewBox="-8 -8 400 100"><rect x="-8" y="-8" width="400" height="100" fill="#00ff00"/></svg>"##;
     let page =
         format!("<body><p>before</p>{SVG}<p>between</p><img src=\"wide.svg\"><p>after</p></body>");
-    let document = HtmlEngine::blitz()
+    let document = engine
         .with_resolver(Arc::new(|request: &AssetRequest| {
             (request.relative_path.as_deref()? == "wide.svg").then(|| SVG.as_bytes().to_vec())
         }))
@@ -174,4 +194,18 @@ fn percentage_width_viewbox_svg_keeps_its_aspect_ratio() {
             );
         }
     }
+}
+
+#[cfg(feature = "resvg")]
+#[test]
+fn blitz_percentage_width_viewbox_svg_keeps_its_aspect_ratio() {
+    percentage_width_viewbox_svg_keeps_its_aspect_ratio(HtmlEngine::blitz());
+}
+
+#[cfg(all(feature = "native", feature = "svg-raster"))]
+#[test]
+#[ignore = "bmux_layout derives a replaced element's auto height from its unclamped percentage \
+            width (max-width applies to the width only); see the README"]
+fn native_percentage_width_viewbox_svg_keeps_its_aspect_ratio() {
+    percentage_width_viewbox_svg_keeps_its_aspect_ratio(HtmlEngine::native());
 }

@@ -3,7 +3,10 @@
 //! observers, storage, network policy, resource bounds, and garbage
 //! collection of detached nodes.
 
-#![cfg(all(feature = "quickjs", any(feature = "simulator", feature = "blitz")))]
+#![cfg(all(
+    feature = "quickjs",
+    any(feature = "simulator", feature = "blitz", feature = "native")
+))]
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -674,3 +677,6 @@ macro_rules! script_suite {
 script_suite!(simulator, HtmlEngine::simulator());
 #[cfg(feature = "blitz")]
 script_suite!(blitz, HtmlEngine::blitz());
+
+#[cfg(feature = "native")]
+script_suite!(native, HtmlEngine::native());

@@ -3,7 +3,10 @@
 //! D3 builds an SVG chart with axes, and Mermaid lays out a flowchart.
 //! Bundles are the exact npm releases in `tests/libraries/`.
 
-#![cfg(all(feature = "quickjs", any(feature = "simulator", feature = "blitz")))]
+#![cfg(all(
+    feature = "quickjs",
+    any(feature = "simulator", feature = "blitz", feature = "native")
+))]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -193,3 +196,6 @@ macro_rules! library_suite {
 library_suite!(simulator, HtmlEngine::simulator());
 #[cfg(feature = "blitz")]
 library_suite!(blitz, HtmlEngine::blitz());
+
+#[cfg(feature = "native")]
+library_suite!(native, HtmlEngine::native());
