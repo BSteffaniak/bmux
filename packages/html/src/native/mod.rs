@@ -22,9 +22,11 @@ mod source;
 mod style;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bmux_css::properties::ComputedValues;
+use bmux_css::properties::values::Display;
 use bmux_dom::NodeId as Id;
 use bmux_layout::geom::{AvailableSpace, Point, Size};
 use bmux_layout::input::{NodeKey, ReplacedContent};
@@ -814,28 +816,67 @@ impl StyleEngine for NativePage {
     fn computed_property(&mut self, node: NodeId, property: &str) -> Option<String> {
         let id = self.id(node)?;
         let property_lower = property.trim().to_ascii_lowercase();
-        let used = if matches!(property_lower.as_str(), "width" | "height") {
+        self.restyle(self.viewport);
+        let style = Arc::clone(self.styles.cascaded(id)?);
+        // CSSOM resolved values: used sizes of elements with boxes, and used margins where
+        // the computed margin is `auto` or a percentage (as browsers report them; an
+        // over-constrained margin keeps its computed length).
+        let margin = |value: &bmux_css::properties::values::ComputedLengthPercentageOrAuto| {
+            !matches!(
+                value,
+                bmux_css::properties::values::ComputedLengthPercentageOrAuto::LengthPercentage(
+                    bmux_css::values::length::ComputedLengthPercentage::Length(_)
+                )
+            )
+        };
+        let r = &style.reset;
+        let resolved = !style.is_display_none()
+            && match property_lower.as_str() {
+                "width" | "height" => true,
+                "margin-top" => margin(&r.margin_top),
+                "margin-right" => margin(&r.margin_right),
+                "margin-bottom" => margin(&r.margin_bottom),
+                "margin-left" => margin(&r.margin_left),
+                _ => false,
+            };
+        let used = if resolved {
+            let sizing = matches!(property_lower.as_str(), "width" | "height");
+            let inline_non_replaced = style.reset.display == Display::INLINE
+                && !self.replaced.contains_key(&id.to_bits());
+            if sizing && inline_non_replaced {
+                return Some("auto".into());
+            }
             self.ensure_layout();
-            let border_box = self.styles.cascaded(id).is_some_and(|style| {
-                style.reset.box_sizing == bmux_css::properties::keywords::BoxSizing::BorderBox
-            });
+            let border_box =
+                style.reset.box_sizing == bmux_css::properties::keywords::BoxSizing::BorderBox;
             self.with_geometry(|tree| {
                 let index = *tree.fragments_of(NodeKey(id.to_bits())).first()?;
                 let flat = tree.get(index)?;
-                let rect = if border_box {
-                    flat.rect
-                } else {
-                    flat.content_rect()
-                };
-                Some((rect.width, rect.height))
+                let margin = &flat.fragment.margin;
+                Some(match property_lower.as_str() {
+                    "width" | "height" => {
+                        let rect = if border_box {
+                            flat.rect
+                        } else {
+                            flat.content_rect()
+                        };
+                        if property_lower == "width" {
+                            rect.width
+                        } else {
+                            rect.height
+                        }
+                    }
+                    "margin-top" => margin.top,
+                    "margin-right" => margin.right,
+                    "margin-bottom" => margin.bottom,
+                    _ => margin.left,
+                })
             })
             .flatten()
         } else {
-            self.restyle(self.viewport);
             None
         };
-        let style = self.styles.cascaded(id)?;
-        style::serialize_property(style, property, used)
+        style::serialize_property(&style, property, used)
     }
 }
 

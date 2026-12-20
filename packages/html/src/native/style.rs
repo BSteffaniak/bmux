@@ -8,10 +8,7 @@ use std::sync::Arc;
 
 use bmux_css::media::{ColorScheme as CssColorScheme, Device};
 use bmux_css::properties::keywords::BorderStyle;
-use bmux_css::properties::values::{
-    Content, ContentItem, Display, FontStyle, Image, ListStyleType, Size, TextDecorationLine,
-    ZIndex,
-};
+use bmux_css::properties::values::{Content, ContentItem, Image, ListStyleType, Size};
 use bmux_css::properties::{ComputedValues, InheritedValues, PropertyDeclarationBlock};
 use bmux_css::selectors::{Element, ElementState, PseudoElement};
 use bmux_css::stylesheet::{ImportResolver, Origin, ParseOptions, Stylesheet};
@@ -1425,107 +1422,25 @@ fn px(value: f32) -> String {
     }
 }
 
-fn length_percentage(value: &ComputedLengthPercentage) -> String {
-    match value {
-        ComputedLengthPercentage::Length(v) => px(*v),
-        ComputedLengthPercentage::Percentage(p) => format!("{}%", p * 100.0),
-        ComputedLengthPercentage::Calc(_) => px(value.resolve(0.0)),
-    }
-}
-
-fn display(value: Display) -> String {
-    use bmux_css::properties::values::{DisplayInside, DisplayOutside};
-    match value {
-        Display::None => "none".into(),
-        Display::Contents => "contents".into(),
-        Display::Normal {
-            outside,
-            inside,
-            list_item,
-        } => {
-            let base = match (outside, inside) {
-                (DisplayOutside::Inline, DisplayInside::Flow) => "inline",
-                (DisplayOutside::Block, DisplayInside::FlowRoot) => "flow-root",
-                (DisplayOutside::Inline, DisplayInside::FlowRoot) => "inline-block",
-                (DisplayOutside::Block, DisplayInside::Flex) => "flex",
-                (DisplayOutside::Inline, DisplayInside::Flex) => "inline-flex",
-                (DisplayOutside::Block, DisplayInside::Grid) => "grid",
-                (DisplayOutside::Inline, DisplayInside::Grid) => "inline-grid",
-                (DisplayOutside::Block, DisplayInside::Table) => "table",
-                (DisplayOutside::Inline, DisplayInside::Table) => "inline-table",
-                // Block flow and anything else (ruby, math) reads as a block.
-                _ => "block",
-            };
-            if list_item {
-                if base == "block" {
-                    "list-item".into()
-                } else {
-                    format!("{base} list-item")
-                }
-            } else {
-                base.into()
-            }
-        }
-        Display::Internal(internal) => {
-            use bmux_css::properties::values::DisplayInternal;
-            match internal {
-                DisplayInternal::TableRowGroup => "table-row-group",
-                DisplayInternal::TableHeaderGroup => "table-header-group",
-                DisplayInternal::TableFooterGroup => "table-footer-group",
-                DisplayInternal::TableRow => "table-row",
-                DisplayInternal::TableCell => "table-cell",
-                DisplayInternal::TableColumnGroup => "table-column-group",
-                DisplayInternal::TableColumn => "table-column",
-                DisplayInternal::TableCaption => "table-caption",
-                _ => "inline",
-            }
-            .into()
-        }
-    }
-}
-
-/// The computed value of a property serialized as CSS, for `getComputedStyle`. `used`
-/// supplies used sizes (`width`, `height`) from layout when known.
-#[allow(clippy::too_many_lines)]
-// One match over the supported properties.
+/// The computed value of a property serialized as CSS, for `getComputedStyle`: every
+/// longhand `bmux_css` computes (`ComputedValues::serialize_property`), `overflow`, and
+/// the resolved values layout supplies in `used` (`width` / `height`, margins). The
+/// host-foreground sentinel the cell stylesheet gives unstyled text serializes as the
+/// initial `CanvasText`.
 pub fn serialize_property(
     style: &ComputedValues,
     property: &str,
-    used: Option<(f32, f32)>,
+    used: Option<f32>,
 ) -> Option<String> {
     let r = &style.reset;
-    let i = &style.inherited;
     let property = property.trim().to_ascii_lowercase();
-    if let Some(name) = property.strip_prefix("--") {
-        return style.custom_property(&format!("--{name}"));
+    if property.starts_with("--") {
+        return style.custom_property(&property);
     }
-    Some(match property.as_str() {
-        "display" => display(r.display),
-        "position" => r.position.as_str().into(),
-        "float" => r.float.as_str().into(),
-        "clear" => r.clear.as_str().into(),
-        "visibility" => i.visibility.as_str().into(),
-        "color" => color_css(&i.color),
-        "background-color" => color_css(&style.resolve_color(&r.background_color)),
-        "border-top-color" => color_css(&style.resolve_color(&r.border_top_color)),
-        "border-right-color" => color_css(&style.resolve_color(&r.border_right_color)),
-        "border-bottom-color" => color_css(&style.resolve_color(&r.border_bottom_color)),
-        "border-left-color" => color_css(&style.resolve_color(&r.border_left_color)),
-        "border-top-style" => r.border_top_style.as_str().into(),
-        "border-right-style" => r.border_right_style.as_str().into(),
-        "border-bottom-style" => r.border_bottom_style.as_str().into(),
-        "border-left-style" => r.border_left_style.as_str().into(),
-        "border-top-width" => px(r.border_top_width),
-        "border-right-width" => px(r.border_right_width),
-        "border-bottom-width" => px(r.border_bottom_width),
-        "border-left-width" => px(r.border_left_width),
-        "opacity" => format!("{}", r.opacity),
-        "z-index" => match r.z_index {
-            ZIndex::Auto => "auto".into(),
-            ZIndex::Integer(z) => z.to_string(),
-        },
-        "overflow-x" => r.overflow_x.as_str().into(),
-        "overflow-y" => r.overflow_y.as_str().into(),
+    if let Some(used) = used {
+        return Some(px(used));
+    }
+    let text = match property.as_str() {
         "overflow" => {
             if r.overflow_x == r.overflow_y {
                 r.overflow_x.as_str().into()
@@ -1533,66 +1448,21 @@ pub fn serialize_property(
                 format!("{} {}", r.overflow_x.as_str(), r.overflow_y.as_str())
             }
         }
-        "box-sizing" => r.box_sizing.as_str().into(),
-        "font-size" => px(i.font_size),
-        "font-weight" => format!("{}", i.font_weight),
-        "font-style" => match i.font_style {
-            FontStyle::Normal => "normal".into(),
-            FontStyle::Italic => "italic".into(),
-            FontStyle::Oblique(_) => "oblique".into(),
-        },
-        "line-height" => px(style.line_height_px()),
-        "text-align" => i.text_align.as_str().into(),
-        "white-space-collapse" => i.white_space_collapse.as_str().into(),
-        "direction" => i.direction.as_str().into(),
-        "list-style-position" => i.list_style_position.as_str().into(),
-        "text-decoration-line" => {
-            let d = r.text_decoration_line;
-            let mut parts = Vec::new();
-            if d.0 & TextDecorationLine::UNDERLINE.0 != 0 {
-                parts.push("underline");
-            }
-            if d.0 & TextDecorationLine::OVERLINE.0 != 0 {
-                parts.push("overline");
-            }
-            if d.0 & TextDecorationLine::LINE_THROUGH.0 != 0 {
-                parts.push("line-through");
-            }
-            if parts.is_empty() {
-                "none".into()
-            } else {
-                parts.join(" ")
-            }
-        }
-        "padding-top" => length_percentage(&r.padding_top),
-        "padding-right" => length_percentage(&r.padding_right),
-        "padding-bottom" => length_percentage(&r.padding_bottom),
-        "padding-left" => length_percentage(&r.padding_left),
-        "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
-            use bmux_css::properties::values::ComputedLengthPercentageOrAuto as Lpa;
-            let value = match property.as_str() {
-                "margin-top" => &r.margin_top,
-                "margin-right" => &r.margin_right,
-                "margin-bottom" => &r.margin_bottom,
-                _ => &r.margin_left,
-            };
-            match value {
-                Lpa::Auto => "auto".into(),
-                Lpa::LengthPercentage(value) => length_percentage(value),
-            }
-        }
-        "width" | "height" => {
-            let size = if property == "width" {
-                &r.width
-            } else {
-                &r.height
-            };
-            match (used, size) {
-                (Some((w, h)), _) => px(if property == "width" { w } else { h }),
-                (None, Size::LengthPercentage(value)) => length_percentage(value),
-                (None, _) => "auto".into(),
-            }
-        }
-        _ => return None,
-    })
+        "color" => color_css(&style.inherited.color),
+        _ => style.serialize_property(&property)?,
+    };
+    Some(without_host_foreground(text))
+}
+
+/// Colours of the host-foreground sentinel (through `currentcolor`) as the initial
+/// `CanvasText`.
+fn without_host_foreground(text: String) -> String {
+    let [r, g, b] = HOST_FOREGROUND;
+    let opaque = format!("rgb({r}, {g}, {b})");
+    let translucent = format!("rgba({r}, {g}, {b}, ");
+    if !text.contains(&opaque) && !text.contains(&translucent) {
+        return text;
+    }
+    text.replace(&opaque, "rgb(0, 0, 0)")
+        .replace(&translucent, "rgba(0, 0, 0, ")
 }

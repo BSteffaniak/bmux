@@ -4,8 +4,8 @@
 
 #![cfg(all(feature = "native", feature = "quickjs"))]
 
-use bmux_html::models::{CellPoint, InputEvent, PagePolicy, Viewport};
 use bmux_html::HtmlEngine;
+use bmux_html::models::{CellPoint, InputEvent, PagePolicy, Viewport};
 
 const PAGE: &str = r#"<!DOCTYPE html><body>
 <div id="outer"><button id="plain">Plain</button></div>

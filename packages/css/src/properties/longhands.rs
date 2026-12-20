@@ -256,6 +256,21 @@ macro_rules! properties {
             }
         }
 
+        /// The computed value of a physical longhand serialized by its type (see
+        /// `ComputedValues::serialize_longhand`); `None` for logical longhands.
+        pub(crate) fn serialize_raw(
+            id: LonghandId,
+            style: &super::ComputedValues,
+            cx: &super::serialize::SerializeContext<'_>,
+        ) -> Option<String> {
+            use super::serialize::ToComputedCss;
+            Some(match id {
+                $(LonghandId::$iv => style.inherited.$ifield.to_computed_css(cx),)*
+                $(LonghandId::$rv => style.reset.$rfield.to_computed_css(cx),)*
+                _ => return None,
+            })
+        }
+
         /// A declared value of one property.
         #[derive(Debug, Clone, PartialEq)]
         pub enum PropertyDeclaration {

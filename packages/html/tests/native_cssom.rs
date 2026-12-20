@@ -31,8 +31,64 @@ fn width_and_height_compute_to_used_pixels() {
     assert_eq!(computed(page, "a", "width").as_deref(), Some("312px"));
     assert_eq!(computed(page, "b", "width").as_deref(), Some("123px"));
     assert_eq!(computed(page, "b", "height").as_deref(), Some("48px"));
-    let auto = computed("<span id=s>text</span>", "s", "width").unwrap();
-    assert!(auto.ends_with("px") && auto != "0px", "{auto}");
+    // Non-replaced inline elements resolve to `auto` (CSSOM resolved values).
+    let page = "<p>a <span id=s>bb</span></p><img id=i width=20 height=10>";
+    assert_eq!(computed(page, "s", "width").as_deref(), Some("auto"));
+    assert_eq!(computed(page, "s", "height").as_deref(), Some("auto"));
+    assert_eq!(computed(page, "i", "width").as_deref(), Some("20px"));
+}
+
+#[test]
+fn every_longhand_serializes() {
+    let page = "<div id=d style=\"display:flex;left:5px;font-family:monospace;list-style-type:square;\
+                justify-content:space-between;align-items:center;flex:2 1 30%;white-space:pre;\
+                grid-template-columns:repeat(2, 1fr) 40px;clip:auto;z-index:3;line-height:normal;\
+                transform:rotate(45deg);box-shadow:1px 2px 3px red;text-decoration:underline\">x</div>";
+    for (property, expected) in [
+        ("display", "flex"),
+        ("left", "5px"),
+        ("top", "auto"),
+        ("font-family", "monospace"),
+        ("list-style-type", "square"),
+        ("justify-content", "space-between"),
+        ("align-items", "center"),
+        ("flex-grow", "2"),
+        ("flex-shrink", "1"),
+        ("flex-basis", "30%"),
+        ("flex-direction", "row"),
+        ("white-space-collapse", "preserve"),
+        ("text-wrap-mode", "nowrap"),
+        ("grid-template-columns", "repeat(2, 1fr) 40px"),
+        ("z-index", "3"),
+        ("line-height", "normal"),
+        ("transform", "rotate(45deg)"),
+        ("box-shadow", "rgb(255, 0, 0) 1px 2px 3px"),
+        ("text-decoration-line", "underline"),
+        ("text-decoration-color", "rgb(0, 0, 0)"),
+        ("position", "static"),
+        ("opacity", "1"),
+        ("max-width", "none"),
+        ("min-width", "auto"),
+    ] {
+        assert_eq!(
+            computed(page, "d", property).as_deref(),
+            Some(expected),
+            "{property}"
+        );
+    }
+}
+
+#[test]
+fn margins_resolve_to_used_pixels() {
+    // 640px viewport, 8px body margins: 624px for the body's content; the div is 220px.
+    let page = "<div id=c style=\"width:220px;margin:0 auto\">x</div><p id=p>y</p>";
+    assert_eq!(computed(page, "c", "margin-left").as_deref(), Some("202px"));
+    assert_eq!(
+        computed(page, "c", "margin-right").as_deref(),
+        Some("202px")
+    );
+    assert_eq!(computed(page, "c", "margin-top").as_deref(), Some("0px"));
+    assert_eq!(computed(page, "p", "margin-top").as_deref(), Some("16px"));
 }
 
 #[test]

@@ -6,6 +6,7 @@ pub mod custom;
 pub mod declaration;
 pub mod keywords;
 pub mod longhands;
+pub mod serialize;
 pub mod shorthands;
 pub mod values;
 

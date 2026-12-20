@@ -26,6 +26,12 @@ macro_rules! keyword_enum {
             }
         }
 
+        impl super::serialize::ToComputedCss for $name {
+            fn to_computed_css(&self, _: &super::serialize::SerializeContext<'_>) -> String {
+                self.as_str().into()
+            }
+        }
+
         impl $name {
             /// The value for a keyword (ASCII case-insensitive).
             #[must_use]
