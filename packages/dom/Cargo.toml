@@ -14,11 +14,6 @@ version     = { workspace = true }
 bmux_css         = { workspace = true }
 bmux_html_parser = { workspace = true }
 
-[dev-dependencies]
-# The `bmux_html::Dom` seam adapter lives in the tests (bmux_html's native backend will
-# depend on bmux_dom, so bmux_dom cannot depend on bmux_html).
-bmux_html = { workspace = true }
-
 [features]
 default = []
 fail-on-warnings = [

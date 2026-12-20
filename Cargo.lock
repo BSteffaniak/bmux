@@ -5745,7 +5745,6 @@ name = "bmux_dom"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_css",
- "bmux_html",
  "bmux_html_parser",
 ]
 
@@ -5987,9 +5986,14 @@ dependencies = [
  "blitz-html",
  "blitz-traits",
  "bmux_cell_geometry",
+ "bmux_css",
+ "bmux_dom",
  "bmux_fonts",
  "bmux_html_models",
+ "bmux_html_parser",
+ "bmux_layout",
  "bmux_raster",
+ "bmux_text",
  "bmux_web_api",
  "icu_provider",
  "parley",

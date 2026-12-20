@@ -714,7 +714,10 @@ fn process_requests(hosted: &mut Hosted) {
         }
         let request = hosted.requests.remove(0);
         match request {
-            ScriptRequest::Focus(node) => hosted.focus = node,
+            ScriptRequest::Focus(node) => {
+                hosted.focus = node;
+                hosted.page.borrow_mut().focus_changed(node);
+            }
             ScriptRequest::Activate { node, toggled } => default_action(hosted, node, toggled, 0),
         }
     }
@@ -821,6 +824,7 @@ fn set_focus(hosted: &mut Hosted, node: Option<NodeId>) {
     }
     let previous = hosted.focus;
     hosted.focus = node;
+    hosted.page.borrow_mut().focus_changed(node);
     if let Some(previous) = previous {
         hosted.fire(&DomEvent {
             kind: "blur".into(),
@@ -1283,6 +1287,7 @@ fn hover(hosted: &mut Hosted, target: Option<NodeId>, at: (i64, i64), modifiers:
         hosted.fire(&leave);
     }
     hosted.hovered = target;
+    hosted.page.borrow_mut().hover_changed(target);
     if let Some(target) = target {
         hosted.fire(&mouse_event("pointerover", target, at, button, modifiers));
         hosted.fire(&mouse_event("mouseover", target, at, button, modifiers));

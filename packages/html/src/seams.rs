@@ -259,6 +259,14 @@ pub trait LayoutEngine {
     fn needs_layout(&self) -> bool {
         true
     }
+
+    /// A node's border box from the latest layout in CSS pixels (`[x, y, width, height]`),
+    /// for script geometry. Backends that lay out in pixels report their unsnapped
+    /// geometry; the default scales [`Self::node_rect`] by the latest viewport's cell size.
+    fn node_rect_px(&self, node: NodeId) -> Option<[f64; 4]> {
+        let _ = node;
+        None
+    }
 }
 
 /// What an island's pixels are drawn from.
@@ -314,6 +322,30 @@ pub trait Page: StyleEngine + LayoutEngine {
             crate::models::ErrorKind::Load,
             "this backend cannot replace its source",
         ))
+    }
+
+    /// Continue parsing to the next parser-inserted script and return it (the script
+    /// engine runs it, writing with [`Self::parser_write`], then asks again), or `None` when
+    /// the document is fully parsed. Backends that parse up front return `None` (the
+    /// default).
+    fn next_parser_script(&mut self) -> Option<NodeId> {
+        None
+    }
+
+    /// Insert markup at the paused parser's insertion point (`document.write` from a
+    /// parser-inserted script). The default ignores it.
+    fn parser_write(&mut self, markup: &str) {
+        let _ = markup;
+    }
+
+    /// The document moved focus to `node` (for `:focus` styling).
+    fn focus_changed(&mut self, node: Option<NodeId>) {
+        let _ = node;
+    }
+
+    /// The pointer moved over `node` (for `:hover` styling).
+    fn hover_changed(&mut self, node: Option<NodeId>) {
+        let _ = node;
     }
 }
 

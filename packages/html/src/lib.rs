@@ -21,6 +21,11 @@
 //!   Scripts run when the page policy allows them.
 //! * `vello`: draws scripted `<canvas>` elements (Canvas 2D) with `vello_cpu`.
 //!   Implies `quickjs`.
+//! * `native`: the owned engine. `bmux_html_parser` into `bmux_dom`, the
+//!   `bmux_css` cascade, `bmux_text` and `bmux_layout` in CSS px snapped to
+//!   cells, painted into the same snapshot. Scripts see unsnapped pixel
+//!   geometry.
+//! * `svg-raster`: draws SVG islands with resvg for any backend.
 //!
 //! # Use
 //!
@@ -48,6 +53,8 @@
 pub use bmux_html_models as models;
 
 mod assets;
+#[cfg(any(feature = "blitz", feature = "native"))]
+mod cell_sheet;
 mod controls;
 mod document;
 mod raster;
@@ -61,11 +68,13 @@ mod svg_markup;
 mod blitz;
 #[cfg(feature = "vello")]
 mod canvas;
+#[cfg(feature = "native")]
+mod native;
 #[cfg(feature = "quickjs")]
 mod quickjs;
 #[cfg(feature = "simulator")]
 pub mod simulator;
-#[cfg(feature = "resvg")]
+#[cfg(feature = "svg-raster")]
 mod svg_raster;
 #[cfg(any(feature = "quickjs", feature = "vello"))]
 mod text_metrics;
@@ -94,6 +103,8 @@ enum Backend {
     Simulator(simulator::SimulatorOptions),
     #[cfg(feature = "blitz")]
     Blitz,
+    #[cfg(feature = "native")]
+    Native,
 }
 
 /// Loads documents with one backend.
@@ -137,6 +148,17 @@ impl HtmlEngine {
     pub fn blitz() -> Self {
         Self {
             backend: Backend::Blitz,
+            resolver: Arc::new(NoAssets),
+            hooks: ScriptHooks::default(),
+        }
+    }
+
+    /// The native backend: the owned parser, DOM, cascade, text and layout engines.
+    #[cfg(feature = "native")]
+    #[must_use]
+    pub fn native() -> Self {
+        Self {
+            backend: Backend::Native,
             resolver: Arc::new(NoAssets),
             hooks: ScriptHooks::default(),
         }
@@ -228,7 +250,22 @@ impl HtmlEngine {
                 start_scripts(&mut hosted, hooks);
                 Ok(hosted)
             }),
-            #[cfg(not(any(feature = "simulator", feature = "blitz")))]
+            #[cfg(feature = "native")]
+            Backend::Native => Document::host("native", move || {
+                let scripting =
+                    cfg!(feature = "quickjs") && assets.policy().script == models::ScriptPolicy::On;
+                let page = native::NativePage::load(&source, assets.clone(), scripting);
+                let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
+                let mut hosted =
+                    document::Hosted::new(page, Some(raster::default_rasterizer()), assets);
+                start_scripts(&mut hosted, hooks);
+                if hosted.script.is_none() {
+                    // No engine drives the paused parse: finish it now.
+                    while hosted.page.borrow_mut().next_parser_script().is_some() {}
+                }
+                Ok(hosted)
+            }),
+            #[cfg(not(any(feature = "simulator", feature = "blitz", feature = "native")))]
             _ => {
                 let _ = (source, assets, hooks);
                 unreachable!("no backend is enabled")
@@ -263,7 +300,10 @@ impl HtmlEngine {
 /// Start the page's script engine and run its scripts, when the build and
 /// the policy allow scripts. A failure to start is reported to the console;
 /// the page then renders without scripts.
-#[cfg_attr(not(any(feature = "simulator", feature = "blitz")), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "simulator", feature = "blitz", feature = "native")),
+    allow(dead_code)
+)]
 fn start_scripts(hosted: &mut document::Hosted, hooks: ScriptHooks) {
     hosted.hooks = hooks;
     #[cfg(feature = "quickjs")]

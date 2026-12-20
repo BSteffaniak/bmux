@@ -46,13 +46,10 @@ dependencies.
 
 ## The `bmux_html::Dom` seam
 
-`bmux_html`'s native backend will depend on this crate, so this crate cannot depend on
-`bmux_html`. The seam adapter therefore lives in `tests/support/html_seam.rs` (`NativeDom`,
-exercised by `tests/html_seam.rs`, with `bmux_html` as a dev-dependency only). When the native
-backend is created, that file moves verbatim into `packages/html/src/native/`: the backend
-owns a `NativeDom`, implements `StyleEngine` over it with `bmux_css` (driving restyle with
-`flush_invalidations_into`), and maps the facade's `NodeId(u64)` to `bmux_dom::NodeId` with
-`to_bits` / `from_bits`.
+`bmux_html`'s `native` backend owns a `bmux_dom::Dom` behind its `Dom` seam
+(`packages/html/src/native/dom.rs`, `NativeDom`), styles it with `bmux_css` (driving restyle
+with `flush_invalidations_into`) and maps the facade's `NodeId(u64)` to `bmux_dom::NodeId`
+with `to_bits` / `from_bits`.
 
 ## Conformance
 
@@ -69,7 +66,7 @@ owns a `NativeDom`, implements `StyleEngine` over it with `bmux_css` (driving re
   `shadow-dom` (26), `dom/traversal` (8). All pass. They are translations of the
   originals' assertions, not the full upstream files; JavaScript-specific parts (IDL
   conversions, wrapper identity, exceptions thrown by callbacks) are out of scope.
-- **Unit tests** for every module (86) and the seam adapter (2).
+- **Unit tests** for every module (86).
 
 WPT translations are BSD-3-Clause (`tests/WPT-LICENSE.md`). To refresh them, compare against
 the named files in a newer web-platform-tests checkout and update the assertions; the

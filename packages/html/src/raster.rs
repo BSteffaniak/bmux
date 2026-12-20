@@ -89,13 +89,13 @@ pub fn fit_within(natural: PixelSize, bounds: PixelSize) -> PixelSize {
 }
 
 /// The rasterizer for real backends: resvg when enabled, otherwise pixels only.
-#[cfg(feature = "blitz")]
+#[cfg(any(feature = "blitz", feature = "native"))]
 pub fn default_rasterizer() -> Box<dyn Rasterizer> {
-    #[cfg(feature = "resvg")]
+    #[cfg(feature = "svg-raster")]
     {
         Box::new(crate::svg_raster::ResvgRasterizer)
     }
-    #[cfg(not(feature = "resvg"))]
+    #[cfg(not(feature = "svg-raster"))]
     {
         Box::new(PixelRasterizer)
     }

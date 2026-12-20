@@ -6,7 +6,10 @@
 //! `selected`. Painting the document therefore shows the state scripts and
 //! input produced.
 
-#![cfg_attr(not(any(feature = "simulator", feature = "blitz")), allow(dead_code))]
+#![cfg_attr(
+    not(any(feature = "simulator", feature = "blitz", feature = "native")),
+    allow(dead_code)
+)]
 
 use crate::models::NodeId;
 use crate::seams::Dom;

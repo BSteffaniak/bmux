@@ -97,6 +97,11 @@ pub struct PageHost {
     pub relaid: Cell<bool>,
     /// The document URL after same-document navigations.
     pub url: RefCell<Option<String>>,
+    /// Scripts run while the parser was paused at them.
+    pub parser_ran: RefCell<std::collections::BTreeSet<NodeId>>,
+    /// Whether `query_selector_all(document, "script")` leaves out `parser_ran` (only
+    /// during the document script pass).
+    pub hide_parser_ran: Cell<bool>,
 }
 
 impl PageHost {
@@ -247,6 +252,20 @@ impl WebHost for PageHost {
     }
 
     fn query_selector_all(&self, root: NodeId, selector: &str) -> Result<Vec<NodeId>, String> {
+        // The platform's document script pass skips scripts the parser already ran.
+        if self.hide_parser_ran.get() && selector == "script" {
+            let ran = self.parser_ran.borrow();
+            let page = self.page.borrow();
+            return page
+                .query_selector_all_in(root, selector)
+                .map(|found| {
+                    found
+                        .into_iter()
+                        .filter(|node| !ran.contains(node))
+                        .collect()
+                })
+                .map_err(|error| error.message);
+        }
         self.page
             .borrow()
             .query_selector_all_in(root, selector)
@@ -269,6 +288,10 @@ impl WebHost for PageHost {
         if page.needs_layout() {
             page.layout(viewport).ok()?;
             self.relaid.set(true);
+        }
+        // Backends laying out in CSS px report unsnapped geometry.
+        if let Some(rect) = page.node_rect_px(node) {
+            return Some(rect);
         }
         let rect = page.node_rect(node)?;
         let (cw, ch) = (
@@ -660,6 +683,8 @@ impl QuickJs {
             canvas_sizes: RefCell::new(BTreeMap::new()),
             relaid: Cell::new(false),
             url: RefCell::new(None),
+            parser_ran: RefCell::new(std::collections::BTreeSet::new()),
+            hide_parser_ran: Cell::new(false),
         });
         let platform =
             WebPlatform::new(Rc::clone(&host) as Rc<dyn WebHost>, limits).map_err(|message| {
@@ -718,11 +743,142 @@ impl QuickJs {
     }
 }
 
+/// Buffers `document.write` output while a parser-inserted script runs, so it can go to
+/// the parser's insertion point; outside parsing, writes behave as before.
+const PARSER_WRITE_SHIM: &str = r"(() => {
+  const d = document;
+  const write = d.write;
+  let buffer = null;
+  globalThis.__bmuxParserWrites = {
+    begin() { buffer = []; },
+    end() { const text = buffer ? buffer.join('') : ''; buffer = null; return text; },
+  };
+  d.write = function (...parts) {
+    if (buffer) buffer.push(parts.join('')); else write.apply(this, parts);
+  };
+  d.writeln = function (...parts) { d.write(parts.join('') + '\n'); };
+})()";
+
+/// Whether a script element is a parser-blocking classic script (run at its parser pause).
+fn parser_blocking(page: &dyn crate::seams::Page, node: NodeId) -> bool {
+    let kind = page
+        .attribute(node, "type")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let classic = kind.is_empty()
+        || matches!(
+            kind.as_str(),
+            "text/javascript"
+                | "application/javascript"
+                | "application/ecmascript"
+                | "text/ecmascript"
+                | "text/jscript"
+                | "application/x-javascript"
+        );
+    let language = page.attribute(node, "language").unwrap_or_default();
+    classic
+        && (language.is_empty() || language.to_ascii_lowercase().starts_with("javascript"))
+        && page.attribute(node, "nomodule").is_none()
+        && page.attribute(node, "async").is_none()
+        && !(page.attribute(node, "defer").is_some() && page.attribute(node, "src").is_some())
+}
+
+impl QuickJs {
+    /// Run the parser-blocking scripts of a page that parses incrementally, each when the
+    /// parser reaches it, sending its `document.write` output to the parser.
+    fn run_parser_scripts(&mut self) -> Result<(), HtmlError> {
+        let mut shimmed = false;
+        loop {
+            let next = self.host.page.borrow_mut().next_parser_script();
+            let Some(node) = next else {
+                return Ok(());
+            };
+            let source = {
+                let page = self.host.page.borrow();
+                let import_map = page
+                    .attribute(node, "type")
+                    .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("importmap"));
+                if import_map {
+                    // Import maps reach the module loader only through the document script
+                    // pass: the remaining scripts run there, after parsing finishes.
+                    drop(page);
+                    while self.host.page.borrow_mut().next_parser_script().is_some() {}
+                    return Ok(());
+                }
+                if !parser_blocking(&*page, node) {
+                    continue;
+                }
+                match page.attribute(node, "src") {
+                    Some(src) => {
+                        let url = self.host.assets.resolve_href(&src);
+                        match self.host.assets.fetch(&url) {
+                            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                            // The document script pass reports the failure.
+                            Err(_) => continue,
+                        }
+                    }
+                    None => page.text_content(node),
+                }
+            };
+            if !shimmed {
+                self.evaluate_quietly(PARSER_WRITE_SHIM)?;
+                shimmed = true;
+            }
+            #[allow(clippy::cast_precision_loss)]
+            // Node ids stay far below 2^53.
+            let id = node.0 as f64;
+            let external = self.host.page.borrow().attribute(node, "src").is_some();
+            self.evaluate_quietly(&format!(
+                "__bmux.markRun({id}); __bmux.setCurrentScript({id}); __bmuxParserWrites.begin()"
+            ))?;
+            self.host.parser_ran.borrow_mut().insert(node);
+            let outcome = self
+                .platform
+                .evaluate(&source)
+                .map_err(|error| stopped(&error))?;
+            let ok = outcome.is_ok();
+            if let Err(message) = outcome {
+                if message.contains("out of memory") {
+                    // As the platform's own script turns do: the bound stops scripts.
+                    let reason = format!(
+                        "the page exceeded its {} byte script memory bound",
+                        self.host.limits.script_memory_bytes
+                    );
+                    self.host
+                        .log(ConsoleLevel::Error, format!("scripts stopped: {reason}"));
+                    return Err(script_stopped(&reason));
+                }
+                self.host.log(ConsoleLevel::Error, message);
+            }
+            let written = self.evaluate_quietly(&format!(
+                "__bmux.setCurrentScript(-1); __bmux.scriptDone({id}, {ok}, {external}); \
+                 __bmuxParserWrites.end()"
+            ))?;
+            if !written.is_empty() {
+                self.host.page.borrow_mut().parser_write(&written);
+            }
+        }
+    }
+
+    fn evaluate_quietly(&mut self, source: &str) -> Result<String, HtmlError> {
+        Ok(self
+            .platform
+            .evaluate(source)
+            .map_err(|error| stopped(&error))?
+            .unwrap_or_default())
+    }
+}
+
 impl ScriptEngine for QuickJs {
     fn run_document_scripts(&mut self) -> Result<Dirty, HtmlError> {
-        self.platform
-            .run_document_scripts()
-            .map_err(|error| stopped(&error))?;
+        self.run_parser_scripts()?;
+        self.host
+            .hide_parser_ran
+            .set(!self.host.parser_ran.borrow().is_empty());
+        let result = self.platform.run_document_scripts();
+        self.host.hide_parser_ran.set(false);
+        result.map_err(|error| stopped(&error))?;
         Ok(Dirty::LAYOUT)
     }
 

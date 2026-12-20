@@ -36,6 +36,13 @@ bmux_fonts  = { workspace = true, optional = true }
 bmux_raster = { workspace = true, optional = true, features = ["formats"] }
 resvg       = { workspace = true, optional = true }
 
+# native
+bmux_css         = { workspace = true, optional = true }
+bmux_dom         = { workspace = true, optional = true }
+bmux_html_parser = { workspace = true, optional = true }
+bmux_layout      = { workspace = true, optional = true, features = ["text"] }
+bmux_text        = { workspace = true, optional = true }
+
 # quickjs
 bmux_web_api = { workspace = true, optional = true, features = ["quickjs"] }
 
@@ -54,6 +61,11 @@ fail-on-warnings = [
     "bmux_raster?/fail-on-warnings",
     "bmux_fonts?/fail-on-warnings",
     "bmux_web_api?/fail-on-warnings",
+    "bmux_css?/fail-on-warnings",
+    "bmux_dom?/fail-on-warnings",
+    "bmux_html_parser?/fail-on-warnings",
+    "bmux_layout?/fail-on-warnings",
+    "bmux_text?/fail-on-warnings",
 ]
 
 # Html5ever, Stylo and Taffy through Blitz, measured in whole cells.
@@ -68,12 +80,18 @@ blitz = [
 # Dictionary segmentation for scripts without spaces (Thai and similar).
 complex-scripts = ["blitz", "blitz-dom/complex-scripts"]
 # Inline SVG and images (SVG, PNG, JPEG, GIF first frame, BMP) as raster islands.
-resvg = [
-    "blitz",
-    "blitz-dom/svg",
-    "dep:bmux_fonts",
+resvg = ["blitz", "blitz-dom/svg", "svg-raster"]
+# The resvg rasterizer for SVG islands, for any backend.
+svg-raster = ["dep:bmux_fonts", "dep:bmux_raster", "dep:resvg"]
+# The owned engine: bmux_html_parser, bmux_dom, bmux_css, bmux_text and
+# bmux_layout, laid out in CSS px and snapped to cells.
+native = [
+    "dep:bmux_css",
+    "dep:bmux_dom",
+    "dep:bmux_html_parser",
+    "dep:bmux_layout",
     "dep:bmux_raster",
-    "dep:resvg",
+    "dep:bmux_text",
 ]
 # Page scripts on QuickJS, bound to the seam traits (any backend).
 quickjs = ["dep:bmux_fonts", "dep:bmux_raster", "dep:bmux_web_api"]

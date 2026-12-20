@@ -1,16 +1,11 @@
-//! A `bmux_html::Dom` seam adapter over `bmux_dom::Dom`.
+//! The `Dom` seam over `bmux_dom::Dom`.
 //!
-//! bmux_html's native backend will depend on bmux_dom, so bmux_dom cannot depend on bmux_html
-//! (that would be a cycle). This adapter therefore lives with bmux_dom's tests, which may
-//! dev-depend on bmux_html, and is meant to be moved verbatim into bmux_html's `native`
-//! backend module (`packages/html/src/native/dom.rs`) when that backend is created: the
-//! backend owns a `NativeDom`, implements `StyleEngine` on top of it with `bmux_css`, and the
-//! facade's `NodeId(u64)` is `bmux_dom::NodeId::to_bits()`, so ids are never reused within a
-//! document (generations make a freed slot's next id differ).
+//! The facade's `NodeId(u64)` is `bmux_dom::NodeId::to_bits()`, so ids are never reused within
+//! a document (generations make a freed slot's next id differ).
 
+use crate::models::{ErrorKind, HtmlError, NodeId};
+use crate::seams::{Dom, HTML_NAMESPACE, NodeKind};
 use bmux_dom::{Dom as Arena, DomError, NodeData, NodeId as Id};
-use bmux_html::models::{ErrorKind, HtmlError, NodeId};
-use bmux_html::{Dom, HTML_NAMESPACE, NodeKind};
 
 /// The native engine's document behind the `bmux_html::Dom` seam.
 #[derive(Debug, Default)]
@@ -20,15 +15,8 @@ pub struct NativeDom {
 }
 
 impl NativeDom {
-    /// Parse `html` as the page.
-    #[must_use]
-    pub fn parse(html: &str) -> Self {
-        Self {
-            dom: Arena::parse_html(html.as_bytes(), bmux_html_parser::ParseOpts::default()),
-        }
-    }
-
-    fn id(&self, node: NodeId) -> Option<Id> {
+    /// The arena node a facade id names, if it is alive.
+    pub fn id(&self, node: NodeId) -> Option<Id> {
         Id::from_bits(node.0).filter(|&id| self.dom.is_alive(id))
     }
 
@@ -38,7 +26,7 @@ impl NativeDom {
     }
 }
 
-const fn ext(id: Id) -> NodeId {
+pub const fn ext(id: Id) -> NodeId {
     NodeId(id.to_bits())
 }
 
@@ -137,10 +125,9 @@ impl Dom for NativeDom {
 
     fn create_element_ns(&mut self, namespace: &str, tag: &str) -> NodeId {
         let document = self.dom.document();
-        match self.dom.create_element_ns(document, Some(namespace), tag) {
-            Ok(id) => ext(id),
-            Err(_) => self.create_element(tag),
-        }
+        self.dom
+            .create_element_ns(document, Some(namespace), tag)
+            .map_or_else(|_| self.create_element(tag), ext)
     }
 
     fn create_text(&mut self, text: &str) -> NodeId {
@@ -208,10 +195,12 @@ impl Dom for NativeDom {
         self.dom.node(id).is_element().then(|| {
             self.dom
                 .namespace_uri(id)
-                .unwrap_or(if self.dom.is_html_namespace(id) {
-                    HTML_NAMESPACE
-                } else {
-                    ""
+                .unwrap_or_else(|| {
+                    if self.dom.is_html_namespace(id) {
+                        HTML_NAMESPACE
+                    } else {
+                        ""
+                    }
                 })
                 .to_string()
         })
