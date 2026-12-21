@@ -403,6 +403,18 @@ impl Runtime {
             }
             return Ok(r);
         }
+        // A typed array whose length can still change (IsTypedArrayFixedLength false: length
+        // tracking, or over a resizable non-shared buffer) stays extensible.
+        if let ObjectKind::TypedArray(t) = &self.heap.obj(g).kind {
+            let fixed = t.length.is_some()
+                && match &self.heap.obj(t.buffer).kind {
+                    ObjectKind::ArrayBuffer(b) => b.max_len.is_none() || b.shared,
+                    _ => true,
+                };
+            if !fixed {
+                return Ok(false);
+            }
+        }
         let o = self.heap.obj_mut(g);
         o.set_extensible(false);
         Ok(true)
@@ -682,6 +694,14 @@ impl Runtime {
                 if f64::from(new_len) != num {
                     return self.range_error("invalid array length");
                 }
+                // The coercions may have changed the length or made it read-only.
+                let (length, length_writable) = match &self.heap.obj(g).kind {
+                    ObjectKind::Array {
+                        length,
+                        length_writable,
+                    } => (*length, *length_writable),
+                    _ => (length, length_writable),
+                };
                 let current = PropDesc::data(
                     Value::from(length),
                     if length_writable { WRITABLE } else { 0 },
