@@ -202,7 +202,7 @@ built-ins/JSON                                   145 / 145     100.0%
 built-ins/Map                                    174 / 174     100.0%
 built-ins/Math                                   327 / 327     100.0%
 built-ins/NativeErrors                            94 / 94      100.0%
-built-ins/Number                                 339 / 340      99.7%
+built-ins/Number                                 340 / 340     100.0%
 built-ins/Object                                3415 / 3415    100.0%
 built-ins/Promise                                647 / 647     100.0%
 built-ins/Proxy                                  310 / 310     100.0%
@@ -210,7 +210,7 @@ built-ins/Reflect                                153 / 153     100.0%
 built-ins/RegExp                                1807 / 1897     95.3%
 built-ins/Set                                    384 / 384     100.0%
 built-ins/SharedArrayBuffer                      105 / 105     100.0%
-built-ins/String                                1237 / 1238     99.9%
+built-ins/String                                1238 / 1238    100.0%
 built-ins/Symbol                                  92 / 92      100.0%
 built-ins/TypedArray                            1445 / 1445    100.0%
 built-ins/TypedArrayConstructors                 736 / 736     100.0%
@@ -283,7 +283,7 @@ language/statementList                            20 / 20      100.0%
 language/statements                             3737 / 3737    100.0%
 language/types                                   113 / 113     100.0%
 language/white-space                              48 / 48      100.0%
-TOTAL                                          29548 / 29721    99.4%
+TOTAL                                          29550 / 29721    99.4%
 ```
 
 Known gaps (failing categories):
@@ -305,11 +305,9 @@ Known gaps (failing categories):
   handled as UTF-8, so lone surrogates become U+FFFD; this needs UTF-16 sources in the
   scanner).
 - `arguments.callee.caller` (the legacy `caller` extension is not implemented;
-  `Function.prototype.caller` throws as the spec's restricted property does), a strict
+  `Function.prototype.caller` throws as the spec's restricted property does), and a strict
   assignment to an undeclared global whose right-hand side creates it (the reference is
-  resolved when the value is stored, as in V8 and SpiderMonkey), and two spec revisions newer
-  than the implementation (`Number.prototype.toPrecision` exponent forms, and a regexp in
-  `String.prototype.split`'s test that references a named group the RegExp parser rejects).
+  resolved when the value is stored, as in V8 and SpiderMonkey).
 - Symbols are never freed (`Symbol()` in a loop grows the atom table), and freed atoms and
   shapes keep a small tombstone because ids are never reused.
 
