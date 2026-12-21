@@ -47,6 +47,12 @@ content) comes from the `PaintSource` trait; `bmux_html`'s native backend implem
   common with it) are left out, so a scrolled container costs what it shows; focus targets,
   anchors and links still cover the whole document. `cells::node_rects` gives the cells a
   node paints (node rectangles and hit tests).
+  `cells::CellPainter` keeps each item's projection as replayable ops (cells, runs, rules,
+  link and focus geometry, with clips applied on replay) and shifts them by whole cells
+  while its layer scrolls, so a scroll step projects only newly exposed items (or items
+  touching the canvas's top or left edge, where projection clamps, or depending on another
+  layer). `cells::project_all` projects the whole document, hidden items included, for
+  whole-document queries.
 * **Pixel raster** (`raster::rasterize`, feature `raster`): draws the list into a
   `bmux_raster` `Pixmap` with the shared anti-aliased path rasterizer: backgrounds (rounded
   corners), solid / double / dashed / dotted borders, `bmux_fonts` glyphs of the bundled

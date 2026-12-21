@@ -68,6 +68,8 @@ struct Laid {
     tree: FragmentTree,
     /// The display list painted from `tree`.
     list: bmux_paint::DisplayList,
+    /// The cell projection of `list`, kept across scroll-only repaints.
+    painter: bmux_paint::cells::CellPainter,
     /// The document's extent in cells (columns, rows), which scrolling does not change.
     extent: (u32, u32),
     /// The focused element the list was painted with.
@@ -80,6 +82,7 @@ struct Laid {
 /// What a relayout keeps from the latest layout when only scroll offsets changed.
 struct Kept {
     list: bmux_paint::DisplayList,
+    painter: bmux_paint::cells::CellPainter,
     extent: (u32, u32),
 }
 
@@ -90,6 +93,10 @@ struct Facts {
     order: Arc<BTreeMap<u64, usize>>,
     title: Option<String>,
 }
+
+/// A focus order: DOM version, focus targets (node, tab index) as painted, and their
+/// sorted order.
+type FocusOrder = (u64, Vec<(NodeId, i32)>, Vec<usize>);
 
 /// A document in the native backend.
 pub struct NativePage {
@@ -128,6 +135,9 @@ pub struct NativePage {
     scrolled: Vec<NodeId>,
     /// The flat-tree order and title of the document at a DOM version.
     facts: Option<Facts>,
+    /// The latest focus order: DOM version, focus targets (node, tab index) as painted, and
+    /// their sorted order.
+    focus_order: Option<FocusOrder>,
 }
 
 impl std::fmt::Debug for NativePage {
@@ -182,6 +192,7 @@ impl NativePage {
             scroll_dirty: false,
             scrolled: Vec::new(),
             facts: None,
+            focus_order: None,
         };
         if !scripting {
             page.finish_parsing();
@@ -604,6 +615,7 @@ impl NativePage {
                 tree.set_scroll(&shown);
                 let kept = (previous.focused == focused).then_some(Kept {
                     list: previous.list,
+                    painter: previous.painter,
                     extent: previous.extent,
                 });
                 (tree, kept)
@@ -674,12 +686,39 @@ impl NativePage {
         // Sequential focus order (HTML 6.6.3): positive `tabindex` ascending, then
         // `tabindex` 0 in shadow-including flat-tree order (slotted content where its
         // slot is), then negative (click-focusable only), never by geometry.
-        snapshot.focusables.sort_by_key(|focusable| {
-            (
-                crate::models::tab_order_class(focusable.tab_index),
-                order.get(&focusable.node.0).copied().unwrap_or(usize::MAX),
-            )
-        });
+        // Scroll steps paint the same focus targets in the same order: reuse the order.
+        let version = self.version();
+        let key: Vec<(NodeId, i32)> = snapshot
+            .focusables
+            .iter()
+            .map(|focusable| (focusable.node, focusable.tab_index))
+            .collect();
+        let permutation = match &self.focus_order {
+            Some((at, cached, permutation)) if *at == version && *cached == key => {
+                permutation.clone()
+            }
+            _ => {
+                let mut permutation: Vec<usize> = (0..key.len()).collect();
+                permutation.sort_by_cached_key(|&index| {
+                    let (node, tab_index) = key[index];
+                    (
+                        crate::models::tab_order_class(tab_index),
+                        order.get(&node.0).copied().unwrap_or(usize::MAX),
+                    )
+                });
+                self.focus_order = Some((version, key, permutation.clone()));
+                permutation
+            }
+        };
+        let mut unsorted: Vec<Option<crate::models::Focusable>> =
+            std::mem::take(&mut snapshot.focusables)
+                .into_iter()
+                .map(Some)
+                .collect();
+        snapshot.focusables = permutation
+            .into_iter()
+            .filter_map(|index| unsorted.get_mut(index).and_then(Option::take))
+            .collect();
         index_bands(snapshot, DEFAULT_BAND_ROWS);
     }
 
@@ -715,7 +754,7 @@ impl NativePage {
         let laid_key = self.layout_key(viewport);
         let focused = self.native.dom.focused_element(self.native.dom.document());
         let (tree, kept) = self.place_tree(viewport, cell, focused)?;
-        let (list, extent) = kept.map_or_else(
+        let (list, mut painter, extent) = kept.map_or_else(
             || {
                 let list = bmux_paint::build(
                     &tree,
@@ -726,11 +765,11 @@ impl NativePage {
                         images: &self.images,
                     },
                 );
-                (list, None)
+                (list, bmux_paint::cells::CellPainter::new(), None)
             },
-            |kept| (kept.list, Some(kept.extent)),
+            |kept| (kept.list, kept.painter, Some(kept.extent)),
         );
-        let mut snapshot = bmux_paint::cells::project(&list, &tree, cell).snapshot;
+        let mut snapshot = painter.paint(&list, &tree, cell).snapshot;
         // The root scroller's scrollable overflow: what scroll containers clip does not
         // extend the document, so scrolling them does not change it.
         let (cols, rows) = extent.unwrap_or_else(|| document_extent(&tree, &snapshot, cell));
@@ -748,6 +787,7 @@ impl NativePage {
         self.laid = Some(Laid {
             tree,
             list,
+            painter,
             extent: (cols, rows),
             focused,
             islands,

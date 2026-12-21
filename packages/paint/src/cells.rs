@@ -119,13 +119,17 @@ fn placements(tree: &FragmentTree, cell: CellSize) -> Vec<Placement> {
 }
 
 /// Project `list` (built from `tree`) onto cells of `cell` CSS px, with `tree`'s layers
-/// where its scroll offsets put them.
+/// where its scroll offsets put them. [`CellPainter`] does the same, reusing what it
+/// projected before.
 #[must_use]
 pub fn project(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
     let mut projector = Projector::new(list, tree, cell);
+    let mut ops = Vec::new();
     for index in projector.selection() {
         if let Some(item) = list.items.get(index as usize) {
-            projector.item(item);
+            ops.clear();
+            projector.record(item, &mut ops);
+            projector.apply_all(&ops, item.clip());
         }
     }
     projector.finish();
@@ -144,8 +148,11 @@ pub fn project(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Proje
 pub fn project_all(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
     let mut projector = Projector::new(list, tree, cell);
     projector.cull = false;
+    let mut ops = Vec::new();
     for item in &list.items {
-        projector.item(item);
+        ops.clear();
+        projector.record(item, &mut ops);
+        projector.apply_all(&ops, item.clip());
     }
     projector.finish();
     Projected {
@@ -162,12 +169,302 @@ pub fn node_rects(
     cell: CellSize,
     node: NodeId,
 ) -> Vec<CellRect> {
-    let mut projector = Projector::new(list, tree, cell);
-    projector.rects = Some(Vec::new());
+    let projector = Projector::new(list, tree, cell);
+    let mut rects = Vec::new();
+    let mut ops = Vec::new();
     for item in list.items.iter().filter(|item| item.node() == node) {
-        projector.item(item);
+        ops.clear();
+        projector.record(item, &mut ops);
+        rects.extend(ops.iter().filter_map(|op| match op {
+            Op::NodeRect(rect) => Some(*rect),
+            _ => None,
+        }));
     }
-    projector.rects.unwrap_or_default()
+    rects
+}
+
+/// A projected item's cached ops, and the placement they were recorded at.
+#[derive(Debug, Clone)]
+struct Entry {
+    col: i32,
+    row: i32,
+    residual: Point,
+    /// Whether the ops may be shifted to another whole-cell placement.
+    movable: bool,
+    ops: Vec<Op>,
+    /// The paint that last used them.
+    used: u32,
+}
+
+/// A cell projection that keeps what it projected.
+///
+/// Each item's projection (its cells, text
+/// runs, rules, link and focus geometry) is recorded once and replayed, shifted by whole
+/// cells, while its layer scrolls. Only items newly exposed (or moved by a fraction of a
+/// cell, or touching the canvas's top or left edge, where projection clamps) are projected
+/// again, so a scroll step costs what it shows and not what it projects.
+///
+/// A painter belongs to one display list and cell size: [`Self::paint`] starts over when
+/// either changes, and [`Self::invalidate`] drops the items a relayout changed.
+#[derive(Debug, Clone, Default)]
+pub struct CellPainter {
+    entries: Vec<Option<Entry>>,
+    cell: Option<CellSize>,
+    generation: u32,
+    live: usize,
+}
+
+/// Cached items kept regardless of use.
+const KEEP: usize = 8192;
+
+impl CellPainter {
+    /// An empty painter.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forget everything projected.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.live = 0;
+    }
+
+    /// Forget the projections of the items `items` (indices into the display list).
+    pub fn invalidate(&mut self, items: impl IntoIterator<Item = u32>) {
+        for item in items {
+            if let Some(slot) = self.entries.get_mut(item as usize)
+                && slot.take().is_some()
+            {
+                self.live -= 1;
+            }
+        }
+    }
+
+    /// How many items have a cached projection.
+    #[must_use]
+    pub const fn cached(&self) -> usize {
+        self.live
+    }
+
+    /// Project `list` (built from `tree`) as [`project`] does.
+    pub fn paint(&mut self, list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
+        if self.cell != Some(cell) || self.entries.len() != list.items.len() {
+            self.entries = vec![None; list.items.len()];
+            self.cell = Some(cell);
+            self.live = 0;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let mut projector = Projector::new(list, tree, cell);
+        let selection = projector.selection();
+        let mut scratch = Vec::new();
+        for &index in &selection {
+            let Some(item) = list.items.get(index as usize) else {
+                continue;
+            };
+            let placement = projector.placement(item.layer());
+            let movable = projector.movable(item);
+            let slot = &mut self.entries[index as usize];
+            match slot {
+                Some(entry) if entry.movable && movable && entry.residual == placement.residual => {
+                    entry.used = generation;
+                    let (dc, dr) = (placement.col - entry.col, placement.row - entry.row);
+                    if (dc, dr) == (0, 0) {
+                        projector.apply_all(&entry.ops, item.clip());
+                    } else {
+                        scratch.clear();
+                        scratch.extend(entry.ops.iter().map(|op| op.shifted(dc, dr)));
+                        projector.apply_all(&scratch, item.clip());
+                    }
+                }
+                _ => {
+                    let mut ops = Vec::new();
+                    projector.record(item, &mut ops);
+                    projector.apply_all(&ops, item.clip());
+                    if slot.is_none() {
+                        self.live += 1;
+                    }
+                    *slot = Some(Entry {
+                        col: placement.col,
+                        row: placement.row,
+                        residual: placement.residual,
+                        movable,
+                        ops,
+                        used: generation,
+                    });
+                }
+            }
+        }
+        projector.finish();
+        if self.live > KEEP.max(4 * selection.len()) {
+            self.evict(generation);
+        }
+        Projected {
+            snapshot: projector.snapshot,
+        }
+    }
+
+    /// Drop the projections the latest paints did not use.
+    fn evict(&mut self, generation: u32) {
+        for slot in &mut self.entries {
+            if slot
+                .as_ref()
+                .is_some_and(|entry| generation.wrapping_sub(entry.used) > 4)
+            {
+                *slot = None;
+                self.live -= 1;
+            }
+        }
+    }
+}
+
+/// One step of an item's projection, in document cells. Clips are applied when the op is
+/// (so a cached op stays valid while its clip moves); text runs, islands and rules carry
+/// no clip and list (not snapshot) links until then.
+#[derive(Debug, Clone)]
+enum Op {
+    /// A node rectangle (hit tests, node rectangles).
+    NodeRect(CellRect),
+    /// A fragment target (the first one per node counts).
+    Anchor {
+        node: NodeId,
+        name: String,
+        rect: CellRect,
+    },
+    /// An element's focus target.
+    Focus(Focusable),
+    /// A table whose frame joins its cell grid.
+    Table {
+        node: NodeId,
+        rect: CellRect,
+        borders: Borders,
+    },
+    /// A table one of whose cells drew grid lines.
+    Gridded(NodeId),
+    /// A painted box.
+    Box {
+        node: NodeId,
+        rect: CellRect,
+        style: ComputedStyle,
+    },
+    /// A rule.
+    Rule(Rule),
+    /// Painted link geometry, and for text a focus target for the link.
+    LinkRect {
+        link: u32,
+        rect: CellRect,
+        focus: bool,
+    },
+    /// A text run, and the block that ellipsizes it with that block's padding box.
+    Run {
+        run: TextRun,
+        link: Option<u32>,
+        ellipsis: Option<(NodeId, CellRect)>,
+    },
+    /// A raster island.
+    Island {
+        island: RasterIsland,
+        link: Option<u32>,
+    },
+}
+
+fn shift(value: u32, by: i32) -> u32 {
+    u32::try_from((i64::from(value) + i64::from(by)).max(0)).unwrap_or(u32::MAX)
+}
+
+fn shift_rect(rect: CellRect, dc: i32, dr: i32) -> CellRect {
+    CellRect::new(
+        shift(rect.col, dc),
+        shift(rect.row, dr),
+        rect.width,
+        rect.height,
+    )
+}
+
+fn shift_point(point: CellPoint, dc: i32, dr: i32) -> CellPoint {
+    CellPoint::new(shift(point.col, dc), shift(point.row, dr))
+}
+
+impl Op {
+    /// The op moved by `dc` columns and `dr` rows.
+    fn shifted(&self, dc: i32, dr: i32) -> Self {
+        let mut op = self.clone();
+        match &mut op {
+            Self::NodeRect(rect)
+            | Self::Anchor { rect, .. }
+            | Self::Table { rect, .. }
+            | Self::Box { rect, .. }
+            | Self::LinkRect { rect, .. } => *rect = shift_rect(*rect, dc, dr),
+            Self::Focus(focus) => focus.rect = shift_rect(focus.rect, dc, dr),
+            Self::Gridded(_) => {}
+            Self::Rule(rule) => rule.start = shift_point(rule.start, dc, dr),
+            Self::Run { run, ellipsis, .. } => {
+                run.origin = shift_point(run.origin, dc, dr);
+                if let Some((_, padding)) = ellipsis {
+                    *padding = shift_rect(*padding, dc, dr);
+                }
+            }
+            Self::Island { island, .. } => island.rect = shift_rect(island.rect, dc, dr),
+        }
+        op
+    }
+}
+
+/// A cell's border edges as rules (clipless), and whether it has any: the cell grid joins
+/// where rules touch, and cells drop the border they share with a previous neighbour.
+fn rules_of(rect: CellRect, borders: &Borders, widths: [f32; 4], out: &mut Vec<Rule>) -> bool {
+    if rect.is_empty() {
+        return false;
+    }
+    let [top, right, bottom, left] = widths;
+    let mut drew = false;
+    for (axis, col, row, length, edge, width) in [
+        (
+            RuleAxis::Horizontal,
+            rect.col,
+            rect.row,
+            rect.width,
+            borders.top,
+            top,
+        ),
+        (
+            RuleAxis::Horizontal,
+            rect.col,
+            rect.bottom() - 1,
+            rect.width,
+            borders.bottom,
+            bottom,
+        ),
+        (
+            RuleAxis::Vertical,
+            rect.col,
+            rect.row,
+            rect.height,
+            borders.left,
+            left,
+        ),
+        (
+            RuleAxis::Vertical,
+            rect.right() - 1,
+            rect.row,
+            rect.height,
+            borders.right,
+            right,
+        ),
+    ] {
+        if edge.is_visible() && width > 0.0 {
+            drew = true;
+            out.push(Rule {
+                axis,
+                start: CellPoint::new(col, row),
+                length,
+                edge,
+                clip: None,
+            });
+        }
+    }
+    drew
 }
 
 struct Projector<'a> {
@@ -180,8 +477,6 @@ struct Projector<'a> {
     link_map: Vec<Option<u32>>,
     cell: CellSize,
     snapshot: LayoutSnapshot,
-    /// Node rectangles, when collected.
-    rects: Option<Vec<CellRect>>,
     /// Whether painted items their clips hide entirely are left out.
     cull: bool,
     anchored: BTreeSet<NodeId>,
@@ -210,7 +505,6 @@ impl<'a> Projector<'a> {
             link_map: vec![None; list.links.len()],
             cell,
             snapshot: LayoutSnapshot::default(),
-            rects: None,
             cull: true,
             anchored: BTreeSet::new(),
             focus_nodes: BTreeSet::new(),
@@ -254,14 +548,149 @@ impl<'a> Projector<'a> {
         self.cull && hidden(rows, clip)
     }
 
-    fn item(&mut self, item: &DisplayItem) {
+    /// Whether an item's projection here may be shifted by whole cells to wherever its
+    /// layer moves: it depends on no other layer, and it lies clear of the canvas's top and
+    /// left edges (where projection clamps and drops cells).
+    fn movable(&self, item: &DisplayItem) -> bool {
+        let clear = |snapped: Snapped| snapped.col >= 1 && snapped.row >= 1;
         match item {
-            DisplayItem::Box(item) => self.element(item),
-            DisplayItem::Text(item) => self.text(item),
-            DisplayItem::Control(item) => self.control(item),
-            DisplayItem::Island(item) => self.island(item),
+            DisplayItem::Box(item) => {
+                item.legend.is_none_or(|legend| {
+                    self.tree
+                        .get(legend)
+                        .is_some_and(|flat| flat.layer == item.layer)
+                }) && clear(self.snapped(item.layer, item.rect))
+            }
+            DisplayItem::Text(item) => {
+                let same_parent = self
+                    .tree
+                    .get(item.fragment)
+                    .and_then(|flat| flat.parent)
+                    .and_then(|parent| self.tree.get(parent))
+                    .is_none_or(|parent| parent.layer == item.layer);
+                item.context_layer == item.layer
+                    && same_parent
+                    && clear(self.snapped(item.layer, item.rect))
+                    && self.text_row(item) >= 1
+            }
+            DisplayItem::Control(ControlItem { layer, rect, .. })
+            | DisplayItem::Island(IslandItem { layer, rect, .. }) => {
+                clear(self.snapped(*layer, *rect))
+            }
+            DisplayItem::Outline(_) => true,
+        }
+    }
+
+    /// Record an item's projection at the current placements.
+    fn record(&self, item: &DisplayItem, ops: &mut Vec<Op>) {
+        match item {
+            DisplayItem::Box(item) => self.element(item, ops),
+            DisplayItem::Text(item) => self.text(item, ops),
+            DisplayItem::Control(item) => self.control(item, ops),
+            DisplayItem::Island(item) => self.island(item, ops),
             // The host draws focus itself; authored outlines take no cells.
             DisplayItem::Outline(_) => {}
+        }
+    }
+
+    /// Apply an item's projection with the item's clip.
+    fn apply_all(&mut self, ops: &[Op], clip: Option<u32>) {
+        let clip = self.clip(clip);
+        for op in ops {
+            self.apply(op, clip);
+        }
+    }
+
+    fn apply(&mut self, op: &Op, clip: Option<CellRect>) {
+        match op {
+            Op::NodeRect(_) => {}
+            Op::Anchor { node, name, rect } => {
+                if self.anchored.insert(*node) {
+                    self.snapshot.anchors.push(Anchor {
+                        name: name.clone(),
+                        node: *node,
+                        rect: *rect,
+                    });
+                }
+            }
+            Op::Focus(focus) => {
+                self.focus_nodes.insert(focus.node);
+                self.snapshot.focusables.push(focus.clone());
+            }
+            Op::Table {
+                node,
+                rect,
+                borders,
+            } => self.tables.push((*node, *rect, clip, *borders)),
+            Op::Gridded(table) => {
+                self.gridded.insert(*table);
+            }
+            Op::Box { node, rect, style } => {
+                if !self.hides(rect.rows(), clip) {
+                    self.snapshot.boxes.push(LayoutBox {
+                        node: *node,
+                        rect: *rect,
+                        style: *style,
+                        clip,
+                    });
+                }
+            }
+            Op::Rule(rule) => self.push_rule(rule, clip),
+            Op::LinkRect { link, rect, focus } => {
+                if let Some(link) = self.link(Some(*link))
+                    && let Some(region) = self.snapshot.links.get_mut(link as usize)
+                {
+                    push_clipped(&mut region.rects, *rect, clip);
+                    let node = region.node;
+                    if *focus && self.focus_nodes.insert(node) {
+                        self.snapshot.focusables.push(Focusable {
+                            node,
+                            rect: *rect,
+                            role: FocusRole::Link,
+                            tab_index: 0,
+                        });
+                    }
+                }
+            }
+            Op::Run {
+                run,
+                link,
+                ellipsis,
+            } => {
+                let row = run.origin.row;
+                if self.hides(row..row + 1, clip) {
+                    return;
+                }
+                let mut run = run.clone();
+                run.link = self.link(*link);
+                run.clip = clip;
+                let index = self.snapshot.runs.len();
+                self.snapshot.runs.push(run);
+                if let Some((context, padding)) = ellipsis {
+                    let clip = clip.map_or(*padding, |clip| clip.intersection(padding));
+                    self.ellipsized
+                        .entry(*context)
+                        .or_insert_with(|| (clip, Vec::new()))
+                        .1
+                        .push(index);
+                }
+            }
+            Op::Island { island, link } => {
+                let link = self.link(*link);
+                if !self.hides(island.rect.rows(), clip) {
+                    let mut island = island.clone();
+                    island.link = link;
+                    island.clip = clip;
+                    self.snapshot.islands.push(island);
+                }
+            }
+        }
+    }
+
+    fn push_rule(&mut self, rule: &Rule, clip: Option<CellRect>) {
+        let rule = Rule { clip, ..*rule };
+        if !self.hides(rule_rows(&rule), clip) {
+            self.snapshot.rules.push(rule);
         }
     }
 
@@ -337,60 +766,59 @@ impl<'a> Projector<'a> {
         rect.col_end() <= 0 || rect.row_end() <= 0
     }
 
-    fn element(&mut self, item: &BoxItem) {
+    fn element(&self, item: &BoxItem, ops: &mut Vec<Op>) {
         // Boxes entirely off the canvas (left of or above it) are not painted.
         let snapped = self.snapped(item.layer, item.rect);
         if Self::off_canvas(snapped) {
             return;
         }
         let rect = to_cells(snapped);
-        let clip = self.clip(item.clip);
         let node = item.node;
         let real = !item.generated;
         let hidden = !item.visible;
         if real {
-            if let Some(rects) = self.rects.as_mut() {
-                rects.push(rect);
-            }
-            if let Some(name) = &item.anchor
-                && self.anchored.insert(node)
-            {
-                self.snapshot.anchors.push(Anchor {
-                    name: name.clone(),
+            ops.push(Op::NodeRect(rect));
+            if let Some(name) = &item.anchor {
+                ops.push(Op::Anchor {
                     node,
+                    name: name.clone(),
                     rect,
                 });
             }
             if let Some((role, tab_index)) = item.focus {
-                self.focus_nodes.insert(node);
-                self.snapshot.focusables.push(Focusable {
+                ops.push(Op::Focus(Focusable {
                     node,
                     rect,
                     role,
                     tab_index,
-                });
+                }));
             }
         }
         let computed = item.style;
         match item.role {
             BoxRole::Table { borders } if real && !hidden => {
-                self.tables.push((node, rect, clip, borders));
+                ops.push(Op::Table {
+                    node,
+                    rect,
+                    borders,
+                });
             }
             BoxRole::TableCell { table } => {
-                let drew = self.cell_rules(rect, &computed.borders, item.border_widths, clip);
+                let mut rules = Vec::new();
+                let drew = rules_of(rect, &computed.borders, item.border_widths, &mut rules);
+                ops.extend(rules.into_iter().map(Op::Rule));
                 if drew && let Some(table) = table {
-                    self.gridded.insert(table);
+                    ops.push(Op::Gridded(table));
                 }
                 if computed.background.is_some() && !hidden {
-                    self.push_box(
+                    ops.push(Op::Box {
                         node,
                         rect,
-                        ComputedStyle {
+                        style: ComputedStyle {
                             borders: Borders::default(),
                             ..computed
                         },
-                        clip,
-                    );
+                    });
                 }
                 return;
             }
@@ -419,102 +847,25 @@ impl<'a> Projector<'a> {
             .and_then(|heavy| bar_line(rect, &computed, heavy))
             .or_else(|| self.thin_bar(item.layer, item.rect, &computed, rect));
         if let Some((line_rect, borders)) = bar {
-            let line = ComputedStyle {
-                background: None,
-                borders,
-                ..computed
-            };
-            self.push_box(node, line_rect, line, clip);
+            ops.push(Op::Box {
+                node,
+                rect: line_rect,
+                style: ComputedStyle {
+                    background: None,
+                    borders,
+                    ..computed
+                },
+            });
         } else if computed.background.is_some() || computed.borders.any_visible() {
             let rect = self.legend_row(item, rect).map_or(rect, |row| {
                 CellRect::new(rect.col, row, rect.width, rect.bottom() - row)
             });
-            self.push_box(node, rect, computed, clip);
+            ops.push(Op::Box {
+                node,
+                rect,
+                style: computed,
+            });
         }
-    }
-
-    fn push_box(
-        &mut self,
-        node: NodeId,
-        rect: CellRect,
-        style: ComputedStyle,
-        clip: Option<CellRect>,
-    ) {
-        if self.hides(rect.rows(), clip) {
-            return;
-        }
-        self.snapshot.boxes.push(LayoutBox {
-            node,
-            rect,
-            style,
-            clip,
-        });
-    }
-
-    /// A table cell's border as rules: the cell grid joins where rules touch, and cells drop
-    /// the border they share with a previous neighbour. Returns whether it drew any (shown
-    /// or not).
-    fn cell_rules(
-        &mut self,
-        rect: CellRect,
-        borders: &Borders,
-        widths: [f32; 4],
-        clip: Option<CellRect>,
-    ) -> bool {
-        if rect.is_empty() {
-            return false;
-        }
-        let [top, right, bottom, left] = widths;
-        let mut drew = false;
-        for (axis, col, row, length, edge, width) in [
-            (
-                RuleAxis::Horizontal,
-                rect.col,
-                rect.row,
-                rect.width,
-                borders.top,
-                top,
-            ),
-            (
-                RuleAxis::Horizontal,
-                rect.col,
-                rect.bottom() - 1,
-                rect.width,
-                borders.bottom,
-                bottom,
-            ),
-            (
-                RuleAxis::Vertical,
-                rect.col,
-                rect.row,
-                rect.height,
-                borders.left,
-                left,
-            ),
-            (
-                RuleAxis::Vertical,
-                rect.right() - 1,
-                rect.row,
-                rect.height,
-                borders.right,
-                right,
-            ),
-        ] {
-            if edge.is_visible() && width > 0.0 {
-                drew = true;
-                let rule = Rule {
-                    axis,
-                    start: CellPoint::new(col, row),
-                    length,
-                    edge,
-                    clip,
-                };
-                if !self.hides(rule_rows(&rule), clip) {
-                    self.snapshot.rules.push(rule);
-                }
-            }
-        }
-        drew
     }
 
     /// A borderless filled box thinner than half a cell (a divider, a progress bar) as a
@@ -580,13 +931,12 @@ impl<'a> Projector<'a> {
 
     #[allow(clippy::too_many_lines)]
     // Cluster iteration, skipping and run splitting share their state.
-    fn text(&mut self, item: &TextItem) {
+    fn text(&self, item: &TextItem, ops: &mut Vec<Op>) {
         let row = self.text_row(item);
         // Text above the canvas is not painted (off-screen positioned content).
         let Ok(row) = u32::try_from(row) else {
             return;
         };
-        let clip = self.clip(item.clip);
         let context = self.cells(item.context_layer, item.context_content);
         let (content_right, context_left) = (context.right(), context.col);
         let cw = self.cell.width;
@@ -645,11 +995,10 @@ impl<'a> Projector<'a> {
         if let Some(run) = pending.take() {
             runs.push(run);
         }
-        let link = if runs.is_empty() {
-            None
-        } else {
-            self.link(item.link)
-        };
+        let link = if item.marker { None } else { item.link };
+        let ellipsis = item
+            .ellipsis
+            .map(|padding| (item.context, self.cells(item.context_layer, padding)));
         for run in runs {
             let text_run = TextRun {
                 node: item.node,
@@ -664,71 +1013,51 @@ impl<'a> Projector<'a> {
                 },
                 style: item.style,
                 background: item.background,
-                link,
+                link: None,
                 kind: if item.marker {
                     TextRunKind::Marker
                 } else {
                     TextRunKind::Content
                 },
-                clip,
+                clip: None,
             };
-            let rect = text_run.rect();
-            let shown = !self.hides(row..row + 1, clip);
             if item.marker {
-                if shown {
-                    self.snapshot.runs.push(text_run);
-                }
+                ops.push(Op::Run {
+                    run: text_run,
+                    link: item.link,
+                    ellipsis: None,
+                });
                 continue;
             }
-            if let Some(link) = link
-                && let Some(region) = self.snapshot.links.get_mut(link as usize)
-            {
-                push_clipped(&mut region.rects, rect, clip);
-                let node = region.node;
-                if self.focus_nodes.insert(node) {
-                    self.snapshot.focusables.push(Focusable {
-                        node,
-                        rect,
-                        role: FocusRole::Link,
-                        tab_index: 0,
-                    });
-                }
+            let rect = text_run.rect();
+            if let Some(link) = link {
+                ops.push(Op::LinkRect {
+                    link,
+                    rect,
+                    focus: true,
+                });
             }
             for (node, name) in &item.anchors {
-                if self.anchored.insert(*node) {
-                    self.snapshot.anchors.push(Anchor {
-                        name: name.clone(),
-                        node: *node,
-                        rect,
-                    });
-                }
+                ops.push(Op::Anchor {
+                    node: *node,
+                    name: name.clone(),
+                    rect,
+                });
             }
-            if let Some(rects) = self.rects.as_mut() {
-                rects.push(rect);
-            }
-            if !shown {
-                continue;
-            }
-            let run_index = self.snapshot.runs.len();
-            self.snapshot.runs.push(text_run);
-            if let Some(padding) = item.ellipsis {
-                let padding = self.cells(item.context_layer, padding);
-                let clip = clip.map_or(padding, |clip| clip.intersection(&padding));
-                self.ellipsized
-                    .entry(item.context)
-                    .or_insert_with(|| (clip, Vec::new()))
-                    .1
-                    .push(run_index);
-            }
+            ops.push(Op::NodeRect(rect));
+            ops.push(Op::Run {
+                run: text_run,
+                link,
+                ellipsis,
+            });
         }
     }
 
     /// A form control's (or placeholder's) generated text, cut to its content box.
-    fn control(&mut self, item: &ControlItem) {
+    fn control(&self, item: &ControlItem, ops: &mut Vec<Op>) {
         if Self::off_canvas(self.snapped(item.layer, item.rect)) {
             return;
         }
-        let clip = self.clip(item.clip);
         let rect = self.cells(item.layer, item.rect);
         let (text, content) = match &item.text {
             ControlText::Blank => (
@@ -738,9 +1067,6 @@ impl<'a> Projector<'a> {
             ControlText::Range(fraction) => (slider(*fraction, rect.width), rect),
             ControlText::Text(text) => (text.clone(), rect),
         };
-        if self.hides(content.row..content.row + 1, clip) {
-            return;
-        }
         let style = if matches!(item.text, ControlText::Blank) {
             TextStyle::default()
         } else {
@@ -759,47 +1085,51 @@ impl<'a> Projector<'a> {
         if run.clusters.is_empty() {
             return;
         }
-        self.snapshot.runs.push(TextRun {
-            node: item.node,
-            context: item.node,
-            origin: CellPoint::new(run.col, content.row),
-            text: run.text,
-            clusters: run.clusters,
-            source: 0..0,
-            style,
-            background: None,
+        ops.push(Op::Run {
+            run: TextRun {
+                node: item.node,
+                context: item.node,
+                origin: CellPoint::new(run.col, content.row),
+                text: run.text,
+                clusters: run.clusters,
+                source: 0..0,
+                style,
+                background: None,
+                link: None,
+                kind: TextRunKind::Control,
+                clip: None,
+            },
             link: None,
-            kind: TextRunKind::Control,
-            clip,
+            ellipsis: None,
         });
     }
 
-    fn island(&mut self, item: &IslandItem) {
+    fn island(&self, item: &IslandItem, ops: &mut Vec<Op>) {
         if Self::off_canvas(self.snapped(item.layer, item.rect)) {
             return;
         }
         let rect = self.cells(item.layer, item.rect);
-        let clip = self.clip(item.clip);
-        let link = self.link(item.link);
-        if let Some(link) = link
-            && let Some(region) = self.snapshot.links.get_mut(link as usize)
-        {
-            push_clipped(&mut region.rects, rect, clip);
+        if let Some(link) = item.link {
+            ops.push(Op::LinkRect {
+                link,
+                rect,
+                focus: false,
+            });
         }
-        if self.hides(rect.rows(), clip) {
-            return;
-        }
-        self.snapshot.islands.push(RasterIsland {
-            id: item.island,
-            node: item.node,
-            rect,
-            kind: item.kind,
-            alt: item.alt.clone(),
-            caption: item.caption.clone(),
-            intrinsic: item.intrinsic,
-            source: item.source.clone(),
-            link,
-            clip,
+        ops.push(Op::Island {
+            island: RasterIsland {
+                id: item.island,
+                node: item.node,
+                rect,
+                kind: item.kind,
+                alt: item.alt.clone(),
+                caption: item.caption.clone(),
+                intrinsic: item.intrinsic,
+                source: item.source.clone(),
+                link: None,
+                clip: None,
+            },
+            link: item.link,
         });
     }
 
@@ -820,9 +1150,14 @@ impl<'a> Projector<'a> {
     fn finish(&mut self) {
         // A table's own border takes no space: it is drawn on the cell grid's outer edges,
         // where it joins the cells' lines, and only with a grid.
+        let mut rules = Vec::new();
         for (table, rect, clip, borders) in std::mem::take(&mut self.tables) {
             if self.gridded.contains(&table) || self.grid_drawn(table) {
-                self.cell_rules(rect, &borders, [1.0; 4], clip);
+                rules.clear();
+                rules_of(rect, &borders, [1.0; 4], &mut rules);
+                for rule in &rules {
+                    self.push_rule(rule, clip);
+                }
             }
         }
         for (_, (clip, runs)) in std::mem::take(&mut self.ellipsized) {
