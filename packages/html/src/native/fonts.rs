@@ -9,7 +9,9 @@
 //! leaked into `'static`: the set of faces pages ask for is small). Without system fonts the
 //! bundled diagram face measures everything.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use bmux_css::properties::ComputedValues;
@@ -18,7 +20,7 @@ use bmux_fonts::Face;
 use bmux_fonts::system::{Family, FontQuery, Style};
 use bmux_fonts::text::TextFace;
 use bmux_layout::text::{FontMetrics, TextMeasurer, TextSegment};
-use bmux_layout::text_engine::TextEngineMeasurer;
+use bmux_layout::text_engine::{ShapeCache, TextEngineMeasurer};
 
 /// Text faces parsed from the page fonts, by font data and index.
 fn text_faces() -> &'static Mutex<BTreeMap<(usize, u32), &'static TextFace<'static>>> {
@@ -51,8 +53,42 @@ const fn generic(family: GenericFamily) -> Family {
     }
 }
 
+/// A face's identity: its font data and index.
+type FaceKey = (usize, u32);
+
+/// What selects a style's face: font families, weight, stretch and style.
+type QueryKey = (String, u32, u32, u8);
+
+fn query_key(style: &ComputedValues) -> QueryKey {
+    let inherited = &style.inherited;
+    let mut families = String::new();
+    for family in inherited.font_family.0.iter() {
+        match family {
+            FontFamily::Named(name) => {
+                families.push('"');
+                families.push_str(name.as_ref());
+            }
+            FontFamily::Generic(family) => {
+                let _ = write!(families, "{family:?}");
+            }
+        }
+        families.push(',');
+    }
+    let slant = match inherited.font_style {
+        FontStyle::Normal => 0,
+        FontStyle::Italic => 1,
+        FontStyle::Oblique(_) => 2,
+    };
+    (
+        families,
+        inherited.font_weight.to_bits(),
+        inherited.font_stretch.to_bits(),
+        slant,
+    )
+}
+
 /// The face a style's text is set in.
-fn face_for(style: &ComputedValues) -> &'static TextFace<'static> {
+fn face_for(style: &ComputedValues) -> (FaceKey, &'static TextFace<'static>) {
     let inherited = &style.inherited;
     let families: Vec<Family> = inherited
         .font_family
@@ -81,25 +117,50 @@ fn face_for(style: &ComputedValues) -> &'static TextFace<'static> {
     );
     let mut faces = text_faces().lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(face) = faces.get(&key) {
-        return face;
+        return (key, face);
     }
     // Kept for the process: faces are few and parsed views borrow their data.
     let bytes: &'static [u8] = Box::leak(data.data.to_vec().into_boxed_slice());
     let Ok(face) = Face::parse(bytes, data.index) else {
-        return bundled();
+        return ((0, 0), bundled());
     };
     let face: &'static TextFace<'static> = Box::leak(Box::new(TextFace::new(face)));
     faces.insert(key, face);
-    face
+    drop(faces);
+    (key, face)
+}
+
+/// Words shaped with each face, shared by every page of the process (faces live as long).
+fn shaped_words() -> &'static Mutex<BTreeMap<FaceKey, ShapeCache>> {
+    static SHAPED: OnceLock<Mutex<BTreeMap<FaceKey, ShapeCache>>> = OnceLock::new();
+    SHAPED.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
 /// A text measurer that sets each style's text in its matched system font.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemFontMeasurer;
+///
+/// It remembers each style's face (a page keeps one across layouts); the words it shapes
+/// are kept for the process.
+#[derive(Debug, Default)]
+pub struct SystemFontMeasurer {
+    faces: RefCell<BTreeMap<QueryKey, (FaceKey, &'static TextFace<'static>)>>,
+}
 
 impl SystemFontMeasurer {
-    fn measurer(style: &ComputedValues) -> TextEngineMeasurer<'static> {
-        TextEngineMeasurer::new(face_for(style))
+    fn with<R>(&self, style: &ComputedValues, measure: impl FnOnce(&TextEngineMeasurer) -> R) -> R {
+        let query = query_key(style);
+        let found = self.faces.borrow().get(&query).copied();
+        let (key, face) = found.unwrap_or_else(|| {
+            let found = face_for(style);
+            self.faces.borrow_mut().insert(query, found);
+            found
+        });
+        let mut shaped = shaped_words()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let cache = shaped.entry(key).or_default();
+        let measured = measure(&TextEngineMeasurer::with_cache(face, cache));
+        drop(shaped);
+        measured
     }
 }
 
@@ -107,7 +168,7 @@ impl TextMeasurer for SystemFontMeasurer {
     fn metrics(&self, style: &ComputedValues) -> FontMetrics {
         // Browsers round the ascent, descent and line gap to whole pixels before adding
         // them up for `line-height: normal`.
-        let mut metrics = Self::measurer(style).metrics(style);
+        let mut metrics = self.with(style, |measurer| measurer.metrics(style));
         metrics.ascent = metrics.ascent.round();
         metrics.descent = metrics.descent.round();
         metrics.line_gap = metrics.line_gap.round();
@@ -115,11 +176,11 @@ impl TextMeasurer for SystemFontMeasurer {
     }
 
     fn segments(&self, text: &str, style: &ComputedValues, out: &mut Vec<TextSegment>) {
-        Self::measurer(style).segments(text, style, out);
+        self.with(style, |measurer| measurer.segments(text, style, out));
     }
 
     fn clusters(&self, text: &str, style: &ComputedValues, out: &mut Vec<(usize, f32)>) {
-        Self::measurer(style).clusters(text, style, out);
+        self.with(style, |measurer| measurer.clusters(text, style, out));
     }
 
     fn bidi_levels(&self, text: &str, rtl: bool) -> Option<Vec<u8>> {
@@ -127,6 +188,6 @@ impl TextMeasurer for SystemFontMeasurer {
     }
 
     fn width(&self, text: &str, style: &ComputedValues) -> f32 {
-        Self::measurer(style).width(text, style)
+        self.with(style, |measurer| measurer.width(text, style))
     }
 }

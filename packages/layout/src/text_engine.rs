@@ -3,6 +3,15 @@
 //! It provides UAX #14 line breaking with the CSS `line-break` / `word-break` / `hyphens`
 //! tailorings, UAX #9 bidi levels (used to reorder line content visually), and advances from
 //! a `bmux_text` [`ShapingFont`] through its shaper.
+//!
+//! Shaping is the expensive part of measuring text with a real font, and pages repeat the
+//! same words over and over (and lay them out again on every change), so a [`ShapeCache`]
+//! can keep shaped words across layouts: text is shaped word by word (each word with the
+//! spaces after it), as browsers' word shape caches do.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bmux_css::properties::ComputedValues;
 use bmux_css::properties::keywords::{Hyphens as CssHyphens, LineBreak as CssLineBreak, WordBreak};
@@ -16,9 +25,75 @@ use bmux_text::shape::{ShapeRequest, shape};
 
 use crate::text::{BreakAfter, FontMetrics, TextMeasurer, TextSegment};
 
+/// Words longer than this (in bytes) are shaped without the cache.
+const CACHED_WORD_BYTES: usize = 64;
+
+/// Words a cache keeps before it starts over.
+const CACHED_WORDS: usize = 32 * 1024;
+
+/// `(cluster end, advance)` per grapheme cluster of a shaped word.
+type Clusters = Arc<[(usize, f32)]>;
+
+/// Shaped words for one font face, kept across layouts.
+///
+/// The cache belongs to one face: hand it only to measurers of the face it was filled with.
+#[derive(Debug, Default)]
+pub struct ShapeCache {
+    /// `(cluster end, advance)` per grapheme cluster, by font size (bits) and word.
+    words: RefCell<BTreeMap<u32, BTreeMap<Box<str>, Clusters>>>,
+    /// Number of cached words over all sizes.
+    count: std::cell::Cell<usize>,
+}
+
+impl ShapeCache {
+    /// An empty cache.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of cached words.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.count.get()
+    }
+
+    /// Whether the cache is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.count.get() == 0
+    }
+
+    /// Drops every cached word.
+    pub fn clear(&self) {
+        self.words.borrow_mut().clear();
+        self.count.set(0);
+    }
+
+    fn get(&self, size: f32, word: &str) -> Option<Clusters> {
+        self.words.borrow().get(&size.to_bits())?.get(word).cloned()
+    }
+
+    fn insert(&self, size: f32, word: &str, clusters: Clusters) {
+        if self.count.get() >= CACHED_WORDS {
+            self.clear();
+        }
+        let mut words = self.words.borrow_mut();
+        if words
+            .entry(size.to_bits())
+            .or_default()
+            .insert(Box::from(word), clusters)
+            .is_none()
+        {
+            self.count.set(self.count.get() + 1);
+        }
+    }
+}
+
 /// Measures text with `bmux_text` and one font face.
 pub struct TextEngineMeasurer<'f> {
     font: &'f dyn ShapingFont,
+    cache: Option<&'f ShapeCache>,
 }
 
 impl std::fmt::Debug for TextEngineMeasurer<'_> {
@@ -31,8 +106,39 @@ impl<'f> TextEngineMeasurer<'f> {
     /// A measurer using `font` for every style.
     #[must_use]
     pub const fn new(font: &'f dyn ShapingFont) -> Self {
-        Self { font }
+        Self { font, cache: None }
     }
+
+    /// A measurer using `font` for every style that keeps shaped words in `cache` (which
+    /// must only ever hold words shaped with `font`).
+    #[must_use]
+    pub const fn with_cache(font: &'f dyn ShapingFont, cache: &'f ShapeCache) -> Self {
+        Self {
+            font,
+            cache: Some(cache),
+        }
+    }
+}
+
+/// Splits `text` into words, each with the spaces after it: `(start, word)`.
+fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        if start >= bytes.len() {
+            return None;
+        }
+        let mut end = start;
+        while end < bytes.len() && bytes[end] != b' ' {
+            end += 1;
+        }
+        while end < bytes.len() && bytes[end] == b' ' {
+            end += 1;
+        }
+        let word = (start, &text[start..end]);
+        start = end;
+        Some(word)
+    })
 }
 
 fn options(style: &ComputedValues) -> LineBreakOptions {
@@ -63,29 +169,60 @@ fn options(style: &ComputedValues) -> LineBreakOptions {
 impl TextEngineMeasurer<'_> {
     /// `(cluster end, advance)` per grapheme cluster with letter / word spacing applied.
     fn advances(&self, text: &str, style: &ComputedValues) -> Vec<(usize, f32)> {
+        let size = style.inherited.font_size;
+        let mut clusters = Vec::new();
+        match self.cache {
+            Some(cache) => {
+                for (start, word) in words(text) {
+                    if word.len() > CACHED_WORD_BYTES {
+                        self.shape_into(word, start, size, &mut clusters);
+                        continue;
+                    }
+                    let shaped = cache.get(size, word).unwrap_or_else(|| {
+                        let mut shaped = Vec::new();
+                        self.shape_into(word, 0, size, &mut shaped);
+                        let shaped: Clusters = shaped.into();
+                        cache.insert(size, word, Arc::clone(&shaped));
+                        shaped
+                    });
+                    clusters.extend(shaped.iter().map(|&(end, advance)| (start + end, advance)));
+                }
+            }
+            None => self.shape_into(text, 0, size, &mut clusters),
+        }
+        let (letter, word) = (style.inherited.letter_spacing, style.inherited.word_spacing);
+        if letter != 0.0 || word != 0.0 {
+            let mut start = 0;
+            for (end, advance) in &mut clusters {
+                let slice = &text[start..*end];
+                if !slice.is_empty() {
+                    *advance += letter;
+                }
+                if slice == " " || slice == "\u{a0}" {
+                    *advance += word;
+                }
+                start = *end;
+            }
+        }
+        clusters
+    }
+
+    /// Appends `(cluster end + offset, advance)` for each grapheme cluster of `text`.
+    fn shape_into(&self, text: &str, offset: usize, size: f32, out: &mut Vec<(usize, f32)>) {
         let request = ShapeRequest {
             text,
             script: Script::Common,
             direction: Direction::Ltr,
             language: None,
-            size: style.inherited.font_size,
+            size,
             features: &[],
         };
         let run = shape(self.font, &request);
-        run.clusters(text)
-            .into_iter()
-            .map(|cluster| {
-                let mut advance = cluster.advance;
-                let slice = &text[cluster.text.clone()];
-                if !slice.is_empty() {
-                    advance += style.inherited.letter_spacing;
-                }
-                if slice == " " || slice == "\u{a0}" {
-                    advance += style.inherited.word_spacing;
-                }
-                (cluster.text.end, advance)
-            })
-            .collect()
+        out.extend(
+            run.clusters(text)
+                .into_iter()
+                .map(|cluster| (offset + cluster.text.end, cluster.advance)),
+        );
     }
 }
 

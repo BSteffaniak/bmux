@@ -142,3 +142,43 @@ fn inline_box_splits_around_reordered_runs() {
         inline_boxes(&tree)
     );
 }
+
+#[test]
+fn cached_shaping_matches_uncached_and_is_reused() {
+    use bmux_css::properties::ComputedValues;
+    use bmux_layout::text::{TextMeasurer, TextSegment};
+    use bmux_layout::text_engine::ShapeCache;
+
+    let font = MonospaceFont {
+        advance: 1.0,
+        ascent: 0.8,
+        descent: 0.2,
+        fixed: false,
+    };
+    let style = ComputedValues::initial(10.0);
+    let cache = ShapeCache::new();
+    let plain = TextEngineMeasurer::new(&font);
+    let cached = TextEngineMeasurer::with_cache(&font, &cache);
+    for text in [
+        "the quick  brown fox",
+        "  leading and trailing  ",
+        "the quick brown fox again",
+        "a-very-long-word-without-any-spaces-that-exceeds-the-cached-word-length-limit x",
+        "e\u{301}t\u{e9} 漢字 ab",
+    ] {
+        let (mut a, mut b) = (Vec::<TextSegment>::new(), Vec::<TextSegment>::new());
+        plain.segments(text, &style, &mut a);
+        cached.segments(text, &style, &mut b);
+        assert_eq!(a, b, "{text:?}");
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        plain.clusters(text, &style, &mut a);
+        cached.clusters(text, &style, &mut b);
+        assert_eq!(a, b, "{text:?}");
+    }
+    // "the " / "quick " / "brown " ... are shaped once.
+    let words = cache.len();
+    cached.segments("the quick brown fox", &style, &mut Vec::new());
+    assert_eq!(cache.len(), words);
+    cache.clear();
+    assert!(cache.is_empty());
+}

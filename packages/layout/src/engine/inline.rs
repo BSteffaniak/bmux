@@ -108,7 +108,8 @@ struct Piece {
 }
 
 /// The prepared content of one inline formatting context.
-struct Prepared {
+#[derive(Debug)]
+pub struct Prepared {
     /// Bidi levels per byte of `text`, when any text is right-to-left.
     levels: Option<Vec<u8>>,
     text: Arc<str>,
@@ -351,6 +352,28 @@ fn inline_edges(e: &Engine<'_>, id: BoxId, cb_width: Option<f32>) -> (f32, f32) 
         if b.split.first { start } else { 0.0 },
         if b.split.last { end } else { 0.0 },
     )
+}
+
+/// The prepared content of a context with bidi levels, from the box's cache when it was
+/// prepared for the same percentage basis since the box (or anything inside it) changed:
+/// collecting and measuring text does not depend on the line width.
+fn prepared(e: &mut Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Arc<Prepared> {
+    // Intrinsic sizing prepares without a basis, layout with one: a slot for each.
+    let key = cb_width.map(f32::to_bits);
+    let slot = usize::from(key.is_some());
+    if let Some((cached, prepared)) = &e.cache[container.index()].inline[slot]
+        && *cached == key
+    {
+        return Arc::clone(prepared);
+    }
+    let mut prepared = prepare(e, container, cb_width);
+    if !prepared.pieces.is_empty() {
+        let rtl = e.tree.get(container).style.is_rtl();
+        prepared.levels = e.measurer.bidi_levels(&prepared.text, rtl);
+    }
+    let prepared = Arc::new(prepared);
+    e.cache[container.index()].inline[slot] = Some((key, Arc::clone(&prepared)));
+    prepared
 }
 
 #[allow(clippy::too_many_lines)]
@@ -668,12 +691,10 @@ pub fn layout_inline_content(
     let tree = e.tree;
     let container_box = tree.get(container);
     let style = &container_box.style;
-    let mut prepared = prepare(e, container, Some(cb.width));
+    let prepared = prepared(e, container, Some(cb.width));
     if prepared.pieces.is_empty() {
         return;
     }
-    prepared.levels = e.measurer.bidi_levels(&prepared.text, style.is_rtl());
-    let prepared = prepared;
     let root_metrics = e.measurer.metrics(style);
     let root_bounds = strut_bounds(style, &root_metrics);
     let strut_height = root_bounds.bottom - root_bounds.top;
@@ -1883,7 +1904,7 @@ fn close_frame(
 pub fn intrinsic_inline(e: &mut Engine<'_>, container: BoxId, constraint: Constraint) -> f32 {
     let tree = e.tree;
     let style = &tree.get(container).style;
-    let prepared = prepare(e, container, None);
+    let prepared = prepared(e, container, None);
     let indent = resolve_lp_or_zero(&style.inherited.text_indent, None);
     let anywhere = style.inherited.overflow_wrap == OverflowWrap::Anywhere
         || style.inherited.word_break == WordBreak::BreakWord;

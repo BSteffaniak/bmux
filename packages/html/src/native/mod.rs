@@ -34,7 +34,7 @@ use bmux_layout::geom::{AvailableSpace, Point, Size};
 use bmux_layout::input::{NodeKey, ReplacedContent};
 use bmux_layout::snap::CellSize;
 use bmux_layout::text::{FontMetrics, TextMeasurer, TextSegment};
-use bmux_layout::text_engine::TextEngineMeasurer;
+use bmux_layout::text_engine::{ShapeCache, TextEngineMeasurer};
 use bmux_layout::tree::{FragmentTree, ScrollState};
 use bmux_layout::{LayoutTree, StyleChange};
 use bmux_text::font::MonospaceFont;
@@ -97,6 +97,10 @@ pub struct NativePage {
     laid_key: Option<(u64, u64, u64, Viewport)>,
     viewport: Viewport,
     geometry: std::cell::RefCell<Option<Geometry>>,
+    /// The script geometry layout's measurer (its faces and shaped words persist).
+    geometry_fonts: fonts::SystemFontMeasurer,
+    /// Words shaped with the cell font, and the cell size they were shaped for.
+    cell_shapes: (CellSize, ShapeCache),
     /// Scroll container offsets in CSS px ([`scroll`]).
     scroll: ScrollState,
     /// Whether offsets changed since the latest layout painted them.
@@ -145,6 +149,14 @@ impl NativePage {
             laid_key: None,
             viewport: Viewport::new(80, 24),
             geometry: std::cell::RefCell::new(None),
+            geometry_fonts: fonts::SystemFontMeasurer::default(),
+            cell_shapes: (
+                CellSize {
+                    width: 0.0,
+                    height: 0.0,
+                },
+                ShapeCache::new(),
+            ),
             scroll: ScrollState::default(),
             scroll_dirty: false,
             scrolled: Vec::new(),
@@ -468,8 +480,11 @@ impl NativePage {
             }
             _ => {
                 let font = MonospaceFont::cells(cell.width, cell.height);
+                if self.cell_shapes.0 != cell {
+                    self.cell_shapes = (cell, ShapeCache::new());
+                }
                 let measurer = Measurer {
-                    inner: TextEngineMeasurer::new(&font),
+                    inner: TextEngineMeasurer::with_cache(&font, &self.cell_shapes.1),
                 };
                 let size = Size::new(
                     AvailableSpace::Definite(f32::from(viewport.cols) * cell.width),
@@ -585,13 +600,13 @@ impl NativePage {
             };
             let mut boxes = LayoutTree::new(&source);
             // Real font metrics: each style's system font, as a browser here would use.
-            let measurer = fonts::SystemFontMeasurer;
+            let measurer = &self.geometry_fonts;
             let cell = viewport.cell_px;
             let size = Size::new(
                 AvailableSpace::Definite(f32::from(viewport.cols) * f32::from(cell.width)),
                 AvailableSpace::Definite(f32::from(viewport.rows.max(1)) * f32::from(cell.height)),
             );
-            let tree = boxes.layout_with_scroll(size, &measurer, &self.scroll);
+            let tree = boxes.layout_with_scroll(size, measurer, &self.scroll);
             *geometry = Some(Geometry { key, boxes, tree });
         }
         geometry.as_ref().map(|g| query(&g.tree))
@@ -1520,6 +1535,36 @@ mod tests {
         let _ = page.layout(viewport).expect("layout");
         assert_eq!(page.layout_stats().1, 2);
         assert_eq!(first.cols, 80);
+    }
+
+    #[test]
+    fn layouts_without_changes_do_not_restyle() {
+        let viewport = Viewport::new(80, 24);
+        let mut page = page(&long(20));
+        let _ = page.layout(viewport).expect("layout");
+        assert!(!page.styles.restyle_pending());
+        // Replacing the document element's children invalidates the document node, which
+        // the element-only restyle traversal never visits.
+        let document = page.document();
+        let root = page
+            .children(document)
+            .into_iter()
+            .find(|&child| page.kind(child) == Some(NodeKind::Element))
+            .expect("documentElement");
+        page.set_inner_html(root, "<body><p class=on>Swapped</p></body>")
+            .unwrap();
+        let snapshot = page.layout(viewport).expect("layout");
+        assert!(snapshot.runs.iter().any(|run| run.text.contains("Swapped")));
+        assert!(
+            !page.styles.restyle_pending(),
+            "an invalidation stayed pending"
+        );
+        page.styles.restyle_stats = bmux_css::stylist::RestyleStats::default();
+        let _ = page.layout(viewport).expect("layout");
+        assert_eq!(
+            page.styles.restyle_stats,
+            bmux_css::stylist::RestyleStats::default()
+        );
     }
 
     #[test]

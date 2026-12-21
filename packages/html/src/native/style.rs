@@ -13,7 +13,7 @@ use bmux_css::properties::values::{Content, ContentItem, Image, ListStyleType, S
 use bmux_css::properties::{ComputedValues, InheritedValues, PropertyDeclarationBlock};
 use bmux_css::selectors::{Element, ElementState, PseudoElement};
 use bmux_css::stylesheet::{ImportResolver, Origin, ParseOptions, Stylesheet};
-use bmux_css::stylist::{NoContainers, StyleMap, StyledElement, Stylist};
+use bmux_css::stylist::{NoContainers, RestyleHint, StyleMap, StyledElement, Stylist};
 use bmux_css::values::color::AbsoluteColor;
 use bmux_css::values::length::ComputedLengthPercentage;
 use bmux_dom::{Dom as Arena, ElementRef, NodeId as Id};
@@ -128,6 +128,34 @@ pub struct NodeStyle {
     pub after: Option<ComputedValues>,
     /// `::marker`, for list items with a marker.
     pub marker: Option<ComputedValues>,
+}
+
+/// An invalidation as the restyle traversal (which visits elements only) sees it: one of a
+/// document or shadow root becomes one of each element child (a restyle never consumes an
+/// entry for a node it does not visit, which would leave the map pending forever).
+fn element_invalidations(dom: &Arena, id: u64, hint: RestyleHint) -> Vec<(u64, RestyleHint)> {
+    let Some(node) = Id::from_bits(id) else {
+        return Vec::new();
+    };
+    if !dom.is_alive(node) {
+        return Vec::new();
+    }
+    if dom.node(node).is_element() {
+        // A disconnected element is styled when it is inserted.
+        return if dom.is_connected(node) {
+            vec![(id, hint)]
+        } else {
+            Vec::new()
+        };
+    }
+    if !hint.intersects(RestyleHint::DESCENDANTS.union(RestyleHint::DOCUMENT)) {
+        return Vec::new();
+    }
+    let children = hint.union(RestyleHint::SELF);
+    dom.children(node)
+        .filter(|&child| dom.node(child).is_element())
+        .map(|child| (child.to_bits(), children))
+        .collect()
 }
 
 /// The page's stylesheets, cascade and prepared styles.
@@ -394,8 +422,10 @@ impl Styles {
         // The cell sheet's selectors are a superset of the page's, so its hints cover both
         // cascades.
         for (id, hint) in dom.flush_invalidations(&self.stylist) {
-            self.map.invalidate(id, hint);
-            self.page_map.invalidate(id, hint);
+            for (id, hint) in element_invalidations(dom, id, hint) {
+                self.map.invalidate(id, hint);
+                self.page_map.invalidate(id, hint);
+            }
         }
         let document = dom.document();
         let Some(root) = dom.document_element(document) else {
@@ -416,6 +446,12 @@ impl Styles {
         }
         self.prepared = Some(dom.version());
         self.prepare(dom, root)
+    }
+
+    /// Whether invalidations are waiting for the next restyle.
+    #[cfg(test)]
+    pub fn restyle_pending(&self) -> bool {
+        self.map.has_pending()
     }
 
     /// The stylesheets of every shadow tree: its `<style>` elements in tree order, then its
