@@ -335,6 +335,23 @@ fn menu_sections() {
 }
 
 #[test]
+fn menu_shortcuts() {
+    use bmux_tui_components::menu::{MenuComponent, MenuItem, MenuState};
+    let items = [
+        MenuItem::new("new", "New tab").shortcut("Ctrl+T"),
+        MenuItem::new("find", "Find in page").shortcut("/"),
+        MenuItem::new("about", "About"),
+    ];
+    let state = Cell::new(MenuState::new(Some(0)));
+    component_scene(
+        "menu_shortcuts",
+        20,
+        3,
+        &MenuComponent::new("browser-menu", &items, &state),
+    );
+}
+
+#[test]
 fn message_bar() {
     use bmux_tui_components::status_bar::MessageBarComponent;
     component_scene(

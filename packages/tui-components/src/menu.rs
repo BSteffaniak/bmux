@@ -15,6 +15,7 @@ use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::prelude::{Line, Span, Style};
 use bmux_tui::semantic::SemanticRegion;
 use bmux_tui::style::Modifier;
+use bmux_tui::text::{TrailingAlign, TrailingPlacement};
 
 use crate::selectable_list::{
     SelectableList, SelectableListItem, SelectableListOutcome, SelectableListPolicy,
@@ -34,6 +35,9 @@ pub struct MenuItem {
     pub section: bool,
     /// Whether this menu item is disabled independently from the whole menu.
     pub disabled: bool,
+    /// Keyboard shortcut (accelerator) label shown right-aligned and dimmed,
+    /// such as `Ctrl+T`.
+    pub shortcut: Option<String>,
 }
 
 impl MenuItem {
@@ -46,6 +50,7 @@ impl MenuItem {
             submenu: false,
             section: false,
             disabled: false,
+            shortcut: None,
         }
     }
 
@@ -58,6 +63,7 @@ impl MenuItem {
             submenu: false,
             section: false,
             disabled: false,
+            shortcut: None,
         }
     }
 
@@ -81,7 +87,26 @@ impl MenuItem {
         self.disabled = disabled;
         self
     }
+
+    /// Return this menu item with a keyboard shortcut label, shown against
+    /// the row's right edge in the menu's shortcut style (dimmed by default;
+    /// see [`Menu::shortcut_style`]). The menu widens to fit it. In a narrow
+    /// menu the label is shortened with an ellipsis to keep the shortcut
+    /// visible, until too little of the label would remain; then the shortcut
+    /// is dropped instead. An empty label clears it.
+    #[must_use]
+    pub fn shortcut(mut self, shortcut: impl Into<String>) -> Self {
+        let shortcut = shortcut.into();
+        self.shortcut = (!shortcut.is_empty()).then_some(shortcut);
+        self
+    }
 }
+
+/// Cells between an item's label and its right-aligned shortcut.
+const SHORTCUT_GAP: usize = 2;
+
+/// Label cells a narrow menu keeps before it drops an item's shortcut.
+const SHORTCUT_MIN_LABEL: usize = 6;
 
 /// Visual styles for a selectable menu.
 pub type MenuStyles = SelectableListStyles;
@@ -211,6 +236,7 @@ pub struct Menu<'a> {
     items: &'a [MenuItem],
     policy: MenuPolicy,
     styles: MenuStyles,
+    shortcut_style: Style,
 }
 
 impl<'a> Menu<'a> {
@@ -221,7 +247,16 @@ impl<'a> Menu<'a> {
             items,
             policy: MenuPolicy::default(),
             styles: MenuStyles::default(),
+            shortcut_style: Style::new().add_modifier(Modifier::DIM),
         }
+    }
+
+    /// Set the style of item [shortcut](MenuItem::shortcut) labels, patched
+    /// over the row's style (default: dimmed).
+    #[must_use]
+    pub const fn shortcut_style(mut self, style: Style) -> Self {
+        self.shortcut_style = style;
+        self
     }
 
     /// Set behavior policy.
@@ -248,7 +283,7 @@ impl<'a> Menu<'a> {
     /// Paint visible menu rows through a scoped local-coordinate context whose
     /// origin is this menu's top-left corner.
     pub fn paint(&self, area: Rect, state: &MenuState, fallback: Style, cx: &mut PaintCx<'_, '_>) {
-        let items = self.list_items();
+        let items = self.list_items_for_width(Some(self.label_room(area.width)));
         // Rows past their text keep the menu's background beneath the caller's fill.
         let fallback = self.styles.background.patch(fallback);
         SelectableList::new(&items)
@@ -428,6 +463,20 @@ impl<'a> Menu<'a> {
     }
 
     fn list_items(&self) -> Vec<SelectableListItem> {
+        self.list_items_for_width(None)
+    }
+
+    /// Cells a row of a menu `width` cells wide has for its label and
+    /// shortcut: the list's content width less the selection marker.
+    fn label_room(&self, width: u16) -> usize {
+        let list = SelectableList::new(&[]).policy(self.policy.list);
+        usize::from(list.content_area(Rect::new(0, 0, width, u16::MAX)).width)
+            .saturating_sub(list.prefix_width())
+    }
+
+    /// The list rows; with `room`, the label cells of a painted row, a
+    /// shortcut is left off rows too narrow for it beside enough label.
+    fn list_items_for_width(&self, room: Option<usize>) -> Vec<SelectableListItem> {
         self.items
             .iter()
             .map(|item| {
@@ -446,11 +495,28 @@ impl<'a> Menu<'a> {
                 {
                     line.push_span(Span::raw(format!(" {}", self.policy.submenu_indicator)));
                 }
+                let trailing = item.shortcut.as_ref().and_then(|shortcut| {
+                    let shortcut =
+                        Line::from_spans([Span::styled(shortcut.clone(), self.shortcut_style)]);
+                    let label = lines.first().map_or(0, Line::width);
+                    let needed = label
+                        .min(SHORTCUT_MIN_LABEL)
+                        .saturating_add(SHORTCUT_GAP)
+                        .saturating_add(shortcut.width());
+                    room.is_none_or(|room| room >= needed).then(|| {
+                        (
+                            shortcut,
+                            TrailingPlacement::new(TrailingAlign::Right)
+                                .keep_visible(true)
+                                .gap(SHORTCUT_GAP),
+                        )
+                    })
+                });
                 SelectableListItem {
                     id: item.id.clone(),
                     lines,
                     disabled: item.disabled || item.section,
-                    trailing: None,
+                    trailing,
                     background: None,
                 }
             })
@@ -538,6 +604,14 @@ impl<'a, 'state> MenuComponent<'a, 'state> {
         self
     }
 
+    /// Set the style of item [shortcut](MenuItem::shortcut) labels, patched
+    /// over the row's style (default: dimmed).
+    #[must_use]
+    pub const fn shortcut_style(mut self, style: Style) -> Self {
+        self.menu.shortcut_style = style;
+        self
+    }
+
     /// Record semantic results when this menu is nested in a component tree.
     #[must_use]
     pub const fn outcome(mut self, outcome: &'state Cell<MenuOutcome>) -> Self {
@@ -560,6 +634,7 @@ impl Component for MenuComponent<'_, '_> {
         for item in self.menu.items {
             item.id.hash(&mut layout);
             item.submenu.hash(&mut layout);
+            item.shortcut.hash(&mut layout);
             item.lines.len().hash(&mut layout);
             for line in &item.lines {
                 format!("{line:?}").hash(&mut layout);
@@ -583,6 +658,7 @@ impl Component for MenuComponent<'_, '_> {
             item.section.hash(&mut paint);
         }
         format!("{:?}", self.menu.styles).hash(&mut paint);
+        self.menu.shortcut_style.hash(&mut paint);
         format!("{:?}", self.fallback).hash(&mut paint);
         format!("{:?}", self.state.get()).hash(&mut paint);
         ComponentRevision::new(layout.finish(), paint.finish())
@@ -619,7 +695,9 @@ impl Component for MenuComponent<'_, '_> {
                 .focusable(true)
                 .enabled(!state.list.interaction.disabled),
         );
-        let items = self.menu.list_items();
+        let items = self
+            .menu
+            .list_items_for_width(Some(self.menu.label_room(area.width)));
         let list = SelectableList::new(&items)
             .policy(self.menu.policy.list)
             .styles(self.menu.styles);
@@ -678,7 +756,7 @@ mod tests {
     use bmux_tui::hit::HitRole;
     use bmux_tui::paint::{LocalRect, PaintCx};
     use bmux_tui::prelude::{Line, Span};
-    use bmux_tui::style::{Color, Style};
+    use bmux_tui::style::{Color, Modifier, Style};
 
     use super::{
         Menu, MenuComponent, MenuItem, MenuOutcome, MenuPolicy, MenuState, SelectableListStyles,
@@ -1351,6 +1429,101 @@ mod tests {
                 index: 1,
                 id: "close".to_string()
             }
+        );
+    }
+
+    fn shortcut_items() -> [MenuItem; 3] {
+        [
+            MenuItem::new("new", "New tab").shortcut("Ctrl+T"),
+            MenuItem::new("find", "Find in page").shortcut("/"),
+            MenuItem::new("about", "About"),
+        ]
+    }
+
+    fn rows(menu: &Menu<'_>, width: u16) -> (Buffer, Vec<String>) {
+        let height = u16::try_from(menu.items.len()).unwrap_or(u16::MAX);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
+        let mut frame = Frame::new(&mut buffer);
+        menu.render(
+            Rect::new(0, 0, width, height),
+            &MenuState::new(Some(0)),
+            &mut frame,
+        );
+        drop(frame);
+        let rows = (0..height)
+            .map(|row| buffer.row_symbols(row).unwrap_or_default())
+            .collect();
+        (buffer, rows)
+    }
+
+    #[test]
+    fn shortcuts_are_right_aligned_dimmed_and_widen_the_menu() {
+        let items = shortcut_items();
+        let menu = Menu::new(&items);
+        // "Find in page" (12) + gap (2) + "/" (1) + marker (2) + margin (2).
+        assert_eq!(menu.size(), (19, 3));
+        let (buffer, rows) = rows(&menu, 20);
+        assert_eq!(
+            rows,
+            [
+                "> New tab     Ctrl+T",
+                "  Find in page     /",
+                "  About             ",
+            ]
+        );
+        let dim = |x: u16, y: u16| {
+            buffer
+                .get(Point::new(x, y))
+                .is_some_and(|cell| cell.style.modifiers.contains(Modifier::DIM))
+        };
+        assert!(dim(14, 0) && dim(19, 0) && dim(19, 1));
+        assert!(!dim(13, 0) && !dim(18, 1));
+        assert!(!dim(2, 0) && !dim(2, 1));
+    }
+
+    #[test]
+    fn shortcut_style_overrides_the_dim_default() {
+        let items = shortcut_items();
+        let accent = Style::new().fg(Color::Cyan);
+        let menu = Menu::new(&items).shortcut_style(accent);
+        let (buffer, _) = rows(&menu, 20);
+        let cell = buffer.get(Point::new(19, 1)).expect("shortcut cell");
+        assert_eq!(cell.style.fg, Some(Color::Cyan));
+        assert!(!cell.style.modifiers.contains(Modifier::DIM));
+    }
+
+    #[test]
+    fn narrow_menus_shorten_labels_then_drop_shortcuts() {
+        let items = shortcut_items();
+        let menu = Menu::new(&items);
+        // Labels give way, with an ellipsis, to keep shortcuts in view.
+        let (_, narrow) = rows(&menu, 16);
+        assert_eq!(
+            narrow,
+            ["> New t…  Ctrl+T", "  Find in pa…  /", "  About         "]
+        );
+        // With under six label cells left beside it, a shortcut goes instead.
+        let (_, narrower) = rows(&menu, 12);
+        assert_eq!(narrower, ["> New tab   ", "  Find i…  /", "  About     "]);
+    }
+
+    #[test]
+    fn shortcut_labels_change_the_layout_revision() {
+        let state = Cell::new(MenuState::new(None));
+        let plain = [MenuItem::new("new", "New tab")];
+        let with_shortcut = [MenuItem::new("new", "New tab").shortcut("Ctrl+T")];
+        let empty = [MenuItem::new("new", "New tab").shortcut("")];
+        let plain_revision = MenuComponent::new("menu", &plain, &state).revision();
+        assert_ne!(
+            plain_revision.layout,
+            MenuComponent::new("menu", &with_shortcut, &state)
+                .revision()
+                .layout
+        );
+        assert_eq!(empty[0].shortcut, None);
+        assert_eq!(
+            plain_revision,
+            MenuComponent::new("menu", &empty, &state).revision()
         );
     }
 

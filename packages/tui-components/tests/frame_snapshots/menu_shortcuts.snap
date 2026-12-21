@@ -1,0 +1,49 @@
+area 0,0 20x3
+[text]
+  0|> New tab     Ctrl+T|
+  1|  Find in page     /|
+  2|  About             |
+[styles]
+ s0 mod=bold
+ s1 mod=bold+dim
+ s2 plain
+ s3 mod=dim
+[style-runs]
+  0 s0*14 s1*6
+  1 s2*19 s3*1
+  2 s2*20
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "browser-menu" 0,0 20x3 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "browser-menu.new" 0,0 20x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "browser-menu.find" 0,1 20x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "browser-menu.about" 0,2 20x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "browser-menu.new" 0,0 20x1 role="menu-item"
+ "browser-menu.find" 0,1 20x1 role="menu-item"
+ "browser-menu.about" 0,2 20x1 role="menu-item"
+ "browser-menu" 0,0 20x3 role="menu"
+[damage]
+ 0,0 20x3
+[written]
+ tracked
+  0 0..20
+  1 0..20
+  2 0..20
+[painted]
+ tracked
+  0 0..20
+  1 0..20
+  2 0..20
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 20x3 changes-only=true
+ marked=60
+  0 0..20
+  1 0..20
+  2 0..20

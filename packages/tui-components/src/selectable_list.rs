@@ -854,7 +854,7 @@ impl<'a> SelectableList<'a> {
         Line::from_spans(spans)
     }
 
-    fn prefix_width(&self) -> usize {
+    pub(crate) fn prefix_width(&self) -> usize {
         if self.policy.highlight.repeat_spacing || !self.policy.highlight.symbol.is_empty() {
             display_width(self.policy.highlight.symbol).saturating_add(1)
         } else {
