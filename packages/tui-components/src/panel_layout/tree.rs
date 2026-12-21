@@ -365,18 +365,14 @@ pub(super) fn retain<K>(node: &mut Node<K>, keep: &mut impl FnMut(&K) -> bool) {
     match node {
         Node::Panel(_) => {}
         Node::Stack(stack) => {
-            let active = stack.tabs.get(stack.active).map(&mut *keep);
+            // `keep` is asked once per tab: callers may keep state (restoring drops repeated
+            // keys by remembering the ones seen).
+            let kept: Vec<bool> = stack.tabs.iter().map(&mut *keep).collect();
             let before = stack.active;
-            let mut index = 0;
-            let mut removed_before = 0;
-            stack.tabs.retain(|key| {
-                let kept = keep(key);
-                if !kept && index < before {
-                    removed_before += 1;
-                }
-                index += 1;
-                kept
-            });
+            let active = kept.get(before).copied();
+            let removed_before = kept.iter().take(before).filter(|kept| !**kept).count();
+            let mut flags = kept.iter();
+            stack.tabs.retain(|_| flags.next().copied().unwrap_or(true));
             stack.active = if active == Some(true) {
                 before - removed_before
             } else {

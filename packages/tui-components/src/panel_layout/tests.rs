@@ -496,6 +496,23 @@ fn snapshots_restore_and_reconcile_keys() {
 }
 
 #[test]
+fn saved_stacks_load_with_every_tab() {
+    let mut layout = three();
+    layout.move_panel(&"c", &Target::Stack("b")).expect("stack");
+    layout.activate_tab(&"b");
+    let json = serde_json::to_string(&layout.save()).expect("serialize");
+    let save: PanelSave<String> = serde_json::from_str(&json).expect("deserialize");
+    let mut restored = PanelLayout::new(row([
+        panel("a".to_owned()),
+        panel("b".to_owned()),
+        panel("c".to_owned()),
+    ]));
+    restored.load(save);
+    assert_eq!(restored.stack_of(&"b".to_owned()), ["b", "c"]);
+    assert_eq!(restored.keys(), ["a", "b", "c"]);
+}
+
+#[test]
 fn menu_entries_offer_what_hides_panels() {
     let mut layout = three();
     layout.close(&"a").expect("close");
