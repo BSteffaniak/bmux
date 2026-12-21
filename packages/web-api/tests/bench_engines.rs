@@ -23,6 +23,7 @@ use bmux_web_api::{EngineLimits, JsEngine, JsRuntime};
 
 /// `(name, source)`; every source evaluates to a deterministic string.
 const WORKLOADS: &[(&str, &str)] = &[
+    ("startup", "'ok'"),
     ("richards", include_str!("bench/richards.js")),
     ("deltablue", include_str!("bench/deltablue.js")),
     ("crypto", include_str!("bench/crypto.js")),
