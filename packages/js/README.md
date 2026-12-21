@@ -17,8 +17,9 @@ default until the switch gate below passes.
 | Values | `value` | `Value` is the API enum (a word-sized discriminant). Registers, environment slots, property slots and dense elements store `Val`, an 8-byte NaN-boxed form: numbers as IEEE bits (NaNs canonical), immediates, objects and symbols in the negative quiet-NaN space, strings and `BigInt`s as `Rc` pointers owning one count (the only `unsafe` in the crate, confined to `value.rs` and `string.rs` with the invariant documented). Holes and TDZ bindings are the empty tag. |
 | Heap | `heap`, `heap::space`, `object`, `shape` | Precise mark-sweep over variable-size cells: an 8-byte header (kind word, mark / free-list word) and the payload, in segregated size classes over 256 KiB regions of a 32 GiB virtual-memory cage; `Gc` is the cell's 32-bit offset from the cage base in 8-byte units. Explicit roots; collection once as many bytes were allocated as survived (at least 1 MiB), trimming survivors' spare capacity; collection only at interpreter safe points so native code may hold handles; ephemeron handling for `WeakMap`. Function `prototype` objects are created on first access. Objects use shared shapes (hidden classes; a shape's single transition is stored inline, lookup tables only for shapes looked up often) and switch to dictionary mode after deletes or many properties; dense / sparse element storage. |
 | Strings | `string`, `atoms` | Immutable UTF-16: up to 11 code units inline in the reference-counted cell, flat strings in one buffer, lazy rope concatenation (flattened on first read; iterative flatten and drop). Interned names are found through a hash map (an in-crate FNV hasher; a `BTreeMap` cost a string comparison per level on every computed key). |
-| Builtins | `builtins` | Object, Function, Array, String, Number, Boolean, Symbol, BigInt (owned arbitrary precision), Error types, Math, JSON, Map / Set (with the ES2025 set methods) / WeakMap / WeakSet, Promise (all combinators, `try`), iterators and the ES2025 iterator helpers (`Iterator`, `Iterator.from`, `map` / `filter` / `take` / `drop` / `flatMap` and the eager methods), generators, `Array.fromAsync`, `Error.isError`, `Math.sumPrecise` (exact) and `Math.f16round`, `RegExp.escape`, Reflect, Proxy, Date (injectable clock and time zone offset), RegExp, `eval`, URI functions, `ArrayBuffer` (resizable, `transfer`), `SharedArrayBuffer` (growable, single-threaded), the twelve typed arrays (with `Float16Array`) as integer-indexed exotic objects, `Uint8Array` base64 / hex, `DataView` (float16 access), `Atomics` (with `pause`), `WeakRef` and `FinalizationRegistry` (weakly traced; cleanup callbacks run as jobs after a collection). |
+| Builtins | `builtins` | Object, Function, Array, String, Number, Boolean, Symbol, BigInt (owned arbitrary precision), Error types, Math, JSON, Map / Set (with the ES2025 set methods) / WeakMap / WeakSet, Promise (all combinators, `try`), iterators and the ES2025 iterator helpers (`Iterator`, `Iterator.from`, `map` / `filter` / `take` / `drop` / `flatMap` and the eager methods), generators, `Array.fromAsync`, `Error.isError`, `Math.sumPrecise` (exact) and `Math.f16round`, `RegExp.escape`, Reflect, Proxy, Date (injectable clock, and a time zone offset or IANA zone), RegExp, `eval`, URI functions, `ArrayBuffer` (resizable, `transfer`), `SharedArrayBuffer` (growable, single-threaded), the twelve typed arrays (with `Float16Array`) as integer-indexed exotic objects, `Uint8Array` base64 / hex, `DataView` (float16 access), `Atomics` (with `pause`), `WeakRef` and `FinalizationRegistry` (weakly traced; cleanup callbacks run as jobs after a collection). |
 | RegExp | `regexp`, `builtins::regexp` | `switchy_regex`'s ECMAScript front end (owned, in MoosicBox): flags `dgimsuyv`, modifiers (`(?ims-ims:...)`), named groups (duplicates in different alternatives), lookbehind, back references, Unicode property escapes (general categories, scripts, script extensions, binary properties, properties of strings), `v`-mode set operations and `\q{}` strings, Annex B syntax in non-Unicode mode. Patterns without back references or lookaround run on its automata (lazy DFA, one-pass DFA, bounded backtracker, Pike VM) over the UTF-16 string in linear time, so no such pattern can backtrack catastrophically; the rest run on its matcher that follows the specification's continuation semantics. `regexp::data` hands it this crate's Unicode tables. Compiled patterns are shared by source and flags (a literal in a function makes a new object per call but compiles once), and a pattern's first cheap matches run on the specification matcher before its automata are built (see `switchy_regex`). `exec`, `test`, `@@match`, `@@replace` and `@@split` skip the observable protocol steps (`exec` / `flags` lookups, species, `lastIndex` conversions) on a RegExp whose only own property is `lastIndex` and whose prototype and constructor are untouched, and build match arrays in their final shape. |
+| Intl | `intl` | An owned ECMA-402 subset: `Collator`, `DateTimeFormat`, `ListFormat`, `NumberFormat`, `PluralRules`, `RelativeTimeFormat`, `Segmenter`, `getCanonicalLocales`, `supportedValuesOf`, and the `toLocaleString` family (see below). |
 | Modules | `runtime::module` | Host loader callback, linking with cycles, live bindings, namespace objects, `import.meta`, dynamic `import()`, top-level await (the host job queue is drained while a module body is pending). |
 
 ## Embedding API
@@ -79,6 +80,37 @@ Assigning `stack` makes an own data property. `Error.captureStackTrace(target, f
 V8 (frames above and including the topmost call of `fn` are left out). Native frames (builtins)
 do not appear, and there are no async stack traces (`at async ...`).
 
+## Intl
+
+`intl` is an owned implementation of the ECMA-402 services pages use:
+
+| Service | Notes |
+| --- | --- |
+| Locales | UTS #35 canonicalization with CLDR's language, script, region, variant and subdivision aliases and keyword value aliases; lookup matching (best fit is the same); default locale `en-US`. |
+| `NumberFormat` | Exact decimal arithmetic on the double's, `BigInt`'s or numeric string's mathematical value: rounding modes and increments, rounding priority, significant / fraction digits, `trailingZeroDisplay`, compact / scientific / engineering notation, currencies (symbol, narrow symbol, code, name, accounting), the sanctioned units and their `-per-` compounds, sign display, grouping strategies, numbering systems with simple digits, `formatToParts`, `formatRange(ToParts)`. |
+| `PluralRules` | CLDR's plural rule language evaluated on the formatted number's operands (cardinal and ordinal, compact exponents). |
+| `DateTimeFormat` | The Gregorian calendar: components matched against CLDR skeletons, date / time styles, hour cycles, flexible day periods, fractional seconds, `formatToParts`, interval formats for `formatRange(ToParts)`, time zones (below). |
+| `Collator` | An approximation of the CLDR root collation (primary: whitespace, punctuation, symbols, digits by value, letters by script and base letter after NFD; secondary: marks; tertiary: case), `numeric`, `caseFirst`, `sensitivity`, `ignorePunctuation`. |
+| `Segmenter` | UAX #29 grapheme, word and sentence boundaries from Unicode 18.0 tables (`intl/segment_tables.rs`, generated by `tools/generate_segmentation.rs`; passes all of the UCD's GraphemeBreakTest, WordBreakTest and SentenceBreakTest), `isWordLike`. |
+| `RelativeTimeFormat`, `ListFormat` | CLDR patterns, `numeric: "auto"` phrases. |
+| Case mapping | `toLocaleUpperCase` / `toLocaleLowerCase` with the Turkish, Azeri and Lithuanian special casing. |
+
+**Locale data** comes from CLDR 49.0.0 (cldr-json) through a Rust generator,
+`tools/generate_intl.rs` (`BMUX_JS_CLDR_DIR=... cargo test -p bmux_js --test generate_intl --
+--ignored`), into `intl/data`: `en` is always built in (about 80 KB of source), the
+`intl-locales` feature adds ar, de, es, fr, hi, it, ja, ko, nl, pl, pt, ru, sv, tr and zh.
+
+**Time zones** (`intl/tz.rs`): offset zones, `UTC` and `Etc/GMT±N` are built in; the
+`intl-tzdb` feature adds every IANA zone and link from the tz database (2026f), compiled by
+`tools/generate_tz.rs` (`BMUX_JS_TZDATA_DIR=<extracted tzdata> cargo test -p bmux_js --test
+generate_tz -- --ignored`) into per-zone transition tables up to the start of each zone's final
+rules plus those rules (zic's POSIX TZ footer), which give the transitions of any later year.
+`check_against_host` (ignored; `--features intl-tzdb`) compares every zone with the host's
+compiled zoneinfo at each transition from 1900 to 2037: all 339 zones agree when the generator is
+fed the host's tzdata release. `RuntimeOptions::time_zone` names the host's zone (the embedder
+hook, like the clock): `Date`'s local time and `DateTimeFormat`'s default then follow it, with
+the earlier instant in a fold and the offset before a gap. `bmux_web_api` enables `intl-tzdb`.
+
 ## test262
 
 `tests/test262.bundle.gz` holds a curated subset of [test262](https://github.com/tc39/test262)
@@ -86,11 +118,12 @@ do not appear, and there are no async stack traces (`at async ...`).
 the harness, `test/language`, and the built-ins directories listed in
 `tools/bundle_test262.rs`. Tests that need features that are not implemented yet (later
 additions are grouped in `ADDED_LATER`: typed arrays and shared memory, the error stack
-accessor proposal, and the ES2025-and-later features listed above) or host hooks such as
+accessor proposal, the ES2025-and-later features listed above, and `test/intl402` for the
+services `intl` implements) or host hooks such as
 `$262.createRealm` are dropped by feature, and procedurally generated tests are sampled one in
 four by sorted path (in groups, so adding directories later never reshuffles the existing
 sample). Shared-memory tests that need other agents are left out. The bundle is one
-gzip-compressed length-prefixed archive (28 956 files, 3.8 MB) so the repository stays small. To rebuild it:
+gzip-compressed length-prefixed archive (29 874 files, 3.9 MB) so the repository stays small. To rebuild it:
 
 ```sh
 git clone https://github.com/tc39/test262 /tmp/test262
@@ -108,7 +141,7 @@ under it).
 
 ## Conformance
 
-Full run of the vendored subset (release build, `--all`), 28 629 tests after excluding
+Full run of the vendored subset (release build, `--all`), 29 547 tests after excluding
 features that are not implemented. The tables are Unicode 18.0.0 while the vendored test262 commit generates
 its RegExp property escape tests from Unicode 17 data (upstream has no Unicode 18 tests yet), so
 89 of those fail on code points newly assigned in 18.0 (for example U+0558, U+208F) and are
@@ -137,13 +170,51 @@ built-ins/Reflect                                153 / 153     100.0%
 built-ins/RegExp                                1795 / 1885     95.2%
 built-ins/Set                                    383 / 383     100.0%
 built-ins/SharedArrayBuffer                      104 / 104     100.0%
-built-ins/String                                1233 / 1235     99.8%
+built-ins/String                                1234 / 1235     99.9%
 built-ins/Symbol                                  77 / 77      100.0%
 built-ins/TypedArray                            1445 / 1445    100.0%
 built-ins/TypedArrayConstructors                 712 / 714      99.7%
 built-ins/Uint8Array                              68 / 68      100.0%
 built-ins/WeakMap                                101 / 101     100.0%
 built-ins/WeakSet                                 84 / 84      100.0%
+intl402/Array                                      2 / 2       100.0%
+intl402/BigInt                                    10 / 11       90.9%
+intl402/Collator                                  62 / 65       95.4%
+intl402/Date                                      12 / 12      100.0%
+intl402/DateTimeFormat                           158 / 172      91.9%
+intl402/DurationFormat                             0 / 1         0.0%
+intl402/FallbackSymbol                             1 / 2        50.0%
+intl402/Intl                                      59 / 59      100.0%
+intl402/ListFormat                                75 / 80       93.8%
+intl402/Number                                     7 / 7       100.0%
+intl402/NumberFormat                             211 / 252      83.7%
+intl402/PluralRules                               55 / 57       96.5%
+intl402/RelativeTimeFormat                        72 / 79       91.1%
+intl402/Segmenter                                 77 / 77      100.0%
+intl402/String                                    19 / 19      100.0%
+intl402/TypedArray                                 1 / 1       100.0%
+intl402/constructors-string-and-single-element-array.js      1 / 1       100.0%
+intl402/constructors-taint-Object-prototype-2.js      1 / 1       100.0%
+intl402/constructors-taint-Object-prototype.js      1 / 1       100.0%
+intl402/default-locale-is-canonicalized.js         1 / 1       100.0%
+intl402/default-locale-is-supported.js             1 / 1       100.0%
+intl402/fallback-locales-are-supported.js          1 / 1       100.0%
+intl402/language-tags-canonicalized.js             1 / 1       100.0%
+intl402/language-tags-invalid.js                   1 / 1       100.0%
+intl402/language-tags-valid.js                     1 / 1       100.0%
+intl402/language-tags-with-underscore.js           1 / 1       100.0%
+intl402/supportedLocalesOf-consistent-with-resolvedOptions.js      1 / 1       100.0%
+intl402/supportedLocalesOf-default-locale-and-zxx-locale.js      1 / 1       100.0%
+intl402/supportedLocalesOf-duplicate-elements-removed.js      1 / 1       100.0%
+intl402/supportedLocalesOf-empty-and-undefined.js      1 / 1       100.0%
+intl402/supportedLocalesOf-locales-arg-coered-to-object.js      1 / 1       100.0%
+intl402/supportedLocalesOf-locales-arg-empty-array.js      1 / 1       100.0%
+intl402/supportedLocalesOf-returned-array-elements-are-not-frozen.js      1 / 1       100.0%
+intl402/supportedLocalesOf-taint-Array-2.js        1 / 1       100.0%
+intl402/supportedLocalesOf-taint-Array.js          1 / 1       100.0%
+intl402/supportedLocalesOf-test-option-localeMatcher.js      1 / 1       100.0%
+intl402/supportedLocalesOf-throws-if-element-not-string-or-object.js      1 / 1       100.0%
+intl402/supportedLocalesOf-unicode-extensions-ignored.js      1 / 1       100.0%
 language/arguments-object                        134 / 136      98.5%
 language/asi                                     102 / 102     100.0%
 language/block-scope                              74 / 74      100.0%
@@ -172,10 +243,19 @@ language/statementList                            20 / 20      100.0%
 language/statements                             3729 / 3737     99.8%
 language/types                                   111 / 111     100.0%
 language/white-space                              48 / 48      100.0%
-TOTAL                                          28495 / 28629    99.5%
+TOTAL                                          29339 / 29547    99.3%
 ```
 
 Known gaps (failing categories):
+
+- Intl (intl402, 845 of 918 in the default build; 886 with `intl-locales` and `intl-tzdb`,
+  where the locale-specific tests have their data): locale data only for the built-in locales
+  (no `en-IN`, `zh-Hant`, `sr`, ... ; tests for those fall back to `en`); calendars other than
+  Gregorian (`chinese`, `dangi`, `islamic-*`; `relatedYear` / `yearName` parts); collations
+  other than root (`de-u-co-phonebk`, Thai punctuation defaults); time zone display names
+  beyond `UTC` and the North American abbreviations (long names fall back to `GMT±hh:mm`);
+  numbering-system-specific decimal separators in dates; `DurationFormat`, `DisplayNames` and
+  `Intl.Locale` (not vendored); `$262.createRealm` for the per-realm fallback symbol.
 
 - Typed arrays: the two `TypedArrayConstructors` failures need `$262.createRealm`. Shared
   memory is
@@ -421,8 +501,8 @@ from one session on the same tree (rebased on `master` of 2026-12-21).
 bmux_web_api --features quickjs --test test262_quickjs -- --all` for QuickJS):
 
 ```text
-QuickJS (rquickjs 0.15)        28 424 / 28 629   99.3%
-bmux_js                        28 495 / 28 629   99.5%  (also under BMUX_JS_GC_STRESS=16384)
+QuickJS (rquickjs 0.15)        28 447 / 29 547   96.3%  (no Intl: most of intl402 fails)
+bmux_js                        29 339 / 29 547   99.3%  (also under BMUX_JS_GC_STRESS=16384)
 ```
 
 **Page gates** (`cargo test --release -p bmux_html --features native,quickjs|native,bmux_js
@@ -483,7 +563,7 @@ against 2168 KiB).
 
 | criterion | status |
 | --- | --- |
-| test262 at or above QuickJS | **pass**: 28 495 against 28 424 (normal and GC stress) |
+| test262 at or above QuickJS | **pass**: 29 339 against 28 447 (normal and GC stress) |
 | web-platform gate suite green | **pass**: `bmux_html` tests with `native,simulator,svg-raster,canvas,bmux_js` (and with `quickjs`) |
 | turn time within 1.5x of QuickJS | **fail**: 1.54 to 2.50x cold, 1.49 to 1.90x warm; only d3 warm is within |
 | heap at or below QuickJS | **fail**: 1.09 to 1.43x on the page gates, 1.55x geometric mean on the workloads |

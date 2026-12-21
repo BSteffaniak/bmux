@@ -47,6 +47,12 @@ const EXCLUDED_FEATURES: &[&str] = &[
     "Atomics.waitAsync",
     "iterator-includes",
     "Iterator.prototype.join",
+    "Intl.DurationFormat",
+    "Intl.DisplayNames",
+    "Intl.DisplayNames-v2",
+    "Intl.Locale",
+    "Intl.Locale-info",
+    "Intl.Era-monthcode",
 ];
 
 /// Directories and features added after the first bundle. Generated tests are sampled in
@@ -84,6 +90,7 @@ const ADDED_LATER: &[(&str, &[&str], &[&str])] = &[
             "Atomics.pause",
         ],
     ),
+    ("Intl", &["test/intl402"], &[]),
 ];
 
 /// The sampling group of a test: 0 for the original subset, else 1 + its `ADDED_LATER` index.
@@ -127,6 +134,7 @@ const VENDORED_DIRS: &[&str] = &[
     "test/built-ins/Uint8Array",
     "test/built-ins/WeakMap",
     "test/built-ins/WeakSet",
+    "test/intl402",
     "test/language",
 ];
 
