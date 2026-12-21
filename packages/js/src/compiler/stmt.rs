@@ -133,16 +133,21 @@ pub fn top_function_decls(body: &[Stmt]) -> Vec<&Function> {
             _ => None,
         };
         if let Some(f) = f {
-            // A later declaration with the same name replaces an earlier one.
-            if let Some(n) = &f.name
-                && let Some(i) = out.iter().position(|g| g.name.as_ref() == Some(n))
-            {
-                out.remove(i);
-            }
             out.push(f);
         }
     }
-    out
+    // A later declaration with the same name replaces an earlier one: keep each name's last
+    // declaration, in the order of those last declarations.
+    let mut seen: std::collections::HashSet<&str, crate::atoms::UnitsHashBuilder> =
+        std::collections::HashSet::default();
+    let mut kept: Vec<&Function> = Vec::with_capacity(out.len());
+    for f in out.into_iter().rev() {
+        if f.name.as_deref().is_none_or(|n| seen.insert(n)) {
+            kept.push(f);
+        }
+    }
+    kept.reverse();
+    kept
 }
 
 /// Lexically declared names directly in a statement list: (name, `is_const`).

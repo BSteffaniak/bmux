@@ -211,6 +211,28 @@ impl Token {
 type NameTable<'a> =
     std::collections::HashMap<&'a str, crate::ast::Name, crate::atoms::UnitsHashBuilder>;
 
+/// [`ASCII_IDENT`] bit: the byte can start an identifier.
+const IDENT_START: u8 = 1;
+/// [`ASCII_IDENT`] bit: the byte can continue an identifier.
+const IDENT_PART: u8 = 2;
+
+/// ASCII bytes that start or continue identifiers (`$`, `_`, letters, and digits after the
+/// first); non-ASCII bytes are zero (decoded and checked against Unicode on the slow path).
+static ASCII_IDENT: [u8; 256] = {
+    let mut t = [0_u8; 256];
+    let mut b = 0;
+    while b < 128 {
+        let c = b as u8;
+        if c.is_ascii_alphabetic() || c == b'$' || c == b'_' {
+            t[b] = IDENT_START | IDENT_PART;
+        } else if c.is_ascii_digit() {
+            t[b] = IDENT_PART;
+        }
+        b += 1;
+    }
+    t
+};
+
 /// Lexer state. Cloning it is cheap, which the parser uses for backtracking.
 #[derive(Debug, Clone)]
 pub struct Lexer<'a> {
@@ -448,6 +470,10 @@ impl<'a> Lexer<'a> {
                     None => self.err("invalid private name"),
                 }
             }
+            // ASCII that cannot start an identifier: a punctuator.
+            c if c.is_ascii() && ASCII_IDENT[c as usize] & IDENT_START == 0 && c != '\\' => {
+                self.scan_punct().map(TokenKind::Punct)
+            }
             _ => {
                 if let Some((name, escaped)) = self.scan_identifier_name()? {
                     return Ok(TokenKind::Identifier { name, escaped });
@@ -495,16 +521,17 @@ impl<'a> Lexer<'a> {
         let bytes = self.src.as_bytes();
         let start = self.pos;
         let mut end = start;
-        while let Some(&b) = bytes.get(end) {
-            let ok = if end == start {
-                b.is_ascii_alphabetic() || b == b'$' || b == b'_'
-            } else {
-                b.is_ascii_alphanumeric() || b == b'$' || b == b'_'
-            };
-            if !ok {
-                break;
-            }
+        if bytes
+            .get(end)
+            .is_some_and(|&b| ASCII_IDENT[usize::from(b)] & IDENT_START != 0)
+        {
             end += 1;
+            while bytes
+                .get(end)
+                .is_some_and(|&b| ASCII_IDENT[usize::from(b)] & IDENT_PART != 0)
+            {
+                end += 1;
+            }
         }
         match bytes.get(end) {
             Some(&b) if b == b'\\' || b >= 0x80 => {}

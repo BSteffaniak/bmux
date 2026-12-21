@@ -57,9 +57,14 @@ pub const HOME: &str = "%home";
 /// Hidden active function binding (for `super()` in arrows).
 pub const CALLEE: &str = "%callee";
 
+/// Names collected while walking a body: every identifier reference is offered, and most are
+/// already in, so a hash set (in-crate FNV hasher, as for atoms) answers with one hash instead of
+/// a string comparison per tree level. The result is ordered once, in [`Refs`].
+type NameSet = std::collections::HashSet<Name, crate::atoms::UnitsHashBuilder>;
+
 struct Collector<'a> {
     analysis: &'a mut Analysis,
-    names: BTreeSet<Name>,
+    names: NameSet,
     eval: bool,
     has_with: bool,
 }
@@ -79,7 +84,7 @@ impl Analysis {
         }
         let mut c = Collector {
             analysis: self,
-            names: BTreeSet::new(),
+            names: NameSet::default(),
             eval: f.has_direct_eval,
             has_with: false,
         };
@@ -88,7 +93,7 @@ impl Analysis {
         }
         let param_refs = std::mem::take(&mut c.names);
         c.stmts(&f.body);
-        let mut names = c.names;
+        let mut names: BTreeSet<Name> = c.names.into_iter().collect();
         let eval = c.eval;
         if eval {
             names.extend(param_refs);
@@ -158,12 +163,22 @@ impl Analysis {
 // functions contribute their outward references.
 impl Collector<'_> {
     fn add(&mut self, n: &str) {
-        self.names.insert(Rc::from(n));
+        if !self.names.contains(n) {
+            self.names.insert(Rc::from(n));
+        }
+    }
+
+    fn add_name(&mut self, n: &Name) {
+        if !self.names.contains(n) {
+            self.names.insert(n.clone());
+        }
     }
 
     fn func(&mut self, f: &Function) {
         let r = self.analysis.refs(f);
-        self.names.extend(r.names.iter().cloned());
+        for n in &r.names {
+            self.add_name(n);
+        }
         self.eval |= r.eval;
     }
 
@@ -213,7 +228,7 @@ impl Collector<'_> {
     fn pattern(&mut self, p: &Pattern) {
         walk_pattern(p, &mut |node| match node {
             Node::Expr(e) => self.expr(e),
-            Node::Pattern(Pattern::Ident(n, _)) => self.add(n),
+            Node::Pattern(Pattern::Ident(n, _)) => self.add_name(n),
             Node::Pattern(_) | Node::With => {}
             Node::Function(f) => self.func(f),
             Node::Class(c) => self.class(c),
@@ -222,7 +237,7 @@ impl Collector<'_> {
 
     fn expr(&mut self, e: &Expr) {
         match e {
-            Expr::Ident(n, _) => self.add(n),
+            Expr::Ident(n, _) => self.add_name(n),
             Expr::This(_) => self.add(THIS),
             Expr::NewTarget(_) => self.add(NEW_TARGET),
             Expr::SuperMember(p, _) => {

@@ -370,36 +370,27 @@ impl Runtime {
             JsStr::empty(&self.heap)
         } else {
             for a in &args[..args.len() - 1] {
-                params.push(self.to_string(a)?.to_rust_string(&self.heap));
+                let s = self.to_string(a)?;
+                params.push(source_text(s.units(&self.heap)));
             }
             self.to_string(&args[args.len() - 1])?
         };
         let p = params.join(",");
-        let body = body.to_rust_string(&self.heap);
+        let body = source_text(body.units(&self.heap));
         let source = format!("{prefix} anonymous({p}\n) {{\n{body}\n}}");
-        // Parameters and body must each parse on their own.
-        let generator = matches!(kind, DynamicKind::Generator | DynamicKind::AsyncGenerator);
-        let is_async = matches!(kind, DynamicKind::Async | DynamicKind::AsyncGenerator);
+        // Parameters and body must each parse on their own (the parameters here, the body below).
         let check_params = format!("({prefix} anonymous({p}\n) {{}})");
         let ok_params =
             parse(&check_params, ParseOptions::default()).is_ok_and(|prog| prog.body.len() == 1);
-        let body_ok = parse(
-            &body,
-            ParseOptions {
-                function_body: true,
-                generator,
-                is_async,
-                lazy: true,
-                ..ParseOptions::default()
-            },
-        )
-        .map(drop);
         if !ok_params {
             return self.syntax_error("invalid function parameters");
         }
-        if let Err(e) = body_ok {
-            return self.syntax_error(&e.message);
-        }
+        // The body must parse on its own as a function body. With the parameters checked above,
+        // it does exactly when the wrapped source below is one function expression that spans the
+        // whole wrapper: then its body runs from the `{` written after the parameters to the `}`
+        // written after the body, which is the body text alone (text that closed the function
+        // early would leave something after it, or another expression around it). So the body is
+        // parsed once.
         let wrapped = format!("({source})");
         let program = match parse(
             &wrapped,
@@ -411,12 +402,15 @@ impl Runtime {
             Ok(p) => p,
             Err(e) => return self.syntax_error(&e.message),
         };
+        let whole =
+            crate::lexer::Span::new(1, u32::try_from(wrapped.len() - 1).unwrap_or(u32::MAX));
+        let single = program.body.len() == 1;
         let func = match program.body.into_iter().next() {
-            Some(crate::ast::Stmt::Expr(e, _)) => match e.unparen() {
-                crate::ast::Expr::Function(f) => Rc::clone(f),
-                _ => return self.syntax_error("invalid function source"),
+            Some(crate::ast::Stmt::Expr(e, _)) if single => match e.unparen() {
+                crate::ast::Expr::Function(f) if f.span == whole => Rc::clone(f),
+                _ => return self.syntax_error("invalid function body"),
             },
-            _ => return self.syntax_error("invalid function source"),
+            _ => return self.syntax_error("invalid function body"),
         };
         let mut c = Compiler::new(
             &mut self.atoms,
@@ -487,4 +481,17 @@ impl Runtime {
         self.set_global("$262", Value::Object(host));
         let _ = names::LENGTH;
     }
+}
+
+/// Code units as source text (lone surrogates become U+FFFD), converting ASCII text (most
+/// sources) a byte at a time.
+fn source_text(units: &[u16]) -> String {
+    if units.iter().all(|&u| u < 0x80) {
+        let bytes: Vec<u8> = units
+            .iter()
+            .map(|&u| u8::try_from(u).unwrap_or(0))
+            .collect();
+        return String::from_utf8(bytes).unwrap_or_default();
+    }
+    String::from_utf16_lossy(units)
 }
