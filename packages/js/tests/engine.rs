@@ -256,8 +256,14 @@ fn regexp_fast_paths_stay_observable() {
         "true",
     );
     // Modifiers change the flags for their body only.
-    check("/(?i:a)b/.test('Ab') + ',' + /(?i:a)b/.test('AB')", "true,false");
-    check("/a(?-i:b)/i.test('Ab') + ',' + /a(?-i:b)/i.test('aB')", "true,false");
+    check(
+        "/(?i:a)b/.test('Ab') + ',' + /(?i:a)b/.test('AB')",
+        "true,false",
+    );
+    check(
+        "/a(?-i:b)/i.test('Ab') + ',' + /a(?-i:b)/i.test('aB')",
+        "true,false",
+    );
     check("/(?m:^b)/.exec('a\\nb').index", "2");
     check(
         "try { new RegExp('(?i-i:a)'); 'no' } catch (e) { e instanceof SyntaxError }",
