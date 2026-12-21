@@ -63,16 +63,17 @@ fn case_tables(unicode_mode: bool) -> &'static CaseTables {
 /// The non-Unicode `Canonicalize`: the full uppercase mapping when it is one character, unless
 /// it maps a non-ASCII character to ASCII.
 fn canon_legacy(c: u32) -> u32 {
-    let mut v = Vec::new();
-    unicode::full_upper(c, &mut v);
-    if v.len() != 1 {
-        return c;
+    if c < 0x80 {
+        return u32::from(u8::try_from(c).unwrap_or(0).to_ascii_uppercase());
     }
-    let u = v[0];
-    if c >= 128 && u < 128 {
-        return c;
-    }
-    u
+    let u = match unicode::tables::SPECIAL_UPPER.binary_search_by_key(&c, |p| p.0) {
+        Ok(i) => match unicode::tables::SPECIAL_UPPER[i].1 {
+            [one] => *one,
+            _ => return c,
+        },
+        Err(_) => unicode::simple_upper(c),
+    };
+    if u < 128 { c } else { u }
 }
 
 impl UnicodeData for JsUnicode {

@@ -24,10 +24,30 @@ pub struct RegExpFast {
     /// The shape of a fresh `RegExp` object (only `lastIndex`, at slot 0).
     instance_shape: Option<ShapeId>,
     /// `RegExp.prototype` properties and the function each must still hold.
-    proto: Vec<(PropertyKey, Gc)>,
+    proto: [Option<(PropertyKey, Gc)>; GETTERS + 2],
     /// The original `RegExp[@@species]` getter.
     species: Option<Gc>,
+    /// Compiled patterns by source, then pattern flags: a literal evaluated again (a regular
+    /// expression literal in a function makes a new object per call) and `new RegExp` with a
+    /// source seen before share the compiled pattern and its automata.
+    compiled: std::collections::BTreeMap<Vec<u16>, Vec<(u8, Rc<Regex>)>>,
 }
+
+/// The most sources whose compiled patterns are kept (the cache starts over when full).
+const COMPILED_CACHE: usize = 256;
+
+/// The flags that change what a pattern compiles to, as bits.
+const fn pattern_bits(fs: FlagSet) -> u8 {
+    (fs.ignore_case as u8)
+        | ((fs.multiline as u8) << 1)
+        | ((fs.dot_all as u8) << 2)
+        | ((fs.unicode as u8) << 3)
+        | ((fs.unicode_sets as u8) << 4)
+}
+
+/// The accessors `RegExp.prototype` defines (`dotAll` through `unicodeSets`, with `flags` and
+/// `source`).
+const GETTERS: usize = 10;
 
 /// The function a data or accessor slot holds.
 fn slot_function(slot: &Slot) -> Option<Gc> {
@@ -38,39 +58,26 @@ fn slot_function(slot: &Slot) -> Option<Gc> {
     }
 }
 
-fn record_fast_paths(rt: &mut Runtime) {
+/// Records what [`pristine`] compares against: the prototype's `exec`, `constructor` and the
+/// accessors defined under `getters` (no allocation, since every document's realm does this).
+fn record_fast_paths(rt: &mut Runtime, getters: &[PropertyKey; GETTERS]) {
     let rp = rt.intrinsics.regexp_prototype;
-    let mut keys: Vec<PropertyKey> = vec![
-        names::EXEC.into(),
-        names::FLAGS.into(),
-        names::CONSTRUCTOR.into(),
-    ];
-    for name in [
-        "dotAll",
-        "global",
-        "hasIndices",
-        "ignoreCase",
-        "multiline",
-        "sticky",
-        "unicode",
-        "unicodeSets",
-    ] {
-        keys.push(rt.atoms.key_str(name));
-    }
-    let proto = keys
+    let keys = [names::EXEC.into(), names::CONSTRUCTOR.into()]
         .into_iter()
-        .filter_map(|k| {
-            let slot = rt.heap.obj(rp).get_own(&rt.shapes, k)?.slot;
-            Some((k, slot_function(&slot)?))
-        })
-        .collect();
-    let species = rt
+        .chain(getters.iter().copied());
+    for (slot, k) in rt.regexp_fast.proto.iter_mut().zip(keys) {
+        *slot = rt
+            .heap
+            .obj(rp)
+            .get_own(&rt.shapes, k)
+            .and_then(|p| slot_function(&p.slot))
+            .map(|g| (k, g));
+    }
+    rt.regexp_fast.species = rt
         .heap
         .obj(rt.intrinsics.regexp)
         .get_own(&rt.shapes, symbols::SPECIES.into())
         .and_then(|p| slot_function(&p.slot));
-    rt.regexp_fast.proto = proto;
-    rt.regexp_fast.species = species;
 }
 
 /// Whether `r` has the shape of a fresh `RegExp` object (`lastIndex` a writable data property at
@@ -97,10 +104,14 @@ fn pristine(rt: &Runtime, r: Gc) -> Option<(Rc<Regex>, FlagSet)> {
         obj.get_own(&rt.shapes, key)
             .is_some_and(|p| slot_function(&p.slot) == Some(want))
     };
-    if !fast.proto.iter().all(|&(k, g)| same(proto, k, g)) {
+    if !fast
+        .proto
+        .iter()
+        .all(|entry| entry.is_some_and(|(k, g)| same(proto, k, g)))
+    {
         return None;
     }
-    if fast.proto.len() != 11 || proto.proto != Some(rt.intrinsics.object_prototype) {
+    if proto.proto != Some(rt.intrinsics.object_prototype) {
         return None;
     }
     let species = fast.species?;
@@ -164,9 +175,11 @@ pub(super) fn install(rt: &mut Runtime) {
         ("unicode", get_unicode),
         ("unicodeSets", get_unicode_sets),
     ];
-    for (n, f) in flag_getters {
+    let mut getter_keys = [PropertyKey::Index(0); GETTERS];
+    for ((n, f), slot) in flag_getters.iter().zip(getter_keys.iter_mut()) {
         let k = rt.atoms.key_str(n);
         getter(rt, rp, k, n, *f);
+        *slot = k;
     }
     rt.define_symbol_method(rp, symbols::MATCH, "[Symbol.match]", 1, symbol_match);
     rt.define_symbol_method(
@@ -189,7 +202,7 @@ pub(super) fn install(rt: &mut Runtime) {
         Value::str("RegExp String Iterator"),
         CONFIGURABLE,
     );
-    record_fast_paths(rt);
+    record_fast_paths(rt, &getter_keys);
 }
 
 #[allow(clippy::unnecessary_wraps)] // Native functions share one signature.
@@ -223,16 +236,37 @@ impl Runtime {
             Ok(fs) => fs,
             Err(m) => return self.syntax_error(&format!("Invalid regular expression flags: {m}")),
         };
-        let pattern = match compile_pattern(source.units(), &fs) {
-            Ok(p) => p,
-            Err(m) => {
-                return self.syntax_error(&format!("Invalid regular expression: /{source}/: {m}"));
+        let bits = pattern_bits(fs);
+        let cached = self
+            .regexp_fast
+            .compiled
+            .get(source.units())
+            .and_then(|v| v.iter().find(|(b, _)| *b == bits))
+            .map(|(_, p)| p.clone());
+        let pattern = if let Some(p) = cached {
+            p
+        } else {
+            let p = match compile_pattern(source.units(), &fs) {
+                Ok(p) => Rc::new(p),
+                Err(m) => {
+                    return self
+                        .syntax_error(&format!("Invalid regular expression: /{source}/: {m}"));
+                }
+            };
+            if self.regexp_fast.compiled.len() >= COMPILED_CACHE {
+                self.regexp_fast.compiled.clear();
             }
+            self.regexp_fast
+                .compiled
+                .entry(source.units().to_vec())
+                .or_default()
+                .push((bits, p.clone()));
+            p
         };
         self.heap.obj_mut(obj).kind = ObjectKind::RegExp(Box::new(RegExpObject {
             source,
             flags,
-            pattern: Rc::new(pattern),
+            pattern,
             flag_set: fs,
         }));
         self.put_v(
@@ -1190,4 +1224,32 @@ fn symbol_split(
         s.slice(usize::try_from(p).unwrap_or(0), s.len()),
     ));
     Ok(Value::Object(rt.new_array(out)))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::runtime::{Runtime, RuntimeOptions};
+
+    /// A regular expression literal in a function makes a new object per call; they must share
+    /// one compiled pattern (compiling per call made a markdown renderer ten times slower).
+    #[test]
+    fn literals_share_their_compiled_pattern() {
+        let mut rt = Runtime::new(RuntimeOptions::default());
+        let v = rt
+            .eval_script(
+                "function f(s) { return s.replace(/\\*\\*([^*]+)\\*\\*/g, '<b>$1</b>'); }
+                 var out = ''; for (var i = 0; i < 2000; i++) out = f('a **b** c ' + i);
+                 var r = [/x+/i, /x+/i, new RegExp('x+', 'i'), new RegExp('x+', 'ig')];
+                 out",
+                "t.js",
+            )
+            .unwrap();
+        assert_eq!(rt.display_value(&v), "a <b>b</b> c 1999");
+        let compiled = &rt.regexp_fast.compiled;
+        assert_eq!(compiled.len(), 2, "one entry per source");
+        assert!(
+            compiled.values().all(|v| v.len() == 1),
+            "`g` does not change the pattern"
+        );
+    }
 }
