@@ -129,6 +129,9 @@ pub struct LayoutBox {
     /// parent's frame, and its single child, an anonymous box holding its contents, lays
     /// out in a frame of its own (`engine::orthogonal`).
     pub orthogonal: Option<Orthogonal>,
+    /// Changes whenever `children` does (unique per box build or child list change):
+    /// records of a container's children made at the same stamp hold the same children.
+    stamp: u64,
 }
 
 /// The two frames of a box whose writing mode is orthogonal to its parent's (CSS Writing
@@ -141,7 +144,18 @@ pub struct Orthogonal {
     pub inner: WritingMode,
 }
 
+/// The next [`LayoutBox`] stamp.
+fn next_stamp() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl LayoutBox {
+    /// The stamp of the box's child list (see the field).
+    pub(crate) const fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
     /// Whether this box is a block container (its content is flow layout).
     #[must_use]
     pub const fn is_block_container(&self) -> bool {
@@ -297,6 +311,7 @@ fn dead_box(style: &ComputedValues) -> LayoutBox {
         spans: TableSpans::default(),
         outside_marker: None,
         orthogonal: None,
+        stamp: 0,
     }
 }
 
@@ -588,8 +603,13 @@ impl BoxTree {
                 continue;
             };
             builder.set_parents(id, Some(parent));
+            // An orthogonal flow inside would need its frames split and mapped.
+            let frame = self.writing_mode.is_vertical();
+            let orthogonal = subtree_of(&builder.boxes, id)
+                .iter()
+                .any(|&b| builder.b(b).style.inherited.writing_mode.is_vertical() != frame);
             let at = insertion_point(&builder.boxes, &children, anchor)
-                .filter(|_| simple_child(builder.b(id)));
+                .filter(|_| simple_child(builder.b(id)) && !orthogonal);
             match at {
                 Some(at) => children.insert(at, id),
                 None => failed = true,
@@ -613,6 +633,7 @@ impl BoxTree {
             self.forget(g);
         }
         self.boxes[parent.index()].children = children;
+        self.boxes[parent.index()].stamp = next_stamp();
         self.garbage += garbage.len();
         Some((added, garbage))
     }
@@ -772,15 +793,7 @@ impl BoxTree {
 
     /// `id` and every box below it (markers included).
     fn subtree(&self, id: BoxId) -> Vec<BoxId> {
-        let mut out = Vec::new();
-        let mut stack = vec![id];
-        while let Some(g) = stack.pop() {
-            let b = self.get(g);
-            stack.extend(b.children.iter().copied());
-            stack.extend(b.outside_marker);
-            out.push(g);
-        }
-        out
+        subtree_of(&self.boxes, id)
     }
 
     /// Make `id` an unused box: off its node's list, with no children.
@@ -974,7 +987,10 @@ fn split_orthogonal(boxes: &mut Vec<LayoutBox>, id: BoxId, frame: WritingMode) -
             spans: TableSpans::default(),
             outside_marker: outer.outside_marker.take(),
             orthogonal: None,
+            stamp: next_stamp(),
         };
+        // The box's children are now the contents box alone.
+        outer.stamp = next_stamp();
         outer.orthogonal = Some(Orthogonal {
             outer: frame,
             inner: mode,
@@ -1063,6 +1079,19 @@ enum Anchor {
     After(BoxId),
 }
 
+/// `id` and every box below it in `boxes` (markers included).
+fn subtree_of(boxes: &[LayoutBox], id: BoxId) -> Vec<BoxId> {
+    let mut out = Vec::new();
+    let mut stack = vec![id];
+    while let Some(g) = stack.pop() {
+        let b = &boxes[g.index()];
+        stack.extend(b.children.iter().copied());
+        stack.extend(b.outside_marker);
+        out.push(g);
+    }
+    out
+}
+
 /// What an inserted node adds to a block container's children.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Insert {
@@ -1135,7 +1164,8 @@ const fn is_table_internal(display: Display) -> bool {
 }
 
 impl<S: LayoutSource + ?Sized> Builder<'_, S> {
-    fn push(&mut self, b: LayoutBox) -> BoxId {
+    fn push(&mut self, mut b: LayoutBox) -> BoxId {
+        b.stamp = next_stamp();
         let id = BoxId(u32::try_from(self.boxes.len()).unwrap_or(u32::MAX));
         if let Some(node) = b.node {
             self.node_boxes.entry(node).or_default().push(id);
@@ -1164,6 +1194,7 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
             spans: TableSpans::default(),
             outside_marker: None,
             orthogonal: None,
+            stamp: 0,
         })
     }
 

@@ -678,6 +678,14 @@ pub enum InputEvent {
         /// The node to focus, or `None` to clear focus.
         node: Option<NodeId>,
     },
+    /// Sequential focus navigation (Tab, Shift+Tab): move focus to the next focus target
+    /// in tab order after the focused one (the previous with `backwards`), anywhere in
+    /// the document (scroll containers may have scrolled it away; snapshots list only
+    /// what they show), wrapping around, and scroll it into view like [`Self::Focus`].
+    FocusStep {
+        /// Move to the previous target instead.
+        backwards: bool,
+    },
     /// Keyboard-style scrolling (a host's `j` / `k`, Space, Page Down, `g` / `G`).
     ///
     /// It scrolls the scroll container under `point` (and its ancestors when it cannot move
@@ -1413,10 +1421,16 @@ pub struct LayoutSnapshot {
     /// Raster islands.
     pub islands: Vec<RasterIsland>,
     /// Links.
+    ///
+    /// Like the painted items, the links, focus targets and anchors are those of what the
+    /// scroll containers' scrollports show (with a margin): content a scroll container has
+    /// scrolled away adds none (the document's root content always does). Whole-document
+    /// needs go through the engine's queries (`bmux_html::Document::focus_step`, `anchor`,
+    /// `focus_target`, `links_in`, `full_snapshot`).
     pub links: Vec<LinkRegion>,
-    /// Focus targets in tab order.
+    /// Focus targets in tab order (see [`Self::links`] for which).
     pub focusables: Vec<Focusable>,
-    /// Fragment targets.
+    /// Fragment targets (see [`Self::links`] for which).
     pub anchors: Vec<Anchor>,
     /// Row bands covering `0..rows`, in order.
     pub bands: Vec<Band>,

@@ -126,7 +126,7 @@ fn placements(tree: &FragmentTree, cell: CellSize) -> Vec<Placement> {
 pub fn project(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
     let mut projector = Projector::new(list, tree, cell);
     let mut ops = Vec::new();
-    for &index in &list.meta_order {
+    for index in shown_metadata(list, tree, &mut projector.select()) {
         for item in projector.items(index) {
             if crate::build::adds_metadata(item) {
                 ops.clear();
@@ -146,6 +146,30 @@ pub fn project(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Proje
     Projected {
         snapshot: projector.snapshot,
     }
+}
+
+/// The fragments with metadata items that the layers' clips show (with a margin; the
+/// subtrees they leave out add none), in tree order.
+fn shown_metadata(list: &DisplayList, tree: &FragmentTree, filter: &mut Select<'_>) -> Vec<usize> {
+    let mut out = Vec::new();
+    if !list.nodes.first().is_some_and(|node| node.meta_below) || tree.get(0).is_none() {
+        return out;
+    }
+    let mut stack = vec![0];
+    while let Some(index) = stack.pop() {
+        let node = &list.nodes[index];
+        if node.meta {
+            out.push(index);
+        }
+        stack.extend(
+            node.meta_children
+                .iter()
+                .rev()
+                .copied()
+                .filter(|&child| bmux_layout::tree::PaintFilter::keep(filter, child)),
+        );
+    }
+    out
 }
 
 /// Project every item of `list` (built from `tree`), hidden or not.
@@ -173,6 +197,30 @@ pub fn project_all(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> P
             ops.clear();
             projector.record(item, &mut ops);
             projector.apply_phase(&ops, item.clip(), (0, 0), Phase::Paint);
+        }
+    }
+    projector.finish();
+    Projected {
+        snapshot: projector.snapshot,
+    }
+}
+
+/// The snapshot metadata (links, anchors, focus targets) of every item of `list`.
+///
+/// Every item built from `tree` counts, hidden or not, and nothing it paints is
+/// projected: whole-document queries (focus traversal, fragment targets) read this.
+#[must_use]
+pub fn project_metadata(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
+    let mut projector = Projector::new(list, tree, cell);
+    projector.cull = false;
+    let mut ops = Vec::new();
+    for &index in &list.meta_order {
+        for item in projector.items(index) {
+            if crate::build::adds_metadata(item) {
+                ops.clear();
+                projector.record(item, &mut ops);
+                projector.apply_phase(&ops, item.clip(), (0, 0), Phase::Metadata);
+            }
         }
     }
     projector.finish();
@@ -372,6 +420,8 @@ struct Piece {
 #[derive(Debug, Clone)]
 struct Span {
     pieces: Arc<[Piece]>,
+    /// Whether no descendant was left out (outside what the clips showed).
+    complete: bool,
     /// The number of ops.
     count: usize,
     /// [`crate::list::NodeItems::subtree`] when recorded.
@@ -408,6 +458,17 @@ impl Span {
         let clear = |min: i32, by: i32| min == i32::MAX || min.saturating_add(by) >= 1;
         (clear(self.min.0, dc) && clear(self.min.1, dr)).then_some((dc, dr))
     }
+}
+
+/// Whether the positions every item below a fragment reads come from fragments below it
+/// (a box or group holds its text's containing blocks and lines, its legends).
+fn contains_dependencies(flat: Option<&bmux_layout::tree::FlatFragment>) -> bool {
+    flat.is_some_and(|flat| {
+        matches!(
+            flat.fragment.kind,
+            bmux_layout::fragment::FragmentKind::Box | bmux_layout::fragment::FragmentKind::Group
+        )
+    })
 }
 
 /// One piece holding `pieces`' ops, shifts applied.
@@ -505,7 +566,9 @@ impl CellPainter {
         let mut visited = 0usize;
         // The document's metadata, in tree order, then what the layers show, in paint order.
         if list.nodes.first().is_some_and(|node| node.meta_below) && tree.get(0).is_some() {
-            let (span, _) = self.meta_node(&mut projector, list, tree, 0, &mut visited);
+            let mut filter = projector.select();
+            let (span, _) =
+                self.meta_node(&mut projector, (list, tree, &mut filter), 0, &mut visited);
             self.meta.spans.insert(0, span);
         } else {
             self.meta.spans.clear();
@@ -529,8 +592,7 @@ impl CellPainter {
     fn meta_node(
         &mut self,
         projector: &mut Projector<'_>,
-        list: &DisplayList,
-        tree: &FragmentTree,
+        (list, tree, filter): (&DisplayList, &FragmentTree, &mut Select<'_>),
         index: usize,
         visited: &mut usize,
     ) -> (Span, (i32, i32)) {
@@ -539,16 +601,11 @@ impl CellPainter {
         let layer = flat.map_or(0, |flat| flat.layer);
         let placement = projector.placement(layer);
         let origin = tree.origin(index);
-        let contained = flat.is_some_and(|flat| {
-            matches!(
-                flat.fragment.kind,
-                bmux_layout::fragment::FragmentKind::Box
-                    | bmux_layout::fragment::FragmentKind::Group
-            )
-        });
         if let Some(span) = self.meta.spans.get(&index)
-            && contained
+            && contains_dependencies(flat)
+            && span.complete
             && span.subtree == node.subtree
+            && filter.contains(index)
             && let Some((dc, dr)) = span.shift(layer, origin, placement, projector.cell)
         {
             let span = span.clone();
@@ -579,6 +636,7 @@ impl CellPainter {
             Some(&mut captured),
         );
         let (mut uniform, mut min) = (captured.uniform, captured.min);
+        let mut complete = true;
         let mut count = own.len();
         let mut pieces = Vec::new();
         if !own.is_empty() {
@@ -589,7 +647,13 @@ impl CellPainter {
             });
         }
         for &child in &node.meta_children {
-            let (span, (dc, dr)) = self.meta_node(projector, list, tree, child, visited);
+            // What the clips leave out (with their descendants) adds no metadata.
+            if !bmux_layout::tree::PaintFilter::keep(filter, child) {
+                complete = false;
+                continue;
+            }
+            let (span, (dc, dr)) = self.meta_node(projector, (list, tree, filter), child, visited);
+            complete &= span.complete;
             uniform &= span.uniform && span.layer == layer;
             let bump = |value: i32, by: i32| {
                 if value == i32::MAX {
@@ -615,6 +679,7 @@ impl CellPainter {
         }
         let span = Span {
             pieces: pieces.into(),
+            complete,
             count,
             subtree: node.subtree,
             layer,
@@ -834,6 +899,26 @@ struct Select<'a> {
     /// The document rows each layer's clip shows (with a margin).
     shown: Vec<Option<(f32, f32)>>,
     unprunable: bool,
+}
+
+impl Select<'_> {
+    /// Whether everything below `index` (in its layer) lies in the rows its layer's clip
+    /// shows, so nothing below it is left out.
+    fn contains(&self, index: usize) -> bool {
+        let tree = self.tree;
+        tree.get(index).is_none_or(|flat| {
+            self.shown
+                .get(flat.layer as usize)
+                .copied()
+                .flatten()
+                .is_none_or(|(top, bottom)| {
+                    let bounds = tree
+                        .bounds(index)
+                        .translate(tree.layer_offset(flat.layer).total());
+                    bounds.y >= top && bounds.bottom() <= bottom
+                })
+        })
+    }
 }
 
 impl bmux_layout::tree::PaintFilter for Select<'_> {
@@ -1061,6 +1146,16 @@ impl<'a> Projector<'a> {
     /// clips may show, and those with items that add metadata (only those items then:
     /// whether the fragment's subtree may show comes with it).
     fn selection(&self) -> Vec<usize> {
+        let mut filter = self.select();
+        let mut out = Vec::new();
+        self.tree
+            .visit_paint_filtered(&mut filter, &mut |index| out.push(index));
+        out
+    }
+
+    /// The filter of what the layers' clips show (with a margin): what painting and the
+    /// snapshot's metadata keep.
+    fn select(&self) -> Select<'a> {
         let margin = 2.0 * self.cell.height;
         let tree = self.tree;
         let unprunable = tree.scroll_state().viewport != Point::ZERO;
@@ -1075,14 +1170,11 @@ impl<'a> Projector<'a> {
                     .map(|rect| (rect.y - margin, rect.bottom() + margin))
             })
             .collect();
-        let mut out = Vec::new();
-        let mut filter = Select {
+        Select {
             tree,
             shown,
             unprunable,
-        };
-        tree.visit_paint_filtered(&mut filter, &mut |index| out.push(index));
-        out
+        }
     }
 
     /// A fragment's items.

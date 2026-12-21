@@ -279,6 +279,53 @@ impl DocumentMatch {
     }
 }
 
+/// A link, anchor or focus target anywhere in the document, with how to bring it into
+/// view ([`crate::Document::reveal_target`] applies it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentTarget {
+    /// Its node.
+    pub node: NodeId,
+    /// Its bounds once `scrolls` are applied (document cells; the host scrolls the root
+    /// to them).
+    pub rect: CellRect,
+    /// The scroll containers to move, innermost first, so it shows in all of them (empty
+    /// when it shows already).
+    pub scrolls: Vec<ScrollTarget>,
+}
+
+/// The focus target sequential focus navigation moves to, with how to bring it into view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusStep {
+    /// The target, its rectangle where it is once `target.scrolls` are applied.
+    pub focusable: crate::models::Focusable,
+    /// Where it is and the scrolls that show it.
+    pub target: DocumentTarget,
+}
+
+/// How to reveal `rect` of `node`, found in the unscrolled document (see [`reveal_match`]).
+#[must_use]
+pub fn reveal_rect(
+    current: &LayoutSnapshot,
+    chain: &[NodeId],
+    node: NodeId,
+    rect: CellRect,
+) -> DocumentTarget {
+    let found = reveal_match(
+        current,
+        chain,
+        FindMatch {
+            context: node,
+            source: 0..0,
+            rects: vec![rect],
+        },
+    );
+    DocumentTarget {
+        node,
+        rect: found.found.rects.first().copied().unwrap_or(rect),
+        scrolls: found.scrolls,
+    }
+}
+
 /// How to reveal a match found in the unscrolled document.
 ///
 /// `found.rects` are the match's rectangles with every scroll container at offset zero;

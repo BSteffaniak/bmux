@@ -15,16 +15,16 @@ use crate::assets::AssetLoader;
 use crate::controls;
 use crate::models::{
     Activation, CellPoint, CellRect, ConsoleLevel, ConsoleMessage, Dirty, DispatchOutcome,
-    ErrorKind, HtmlError, InputEvent, IslandId, IslandKind, IslandSource, LayoutSnapshot,
-    Modifiers, NodeId, PixelSize, PointerAction, PointerButton, RasterImage, ScrollGranularity,
-    ScrollRequest, Viewport,
+    ErrorKind, Focusable, HtmlError, InputEvent, IslandId, IslandKind, IslandSource,
+    LayoutSnapshot, LinkRegion, Modifiers, NodeId, PixelSize, PointerAction, PointerButton,
+    RasterImage, ScrollGranularity, ScrollRequest, Viewport,
 };
 use crate::script::ScriptHooks;
 use crate::seams::{
     DomEvent, EventDetail, IslandContent, Rasterizer, ScriptEngine, ScriptRequest, ScrollAlign,
     ScrollPort, SharedPage, SnapshotOffsets,
 };
-use crate::snapshot::{self, DocumentMatch, FindMatch, HitTarget};
+use crate::snapshot::{self, DocumentMatch, DocumentTarget, FindMatch, FocusStep, HitTarget};
 
 /// Console messages a document keeps between [`Document::take_console`] calls.
 const CONSOLE_KEEP: usize = 1000;
@@ -611,6 +611,134 @@ impl Document {
         })
     }
 
+    /// The anchor a fragment (`#name` or `name`) names, anywhere in the document (scroll
+    /// containers may have scrolled it away), with the scrolls that bring it into view.
+    /// Layout snapshots list only the anchors of what their scrollports show.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn anchor(&self, fragment: &str) -> Result<Option<DocumentTarget>, HtmlError> {
+        let name = fragment.strip_prefix('#').unwrap_or(fragment).to_string();
+        self.with_page(move |hosted| {
+            let (whole, current, unscrolled) = whole_metadata(hosted, SnapshotOffsets::Origin)?;
+            let anchor = whole.anchors.iter().find(|anchor| *anchor.name == *name)?;
+            Some(reveal(
+                hosted,
+                &current,
+                unscrolled,
+                anchor.node,
+                anchor.rect,
+            ))
+        })
+    }
+
+    /// The focus target sequential focus navigation moves to from `from` (the next in tab
+    /// order, or the previous with `backwards`; the first or last without `from`),
+    /// anywhere in the document, wrapping around, with the scrolls that bring it into
+    /// view. Targets with a negative `tabindex` are skipped. Layout snapshots list only
+    /// the focus targets of what their scrollports show.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn focus_step(
+        &self,
+        from: Option<NodeId>,
+        backwards: bool,
+    ) -> Result<Option<FocusStep>, HtmlError> {
+        self.with_page(move |hosted| {
+            let (whole, current, unscrolled) = whole_metadata(hosted, SnapshotOffsets::Origin)?;
+            let targets: Vec<_> = whole
+                .focusables
+                .iter()
+                .filter(|target| target.tab_index >= 0)
+                .collect();
+            let count = targets.len();
+            let at = from.and_then(|node| targets.iter().position(|t| t.node == node));
+            let next = match (at, backwards) {
+                _ if count == 0 => return None,
+                (None, false) => 0,
+                (None, true) => count - 1,
+                (Some(index), false) => (index + 1) % count,
+                (Some(index), true) => (index + count - 1) % count,
+            };
+            let mut focusable = targets[next].clone();
+            let target = reveal(hosted, &current, unscrolled, focusable.node, focusable.rect);
+            focusable.rect = target.rect;
+            Some(FocusStep { focusable, target })
+        })
+    }
+
+    /// The focus target of `node`, anywhere in the document, where it is now (scroll
+    /// containers as they are).
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn focus_target(&self, node: NodeId) -> Result<Option<Focusable>, HtmlError> {
+        self.with_page(move |hosted| {
+            let current = fresh_snapshot(hosted)?;
+            if let Some(found) = current.focusables.iter().find(|t| t.node == node) {
+                return Some(found.clone());
+            }
+            let (whole, _, _) = whole_metadata(hosted, SnapshotOffsets::Current)?;
+            whole.focusables.iter().find(|t| t.node == node).cloned()
+        })
+    }
+
+    /// The links with cells in `area` (document cells, scroll containers as they are),
+    /// each with its rectangles there, whether or not the snapshot lists them.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn links_in(&self, area: CellRect) -> Result<Vec<LinkRegion>, HtmlError> {
+        self.with_page(move |hosted| {
+            let Some((whole, _, _)) = whole_metadata(hosted, SnapshotOffsets::Current) else {
+                return Vec::new();
+            };
+            whole
+                .links
+                .iter()
+                .filter_map(|link| {
+                    let rects: Vec<CellRect> = link
+                        .rects
+                        .iter()
+                        .copied()
+                        .filter(|rect| !rect.intersection(&area).is_empty())
+                        .collect();
+                    (!rects.is_empty()).then(|| LinkRegion {
+                        rects,
+                        ..link.clone()
+                    })
+                })
+                .collect()
+        })
+    }
+
+    /// Scroll the containers around a target from [`Self::anchor`] or [`Self::focus_step`]
+    /// so it shows, and give its bounds in document cells for the host to show (the root
+    /// scroller's part). Lay the document out again afterwards when containers scrolled.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn reveal_target(&self, target: &DocumentTarget) -> Result<CellRect, HtmlError> {
+        let target = target.clone();
+        self.with_page(move |hosted| {
+            let (cw, ch) = cell_px(hosted);
+            for scroll in &target.scrolls {
+                hosted.page.borrow_mut().set_scroll_offset(
+                    scroll.node,
+                    f64::from(scroll.offset.col) * cw,
+                    f64::from(scroll.offset.row) * ch,
+                );
+            }
+            target.rect
+        })
+    }
+
     /// Scroll the element a fragment (`#name` or `name`) names into view: its scroll
     /// containers scroll so it shows at their start (fragment navigation), and its border
     /// box in document cells after that comes back for the host to show (the root
@@ -784,6 +912,70 @@ fn whole(hosted: &mut Hosted, offsets: SnapshotOffsets) -> Option<(Arc<LayoutSna
         annotate_islands(hosted, &mut full);
         (Arc::new(full), offsets == SnapshotOffsets::Origin)
     }))
+}
+
+/// The whole document's metadata at `offsets` (see `LayoutEngine::full_metadata`), the
+/// latest snapshot, and whether the metadata is unscrolled (else it is the snapshot's).
+fn whole_metadata(
+    hosted: &mut Hosted,
+    offsets: SnapshotOffsets,
+) -> Option<(Arc<LayoutSnapshot>, Arc<LayoutSnapshot>, bool)> {
+    let current = fresh_snapshot(hosted)?;
+    let full = hosted.page.borrow_mut().full_metadata(offsets);
+    Some(match full {
+        Some(full) => (Arc::new(full), current, offsets == SnapshotOffsets::Origin),
+        None => (Arc::clone(&current), current, false),
+    })
+}
+
+/// The focus target sequential focus navigation moves to from the focused one (see
+/// [`Document::focus_step`]).
+fn next_focus(hosted: &mut Hosted, backwards: bool) -> Option<NodeId> {
+    let (whole, _, _) = whole_metadata(hosted, SnapshotOffsets::Origin)?;
+    let targets: Vec<NodeId> = whole
+        .focusables
+        .iter()
+        .filter(|target| target.tab_index >= 0)
+        .map(|target| target.node)
+        .collect();
+    let count = targets.len();
+    if count == 0 {
+        return None;
+    }
+    let at = hosted
+        .focus
+        .and_then(|node| targets.iter().position(|&t| t == node));
+    let next = match (at, backwards) {
+        (None, false) => 0,
+        (None, true) => count - 1,
+        (Some(index), false) => (index + 1) % count,
+        (Some(index), true) => (index + count - 1) % count,
+    };
+    Some(targets[next])
+}
+
+/// How to reveal `rect` of `node`: from the unscrolled document through its scroll
+/// containers when `unscrolled`, else as it is.
+fn reveal(
+    hosted: &Hosted,
+    current: &LayoutSnapshot,
+    unscrolled: bool,
+    node: NodeId,
+    rect: CellRect,
+) -> DocumentTarget {
+    if !unscrolled {
+        return DocumentTarget {
+            node,
+            rect,
+            scrolls: Vec::new(),
+        };
+    }
+    let chain = hosted
+        .page
+        .borrow()
+        .scroll_ancestors(node)
+        .unwrap_or_default();
+    snapshot::reveal_rect(current, &chain, node, rect)
 }
 
 /// The latest snapshot, painted again first when scroll containers scrolled since it was
@@ -1802,6 +1994,12 @@ fn dispatch(hosted: &mut Hosted, event: &InputEvent) -> DispatchOutcome {
         InputEvent::Focus { node } => {
             set_focus(hosted, *node);
             if let Some(node) = *node {
+                reveal_node(hosted, node, ScrollAlign::Nearest);
+            }
+        }
+        InputEvent::FocusStep { backwards } => {
+            if let Some(node) = next_focus(hosted, *backwards) {
+                set_focus(hosted, Some(node));
                 reveal_node(hosted, node, ScrollAlign::Nearest);
             }
         }

@@ -262,6 +262,17 @@ impl LayoutTree {
         true
     }
 
+    /// Whether [`Self::splice_children`] may take child list changes of `parent` (a block
+    /// container whose children are block-level).
+    #[must_use]
+    pub fn can_splice(&self, parent: NodeKey) -> bool {
+        let &[id] = self.boxes.boxes_of(parent) else {
+            return false;
+        };
+        let b = self.boxes.get(id);
+        b.kind == BoxKind::Block && !b.inline_content && b.pseudo.is_none() && b.parent.is_some()
+    }
+
     /// Whether a structural change requires [`LayoutTree::rebuild`].
     #[must_use]
     pub const fn needs_rebuild(&self) -> bool {

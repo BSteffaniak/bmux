@@ -35,7 +35,7 @@ fn config(groups: FlowGroups) -> LayoutConfig {
 /// A wide container (and a wide container nested in it) with margins that collapse,
 /// empty blocks, floats and clearance, positioned and sticky boxes, inline content,
 /// percentages and a nested formatting context.
-fn page() -> String {
+fn page(column: &str) -> String {
     let mut children = String::new();
     for index in 0..44 {
         let child = match index % 11 {
@@ -66,7 +66,7 @@ fn page() -> String {
         let _ = write!(inner, r#"<div style="margin:3px 0">inner {index}</div>"#);
     }
     format!(
-        r#"<div style="position:relative;padding:4px"><div style="width:300px">{children}<div>{inner}</div></div></div>"#
+        r#"<div style="position:relative;padding:4px"><div style="{column}">{children}<div>{inner}</div></div></div>"#
     )
 }
 
@@ -243,7 +243,7 @@ impl Engine {
 
 #[test]
 fn grouping_keeps_every_position_and_the_paint_order() {
-    let (source, _) = markup::parse(&page());
+    let (source, _) = markup::parse(&page(COLUMN));
     let grouped = Engine::new(&source, SMALL);
     let plain = Engine::new(&source, FlowGroups::NEVER);
     assert!(groups(&grouped.tree) > 10, "groups formed");
@@ -251,14 +251,28 @@ fn grouping_keeps_every_position_and_the_paint_order() {
     assert_eq!(dump(&grouped.tree), dump(&plain.tree));
 }
 
+/// The wide column: a fixed width, or shrink-to-fit (its intrinsic widths read its
+/// children's, summarized per run).
+const COLUMN: &str = "width:300px";
+const SHRINKING: &str = "float:left;max-width:300px";
+
 #[test]
 fn grouped_relayout_matches_layouts_from_scratch_after_random_changes() {
+    random_changes(COLUMN);
+}
+
+#[test]
+fn grouped_intrinsic_sizes_match_layouts_from_scratch_after_random_changes() {
+    random_changes(SHRINKING);
+}
+
+fn random_changes(column: &str) {
     for seed in [
         0x9e37_79b9_7f4a_7c15_u64,
         0x2545_f491_4f6c_dd1d,
         0x1234_5678_9abc_def1,
     ] {
-        let (mut source, nodes) = markup::parse(&page());
+        let (mut source, nodes) = markup::parse(&page(column));
         // The two wide containers: the 300px column and the block after its children.
         let column = nodes[1];
         let inner = *elements(&source, column).last().unwrap();
@@ -324,4 +338,34 @@ fn a_change_in_a_wide_container_lays_out_its_group_only() {
     assert!(stats.cache_hits < 400, "{stats:?}");
     let changes = engine.tree.take_changes();
     assert!(changes.changed.len() < 20, "{}", changes.changed.len());
+}
+
+#[test]
+fn inserting_an_orthogonal_flow_rebuilds_instead_of_splicing() {
+    let mut body = String::new();
+    for index in 0..300 {
+        let _ = write!(body, r#"<div style="margin:4px 0">paragraph {index}</div>"#);
+    }
+    let (mut source, nodes) = markup::parse(&format!("<div>{body}</div>"));
+    let mut engine = Engine::new(&source, FlowGroups::default());
+    let column = nodes[0];
+    let style = source.style(column).cloned();
+    let vertical = source.element(
+        None,
+        style_from_css(
+            style.as_ref(),
+            "display:block;writing-mode:vertical-rl;height:40px",
+        ),
+    );
+    source.text(vertical, "vertical text");
+    source.insert(column, 150, vertical);
+    let change = Change {
+        parent: Some(column),
+        inserted: vec![vertical],
+        ..Change::default()
+    };
+    engine.apply(&source, &change);
+    assert_eq!(engine.spliced, 0, "an orthogonal flow is not spliced in");
+    let fresh = LayoutTree::new(&source).layout(viewport(), &MonospaceMeasurer::ahem());
+    assert_eq!(dump(&engine.tree), dump(&fresh));
 }

@@ -299,3 +299,33 @@ fn check_random_mutations(source: &str, steps: usize) {
         }
     }
 }
+
+/// A cell size change and back drops every cached style, box and layout: after any
+/// mutations, the document laid out at another cell size and back is the one a new
+/// document given the same mutations lays out.
+#[test]
+fn switching_the_cell_size_and_back_matches_a_layout_from_scratch() {
+    let other = Viewport {
+        cell_px: bmux_html::models::CellPixels {
+            width: 9,
+            height: 18,
+        },
+        ..VIEWPORT
+    };
+    for source in [page(), wide_page()] {
+        let seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let document = load(&source);
+        let _ = document.layout(VIEWPORT);
+        let mut rng = Rng(seed);
+        for step in 0..30 {
+            let change = mutate(&document, &mut rng);
+            insert_into_wide(&document, &mut rng);
+            let _ = document.layout(other);
+            let switched = document.layout(VIEWPORT);
+            let expected = from_scratch(&source, seed, step);
+            if let Some(difference) = first_difference(&expected, &switched) {
+                panic!("step {step} ({change}): {difference}");
+            }
+        }
+    }
+}

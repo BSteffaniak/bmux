@@ -145,20 +145,22 @@ fn the_document_is_one_viewport_tall() {
         })
         .unwrap();
     assert!(snapshot.scroll_containers.iter().all(|c| c.node != body));
-    // Content below the scrollports is clipped (left out of the snapshot), and its links
-    // take no cells.
+    // Content below the scrollports is clipped (left out of the snapshot), its links
+    // with it.
     assert!(
         !snapshot
             .runs
             .iter()
             .any(|run| run.text.contains("Deep link") && shows(run))
     );
-    let link = snapshot
-        .links
-        .iter()
-        .find(|link| link.href.ends_with("/docs/deep"))
-        .unwrap();
-    assert!(link.rects.is_empty(), "{link:?}");
+    assert!(
+        snapshot
+            .links
+            .iter()
+            .all(|link| !link.href.ends_with("/docs/deep") || link.rects.is_empty()),
+        "{:?}",
+        snapshot.links
+    );
 }
 
 #[test]
@@ -843,4 +845,76 @@ fn full_snapshots_hold_hidden_list_markers() {
         .unwrap()
         .expect("full snapshot");
     assert_eq!(markers(&current), 40);
+}
+
+#[test]
+fn focus_traversal_and_anchors_reach_what_scrollports_hide() {
+    let document = load(&docs_page(40, 20, ""));
+    let snapshot = document.layout(VIEWPORT);
+    let deep = element(&document, "deep");
+    let button = element(&document, "deep-button");
+    // The snapshot lists what shows; the deep link is scrolled away.
+    assert!(snapshot.focusables.iter().all(|t| t.node != deep));
+    assert!(snapshot.anchors.iter().all(|a| &*a.name != "section-19"));
+    let jump = document
+        .with_page(|hosted| {
+            let page = hosted.page.borrow();
+            page.query_selector_all("a[href='#section-12']").unwrap()[0]
+        })
+        .unwrap();
+    // Tab order runs on into the hidden part of the content column.
+    let step = document.focus_step(Some(jump), false).unwrap().unwrap();
+    assert_eq!(step.focusable.node, deep);
+    assert!(!step.target.scrolls.is_empty(), "{step:?}");
+    let step = document.focus_step(Some(deep), false).unwrap().unwrap();
+    assert_eq!(step.focusable.node, button);
+    let first = document.focus_step(None, false).unwrap().unwrap();
+    let wrapped = document.focus_step(Some(button), false).unwrap().unwrap();
+    assert_eq!(wrapped.focusable.node, first.focusable.node);
+    let back = document
+        .focus_step(Some(first.focusable.node), true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(back.focusable.node, button);
+    assert_eq!(
+        document.focus_target(deep).unwrap().map(|t| t.role),
+        Some(bmux_html::models::FocusRole::Link)
+    );
+    // Revealing the target scrolls it into view: the next snapshot lists it there.
+    let rect = document.reveal_target(&step.target).unwrap();
+    let snapshot = document.layout(VIEWPORT);
+    let shown = snapshot
+        .focusables
+        .iter()
+        .find(|t| t.node == button)
+        .unwrap();
+    assert_eq!(shown.rect, rect);
+    // Fragment targets anywhere.
+    let anchor = document.anchor("#section-3").unwrap().unwrap();
+    assert!(!anchor.scrolls.is_empty(), "{anchor:?}");
+    let rect = document.reveal_target(&anchor).unwrap();
+    let snapshot = document.layout(VIEWPORT);
+    let shown = snapshot
+        .anchors
+        .iter()
+        .find(|a| &*a.name == "section-3")
+        .unwrap();
+    assert_eq!(shown.rect, rect);
+    assert!(document.anchor("missing").unwrap().is_none());
+    // Links in an area of the document as it is scrolled now: their cells clips show.
+    let links = document
+        .links_in(CellRect::new(0, 0, u32::from(VIEWPORT.cols), 1000))
+        .unwrap();
+    assert!(
+        links
+            .iter()
+            .any(|link| link.href.ends_with("/docs/page-19")),
+        "{links:?}"
+    );
+    assert!(
+        !links
+            .iter()
+            .any(|link| link.href.ends_with("/docs/page-39")),
+        "{links:?}"
+    );
 }

@@ -965,13 +965,21 @@ impl NativePage {
 
     /// The latest layout painted whole, hidden items included (see
     /// [`LayoutEngine::full_snapshot`]).
-    fn whole_snapshot(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
+    fn whole_snapshot(
+        &mut self,
+        offsets: SnapshotOffsets,
+        metadata_only: bool,
+    ) -> Option<LayoutSnapshot> {
         let mut laid = self.laid.take()?;
         if offsets == SnapshotOffsets::Origin {
             laid.tree.set_scroll(&ScrollState::default());
         }
-        let mut snapshot =
-            bmux_paint::cells::project_all(&laid.list, &laid.tree, laid.cell).snapshot;
+        let project = if metadata_only {
+            bmux_paint::cells::project_metadata
+        } else {
+            bmux_paint::cells::project_all
+        };
+        let mut snapshot = project(&laid.list, &laid.tree, laid.cell).snapshot;
         laid.tree
             .set_scroll(&scroll::painted(&self.scroll, laid.cell));
         self.dress(
@@ -1105,9 +1113,20 @@ fn splice(
     changed: &mut Vec<NodeKey>,
 ) {
     let dom = source.dom;
+    // Only block containers of blocks take changes in place: gather the changes of those.
+    let eligible: std::collections::BTreeSet<Id> = changed
+        .iter()
+        .filter(|&&key| boxes.can_splice(key))
+        .filter_map(|key| Id::from_bits(key.0))
+        .collect();
+    if eligible.is_empty() {
+        return;
+    }
     let mut by_parent: BTreeMap<Id, Vec<(Id, bool)>> = BTreeMap::new();
     for &(node, parent, inserted) in lists {
-        by_parent.entry(parent).or_default().push((node, inserted));
+        if eligible.contains(&parent) {
+            by_parent.entry(parent).or_default().push((node, inserted));
+        }
     }
     let mut spliced = std::collections::BTreeSet::new();
     let mut new = std::collections::BTreeSet::new();
@@ -1745,7 +1764,12 @@ impl LayoutEngine for NativePage {
 
     fn full_snapshot(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
         self.ensure_layout();
-        self.whole_snapshot(offsets)
+        self.whole_snapshot(offsets, false)
+    }
+
+    fn full_metadata(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
+        self.ensure_layout();
+        self.whole_snapshot(offsets, true)
     }
 
     fn needs_paint(&self) -> bool {

@@ -332,3 +332,114 @@ fn scroll_steps_match_a_full_repaint() {
         }
     }
 }
+
+/// Whether `rect` shows: inside the viewport and inside every scroll container around
+/// `node` (cut to that container's own clip).
+fn visible(
+    document: &Document,
+    snapshot: &LayoutSnapshot,
+    node: bmux_html::models::NodeId,
+    rect: CellRect,
+) -> bool {
+    let viewport = CellRect::new(0, 0, u32::from(VIEWPORT.cols), u32::from(VIEWPORT.rows));
+    if rect.intersection(&viewport) != rect {
+        return false;
+    }
+    let chain = document
+        .with_page(move |hosted| hosted.page.borrow().scroll_ancestors(node))
+        .unwrap()
+        .unwrap_or_default();
+    chain.iter().all(|container| {
+        snapshot
+            .scroll_containers
+            .iter()
+            .find(|c| c.node == *container)
+            .is_some_and(|c| {
+                let port = c.clip.map_or(c.rect, |clip| c.rect.intersection(&clip));
+                rect.intersection(&port) == rect
+            })
+    })
+}
+
+/// The snapshot lists the links, anchors and focus targets of what the scrollports show
+/// (with a margin), exactly as the whole document has them; what they scroll away is
+/// left to the document's queries.
+#[test]
+fn snapshot_metadata_is_the_whole_documents_where_it_shows() {
+    for (name, source) in pages() {
+        let document = load(&source);
+        let steps = script(&document);
+        let stride = if name == "bmuxdev" { 3 } else { 1 };
+        let mut checked = 0;
+        for (index, step) in steps.into_iter().enumerate() {
+            for (node, offset) in step {
+                set_offset(&document, node, offset);
+            }
+            let snapshot = document.layout(VIEWPORT);
+            if index % stride != 0 {
+                continue;
+            }
+            let whole = document
+                .full_snapshot(bmux_html::SnapshotOffsets::Current)
+                .unwrap()
+                .unwrap();
+            for anchor in &snapshot.anchors {
+                assert!(
+                    whole.anchors.contains(anchor),
+                    "{name} step {index}: {anchor:?}"
+                );
+            }
+            for focusable in &snapshot.focusables {
+                assert!(
+                    whole.focusables.contains(focusable),
+                    "{name} step {index}: {focusable:?}"
+                );
+            }
+            for anchor in &whole.anchors {
+                if visible(&document, &snapshot, anchor.node, anchor.rect) {
+                    checked += 1;
+                    assert!(
+                        snapshot.anchors.contains(anchor),
+                        "{name} step {index}: {anchor:?}"
+                    );
+                }
+            }
+            for focusable in &whole.focusables {
+                if visible(&document, &snapshot, focusable.node, focusable.rect) {
+                    checked += 1;
+                    assert!(
+                        snapshot.focusables.contains(focusable),
+                        "{name} step {index}: {focusable:?}"
+                    );
+                }
+            }
+            for link in &whole.links {
+                let mine = snapshot
+                    .links
+                    .iter()
+                    .find(|l| l.node == link.node && l.href == link.href);
+                for rect in &link.rects {
+                    if visible(&document, &snapshot, link.node, *rect) {
+                        checked += 1;
+                        assert!(
+                            mine.is_some_and(|l| l.rects.contains(rect)),
+                            "{name} step {index}: {link:?}"
+                        );
+                    }
+                }
+            }
+            for link in &snapshot.links {
+                let full = whole
+                    .links
+                    .iter()
+                    .find(|l| l.node == link.node && l.href == link.href)
+                    .unwrap();
+                assert!(
+                    link.rects.iter().all(|r| full.rects.contains(r)),
+                    "{name} step {index}"
+                );
+            }
+        }
+        assert!(checked > 0, "{name}");
+    }
+}

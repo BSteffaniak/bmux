@@ -349,6 +349,14 @@ pub trait LayoutEngine {
         None
     }
 
+    /// The links, anchors and focus targets of the whole document (the snapshot's lists
+    /// with nothing left out), the scroll containers at `offsets`, and nothing it paints:
+    /// focus traversal and fragment targets read it. The default takes them from
+    /// [`Self::full_snapshot`].
+    fn full_metadata(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
+        self.full_snapshot(offsets)
+    }
+
     /// Whether scrolling changed what the latest layout painted without changing geometry:
     /// the next [`Self::layout`] repaints (cheaply) rather than lays out.
     fn needs_paint(&self) -> bool {

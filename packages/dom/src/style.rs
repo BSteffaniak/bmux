@@ -515,8 +515,11 @@ impl Dom {
     /// Mark `node` as needing layout and its shadow-including ancestors as having dirty
     /// descendants.
     pub(crate) fn mark_layout_dirty(&mut self, node: NodeId) {
+        // A node already marked since the last clear is listed already.
+        if !self.node(node).flags.contains(NodeFlags::LAYOUT_DIRTY) {
+            note_marked(&mut self.layout_marked, node);
+        }
         self.node_mut(node).flags.set(NodeFlags::LAYOUT_DIRTY, true);
-        note_marked(&mut self.layout_marked, node);
         let mut current = self.shadow_including_parent(node);
         while let Some(n) = current {
             let flags = &mut self.node_mut(n).flags;
@@ -547,7 +550,9 @@ impl Dom {
     /// Mark `node` (and with `subtree` its descendants) for restyling. Layout learns of
     /// style changes from the restyle itself, so this leaves the layout bits alone.
     pub(crate) fn mark_style_dirty(&mut self, node: NodeId, subtree: bool) {
-        note_marked(&mut self.style_marked, node);
+        if !self.node(node).flags.contains(NodeFlags::STYLE_DIRTY) {
+            note_marked(&mut self.style_marked, node);
+        }
         let flags = &mut self.node_mut(node).flags;
         flags.set(NodeFlags::STYLE_DIRTY, true);
         if subtree {
@@ -1087,6 +1092,9 @@ const DIRTY_CHILDREN_MARKS: usize = 64;
 /// Note a node marked dirty in a list of marks.
 pub(crate) fn note_marked(list: &mut Option<Vec<NodeId>>, node: NodeId) {
     if let Some(marked) = list {
+        if marked.last() == Some(&node) {
+            return;
+        }
         if marked.len() >= MARKED_LIMIT {
             *list = None;
         } else {

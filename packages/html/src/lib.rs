@@ -101,7 +101,7 @@ pub use seams::{
     NodeKind, Page, Rasterizer, SVG_NAMESPACE, ScriptEngine, ScriptRequest, ScrollAlign,
     ScrollPort, SharedPage, SnapshotOffsets, StyleEngine, script_stopped,
 };
-pub use snapshot::{DocumentMatch, FindMatch, HitTarget, ScrollTarget};
+pub use snapshot::{DocumentMatch, DocumentTarget, FindMatch, FocusStep, HitTarget, ScrollTarget};
 pub use streaming::StreamingDocument;
 
 use models::{HtmlError, PagePolicy};
