@@ -1,6 +1,7 @@
 //! The runtime: heap, VM state, intrinsics and the embedding API.
 
 mod call;
+pub mod diagnostics;
 mod eval;
 mod interp;
 mod module;
@@ -319,6 +320,10 @@ pub struct Runtime {
     pub(crate) random_state: u64,
     pub(crate) host_roots: Rc<crate::host::RootTable>,
     pub(crate) deadline: Rc<std::cell::Cell<Option<std::time::Instant>>>,
+    /// Line tables of recently symbolized sources (error stacks).
+    pub(crate) source_index: Vec<diagnostics::SourceIndex>,
+    /// `HostPromiseRejectionTracker` records.
+    pub(crate) rejections: diagnostics::RejectionTracker,
 }
 
 /// A handle that keeps a value alive across calls (see [`Runtime::persist`]).
@@ -372,6 +377,8 @@ impl Runtime {
             random_state: 0x9E37_79B9_7F4A_7C15,
             host_roots: Rc::default(),
             deadline: Rc::default(),
+            source_index: Vec::new(),
+            rejections: diagnostics::RejectionTracker::default(),
         };
         realm::init(&mut rt);
         rt
@@ -725,6 +732,7 @@ impl Runtime {
                 }
             }
         }
+        self.rejections.mark(heap);
         self.intrinsics.mark(heap);
         self.modules.mark(heap);
         heap.finish_collection();
@@ -782,7 +790,8 @@ impl Runtime {
 
     /// Creates an error object of the given intrinsic constructor kind.
     pub(crate) fn make_error(&mut self, proto: Gc, msg: &str) -> Value {
-        let o = self.new_object_with(Some(proto), ObjectKind::Error);
+        let stack = Some(Box::new(self.capture_stack(None)));
+        let o = self.new_object_with(Some(proto), ObjectKind::Error(stack));
         let m = Value::String(JsStr::from(msg));
         self.define_value(
             o,

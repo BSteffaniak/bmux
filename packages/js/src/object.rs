@@ -602,8 +602,8 @@ pub enum ObjectKind {
     Native(Box<NativeFunction>),
     /// A bound function.
     Bound(Box<BoundFunction>),
-    /// An Error instance.
-    Error,
+    /// An Error instance, with its captured stack trace.
+    Error(Option<Box<crate::runtime::diagnostics::ErrorStack>>),
     /// A Boolean wrapper.
     Boolean(bool),
     /// A Number wrapper.

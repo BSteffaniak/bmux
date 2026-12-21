@@ -4,7 +4,7 @@ use super::{arg, make_ctor};
 use crate::atoms::names;
 use crate::object::ObjectKind;
 use crate::runtime::Runtime;
-use crate::shape::{CONFIGURABLE, WRITABLE};
+use crate::shape::{CONFIGURABLE, ENUMERABLE, WRITABLE};
 use crate::string::JsStr;
 use crate::value::{Gc, JsResult, Value};
 
@@ -27,6 +27,19 @@ pub(super) fn install(rt: &mut Runtime) {
         WRITABLE | CONFIGURABLE,
     );
     rt.define_method(ep, "toString", 0, error_to_string);
+    // V8's stack API, which pages and error reporters rely on: a lazily formatted `stack`
+    // (an accessor here, so errors carry no extra own property), `Error.captureStackTrace`
+    // and `Error.stackTraceLimit`.
+    let get = rt.native_fn("get stack", 0, stack_getter, false);
+    let set = rt.native_fn("set stack", 1, stack_setter, false);
+    rt.define_accessor(ep, names::STACK.into(), Some(get), Some(set), CONFIGURABLE);
+    rt.define_method(e, "captureStackTrace", 2, capture_stack_trace);
+    rt.define_value(
+        e,
+        names::STACK_TRACE_LIMIT.into(),
+        Value::from(crate::runtime::diagnostics::DEFAULT_STACK_TRACE_LIMIT),
+        WRITABLE | CONFIGURABLE | ENUMERABLE,
+    );
     let kinds: [(&str, crate::object::NativeFnPtr); 6] = [
         ("TypeError", type_error_ctor),
         ("RangeError", range_error_ctor),
@@ -91,7 +104,8 @@ fn make_error_object(
         .cloned()
         .or_else(|| rt.current_callee().map(Value::Object));
     let proto = rt.proto_from_ctor(nt.as_ref(), default_proto)?;
-    let o = rt.new_object_with(Some(proto), ObjectKind::Error);
+    let stack = Some(Box::new(rt.capture_stack(None)));
+    let o = rt.new_object_with(Some(proto), ObjectKind::Error(stack));
     if !message.is_undefined() {
         let m = rt.to_string(message)?;
         rt.define_value(
@@ -191,4 +205,33 @@ fn error_to_string(
         return Ok(Value::String(name));
     }
     Ok(Value::String(name.concat(&JsStr::from(": ")).concat(&msg)))
+}
+
+fn stack_getter(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
+    let Value::Object(o) = this else {
+        return rt.type_error("Error.prototype.stack getter called on non-object");
+    };
+    Ok(rt
+        .error_stack_text(*o)?
+        .map_or(Value::Undefined, |t| Value::String(JsStr::from(&*t))))
+}
+
+fn stack_setter(
+    rt: &mut Runtime,
+    this: &Value,
+    args: &[Value],
+    _: Option<&Value>,
+) -> JsResult<Value> {
+    rt.set_error_stack(this, arg(args, 0))?;
+    Ok(Value::Undefined)
+}
+
+fn capture_stack_trace(
+    rt: &mut Runtime,
+    _: &Value,
+    args: &[Value],
+    _: Option<&Value>,
+) -> JsResult<Value> {
+    rt.capture_stack_trace(&arg(args, 0), &arg(args, 1))?;
+    Ok(Value::Undefined)
 }

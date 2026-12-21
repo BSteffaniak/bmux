@@ -526,7 +526,7 @@ impl Heap {
                     | ObjectKind::WeakSet(_)
                     | ObjectKind::Ordinary
                     | ObjectKind::Array { .. }
-                    | ObjectKind::Error
+                    | ObjectKind::Error(_)
                     | ObjectKind::Boolean(_)
                     | ObjectKind::Number(_)
                     | ObjectKind::String(_)

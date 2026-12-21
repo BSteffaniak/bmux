@@ -129,6 +129,13 @@ impl Runtime {
 
     /// `RejectPromise`.
     pub(crate) fn reject_promise(&mut self, p: Gc, v: Value) {
+        let unhandled = matches!(
+            &self.heap.obj(p).kind,
+            ObjectKind::Promise(d) if !d.handled && matches!(d.state, PromiseState::Pending { .. })
+        );
+        if unhandled {
+            self.track_rejection(p, &v, false);
+        }
         self.settle(p, PromiseState::Rejected(v));
     }
 
@@ -208,7 +215,7 @@ impl Runtime {
     ) {
         let settled = match &mut self.heap.obj_mut(p).kind {
             ObjectKind::Promise(d) => {
-                d.handled = true;
+                let was_handled = std::mem::replace(&mut d.handled, true);
                 match &mut d.state {
                     PromiseState::Pending { fulfill, reject } => {
                         fulfill.push(Reaction {
@@ -223,13 +230,16 @@ impl Runtime {
                         });
                         None
                     }
-                    PromiseState::Fulfilled(v) => Some((v.clone(), true)),
-                    PromiseState::Rejected(v) => Some((v.clone(), false)),
+                    PromiseState::Fulfilled(v) => Some((v.clone(), true, was_handled)),
+                    PromiseState::Rejected(v) => Some((v.clone(), false, was_handled)),
                 }
             }
             _ => None,
         };
-        if let Some((v, ok)) = settled {
+        if let Some((v, ok, was_handled)) = settled {
+            if !ok && !was_handled {
+                self.track_rejection(p, &v, true);
+            }
             self.enqueue_job(Job::Reaction {
                 handler: if ok { on_ok } else { on_err },
                 argument: v,

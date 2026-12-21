@@ -1061,7 +1061,7 @@ impl Runtime {
             let o = self.heap.obj_mut(g);
             match (&o.kind, key) {
                 (
-                    ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error,
+                    ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error(_),
                     PropertyKey::Atom(a),
                 ) => {
                     if let Some((i, p)) = o.get_named(&self.shapes, a)
@@ -1105,7 +1105,7 @@ impl Runtime {
         if !o.extensible
             || !matches!(
                 o.kind,
-                ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error
+                ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error(_)
             )
             || o.get_named(&self.shapes, a).is_some()
         {
@@ -1115,7 +1115,7 @@ impl Runtime {
         while let Some(p) = cur {
             let po = self.heap.obj(p);
             let ordinary = match po.kind {
-                ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error => true,
+                ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error(_) => true,
                 ObjectKind::Array { .. } => a != names::LENGTH,
                 _ => false,
             };

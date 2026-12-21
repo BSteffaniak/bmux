@@ -579,7 +579,7 @@ pub fn to_string(
                 ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_) => {
                     "Function"
                 }
-                ObjectKind::Error => "Error",
+                ObjectKind::Error(_) => "Error",
                 ObjectKind::Boolean(_) => "Boolean",
                 ObjectKind::Number(_) => "Number",
                 ObjectKind::String(_) => "String",

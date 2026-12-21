@@ -99,6 +99,7 @@ well_known_atoms! {
     PREVENT_EXTENSIONS = "preventExtensions",
     OWN_KEYS = "ownKeys",
     ANONYMOUS = "anonymous",
+    STACK_TRACE_LIMIT = "stackTraceLimit",
     // Well-known symbols follow the strings; see `Atoms::new`.
 }
 

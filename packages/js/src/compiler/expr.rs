@@ -474,11 +474,12 @@ impl Compiler<'_> {
                 optional,
                 ..
             } => self.call(callee, args, *optional, dst)?,
-            Expr::New { callee, args, .. } => {
+            Expr::New { callee, args, span } => {
                 let c = self.reg();
                 self.expr(callee, c)?;
                 if args.iter().any(|a| a.spread) {
                     let arr = self.spread_args(args)?;
+                    self.mark_position(span.start);
                     self.emit(Instr::NewSpread {
                         dst,
                         callee: c,
@@ -486,6 +487,7 @@ impl Compiler<'_> {
                     });
                 } else {
                     let base = self.args(args)?;
+                    self.mark_position(span.start);
                     self.emit(Instr::New {
                         dst,
                         callee: c,
@@ -755,8 +757,10 @@ impl Compiler<'_> {
         if optional {
             self.optional_check(f);
         }
+        let pos = call_position(callee);
         if args.iter().any(|a| a.spread) {
             let arr = self.spread_args(args)?;
+            self.mark_position(pos);
             if is_eval {
                 let scope = self.eval_scope_desc();
                 self.emit(Instr::CallEvalSpread {
@@ -777,6 +781,7 @@ impl Compiler<'_> {
         }
         let base = self.args(args)?;
         let argc = u16::try_from(args.len()).unwrap_or(u16::MAX);
+        self.mark_position(pos);
         if is_eval {
             let scope = self.eval_scope_desc();
             self.emit(Instr::CallEval {
@@ -1653,5 +1658,25 @@ impl Compiler<'_> {
         });
         self.emit(Instr::Await { dst: r, src: r });
         self.patch_here(missing);
+    }
+}
+
+/// The source position a call is reported at (error stacks): the property name of a method
+/// call, as V8 reports it, otherwise the callee.
+fn call_position(callee: &Expr) -> u32 {
+    match callee.unparen() {
+        Expr::Member {
+            prop: crate::ast::MemberProp::Name(name),
+            span,
+            ..
+        } => span
+            .end
+            .saturating_sub(u32::try_from(name.len()).unwrap_or(0))
+            .max(span.start),
+        Expr::Member {
+            prop: crate::ast::MemberProp::Computed(key),
+            ..
+        } => key.span().start,
+        e => e.span().start,
     }
 }

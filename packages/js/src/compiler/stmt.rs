@@ -352,6 +352,7 @@ impl Compiler<'_> {
                 test, cons, alt, ..
             } => {
                 self.set_completion_undefined();
+                self.mark_position(test.span().start);
                 let jf = self.cond_jump(test, false)?;
                 self.free_to(m);
                 self.stmt(cons)?;
@@ -393,6 +394,7 @@ impl Compiler<'_> {
             }
             Stmt::Switch { disc, cases, .. } => {
                 self.set_completion_undefined();
+                self.mark_position(disc.span().start);
                 self.switch(disc, cases, Vec::new())?;
             }
             Stmt::Labeled { label, body, .. } => {
