@@ -64,7 +64,9 @@ caches and job queue. `with_realm(realm, |rt| ...)` runs host code (installing g
 remember their realm: calling another realm's function runs it there (its errors, array
 literals and sloppy `this` come from that realm), so objects pass between realms directly.
 Switching swaps the realm-scoped fields (a cold path); a single-realm runtime pays one
-comparison per frame change.
+comparison per frame change. A host scope that calls back in can switch with `enter_realm` (it
+returns the realm to restore), and a host function can ask `caller_realm` which realm called
+it (HTML's incumbent realm; `bmux_web_api` uses it for `postMessage`'s source).
 
 `Runtime::set_rejection_tracking(true)` turns on HTML's `HostPromiseRejectionTracker`: the
 runtime records promises rejected without a handler and handlers added to such promises later,

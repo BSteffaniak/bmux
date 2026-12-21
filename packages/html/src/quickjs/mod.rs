@@ -505,30 +505,31 @@ impl WebHost for PageHost {
         let base = self.assets.base().to_string();
         // `srcdoc` wins over `src`; a frame with neither (or `about:blank`) is an empty
         // document. Both inherit the parent's origin and policies.
-        let (source, url, inherit) = if let Some(doc) = srcdoc {
-            (doc, "about:srcdoc".to_string(), true)
-        } else if let Some(src) = src {
-            let url = self.assets.resolve_href(&src);
-            if url == "about:blank" {
-                (String::new(), url, true)
-            } else {
-                match self
-                    .assets
-                    .fetch_for(&url, bmux_web_fetch::Destination::IFrame)
-                {
-                    Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), url, false),
-                    Err(error) => {
-                        self.log(
-                            ConsoleLevel::Error,
-                            format!("cannot load frame {url}: {}", error.message),
-                        );
-                        (String::new(), "about:blank".to_string(), true)
+        let blank = || (String::new(), "about:blank".to_string(), true);
+        let (source, url, inherit) = srcdoc.map_or_else(
+            || {
+                src.map_or_else(blank, |src| {
+                    let url = self.assets.resolve_href(&src);
+                    if url == "about:blank" {
+                        return blank();
                     }
-                }
-            }
-        } else {
-            (String::new(), "about:blank".to_string(), true)
-        };
+                    match self
+                        .assets
+                        .fetch_for(&url, bmux_web_fetch::Destination::IFrame)
+                    {
+                        Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), url, false),
+                        Err(error) => {
+                            self.log(
+                                ConsoleLevel::Error,
+                                format!("cannot load frame {url}: {}", error.message),
+                            );
+                            blank()
+                        }
+                    }
+                })
+            },
+            |doc| (doc, "about:srcdoc".to_string(), true),
+        );
         let document_base = if inherit { base } else { url.clone() };
         let assets = match self.assets.frame(&document_base, inherit) {
             Ok(assets) => assets,

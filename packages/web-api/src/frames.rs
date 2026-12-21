@@ -94,10 +94,10 @@ impl Frames {
                 {
                     return None;
                 }
-                Some(match url.port() {
-                    Some(port) => format!("{scheme}://{host}:{port}"),
-                    None => format!("{scheme}://{host}"),
-                })
+                Some(url.port().map_or_else(
+                    || format!("{scheme}://{host}"),
+                    |port| format!("{scheme}://{host}:{port}"),
+                ))
             })
             .unwrap_or_else(|| self.opaque_origin())
     }
@@ -428,10 +428,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
         let Some(node) = element_arg(rt, &call)? else {
             return Ok(rt.null());
         };
-        match open(rt, s, node)? {
-            Some(child) => window_for(rt, s, &child),
-            None => Ok(rt.null()),
-        }
+        open(rt, s, node)?.map_or_else(|| Ok(rt.null()), |child| window_for(rt, s, &child))
     });
     // `iframe.contentDocument`.
     native!("frameDocument", |rt, s, call| {
@@ -484,15 +481,12 @@ pub fn install<'js, R: JsRuntime<'js>>(
         Ok(rt.number(child_frames(s).len() as f64))
     });
     native!("frameAt", |rt, s, call| {
-        let index = call.arg(0).map_or(Ok(-1.0), |v| rt.to_number(v))?;
+        let index = call.arg(0).map_or_else(|| Ok(-1.0), |v| rt.to_number(v))?;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Checked first.
         let child = (index >= 0.0)
             .then(|| child_frames(s).into_iter().nth(index as usize))
             .flatten();
-        match child {
-            Some(child) => window_for(rt, s, &child),
-            None => Ok(rt.undefined()),
-        }
+        child.map_or_else(|| Ok(rt.undefined()), |child| window_for(rt, s, &child))
     });
     // `window.postMessage`, called on this realm's window from any realm: the source is the
     // realm that called.

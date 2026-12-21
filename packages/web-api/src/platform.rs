@@ -16,7 +16,7 @@ use crate::modules::PageModules;
 use crate::natives::{self, number};
 use crate::runtime::{EngineLimits, JsEngine, JsError, JsResult, JsRuntime, ValueKind};
 
-pub(crate) const PRELUDE: &str = include_str!("prelude.js");
+pub const PRELUDE: &str = include_str!("prelude.js");
 /// The Trusted Types API, which the prelude compiles the first time a page uses it.
 pub const TRUSTED_TYPES: &str = include_str!("trusted_types.js");
 
@@ -408,7 +408,7 @@ fn run_one_script<'js, R: JsRuntime<'js>>(
 /// # Errors
 ///
 /// * A script hit a resource bound.
-pub(crate) fn run_scripts_in<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
+pub fn run_scripts_in<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
     let host = &state.host;
     let scripts = host
         .query_selector_all(host.document(), "script")
@@ -562,7 +562,7 @@ fn detail_object<'js, R: JsRuntime<'js>>(rt: &R, detail: &EventDetail) -> JsResu
     Ok(object)
 }
 
-pub(crate) fn engine_call<'js, R: JsRuntime<'js>>(
+pub fn engine_call<'js, R: JsRuntime<'js>>(
     rt: &R,
     name: &str,
     args: Vec<R::Value>,

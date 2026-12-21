@@ -125,6 +125,37 @@ retargeting, phases and passive defaults. Event handler attributes and
 properties register as listeners the first time an event of their type reaches
 their node. Other hosts keep the prelude's own listener lists.
 
+## Frames
+
+Each `<iframe>` with a browsing context (`WebHost::open_frame`: its `srcdoc`, `about:blank`,
+or its `src` fetched under the page policy) is another realm of the page's engine heap
+(`JsRuntime::create_realm`), with its own global, builtins, prelude and natives bound to the
+frame's document. A frame is created the first time a script reaches it or when its parent
+finishes loading, so pages without frames pay nothing; its scripts run then and `load` fires
+at the `<iframe>` before the parent's `load`.
+
+- `contentWindow` / `contentDocument`, `parent`, `top`, `frames[i]`, `length` and
+  `frameElement`. A same-origin window is the frame's global object; a cross-origin one is a
+  restricted window object of the viewing realm (`postMessage`, `location` assignment and
+  `replace`, `closed`, `frames`, `length`, `parent`, `top`, `self`, `window`, `focus` / `blur`
+  / `close`; anything else throws a `SecurityError`).
+- `postMessage` knows the calling realm (`JsRuntime::caller_realm`): `MessageEvent.source`
+  and `origin` are the caller's, `targetOrigin` (`*`, `/` or an origin) is checked, and the
+  message is cloned into the target realm.
+- Origins are `scheme://host[:port]` (`file://` for every local file); `srcdoc` and
+  `about:blank` frames inherit their parent's origin and CSP; `sandbox` without
+  `allow-same-origin` gives an opaque origin, and without `allow-scripts` no scripts run.
+  Each realm has its own compile hook, so a frame's CSP governs its own `eval`.
+- Setting `src` / `srcdoc`, or a frame's `location`, loads a new document in a new realm.
+  Every frame's timers and animation frames run on the page clock.
+
+Engines with a single realm (the `quickjs` engine here) have no frames: `contentWindow` and
+`contentDocument` stay `null` and `parent` / `top` are the window itself. Frame documents are
+not laid out or painted (the `<iframe>` box is a placeholder), host input events reach only
+the top-level document, a fetched frame document's response headers (its own CSP) are not
+applied, module scripts in frames resolve through the page's import maps, and `window.open`
+opens no popup.
+
 ## Known gaps
 
 - Shadow DOM: `attachShadow` (open and closed), `shadowRoot`, `ShadowRoot`
