@@ -1,0 +1,224 @@
+// Terminal input primitives as a BPDL contract.
+//
+// Key strokes, mouse, resize, paste and focus events, the outcome of handling
+// one, and the text edit commands key bindings produce: the vocabulary of
+// `bmux_keyboard`, `bmux_tui::event`, `bmux_tui::geometry` and
+// `bmux_text_edit`, for contracts that carry terminal input between
+// processes. Another package imports it (`import tui_input =
+// bmux.tui_input;`) and names its types (`tui_input.event`).
+//
+// The Rust types stay hand-written (they are `Copy`, hashable and carry
+// methods); `bmux_tui::input_contract` generates these types and converts each
+// to and from the Rust type it mirrors. Nothing persists them.
+//
+// The contract is domain-agnostic: it says nothing about what the input acts
+// on.
+
+plugin bmux.tui_input version 1;
+
+/// Terminal input. Types only: no operations.
+interface tui-input {
+    /// A key on the keyboard (`bmux_keyboard::KeyCode`).
+    variant key-code {
+        /// A character key; a shifted ASCII letter is its uppercase letter
+        /// with Shift kept, as TUI input events report it.
+        char(char),
+        /// Enter / Return.
+        enter,
+        /// Tab.
+        tab,
+        /// Backspace.
+        backspace,
+        /// Delete.
+        delete,
+        /// Escape.
+        escape,
+        /// Space bar.
+        space,
+        /// Up arrow.
+        up,
+        /// Down arrow.
+        down,
+        /// Left arrow.
+        left,
+        /// Right arrow.
+        right,
+        /// Home.
+        home,
+        /// End.
+        end,
+        /// Page Up.
+        page-up,
+        /// Page Down.
+        page-down,
+        /// Insert.
+        insert,
+        /// A function key (F1 and up).
+        f(u8),
+    }
+
+    /// Modifier keys held with a key (`bmux_keyboard::Modifiers`).
+    record modifiers {
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        super-key: bool,
+        hyper: bool,
+        meta: bool,
+    }
+
+    /// A key code with the modifiers held (`bmux_keyboard::KeyStroke`).
+    record key-stroke {
+        key: key-code,
+        modifiers: modifiers,
+    }
+
+    /// A cell position: zero-based column and row (`bmux_tui::geometry::Point`).
+    record point {
+        x: u16,
+        y: u16,
+    }
+
+    /// A size in cells (`bmux_tui::geometry::Size`).
+    record size {
+        width: u16,
+        height: u16,
+    }
+
+    /// A mouse button (`bmux_tui::event::MouseButton`).
+    variant mouse-button {
+        left,
+        right,
+        middle,
+        /// Another button, by its terminal button number.
+        other(u8),
+    }
+
+    /// What the mouse did (`bmux_tui::event::MouseEventKind`).
+    variant mouse-event-kind {
+        /// A button was pressed.
+        down(mouse-button),
+        /// A button was released.
+        up(mouse-button),
+        /// The mouse moved with a button held.
+        drag(mouse-button),
+        /// The mouse moved with no button held.
+        move,
+        scroll-up,
+        scroll-down,
+        scroll-left,
+        scroll-right,
+    }
+
+    /// Modifier keys held with a mouse event (`bmux_tui::event::MouseModifiers`).
+    record mouse-modifiers {
+        shift: bool,
+        alt: bool,
+        ctrl: bool,
+    }
+
+    /// One mouse event (`bmux_tui::event::MouseEvent`).
+    record mouse-event {
+        kind: mouse-event-kind,
+        /// Where it happened.
+        position: point,
+        modifiers: mouse-modifiers,
+    }
+
+    /// Terminal focus changes (`bmux_tui::event::FocusEvent`).
+    enum focus-event {
+        gained,
+        lost,
+    }
+
+    /// One terminal input event (`bmux_tui::event::Event`).
+    variant event {
+        /// A key stroke, in typed notation.
+        key(key-stroke),
+        /// A mouse event.
+        mouse(mouse-event),
+        /// The terminal was resized.
+        resize(size),
+        /// Bracketed paste text.
+        paste(string),
+        /// The terminal gained or lost focus.
+        focus(focus-event),
+        /// A timer tick.
+        tick,
+        /// An application-defined event.
+        user(string),
+    }
+
+    /// What handling an event did (`bmux_tui::event::EventOutcome`).
+    enum event-outcome {
+        /// The event was not handled.
+        ignored,
+        /// The event was handled; nothing needs redrawing.
+        handled,
+        /// The event was handled and the view needs redrawing.
+        redraw,
+    }
+
+    /// A cursor movement in edited text (`bmux_text_edit::TextMotion`).
+    variant text-motion {
+        /// One grapheme left.
+        left,
+        /// One grapheme right.
+        right,
+        /// To the previous word boundary.
+        word-left,
+        /// To the next word boundary.
+        word-right,
+        /// To the start of the text.
+        start,
+        /// To the end of the text.
+        end,
+        /// To the start of the current hard line.
+        line-start,
+        /// To a byte index, snapped to a grapheme boundary (an index past the
+        /// end moves to the end).
+        absolute(u64),
+        /// One visual (soft-wrapped) line up.
+        visual-up,
+        /// One visual (soft-wrapped) line down.
+        visual-down,
+        /// To the end of the current hard line.
+        line-end,
+    }
+
+    /// A deletion in edited text (`bmux_text_edit::TextDelete`).
+    enum text-delete {
+        /// One grapheme before the cursor.
+        backward,
+        /// One grapheme at the cursor.
+        forward,
+        /// To the previous word boundary.
+        word-backward,
+        /// To the next word boundary.
+        word-forward,
+        /// To the start of the current hard line.
+        to-line-start,
+        /// To the end of the current hard line.
+        to-line-end,
+        /// To the start of the text.
+        to-start,
+        /// To the end of the text.
+        to-end,
+    }
+
+    /// An editor command a key binding produces (`bmux_text_edit::TextEditCommand`).
+    variant text-edit-command {
+        /// Insert one character at the cursor.
+        insert(char),
+        /// Insert a string at the cursor.
+        insert-string(string),
+        /// Insert pasted text at the cursor.
+        paste(string),
+        /// Move the cursor.
+        move(text-motion),
+        /// Delete text relative to the cursor.
+        delete(text-delete),
+        /// Clear the whole text.
+        clear,
+    }
+}

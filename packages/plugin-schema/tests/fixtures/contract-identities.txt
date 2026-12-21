@@ -6,6 +6,7 @@ packages/plugin-sdk/bpdl/host.bpdl host-lifecycle-types 51eaa797df027ccedf932364
 packages/plugin-sdk/bpdl/host.bpdl host-remote-access-types ff6f4c84c914d9cb130c2d7c53fec12755b849ddb6c7a0860b62f35d093e9ca5
 packages/scene-protocol/bpdl/scene-protocol.bpdl scene-protocol b95c7f9a3cb0d81bb03a8d081079995e79632e1845532f713509d35a3c53f2ab
 packages/scene-protocol/bpdl/scene-protocol.bpdl scene-delta c9d8e427b9b958db5a681a8676dac904a1e757d3dd466dbbb0ba4a56ba015380
+packages/tui/bpdl/tui-input.bpdl tui-input eace78463fa8a6bff5bcd54aa9a2c3243e4291144591b3ab9219aaad29bf4490
 plugins/agents-plugin-api/bpdl/agents-plugin.bpdl agent-states f19a6859dc71b2dea6391a16b0810501624926a502c8acf1442ca0e31790b51c
 plugins/agents-plugin-api/bpdl/agents-plugin.bpdl agents-state b62b94e03d872fffd1354bc164bdd4fc1ab97facf6232f05937df87c627edc3e
 plugins/application-resurrection-plugin-api/bpdl/application-resurrection.bpdl resurrection-host-v1 9178a2706726d1fb41b4bdbd3adbd9f49ea71fa4c8357584b1b29ff0665fe43d

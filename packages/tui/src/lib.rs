@@ -39,6 +39,7 @@ pub mod image_scene;
 pub mod inline;
 pub mod inline_output;
 pub mod input;
+pub mod input_contract;
 pub mod interaction;
 pub mod layout;
 pub mod line_frame;

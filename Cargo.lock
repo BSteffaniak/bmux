@@ -7477,6 +7477,8 @@ dependencies = [
  "bmux_cell_geometry",
  "bmux_color",
  "bmux_keyboard",
+ "bmux_plugin_ident",
+ "bmux_plugin_schema",
  "bmux_raster",
  "bmux_terminal",
  "bmux_terminal_protocol",
