@@ -24,6 +24,7 @@ pub struct TextInput<'buffer> {
     trailing_exclusion: u16,
     cursor_visible: bool,
     vertical_scroll: usize,
+    horizontal_scroll: usize,
     wrapped: Option<&'buffer bmux_text_edit::WrapLayout>,
 }
 
@@ -41,6 +42,7 @@ impl<'buffer> TextInput<'buffer> {
             trailing_exclusion: 0,
             cursor_visible: true,
             vertical_scroll: 0,
+            horizontal_scroll: 0,
             wrapped: None,
         }
     }
@@ -101,6 +103,17 @@ impl<'buffer> TextInput<'buffer> {
         self
     }
 
+    /// Set horizontal scroll offset in display columns, for unwrapped rows
+    /// (a `wrapped_layout` measured wider than the paint width).
+    ///
+    /// The offset should fall on a grapheme boundary of the cursor's row: a
+    /// grapheme cut by the left edge is omitted rather than half painted.
+    #[must_use]
+    pub const fn horizontal_scroll(mut self, columns: usize) -> Self {
+        self.horizontal_scroll = columns;
+        self
+    }
+
     /// Reserve right-edge display cells on the bottom allocated row.
     /// Wrapping must be supplied through `wrapped_layout` with the same region.
     #[must_use]
@@ -130,27 +143,7 @@ impl<'buffer> TextInput<'buffer> {
         }
 
         if self.buffer.is_empty() {
-            let width = if size.height == 1 {
-                area.width.saturating_sub(self.trailing_exclusion)
-            } else {
-                area.width
-            };
-            if let Some(placeholder) = &self.placeholder {
-                let styled = placeholder
-                    .with_fallback_style(self.placeholder_style)
-                    .viewport(
-                        usize::try_from(left).unwrap_or(usize::MAX),
-                        usize::from(width),
-                    );
-                cx.write_line_with_fallback_style(
-                    LocalRect::new(area.x, 0, width, 1),
-                    &styled,
-                    self.placeholder_style,
-                );
-            }
-            if self.cursor_visible {
-                cx.set_cursor(Point::new(0, 0), true);
-            }
+            self.paint_placeholder(size, area, left, cx);
             return;
         }
 
@@ -194,7 +187,9 @@ impl<'buffer> TextInput<'buffer> {
             cx.write_line_with_fallback_style(
                 LocalRect::new(area.x, y, row_width, 1),
                 &line.viewport(
-                    usize::try_from(left).unwrap_or(usize::MAX),
+                    usize::try_from(left)
+                        .unwrap_or(usize::MAX)
+                        .saturating_add(self.horizontal_scroll),
                     usize::from(row_width),
                 ),
                 self.style,
@@ -204,12 +199,45 @@ impl<'buffer> TextInput<'buffer> {
         if self.cursor_visible
             && let Some(row) = layout.cursor.row.checked_sub(vertical_scroll)
             && u64::try_from(row).unwrap_or(u64::MAX) < size.height
+            && let Some(col) = layout.cursor.col.checked_sub(self.horizontal_scroll)
         {
             cx.set_cursor_logical(
-                u64::try_from(layout.cursor.col).unwrap_or(u64::MAX),
+                u64::try_from(col).unwrap_or(u64::MAX),
                 u64::try_from(row).unwrap_or(u64::MAX),
                 true,
             );
+        }
+    }
+
+    /// Paint the placeholder and cursor of an empty buffer into the visible
+    /// `area`, whose first column is logical column `left`.
+    fn paint_placeholder(
+        &self,
+        size: LogicalSize,
+        area: LocalRect,
+        left: u64,
+        cx: &mut PaintCx<'_, '_>,
+    ) {
+        let width = if size.height == 1 {
+            area.width.saturating_sub(self.trailing_exclusion)
+        } else {
+            area.width
+        };
+        if let Some(placeholder) = &self.placeholder {
+            let styled = placeholder
+                .with_fallback_style(self.placeholder_style)
+                .viewport(
+                    usize::try_from(left).unwrap_or(usize::MAX),
+                    usize::from(width),
+                );
+            cx.write_line_with_fallback_style(
+                LocalRect::new(area.x, 0, width, 1),
+                &styled,
+                self.placeholder_style,
+            );
+        }
+        if self.cursor_visible {
+            cx.set_cursor(Point::new(0, 0), true);
         }
     }
 
@@ -232,6 +260,7 @@ impl<'buffer> TextInput<'buffer> {
             selection.end.hash(&mut state);
         }
         self.buffer.cursor_grapheme_index().hash(&mut state);
+        self.horizontal_scroll.hash(&mut state);
         self.style.hash(&mut state);
         self.selection_style.hash(&mut state);
         self.placeholder_style.hash(&mut state);
@@ -433,6 +462,44 @@ mod tests {
             .render(Rect::new(0, 0, 3, 1), &mut frame);
 
         assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("def"));
+    }
+
+    #[test]
+    fn text_input_scrolls_an_unwrapped_row_horizontally_with_its_cursor() {
+        let edit = TextEditBuffer::from_text("abcdefgh");
+        let wrapped = edit.wrapped_layout(usize::MAX);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 1));
+        let mut frame = Frame::new(&mut buffer);
+
+        TextInput::new(&edit)
+            .wrapped_layout(&wrapped)
+            .horizontal_scroll(5)
+            .render(Rect::new(0, 0, 4, 1), &mut frame);
+
+        assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("fgh "));
+        assert_eq!(
+            frame.cursor(),
+            Some(crate::frame::Cursor::visible(crate::geometry::Point::new(
+                3, 0
+            )))
+        );
+    }
+
+    #[test]
+    fn text_input_hides_a_cursor_scrolled_off_the_left_edge() {
+        let mut edit = TextEditBuffer::from_text("abcdefgh");
+        edit.move_cursor(bmux_text_edit::TextMotion::Start);
+        let wrapped = edit.wrapped_layout(usize::MAX);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 1));
+        let mut frame = Frame::new(&mut buffer);
+
+        TextInput::new(&edit)
+            .wrapped_layout(&wrapped)
+            .horizontal_scroll(2)
+            .render(Rect::new(0, 0, 4, 1), &mut frame);
+
+        assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("cdef"));
+        assert_eq!(frame.cursor(), None);
     }
 
     #[test]

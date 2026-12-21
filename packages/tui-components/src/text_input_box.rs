@@ -169,6 +169,8 @@ struct TextInputBoxConfig<'a> {
     styles: TextInputBoxStyles,
     field_styles: crate::form_field::FormFieldStyles,
     chrome: crate::theme::ComponentChrome,
+    single_line: bool,
+    scroll_margin: Option<u16>,
 }
 
 /// Canonical component-lifecycle text input box.
@@ -244,6 +246,24 @@ impl<'a, 'state> TextInputBoxComponent<'a, 'state> {
         self
     }
 
+    /// Show the text on one row that scrolls horizontally to keep the cursor
+    /// in view instead of wrapping, as in an address bar or search field. The
+    /// box reserves exactly one content row, ignoring the policy's row bounds.
+    /// See [`TextInputComponent::single_line`].
+    #[must_use]
+    pub const fn single_line(mut self, single_line: bool) -> Self {
+        self.box_control.single_line = single_line;
+        self
+    }
+
+    /// Cells of context kept between the cursor and the edges of a
+    /// [single-line](Self::single_line) row as it scrolls.
+    #[must_use]
+    pub const fn scroll_margin(mut self, cells: u16) -> Self {
+        self.box_control.scroll_margin = Some(cells);
+        self
+    }
+
     /// Set behavior policy.
     #[must_use]
     pub const fn policy(mut self, policy: TextInputBoxPolicy) -> Self {
@@ -277,23 +297,29 @@ impl<'a, 'state> TextInputBoxComponent<'a, 'state> {
         .style(self.box_control.text_style())
         .selection_style(self.box_control.styles.selection)
         .focused(self.box_control.policy.cursor && self.box_control.policy.focused)
-        .disabled(self.box_control.policy.disabled);
+        .disabled(self.box_control.policy.disabled)
+        .single_line(self.box_control.single_line);
+        let input = match self.box_control.scroll_margin {
+            Some(cells) => input.scroll_margin(cells),
+            None => input,
+        };
         let input = if let Some(placeholder) = self.box_control.placeholder {
             input.placeholder(placeholder, self.box_control.styles.placeholder)
         } else {
             input
         };
+        let (min_rows, max_rows) = if self.box_control.single_line {
+            (1, 1)
+        } else {
+            (
+                self.box_control.policy.min_rows,
+                self.box_control.policy.max_rows.unwrap_or(u16::MAX),
+            )
+        };
         let bounded = SizeBox::new(input)
             .id(format!("{}.rows", self.id.as_str()))
-            .min_height(
-                u64::try_from(usize::from(self.box_control.policy.min_rows)).unwrap_or(u64::MAX),
-            )
-            .max_height(
-                u64::try_from(usize::from(
-                    self.box_control.policy.max_rows.unwrap_or(u16::MAX),
-                ))
-                .unwrap_or(u64::MAX),
-            );
+            .min_height(u64::from(min_rows))
+            .max_height(u64::from(max_rows));
         let control = if self.box_control.policy.panel_chrome {
             let mut surface = Surface::new(bounded)
                 .id(format!("{}.surface", self.id.as_str()))
@@ -376,6 +402,8 @@ impl TextInputBoxConfig<'_> {
             styles: TextInputBoxStyles::default(),
             field_styles: crate::form_field::FormFieldStyles::DEFAULT,
             chrome: crate::theme::ComponentChrome::DEFAULT,
+            single_line: false,
+            scroll_margin: None,
         }
     }
 
@@ -681,6 +709,260 @@ mod tests {
             EventOutcome::Ignored
         );
         assert!(state.borrow().buffer().is_empty());
+    }
+
+    fn single_line_box(
+        state: &RefCell<TextInputState>,
+        policy: TextInputBoxPolicy,
+    ) -> TextInputBoxComponent<'_, '_> {
+        TextInputBoxComponent::new("url", TextInputPolicy::chat_composer(), state)
+            .placeholder("Search or enter address")
+            .single_line(true)
+            .policy(policy.focused(true))
+    }
+
+    fn event(component: &impl Component, width: u16, height: u16, event: &Event) -> EventOutcome {
+        let (_, layout, _, _, _) = paint(component, width, height);
+        component.event(event, &layout, &mut EventCx::new(&layout))
+    }
+
+    fn key(code: bmux_keyboard::KeyCode) -> Event {
+        Event::Key(bmux_keyboard::KeyStroke::simple(code))
+    }
+
+    fn mouse(kind: bmux_tui::event::MouseEventKind, x: u16) -> Event {
+        Event::Mouse(bmux_tui::event::MouseEvent::new(
+            kind,
+            bmux_tui::geometry::Point::new(x, 0),
+        ))
+    }
+
+    fn cursor_x(cursor: Option<&bmux_tui::frame::Cursor>) -> Option<u16> {
+        Some(cursor?.position.x)
+    }
+
+    #[test]
+    fn single_line_box_scrolls_a_long_line_to_keep_the_cursor_at_its_end() {
+        let state = RefCell::new(TextInputState::new(TextEditBuffer::from_text(
+            "https://example.com/a/very/long/path",
+        )));
+        let component = single_line_box(&state, TextInputBoxPolicy::bare());
+
+        let (buffer, layout, cursor, _, _) = paint(&component, 10, 1);
+
+        assert_eq!(
+            layout.find(&"url.input".into()).map(|n| n.size.height),
+            Some(1)
+        );
+        // The cursor sits on the cell after the text, the row's last cell.
+        assert_eq!(buffer.row_symbols(0).as_deref(), Some("long/path "));
+        assert_eq!(cursor_x(cursor.as_ref()), Some(9));
+        assert_eq!(state.borrow().horizontal_scroll(), 27);
+    }
+
+    #[test]
+    fn single_line_box_ignores_row_bounds_and_never_wraps() {
+        let state = RefCell::new(TextInputState::new(TextEditBuffer::from_text(
+            "abcdefghijklmnop",
+        )));
+        let component = single_line_box(&state, TextInputBoxPolicy::field().rows(2, Some(4)));
+
+        let (buffer, layout, _, _, _) = paint(&component, 12, 6);
+
+        assert_eq!(
+            layout.find(&"url.input".into()).map(|n| n.size.height),
+            Some(1)
+        );
+        assert_eq!(buffer.row_symbols(1).as_deref(), Some("│ jklmnop  │"));
+        assert_eq!(buffer.row_symbols(2).as_deref(), Some("│          │"));
+    }
+
+    #[test]
+    fn single_line_scroll_moves_only_when_the_cursor_nears_an_edge() {
+        let state = RefCell::new(TextInputState::new(TextEditBuffer::from_text(
+            "0123456789abcdefghij",
+        )));
+        let component = single_line_box(&state, TextInputBoxPolicy::bare()).scroll_margin(2);
+        let _ = paint(&component, 8, 1);
+        assert_eq!(state.borrow().horizontal_scroll(), 13);
+
+        // Moving left inside the view keeps the scroll until the margin.
+        for _ in 0..5 {
+            event(&component, 8, 1, &key(bmux_keyboard::KeyCode::Left));
+        }
+        assert_eq!(state.borrow().horizontal_scroll(), 13);
+        let (buffer, _, cursor, _, _) = paint(&component, 8, 1);
+        assert_eq!(buffer.row_symbols(0).as_deref(), Some("defghij "));
+        assert_eq!(cursor_x(cursor.as_ref()), Some(2));
+
+        event(&component, 8, 1, &key(bmux_keyboard::KeyCode::Left));
+        assert_eq!(state.borrow().horizontal_scroll(), 12);
+        let (buffer, _, cursor, _, _) = paint(&component, 8, 1);
+        assert_eq!(buffer.row_symbols(0).as_deref(), Some("cdefghij"));
+        assert_eq!(cursor_x(cursor.as_ref()), Some(2));
+
+        event(&component, 8, 1, &key(bmux_keyboard::KeyCode::Home));
+        let (buffer, _, cursor, _, _) = paint(&component, 8, 1);
+        assert_eq!(state.borrow().horizontal_scroll(), 0);
+        assert_eq!(buffer.row_symbols(0).as_deref(), Some("01234567"));
+        assert_eq!(cursor_x(cursor.as_ref()), Some(0));
+
+        // Deleting from the end pulls the view back so no empty space trails.
+        event(&component, 8, 1, &key(bmux_keyboard::KeyCode::End));
+        for _ in 0..15 {
+            event(&component, 8, 1, &key(bmux_keyboard::KeyCode::Backspace));
+        }
+        let (buffer, _, cursor, _, _) = paint(&component, 8, 1);
+        assert_eq!(state.borrow().horizontal_scroll(), 0);
+        assert_eq!(buffer.row_symbols(0).as_deref(), Some("01234   "));
+        assert_eq!(cursor_x(cursor.as_ref()), Some(5));
+    }
+
+    #[test]
+    fn single_line_scroll_never_cuts_a_wide_grapheme_at_the_left_edge() {
+        let state = RefCell::new(TextInputState::new(TextEditBuffer::from_text(
+            "a界界界界界b",
+        )));
+        let component = single_line_box(&state, TextInputBoxPolicy::bare()).scroll_margin(0);
+
+        let (buffer, _, cursor, _, _) = paint(&component, 5, 1);
+
+        // Width 12 plus the cursor cell is 13: a raw offset of 8 falls inside
+        // the wide grapheme at 7, so the view starts at the next one, column 9.
+        assert_eq!(state.borrow().horizontal_scroll(), 9);
+        assert_eq!(buffer.row_symbols(0).as_deref(), Some("界b  "));
+        assert_eq!(cursor_x(cursor.as_ref()), Some(3));
+
+        for _ in 0..3 {
+            event(&component, 5, 1, &key(bmux_keyboard::KeyCode::Left));
+        }
+        let (buffer, _, cursor, _, _) = paint(&component, 5, 1);
+        assert_eq!(state.borrow().horizontal_scroll(), 7);
+        assert_eq!(buffer.row_symbols(0).as_deref(), Some("界界b"));
+        assert_eq!(cursor_x(cursor.as_ref()), Some(0));
+    }
+
+    #[test]
+    fn single_line_click_maps_through_the_scrolled_view() {
+        use bmux_tui::event::{MouseButton, MouseEventKind};
+
+        let state = RefCell::new(TextInputState::new(TextEditBuffer::from_text(
+            "0123456789abcdefghij",
+        )));
+        let component = single_line_box(&state, TextInputBoxPolicy::bare()).scroll_margin(0);
+        let _ = paint(&component, 8, 1);
+        assert_eq!(state.borrow().horizontal_scroll(), 13);
+
+        // Cell 2 shows column 15, "f".
+        event(
+            &component,
+            8,
+            1,
+            &mouse(MouseEventKind::Down(MouseButton::Left), 2),
+        );
+        event(
+            &component,
+            8,
+            1,
+            &mouse(MouseEventKind::Up(MouseButton::Left), 2),
+        );
+        assert_eq!(state.borrow().buffer().cursor_byte_index(), 15);
+        assert_eq!(state.borrow().horizontal_scroll(), 13);
+    }
+
+    #[test]
+    fn single_line_drag_past_the_right_edge_selects_and_scrolls() {
+        use bmux_tui::event::{MouseButton, MouseEventKind};
+
+        let mut text = TextEditBuffer::from_text("0123456789abcdefghij");
+        text.move_cursor(TextMotion::Start);
+        let state = RefCell::new(TextInputState::new(text));
+        let component = single_line_box(&state, TextInputBoxPolicy::bare()).scroll_margin(0);
+        event(
+            &component,
+            8,
+            1,
+            &mouse(MouseEventKind::Down(MouseButton::Left), 2),
+        );
+        // Each drag step past the edge reaches one column beyond the view.
+        for _ in 0..3 {
+            event(
+                &component,
+                8,
+                1,
+                &mouse(MouseEventKind::Drag(MouseButton::Left), 9),
+            );
+        }
+
+        assert_eq!(state.borrow().horizontal_scroll(), 3);
+        assert_eq!(
+            state.borrow().buffer().selected_text().as_deref(),
+            Some("23456789")
+        );
+        let (buffer, _, cursor, _, _) = paint(&component, 8, 1);
+        assert_eq!(buffer.row_symbols(0).as_deref(), Some("3456789a"));
+        assert_eq!(cursor_x(cursor.as_ref()), Some(7));
+    }
+
+    #[test]
+    fn single_line_selection_is_highlighted_in_the_scrolled_view() {
+        let selection_style = bmux_tui::style::Style::new()
+            .fg(bmux_tui::style::Color::Black)
+            .bg(bmux_tui::style::Color::Yellow);
+        let mut buffer = TextEditBuffer::from_text("0123456789abcdefghij");
+        buffer.move_cursor_with_selection(TextMotion::Left, SelectionMode::Extend);
+        buffer.move_cursor_with_selection(TextMotion::Left, SelectionMode::Extend);
+        let state = RefCell::new(TextInputState::new(buffer));
+        let component = single_line_box(&state, TextInputBoxPolicy::bare())
+            .scroll_margin(0)
+            .styles(TextInputBoxStyles {
+                selection: selection_style,
+                ..TextInputBoxStyles::default()
+            });
+
+        let (buffer, _, _, _, _) = paint(&component, 8, 1);
+
+        assert_eq!(buffer.row_symbols(0).as_deref(), Some("defghij "));
+        let style_at = |x: u16| {
+            buffer
+                .get(bmux_tui::geometry::Point::new(x, 0))
+                .map(|cell| cell.style.bg)
+                .expect("cell")
+        };
+        assert_eq!(style_at(4), None);
+        assert_eq!(style_at(5), selection_style.bg);
+        assert_eq!(style_at(6), selection_style.bg);
+        assert_eq!(style_at(7), None);
+    }
+
+    #[test]
+    fn single_line_box_shows_its_placeholder_when_empty() {
+        let state = RefCell::new(TextInputState::default());
+        let component = single_line_box(&state, TextInputBoxPolicy::bare());
+
+        let (buffer, _, cursor, _, _) = paint(&component, 10, 1);
+
+        assert_eq!(buffer.row_symbols(0).as_deref(), Some("Search or "));
+        assert_eq!(cursor_x(cursor.as_ref()), Some(0));
+        assert_eq!(state.borrow().horizontal_scroll(), 0);
+    }
+
+    #[test]
+    fn masked_single_line_box_scrolls_its_glyphs() {
+        use crate::text_input::TextInputMask;
+
+        let state = RefCell::new(
+            TextInputState::new(TextEditBuffer::from_text("sk-0123456789"))
+                .with_mask(TextInputMask::bullets()),
+        );
+        let component = TextInputBoxComponent::new("key", TextInputPolicy::secret_field(), &state)
+            .single_line(true)
+            .policy(TextInputBoxPolicy::bare().focused(true));
+
+        let (buffer, _, cursor, _, _) = paint(&component, 6, 1);
+
+        assert_eq!(buffer.row_symbols(0).as_deref(), Some("••••• "));
+        assert_eq!(cursor_x(cursor.as_ref()), Some(5));
     }
 
     #[test]

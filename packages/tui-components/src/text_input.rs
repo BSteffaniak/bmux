@@ -114,6 +114,9 @@ pub struct TextInputState {
     wrapped: RefCell<Option<(u64, usize, bmux_text_edit::WrapLayout)>>,
     exclusion_columns: u16,
     exclusion_key: Cell<Option<bmux_text_edit::WrapExclusion>>,
+    single_line: bool,
+    scroll_margin: u16,
+    horizontal_scroll: u64,
 }
 
 impl fmt::Debug for TextInputState {
@@ -128,6 +131,8 @@ impl fmt::Debug for TextInputState {
             .field("mask", &self.mask)
             .field("content_area", &self.content_area)
             .field("logical_width", &self.logical_width)
+            .field("single_line", &self.single_line)
+            .field("horizontal_scroll", &self.horizontal_scroll)
             .field("viewport_height", &self.viewport_height)
             .field("pointer_offset", &self.pointer_offset)
             .field("scroll", &self.scroll)
@@ -156,6 +161,9 @@ impl PartialEq for TextInputState {
             && self.pointer_offset == other.pointer_offset
             && self.scroll == other.scroll
             && self.exclusion_columns == other.exclusion_columns
+            && self.single_line == other.single_line
+            && self.scroll_margin == other.scroll_margin
+            && self.horizontal_scroll == other.horizontal_scroll
             && self.mouse_selection == other.mouse_selection
     }
 }
@@ -188,6 +196,7 @@ impl TextInputState {
             viewport_height: self.viewport_height,
             pointer_offset: self.pointer_offset,
             scroll: self.scroll,
+            horizontal_scroll: self.horizontal_scroll,
             gesture: if masked {
                 PointerSelection::default()
             } else {
@@ -295,6 +304,7 @@ impl TextInputState {
             viewport_height: restored.viewport_height,
             pointer_offset: restored.pointer_offset,
             scroll: restored.scroll,
+            horizontal_scroll: restored.horizontal_scroll,
             mouse_selection: MouseSelectionState {
                 clicks: ClickTracker::from_last_click(last_click),
                 gesture,
@@ -302,6 +312,8 @@ impl TextInputState {
             wrapped: RefCell::new(None),
             exclusion_columns: 0,
             exclusion_key: Cell::new(None),
+            single_line: self.single_line,
+            scroll_margin: self.scroll_margin,
         };
         Ok(())
     }
@@ -321,6 +333,9 @@ impl TextInputState {
             wrapped: RefCell::new(None),
             exclusion_columns: 0,
             exclusion_key: Cell::new(None),
+            single_line: false,
+            scroll_margin: DEFAULT_SCROLL_MARGIN,
+            horizontal_scroll: 0,
         }
     }
 
@@ -370,6 +385,7 @@ impl TextInputState {
         self.mouse_selection = MouseSelectionState::default();
         *self.wrapped.get_mut() = None;
         self.scroll = ScrollViewState::new();
+        self.horizontal_scroll = 0;
     }
 
     /// The buffer that wrapping, painting and pointer geometry are measured on:
@@ -449,8 +465,10 @@ impl TextInputState {
     }
 
     fn wrapped_layout(&self, width: u64) -> std::cell::Ref<'_, bmux_text_edit::WrapLayout> {
-        let exclusion = (self.exclusion_columns > 0 && self.viewport_height > 0).then(|| {
-            bmux_text_edit::WrapExclusion {
+        let exclusion = (self.exclusion_columns > 0
+            && self.viewport_height > 0
+            && !self.single_line)
+            .then(|| bmux_text_edit::WrapExclusion {
                 row: usize::try_from(
                     self.scroll
                         .vertical_offset()
@@ -459,8 +477,7 @@ impl TextInputState {
                 )
                 .unwrap_or(usize::MAX),
                 columns: usize::from(self.exclusion_columns),
-            }
-        });
+            });
         if self.exclusion_key.replace(exclusion) != exclusion {
             *self.wrapped.borrow_mut() = None;
         }
@@ -517,6 +534,83 @@ impl TextInputState {
         self.scroll.vertical_offset()
     }
 
+    /// Return the horizontal viewport scroll in display columns. It is
+    /// nonzero only in [single-line](Self::set_single_line) mode.
+    #[must_use]
+    pub const fn horizontal_scroll(&self) -> u64 {
+        self.horizontal_scroll
+    }
+
+    /// Return whether the text is laid out on one unwrapped row that scrolls
+    /// horizontally.
+    #[must_use]
+    pub const fn single_line(&self) -> bool {
+        self.single_line
+    }
+
+    /// Lay the text out on one unwrapped row that scrolls horizontally to keep
+    /// the cursor in view, instead of soft-wrapping it. Hard newlines still
+    /// start new rows; the viewport shows the cursor's row.
+    ///
+    /// [`TextInputComponent::single_line`] sets this on every paint and event;
+    /// call it directly when driving [`TextInputControl`] yourself.
+    pub fn set_single_line(&mut self, single_line: bool) {
+        if self.single_line != single_line {
+            self.single_line = single_line;
+            self.buffer.reset_preferred_visual_column();
+            *self.wrapped.get_mut() = None;
+            self.horizontal_scroll = 0;
+            self.sync_horizontal_scroll();
+        }
+    }
+
+    /// Return the cells kept between the cursor and either edge while a
+    /// single-line row scrolls (see [`Self::set_scroll_margin`]).
+    #[must_use]
+    pub const fn scroll_margin(&self) -> u16 {
+        self.scroll_margin
+    }
+
+    /// Keep `cells` columns of context between the cursor and the viewport's
+    /// edges while a single-line row scrolls. Narrow viewports shrink the
+    /// margin so the cursor always fits.
+    pub fn set_scroll_margin(&mut self, cells: u16) {
+        if self.scroll_margin != cells {
+            self.scroll_margin = cells;
+            self.sync_horizontal_scroll();
+        }
+    }
+
+    /// The width text wraps at: the viewport's, or unbounded on one row.
+    const fn wrap_width(&self) -> u64 {
+        if self.single_line {
+            u64::MAX
+        } else {
+            self.logical_width
+        }
+    }
+
+    /// Scroll a single-line row so the cursor stays visible with its margin,
+    /// moving only when the cursor nears an edge and never past the text's end.
+    fn sync_horizontal_scroll(&mut self) {
+        if !self.single_line {
+            self.horizontal_scroll = 0;
+            return;
+        }
+        let width = usize::try_from(self.logical_width.max(1)).unwrap_or(usize::MAX);
+        let current = usize::try_from(self.horizontal_scroll).unwrap_or(usize::MAX);
+        let margin = usize::from(self.scroll_margin);
+        let offset = {
+            let layout = self.wrapped_layout(u64::MAX);
+            let line = layout
+                .lines
+                .get(layout.cursor.row)
+                .map_or("", String::as_str);
+            horizontal_offset(line, layout.cursor.col, width, current, margin)
+        };
+        self.horizontal_scroll = u64::try_from(offset).unwrap_or(u64::MAX);
+    }
+
     /// Store the latest content area.
     pub fn set_content_area(&mut self, area: Rect, policy: &TextInputPolicy) {
         self.viewport_height = u64::from(area.height);
@@ -537,7 +631,7 @@ impl TextInputState {
         self.logical_width = width;
         self.pointer_offset = offset;
         self.sync_scroll_to_cursor(policy);
-        let rows = self.wrapped_layout(self.logical_width).lines.len();
+        let rows = self.wrapped_layout(self.wrap_width()).lines.len();
         let viewport = editor_viewport(self.scroll_area(), rows);
         ScrollView::scroll_vertical_by(&viewport, &mut self.scroll, 0);
     }
@@ -548,6 +642,7 @@ impl TextInputState {
 
     /// Synchronize vertical scroll so the cursor is visible if policy allows.
     pub fn sync_scroll_to_cursor(&mut self, policy: &TextInputPolicy) {
+        self.sync_horizontal_scroll();
         let Some(offset) = self.cursor_scroll_offset(policy) else {
             return;
         };
@@ -565,7 +660,7 @@ impl TextInputState {
         if !policy.viewport.auto_scroll_to_cursor || self.viewport_height == 0 {
             return None;
         }
-        let layout = self.wrapped_layout(self.logical_width);
+        let layout = self.wrapped_layout(self.wrap_width());
         let viewport = editor_viewport(
             self.scroll_area(),
             layout.lines.len().max(layout.cursor.row.saturating_add(1)),
@@ -610,6 +705,8 @@ pub struct TextInputComponent<'policy, 'state> {
     focused: bool,
     disabled: bool,
     trailing_exclusion: u16,
+    single_line: bool,
+    scroll_margin: u16,
 }
 
 impl<'policy, 'state> TextInputComponent<'policy, 'state> {
@@ -649,7 +746,27 @@ impl<'policy, 'state> TextInputComponent<'policy, 'state> {
             focused: false,
             disabled: false,
             trailing_exclusion: 0,
+            single_line: false,
+            scroll_margin: DEFAULT_SCROLL_MARGIN,
         }
+    }
+
+    /// Show the text on one row that scrolls horizontally to keep the cursor
+    /// in view, instead of soft-wrapping it, as in an address bar or search
+    /// field. The input measures one row tall; clicks and drags map through
+    /// the scrolled view. See [`TextInputState::set_single_line`].
+    #[must_use]
+    pub const fn single_line(mut self, single_line: bool) -> Self {
+        self.single_line = single_line;
+        self
+    }
+
+    /// Cells of context kept between the cursor and the edges of a
+    /// [single-line](Self::single_line) row as it scrolls (default 2).
+    #[must_use]
+    pub const fn scroll_margin(mut self, cells: u16) -> Self {
+        self.scroll_margin = cells;
+        self
     }
 
     /// Replace history defaults with authoritative remapped or disabled bindings.
@@ -720,6 +837,7 @@ impl Component for TextInputComponent<'_, '_> {
         self.policy.viewport.max_rows.hash(&mut layout);
 
         self.trailing_exclusion.hash(&mut layout);
+        self.single_line.hash(&mut layout);
         let mut paint = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}", self.pointer_intent).hash(&mut paint);
         state.buffer().cursor_grapheme_index().hash(&mut paint);
@@ -728,6 +846,8 @@ impl Component for TextInputComponent<'_, '_> {
             selection.end.hash(&mut paint);
         }
         state.vertical_scroll().hash(&mut paint);
+        state.horizontal_scroll().hash(&mut paint);
+        self.scroll_margin.hash(&mut paint);
         state.buffer().is_empty().hash(&mut paint);
         self.style.hash(&mut paint);
         self.selection_style.hash(&mut paint);
@@ -742,7 +862,9 @@ impl Component for TextInputComponent<'_, '_> {
         cx.record_measurement();
         let width = constraints.max_width();
         let state = self.state.borrow();
-        let rows = if self.trailing_exclusion == 0 {
+        let rows = if self.single_line {
+            1
+        } else if self.trailing_exclusion == 0 {
             TextInputControl::new(self.policy)
                 .visible_rows_for_width(&state, width.try_into().unwrap_or(u16::MAX))
         } else {
@@ -785,8 +907,10 @@ impl Component for TextInputComponent<'_, '_> {
         let mut state = self.state.borrow_mut();
         state.viewport_height = layout.size.height;
         state.exclusion_columns = self.trailing_exclusion;
+        state.set_single_line(self.single_line);
+        state.set_scroll_margin(self.scroll_margin);
         state.set_geometry(area, layout.size.width, (0, 0), self.policy);
-        let wrapped = state.wrapped_layout(state.logical_width);
+        let wrapped = state.wrapped_layout(state.wrap_width());
         let projection = state.projection();
         let mut input = TextInput::new(&projection)
             .wrapped_layout(&wrapped)
@@ -796,7 +920,8 @@ impl Component for TextInputComponent<'_, '_> {
             .selection_style(self.selection_style)
             .placeholder_style(self.placeholder_style)
             .cursor_visible(self.focused && !self.disabled)
-            .vertical_scroll(usize::try_from(state.vertical_scroll()).unwrap_or(usize::MAX));
+            .vertical_scroll(usize::try_from(state.vertical_scroll()).unwrap_or(usize::MAX))
+            .horizontal_scroll(usize::try_from(state.horizontal_scroll()).unwrap_or(usize::MAX));
         // A hidden projection is empty even when text exists; the placeholder
         // follows the real buffer.
         if let Some(placeholder) = self.placeholder
@@ -881,6 +1006,8 @@ impl Component for TextInputComponent<'_, '_> {
         state.viewport_height = layout.size.height;
         let (x, y) = cx.local_point(bmux_tui::geometry::Point::new(area.x, area.y));
         state.exclusion_columns = self.trailing_exclusion;
+        state.set_single_line(self.single_line);
+        state.set_scroll_margin(self.scroll_margin);
         state.set_geometry(
             area,
             layout.size.width,
@@ -1018,6 +1145,9 @@ impl<'policy> TextInputControl<'policy> {
     /// Return visible content rows for a terminal width.
     #[must_use]
     pub fn visible_rows_for_width(&self, state: &TextInputState, width: u16) -> u16 {
+        if state.single_line {
+            return 1;
+        }
         let wrapped_rows = state.wrapped_layout(u64::from(width)).lines.len().max(1);
         usize_to_u16_saturating(wrapped_rows)
             .max(self.policy.viewport.min_rows.max(1))
@@ -1275,7 +1405,7 @@ impl<'policy> TextInputControl<'policy> {
 
     /// Return the edge signal for a vertical move of `delta` rows, if enabled.
     fn edge_outcome(&self, state: &TextInputState, delta: isize) -> Option<TextInputOutcome> {
-        let layout = state.wrapped_layout(state.logical_width);
+        let layout = state.wrapped_layout(state.wrap_width());
         if delta < 0 && layout.cursor.row == 0 && self.policy.edge.up_at_first_row {
             return Some(TextInputOutcome::EdgeUp);
         }
@@ -1304,7 +1434,7 @@ impl<'policy> TextInputControl<'policy> {
             return TextInputOutcome::Ignored;
         };
         let projected = state
-            .wrapped_layout(state.logical_width)
+            .wrapped_layout(state.wrap_width())
             .byte_index_for_position(row, col);
         if let Some(source) = state.source_byte_index(projected) {
             state.buffer.move_cursor(TextMotion::Absolute(source));
@@ -1328,7 +1458,7 @@ impl<'policy> TextInputControl<'policy> {
         let granularity = granularity_for_click_count(policy.click_granularities, count);
         let extend = matches!(policy.shift_click, ShiftClick::Extend) && mouse.modifiers.shift;
         let byte_index = state
-            .wrapped_layout(state.logical_width)
+            .wrapped_layout(state.wrap_width())
             .byte_index_for_position(row, col);
         let selection = &mut state.mouse_selection;
         selection
@@ -1350,7 +1480,7 @@ impl<'policy> TextInputControl<'policy> {
             return TextInputOutcome::Ignored;
         };
         let byte_index = state
-            .wrapped_layout(state.logical_width)
+            .wrapped_layout(state.wrap_width())
             .byte_index_for_position(position.row, position.col);
         state
             .mouse_selection
@@ -1749,7 +1879,7 @@ fn move_visual_cursor(state: &mut TextInputState, delta: isize, selection: Selec
         // Masked rows hold one glyph per grapheme; move on the projection and
         // map the target grapheme back to the real buffer.
         let projected = {
-            let layout = state.wrapped_layout(state.logical_width);
+            let layout = state.wrapped_layout(state.wrap_width());
             let row = layout
                 .cursor
                 .row
@@ -1762,7 +1892,7 @@ fn move_visual_cursor(state: &mut TextInputState, delta: isize, selection: Selec
         }
         return;
     }
-    drop(state.wrapped_layout(state.logical_width));
+    drop(state.wrapped_layout(state.wrap_width()));
     let cached = state.wrapped.borrow();
     let layout = &cached.as_ref().expect("measured projection").2;
     state.buffer.move_cursor_in_layout(layout, delta, selection);
@@ -1821,7 +1951,9 @@ fn mouse_wrapped_position(state: &TextInputState, mouse: MouseEvent) -> Option<(
     }
     Some((
         pointer_source_row(state, usize::from(mouse.position.y.saturating_sub(area.y))),
-        usize::from(mouse.position.x.saturating_sub(area.x)).saturating_add(state.pointer_offset.0),
+        usize::from(mouse.position.x.saturating_sub(area.x))
+            .saturating_add(state.pointer_offset.0)
+            .saturating_add(usize::try_from(state.horizontal_scroll).unwrap_or(usize::MAX)),
     ))
 }
 
@@ -1841,7 +1973,17 @@ fn drag_wrapped_position(
     if area.is_empty() {
         return None;
     }
-    let col = clamped_mouse_col(area, mouse.position.x).saturating_add(state.pointer_offset.0);
+    let horizontal = usize::try_from(state.horizontal_scroll).unwrap_or(usize::MAX);
+    // Dragging past a single-line row's side edges reaches one column beyond
+    // the view, so revealing the cursor scrolls the row along.
+    let col = if edge_scroll && state.single_line && mouse.position.x < area.x {
+        horizontal.saturating_sub(1)
+    } else if edge_scroll && state.single_line && mouse.position.x >= area.right() {
+        horizontal.saturating_add(usize::from(area.width))
+    } else {
+        clamped_mouse_col(area, mouse.position.x).saturating_add(horizontal)
+    }
+    .saturating_add(state.pointer_offset.0);
     if mouse.position.y < area.y {
         if !edge_scroll {
             return None;
@@ -1849,7 +1991,7 @@ fn drag_wrapped_position(
         let previous = state.vertical_scroll();
         let viewport = editor_viewport(
             state.scroll_area(),
-            state.wrapped_layout(state.logical_width).lines.len(),
+            state.wrapped_layout(state.wrap_width()).lines.len(),
         );
         ScrollView::scroll_vertical_by(&viewport, &mut state.scroll, -1);
         return Some(DragPosition {
@@ -1865,7 +2007,7 @@ fn drag_wrapped_position(
         let previous = state.vertical_scroll();
         let viewport = editor_viewport(
             state.scroll_area(),
-            state.wrapped_layout(state.logical_width).lines.len(),
+            state.wrapped_layout(state.wrap_width()).lines.len(),
         );
         ScrollView::scroll_vertical_by(&viewport, &mut state.scroll, 1);
         return Some(DragPosition {
@@ -1900,6 +2042,65 @@ fn editor_viewport(area: LogicalSize, rows: usize) -> LayoutNode {
             LogicalSize::new(area.width, rows.try_into().unwrap_or(u64::MAX)),
         ),
     )
+}
+
+/// Cells kept between the cursor and a scrolling single-line row's edges.
+const DEFAULT_SCROLL_MARGIN: u16 = 2;
+
+/// The horizontal scroll, in display columns, that shows the cursor at
+/// `cursor_col` of `line` in a viewport `width` cells wide, starting from
+/// `current`.
+///
+/// The offset moves only when the cursor comes within `margin` cells of an
+/// edge (the margin shrinks to fit narrow viewports), never scrolls past the
+/// cell after the text's end, and lands on a grapheme boundary so a wide
+/// grapheme is never cut by the left edge.
+fn horizontal_offset(
+    line: &str,
+    cursor_col: usize,
+    width: usize,
+    current: usize,
+    margin: usize,
+) -> usize {
+    let mut starts = Vec::new();
+    let mut col = 0usize;
+    let mut cursor_width = 1;
+    for grapheme in bmux_unicode_segmentation::graphemes(line) {
+        let grapheme_width = bmux_tui::text_width::display_width(grapheme);
+        if grapheme_width == 0 {
+            continue;
+        }
+        if col == cursor_col {
+            cursor_width = grapheme_width;
+        }
+        starts.push(col);
+        col = col.saturating_add(grapheme_width);
+    }
+    let line_width = col;
+    // The cursor may sit on the cell after the last grapheme.
+    let max_offset = line_width.saturating_add(1).saturating_sub(width);
+    if max_offset == 0 {
+        return 0;
+    }
+    let margin = margin.min(width.saturating_sub(cursor_width) / 2);
+    let mut offset = current;
+    if cursor_col < offset.saturating_add(margin) {
+        offset = cursor_col.saturating_sub(margin);
+    }
+    let cursor_end = cursor_col
+        .saturating_add(cursor_width)
+        .saturating_add(margin);
+    if cursor_end > offset.saturating_add(width) {
+        offset = cursor_end - width;
+    }
+    offset = offset.min(max_offset);
+    // Snap forward to the next grapheme start.
+    let snapped = starts
+        .iter()
+        .copied()
+        .find(|&start| start >= offset)
+        .unwrap_or(line_width);
+    snapped.min(cursor_col)
 }
 
 fn usize_to_u16_saturating(value: usize) -> u16 {
@@ -3157,6 +3358,43 @@ three",
     }
 }
 
+#[cfg(test)]
+mod horizontal_offset_tests {
+    use super::horizontal_offset;
+
+    #[test]
+    fn a_line_that_fits_never_scrolls() {
+        assert_eq!(horizontal_offset("abc", 3, 4, 9, 2), 0);
+        assert_eq!(horizontal_offset("", 0, 1, 0, 2), 0);
+    }
+
+    #[test]
+    fn the_cursor_keeps_its_margin_from_either_edge() {
+        // Cursor at the end of 20 columns in 8: the cell after the text shows.
+        assert_eq!(horizontal_offset(&"x".repeat(20), 20, 8, 0, 2), 13);
+        // Inside the view, away from the edges, the offset holds.
+        assert_eq!(horizontal_offset(&"x".repeat(20), 16, 8, 12, 2), 12);
+        // Within the margin of the left edge, the view follows.
+        assert_eq!(horizontal_offset(&"x".repeat(20), 13, 8, 12, 2), 11);
+        // Within the margin of the right edge, the view follows.
+        assert_eq!(horizontal_offset(&"x".repeat(20), 10, 8, 0, 2), 5);
+    }
+
+    #[test]
+    fn narrow_views_shrink_the_margin_so_the_cursor_fits() {
+        assert_eq!(horizontal_offset(&"x".repeat(20), 10, 1, 0, 5), 10);
+        assert_eq!(horizontal_offset(&"x".repeat(20), 10, 3, 0, 5), 9);
+    }
+
+    #[test]
+    fn offsets_land_on_grapheme_starts() {
+        // a(0) 界(1..3) 界(3..5) b(5)
+        assert_eq!(horizontal_offset("a界界b", 6, 4, 0, 0), 3);
+        // A wide cursor grapheme wider than the view still shows its start.
+        assert_eq!(horizontal_offset("a界界b", 3, 1, 0, 0), 3);
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TextInputSnapshot<B = TextEditBuffer> {
@@ -3166,6 +3404,7 @@ struct TextInputSnapshot<B = TextEditBuffer> {
     viewport_height: u64,
     pointer_offset: (usize, usize),
     scroll: ScrollViewState,
+    horizontal_scroll: u64,
     gesture: PointerSelection,
     last_click: Option<ClickSnapshot>,
 }
@@ -3186,6 +3425,22 @@ mod snapshot_tests {
     use super::{
         ClickPolicy, ClickTracker, Instant, PointerSelection, SelectionGranularity, TextInputState,
     };
+
+    #[test]
+    fn snapshot_preserves_single_line_horizontal_scroll() {
+        let mut state = TextInputState::new(TextEditBuffer::from_text("0123456789abcdef"));
+        state.set_single_line(true);
+        state.set_content_area(
+            bmux_tui::geometry::Rect::new(0, 0, 6, 1),
+            &super::TextInputPolicy::chat_composer(),
+        );
+        assert_eq!(state.horizontal_scroll(), 11);
+        let mut rebuilt = TextInputState::default();
+        rebuilt.set_single_line(true);
+        rebuilt.restore_snapshot(&state.snapshot()).unwrap();
+        assert_eq!(rebuilt.horizontal_scroll(), 11);
+        assert!(rebuilt.single_line());
+    }
 
     #[test]
     fn editor_snapshot_preserves_selection_scroll_and_pending_drag() {
