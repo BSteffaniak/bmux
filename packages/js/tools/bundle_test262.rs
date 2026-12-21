@@ -45,7 +45,6 @@ const EXCLUDED_FEATURES: &[&str] = &[
     "iterator-sequencing",
     "cross-realm",
     "immutable-arraybuffer",
-    "error-stack-accessor",
     "IsHTMLDDA",
     "legacy-regexp",
     "canonical-tz",
@@ -63,18 +62,21 @@ const EXCLUDED_FEATURES: &[&str] = &[
 /// Directories and features added after the first bundle. Generated tests are sampled in
 /// groups, the original subset and each later addition separately, so extending the bundle
 /// never reshuffles which generated tests an existing group keeps.
-const ADDED_LATER: &[(&str, &[&str], &[&str])] = &[(
-    "typed arrays and shared memory",
-    &[
-        "test/built-ins/ArrayBuffer",
-        "test/built-ins/Atomics",
-        "test/built-ins/DataView",
-        "test/built-ins/SharedArrayBuffer",
-        "test/built-ins/TypedArray",
-        "test/built-ins/TypedArrayConstructors",
-    ],
-    &["Atomics", "SharedArrayBuffer"],
-)];
+const ADDED_LATER: &[(&str, &[&str], &[&str])] = &[
+    (
+        "typed arrays and shared memory",
+        &[
+            "test/built-ins/ArrayBuffer",
+            "test/built-ins/Atomics",
+            "test/built-ins/DataView",
+            "test/built-ins/SharedArrayBuffer",
+            "test/built-ins/TypedArray",
+            "test/built-ins/TypedArrayConstructors",
+        ],
+        &["Atomics", "SharedArrayBuffer"],
+    ),
+    ("error stacks", &[], &["error-stack-accessor"]),
+];
 
 /// The sampling group of a test: 0 for the original subset, else 1 + its `ADDED_LATER` index.
 fn group(dir: &str, feats: &[String]) -> usize {

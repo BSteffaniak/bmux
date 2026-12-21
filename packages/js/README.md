@@ -52,16 +52,44 @@ bytes, a turn deadline (`set_deadline` / `deadline_handle`), and `set_gc_interva
 stress runs. Values returned to the host otherwise stay rooted only until the next top-level
 entry point.
 
+`Runtime::set_rejection_tracking(true)` turns on HTML's `HostPromiseRejectionTracker`: the
+runtime records promises rejected without a handler and handlers added to such promises later,
+and `Runtime::take_rejections` hands them to the host after its microtask checkpoint
+(`bmux_web_api` turns them into `unhandledrejection` / `rejectionhandled` events and console
+errors, as on the QuickJS path).
+
+## Error stacks
+
+Every error object records, when it is created, a compact list of the active bytecode frames
+(code and instruction index, at most `Error.stackTraceLimit`, 10 by default). The first read of
+`stack` (an accessor on `Error.prototype`, so errors get no extra own property) maps the
+instructions to source positions (statements, calls and `new` expressions are recorded; line
+tables are built per source on demand, with checkpoints inside long minified lines) and formats
+V8's format, which pages and error reporters parse:
+
+```text
+Error: boom
+    at inner (https://example.com/app.js:2:3)
+    at new Widget (https://example.com/app.js:10:5)
+    at https://example.com/app.js:14:1
+```
+
+The header is `Error.prototype.toString` at that first read; the text then replaces the frames.
+Assigning `stack` makes an own data property. `Error.captureStackTrace(target, fn)` works as in
+V8 (frames above and including the topmost call of `fn` are left out). Native frames (builtins)
+do not appear, and there are no async stack traces (`at async ...`).
+
 ## test262
 
 `tests/test262.bundle.gz` holds a curated subset of [test262](https://github.com/tc39/test262)
 (BSD license in `tests/test262-LICENSE`) at commit `3bdf15a6e251c469fea90cc613486b84272785a7`:
 the harness, `test/language`, and the built-ins directories listed in
-`tools/bundle_test262.rs`. Tests that need features beyond ES2024 (or host hooks such as
-`$262.createRealm`) are dropped by feature, and procedurally generated tests are sampled one in
+`tools/bundle_test262.rs`. Tests that need features beyond ES2024 that are not implemented yet
+(the error stack accessor proposal is included) or host hooks such as
+`$262.createRealm` are dropped by feature, and procedurally generated tests are sampled one in
 four by sorted path (in groups, so adding directories later never reshuffles the existing
 sample). Shared-memory tests that need other agents are left out. The bundle is one
-gzip-compressed length-prefixed archive (27 763 files, 3.7 MB) so the repository stays small. To rebuild it:
+gzip-compressed length-prefixed archive (27 796 files, 3.7 MB) so the repository stays small. To rebuild it:
 
 ```sh
 git clone https://github.com/tc39/test262 /tmp/test262
@@ -79,8 +107,8 @@ under it).
 
 ## Conformance
 
-Full run of the vendored subset (release build, `--all`), 27 436 tests after excluding
-post-ES2024 features. The tables are Unicode 18.0.0 while the vendored test262 commit generates
+Full run of the vendored subset (release build, `--all`), 27 469 tests after excluding
+post-ES2024 features that are not implemented. The tables are Unicode 18.0.0 while the vendored test262 commit generates
 its RegExp property escape tests from Unicode 17 data (upstream has no Unicode 18 tests yet), so
 89 of those fail on code points newly assigned in 18.0 (for example U+0558, U+208F) and are
 not in the baseline. Strict and sloppy modes must both pass where a test allows both.
@@ -93,7 +121,7 @@ built-ins/BigInt                                  76 / 76      100.0%
 built-ins/Boolean                                 50 / 50      100.0%
 built-ins/DataView                               503 / 503     100.0%
 built-ins/Date                                   603 / 603     100.0%
-built-ins/Error                                   45 / 45      100.0%
+built-ins/Error                                   78 / 78      100.0%
 built-ins/Function                               495 / 496      99.8%
 built-ins/JSON                                   143 / 143     100.0%
 built-ins/Map                                    173 / 173     100.0%
@@ -141,7 +169,7 @@ language/statementList                            20 / 20      100.0%
 language/statements                             3725 / 3737     99.7%
 language/types                                   111 / 111     100.0%
 language/white-space                              48 / 48      100.0%
-TOTAL                                          27279 / 27436    99.4%
+TOTAL                                          27312 / 27469    99.4%
 ```
 
 Known gaps (failing categories):
@@ -219,8 +247,8 @@ from one session on the same tree (rebased on `master` of 2026-12-21).
 bmux_web_api --features quickjs --test test262_quickjs -- --all` for QuickJS):
 
 ```text
-QuickJS (rquickjs 0.15)        27 250 / 27 436   99.3%
-bmux_js                        27 279 / 27 436   99.4%  (also under BMUX_JS_GC_STRESS=16384)
+QuickJS (rquickjs 0.15)        27 283 / 27 469   99.3%
+bmux_js                        27 312 / 27 469   99.4%  (also under BMUX_JS_GC_STRESS=16384)
 ```
 
 **Page gates** (`cargo test --release -p bmux_html --features native,quickjs|native,bmux_js
@@ -277,7 +305,7 @@ from 2.95x to 1.49x, navier-stokes from 3.78x to 1.42x, crypto from 3.83x to 2.0
 
 | criterion | status |
 | --- | --- |
-| test262 at or above QuickJS | **pass**: 27 279 against 27 250 (normal and GC stress) |
+| test262 at or above QuickJS | **pass**: 27 312 against 27 283 (normal and GC stress) |
 | web-platform gate suite green | **pass**: `bmux_html` tests with `native,simulator,svg-raster,canvas,bmux_js` (and with `quickjs`) |
 | turn time within 1.5x of QuickJS | **fail**: 1.54 to 2.50x cold, 1.49 to 1.90x warm; only d3 warm is within |
 | heap at or below QuickJS | **fail**: 1.09 to 1.43x on the page gates, 1.55x geometric mean on the workloads |

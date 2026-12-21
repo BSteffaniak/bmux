@@ -5,7 +5,7 @@ built-ins/BigInt                                  76 / 76      100.0%
 built-ins/Boolean                                 50 / 50      100.0%
 built-ins/DataView                               503 / 503     100.0%
 built-ins/Date                                   603 / 603     100.0%
-built-ins/Error                                   45 / 45      100.0%
+built-ins/Error                                   78 / 78      100.0%
 built-ins/Function                               495 / 496      99.8%
 built-ins/JSON                                   143 / 143     100.0%
 built-ins/Map                                    173 / 173     100.0%
@@ -53,4 +53,4 @@ language/statementList                            20 / 20      100.0%
 language/statements                             3725 / 3737     99.7%
 language/types                                   111 / 111     100.0%
 language/white-space                              48 / 48      100.0%
-TOTAL                                          27279 / 27436    99.4%
+TOTAL                                          27312 / 27469    99.4%
