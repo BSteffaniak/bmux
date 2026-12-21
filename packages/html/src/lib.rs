@@ -9,7 +9,8 @@
 //!
 //! Each backend is a module behind a Cargo feature with optional dependencies:
 //!
-//! * `native`: the owned engine. `bmux_html_parser` into `bmux_dom`, the
+//! * `native` (the default: `HtmlEngine::default()` is `HtmlEngine::native()`):
+//!   the owned engine. `bmux_html_parser` into `bmux_dom`, the
 //!   `bmux_css` cascade, `bmux_text` and `bmux_layout` in CSS px snapped to
 //!   cells, painted by `bmux_paint` into the same snapshot. Scripts see
 //!   unsnapped pixel geometry.
@@ -289,6 +290,14 @@ impl HtmlEngine {
                 unreachable!("no backend is enabled")
             }
         }
+    }
+}
+
+/// The native engine, the backend to use outside consumer tests.
+#[cfg(feature = "native")]
+impl Default for HtmlEngine {
+    fn default() -> Self {
+        Self::native()
     }
 }
 

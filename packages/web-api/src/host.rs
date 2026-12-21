@@ -305,6 +305,12 @@ pub trait WebHost {
     ///
     /// * The policy denies it or the resource cannot be loaded.
     fn fetch(&self, url: &str) -> Result<Vec<u8>, String>;
+    /// Whether the page's Content Security Policy lets the inline `<script>` element `node`
+    /// with text `source` run. The default allows every inline script.
+    fn allows_inline_script(&self, node: NodeId, source: &str) -> bool {
+        let _ = (node, source);
+        true
+    }
     /// Run a script's `fetch()` / `XMLHttpRequest` request (Fetch Standard semantics: the
     /// request header guard, CORS, CSP `connect-src`, mixed content and the page policy).
     ///

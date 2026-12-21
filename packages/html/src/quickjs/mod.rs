@@ -453,6 +453,19 @@ impl WebHost for PageHost {
             .map_err(|error| error.message)
     }
 
+    fn allows_inline_script(&self, node: NodeId, source: &str) -> bool {
+        let nonce = self
+            .page
+            .borrow()
+            .attribute(node, "nonce")
+            .unwrap_or_default();
+        !self
+            .assets
+            .csp_list()
+            .check_inline(bmux_web_fetch::csp::InlineType::Script, &nonce, source)
+            .blocked
+    }
+
     fn fetch_request(
         &self,
         request: &bmux_web_api::FetchRequest,
@@ -901,20 +914,24 @@ impl QuickJs {
                 if !parser_blocking(&*page, node) {
                     continue;
                 }
-                match page.attribute(node, "src") {
-                    Some(src) => {
-                        let url = self.host.assets.resolve_href(&src);
-                        match self
-                            .host
-                            .assets
-                            .fetch_for(&url, bmux_web_fetch::Destination::Script)
-                        {
-                            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                            // The document script pass reports the failure.
-                            Err(_) => continue,
-                        }
+                if let Some(src) = page.attribute(node, "src") {
+                    let url = self.host.assets.resolve_href(&src);
+                    match self
+                        .host
+                        .assets
+                        .fetch_for(&url, bmux_web_fetch::Destination::Script)
+                    {
+                        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                        // The document script pass reports the failure.
+                        Err(_) => continue,
                     }
-                    None => page.text_content(node),
+                } else {
+                    let text = page.text_content(node);
+                    if !self.host.allows_inline_script(node, &text) {
+                        // The document script pass reports the refusal.
+                        continue;
+                    }
+                    text
                 }
             };
             if !shimmed {

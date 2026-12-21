@@ -136,3 +136,22 @@ fetch("https://api.test/items").then(() => { out = "loaded"; }, (e) => { out = e
         assert!(seen.lock().unwrap().is_empty());
     }
 }
+
+#[test]
+fn meta_csp_script_src_blocks_inline_scripts_without_the_nonce() {
+    for engine in engines() {
+        let document = run(
+            &engine,
+            r#"<html><head><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-abc'"></head><body>
+<script nonce="abc">window.allowed = true;</script>
+<script>window.blocked = true;</script>
+</body></html>"#,
+        );
+        assert_eq!(
+            document
+                .evaluate("String(window.allowed) + ' ' + String(window.blocked)")
+                .unwrap(),
+            "true undefined"
+        );
+    }
+}

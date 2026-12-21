@@ -240,10 +240,16 @@ fn is_javascript_mime(mime: &str) -> bool {
 fn script_source(state: &State, node: NodeId) -> Option<(String, String)> {
     let host = &state.host;
     let Some(src) = host.attribute(node, "src") else {
-        return Some((
-            host.text_content(node),
-            format!("{}#inline-{}", state.url(), node.0),
-        ));
+        let text = host.text_content(node);
+        if !host.allows_inline_script(node, &text) {
+            host.log(
+                ConsoleLevel::Error,
+                "refused to run an inline script: it violates the page's Content Security Policy"
+                    .to_string(),
+            );
+            return None;
+        }
+        return Some((text, format!("{}#inline-{}", state.url(), node.0)));
     };
     let url = state.resolve(&src);
     match host.fetch(&url) {
