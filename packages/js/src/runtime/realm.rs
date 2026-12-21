@@ -25,11 +25,21 @@ macro_rules! intrinsics {
 
         impl Intrinsics {
             pub(crate) fn mark(&self, heap: &mut Heap) {
-                $(heap.mark(self.$field);)*
-                for (c, p) in self.typed_arrays {
-                    heap.mark(c);
-                    heap.mark(p);
+                for g in self.all() {
+                    heap.mark(g);
                 }
+            }
+
+            /// Every intrinsic, in declaration order (typed arrays last).
+            pub(crate) fn all(&self) -> impl Iterator<Item = Gc> + '_ {
+                [$(self.$field,)*]
+                    .into_iter()
+                    .chain(self.typed_arrays.iter().flat_map(|&(c, p)| [c, p]))
+            }
+
+            /// The intrinsic at a position of [`Intrinsics::all`].
+            pub(crate) fn nth(&self, i: usize) -> Option<Gc> {
+                self.all().nth(i)
             }
         }
     };
@@ -127,6 +137,202 @@ intrinsics! {
     typed_array_prototype,
 }
 
+/// A realm handle: its own intrinsics, global object and global lexical bindings, sharing the
+/// runtime's heap and job queue with every other realm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Realm(pub(crate) u32);
+
+impl Realm {
+    /// The realm a runtime starts with.
+    pub const MAIN: Self = Self(0);
+
+    /// The realm's index (0 for [`Realm::MAIN`]), in creation order.
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// The realm-scoped state of a realm that is not the current one (the current realm's lives in
+/// the [`Runtime`] fields, which [`Runtime::enter_realm`] swaps).
+#[derive(Debug, Default)]
+pub(crate) struct RealmState {
+    pub intrinsics: Intrinsics,
+    pub global_lex: super::GlobalLexTable,
+    pub global_lex_version: u32,
+    pub regexp_fast: crate::builtins::regexp::RegExpFast,
+}
+
+impl RealmState {
+    pub(crate) fn mark(&self, heap: &mut Heap) {
+        self.intrinsics.mark(heap);
+        for b in self.global_lex.values() {
+            heap.mark_value(&b.value);
+        }
+    }
+}
+
+impl Runtime {
+    /// The current realm.
+    #[must_use]
+    pub const fn current_realm(&self) -> Realm {
+        Realm(self.realm)
+    }
+
+    /// Makes `realm` current, swapping the realm-scoped state.
+    #[cold]
+    pub(crate) fn switch_realm(&mut self, realm: u32) {
+        if realm == self.realm {
+            return;
+        }
+        let Some(mut next) = self.realms.get_mut(realm as usize).and_then(Option::take) else {
+            return;
+        };
+        std::mem::swap(&mut self.intrinsics, &mut next.intrinsics);
+        std::mem::swap(&mut self.global_lex, &mut next.global_lex);
+        std::mem::swap(&mut self.global_lex_version, &mut next.global_lex_version);
+        // Compiled patterns are shared by every realm.
+        std::mem::swap(&mut self.regexp_fast, &mut next.regexp_fast);
+        self.regexp_fast.swap_compiled(&mut next.regexp_fast);
+        let old = self.realm as usize;
+        self.realms[old] = Some(next);
+        self.realm = realm;
+    }
+
+    /// Makes the realm of the top frame current (after the frame stack changed).
+    #[inline]
+    pub(crate) fn sync_realm(&mut self) {
+        if let Some(f) = self.frames.last()
+            && f.realm != self.realm
+        {
+            self.switch_realm(f.realm);
+        }
+    }
+
+    /// Runs `f` with `realm` current, then makes the previous realm current again.
+    pub fn with_realm<R>(&mut self, realm: Realm, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = self.realm;
+        if realm.0 == saved {
+            return f(self);
+        }
+        self.switch_realm(realm.0);
+        let r = f(self);
+        self.switch_realm(saved);
+        r
+    }
+
+    /// Creates a realm with fresh intrinsics and a fresh global object (an iframe's browsing
+    /// context, or `$262.createRealm`). The current realm stays current.
+    pub fn create_realm(&mut self) -> Realm {
+        let id = u32::try_from(self.realms.len()).unwrap_or(u32::MAX);
+        let version = self.next_global_lex_version();
+        self.realms.push(Some(Box::new(RealmState {
+            global_lex_version: version,
+            ..RealmState::default()
+        })));
+        let realm = Realm(id);
+        self.with_realm(realm, |rt| {
+            let saved = rt.in_native;
+            rt.in_native = true;
+            let mark = rt.scratch.len();
+            init(rt);
+            rt.scratch.truncate(mark);
+            rt.in_native = saved;
+        });
+        realm
+    }
+
+    /// The global object of a realm.
+    #[must_use]
+    pub fn realm_global(&self, realm: Realm) -> Gc {
+        self.realm_intrinsics(realm.0).global
+    }
+
+    /// The intrinsics of a realm.
+    pub(crate) fn realm_intrinsics(&self, realm: u32) -> &Intrinsics {
+        if realm == self.realm {
+            return &self.intrinsics;
+        }
+        self.realms
+            .get(realm as usize)
+            .and_then(Option::as_deref)
+            .map_or(&self.intrinsics, |r| &r.intrinsics)
+    }
+
+    /// The intrinsic of `realm` that corresponds to the current realm's intrinsic `g` (or `g`
+    /// when it is none).
+    pub(crate) fn counterpart_intrinsic(&mut self, g: Gc, realm: u32) -> Gc {
+        if realm == self.realm {
+            return g;
+        }
+        let Some(i) = self.intrinsics.all().position(|x| x == g) else {
+            return g;
+        };
+        let unset = Gc::new(0);
+        if self.realm_intrinsics(realm).nth(i) == Some(unset) {
+            // `Intl`'s intrinsics exist once that realm's lazy `Intl` global is created.
+            self.with_realm(Realm(realm), |rt| {
+                let global = rt.intrinsics.global;
+                let key = rt.atoms.key_str("Intl");
+                rt.force_lazy_prototype(global, key);
+            });
+        }
+        self.realm_intrinsics(realm)
+            .nth(i)
+            .filter(|&x| x != unset)
+            .unwrap_or(g)
+    }
+
+    /// The realm whose global object is `g`.
+    pub(crate) fn realm_of_global(&self, g: Gc) -> Option<u32> {
+        if g == self.intrinsics.global {
+            return Some(self.realm);
+        }
+        self.realms.iter().enumerate().find_map(|(i, r)| {
+            r.as_deref()
+                .filter(|r| r.intrinsics.global == g)
+                .and_then(|_| u32::try_from(i).ok())
+        })
+    }
+
+    /// A function object's `[[Realm]]` without unwrapping bound functions or proxies.
+    pub(crate) fn own_function_realm(&self, f: Gc) -> Option<u32> {
+        match &self.heap.obj(f).kind {
+            ObjectKind::Function(c) => Some(c.realm),
+            ObjectKind::Native(n) => Some(n.realm),
+            _ => None,
+        }
+    }
+
+    /// `GetFunctionRealm`: the realm of a function, unwrapping bound functions and proxies
+    /// (the current realm for other objects).
+    ///
+    /// # Errors
+    ///
+    /// * A revoked proxy has no realm (`TypeError`).
+    pub(crate) fn function_realm(&mut self, f: Gc) -> crate::JsResult<u32> {
+        let mut f = f;
+        loop {
+            match &self.heap.obj(f).kind {
+                ObjectKind::Function(c) => return Ok(c.realm),
+                ObjectKind::Native(n) => return Ok(n.realm),
+                ObjectKind::Bound(b) => f = b.target,
+                ObjectKind::Proxy(p) => match p.target {
+                    Some(t) if p.handler.is_some() => f = t,
+                    _ => return self.type_error("proxy has been revoked"),
+                },
+                _ => return Ok(self.realm),
+            }
+        }
+    }
+
+    /// A fresh global lexical version, unique across realms (global inline caches compare it).
+    pub(crate) fn next_global_lex_version(&mut self) -> u32 {
+        self.global_lex_counter = self.global_lex_counter.wrapping_add(1);
+        self.global_lex_counter
+    }
+}
+
 /// Creates all intrinsics and the global object.
 pub fn init(rt: &mut Runtime) {
     // The two roots everything else hangs off.
@@ -138,6 +344,7 @@ pub fn init(rt: &mut Runtime) {
             imp: crate::object::NativeImpl::Builtin(|_, _, _, _| Ok(crate::Value::Undefined)),
             data: Vec::new(),
             constructor: false,
+            realm: rt.realm,
         })),
     ));
     rt.intrinsics.function_prototype = fp;

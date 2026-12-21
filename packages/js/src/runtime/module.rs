@@ -427,6 +427,7 @@ impl Runtime {
             coroutine: None,
             async_promise: promise,
             construct: false,
+            realm: self.realm,
         });
         self.run(None)?;
         if let Some(p) = promise {

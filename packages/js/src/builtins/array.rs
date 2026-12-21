@@ -232,9 +232,12 @@ fn species_create(rt: &mut Runtime, orig: Gc, len: u64) -> JsResult<Gc> {
     if rt.is_constructor(&c)
         && let Value::Object(cg) = c
         && cg != rt.intrinsics.array
-        && let ObjectKind::Native(_) = rt.heap.obj(cg).kind
     {
-        // A constructor from another realm would be replaced here; single realm.
+        // Another realm's `%Array%` makes an array of this realm.
+        let realm = rt.function_realm(cg)?;
+        if realm != rt.realm && cg == rt.realm_intrinsics(realm).array {
+            c = Value::Undefined;
+        }
     }
     if let Value::Object(cg) = c {
         c = rt.get(cg, symbols::SPECIES.into())?;

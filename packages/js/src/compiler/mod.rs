@@ -876,6 +876,20 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// Loads a derived constructor's `this` to return it, unchecked: `Return` throws the
+    /// `ReferenceError` for an uninitialized one in the caller's realm.
+    pub(crate) fn load_this_unchecked(&mut self, dst: Reg) {
+        match self.resolve(THIS) {
+            Resolved::Local { reg, .. } => {
+                self.emit(Instr::Mov { dst, src: reg });
+            }
+            Resolved::Env { depth, slot, .. } => {
+                self.emit(Instr::GetEnv { dst, depth, slot });
+            }
+            _ => self.load_this(dst),
+        }
+    }
+
     /// Loads `this` (respecting derived-constructor TDZ and arrow capture).
     fn load_this(&mut self, dst: Reg) {
         match self.resolve(THIS) {
@@ -1406,7 +1420,7 @@ impl Compiler<'_> {
         // Implicit return.
         let r = self.reg();
         if derived {
-            self.load_this(r);
+            self.load_this_unchecked(r);
         } else {
             self.emit(Instr::LoadUndef { dst: r });
         }

@@ -124,6 +124,7 @@ impl Runtime {
             coroutine: None,
             async_promise: None,
             construct: false,
+            realm: self.realm,
         });
         Ok(())
     }
@@ -402,6 +403,7 @@ impl Runtime {
             coroutine: None,
             async_promise: None,
             construct: false,
+            realm: self.realm,
         });
         Ok(true)
     }
@@ -512,6 +514,12 @@ impl Runtime {
 
     /// Installs `print` and `$262` for the test262 harness.
     pub fn install_test262_host(&mut self) {
+        let host = self.test262_host();
+        self.set_global("$262", Value::Object(host));
+    }
+
+    /// Defines `print` on the current realm's global and returns its `$262` object.
+    fn test262_host(&mut self) -> Gc {
         let g = self.intrinsics.global;
         self.define_function(g, "print", 1, |rt, _, args| {
             let parts: Vec<String> = args.iter().map(|a| rt.display_value(a)).collect();
@@ -530,6 +538,15 @@ impl Runtime {
             rt.push_code_frame(code, None, this, Ret::Native)?;
             rt.run(None)
         });
+        self.define_function(host, "createRealm", 0, |rt, _, _| {
+            let realm = rt.create_realm();
+            let host = rt.with_realm(realm, |rt| {
+                let host = rt.test262_host();
+                rt.set_global("$262", Value::Object(host));
+                host
+            });
+            Ok(Value::Object(host))
+        });
         self.define_function(host, "gc", 0, |rt, _, _| {
             rt.gc();
             Ok(Value::Undefined)
@@ -546,8 +563,8 @@ impl Runtime {
         let agent = self.new_object();
         let ak = self.atoms.key_str("agent");
         self.define_value(host, ak, Value::Object(agent), crate::shape::WEC);
-        self.set_global("$262", Value::Object(host));
         let _ = names::LENGTH;
+        host
     }
 }
 

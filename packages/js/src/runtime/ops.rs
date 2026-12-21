@@ -2098,20 +2098,10 @@ impl Runtime {
                 if let Value::Object(p) = p {
                     return Ok(p);
                 }
-                // GetFunctionRealm: a revoked proxy (possibly behind bound functions)
-                // has no realm.
-                let mut f = *nt;
-                loop {
-                    match &self.heap.obj(f).kind {
-                        ObjectKind::Bound(b) => f = b.target,
-                        ObjectKind::Proxy(p) => match p.target {
-                            Some(t) if p.handler.is_some() => f = t,
-                            _ => return self.type_error("proxy has been revoked"),
-                        },
-                        _ => break,
-                    }
-                }
-                Ok(default)
+                // The default prototype comes from new.target's realm (GetFunctionRealm; a
+                // revoked proxy, possibly behind bound functions, has none).
+                let realm = self.function_realm(*nt)?;
+                Ok(self.counterpart_intrinsic(default, realm))
             }
             _ => Ok(default),
         }

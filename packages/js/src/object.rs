@@ -131,6 +131,8 @@ pub struct NativeFunction {
     pub data: Vec<Value>,
     /// Whether `new` is allowed.
     pub constructor: bool,
+    /// `[[Realm]]` (a [`crate::runtime::Realm`] index).
+    pub realm: u32,
 }
 
 /// A bytecode function object.
@@ -148,6 +150,8 @@ pub struct Closure {
     pub private_methods: Vec<(Atom, PrivateElement)>,
     /// `[[ClassFieldInitializerName]]` / brand marker for private names.
     pub is_class_constructor: bool,
+    /// `[[Realm]]` (a [`crate::runtime::Realm`] index).
+    pub realm: u32,
 }
 
 /// A class instance field.
@@ -406,6 +410,8 @@ pub struct SavedFrame {
     pub args: Box<[Value]>,
     /// Register receiving the value sent on resume.
     pub resume_reg: u16,
+    /// The realm the frame runs in.
+    pub realm: u32,
 }
 
 /// Generator / coroutine state.

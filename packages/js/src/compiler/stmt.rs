@@ -593,7 +593,7 @@ impl Compiler<'_> {
                     src: v,
                     target: u32::MAX,
                 });
-                self.load_this(v);
+                self.load_this_unchecked(v);
                 self.patch_here(j);
             }
             self.emit(Instr::Return { src: v });

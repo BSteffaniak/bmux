@@ -7,7 +7,7 @@
 //! ```
 //!
 //! The bundle holds the harness and a curated subset of `test/`: features beyond ES2024 (or
-//! needing host hooks such as `$262.createRealm`) are dropped, and procedurally generated tests
+//! needing host hooks the runner lacks, such as other agents) are dropped, and procedurally generated tests
 //! are sampled one in four by sorted path. Entries are stored in the order the runner executes
 //! them as `u32 path length, path, u32 data length, data` (little endian), gzip-compressed.
 
@@ -32,7 +32,6 @@ const EXCLUDED_FEATURES: &[&str] = &[
     "json-modules",
     "ShadowRealm",
     "iterator-sequencing",
-    "cross-realm",
     "immutable-arraybuffer",
     "IsHTMLDDA",
     "legacy-regexp",
@@ -91,6 +90,7 @@ const ADDED_LATER: &[(&str, &[&str], &[&str])] = &[
         ],
     ),
     ("Intl", &["test/intl402"], &[]),
+    ("multiple realms", &[], &["cross-realm"]),
 ];
 
 /// The sampling group of a test: 0 for the original subset, else 1 + its `ADDED_LATER` index.

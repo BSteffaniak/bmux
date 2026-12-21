@@ -23,7 +23,7 @@ use crate::shape::Shapes;
 use crate::string::JsStr;
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Termination, Throw, Val, Value};
 
-pub use realm::Intrinsics;
+pub use realm::{Intrinsics, Realm};
 
 /// Runtime configuration.
 pub struct RuntimeOptions {
@@ -119,6 +119,8 @@ pub(crate) struct Frame {
     pub async_promise: Option<Gc>,
     /// Entered by `[[Construct]]`: a non-object result is replaced by `this`.
     pub construct: bool,
+    /// The realm the frame runs in (made current whenever the frame is on top).
+    pub realm: u32,
 }
 
 /// A global lexical binding.
@@ -290,12 +292,22 @@ impl core::fmt::Display for JsError {
 
 impl std::error::Error for JsError {}
 
-/// The JavaScript runtime: one heap, one realm, one job queue.
+/// The JavaScript runtime: one heap and job queue shared by any number of realms (see
+/// [`Runtime::create_realm`]).
 pub struct Runtime {
     pub(crate) heap: Heap,
     pub(crate) atoms: Atoms,
     pub(crate) shapes: Shapes,
     pub(crate) intrinsics: Intrinsics,
+    /// The current realm (its intrinsics, global lexical bindings and `RegExp` fast-path state
+    /// are the fields here).
+    pub(crate) realm: u32,
+    /// Every realm's state, by index; `None` at the current realm's index.
+    pub(crate) realms: Vec<Option<Box<realm::RealmState>>>,
+    /// The last global lexical version handed out (see `Runtime::next_global_lex_version`).
+    pub(crate) global_lex_counter: u32,
+    /// The realm that was current when the innermost `run` started (its entry frame's caller).
+    pub(crate) run_caller_realm: u32,
     pub(crate) global_lex: GlobalLexTable,
     /// Changes whenever a global lexical binding is added (global inline caches check it).
     pub(crate) global_lex_version: u32,
@@ -383,6 +395,10 @@ impl Runtime {
             atoms,
             shapes: Shapes::new(),
             intrinsics: Intrinsics::default(),
+            realm: 0,
+            realms: vec![None],
+            global_lex_counter: 1,
+            run_caller_realm: 0,
             global_lex: GlobalLexTable::default(),
             global_lex_version: 1,
             stack: Vec::with_capacity(1024),
@@ -511,6 +527,7 @@ impl Runtime {
                 imp,
                 data,
                 constructor,
+                realm: self.realm,
             })),
         );
         let len_atom = crate::atoms::names::LENGTH;
@@ -826,6 +843,9 @@ impl Runtime {
         }
         self.rejections.mark(heap);
         self.intrinsics.mark(heap);
+        for r in self.realms.iter().flatten() {
+            r.mark(heap);
+        }
         self.modules.mark(heap);
         for g in self.atoms.cells() {
             heap.mark(g);

@@ -33,6 +33,13 @@ pub struct RegExpFast {
     compiled: std::collections::BTreeMap<Vec<u16>, Vec<(u8, Rc<Regex>)>>,
 }
 
+impl RegExpFast {
+    /// Swaps the compiled-pattern caches (they stay with the runtime when realms switch).
+    pub(crate) fn swap_compiled(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.compiled, &mut other.compiled);
+    }
+}
+
 /// The most sources whose compiled patterns are kept (the cache starts over when full).
 const COMPILED_CACHE: usize = 256;
 

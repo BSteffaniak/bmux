@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::call::Suspend;
 use super::ops::PropDesc;
-use super::{GlobalLex, Ret, Runtime};
+use super::{GlobalLex, Realm, Ret, Runtime};
 use crate::atoms::{names, symbols};
 use crate::bigint::BigInt;
 use crate::bytecode::{BinOp, Const, ErrorKind, FunctionCode, IcEntry, IcKind, Instr, UnOp};
@@ -38,6 +38,10 @@ impl Runtime {
     /// Runs the frame stack until the entry frame (the current top) returns.
     pub(crate) fn run(&mut self, initial_throw: Option<Value>) -> JsResult<Value> {
         let entry = self.frames.len();
+        // The pushed entry frame may run in another realm; the caller's realm is current again
+        // afterwards.
+        let caller_realm = self.realm;
+        let saved_caller_realm = std::mem::replace(&mut self.run_caller_realm, caller_realm);
         let saved = self.in_native;
         self.set_in_native(false);
         let saved_pin_base = self.pin_base;
@@ -78,6 +82,10 @@ impl Runtime {
             }
         }
         self.pin_base = saved_pin_base;
+        self.run_caller_realm = saved_caller_realm;
+        if self.realm != caller_realm {
+            self.switch_realm(caller_realm);
+        }
         result
     }
 
@@ -156,6 +164,7 @@ impl Runtime {
         clippy::float_cmp
     )] // The dispatch loop.
     fn exec(&mut self, entry: usize) -> JsResult<Value> {
+        self.sync_realm();
         let mut fi = self.frames.len() - 1;
         let mut code: Rc<FunctionCode> = self.frames[fi].code.clone();
         let mut base = self.frames[fi].base;
@@ -163,6 +172,9 @@ impl Runtime {
         macro_rules! reload {
             () => {{
                 fi = self.frames.len() - 1;
+                if self.frames[fi].realm != self.realm {
+                    self.switch_realm(self.frames[fi].realm);
+                }
                 code = self.frames[fi].code.clone();
                 base = self.frames[fi].base;
                 next = self.frames[fi].pc;
@@ -551,6 +563,9 @@ impl Runtime {
         macro_rules! reload {
             () => {{
                 fi = self.frames.len() - 1;
+                if self.frames[fi].realm != self.realm {
+                    self.switch_realm(self.frames[fi].realm);
+                }
                 code = self.frames[fi].code.clone();
                 base = self.frames[fi].base;
                 next = self.frames[fi].pc;
@@ -754,7 +769,7 @@ impl Runtime {
                     if let Some(b) = self.global_lex.get_mut(Atom(name)) {
                         b.value = v;
                     } else {
-                        self.global_lex_version = self.global_lex_version.wrapping_add(1);
+                        self.global_lex_version = self.next_global_lex_version();
                         self.global_lex.insert(
                             Atom(name),
                             GlobalLex {
@@ -1504,11 +1519,22 @@ impl Runtime {
                         (frame.ret, frame.async_promise, frame.construct);
                     if construct && v.as_object().is_none() {
                         if frame.code.is_derived {
+                            let uninit = v.is_empty();
                             self.frames.truncate(fi);
                             self.stack.truncate(base);
-                            if ret == Ret::Native {
-                                return self.type_error(
-                                    "Derived constructors may only return object or undefined",
+                            // [[Construct]] checks the result after leaving the callee: the
+                            // error comes from the caller's realm.
+                            let realm = match ret {
+                                Ret::Reg(_) => self
+                                    .frames
+                                    .last()
+                                    .map_or(self.run_caller_realm, |f| f.realm),
+                                Ret::Native => self.run_caller_realm,
+                            };
+                            self.switch_realm(realm);
+                            if uninit {
+                                return self.reference_error(
+                                    "Must call super constructor in derived class before returning",
                                 );
                             }
                             return self.type_error(
@@ -2775,7 +2801,7 @@ impl Runtime {
             }
         }
         for (n, is_const) in &d.lexical {
-            self.global_lex_version = self.global_lex_version.wrapping_add(1);
+            self.global_lex_version = self.next_global_lex_version();
             self.global_lex.insert(
                 *n,
                 GlobalLex {
@@ -3112,6 +3138,7 @@ impl Runtime {
                 fields: Vec::new(),
                 private_methods: Vec::new(),
                 is_class_constructor: false,
+                realm: self.realm,
             })),
         ));
         if self.in_native {
@@ -3137,9 +3164,14 @@ impl Runtime {
     /// Creates the `prototype` object of function `f` whose `prototype` property is still a
     /// [`Slot::LazyPrototype`], stores it in the property and returns it.
     pub(crate) fn materialize_prototype(&mut self, f: Gc) -> Value {
-        // On the global object the lazy slot is `Intl`, created on first access.
-        if f == self.intrinsics.global {
-            return crate::intl::materialize(self);
+        // On a global object the lazy slot is `Intl`, created on first access (in that realm).
+        if let Some(realm) = self.realm_of_global(f) {
+            return self.with_realm(Realm(realm), crate::intl::materialize);
+        }
+        if let Some(realm) = self.own_function_realm(f)
+            && realm != self.realm
+        {
+            return self.with_realm(Realm(realm), |rt| rt.materialize_prototype(f));
         }
         let (is_gen, is_async) = match &self.heap.obj(f).kind {
             ObjectKind::Function(c) => (c.code.is_generator, c.code.is_async),
@@ -3199,12 +3231,12 @@ impl Runtime {
 
     /// Materializes a lazy slot before its property is read as a descriptor.
     pub(crate) fn force_lazy_prototype(&mut self, g: Gc, key: PropertyKey) {
-        if g == self.intrinsics.global
-            && let PropertyKey::Atom(a) = key
+        if let PropertyKey::Atom(a) = key
             && let Some((_, p)) = self.heap.obj(g).get_named(&self.shapes, a)
             && matches!(p.slot, Slot::LazyPrototype)
+            && let Some(realm) = self.realm_of_global(g)
         {
-            crate::intl::materialize(self);
+            self.with_realm(Realm(realm), crate::intl::materialize);
             return;
         }
         if key != PropertyKey::Atom(names::PROTOTYPE) {
@@ -3534,6 +3566,7 @@ impl Runtime {
                 fields: Vec::new(),
                 private_methods: Vec::new(),
                 is_class_constructor: true,
+                realm: self.realm,
             })),
         ));
         if self.in_native {

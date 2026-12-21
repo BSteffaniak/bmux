@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use super::{Frame, Job, Ret, Runtime};
+use super::{Frame, Job, Realm, Ret, Runtime};
 use crate::atoms::names;
 use crate::bytecode::{FunctionCode, ThisMode};
 use crate::heap::Heap;
@@ -40,7 +40,11 @@ impl Runtime {
         match &self.heap.obj(g).kind {
             ObjectKind::Function(c) => {
                 if c.code.is_class_constructor {
-                    return self.type_error("class constructor cannot be invoked without 'new'");
+                    // The error is made in the callee's context (its realm).
+                    let realm = Realm(c.realm);
+                    return self.with_realm(realm, |rt| {
+                        rt.type_error("class constructor cannot be invoked without 'new'")
+                    });
                 }
                 self.push_closure_frame(
                     g,
@@ -110,11 +114,21 @@ impl Runtime {
             self.scratch.push(nt.clone());
         }
         let saved_native = self.current_native.replace(callee);
+        // A built-in runs in its own realm.
+        let saved_realm = self.realm;
+        if let ObjectKind::Native(n) = &self.heap.obj(callee).kind
+            && n.realm != saved_realm
+        {
+            self.switch_realm(n.realm);
+        }
         let r = match imp {
             NativeImpl::Builtin(f) => f(self, this, args, new_target),
             NativeImpl::Host(f) => f(self, this, args),
             NativeImpl::HostCtor(f) => f(self, this, args, new_target),
         };
+        if self.realm != saved_realm {
+            self.switch_realm(saved_realm);
+        }
         self.current_native = saved_native;
         self.native_depth -= 1;
         self.set_in_native(saved);
@@ -216,13 +230,16 @@ impl Runtime {
 
     /// A closure's compiled code and environment, compiling a lazily compiled function on its
     /// first call.
-    pub(crate) fn closure_code(&mut self, callee: Gc) -> JsResult<(Rc<FunctionCode>, Option<Gc>)> {
-        let (code, env) = match &self.heap.obj(callee).kind {
-            ObjectKind::Function(c) => (c.code.clone(), c.env),
+    pub(crate) fn closure_code(
+        &mut self,
+        callee: Gc,
+    ) -> JsResult<(Rc<FunctionCode>, Option<Gc>, u32)> {
+        let (code, env, realm) = match &self.heap.obj(callee).kind {
+            ObjectKind::Function(c) => (c.code.clone(), c.env, c.realm),
             _ => return self.type_error("not a bytecode function"),
         };
         let Some(lazy) = &code.lazy else {
-            return Ok((code, env));
+            return Ok((code, env, realm));
         };
         let compiled = if let Some(c) = lazy.compiled.get() {
             c.clone()
@@ -234,7 +251,7 @@ impl Runtime {
         if let ObjectKind::Function(c) = &mut self.heap.obj_mut(callee).kind {
             c.code = compiled.clone();
         }
-        Ok((compiled, env))
+        Ok((compiled, env, realm))
     }
 
     fn compile_lazy(
@@ -279,12 +296,20 @@ impl Runtime {
         ret: Ret,
         construct: bool,
     ) -> JsResult<()> {
-        let (code, env) = match &self.heap.obj(callee).kind {
-            ObjectKind::Function(c) if c.code.lazy.is_none() => (c.code.clone(), c.env),
+        let (code, env, realm) = match &self.heap.obj(callee).kind {
+            ObjectKind::Function(c) if c.code.lazy.is_none() => (c.code.clone(), c.env, c.realm),
             _ => self.closure_code(callee)?,
         };
         if self.frames.len() >= self.max_call_depth {
             return self.range_error("Maximum call stack size exceeded");
+        }
+        if realm != self.realm {
+            // The frame's sloppy `this` and async promise come from the callee's realm.
+            let saved = self.realm;
+            self.switch_realm(realm);
+            let r = self.push_closure_frame(callee, this, args, new_target, ret, construct);
+            self.switch_realm(saved);
+            return r;
         }
         let this = match (code.this_mode, &this) {
             (ThisMode::Lexical, _) => Value::Undefined,
@@ -325,6 +350,7 @@ impl Runtime {
             coroutine: None,
             async_promise,
             construct,
+            realm,
         });
         // SAFETY: `reserve(1)` made room for one more frame and the slot at `len` was just
         // initialized.
@@ -343,12 +369,31 @@ impl Runtime {
         argc: usize,
         ret: Ret,
     ) -> JsResult<()> {
-        let (code, env) = match &self.heap.obj(callee).kind {
-            ObjectKind::Function(c) if c.code.lazy.is_none() => (c.code.clone(), c.env),
+        let (code, env, realm) = match &self.heap.obj(callee).kind {
+            ObjectKind::Function(c) if c.code.lazy.is_none() => (c.code.clone(), c.env, c.realm),
             _ => self.closure_code(callee)?,
         };
         if self.frames.len() >= self.max_call_depth {
             return self.range_error("Maximum call stack size exceeded");
+        }
+        if realm != self.realm {
+            // The frame's sloppy `this` and async promise come from the callee's realm.
+            let saved = self.realm;
+            self.switch_realm(realm);
+            let args: Vec<Value> = self.stack[start..start + argc]
+                .iter()
+                .map(Val::get)
+                .collect();
+            let r = self.push_closure_frame(
+                callee,
+                this.into_value(),
+                &args,
+                Value::Undefined,
+                ret,
+                false,
+            );
+            self.switch_realm(saved);
+            return r;
         }
         let this = match code.this_mode {
             ThisMode::Lexical => Val::UNDEFINED,
@@ -392,6 +437,7 @@ impl Runtime {
             coroutine: None,
             async_promise,
             construct: false,
+            realm,
         });
         // SAFETY: `reserve(1)` made room for one more frame and the slot at `len` was just
         // initialized.
@@ -453,6 +499,7 @@ impl Runtime {
             new_target: f.new_target,
             args: f.args,
             resume_reg,
+            realm: f.realm,
         }
     }
 
@@ -473,6 +520,7 @@ impl Runtime {
             coroutine: Some(coroutine),
             async_promise: promise,
             construct: false,
+            realm: saved.realm,
         });
     }
 

@@ -1,0 +1,97 @@
+//! Multiple realms: separate intrinsics and globals sharing one heap.
+
+use bmux_js::{Runtime, RuntimeOptions};
+
+/// Evaluates `src` with the test262 host (`$262.createRealm`) and returns its completion value
+/// as a string.
+fn eval262(src: &str) -> String {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.install_test262_host();
+    match rt.eval_script(src, "test.js") {
+        Ok(v) => {
+            rt.run_jobs().unwrap();
+            rt.display_value(&v)
+        }
+        Err(e) => format!("error: {e}"),
+    }
+}
+
+#[track_caller]
+fn check(src: &str, expected: &str) {
+    assert_eq!(eval262(src), expected, "{src}");
+}
+
+#[test]
+fn realms_have_their_own_intrinsics_and_globals() {
+    check(
+        "var other = $262.createRealm().global;
+         var a = new other.Array(1, 2, 3);
+         [other.Array !== Array, Array.isArray(a), a instanceof Array, a instanceof other.Array,
+          Object.getPrototypeOf(a) === other.Array.prototype,
+          other.eval('[1, 2]') instanceof other.Array].join()",
+        "true,true,false,true,true,true",
+    );
+    check(
+        "var other = $262.createRealm().global;
+         var f = other.eval('(function () { return this; })');
+         other.x = 5;
+         [f() === other, other.eval('x'), typeof x, other.Intl !== Intl,
+          typeof other.Intl.NumberFormat].join()",
+        "true,5,undefined,true,function",
+    );
+}
+
+#[test]
+fn errors_come_from_the_running_realm() {
+    check(
+        "var other = $262.createRealm().global;
+         var e; try { other.eval('null.x'); } catch (err) { e = err; }
+         [e instanceof other.TypeError, e instanceof TypeError].join()",
+        "true,false",
+    );
+}
+
+#[test]
+fn new_target_prototype_falls_back_to_its_realm() {
+    check(
+        "var other = $262.createRealm().global;
+         var C = new other.Function();
+         C.prototype = null;
+         var o = Reflect.construct(Object, [], C);
+         var a = Reflect.construct(Array, [], C);
+         var g = other.eval('(function* () {})');
+         [Object.getPrototypeOf(o) === other.Object.prototype,
+          Object.getPrototypeOf(a) === other.Array.prototype,
+          Object.getPrototypeOf(g.prototype) ===
+            other.eval('Object.getPrototypeOf(function* () {}).prototype')].join()",
+        "true,true,true",
+    );
+}
+
+#[test]
+fn eval_script_declares_in_its_realm() {
+    check(
+        "var r = $262.createRealm();
+         r.evalScript('let q = 7; var w = 8;');
+         [r.global.w, r.evalScript('q'), typeof q, typeof w].join()",
+        "8,7,undefined,undefined",
+    );
+}
+
+#[test]
+fn embedder_realms() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    let frame = rt.create_realm();
+    rt.with_realm(frame, |rt| {
+        rt.eval_script("var inner = 1; globalThis", "frame.js")
+    })
+    .unwrap();
+    let main = rt.eval_script("typeof inner", "main.js").unwrap();
+    assert_eq!(rt.display_value(&main), "undefined");
+    let g = rt.realm_global(frame);
+    rt.set_global("frame", bmux_js::Value::Object(g));
+    let v = rt
+        .eval_script("frame.inner + (frame.Object !== Object)", "main.js")
+        .unwrap();
+    assert_eq!(rt.display_value(&v), "2");
+}
