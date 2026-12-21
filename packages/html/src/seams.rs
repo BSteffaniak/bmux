@@ -302,9 +302,56 @@ pub enum IslandContent {
         /// The complete `<svg>` document.
         source: Arc<str>,
     },
+    /// An SVG document already parsed for drawing (an inline `<svg>` lowered from the
+    /// DOM, or a decoded SVG image).
+    PreparedSvg(PreparedSvg),
     /// Decoded pixels.
     Pixels(RasterImage),
 }
+
+/// A parsed SVG document, ready to draw at any size.
+///
+/// Opaque: it is built by backends with the `svg-raster` feature and drawn by its
+/// rasterizer. Two values are equal when they share the same parsed document.
+#[derive(Clone)]
+pub struct PreparedSvg {
+    #[cfg(feature = "svg-raster")]
+    pub(crate) tree: Arc<bmux_svg::Tree>,
+    /// The document's own size in CSS px.
+    pub(crate) size: (f32, f32),
+}
+
+impl PreparedSvg {
+    /// The document's own size in CSS px (`width` / `height`, else its `viewBox`).
+    #[must_use]
+    pub const fn size(&self) -> (f32, f32) {
+        self.size
+    }
+}
+
+impl std::fmt::Debug for PreparedSvg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedSvg")
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for PreparedSvg {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "svg-raster")]
+        {
+            Arc::ptr_eq(&self.tree, &other.tree)
+        }
+        #[cfg(not(feature = "svg-raster"))]
+        {
+            let _ = other;
+            false
+        }
+    }
+}
+
+impl Eq for PreparedSvg {}
 
 /// Draws island content to pixels.
 pub trait Rasterizer: Send {
@@ -331,6 +378,17 @@ pub trait Page: StyleEngine + LayoutEngine {
     ///
     /// * The island does not exist in the latest layout or has no content.
     fn island_content(&self, island: IslandId) -> Result<IslandContent, HtmlError>;
+
+    /// The current content of the inline `<svg>` element `svg`, as scripts left it.
+    ///
+    /// The default serializes the subtree through the [`Dom`] seam (with each
+    /// `<foreignObject>` replaced by SVG text); backends whose DOM an SVG renderer reads
+    /// directly can lower it without serializing.
+    fn svg_content(&self, svg: NodeId) -> IslandContent {
+        IslandContent::Svg {
+            source: crate::svg_markup::serialize(self, svg).into(),
+        }
+    }
 
     /// Process completed resource loads and other pending work.
     fn tick(&mut self, now: Duration) -> Dirty;

@@ -44,7 +44,7 @@ pub fn scale_pixels(image: &RasterImage, size: PixelSize) -> RasterImage {
     }
 }
 
-/// Draws decoded pixels only; SVG needs the `resvg` feature.
+/// Draws decoded pixels only; SVG needs the `svg-raster` feature.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PixelRasterizer;
 
@@ -56,9 +56,9 @@ impl Rasterizer for PixelRasterizer {
     ) -> Result<RasterImage, HtmlError> {
         match content {
             IslandContent::Pixels(image) => Ok(scale_pixels(image, fit_within(image.size, size))),
-            IslandContent::Svg { .. } => Err(HtmlError::new(
+            IslandContent::Svg { .. } | IslandContent::PreparedSvg(_) => Err(HtmlError::new(
                 ErrorKind::Raster,
-                "drawing SVG needs the resvg feature",
+                "drawing SVG needs the svg-raster feature",
             )),
         }
     }
@@ -88,12 +88,12 @@ pub fn fit_within(natural: PixelSize, bounds: PixelSize) -> PixelSize {
     }
 }
 
-/// The rasterizer for real backends: resvg when enabled, otherwise pixels only.
+/// The rasterizer for real backends: `bmux_svg` when enabled, otherwise pixels only.
 #[cfg(any(feature = "blitz", feature = "native"))]
 pub fn default_rasterizer() -> Box<dyn Rasterizer> {
     #[cfg(feature = "svg-raster")]
     {
-        Box::new(crate::svg_raster::ResvgRasterizer)
+        Box::new(crate::svg_raster::SvgRasterizer)
     }
     #[cfg(not(feature = "svg-raster"))]
     {

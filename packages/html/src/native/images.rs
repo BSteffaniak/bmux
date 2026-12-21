@@ -2,18 +2,26 @@
 //! by `bmux_raster`, SVG documents kept as source with their natural size.
 
 use std::collections::BTreeMap;
+#[cfg(not(feature = "svg-raster"))]
 use std::sync::Arc;
 
 use crate::assets::AssetLoader;
 use crate::models::{PixelSize, RasterImage};
+
+/// An SVG image: parsed for drawing with the `svg-raster` feature, else its source.
+#[cfg(feature = "svg-raster")]
+pub type SvgImage = crate::seams::PreparedSvg;
+/// An SVG image: parsed for drawing with the `svg-raster` feature, else its source.
+#[cfg(not(feature = "svg-raster"))]
+pub type SvgImage = Arc<str>;
 
 /// A loaded image.
 #[derive(Debug, Clone)]
 pub enum Loaded {
     /// Decoded pixels.
     Raster(RasterImage),
-    /// SVG source with its natural size, when known.
-    Svg(Arc<str>, Option<PixelSize>),
+    /// An SVG document with its natural size, when known.
+    Svg(SvgImage, Option<PixelSize>),
     /// The image could not be loaded or decoded.
     Failed,
 }
@@ -77,7 +85,41 @@ fn load(assets: &AssetLoader, url: &str) -> Loaded {
             },
         );
     }
-    let text = String::from_utf8_lossy(&bytes);
+    load_svg(&bytes)
+}
+
+/// An SVG image (text, or gzip-compressed `.svgz`), parsed by `bmux_svg`.
+#[cfg(feature = "svg-raster")]
+fn load_svg(bytes: &[u8]) -> Loaded {
+    let compressed = bytes.starts_with(&[0x1f, 0x8b]);
+    let text = String::from_utf8_lossy(bytes);
+    let head = text.trim_start_matches('\u{feff}').trim_start();
+    if !compressed && (!head.starts_with('<') || !text.contains("<svg")) {
+        return Loaded::Failed;
+    }
+    let Ok(svg) = crate::svg_raster::prepare_data(bytes) else {
+        return Loaded::Failed;
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // Positive, finite pixel sizes.
+    let parsed = || {
+        let (width, height) = svg.size();
+        PixelSize::new(width.ceil() as u32, height.ceil() as u32)
+    };
+    // The root's own attributes decide whether it has a natural size at all (bmux_svg
+    // falls back to a default size).
+    let size = if compressed {
+        Some(parsed())
+    } else {
+        svg_size(&text)
+    };
+    Loaded::Svg(svg, size)
+}
+
+/// An SVG image kept as source (drawing it needs the `svg-raster` feature).
+#[cfg(not(feature = "svg-raster"))]
+fn load_svg(bytes: &[u8]) -> Loaded {
+    let text = String::from_utf8_lossy(bytes);
     let head = text.trim_start_matches('\u{feff}').trim_start();
     if head.starts_with('<') && text.contains("<svg") {
         let size = svg_size(&text);

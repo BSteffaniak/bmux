@@ -31,10 +31,10 @@ icu_provider = { workspace = true, optional = true, features = ["logging"] }
 parley       = { workspace = true, optional = true }
 stylo        = { workspace = true, optional = true }
 
-# resvg
+# svg-raster
 bmux_fonts  = { workspace = true, optional = true }
 bmux_raster = { workspace = true, optional = true, features = ["formats"] }
-resvg       = { workspace = true, optional = true }
+bmux_svg    = { workspace = true, optional = true }
 
 # native
 bmux_css         = { workspace = true, optional = true }
@@ -61,6 +61,7 @@ fail-on-warnings = [
     "bmux_html_models/fail-on-warnings",
     "bmux_raster?/fail-on-warnings",
     "bmux_fonts?/fail-on-warnings",
+    "bmux_svg?/fail-on-warnings",
     "bmux_web_api?/fail-on-warnings",
     "bmux_css?/fail-on-warnings",
     "bmux_dom?/fail-on-warnings",
@@ -83,8 +84,8 @@ blitz = [
 complex-scripts = ["blitz", "blitz-dom/complex-scripts"]
 # Inline SVG and images (SVG, PNG, JPEG, GIF first frame, BMP) as raster islands.
 resvg = ["blitz", "blitz-dom/svg", "svg-raster"]
-# The resvg rasterizer for SVG islands, for any backend.
-svg-raster = ["dep:bmux_fonts", "dep:bmux_raster", "dep:resvg"]
+# SVG islands and SVG images drawn by bmux_svg, for any backend.
+svg-raster = ["dep:bmux_fonts", "dep:bmux_svg"]
 # The owned engine: bmux_html_parser, bmux_dom, bmux_css, bmux_text and
 # bmux_layout, laid out in CSS px and snapped to cells.
 native = [
@@ -98,6 +99,7 @@ native = [
     "dep:bmux_paint",
     "dep:bmux_raster",
     "bmux_paint/raster",
+    "bmux_svg?/dom",
     "dep:bmux_text",
 ]
 # Page scripts on the owned bmux_js engine instead of QuickJS (same web platform).

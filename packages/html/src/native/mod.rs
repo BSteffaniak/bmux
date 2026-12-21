@@ -963,13 +963,14 @@ impl Page for NativePage {
             .ok_or_else(missing)?;
         let dom = self.dom();
         if dom.local_name(id) == Some("svg") {
-            return Ok(IslandContent::Svg {
-                source: crate::svg_markup::serialize(&self.native, ext(id)).into(),
-            });
+            return Ok(self.svg_content(ext(id)));
         }
         let src = dom.get_attribute(id, "src").ok_or_else(missing)?;
         match self.images.peek(&self.assets, &src) {
             Some(Loaded::Raster(image)) => Ok(IslandContent::Pixels(image.clone())),
+            #[cfg(feature = "svg-raster")]
+            Some(Loaded::Svg(svg, _)) => Ok(IslandContent::PreparedSvg(svg.clone())),
+            #[cfg(not(feature = "svg-raster"))]
             Some(Loaded::Svg(source, _)) => Ok(IslandContent::Svg {
                 source: source.clone(),
             }),
@@ -977,6 +978,25 @@ impl Page for NativePage {
                 ErrorKind::Raster,
                 format!("island {island} has no content"),
             )),
+        }
+    }
+
+    /// Inline SVG is lowered straight from the arena (`bmux_svg`'s `Tree::from_dom`), except
+    /// subtrees with a `<foreignObject>`, whose HTML only the markup path turns into SVG
+    /// text.
+    fn svg_content(&self, svg: NodeId) -> IslandContent {
+        #[cfg(feature = "svg-raster")]
+        if let Some(id) = self.id(svg) {
+            let dom = self.dom();
+            let foreign = dom
+                .descendants(id)
+                .any(|node| dom.local_name(node) == Some("foreignObject"));
+            if !foreign && let Ok(prepared) = crate::svg_raster::prepare_dom(dom, id) {
+                return IslandContent::PreparedSvg(prepared);
+            }
+        }
+        IslandContent::Svg {
+            source: crate::svg_markup::serialize(&self.native, svg).into(),
         }
     }
 

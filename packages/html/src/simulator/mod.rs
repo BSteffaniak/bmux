@@ -1975,6 +1975,10 @@ impl Rasterizer for SimulatorRasterizer {
     ) -> Result<RasterImage, HtmlError> {
         match content {
             IslandContent::Pixels(image) => Ok(scale_pixels(image, size)),
+            IslandContent::PreparedSvg(_) => Err(HtmlError::new(
+                ErrorKind::Raster,
+                "the simulator draws SVG markup only",
+            )),
             IslandContent::Svg { source } => {
                 let shade = u8::try_from(source.len() % 200).unwrap_or(0) + 40;
                 let pixels = usize::try_from(size.area()).unwrap_or(0);

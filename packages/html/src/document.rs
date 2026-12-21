@@ -725,9 +725,7 @@ fn island_content(hosted: &mut Hosted, island: IslandId) -> Result<IslandContent
                 }
             }
             IslandKind::Svg if hosted.page.borrow().tag_name(node).as_deref() == Some("svg") => {
-                return Ok(IslandContent::Svg {
-                    source: crate::svg_markup::serialize(&*hosted.page.borrow(), node).into(),
-                });
+                return Ok(hosted.page.borrow().svg_content(node));
             }
             _ => {}
         }
