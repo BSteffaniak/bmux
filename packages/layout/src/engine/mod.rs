@@ -206,6 +206,12 @@ pub struct BoxCache {
     /// The box's lines, laid out without floats (relative to where they start), most
     /// recent first.
     lines: [Option<(inline::InlineKey, Arc<inline::CachedLines>)>; 2],
+    /// Bumped whenever the box's cached layout is dropped: a flow record of the box made at
+    /// an older epoch no longer applies.
+    pub epoch: u32,
+    /// What each in-flow child did the last times this box's children were flowed (kept
+    /// when the box is invalidated, so an unchanged prefix and suffix are reused).
+    pub flows: block::FlowRecords,
 }
 
 impl BoxCache {
@@ -229,12 +235,14 @@ impl BoxCache {
         self.entries.push((key, output));
     }
 
-    /// Drops everything.
+    /// Drops everything except the flow records, which stay usable for the children that
+    /// did not change.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.intrinsic = [None; 2];
         self.inline = None;
         self.lines = [None, None];
+        self.epoch = self.epoch.wrapping_add(1);
     }
 }
 

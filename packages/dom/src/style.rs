@@ -6,11 +6,12 @@
 //! [`Dom::flush_invalidations`] turns into dirty bits and restyle hints with the stylist's
 //! invalidation maps.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bmux_css::properties::PropertyDeclarationBlock;
 use bmux_css::selectors::{Element, ElementState, QuirksMode as CssQuirks};
-use bmux_css::stylist::{RestyleHint, StyleMap, StyledElement, Stylist};
+use bmux_css::stylist::{RestyleHint, SiblingReach, StyleMap, StyledElement, Stylist};
 
 use crate::dom::Dom;
 use crate::names;
@@ -23,6 +24,17 @@ pub enum Invalidation {
     Inserted(NodeId),
     /// This node's child list (or a child text node's data) changed.
     ChildrenChanged(NodeId),
+    /// A connected child was removed from `parent`; `prev` and `next` were its siblings.
+    Removed {
+        /// The removed node.
+        node: NodeId,
+        /// The parent it was removed from.
+        parent: NodeId,
+        /// Its previous sibling then.
+        prev: Option<NodeId>,
+        /// Its next sibling then.
+        next: Option<NodeId>,
+    },
     /// An attribute (by local name) changed.
     Attribute(NodeId, Atom),
     /// The id changed.
@@ -52,6 +64,18 @@ pub enum Invalidation {
     },
 }
 
+/// Removed nodes [`Dom::take_removed`] lists before giving up.
+const REMOVED_LIMIT: usize = 4096;
+
+/// One change to a parent's child list, for precise sibling invalidation.
+#[derive(Debug, Clone, Copy)]
+enum ChildChange {
+    /// A child was inserted.
+    Inserted(NodeId),
+    /// A child was removed from between these siblings.
+    Removed(Option<NodeId>, Option<NodeId>),
+}
+
 /// The restyle hints a style engine derives from its selectors. `bmux_css::Stylist`
 /// implements it; [`ConservativeHints`] restyles everything a change could touch.
 pub trait InvalidationHints {
@@ -71,9 +95,27 @@ pub trait InvalidationHints {
         let _ = children;
         self.hint_for_children_changed()
     }
+    /// The precise invalidation for a child list change (see
+    /// `bmux_css::Stylist::children_changed_reach`): the parent's own hint, which siblings
+    /// of the inserted and removed children to restyle, and with what hint. `None` (the
+    /// default) restyles every child with [`Self::hint_for_children_changed_among`].
+    fn children_changed_reach(
+        &self,
+        children: &[&str],
+    ) -> Option<(RestyleHint, SiblingReach, RestyleHint)> {
+        let _ = children;
+        None
+    }
 }
 
 impl InvalidationHints for Stylist {
+    fn children_changed_reach(
+        &self,
+        children: &[&str],
+    ) -> Option<(RestyleHint, SiblingReach, RestyleHint)> {
+        Self::children_changed_reach(self, children)
+    }
+
     fn hint_for_class_change(&self, old: &[&str], new: &[&str]) -> RestyleHint {
         Self::hint_for_class_change(self, old, new)
     }
@@ -648,8 +690,10 @@ impl Dom {
         let pending = std::mem::take(&mut self.invalidations);
         let mut out: Vec<(NodeId, RestyleHint)> = Vec::new();
         let mut result = Vec::new();
+        let child_lists = self.child_changes(&pending);
         for invalidation in pending {
             match invalidation {
+                Invalidation::Removed { .. } => {}
                 Invalidation::Inserted(node) => {
                     // The dirty bits were set at insertion; report the subtree.
                     if self.is_alive(node)
@@ -679,8 +723,20 @@ impl Dom {
                             })
                             .collect();
                         let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
-                        let hint = hints.hint_for_children_changed_among(&names);
-                        out.push((node, hint));
+                        let precise = hints.children_changed_reach(&names).and_then(
+                            |(parent, reach, sibling)| {
+                                let list = child_lists.get(&node).map_or(&[][..], Vec::as_slice);
+                                self.siblings_reached(node, list, reach)
+                                    .map(|siblings| (parent, siblings, sibling))
+                            },
+                        );
+                        match precise {
+                            Some((parent, siblings, sibling)) => {
+                                out.push((node, parent));
+                                out.extend(siblings.into_iter().map(|s| (s, sibling)));
+                            }
+                            None => out.push((node, hints.hint_for_children_changed_among(&names))),
+                        }
                     }
                 }
                 Invalidation::Attribute(node, local) => {
@@ -712,6 +768,156 @@ impl Dom {
             result.push((node.to_bits(), hint));
         }
         result
+    }
+
+    /// Where each parent's child list changed among `pending` invalidations: inserted
+    /// children and the siblings around removed ones (also noting removed nodes for
+    /// [`Dom::take_removed`]).
+    fn child_changes(&mut self, pending: &[Invalidation]) -> BTreeMap<NodeId, Vec<ChildChange>> {
+        let mut changes: BTreeMap<NodeId, Vec<ChildChange>> = BTreeMap::new();
+        for invalidation in pending {
+            match *invalidation {
+                Invalidation::Inserted(node) => {
+                    if let Some(parent) = self.get(node).and_then(|n| n.parent) {
+                        changes
+                            .entry(parent)
+                            .or_default()
+                            .push(ChildChange::Inserted(node));
+                    }
+                }
+                Invalidation::Removed {
+                    node,
+                    parent,
+                    prev,
+                    next,
+                } => {
+                    if let Some(removed) = &mut self.removed {
+                        if removed.len() >= REMOVED_LIMIT {
+                            self.removed = None;
+                        } else {
+                            removed.push((node, parent));
+                        }
+                    }
+                    changes
+                        .entry(parent)
+                        .or_default()
+                        .push(ChildChange::Removed(prev, next));
+                }
+                _ => {}
+            }
+        }
+        changes
+    }
+
+    /// The element children of `parent` that `changed` (its inserted children and the
+    /// siblings around removed ones) may make match differently under `reach`, or `None`
+    /// when the changes cannot be placed (a sibling they name moved away).
+    fn siblings_reached(
+        &self,
+        parent: NodeId,
+        changed: &[ChildChange],
+        reach: SiblingReach,
+    ) -> Option<Vec<NodeId>> {
+        let mut out = Vec::new();
+        let element = |node: NodeId| self.node(node).is_element();
+        // The nearest element at or before / after a node (within `parent`).
+        let back = |from: Option<NodeId>| {
+            let mut at = from;
+            while let Some(node) = at {
+                if element(node) {
+                    return Some(node);
+                }
+                at = self.node(node).prev_sibling;
+            }
+            None
+        };
+        let ahead = |from: Option<NodeId>| {
+            let mut at = from;
+            while let Some(node) = at {
+                if element(node) {
+                    return Some(node);
+                }
+                at = self.node(node).next_sibling;
+            }
+            None
+        };
+        for change in changed {
+            let (before, after) = match *change {
+                ChildChange::Inserted(node) => {
+                    if !self.is_alive(node) || self.node(node).parent != Some(parent) {
+                        continue;
+                    }
+                    (
+                        back(self.node(node).prev_sibling),
+                        ahead(self.node(node).next_sibling),
+                    )
+                }
+                ChildChange::Removed(prev, next) => {
+                    let inside = |node: Option<NodeId>| {
+                        node.is_none_or(|n| self.is_alive(n) && self.node(n).parent == Some(parent))
+                    };
+                    if !inside(prev) || !inside(next) {
+                        return None;
+                    }
+                    let after = ahead(next);
+                    let before = back(prev);
+                    // The removed node's siblings are each other's now: both are reached as a
+                    // removed child's next and previous ones.
+                    if reach.adjacent > 0
+                        && let Some(after) = after
+                    {
+                        out.push(after);
+                    }
+                    (before, after)
+                }
+            };
+            if reach.first
+                && before.is_none()
+                && let Some(after) = after
+            {
+                out.push(after);
+            }
+            if reach.last
+                && after.is_none()
+                && let Some(before) = before
+            {
+                out.push(before);
+            }
+            if reach.adjacent > 0 || reach.forward {
+                let mut at = after;
+                let mut left = if reach.forward {
+                    usize::MAX
+                } else {
+                    usize::from(reach.adjacent)
+                };
+                while let Some(node) = at {
+                    if left == 0 {
+                        break;
+                    }
+                    out.push(node);
+                    left -= 1;
+                    at = self.next_element_sibling(node);
+                }
+            }
+            if reach.backward {
+                let mut at = before;
+                while let Some(node) = at {
+                    out.push(node);
+                    at = self.previous_element_sibling(node);
+                }
+            }
+        }
+        out.sort_unstable_by_key(|node| node.to_bits());
+        out.dedup();
+        Some(out)
+    }
+
+    /// The connected nodes removed from the tree since the last call, with the parents they
+    /// were removed from (reported by style flushes, in removal order; a node may have been
+    /// inserted again since), or `None` when too many piled up untaken to list (treat every
+    /// node as possibly removed).
+    pub const fn take_removed(&mut self) -> Option<Vec<(NodeId, NodeId)>> {
+        self.removed.replace(Vec::new())
     }
 
     fn apply_hint(&mut self, node: NodeId, hint: RestyleHint) {
@@ -916,6 +1122,78 @@ mod tests {
         dom.flush_invalidations_into(&stylist, &mut map);
         assert!(map.has_pending());
         assert!(dom.needs_restyle(div));
+    }
+
+    /// The siblings (by index among `div`'s children) a child list change restyles.
+    fn restyled_siblings(dom: &mut Dom, stylist: &Stylist, div: NodeId) -> Vec<usize> {
+        let hints = dom.flush_invalidations(stylist);
+        dom.clear_style_dirty(dom.document());
+        let children: Vec<u64> = dom.children(div).map(NodeId::to_bits).collect();
+        let mut out: Vec<usize> = hints
+            .iter()
+            .filter(|(_, hint)| hint.intersects(RestyleHint::SELF))
+            .filter_map(|(id, _)| children.iter().position(|c| c == id))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn child_list_changes_restyle_only_the_siblings_selectors_reach() {
+        for (css, expected_append, expected_prepend, expected_removal) in [
+            // Only the inserted child (and, at the front, the old first child).
+            ("p:first-child { color: red }", vec![10], vec![0, 1], vec![]),
+            ("p:last-child { color: red }", vec![9, 10], vec![0], vec![]),
+            ("p + p { color: red }", vec![10], vec![0, 1], vec![5]),
+            (
+                "p ~ p { color: red }",
+                vec![10],
+                (0..11).collect(),
+                (5..10).collect(),
+            ),
+            (
+                "p:nth-last-child(2) { color: red }",
+                (0..11).collect(),
+                vec![0],
+                (0..5).collect(),
+            ),
+        ] {
+            let (mut dom, _, div) = styled();
+            let doc = dom.document();
+            for _ in 0..10 {
+                let p = dom.create_element(doc, "p").unwrap();
+                dom.append_child(div, p).unwrap();
+            }
+            let sheet = Stylesheet::parse(css, Origin::Author, &mut ParseOptions::default());
+            let mut stylist = Stylist::without_user_agent_sheet(Device::default());
+            stylist.add_stylesheet(Arc::new(sheet));
+            let _ = dom.flush_invalidations(&stylist);
+            dom.clear_style_dirty(doc);
+            let p = dom.create_element(doc, "p").unwrap();
+            dom.append_child(div, p).unwrap();
+            assert_eq!(
+                restyled_siblings(&mut dom, &stylist, div),
+                expected_append,
+                "{css}"
+            );
+            dom.remove_child(div, p).unwrap();
+            let _ = restyled_siblings(&mut dom, &stylist, div);
+            let first = dom.first_child(div);
+            let p = dom.create_element(doc, "p").unwrap();
+            dom.insert_before(div, p, first).unwrap();
+            assert_eq!(
+                restyled_siblings(&mut dom, &stylist, div),
+                expected_prepend,
+                "{css}"
+            );
+            let middle = dom.children(div).nth(5).unwrap();
+            dom.remove_child(div, middle).unwrap();
+            assert_eq!(
+                restyled_siblings(&mut dom, &stylist, div),
+                expected_removal,
+                "{css}"
+            );
+        }
     }
 
     #[test]

@@ -374,7 +374,182 @@ fn vertical_sizes(
     )
 }
 
+/// What one in-flow child did to its parent's flow: the fragments and hoisted boxes it
+/// added, its baselines and how it moved the formatting context's position and pending
+/// margins, recorded at the position `pos` it started from.
+///
+/// A child that neither saw nor placed floats and started and ended outside any
+/// provisional position (blocks whose top margins are still collapsing) lays out the same
+/// wherever it starts, given the same pending margins: its record is replayed, moved by the
+/// difference in starting position, instead of laying it out again.
+#[derive(Debug)]
+pub struct ChildFlow {
+    child: BoxId,
+    /// The child's cache epoch when it was recorded.
+    epoch: u32,
+    /// The formatting context position the child started at.
+    pos: f32,
+    /// The margins pending when it started.
+    margin_in: CollapsedMargin,
+    /// What it added to the flow output, at `pos`.
+    entries: Vec<(Point, Arc<Fragment>)>,
+    hoisted: Vec<Hoisted>,
+    first_baseline: Option<f32>,
+    last_baseline: Option<f32>,
+    /// The position and pending margins it left.
+    pos_out: f32,
+    margin_out: CollapsedMargin,
+    /// The float ceiling it raised to, if it did.
+    ceiling: Option<f32>,
+    /// The lowest position its float queries asked about.
+    probe: f32,
+}
+
+/// The flow records of a block container's children, for the last few containing blocks
+/// they were flowed in.
+#[derive(Debug, Clone, Default)]
+pub struct FlowRecords {
+    records: Vec<(FlowKey, Vec<Arc<ChildFlow>>)>,
+}
+
+/// The containing block a container's children were flowed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FlowKey {
+    x: u32,
+    width: u32,
+    height: Option<u32>,
+    mode: Mode,
+}
+
+impl FlowKey {
+    fn new(cb: FlowCb) -> Self {
+        Self {
+            x: cb.x.to_bits(),
+            width: cb.width.to_bits(),
+            height: cb.height.map(f32::to_bits),
+            mode: cb.mode,
+        }
+    }
+}
+
+/// Containing blocks whose flow records a container keeps.
+const FLOW_RECORDS: usize = 4;
+
+impl FlowRecords {
+    fn get(&self, key: FlowKey) -> Option<&[Arc<ChildFlow>]> {
+        self.records
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, records)| records.as_slice())
+    }
+
+    fn put(&mut self, key: FlowKey, records: Vec<Arc<ChildFlow>>) {
+        self.records.retain(|(k, _)| *k != key);
+        if self.records.len() >= FLOW_RECORDS {
+            self.records.remove(0);
+        }
+        self.records.push((key, records));
+    }
+}
+
+/// Whether the formatting context is in a state flow records start and end in: no
+/// provisional position and no floats adjoining the pending margins.
+fn settled(bfc: &Bfc) -> bool {
+    !bfc.adjoining_floats && !bfc.provisional()
+}
+
+/// Replays a child's record at the current position, if it applies.
+fn replay(e: &mut Engine<'_>, record: &ChildFlow, bfc: &mut Bfc, out: &mut FlowOut) -> bool {
+    let start = bfc.pos;
+    let dy = start - record.pos;
+    let applies = e.cache[record.child.index()].epoch == record.epoch
+        && settled(bfc)
+        && bfc.margin == record.margin_in
+        && bfc.floats.clear_below(record.probe + dy);
+    if !applies {
+        return false;
+    }
+    e.stats.cache_hits += 1;
+    let moved = |y: f32| if dy == 0.0 { y } else { y + dy };
+    out.children.extend(
+        record
+            .entries
+            .iter()
+            .map(|(point, fragment)| (Point::new(point.x, moved(point.y)), Arc::clone(fragment))),
+    );
+    out.hoisted.extend(
+        record
+            .hoisted
+            .iter()
+            .map(|h| h.translated(Point::new(0.0, dy))),
+    );
+    if let Some(first) = record.first_baseline {
+        if out.first_baseline.is_none() {
+            out.first_baseline = Some(moved(first));
+        }
+        out.last_baseline = record.last_baseline.map(moved);
+    }
+    bfc.pos = moved(record.pos_out);
+    bfc.margin = record.margin_out;
+    if let Some(ceiling) = record.ceiling {
+        bfc.floats.raise_ceiling(moved(ceiling));
+    }
+    if record.probe.is_finite() {
+        bfc.floats.note(moved(record.probe));
+    }
+    true
+}
+
+/// Lays out one child and records what it did, when the record can be replayed.
+fn flow_and_record(
+    e: &mut Engine<'_>,
+    child: BoxId,
+    bfc: &mut Bfc,
+    cb: FlowCb,
+    out: &mut FlowOut,
+) -> Option<Arc<ChildFlow>> {
+    let start = (bfc.pos, bfc.margin, settled(bfc));
+    let floats = bfc.floats.len();
+    let ceiling = bfc.floats.ceiling();
+    let outer_probe = bfc.floats.start_probe();
+    let mut part = FlowOut::default();
+    layout_flow_child(e, child, bfc, cb, &mut part);
+    let probe = bfc.floats.end_probe(outer_probe);
+    let recordable =
+        start.2 && settled(bfc) && bfc.floats.len() == floats && bfc.floats.clear_below(probe);
+    let record = recordable.then(|| {
+        Arc::new(ChildFlow {
+            child,
+            epoch: e.cache[child.index()].epoch,
+            pos: start.0,
+            margin_in: start.1,
+            entries: part.children.clone(),
+            hoisted: part.hoisted.clone(),
+            first_baseline: part.first_baseline,
+            last_baseline: part.last_baseline,
+            pos_out: bfc.pos,
+            margin_out: bfc.margin,
+            ceiling: (bfc.floats.ceiling() > ceiling).then(|| bfc.floats.ceiling()),
+            probe,
+        })
+    });
+    out.children.append(&mut part.children);
+    out.hoisted.append(&mut part.hoisted);
+    if let Some(first) = part.first_baseline {
+        if out.first_baseline.is_none() {
+            out.first_baseline = Some(first);
+        }
+        out.last_baseline = part.last_baseline;
+    }
+    record
+}
+
 /// Lays out the children of a block container whose children are block-level.
+///
+/// Children are matched against the records of the last flow in the same containing
+/// block: an unchanged child whose record applies is replayed (moved to where it starts
+/// now) instead of laid out, so inserting or changing one child of a long container lays
+/// out that child and copies the rest.
 pub fn layout_flow_children(
     e: &mut Engine<'_>,
     container: BoxId,
@@ -383,9 +558,33 @@ pub fn layout_flow_children(
     out: &mut FlowOut,
 ) {
     let tree = e.tree;
-    for &child in &tree.get(container).children {
-        layout_flow_child(e, child, bfc, cb, out);
+    let key = FlowKey::new(cb);
+    let previous = std::mem::take(&mut e.cache[container.index()].flows);
+    let old = previous.get(key).unwrap_or(&[]);
+    let children = &tree.get(container).children;
+    let mut records = Vec::with_capacity(children.len());
+    let mut cursor = 0;
+    for &child in children {
+        let candidate = old
+            .get(cursor..)
+            .and_then(|rest| rest.iter().take(4).position(|r| r.child == child))
+            .map(|skip| {
+                cursor += skip + 1;
+                &old[cursor - 1]
+            });
+        if let Some(record) = candidate
+            && replay(e, record, bfc, out)
+        {
+            records.push(Arc::clone(record));
+            continue;
+        }
+        if let Some(record) = flow_and_record(e, child, bfc, cb, out) {
+            records.push(record);
+        }
     }
+    let mut kept = previous;
+    kept.put(key, records);
+    e.cache[container.index()].flows = kept;
 }
 
 /// Lays out one block-level child (in flow, float or absolutely positioned).

@@ -73,6 +73,11 @@ pub struct Dom {
     /// `(tree root, id) -> elements`, for documents and shadow roots.
     pub(crate) id_index: BTreeMap<(NodeId, Atom), Vec<NodeId>>,
     pub(crate) invalidations: Vec<Invalidation>,
+    /// Connected nodes removed since [`Dom::take_removed`], reported by style flushes;
+    /// `None` once more than a bounded number piled up untaken.
+    pub(crate) removed: Option<Vec<(NodeId, NodeId)>>,
+    /// See [`Dom::sheet_version`].
+    pub(crate) sheet_version: u64,
     pub(crate) activations: Vec<Activation>,
     pub(crate) known: KnownAtoms,
 }
@@ -137,6 +142,8 @@ impl Dom {
             signal_slots: Vec::new(),
             id_index: BTreeMap::new(),
             invalidations: Vec::new(),
+            removed: Some(Vec::new()),
+            sheet_version: 0,
             activations: Vec::new(),
         };
         let document = dom.create_document(true);
@@ -162,6 +169,25 @@ impl Dom {
 
     pub(crate) const fn bump_version(&mut self) {
         self.version = self.version.wrapping_add(1);
+    }
+
+    /// The stylesheet version: changes whenever a `<style>`, `<link>`, `<base>` or
+    /// `<meta>` element is inserted, removed, or has its attributes or contents changed
+    /// (whatever may change the document's stylesheets, their URLs or their policy).
+    #[must_use]
+    pub const fn sheet_version(&self) -> u64 {
+        self.sheet_version
+    }
+
+    /// Bump the stylesheet version when `node` may change the stylesheets (see
+    /// [`Dom::sheet_version`]).
+    pub(crate) fn note_sheet_owner(&mut self, node: NodeId) {
+        if ["style", "link", "base", "meta"]
+            .iter()
+            .any(|name| self.is_html_element(node, name))
+        {
+            self.sheet_version = self.sheet_version.wrapping_add(1);
+        }
     }
 
     /// The structure version: changes whenever a node is linked into or unlinked from a

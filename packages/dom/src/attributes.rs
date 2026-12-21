@@ -418,6 +418,7 @@ impl Dom {
         new: Option<&str>,
     ) {
         self.bump_version();
+        self.note_sheet_owner(element);
         let connected = self.node(element).flags.contains(NodeFlags::CONNECTED);
         let local = self.atom(name.local).to_string();
         if name.ns != Ns::None {

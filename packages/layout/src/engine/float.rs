@@ -2,6 +2,8 @@
 //!
 //! Coordinates are relative to the formatting context root's content box.
 
+use std::cell::Cell;
+
 use bmux_css::properties::keywords::Clear;
 
 use crate::geom::{Point, Rect, Size};
@@ -49,11 +51,18 @@ pub struct BfcSlot {
 }
 
 /// The floats placed so far in one block formatting context.
+///
+/// The context also records the highest position any query looked at (its *probe*), so
+/// flow reuse can tell whether a laid-out box depended on the floats: a box whose queries
+/// all lay below every float's bottom is laid out the same wherever it moves, as long as
+/// that stays true (see `block`'s flow records).
 #[derive(Debug, Clone)]
 pub struct FloatContext {
     floats: Vec<PlacedFloat>,
     /// No float may be placed above this (rule 5: not higher than earlier floats).
     ceiling: f32,
+    /// The lowest block position a query asked about since the probe was last started.
+    probe: Cell<f32>,
 }
 
 impl Default for FloatContext {
@@ -62,6 +71,7 @@ impl Default for FloatContext {
             floats: Vec::new(),
             // Floats may sit above the context's top (in boxes pulled up by negative margins).
             ceiling: f32::NEG_INFINITY,
+            probe: Cell::new(f32::INFINITY),
         }
     }
 }
@@ -76,12 +86,54 @@ impl FloatContext {
 
     /// The bottom of the lowest float margin box.
     pub fn bottom(&self) -> Option<f32> {
+        self.note(f32::NEG_INFINITY);
+        self.lowest()
+    }
+
+    /// The bottom of the lowest float margin box, without counting as a query.
+    pub fn lowest(&self) -> Option<f32> {
         self.floats.iter().map(|f| f.rect.bottom()).reduce(f32::max)
+    }
+
+    /// How many floats were placed.
+    pub const fn len(&self) -> usize {
+        self.floats.len()
+    }
+
+    /// The position no float may be placed above.
+    pub const fn ceiling(&self) -> f32 {
+        self.ceiling
+    }
+
+    /// Record a query about position `y` (a query that can see floats).
+    pub fn note(&self, y: f32) {
+        if !self.floats.is_empty() || y.is_finite() {
+            self.probe.set(self.probe.get().min(y));
+        }
+    }
+
+    /// Start probing: returns the probe so far, to hand back to [`Self::end_probe`].
+    pub const fn start_probe(&self) -> f32 {
+        self.probe.replace(f32::INFINITY)
+    }
+
+    /// End probing: returns the lowest position queried since [`Self::start_probe`], and
+    /// keeps it in the enclosing probe.
+    pub fn end_probe(&self, outer: f32) -> f32 {
+        let inner = self.probe.get();
+        self.probe.set(outer.min(inner));
+        inner
+    }
+
+    /// Whether no float reaches below `y`, so queries at or below it see none.
+    pub fn clear_below(&self, y: f32) -> bool {
+        self.lowest().is_none_or(|bottom| bottom <= y + EPSILON)
     }
 
     /// The inline extent available between floats for the band `[y, y + height)`, within
     /// `[left, right]`.
     pub fn available(&self, y: f32, height: f32, left: f32, right: f32) -> (f32, f32) {
+        self.note(y);
         let mut l = left;
         let mut r = right;
         let bottom = y + height.max(EPSILON);
@@ -106,6 +158,7 @@ impl FloatContext {
 
     /// The smallest float bottom below `y` (the next place the band may widen).
     pub fn next_bottom_after(&self, y: f32) -> Option<f32> {
+        self.note(y);
         self.floats
             .iter()
             .map(|f| f.rect.bottom())
@@ -155,6 +208,9 @@ impl FloatContext {
 
     /// The position below which a box with `clear` must sit, if any float applies.
     pub fn clear_position(&self, clear: Clear, rtl: bool) -> Option<f32> {
+        if clear != Clear::None {
+            self.note(f32::NEG_INFINITY);
+        }
         let (left, right) = match clear {
             Clear::None => return None,
             Clear::Left => (true, false),
@@ -176,6 +232,7 @@ impl FloatContext {
     /// The right edge of left floats and the left edge of right floats overlapping the band
     /// `[y, y + height)` (a zero height band overlaps floats containing `y`).
     fn float_edges(&self, y: f32, height: f32) -> (Option<f32>, Option<f32>) {
+        self.note(y);
         let mut left: Option<f32> = None;
         let mut right: Option<f32> = None;
         let bottom = y + height.max(0.0);
@@ -201,6 +258,7 @@ impl FloatContext {
 
     /// Whether any float extends below `y`.
     pub fn has_active(&self, y: f32) -> bool {
+        self.note(y);
         self.floats.iter().any(|f| f.rect.bottom() > y + EPSILON)
     }
 

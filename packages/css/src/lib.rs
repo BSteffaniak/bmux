@@ -34,7 +34,7 @@ pub use cascade::FontMetricsProvider;
 pub use media::Device;
 pub use properties::ComputedValues;
 pub use stylesheet::{Origin, ParseOptions, Stylesheet};
-pub use stylist::{ElementStyles, RestyleHint, StyleMap, StyledElement, Stylist};
+pub use stylist::{ElementStyles, RestyleHint, SiblingReach, StyleMap, StyledElement, Stylist};
 
 #[cfg(test)]
 mod test_tree;

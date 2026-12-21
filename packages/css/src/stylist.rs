@@ -12,6 +12,7 @@ use crate::media::{ContainerCondition, Device, Kleene, QueryContainer, evaluate_
 use crate::properties::values::{ContainerType, Content};
 use crate::properties::{ComputedValues, LonghandId, PropertyDeclarationBlock};
 use crate::selectors::bloom::{class_hash, id_hash, type_hash};
+use crate::selectors::parser::{Combinator, NthKind};
 use crate::selectors::{
     BloomFilter, Element, ElementState, MatchingContext, PseudoClass, PseudoElement, QuirksMode,
     Selector, SelectorList, SimpleSelector, matches_selector,
@@ -239,9 +240,39 @@ impl RestyleHint {
     }
 }
 
+/// Which siblings of an inserted or removed child selectors may now match differently
+/// ([`Stylist::children_changed_reach`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools)]
+// Independent kinds of sibling dependence.
+pub struct SiblingReach {
+    /// The first element child (`:first-child`, `:first-of-type`, `:only-*`).
+    pub first: bool,
+    /// The last element child (`:last-child`, `:last-of-type`, `:only-*`).
+    pub last: bool,
+    /// Every later sibling (`:nth-child()`, `:nth-of-type()`, `~`).
+    pub forward: bool,
+    /// Every earlier sibling (`:nth-last-child()`, `:nth-last-of-type()`).
+    pub backward: bool,
+    /// The next this many siblings (`+`, once per combinator in a chain).
+    pub adjacent: u8,
+}
+
+impl SiblingReach {
+    fn merge(&mut self, other: Self) {
+        self.first |= other.first;
+        self.last |= other.last;
+        self.forward |= other.forward;
+        self.backward |= other.backward;
+        self.adjacent = self.adjacent.max(other.adjacent);
+    }
+}
+
 /// Dependencies of selectors on ids, classes, attributes and states.
 #[derive(Debug, Clone, Default)]
 struct InvalidationMap {
+    /// The siblings child list changes reach, for [`Self::structural`]'s `CHILDREN`.
+    reach: SiblingReach,
     ids: BTreeMap<Arc<str>, RestyleHint>,
     classes: BTreeMap<Arc<str>, RestyleHint>,
     attributes: BTreeMap<Arc<str>, RestyleHint>,
@@ -271,6 +302,7 @@ impl InvalidationMap {
         }
         self.states.extend(other.states.iter().copied());
         self.structural = self.structural.union(other.structural);
+        self.reach.merge(other.reach);
         self.deep_structural
             .extend(other.deep_structural.iter().cloned());
         self.deep_structural_any |= other.deep_structural_any;
@@ -297,6 +329,35 @@ impl InvalidationMap {
         }
     }
 
+    /// The precise form of [`Self::children_changed`]: the hint for the parent itself, and
+    /// for the siblings of the changed children the reach says (with the hint each such
+    /// sibling restyles with), instead of restyling every child. `None` when selectors
+    /// reach further than siblings (`:has()`).
+    fn children_changed_reach(
+        &self,
+        children: &[&str],
+    ) -> Option<(RestyleHint, SiblingReach, RestyleHint)> {
+        let parent = RestyleHint(self.structural.0 & !RestyleHint::CHILDREN.0);
+        if parent.intersects(RestyleHint::DOCUMENT) {
+            return None;
+        }
+        let deep = self.deep_structural_any
+            || children
+                .iter()
+                .any(|name| self.deep_structural.contains(*name));
+        let sibling = if deep {
+            RestyleHint::SELF.union(RestyleHint::DESCENDANTS)
+        } else {
+            RestyleHint::SELF
+        };
+        let reach = if self.structural.intersects(RestyleHint::CHILDREN) || deep {
+            self.reach
+        } else {
+            SiblingReach::default()
+        };
+        Some((parent, reach, sibling))
+    }
+
     /// The hint for a child list change of a parent whose element children have these
     /// ASCII-lowercase local names (`None`: unknown).
     fn children_changed(&self, children: Option<&[&str]>) -> RestyleHint {
@@ -315,6 +376,20 @@ impl InvalidationMap {
 
     fn add_selector(&mut self, selector: &Selector, outer: RestyleHint) {
         let mut position = RestyleHint::SELF;
+        let mut chain: u8 = 0;
+        for compound in &selector.compounds {
+            match compound.combinator {
+                Some(Combinator::NextSibling) => {
+                    chain = chain.saturating_add(1);
+                    self.reach.adjacent = self.reach.adjacent.max(chain);
+                }
+                Some(Combinator::SubsequentSibling) => {
+                    self.reach.forward = true;
+                    chain = 0;
+                }
+                _ => chain = 0,
+            }
+        }
         for (index, compound) in selector.compounds.iter().enumerate() {
             let hint = if outer.is_empty() {
                 position
@@ -374,6 +449,13 @@ impl InvalidationMap {
                     self.structural = self.structural.union(RestyleHint::DOCUMENT);
                 }
                 PseudoClass::Nth(nth) => {
+                    let edge = nth.a == 0 && nth.b == 1 && nth.of.is_none();
+                    match nth.kind {
+                        NthKind::Child | NthKind::OfType if edge => self.reach.first = true,
+                        NthKind::Child | NthKind::OfType => self.reach.forward = true,
+                        NthKind::LastChild | NthKind::LastOfType if edge => self.reach.last = true,
+                        NthKind::LastChild | NthKind::LastOfType => self.reach.backward = true,
+                    }
                     self.add_structural(hint, compound, nested);
                     if let Some(of) = &nth.of {
                         for selector in of.selectors() {
@@ -382,6 +464,8 @@ impl InvalidationMap {
                     }
                 }
                 PseudoClass::OnlyChild | PseudoClass::OnlyOfType => {
+                    self.reach.first = true;
+                    self.reach.last = true;
                     self.add_structural(hint, compound, nested);
                 }
                 PseudoClass::Empty => {
@@ -717,6 +801,9 @@ pub struct StyleMap {
     styles: BTreeMap<u64, ElementStyles>,
     pending: BTreeMap<u64, RestyleHint>,
     full: bool,
+    /// Elements restyled since [`StyleMap::take_restyled`], in restyle order, and whether
+    /// the list is complete (it is not after a full restyle starting from nothing).
+    restyled: Vec<u64>,
 }
 
 impl StyleMap {
@@ -736,6 +823,17 @@ impl StyleMap {
     #[must_use]
     pub fn primary(&self, id: u64) -> Option<&Arc<ComputedValues>> {
         self.styles.get(&id).map(|s| &s.primary)
+    }
+
+    /// Whether the next restyle restyles every element (everything was invalidated).
+    #[must_use]
+    pub const fn restyles_everything(&self) -> bool {
+        self.full
+    }
+
+    /// The elements restyled since the last call, in the order they were restyled.
+    pub fn take_restyled(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.restyled)
     }
 
     /// Records an invalidation for an element.
@@ -1049,6 +1147,19 @@ impl Stylist {
         self.data.invalidation.children_changed(Some(children))
     }
 
+    /// The precise invalidation for a child list change of a parent whose element children
+    /// (after the change) have these ASCII-lowercase local names: the hint for the parent
+    /// itself, which siblings of each inserted or removed child selectors may now match
+    /// differently, and the hint those siblings restyle with. `None` when selectors reach
+    /// beyond siblings (`:has()`): use [`Stylist::hint_for_children_changed_among`].
+    #[must_use]
+    pub fn children_changed_reach(
+        &self,
+        children: &[&str],
+    ) -> Option<(RestyleHint, SiblingReach, RestyleHint)> {
+        self.data.invalidation.children_changed_reach(children)
+    }
+
     fn matched_entries<E: StyledElement>(
         &self,
         element: &E,
@@ -1287,6 +1398,7 @@ impl Stylist {
             Exit(E),
         }
         let mut stats = RestyleStats::default();
+        map.restyled.clear();
         let full = std::mem::take(&mut map.full);
         let mut bloom = BloomFilter::new();
         // Styles by their cascade inputs, shared by every element of this restyle with the
@@ -1400,6 +1512,7 @@ impl Stylist {
                         children_forced = true;
                     }
                     map.styles.insert(id, ElementStyles { primary, pseudos });
+                    map.restyled.push(id);
                     stack.push(Frame::Exit(element.clone()));
                     push_hashes(&mut bloom, &element, true);
                     let mut children = Vec::new();
@@ -1513,6 +1626,7 @@ impl Stylist {
                     children_forced = true;
                 }
                 map.styles.insert(id, ElementStyles { primary, pseudos });
+                map.restyled.push(id);
             } else {
                 stats.skipped += 1;
             }

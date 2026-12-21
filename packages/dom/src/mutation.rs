@@ -630,6 +630,7 @@ impl Dom {
     /// parser did not insert is ready to prepare.
     fn mark_connected(&mut self, node: NodeId) {
         self.node_mut(node).flags.set(NodeFlags::CONNECTED, true);
+        self.note_sheet_owner(node);
         if self.is_html_atom(node, self.known.script)
             && self
                 .element_data(node)
@@ -658,6 +659,7 @@ impl Dom {
 
     /// Queue one child-list invalidation for `parent` per flush.
     pub(crate) fn note_children_changed(&mut self, parent: NodeId) {
+        self.note_sheet_owner(parent);
         let flags = &mut self.node_mut(parent).flags;
         if !flags.contains(NodeFlags::CHILDREN_CHANGED_PENDING) {
             flags.set(NodeFlags::CHILDREN_CHANGED_PENDING, true);
@@ -703,6 +705,12 @@ impl Dom {
         self.children_changed_steps(parent);
         self.mark_children_dirty(parent);
         if was_connected {
+            self.invalidations.push(Invalidation::Removed {
+                node,
+                parent,
+                prev: old_previous,
+                next: old_next,
+            });
             self.note_children_changed(parent);
         }
     }
@@ -728,6 +736,7 @@ impl Dom {
             let descendants = self.shadow_including_inclusive_descendants(node);
             for &d in &descendants {
                 self.node_mut(d).flags.set(NodeFlags::CONNECTED, false);
+                self.note_sheet_owner(d);
             }
             self.focus_fixup_on_remove(node, old_parent);
         }
