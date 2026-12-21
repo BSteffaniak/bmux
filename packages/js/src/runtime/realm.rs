@@ -292,9 +292,13 @@ impl Runtime {
     }
 
     /// The realm whose global object is `g`.
+    #[inline]
     pub(crate) fn realm_of_global(&self, g: Gc) -> Option<u32> {
         if g == self.intrinsics.global {
             return Some(self.realm);
+        }
+        if self.realms.len() == 1 {
+            return None;
         }
         self.realms.iter().enumerate().find_map(|(i, r)| {
             r.as_deref()

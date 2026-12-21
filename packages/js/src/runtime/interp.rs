@@ -3290,10 +3290,11 @@ impl Runtime {
 
     /// Materializes a lazy slot before its property is read as a descriptor.
     pub(crate) fn force_lazy_prototype(&mut self, g: Gc, key: PropertyKey) {
+        // Cheap checks first: this runs before every descriptor read.
         if let PropertyKey::Atom(a) = key
+            && let Some(realm) = self.realm_of_global(g)
             && let Some((_, p)) = self.heap.obj(g).get_named(&self.shapes, a)
             && matches!(p.slot, Slot::LazyPrototype)
-            && let Some(realm) = self.realm_of_global(g)
         {
             self.with_realm(Realm(realm), crate::intl::materialize);
             return;
