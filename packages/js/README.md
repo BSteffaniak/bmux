@@ -132,7 +132,7 @@ built-ins/Object                                3409 / 3410    100.0%
 built-ins/Promise                                631 / 631     100.0%
 built-ins/Proxy                                  274 / 274     100.0%
 built-ins/Reflect                                153 / 153     100.0%
-built-ins/RegExp                                1606 / 1706     94.1%
+built-ins/RegExp                                1616 / 1706     94.7%
 built-ins/Set                                    197 / 197     100.0%
 built-ins/SharedArrayBuffer                      104 / 104     100.0%
 built-ins/String                                1231 / 1233     99.8%
@@ -169,7 +169,7 @@ language/statementList                            20 / 20      100.0%
 language/statements                             3725 / 3737     99.7%
 language/types                                   111 / 111     100.0%
 language/white-space                              48 / 48      100.0%
-TOTAL                                          27312 / 27469    99.4%
+TOTAL                                          27322 / 27469    99.5%
 ```
 
 Known gaps (failing categories):
@@ -179,9 +179,7 @@ Known gaps (failing categories):
   single-threaded: `Atomics.wait` returns `"timed-out"` for finite timeouts (and throws for an
   unbounded wait, which could never be woken), `Atomics.notify` wakes no one, and tests that
   start other agents (`$262.agent`) are not vendored.
-- RegExp: case-insensitive class string disjunctions and simple case folding inside
-  `v`-mode property escapes (two tests), the `\A` / `\z` buffer-boundary syntax, and the
-  Unicode 17 versus 18 property escape skew described above.
+- RegExp: only the Unicode 17 versus 18 property escape skew described above.
 - `eval`: arrow functions whose parameter-list `eval` declares `arguments`, deleting a
   function that sloppy `eval` declared in a function, and source strings with lone surrogates
   (source text is handled as UTF-8, so lone surrogates become U+FFFD).
@@ -369,7 +367,7 @@ bmux_web_api --features quickjs --test test262_quickjs -- --all` for QuickJS):
 
 ```text
 QuickJS (rquickjs 0.15)        27 283 / 27 469   99.3%
-bmux_js                        27 312 / 27 469   99.4%  (also under BMUX_JS_GC_STRESS=16384)
+bmux_js                        27 322 / 27 469   99.5%  (also under BMUX_JS_GC_STRESS=16384)
 ```
 
 **Page gates** (`cargo test --release -p bmux_html --features native,quickjs|native,bmux_js
@@ -430,7 +428,7 @@ against 2168 KiB).
 
 | criterion | status |
 | --- | --- |
-| test262 at or above QuickJS | **pass**: 27 312 against 27 283 (normal and GC stress) |
+| test262 at or above QuickJS | **pass**: 27 322 against 27 283 (normal and GC stress) |
 | web-platform gate suite green | **pass**: `bmux_html` tests with `native,simulator,svg-raster,canvas,bmux_js` (and with `quickjs`) |
 | turn time within 1.5x of QuickJS | **fail**: 1.54 to 2.50x cold, 1.49 to 1.90x warm; only d3 warm is within |
 | heap at or below QuickJS | **fail**: 1.09 to 1.43x on the page gates, 1.55x geometric mean on the workloads |

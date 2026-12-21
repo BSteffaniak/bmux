@@ -11103,8 +11103,16 @@ test/built-ins/RegExp/Symbol.species/length.js
 test/built-ins/RegExp/Symbol.species/return-value.js
 test/built-ins/RegExp/Symbol.species/symbol-species-name.js
 test/built-ins/RegExp/Symbol.species/symbol-species.js
+test/built-ins/RegExp/buffer-boundaries/slash-lower-case-z-matches-end-of-buffer-u-mode.js
+test/built-ins/RegExp/buffer-boundaries/slash-lower-case-z-matches-end-of-buffer-v-mode.js
+test/built-ins/RegExp/buffer-boundaries/slash-upper-case-a-matches-start-of-buffer-u-mode.js
+test/built-ins/RegExp/buffer-boundaries/slash-upper-case-a-matches-start-of-buffer-v-mode.js
+test/built-ins/RegExp/buffer-boundaries/slash-upper-case-z-matches-lineterminatorsequence-end-of-buffer-u-mode.js
+test/built-ins/RegExp/buffer-boundaries/slash-upper-case-z-matches-lineterminatorsequence-end-of-buffer-v-mode.js
 test/built-ins/RegExp/buffer-boundaries/syntax/quantifier-u-mode.js
 test/built-ins/RegExp/buffer-boundaries/syntax/quantifier-v-mode.js
+test/built-ins/RegExp/buffer-boundaries/syntax/u-mode.js
+test/built-ins/RegExp/buffer-boundaries/syntax/v-mode.js
 test/built-ins/RegExp/call_with_non_regexp_same_constructor.js
 test/built-ins/RegExp/call_with_regexp_match_falsy.js
 test/built-ins/RegExp/call_with_regexp_not_same_constructor.js
@@ -12189,6 +12197,7 @@ test/built-ins/RegExp/quantifier-integer-limit.js
 test/built-ins/RegExp/regexp-class-chars.js
 test/built-ins/RegExp/u180e.js
 test/built-ins/RegExp/unicodeSets/character-class-complement-ignorecase.js
+test/built-ins/RegExp/unicodeSets/class-string-disjunction-ignorecase.js
 test/built-ins/RegExp/unicodeSets/generated/character-class-difference-character-class-escape.js
 test/built-ins/RegExp/unicodeSets/generated/character-class-difference-character-class.js
 test/built-ins/RegExp/unicodeSets/generated/character-class-difference-character-property-escape.js
@@ -12304,6 +12313,7 @@ test/built-ins/RegExp/unicodeSets/generated/string-literal-union-character.js
 test/built-ins/RegExp/unicodeSets/generated/string-literal-union-property-of-strings-escape.js
 test/built-ins/RegExp/unicodeSets/generated/string-literal-union-string-literal.js
 test/built-ins/RegExp/unicodeSets/property-escape-complement-ignorecase.js
+test/built-ins/RegExp/unicodeSets/property-escape-ignorecase-simple-case-folding.js
 test/built-ins/RegExp/unicode_character_class_backspace_escape.js
 test/built-ins/RegExp/unicode_full_case_folding.js
 test/built-ins/RegExp/unicode_identity_escape.js
