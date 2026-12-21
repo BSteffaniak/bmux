@@ -506,7 +506,6 @@ impl LayoutTree {
             .root()
             .is_some_and(|root| self.boxes.get(root).style.is_rtl());
         let left_page = |index: usize| (index % 2 == 1) != rtl;
-        let area = PageSpec::area;
         let logical = |size: Size| {
             if mode.is_vertical() {
                 Size::new(size.height, size.width)
@@ -521,33 +520,12 @@ impl LayoutTree {
             left: left_page(0),
             blank: false,
         });
-        let first_area = area(&first);
-        let viewport = Size::new(
-            AvailableSpace::Definite(first_area.width),
-            AvailableSpace::Definite(first_area.height),
-        );
-        let document = self.layout_logical(viewport, measurer);
-        let items = vec![(Point::ZERO, document)];
-        let info: &BoxTree = &self.boxes;
-        let points = fragmentation::break_points(&items, info, fragmentation::Fragmentainer::Page);
-        let end = fragmentation::content_end(&items);
-        let content = fragmentation::Content {
-            items: &items,
-            info,
-            points: &points,
-            end,
-        };
-        let name_at = |y: f32| {
-            points
-                .iter()
-                .find(|p| (p.y - y).abs() < 0.01)
-                .and_then(|p| p.page.clone())
-        };
+        let mut flow = self.paged_flow(first.area(), measurer);
         let mut pages = Vec::new();
         let mut from = 0.0;
         let mut forced = None;
         loop {
-            let name = name_at(from);
+            let name = flow.name_at(from);
             let index = pages.len();
             // A forced break onto the other side leaves a blank page.
             let wants_left = forced.and_then(|forced| forced_side(forced, rtl));
@@ -559,7 +537,7 @@ impl LayoutTree {
                     blank: true,
                 };
                 let spec = spec(&request);
-                let sheet = Fragment::new(FragmentKind::Box, logical(area(&spec)));
+                let sheet = Fragment::new(FragmentKind::Box, logical(spec.area()));
                 pages.push(page_of(&request, spec, &sheet, mode));
                 continue;
             }
@@ -570,11 +548,28 @@ impl LayoutTree {
                 blank: false,
             };
             let spec = if index == 0 { first } else { spec(&request) };
-            let page_area = logical(area(&spec));
+            let page_area = logical(spec.area());
+            // A page of another inline size lays the content out again at it, and goes on
+            // from the same content (the box or line the previous page ended before).
+            if (page_area.width - flow.inline).abs() > 0.5 {
+                let anchor = fragmentation::anchor_at(&flow.items, from);
+                flow = self.paged_flow(spec.area(), measurer);
+                from = anchor
+                    .and_then(|anchor| fragmentation::locate(&flow.items, &anchor))
+                    .unwrap_or(from)
+                    .clamp(0.0, flow.end);
+            }
+            let info: &BoxTree = &self.boxes;
             let lead = if index == 0 {
                 0.0
             } else {
-                fragmentation::break_extra(&items, info, from).1
+                fragmentation::break_extra(&flow.items, info, from).1
+            };
+            let content = fragmentation::Content {
+                items: &flow.items,
+                info,
+                points: &flow.points,
+                end: flow.end,
             };
             let next = fragmentation::next_break(
                 &content,
@@ -585,18 +580,43 @@ impl LayoutTree {
                     first: index == 0,
                 },
             );
-            let to = next.as_ref().map_or(end, |p| p.y);
+            let to = next.as_ref().map_or(flow.end, |p| p.y);
             let slice = fragmentation::Slice {
                 start: from,
                 end: to.max(from),
             };
-            let sheet = sheet_of(&items, info, &slice, page_area);
+            let sheet = sheet_of(&flow.items, info, &slice, page_area);
             pages.push(page_of(&request, spec, &sheet, mode));
             let Some(next) = next else {
                 return pages;
             };
             forced = next.forced;
             from = to;
+        }
+    }
+
+    /// The document laid out (logical frame) for pages whose area is `area` (physical): its
+    /// fragments, break points and end.
+    fn paged_flow(&mut self, area: Size, measurer: &dyn TextMeasurer) -> PagedFlow {
+        let viewport = Size::new(
+            AvailableSpace::Definite(area.width),
+            AvailableSpace::Definite(area.height),
+        );
+        let document = self.layout_logical(viewport, measurer);
+        let inline = if self.boxes.writing_mode().is_vertical() {
+            area.height
+        } else {
+            area.width
+        };
+        let items = vec![(Point::ZERO, document)];
+        let points =
+            fragmentation::break_points(&items, &self.boxes, fragmentation::Fragmentainer::Page);
+        let end = fragmentation::content_end(&items);
+        PagedFlow {
+            inline,
+            items,
+            points,
+            end,
         }
     }
 
@@ -637,6 +657,25 @@ impl LayoutTree {
             };
             layout_document(&mut engine, logical_viewport)
         }
+    }
+}
+
+/// The document laid out at one page inline size, ready to fragment.
+struct PagedFlow {
+    /// The inline size it was laid out at.
+    inline: f32,
+    items: Vec<(Point, Arc<Fragment>)>,
+    points: Vec<fragmentation::BreakPoint>,
+    end: f32,
+}
+
+impl PagedFlow {
+    /// The named page of the content starting at `y`.
+    fn name_at(&self, y: f32) -> Option<Arc<str>> {
+        self.points
+            .iter()
+            .find(|p| (p.y - y).abs() < 0.01)
+            .and_then(|p| p.page.clone())
     }
 }
 

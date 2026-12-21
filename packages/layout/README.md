@@ -117,8 +117,9 @@ is written for this engine (no Taffy dependency).
      resolve against the container's height); `LayoutTree::paginate_with(measurer, spec)`
      lays a document out for paged media: `spec` gives each page's box and margins for its
      index, named page and side (from `bmux_css`'s `@page` resolution, `Stylist::page_box`),
-     a forced `left` / `right` break onto the wrong side inserts a blank page, and each page
-     comes back with its fragment (physical for vertical documents). `paginate(page)` is
+     a forced `left` / `right` break onto the wrong side inserts a blank page, a page of
+     another inline size lays the content out again at it (see below), and each page comes
+     back with its fragment (physical for vertical documents). `paginate(page)` is
      the margin-less shorthand.
 6. **Cell snapping** (`snap`): every edge maps through one monotonic rounding, so containment
    and ordering are preserved; text fragments get a paint row. Default cell 8x16 px.
@@ -267,9 +268,12 @@ regenerate the variant expectations, then `TAFFY_WRITE_FAILURES=1 cargo test -p 
   direction; absolutely positioned descendants of an orthogonal flow whose containing block
   lies outside it keep unrotated static positions; table cells, inline boxes and replaced
   elements are never orthogonal roots.
-- Fragmentation cuts laid-out content rather than laying it out again per fragmentainer, so
-  a box's inline size (and pages of different widths) cannot change between
-  fragmentainers. `column-span: all` applies to direct children
+- Fragmentation cuts laid-out content rather than laying it out again per fragmentainer: a
+  box's inline size cannot change between columns, and a page of another inline size lays
+  the whole document out again at it and goes on from the same content (the text that
+  started the next line, or the box and offset), so where the new layout breaks lines
+  differently the page starts at the line holding that text (repeating what precedes it
+  on that line). `column-span: all` applies to direct children
   only; page-margin boxes (`@top-center` and the like) are not laid out.
 - Masonry, `text-wrap: balance`, `text-transform` widths, `shape-outside` (ignored by design),
   containing blocks formed by positioned inline boxes.

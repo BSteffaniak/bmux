@@ -266,3 +266,32 @@ fn growth_from_cloned_decorations_shifts_only_what_is_below() {
     // The cloned cell's content starts below its repeated border.
     assert_eq!(boxes(&pages[1], nodes[2])[0].1, 5.0);
 }
+
+#[test]
+fn pages_of_another_width_lay_the_content_out_again() {
+    // Ten 10px words: on the 50px-wide first page two words fit per line, so its three
+    // lines hold six; the 100px page goes on from the seventh word, laid out again there
+    // (in the wide layout "g7" starts mid-line, which the text anchor finds).
+    let (pages, nodes) = pages_with(
+        r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1">a1 b2 c3 d4 e5 f6 g7 h8 i9 j0</div>"#,
+        &mut |request| PageSpec {
+            size: if request.index == 0 {
+                Size::new(50.0, 30.0)
+            } else {
+                Size::new(100.0, 30.0)
+            },
+            margins: Sides::ZERO,
+        },
+    );
+    assert_eq!(
+        pages.len(),
+        2,
+        "{:?}",
+        pages.iter().map(|p| p.spec).collect::<Vec<_>>()
+    );
+    let block = boxes(&pages[1].fragment, nodes[0]);
+    assert_eq!(block.len(), 1);
+    // The wide page shows the rest at its own width: "g7 h8 i9" and "j0", 100px wide.
+    assert_eq!(block[0].2, 100.0, "{block:?}");
+    assert_eq!(block[0].3, 20.0, "{block:?}");
+}

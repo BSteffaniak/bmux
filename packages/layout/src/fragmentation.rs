@@ -239,6 +239,54 @@ struct Row<'a> {
     items: Vec<(Point, &'a Arc<Fragment>, BoxBreaks)>,
 }
 
+/// The in-flow `items` (block offsets from `y`) grouped into rows of overlapping block
+/// ranges, in block order, with their boxes' break values.
+fn rows_of<'a>(
+    items: Vec<(Point, &'a Arc<Fragment>)>,
+    y: f32,
+    info: &dyn BreakInfo,
+) -> Vec<Row<'a>> {
+    let mut sorted: Vec<_> = items
+        .into_iter()
+        .filter(|(_, f)| in_flow(f))
+        .map(|(offset, f)| (offset, f, box_breaks(info, f)))
+        .collect();
+    sorted.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    let mut rows: Vec<Row<'a>> = Vec::new();
+    for (offset, fragment, breaks) in sorted {
+        let top = y + offset.y;
+        let bottom = top + fragment.size.height;
+        match rows.last_mut() {
+            Some(row) if top < row.bottom - EPSILON => {
+                row.bottom = row.bottom.max(bottom);
+                row.items.push((offset, fragment, breaks));
+            }
+            _ => rows.push(Row {
+                top,
+                bottom,
+                items: vec![(offset, fragment, breaks)],
+            }),
+        }
+    }
+    rows
+}
+
+/// What the box holding a run of siblings brings to their break points.
+#[derive(Clone, Copy)]
+struct Holder<'a> {
+    /// Whether an ancestor avoids breaks inside.
+    avoid: bool,
+    /// The enclosing named page.
+    page: Option<&'a Arc<str>>,
+    /// Its `orphans` / `widows`.
+    lines: (u32, u32),
+    /// Whether the siblings are the content's top level (no box holds them).
+    top_level: bool,
+    /// Whether a class C break sits before its block-end edge (a box, not an anonymous
+    /// wrapper such as the initial containing block).
+    class_c: bool,
+}
+
 struct Collector<'a> {
     info: &'a dyn BreakInfo,
     kind: Fragmentainer,
@@ -256,40 +304,17 @@ impl Collector<'_> {
         });
     }
 
-    /// The break points among `items` (block offsets from `y`) and inside them. `avoid` is
-    /// whether an ancestor avoids breaks inside; `page` the enclosing named page; `lines`
-    /// the `orphans` / `widows` of the box holding them.
-    fn siblings(
-        &mut self,
-        items: Vec<(Point, &Arc<Fragment>)>,
-        y: f32,
-        avoid: bool,
-        page: Option<&Arc<str>>,
-        lines: (u32, u32),
-        top_level: bool,
-    ) {
-        let mut sorted: Vec<_> = items
-            .into_iter()
-            .filter(|(_, f)| in_flow(f))
-            .map(|(offset, f)| (offset, f, box_breaks(self.info, f)))
-            .collect();
-        sorted.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
-        let mut rows: Vec<Row<'_>> = Vec::new();
-        for (offset, fragment, breaks) in sorted {
-            let top = y + offset.y;
-            let bottom = top + fragment.size.height;
-            match rows.last_mut() {
-                Some(row) if top < row.bottom - EPSILON => {
-                    row.bottom = row.bottom.max(bottom);
-                    row.items.push((offset, fragment, breaks));
-                }
-                _ => rows.push(Row {
-                    top,
-                    bottom,
-                    items: vec![(offset, fragment, breaks)],
-                }),
-            }
-        }
+    /// The break points among `items` (block offsets from `y`) inside `holder`, and inside
+    /// them.
+    fn siblings(&mut self, items: Vec<(Point, &Arc<Fragment>)>, y: f32, holder: &Holder<'_>) {
+        let Holder {
+            avoid,
+            page,
+            lines,
+            top_level,
+            class_c,
+        } = *holder;
+        let rows = rows_of(items, y, self.info);
         let line_count = rows
             .iter()
             .filter(|row| matches!(row.items[0].1.kind, FragmentKind::Line { .. }))
@@ -356,7 +381,9 @@ impl Collector<'_> {
             }
             previous_page = row_page;
         }
-        if let Some(last) = rows.last() {
+        // A class C break before the holder's block-end edge (not for anonymous wrappers such
+        // as the initial containing block, whose size is not their content's).
+        if class_c && let Some(last) = rows.last() {
             self.push(
                 last.bottom,
                 None,
@@ -387,10 +414,13 @@ impl Collector<'_> {
         self.siblings(
             kids,
             y,
-            avoid,
-            page,
-            (breaks.orphans.max(1), breaks.widows.max(1)),
-            false,
+            &Holder {
+                avoid,
+                page,
+                lines: (breaks.orphans.max(1), breaks.widows.max(1)),
+                top_level: false,
+                class_c: fragment.box_id.is_some(),
+            },
         );
     }
 }
@@ -413,10 +443,13 @@ pub fn break_points(
     collector.siblings(
         items.iter().map(|(p, f)| (*p, f)).collect(),
         0.0,
-        false,
-        None,
-        (1, 1),
-        true,
+        &Holder {
+            avoid: false,
+            page: None,
+            lines: (1, 1),
+            top_level: true,
+            class_c: false,
+        },
     );
     let mut points = collector.out;
     points.sort_by(|a, b| a.y.total_cmp(&b.y));
@@ -849,4 +882,109 @@ impl BreakInfo for crate::boxtree::BoxTree {
                 || style.is_scroll_container(),
         }
     }
+}
+
+/// A place in content that survives laying it out again at another inline size: the text
+/// that starts a line there (its text node and offset), else the innermost box covering it
+/// and how far into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Anchor {
+    /// A line starting with the text of `node` at byte `offset`.
+    Text {
+        /// The text node.
+        node: crate::input::NodeKey,
+        /// The byte offset in it.
+        offset: usize,
+    },
+    /// A box, `offset_bits` (CSS px, as bits) past its start.
+    Box {
+        /// The box (its node).
+        node: crate::input::NodeKey,
+        /// How far past its start.
+        offset_bits: u32,
+    },
+}
+
+/// The first text fragment in a line, with its node and source offset.
+fn line_text(line: &Fragment) -> Option<Anchor> {
+    for child in &line.children {
+        let f = &child.fragment;
+        if let (FragmentKind::Text(text), Some(node)) = (&f.kind, f.node) {
+            return Some(Anchor::Text {
+                node,
+                offset: text.source_range.start,
+            });
+        }
+        if let Some(found) = line_text(f) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// The [`Anchor`] of block offset `y` in `items`.
+#[must_use]
+pub fn anchor_at(items: &[(Point, Arc<Fragment>)], y: f32) -> Option<Anchor> {
+    fn visit(f: &Fragment, top: f32, y: f32) -> Option<Anchor> {
+        // Overflowing content counts (the initial containing block is one page tall).
+        let bottom = top + f.size.height.max(f.overflow.bottom());
+        if y < top - EPSILON || y >= bottom - EPSILON {
+            return None;
+        }
+        for (offset, child) in children(f) {
+            let child_top = top + offset.y;
+            if matches!(child.kind, FragmentKind::Line { .. }) {
+                if (child_top - y).abs() < EPSILON
+                    && let Some(found) = line_text(child)
+                {
+                    return Some(found);
+                }
+                continue;
+            }
+            if !in_flow(child) {
+                continue;
+            }
+            if let Some(found) = visit(child, child_top, y) {
+                return Some(found);
+            }
+        }
+        f.node.map(|node| Anchor::Box {
+            node,
+            offset_bits: (y - top).max(0.0).to_bits(),
+        })
+    }
+    items.iter().find_map(|(origin, f)| visit(f, origin.y, y))
+}
+
+/// Where `anchor` is in `items` (the same content laid out again), if it is there: the top
+/// of the line holding its text, or its box's start plus the offset.
+#[must_use]
+pub fn locate(items: &[(Point, Arc<Fragment>)], anchor: &Anchor) -> Option<f32> {
+    fn holds(f: &Fragment, node: crate::input::NodeKey, offset: usize) -> bool {
+        match &f.kind {
+            FragmentKind::Text(text) => {
+                f.node == Some(node)
+                    && text.source_range.start <= offset
+                    && offset < text.source_range.end.max(text.source_range.start + 1)
+            }
+            _ => f.children.iter().any(|c| holds(&c.fragment, node, offset)),
+        }
+    }
+    fn visit(f: &Fragment, top: f32, anchor: &Anchor) -> Option<f32> {
+        match anchor {
+            Anchor::Text { node, offset } if matches!(f.kind, FragmentKind::Line { .. }) => {
+                return holds(f, *node, *offset).then_some(top);
+            }
+            Anchor::Box { node, offset_bits }
+                if f.node == Some(*node) && matches!(f.kind, FragmentKind::Box) =>
+            {
+                return Some(top + f32::from_bits(*offset_bits).min(f.size.height));
+            }
+            _ => {}
+        }
+        children(f).find_map(|(offset, child)| visit(child, top + offset.y, anchor))
+    }
+    items
+        .iter()
+        .find_map(|(origin, f)| visit(f, origin.y, anchor))
 }
