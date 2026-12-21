@@ -880,6 +880,20 @@ pub fn case_map(s: JsStr, upper: bool, heap: &mut crate::heap::Heap) -> JsStr {
 /// Full Unicode case mapping of UTF-16 text.
 #[must_use]
 pub fn case_map_units(u: &[u16], upper: bool) -> Vec<u16> {
+    // ASCII maps unit for unit (no special casing, no final sigma).
+    if u.iter().all(|&c| c < 0x80) {
+        return u
+            .iter()
+            .map(|&c| {
+                let b = u8::try_from(c).unwrap_or(0);
+                u16::from(if upper {
+                    b.to_ascii_uppercase()
+                } else {
+                    b.to_ascii_lowercase()
+                })
+            })
+            .collect();
+    }
     let mut out: Vec<u16> = Vec::with_capacity(u.len());
     let mut cps = Vec::new();
     let mut i = 0;

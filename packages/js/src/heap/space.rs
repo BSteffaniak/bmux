@@ -535,6 +535,37 @@ impl Space {
         g
     }
 
+    /// Allocates a flat string cell holding the concatenation of `parts` (no intermediate
+    /// buffer: each part is copied into the cell once).
+    pub fn alloc_str16_parts(&self, parts: &[&[u16]]) -> Gc {
+        let total: usize = parts.iter().map(|p| p.len()).sum();
+        let len = u32::try_from(total).expect("strings are shorter than 2^32 units");
+        let bytes = HEADER + std::mem::size_of::<StrHead>() + total * 2;
+        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let header = self.header(g);
+        // SAFETY: as in `alloc_str16`: a free cell of at least `bytes` bytes, 8-aligned, holding
+        // the head and then `total` units, written part by part within those bounds. The parts
+        // live in other cells or outside the space, so they cannot overlap the new cell.
+        #[allow(clippy::cast_ptr_alignment)] // Cell payloads are 8-aligned (see above).
+        unsafe {
+            let head = header.as_ptr().cast::<u8>().add(HEADER);
+            head.cast::<StrHead>().write(StrHead {
+                len,
+                hash: Cell::new(0),
+            });
+            let mut data = head.add(std::mem::size_of::<StrHead>()).cast::<u16>();
+            for part in parts {
+                std::ptr::copy_nonoverlapping(part.as_ptr(), data, part.len());
+                data = data.add(part.len());
+            }
+            header.as_ptr().write(Header {
+                kind: KIND_STR16,
+                flags: 0,
+            });
+        }
+        g
+    }
+
     /// Allocates a flat string cell holding `units`.
     pub fn alloc_str16(&self, units: &[u16]) -> Gc {
         let len = u32::try_from(units.len()).expect("strings are shorter than 2^32 units");

@@ -60,14 +60,41 @@ impl Heap {
         }
         let len = la + lb;
         if len < ROPE_THRESHOLD {
-            let mut units = Vec::with_capacity(len);
-            units.extend_from_slice(self.units(a));
-            units.extend_from_slice(self.units(b));
-            return self.alloc_str(&units);
+            // Both halves copy straight into the new cell.
+            let g = self
+                .space
+                .alloc_str16_parts(&[self.units(a), self.units(b)]);
+            self.account(string_bytes(len));
+            self.pin(g);
+            return JsStr(g);
         }
         self.account(40);
         let len = u32::try_from(len).expect("strings are shorter than 2^32 units");
         let g = self.space.alloc_rope(len, a.0, b.0);
+        self.pin(g);
+        JsStr(g)
+    }
+
+    /// The concatenation of `parts`: one flat cell when short, otherwise a chain of ropes.
+    pub fn concat_many(&mut self, parts: &[JsStr]) -> JsStr {
+        let len: usize = parts.iter().map(|&p| self.str_len(p)).sum();
+        if len == 0 {
+            return self.empty;
+        }
+        if len >= ROPE_THRESHOLD {
+            let mut acc = parts[0];
+            for &p in &parts[1..] {
+                acc = self.concat_str(acc, p);
+            }
+            return acc;
+        }
+        // Flatten any (short) ropes first, so every part is a stable slice.
+        for &p in parts {
+            let _ = self.units(p);
+        }
+        let slices: Vec<&[u16]> = parts.iter().map(|&p| self.units(p)).collect();
+        let g = self.space.alloc_str16_parts(&slices);
+        self.account(string_bytes(len));
         self.pin(g);
         JsStr(g)
     }
@@ -80,8 +107,13 @@ impl Heap {
         if start == 0 && end == len {
             return s;
         }
-        let units = self.units(s)[start..end].to_vec();
-        self.alloc_str(&units)
+        if start == end {
+            return self.empty;
+        }
+        let g = self.space.alloc_str16_parts(&[&self.units(s)[start..end]]);
+        self.account(string_bytes(end - start));
+        self.pin(g);
+        JsStr(g)
     }
 
     /// Allocates a `BigInt`.
@@ -218,10 +250,10 @@ impl Heap {
         if needle.is_empty() {
             return (from <= hay.len()).then_some(from);
         }
-        if needle.len() > hay.len() {
+        if needle.len() > hay.len() || from > hay.len() - needle.len() {
             return None;
         }
-        (from..=hay.len() - needle.len()).find(|&i| &hay[i..i + needle.len()] == needle)
+        find_units(hay, needle, from)
     }
 
     /// `ToBoolean`.
@@ -441,4 +473,31 @@ impl Val {
     pub fn strict_equals(&self, other: &Self, heap: &Heap) -> bool {
         heap.val_strict_equals(self, other)
     }
+}
+
+/// The first `i >= from` where `needle` (non-empty, no longer than `hay`) occurs in `hay`:
+/// candidates are found by scanning for the needle's first unit eight units at a time (a
+/// comparison the compiler vectorizes), and only those are compared whole.
+fn find_units(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
+    let first = needle[0];
+    let last = hay.len() - needle.len();
+    let mut i = from;
+    while i <= last {
+        // Skip blocks of eight with no candidate.
+        while i + 8 <= last + 1 {
+            let block: &[u16; 8] = hay[i..i + 8].try_into().ok()?;
+            if block.contains(&first) {
+                break;
+            }
+            i += 8;
+        }
+        if i > last {
+            return None;
+        }
+        if hay[i] == first && hay[i + 1..i + needle.len()] == needle[1..] {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
