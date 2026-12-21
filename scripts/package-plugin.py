@@ -9,6 +9,12 @@ own workspace (its own Cargo.lock and dependency graph, so a git-pinned SDK is
 used exactly as resolved). No wrapper crate is generated; a crate without the
 role feature for the requested component cannot be packaged.
 
+The plugin's metadata (identity, roles, capabilities, generated manifest) is
+evaluated once at build time and compiled into a dedicated object-file section
+of the library (``embed_metadata``); install, discovery and
+``--declaration-of`` read it with ``bmux-plugin-artifact inspect``
+(packages/plugin-artifact) without loading the library.
+
 Python 3.11+. Build output is obtained from Cargo JSON, never guessed from
 target/debug or host operating system suffixes.
 """
@@ -74,15 +80,25 @@ def dynamic_mode_environment(base: dict[str, str] | None = None) -> dict[str, st
     unify it into the host. Existing flags are preserved; Cargo prefers
     ``CARGO_ENCODED_RUSTFLAGS`` over ``RUSTFLAGS`` when both are set.
     """
-    environment = dict(os.environ if base is None else base)
+    return with_cfg(dict(os.environ if base is None else base), DYNAMIC_MODE_CFG)
+
+
+def with_cfg(environment: dict[str, str], cfg: str) -> dict[str, str]:
+    """``environment`` with ``--cfg <cfg>`` added to the compiler flags Cargo reads."""
     encoded = environment.get("CARGO_ENCODED_RUSTFLAGS")
     if encoded is not None:
         flags = [flag for flag in encoded.split("\x1f") if flag]
-        environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags + ["--cfg", DYNAMIC_MODE_CFG])
+        environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags + ["--cfg", cfg])
     else:
         flags = environment.get("RUSTFLAGS", "").strip()
-        environment["RUSTFLAGS"] = f"{flags} --cfg {DYNAMIC_MODE_CFG}".strip()
+        environment["RUSTFLAGS"] = f"{flags} --cfg {cfg}".strip()
     return environment
+
+
+# The SDK compiles the file named by METADATA_FILE_VARIABLE into the
+# artifact's metadata record section under this cfg (see ``embed_metadata``).
+METADATA_CFG = "bmux_plugin_metadata"
+METADATA_FILE_VARIABLE = "BMUX_PLUGIN_METADATA_FILE"
 
 
 ROLE_FEATURE = "dynamic-{}"
@@ -181,14 +197,20 @@ def build_direct(implementation: Path, role: str, features: list[str], release: 
         command.extend(["--target", target])
     if locked:
         command.append("--locked")
-    environment = dynamic_mode_environment()
+    environment = with_cfg(dynamic_mode_environment(), METADATA_CFG)
     environment["BMUX_PLUGIN_ARTIFACT_ID"] = artifact_id
-    artifacts = set()
-    # Builds of one crate with different artifact ids share Cargo's output
-    # path, and each rebuild replaces the library there. Building and
-    # snapshotting the library hold the target directory exclusively, across
-    # processes, so the returned library is always the one this build made.
-    with target_directory_lock(target_dir):
+    # One metadata file per build configuration; its path never changes, so
+    # an unchanged build stays fresh in Cargo.
+    configuration = hashlib.sha256(json.dumps(
+        [package["id"], role, selected, release, target]).encode()).hexdigest()[:16]
+    metadata_file = target_dir / "plugin-metadata" / f'{package["name"]}-{role}-{configuration}.json'
+    metadata_file.parent.mkdir(parents=True, exist_ok=True)
+    if not metadata_file.exists():
+        metadata_file.write_bytes(b"")
+    environment[METADATA_FILE_VARIABLE] = str(metadata_file)
+
+    def build() -> Path:
+        artifacts = set()
         with subprocess.Popen(command, stdout=subprocess.PIPE, text=True,
                               encoding="utf-8", env=environment) as process:
             assert process.stdout is not None
@@ -207,7 +229,15 @@ def build_direct(implementation: Path, role: str, features: list[str], release: 
                 raise RuntimeError("plugin build failed; nothing installed")
         if len(artifacts) != 1:
             raise RuntimeError(f"expected one plugin library, received {len(artifacts)}")
-        library = snapshot_library(artifacts.pop(), target_dir, artifact_id)
+        return artifacts.pop()
+
+    # Builds of one crate with different artifact ids share Cargo's output
+    # path, and each rebuild replaces the library there. Building and
+    # snapshotting the library hold the target directory exclusively, across
+    # processes, so the returned library is always the one this build made.
+    with target_directory_lock(target_dir):
+        built = embed_metadata(build(), metadata_file, build)
+        library = snapshot_library(built, target_dir, artifact_id)
     provenance = {"package": package["name"], "version": package["version"],
                   "component": role, "features": selected, "sdk_source": sdk,
                   "artifact_id": artifact_id}
@@ -321,66 +351,114 @@ def durable_rename(source: Path, destination: Path) -> None:
         raise OSError(None, ctypes.FormatError(error), str(source), error, str(destination))
 
 
-def artifact_metadata(library: Path) -> dict:
-    """Inspect the selected trusted native artifact without creating an instance.
+ARTIFACT_TOOL_VARIABLE = "BMUX_PLUGIN_ARTIFACT_TOOL"
+ARTIFACT_TOOL_SOURCE = Path(__file__).resolve().parents[1] / "packages/plugin-artifact/src"
+_artifact_tool: Path | None = None
 
-    Uses the SDK's frozen v2 descriptor prefix and bounded metadata operation.
-    Loading trusted native code can run library initializers; this is not a
-    sandbox and must never be used on untrusted discovery candidates.
+
+def artifact_tool() -> Path:
+    """``bmux-plugin-artifact``, compiled from this checkout on first use.
+
+    It is compiled with plain ``rustc`` (the crate is standard-library only),
+    the same toolchain and linker that build plugins, so the process that
+    observes a freshly built plugin shares that plugin's C library. Builds are
+    cached by source and compiler. ``BMUX_PLUGIN_ARTIFACT_TOOL`` names a
+    prebuilt tool instead.
     """
-    class Header(ctypes.Structure):
-        _fields_ = [("size", ctypes.c_uint32), ("version", ctypes.c_uint32)]
+    global _artifact_tool
+    explicit = os.environ.get(ARTIFACT_TOOL_VARIABLE)
+    if explicit:
+        return Path(explicit)
+    if _artifact_tool is not None and _artifact_tool.is_file():
+        return _artifact_tool
+    rustc = os.environ.get("RUSTC") or "rustc"
+    compiler = subprocess.run([rustc, "-vV"], check=True, stdout=subprocess.PIPE).stdout
+    digest = hashlib.sha256(compiler)
+    for source in sorted(ARTIFACT_TOOL_SOURCE.rglob("*.rs")):
+        digest.update(source.relative_to(ARTIFACT_TOOL_SOURCE).as_posix().encode() + b"\0")
+        digest.update(source.read_bytes() + b"\0")
+    owner = os.getuid() if hasattr(os, "getuid") else os.environ.get("USERNAME", "user")
+    cache = Path(tempfile.gettempdir()) / f"bmux-plugin-artifact-{owner}" / digest.hexdigest()[:24]
+    tool = cache / ("bmux-plugin-artifact.exe" if os.name == "nt" else "bmux-plugin-artifact")
+    if not tool.is_file():
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".build-", dir=cache) as scratch:
+            flags = ["--edition", "2024", "-C", "opt-level=1", "-C", "debuginfo=0", "--cap-lints", "allow"]
+            subprocess.run([rustc, *flags, "--crate-type", "rlib", "--crate-name", "bmux_plugin_artifact",
+                            "--out-dir", scratch, str(ARTIFACT_TOOL_SOURCE / "lib.rs")], check=True)
+            built = Path(scratch) / tool.name
+            subprocess.run([rustc, *flags, "--crate-type", "bin", "--crate-name", "bmux_plugin_artifact_tool",
+                            "--extern", f"bmux_plugin_artifact={Path(scratch) / 'libbmux_plugin_artifact.rlib'}",
+                            "-o", str(built), str(ARTIFACT_TOOL_SOURCE / "main.rs")], check=True)
+            os.replace(built, tool)
+    _artifact_tool = tool
+    return tool
 
-    class Descriptor(ctypes.Structure):
-        _fields_ = Header._fields_ + [("capabilities", ctypes.c_uint64)] + [
-            (name, ctypes.c_void_p) for name in
-            ("start_scoped", "metadata", "create", "destroy", "start", "read", "cancel", "ack")]
 
-    class DescriptorV3(ctypes.Structure):
-        _fields_ = [("base", Descriptor), ("declarations", ctypes.c_void_p)]
+def run_artifact_tool(command: str, library: Path) -> dict:
+    """``bmux-plugin-artifact <command> <library>`` as JSON."""
+    result = subprocess.run([str(artifact_tool()), command, str(library)],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or f"bmux-plugin-artifact {command} failed")
+    return json.loads(result.stdout)
 
-    class DescriptorV3HostWake(ctypes.Structure):
-        _fields_ = [("base", DescriptorV3), ("read_wake", ctypes.c_void_p)]
 
-    native = ctypes.CDLL(str(library.resolve(strict=True)))
-    entry = native.bmux_plugin_entry_v2
-    entry.argtypes = []
-    entry.restype = ctypes.c_void_p
-    pointer = entry()
-    if not pointer:
-        raise RuntimeError("null shared ABI descriptor")
-    header = ctypes.cast(pointer, ctypes.POINTER(Header)).contents
-    expected_capabilities = CAPABILITIES_BY_ABI.get(header.version)
-    minimum_size = ctypes.sizeof(DescriptorV3 if header.version == 3 else Descriptor)
-    if expected_capabilities is None or header.size < minimum_size:
+def validated_observation(observed: dict) -> dict:
+    """``observed`` when it is a supported descriptor profile with object metadata."""
+    version = observed.get("version")
+    if version not in CAPABILITIES_BY_ABI:
         raise RuntimeError("unsupported shared ABI descriptor version/size")
-    descriptor = ctypes.cast(pointer, ctypes.POINTER(Descriptor)).contents
-    if descriptor.capabilities not in SUPPORTED_CAPABILITIES_BY_ABI[header.version]:
+    if observed.get("capabilities") not in SUPPORTED_CAPABILITIES_BY_ABI[version]:
         raise RuntimeError("shared descriptor capabilities do not match the negotiated ABI")
-    if descriptor.capabilities & CAP_HOST_WAKE_V1 and (
-            header.size < ctypes.sizeof(DescriptorV3HostWake)
-            or not ctypes.cast(pointer, ctypes.POINTER(DescriptorV3HostWake)).contents.read_wake):
-        raise RuntimeError("host wake capability requires the complete read_wake descriptor tail")
-    if header.version == 3 and not ctypes.cast(pointer, ctypes.POINTER(DescriptorV3)).contents.declarations:
-        raise RuntimeError("incomplete shared ABI declarations operation")
-    if not all(getattr(descriptor, field) for field in
-               ("start_scoped", "metadata", "create", "destroy", "start", "read", "cancel", "ack")):
-        raise RuntimeError("incomplete shared ABI operation table")
-    callback = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.c_size_t,
-                                ctypes.POINTER(ctypes.c_size_t))(descriptor.metadata)
-    required = ctypes.c_size_t()
-    status = callback(None, 0, ctypes.byref(required))
-    if status != 3 or not 0 < required.value <= 1024 * 1024:
-        raise RuntimeError("invalid or oversized shared metadata")
-    capacity = required.value
-    buffer = ctypes.create_string_buffer(capacity)
-    if callback(buffer, capacity, ctypes.byref(required)) != 0 or not 0 < required.value <= capacity:
-        raise RuntimeError("shared metadata retrieval failed")
-    metadata = json.loads(buffer.raw[:required.value])
-    if not isinstance(metadata, dict):
+    if not isinstance(observed.get("metadata"), dict):
         raise RuntimeError("shared metadata must be an object")
-    return {"version": header.version, "capabilities": descriptor.capabilities,
-            "metadata": metadata}
+    return {"version": version, "capabilities": observed["capabilities"], "metadata": observed["metadata"]}
+
+
+def embedded_metadata(library: Path) -> dict | None:
+    """The record ``library`` carries, or None when it carries no metadata yet."""
+    try:
+        return validated_observation(run_artifact_tool("inspect", library))
+    except RuntimeError:
+        return None
+
+
+def embed_metadata(built: Path, metadata_file: Path, rebuild) -> Path:
+    """Make ``built`` carry the metadata its own descriptor reports, in its record.
+
+    The metadata is produced by plugin code, so it is evaluated here, at build
+    time, by loading the new library in ``bmux-plugin-artifact observe`` (a
+    separate process built by the plugin's own toolchain). When the record
+    does not already hold it, the metadata is written to ``metadata_file``,
+    which the SDK compiles into the record, and only the plugin crate is
+    rebuilt. A library verified once is not loaded again.
+    """
+    marker = metadata_file.with_suffix(".verified")
+    digest = hashlib.sha256(built.read_bytes()).hexdigest()
+    if marker.is_file() and marker.read_text(encoding="utf-8") == digest:
+        return built
+    observed = validated_observation(run_artifact_tool("observe", built))
+    if embedded_metadata(built) != observed:
+        canonical = json.dumps(observed["metadata"], sort_keys=True, separators=(",", ":")).encode()
+        staged = metadata_file.with_name(f".{metadata_file.name}.staged")
+        staged.write_bytes(canonical)
+        os.replace(staged, metadata_file)
+        built = rebuild()
+        if embedded_metadata(built) != observed:
+            raise RuntimeError(f"{built} does not carry the metadata its descriptor reports")
+    marker.write_text(hashlib.sha256(built.read_bytes()).hexdigest(), encoding="utf-8")
+    return built
+
+
+def artifact_metadata(library: Path) -> dict:
+    """The metadata record a packaged artifact carries, read without loading it.
+
+    ``bmux-plugin-artifact inspect`` finds the record in the library's own
+    object-file section; no plugin code runs, and nothing about this process
+    (its C library, its architecture) has to match the plugin.
+    """
+    return validated_observation(run_artifact_tool("inspect", library.resolve(strict=True)))
 
 
 def discover(root: Path) -> list[dict]:

@@ -1581,6 +1581,7 @@ macro_rules! __plugin_dylib_export {
                 $crate::author::packaged($definition(), $crate::ComponentRole::$role)
             }
             $crate::export_plugin_entrypoint!(__bmux_packaged_definition);
+            $crate::__plugin_metadata_record!();
             // The packager's build label, retained in the artifact bytes (the
             // byte hash is the artifact identity; this is only a label).
             #[used]
@@ -1590,6 +1591,70 @@ macro_rules! __plugin_dylib_export {
                     ::core::option::Option::None => "unlabelled",
                 };
         };
+    };
+}
+
+/// The packaged artifact's metadata record, in its dedicated object-file
+/// section (see `bmux_plugin_artifact`).
+///
+/// The plugin packager evaluates the metadata once per build and passes it to
+/// the compiler as the file `BMUX_PLUGIN_METADATA_FILE`, together with
+/// `--cfg bmux_plugin_metadata`, so install and discovery read it from the
+/// file without loading the library.
+#[cfg(bmux_plugin_metadata)]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __plugin_metadata_record {
+    () => {
+        $crate::__plugin_metadata_record_emit!(::core::include_bytes!(::core::env!(
+            "BMUX_PLUGIN_METADATA_FILE",
+            "the plugin packager sets BMUX_PLUGIN_METADATA_FILE with --cfg bmux_plugin_metadata"
+        )));
+    };
+}
+
+/// A library built outside the packager carries a record without metadata.
+#[cfg(not(bmux_plugin_metadata))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __plugin_metadata_record {
+    () => {
+        $crate::__plugin_metadata_record_emit!(b"");
+    };
+}
+
+/// Emit the record section. `bmux_plugin_metadata_record_v1` keeps it
+/// referenced, so no linker discards it, and lets a loaded library report the
+/// record it carries.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __plugin_metadata_record_emit {
+    ($metadata:expr) => {
+        const __BMUX_PLUGIN_METADATA: &[u8] = $metadata;
+        #[cfg_attr(target_vendor = "apple", unsafe(link_section = "__DATA,__bmux_plugin"))]
+        #[cfg_attr(windows, unsafe(link_section = ".bmuxplg"))]
+        #[cfg_attr(
+            not(any(target_vendor = "apple", windows)),
+            unsafe(link_section = ".bmux_plugin")
+        )]
+        #[used]
+        static __BMUX_PLUGIN_RECORD: [u8; $crate::artifact::record_len(__BMUX_PLUGIN_METADATA)] =
+            $crate::artifact::encode_record(
+                $crate::abi::ABI_VERSION,
+                $crate::abi::DESCRIPTOR_CAPABILITIES,
+                __BMUX_PLUGIN_METADATA,
+            );
+        /// The metadata record this library carries; writes its length.
+        ///
+        /// # Safety
+        /// `length` must be null or writable.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn bmux_plugin_metadata_record_v1(length: *mut usize) -> *const u8 {
+            if !length.is_null() {
+                unsafe { length.write(__BMUX_PLUGIN_RECORD.len()) };
+            }
+            __BMUX_PLUGIN_RECORD.as_ptr()
+        }
     };
 }
 

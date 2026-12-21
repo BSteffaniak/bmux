@@ -14,6 +14,7 @@ version     = { workspace = true }
 bmux_codec = { workspace = true }
 bmux_ipc = { workspace = true }
 bmux_perf_telemetry = { workspace = true }
+bmux_plugin_artifact = { workspace = true }
 bmux_plugin_ident = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
 bmux_toml = { workspace = true }
@@ -56,6 +57,7 @@ fail-on-warnings = [
     "bmux_codec/fail-on-warnings",
     "switchy_random/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
+    "bmux_plugin_artifact/fail-on-warnings",
     "bmux_plugin_ident/fail-on-warnings",
     "bmux_perf_telemetry/fail-on-warnings",
     "bmux_plugin_schema/fail-on-warnings",

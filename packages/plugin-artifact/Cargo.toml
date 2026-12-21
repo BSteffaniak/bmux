@@ -1,0 +1,29 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "The metadata record bmux plugin artifacts carry in a dedicated object-file section, and a tool that reads it without loading the plugin"
+edition     = { workspace = true }
+keywords    = ["bmux", "plugin", "elf", "macho", "pe"]
+license     = { workspace = true }
+name        = "bmux_plugin_artifact"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+# No dependencies, on purpose: the plugin packager compiles this crate with
+# plain `rustc` (no Cargo workspace resolution) from whatever BMUX checkout a
+# consumer pins, so it must stay standard-library only.
+[dependencies]
+
+[[bin]]
+name = "bmux-plugin-artifact"
+path = "src/main.rs"
+
+[features]
+default          = []
+fail-on-warnings = []
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+reason = "Packaging-time record format the plugin SDK links for its const encoder; the binary loads plugins with dlopen at build time. No simulation runs any of it."
+runs   = false

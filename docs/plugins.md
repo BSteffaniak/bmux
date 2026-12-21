@@ -1024,6 +1024,16 @@ the tests (`bmux_plugin_schema::workspace`) all read that generated
 manifest. Only interpreter (process) plugins without a Rust crate keep a
 hand-written deployment manifest.
 
+A packaged library carries its metadata (descriptor version and capabilities,
+identity, roles and the generated manifest) in a dedicated object-file section
+(`.bmux_plugin` on ELF, `__DATA,__bmux_plugin` on Mach-O, `.bmuxplg` on PE).
+The metadata is produced by plugin code, so the packager evaluates it once per
+build (`bmux-plugin-artifact observe`, compiled by the plugin's own toolchain)
+and the SDK compiles it into the record. Install, discovery and
+`--declaration-of` read it with `bmux-plugin-artifact inspect`
+(`packages/plugin-artifact`) without loading the library, so packaging never
+depends on the packaging interpreter's C library matching the plugin's.
+
 ## Guardrails and validation
 
 The `packages/cli/tests/architecture_guardrails.rs` file contains

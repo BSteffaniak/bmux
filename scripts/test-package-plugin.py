@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Focused packaging tests: no Cargo, native build, daemon or user installation."""
 import copy
-import ctypes
 import importlib.util
 import json
+import os
+import shutil
 from pathlib import Path
 import tempfile
 import tomllib
@@ -23,97 +24,112 @@ def load(name, file):
 pack = load("packaging_under_test", "package-plugin.py")
 
 
-class DescriptorTests(unittest.TestCase):
-    def descriptor(self, version=2, capabilities=15, size=None):
-        callback_type = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.c_size_t,
-                                         ctypes.POINTER(ctypes.c_size_t))
-        payload = json.dumps({"plugin_id": "acceptance.scoped-loader", "version": "1.0.0",
-                              "roles": ["backend"]}).encode()
+class ArtifactMetadataTests(unittest.TestCase):
+    """The record is read by bmux-plugin-artifact; descriptor parsing is tested in Rust."""
 
-        def metadata(output, capacity, required):
-            required[0] = len(payload)
-            if capacity < len(payload):
-                return 3
-            ctypes.memmove(output, payload, len(payload))
-            return 0
+    metadata = {"plugin_id": "acceptance.scoped-loader", "version": "1.0.0", "roles": ["backend"]}
 
-        class Descriptor(ctypes.Structure):
-            _fields_ = [("size", ctypes.c_uint32), ("version", ctypes.c_uint32),
-                        ("capabilities", ctypes.c_uint64)] + [
-                (name, ctypes.c_void_p) for name in
-                ("start_scoped", "metadata", "create", "destroy", "start", "read", "cancel", "ack")]
-            if version == 3:
-                _fields_ += [("declarations", ctypes.c_void_p)]
-            if version == 3 and capabilities & 2048:
-                _fields_ += [("read_wake", ctypes.c_void_p)]
+    def observation(self, version=3, capabilities=31, metadata=None):
+        return {"version": version, "capabilities": capabilities,
+                "metadata": self.metadata if metadata is None else metadata}
 
-        callback = callback_type(metadata)
-        table = Descriptor(ctypes.sizeof(Descriptor) if size is None else size,
-                           version, capabilities, 1, ctypes.cast(callback, ctypes.c_void_p),
-                           1, 1, 1, 1, 1, 1, *([1] if version == 3 else []),
-                           *([1] if version == 3 and capabilities & 2048 else []))
+    def test_supported_profiles_are_accepted(self):
+        for version, profiles in pack.SUPPORTED_CAPABILITIES_BY_ABI.items():
+            for capabilities in profiles:
+                with self.subTest(version=version, capabilities=capabilities):
+                    observed = pack.validated_observation(self.observation(version, capabilities))
+                    self.assertEqual((observed["version"], observed["capabilities"]), (version, capabilities))
 
-        class Entry:
-            def __call__(self):
-                return ctypes.addressof(table)
+    def test_unknown_versions_profiles_and_metadata_are_rejected(self):
+        for arguments in ({"version": 1}, {"version": 4}, {"capabilities": 7}, {"version": 2, "capabilities": 31},
+                          {"capabilities": 63}, {"capabilities": 2048}, {"metadata": []}, {"metadata": "x"}):
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(RuntimeError):
+                    pack.validated_observation(self.observation(**arguments))
 
-        class Library:
-            bmux_plugin_entry_v2 = Entry()
+    def test_inspection_reads_the_record_and_never_loads_the_library(self):
+        calls = []
 
-        return Library(), table, callback
+        def tool(command, library):
+            calls.append(command)
+            return self.observation()
 
-    def test_scoped_descriptor_layout_and_all_capabilities(self):
-        library, table, callback = self.descriptor()
-        with patch.object(pack.ctypes, "CDLL", return_value=library):
+        with patch.object(pack, "run_artifact_tool", side_effect=tool):
             observed = pack.artifact_metadata(Path(__file__))
-        self.assertEqual(observed["capabilities"], 15)
+        self.assertEqual(calls, ["inspect"])
         self.assertEqual(observed["metadata"]["plugin_id"], "acceptance.scoped-loader")
 
-    def test_v3_descriptor_and_declarations_required(self):
-        library, table, callback = self.descriptor(version=3, capabilities=31)
-        with patch.object(pack.ctypes, "CDLL", return_value=library):
-            self.assertEqual(pack.artifact_metadata(Path(__file__))["version"], 3)
-            table.declarations = None
-            with self.assertRaisesRegex(RuntimeError, "declarations"):
+    def test_the_real_tool_compiles_and_refuses_a_file_without_a_record(self):
+        if shutil.which(os.environ.get("RUSTC") or "rustc") is None:
+            self.skipTest("rustc is not on PATH")
+        with patch.dict(os.environ, {pack.ARTIFACT_TOOL_VARIABLE: ""}):
+            self.assertTrue(pack.artifact_tool().is_file())
+            with self.assertRaisesRegex(RuntimeError, "malformed object file"):
                 pack.artifact_metadata(Path(__file__))
 
-    def test_supported_v3_profiles_preserve_observed_capabilities(self):
-        for capabilities in (31, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767):
-            with self.subTest(capabilities=capabilities):
-                library, table, callback = self.descriptor(version=3, capabilities=capabilities)
-                with patch.object(pack.ctypes, "CDLL", return_value=library):
-                    observed = pack.artifact_metadata(Path(__file__))
-                self.assertEqual(observed["capabilities"], capabilities)
-                self.assertEqual(observed["version"], 3)
 
-    def test_host_wake_profile_requires_read_wake_tail(self):
-        library, table, callback = self.descriptor(version=3, capabilities=4095)
-        with patch.object(pack.ctypes, "CDLL", return_value=library):
-            self.assertEqual(pack.artifact_metadata(Path(__file__))["capabilities"], 4095)
-            table.read_wake = None
-            with self.assertRaisesRegex(RuntimeError, "read_wake"):
-                pack.artifact_metadata(Path(__file__))
+class EmbedMetadataTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.library = self.root / "libplugin.so"
+        self.library.write_bytes(b"first build")
+        self.metadata_file = self.root / "plugin-backend.json"
+        self.metadata_file.write_bytes(b"")
+        self.observed = {"version": 3, "capabilities": 31, "metadata": {"plugin_id": "a", "roles": ["backend"]}}
+        self.embedded = None
+        self.calls = []
+        self.rebuilds = 0
 
-    def test_missing_scoped_operation_rejected(self):
-        library, table, callback = self.descriptor()
-        table.start_scoped = None
-        with patch.object(pack.ctypes, "CDLL", return_value=library):
-            with self.assertRaisesRegex(RuntimeError, "incomplete"):
-                pack.artifact_metadata(Path(__file__))
+    def tool(self, command, library):
+        self.calls.append(command)
+        if command == "observe":
+            return self.observed
+        if self.embedded is None:
+            raise RuntimeError("the record holds no metadata")
+        return self.embedded
 
-    def test_descriptor_version_size_and_missing_or_unknown_capabilities_rejected(self):
-        for arguments in ({"version": 1}, {"version": 4}, {"size": 8}, {"capabilities": 7}, {"capabilities": 31},
-                          {"version": 3, "capabilities": 15}, {"version": 3, "capabilities": 63},
-                          {"version": 3, "capabilities": 1024}, {"version": 3, "capabilities": 3071},
-                          {"version": 3, "capabilities": 2048}, {"version": 3, "capabilities": 6143},
-                          {"version": 3, "capabilities": 65535}, {"version": 2, "capabilities": 2063},
-                          {"version": 3, "capabilities": 4095, "size": 88},
-                          {"version": 3, "capabilities": 31, "size": 80}):
-            with self.subTest(arguments=arguments):
-                library, table, callback = self.descriptor(**arguments)
-                with patch.object(pack.ctypes, "CDLL", return_value=library):
-                    with self.assertRaises(RuntimeError):
-                        pack.artifact_metadata(Path(__file__))
+    def rebuild(self):
+        self.rebuilds += 1
+        self.library.write_bytes(b"rebuilt with " + self.metadata_file.read_bytes())
+        if self.metadata_file.read_bytes():
+            self.embedded = {**self.observed, "metadata": json.loads(self.metadata_file.read_bytes())}
+        return self.library
+
+    def embed(self):
+        with patch.object(pack, "run_artifact_tool", side_effect=self.tool):
+            return pack.embed_metadata(self.library, self.metadata_file, self.rebuild)
+
+    def test_missing_metadata_is_written_and_only_the_crate_rebuilt(self):
+        self.assertEqual(self.embed(), self.library)
+        self.assertEqual(self.rebuilds, 1)
+        self.assertEqual(json.loads(self.metadata_file.read_bytes()), self.observed["metadata"])
+        self.assertEqual(self.calls, ["observe", "inspect", "inspect"])
+
+    def test_a_current_record_needs_no_rebuild(self):
+        self.embedded = self.observed
+        self.embed()
+        self.assertEqual(self.rebuilds, 0)
+
+    def test_a_verified_library_is_not_loaded_again(self):
+        self.embed()
+        self.calls.clear()
+        self.embed()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.rebuilds, 1)
+
+    def test_a_changed_library_is_observed_again(self):
+        self.embed()
+        self.library.write_bytes(b"source changed")
+        self.calls.clear()
+        self.embed()
+        self.assertEqual(self.calls[0], "observe")
+
+    def test_a_rebuild_that_does_not_carry_the_metadata_fails(self):
+        with patch.object(self, "rebuild", side_effect=lambda: self.library):
+            with self.assertRaisesRegex(RuntimeError, "does not carry"):
+                self.embed()
 
 
 class PublicationTests(unittest.TestCase):
@@ -324,7 +340,14 @@ class DirectPackagingTests(unittest.TestCase):
                 def wait(self):
                     return 0
 
+            embedded = {}
+
+            def embed(built, metadata_file, rebuild):
+                embedded.update(built=built, metadata_file=metadata_file)
+                return built
+
             with patch.object(pack, "cargo_metadata", return_value=metadata), \
+                    patch.object(pack, "embed_metadata", side_effect=embed), \
                     patch.object(pack.subprocess, "Popen", Process):
                 built, provenance = pack.build_direct(implementation, "backend", ["extra"], True,
                                                       None, None, "label-1")
@@ -343,6 +366,11 @@ class DirectPackagingTests(unittest.TestCase):
             self.assertIn("--release", command)
             flags = seen["env"].get("CARGO_ENCODED_RUSTFLAGS") or seen["env"].get("RUSTFLAGS")
             self.assertIn("bmux_plugin_dylib", flags)
+            # The metadata the SDK compiles into the record section.
+            self.assertIn("bmux_plugin_metadata", flags)
+            self.assertEqual(seen["env"]["BMUX_PLUGIN_METADATA_FILE"], str(embedded["metadata_file"]))
+            self.assertEqual(embedded["metadata_file"].parent, dylib_target / "plugin-metadata")
+            self.assertEqual(embedded["built"], library)
             self.assertEqual(seen["env"]["BMUX_PLUGIN_ARTIFACT_ID"], "label-1")
             self.assertEqual(provenance["sdk_source"], "git+file:///repo/bmux?branch=master#abc")
 

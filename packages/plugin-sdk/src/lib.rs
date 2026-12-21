@@ -133,6 +133,9 @@ pub use bmux_codec as codec;
 /// decimal string in JSON and in `bmux_codec` frames alike.
 pub use bmux_codec::U128;
 pub use bmux_perf_telemetry as perf_telemetry;
+/// The packaged artifact metadata record (used by `packaged_entry!`).
+#[doc(hidden)]
+pub use bmux_plugin_artifact as artifact;
 pub use bmux_plugin_ident::{CapabilityId, InterfaceId, OperationId, PluginEventKind};
 /// plug-rt: spawn, blocking work and timers on the host's single runtime.
 /// Plugin code uses this instead of building or reaching a runtime directly.

@@ -1,6 +1,9 @@
 fn main() {
     // Set only by the plugin packager; selects the dylib entry in `plugin!`.
     println!("cargo::rustc-check-cfg=cfg(bmux_plugin_dylib)");
+    // Set only by the plugin packager, with BMUX_PLUGIN_METADATA_FILE: the
+    // metadata the packaged entry compiles into its record section.
+    println!("cargo::rustc-check-cfg=cfg(bmux_plugin_metadata)");
     generate("bpdl/cli-bridge.bpdl", "cli_bridge.rs");
     generate("bpdl/host.bpdl", "host.rs");
     export("bpdl/host.bpdl", "export_host_schema", "host_export.rs");
