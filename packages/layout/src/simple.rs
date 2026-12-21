@@ -91,6 +91,8 @@ struct SimpleNode {
 pub struct SimpleTree {
     nodes: Vec<SimpleNode>,
     root: Option<NodeKey>,
+    document: bool,
+    body: Option<NodeKey>,
 }
 
 impl SimpleTree {
@@ -100,7 +102,17 @@ impl SimpleTree {
         Self {
             nodes: Vec::new(),
             root: None,
+            document: false,
+            body: None,
         }
+    }
+
+    /// Makes the root a document's root element (its `overflow` propagates to the viewport)
+    /// with an HTML `body` (see [`LayoutSource::propagates_overflow`] and
+    /// [`LayoutSource::body`]).
+    pub const fn set_document(&mut self, document: bool, body: Option<NodeKey>) {
+        self.document = document;
+        self.body = body;
     }
 
     fn add(&mut self, parent: Option<NodeKey>, data: SimpleData) -> NodeKey {
@@ -249,5 +261,13 @@ impl LayoutSource for SimpleTree {
 
     fn children(&self, node: NodeKey, out: &mut Vec<NodeKey>) {
         out.extend_from_slice(self.child_keys(node));
+    }
+
+    fn propagates_overflow(&self) -> bool {
+        self.document
+    }
+
+    fn body(&self) -> Option<NodeKey> {
+        self.body
     }
 }

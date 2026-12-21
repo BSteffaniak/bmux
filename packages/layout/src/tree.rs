@@ -418,6 +418,60 @@ impl FragmentTree {
         tree
     }
 
+    /// The same layout flattened again with other scroll offsets: scrolling moves and clips
+    /// fragments without laying anything out. `boxes` is the box tree the layout came from.
+    #[must_use]
+    pub fn rescrolled(&self, boxes: &BoxTree, scroll: &ScrollState) -> Self {
+        let Some(document) = self.fragments.first() else {
+            return self.clone();
+        };
+        let viewport = Size::new(
+            crate::geom::AvailableSpace::Definite(self.viewport.width),
+            crate::geom::AvailableSpace::Definite(self.viewport.height),
+        );
+        Self::new(&document.fragment, boxes, viewport, scroll)
+    }
+
+    /// The scroll offsets the tree was flattened with.
+    #[must_use]
+    pub const fn scroll_state(&self) -> &ScrollState {
+        &self.scroll
+    }
+
+    /// The scroll containers' first fragments (index order: ancestors before descendants).
+    #[must_use]
+    pub fn scroll_containers(&self) -> Vec<usize> {
+        self.fragments
+            .iter()
+            .enumerate()
+            .filter(|(index, f)| {
+                f.fragment.flags.scroll_container
+                    && matches!(f.fragment.kind, FragmentKind::Box)
+                    && f.fragment
+                        .node
+                        .is_some_and(|node| self.primary(node) == Some(*index))
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// How far a scroll container scrolls: its scrollable overflow less its scrollport, per
+    /// axis (CSSOM View: `scrollWidth - clientWidth`, `scrollHeight - clientHeight`).
+    /// `None` when `node` is not a scroll container.
+    #[must_use]
+    pub fn scroll_range(&self, node: NodeKey) -> Option<Size> {
+        let index = self.primary(node)?;
+        if !self.fragments[index].fragment.flags.scroll_container {
+            return None;
+        }
+        let client = self.client_metrics(node)?;
+        let scroll = self.scroll_metrics(node)?;
+        Some(Size::new(
+            (scroll.width - client.width).max(0.0),
+            (scroll.height - client.height).max(0.0),
+        ))
+    }
+
     /// All fragments; index 0 is the document (initial containing block).
     #[must_use]
     pub fn fragments(&self) -> &[FlatFragment] {

@@ -192,6 +192,20 @@ impl LayoutTree {
             self.needs_rebuild = true;
             return StyleChange::Rebuild;
         }
+        let viewport = self.boxes.viewport_overflow();
+        if viewport.candidates.iter().any(|&(candidate, x, y)| {
+            candidate == node && (x, y) != (style.reset.overflow_x, style.reset.overflow_y)
+        }) {
+            // The overflow propagated to the viewport may change.
+            self.needs_rebuild = true;
+            return StyleChange::Rebuild;
+        }
+        let propagated = viewport.source == Some(node);
+        let mut style = std::borrow::Cow::Borrowed(style);
+        if propagated {
+            boxtree::set_visible(style.to_mut());
+        }
+        let style = &*style;
         let old = self.boxes.get(ids[0]).style.clone();
         let change = classify_change(&old, style);
         match change {

@@ -145,4 +145,18 @@ pub trait LayoutSource {
 
     /// Appends the children of `node` to `out`.
     fn children(&self, node: NodeKey, out: &mut Vec<NodeKey>);
+
+    /// Whether the root is a document's root element, whose `overflow` (or the body's)
+    /// propagates to the viewport (CSS Overflow 3 §3.3). The default, `false`, lays the
+    /// root out as an ordinary element (a fragment or test harness root).
+    fn propagates_overflow(&self) -> bool {
+        false
+    }
+
+    /// The HTML `body` element when the root is an HTML `html` element: its `overflow`
+    /// propagates to the viewport when the root's is `visible` (with
+    /// [`LayoutSource::propagates_overflow`]).
+    fn body(&self) -> Option<NodeKey> {
+        None
+    }
 }

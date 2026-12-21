@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use bmux_css::properties::ComputedValues;
 use bmux_css::properties::keywords::{
-    ListStylePosition, TextWrapMode, WhiteSpaceCollapse, WritingMode,
+    ListStylePosition, Overflow, TextWrapMode, WhiteSpaceCollapse, WritingMode,
 };
 use bmux_css::properties::values::{
     Content, ContentItem, Display, DisplayInside, DisplayInternal, DisplayOutside, ListStyleType,
@@ -191,6 +191,85 @@ pub struct BoxTree {
     root: Option<BoxId>,
     node_boxes: BTreeMap<NodeKey, Vec<BoxId>>,
     writing_mode: WritingMode,
+    viewport: ViewportOverflow,
+}
+
+/// The `overflow` the viewport takes from the root element or the HTML `body` (CSS Overflow 3
+/// §3.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ViewportOverflow {
+    /// The propagated `overflow-x` (`visible` when nothing propagated).
+    pub x: Overflow,
+    /// The propagated `overflow-y` (`visible` when nothing propagated).
+    pub y: Overflow,
+    /// The element the values came from: its boxes use `visible` instead.
+    pub source: Option<NodeKey>,
+    /// The root element and the body with their computed `overflow-x` / `overflow-y`, which
+    /// decide the propagation (a change to them rebuilds the tree).
+    pub candidates: Vec<(NodeKey, Overflow, Overflow)>,
+}
+
+impl ViewportOverflow {
+    /// Whether the viewport clips (does not scroll) along x / y: `hidden` or `clip`.
+    #[must_use]
+    pub const fn clips(&self) -> (bool, bool) {
+        (
+            matches!(self.x, Overflow::Hidden | Overflow::Clip),
+            matches!(self.y, Overflow::Hidden | Overflow::Clip),
+        )
+    }
+}
+
+fn overflows(style: &ComputedValues) -> (Overflow, Overflow) {
+    (style.reset.overflow_x, style.reset.overflow_y)
+}
+
+/// Propagates `overflow` from the root element, or from the body when the root's is
+/// `visible`, to the viewport: the source's boxes then use `visible` (CSS Overflow 3 §3.3).
+fn propagate_viewport_overflow<S: LayoutSource + ?Sized>(
+    source: &S,
+    boxes: &mut [LayoutBox],
+    node_boxes: &BTreeMap<NodeKey, Vec<BoxId>>,
+) -> ViewportOverflow {
+    let mut out = ViewportOverflow::default();
+    if !source.propagates_overflow() {
+        return out;
+    }
+    let first = |node: NodeKey| {
+        node_boxes
+            .get(&node)
+            .and_then(|ids| ids.first())
+            .map(|id| overflows(&boxes[id.index()].style))
+    };
+    let root = source.root().and_then(|node| Some((node, first(node)?)));
+    let body = source.body().and_then(|node| Some((node, first(node)?)));
+    for (node, (x, y)) in root.iter().chain(body.iter()) {
+        out.candidates.push((*node, *x, *y));
+    }
+    let visible = |(x, y): (Overflow, Overflow)| x == Overflow::Visible && y == Overflow::Visible;
+    let chosen = match (root, body) {
+        (Some((node, values)), _) if !visible(values) => Some((node, values)),
+        (Some(_), Some((node, values))) if !visible(values) => Some((node, values)),
+        _ => None,
+    };
+    if let Some((node, (x, y))) = chosen {
+        out.x = x;
+        out.y = y;
+        out.source = Some(node);
+        for id in node_boxes.get(&node).into_iter().flatten() {
+            set_visible(&mut boxes[id.index()].style);
+        }
+    }
+    out
+}
+
+/// Gives a style `overflow: visible`.
+pub(crate) fn set_visible(style: &mut ComputedValues) {
+    if overflows(style) != (Overflow::Visible, Overflow::Visible) {
+        let reset = Arc::make_mut(&mut style.reset);
+        reset.overflow_x = Overflow::Visible;
+        reset.overflow_y = Overflow::Visible;
+    }
 }
 
 impl BoxTree {
@@ -206,6 +285,7 @@ impl BoxTree {
         if let Some(root) = root {
             builder.set_parents(root, None);
         }
+        let viewport = propagate_viewport_overflow(source, &mut builder.boxes, &builder.node_boxes);
         // A vertical root writing mode lays the whole document out in its logical frame.
         let writing_mode = root.map_or(WritingMode::HorizontalTb, |r| {
             builder.boxes[r.index()].style.inherited.writing_mode
@@ -220,7 +300,14 @@ impl BoxTree {
             root,
             node_boxes: builder.node_boxes,
             writing_mode,
+            viewport,
         }
+    }
+
+    /// The `overflow` propagated to the viewport.
+    #[must_use]
+    pub const fn viewport_overflow(&self) -> &ViewportOverflow {
+        &self.viewport
     }
 
     /// The root writing mode (the document is laid out in its logical frame).

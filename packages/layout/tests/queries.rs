@@ -149,3 +149,107 @@ fn line_breaks_have_a_zero_width_box_at_the_end_of_their_line() {
     let div = doc.rect(0);
     assert!((div.height - 20.0).abs() < 0.01, "{div:?}");
 }
+
+#[test]
+fn body_overflow_propagates_to_the_viewport() {
+    // `overflow` on the body moves to the viewport when the root's is visible: the body
+    // itself no longer clips or scrolls.
+    let doc = layout(
+        r#"<html style="height:100%"><body style="height:100%;overflow:auto"><div style="height:2000px"></div></body></html>"#,
+        300.0,
+    );
+    let viewport = doc.layout.box_tree().viewport_overflow();
+    assert_eq!(viewport.source, Some(doc.nodes[1]));
+    assert_eq!(viewport.y, bmux_css::properties::keywords::Overflow::Auto);
+    assert!(doc.tree.scroll_containers().is_empty());
+    assert!(doc.tree.scroll_range(doc.nodes[1]).is_none());
+    // The tall child extends the document.
+    assert!(doc.tree.document_size().height >= 2000.0);
+}
+
+#[test]
+fn root_overflow_wins_over_the_body() {
+    let doc = layout(
+        r#"<html style="overflow:hidden"><body style="overflow:scroll;height:50px"><div style="height:200px"></div></body></html>"#,
+        300.0,
+    );
+    let viewport = doc.layout.box_tree().viewport_overflow();
+    assert_eq!(viewport.source, Some(doc.nodes[0]));
+    assert_eq!(viewport.clips(), (true, true));
+    // The body keeps its own overflow: it is a scroll container.
+    assert_eq!(doc.tree.scroll_containers().len(), 1);
+    let range = doc.tree.scroll_range(doc.nodes[1]).unwrap();
+    assert!((range.height - 150.0).abs() < 0.01, "{range:?}");
+}
+
+#[test]
+fn propagation_survives_style_updates() {
+    let (source, nodes) = markup::parse(
+        r#"<html><body style="overflow:auto;height:100px"><div style="height:500px"></div></body></html>"#,
+    );
+    let mut layout = LayoutTree::new(&source);
+    // A paint-only change of the body keeps its used overflow visible.
+    let style = bmux_layout::simple::style_from_css(
+        source.style(nodes[0]),
+        "display:block;overflow:auto;height:100px;background-color:red",
+    );
+    assert_ne!(
+        layout.update_style(nodes[1], &style),
+        bmux_layout::StyleChange::Rebuild
+    );
+    let viewport = Size::new(
+        AvailableSpace::Definite(100.0),
+        AvailableSpace::Definite(100.0),
+    );
+    let tree = layout.layout(viewport, &MonospaceMeasurer::ahem());
+    assert!(tree.scroll_containers().is_empty());
+    // Changing the body's overflow may change what propagates: rebuild.
+    let style =
+        bmux_layout::simple::style_from_css(source.style(nodes[0]), "display:block;height:100px");
+    assert_eq!(
+        layout.update_style(nodes[1], &style),
+        bmux_layout::StyleChange::Rebuild
+    );
+}
+
+#[test]
+fn rescrolling_moves_and_clips_without_layout() {
+    let (source, nodes) = markup::parse(
+        r#"<div><div style="height:100px;overflow:auto"><div style="height:30px"></div><div style="height:300px"></div></div></div>"#,
+    );
+    let mut layout = LayoutTree::new(&source);
+    let viewport = Size::new(
+        AvailableSpace::Definite(100.0),
+        AvailableSpace::Definite(100.0),
+    );
+    let tree = layout.layout(viewport, &MonospaceMeasurer::ahem());
+    let scroller = nodes[1];
+    assert_eq!(
+        tree.scroll_containers(),
+        tree.fragments_of(scroller).to_vec()
+    );
+    let range = tree.scroll_range(scroller).unwrap();
+    assert!((range.height - 230.0).abs() < 0.01, "{range:?}");
+    assert!(range.width.abs() < 0.01, "{range:?}");
+    let mut scroll = ScrollState::default();
+    scroll.containers.insert(scroller, Point::new(0.0, 50.0));
+    layout.reset_stats();
+    let moved = tree.rescrolled(layout.box_tree(), &scroll);
+    assert_eq!(layout.stats().layouts, 0);
+    let rect = moved.bounding_client_rect(nodes[3]).unwrap();
+    assert!((rect.y - (30.0 - 50.0)).abs() < 0.01, "{rect:?}");
+    let clip = moved.get(moved.fragments_of(nodes[3])[0]).unwrap().clip;
+    assert_eq!(
+        clip,
+        Some(bmux_layout::geom::Rect::new(0.0, 0.0, 100.0, 100.0))
+    );
+    assert_eq!(moved.scroll_state(), &scroll);
+    let metrics = moved.scroll_metrics(scroller).unwrap();
+    assert!((metrics.top - 50.0).abs() < 0.01);
+    // The same as laying out with the offsets.
+    let laid = layout.layout_with_scroll(viewport, &MonospaceMeasurer::ahem(), &scroll);
+    assert_eq!(
+        laid.bounding_client_rect(nodes[3]),
+        moved.bounding_client_rect(nodes[3])
+    );
+}

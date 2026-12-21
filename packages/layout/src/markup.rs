@@ -111,6 +111,7 @@ pub fn parse(markup: &str) -> (SimpleTree, Vec<NodeKey>) {
         pos: 0,
     };
     let mut stack: Vec<NodeKey> = Vec::new();
+    let mut html_root = false;
     while reader.pos < markup.len() {
         if reader.rest().starts_with("</") {
             reader.pos += 2;
@@ -201,6 +202,14 @@ pub fn parse(markup: &str) -> (SimpleTree, Vec<NodeKey>) {
                 rowspan: attr("rowspan").and_then(|v| v.parse().ok()).unwrap_or(1),
             };
             let key = tree.element_with(parent, style, kind, pseudo, spans);
+            if parent.is_none() && elements.is_empty() && tag == "html" {
+                // An `html` root is a document root element.
+                tree.set_document(true, None);
+                html_root = true;
+            } else if html_root && tag == "body" && parent == elements.first().copied() {
+                tree.set_document(true, Some(key));
+                html_root = false;
+            }
             elements.push(key);
             let void = matches!(tag.as_str(), "img" | "br" | "col" | "canvas" | "hr");
             if !self_closing && !void {
