@@ -200,12 +200,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     MouseEventKind::Move | MouseEventKind::Drag(_) => {
                         Some((PointerAction::Move, PointerButton::Primary))
                     }
-                    MouseEventKind::ScrollUp => {
-                        state.scroll_by(&current, u32::from(view_rows), -3);
-                        None
-                    }
-                    MouseEventKind::ScrollDown => {
-                        state.scroll_by(&current, u32::from(view_rows), 3);
+                    // The page scrolls its scroll containers; what they leave comes back
+                    // as unconsumed scroll for the view.
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                        let delta_rows = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                            -bmux_html_view::WHEEL_ROWS
+                        } else {
+                            bmux_html_view::WHEEL_ROWS
+                        };
+                        outcome = Some(document.dispatch(InputEvent::Wheel {
+                            point,
+                            delta_cols: 0,
+                            delta_rows,
+                            modifiers,
+                        })?);
                         None
                     }
                     _ => None,
@@ -224,6 +232,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut activations = document.take_activations()?;
         if let Some(outcome) = outcome {
             state.focus = outcome.focus;
+            if let Some(request) = outcome.unconsumed_scroll {
+                state.scroll_request(&current, u32::from(view_rows), request);
+            }
+            if let Some(rect) = outcome.reveal {
+                state.scroll_to(&current, u32::from(view_rows), rect);
+            }
             dirty |= outcome.dirty.layout || outcome.dirty.paint;
             activations.splice(0..0, outcome.activations);
         }

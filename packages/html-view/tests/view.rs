@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bmux_html::HtmlEngine;
 use bmux_html::models::{
     CellPixels, CellPoint, CellRect, ErrorKind, HtmlError, LayoutSnapshot, PagePolicy, PixelSize,
-    RasterImage, Viewport,
+    RasterImage, ScrollGranularity, ScrollRequest, Viewport,
 };
 use bmux_html_view::{HtmlView, HtmlViewOptions, HtmlViewState, SelectionOptions, ViewHit};
 use bmux_tui::buffer::Buffer;
@@ -225,6 +225,20 @@ fn scrolling_paints_only_visible_rows_and_registers_only_visible_interaction() {
     state.scroll_by(&snapshot, 10, i64::MAX / 2);
     assert_eq!(state.scroll_row, snapshot.rows - 10);
     state.scroll_by(&snapshot, 10, i64::MIN / 2);
+    assert_eq!(state.scroll_row, 0);
+    // Scroll requests the document leaves to the view.
+    let request = |delta_rows, granularity| ScrollRequest {
+        delta_cols: 0,
+        delta_rows,
+        granularity,
+    };
+    state.scroll_request(&snapshot, 10, request(3, ScrollGranularity::Line));
+    assert_eq!(state.scroll_row, 3);
+    state.scroll_request(&snapshot, 10, request(1, ScrollGranularity::Page));
+    assert_eq!(state.scroll_row, 11);
+    state.scroll_request(&snapshot, 10, request(1, ScrollGranularity::Document));
+    assert_eq!(state.scroll_row, snapshot.rows - 10);
+    state.scroll_request(&snapshot, 10, request(-1, ScrollGranularity::Document));
     assert_eq!(state.scroll_row, 0);
 }
 

@@ -30,8 +30,8 @@ use std::sync::Arc;
 
 use bmux_html_models::{
     Band, BorderEdge, Borders, CellPixels, CellPoint, CellRect, IslandId, IslandSource,
-    LayoutSnapshot, LineStyle, NodeId, PixelSize, RasterImage, RasterIsland, Rgba, TextRun,
-    TextRunKind, TextStyle,
+    LayoutSnapshot, LineStyle, NodeId, PixelSize, RasterImage, RasterIsland, Rgba,
+    ScrollGranularity, ScrollRequest, TextRun, TextRunKind, TextStyle,
 };
 use bmux_tui::component::{Component, Constraints, LayoutCx, LayoutId, LayoutNode, LogicalSize};
 use bmux_tui::geometry::{Point, Rect};
@@ -129,6 +129,27 @@ impl HtmlViewState {
         let target = i64::from(self.scroll_row).saturating_add(delta);
         let max = i64::from(Self::max_scroll(snapshot, view_rows));
         self.scroll_row = u32::try_from(target.clamp(0, max)).unwrap_or(0);
+    }
+
+    /// Scroll by what the document did not consume
+    /// (`DispatchOutcome::unconsumed_scroll`): lines are rows, a page is the view less two
+    /// rows (at least one), and `Document` goes to the start or the end. Columns are
+    /// ignored (the view does not scroll sideways).
+    pub fn scroll_request(
+        &mut self,
+        snapshot: &LayoutSnapshot,
+        view_rows: u32,
+        request: ScrollRequest,
+    ) {
+        let rows = i64::from(request.delta_rows);
+        let delta = match request.granularity {
+            ScrollGranularity::Line => rows,
+            ScrollGranularity::Page => {
+                rows.saturating_mul(i64::from(view_rows.saturating_sub(2).max(1)))
+            }
+            ScrollGranularity::Document => rows.signum().saturating_mul(i64::from(snapshot.rows)),
+        };
+        self.scroll_by(snapshot, view_rows, delta);
     }
 
     /// Scroll the least amount that shows `rect` (its top when taller than
