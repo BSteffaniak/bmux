@@ -1559,6 +1559,9 @@ fn clicking_a_panel_an_accordion_collapsed_focuses_it() {
     let harness = Harness::new(layout, 20, 20);
     let _ = harness.render();
     harness.mouse(MouseEventKind::Down(MouseButton::Left), 5, 0);
+    // Focusing on release leaves the layout still under the pointer, for a drag.
+    assert_eq!(harness.layout.borrow().focused(), Some(&"b"));
+    harness.mouse(MouseEventKind::Up(MouseButton::Left), 5, 0);
     assert_eq!(harness.layout.borrow().focused(), Some(&"a"));
     assert!(!harness.layout.borrow().is_minimized(&"b"));
     let arrangement = harness.layout.borrow().arrange(Rect::new(0, 0, 20, 20));
@@ -1582,4 +1585,481 @@ fn a_panel_alone_and_bare_draws_only_its_body() {
         !hits.iter().any(|id| id.starts_with("work.doc.")),
         "{hits:?}"
     );
+}
+
+#[test]
+fn a_collapsed_title_in_accordion_mode_can_be_dragged() {
+    let mut layout = PanelLayout::new(row([
+        column([panel("a"), panel("b"), panel("c")]),
+        panel("d"),
+    ]));
+    layout.focus(&"b").expect("focus");
+    layout.set_mode(PanelMode::Accordion { hide: false });
+    let harness = Harness::new(layout, 40, 20);
+    let _ = harness.render();
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 5, 0);
+    harness.mouse(MouseEventKind::Drag(MouseButton::Left), 30, 10);
+    assert_eq!(harness.layout.borrow().dragging(), Some(&"a"));
+    assert_eq!(harness.layout.borrow().focused(), Some(&"b"));
+    harness.mouse(MouseEventKind::Up(MouseButton::Left), 30, 10);
+    assert!(harness.layout.borrow().dragging().is_none());
+}
+
+/// A harness whose bodies the test paints itself.
+fn app_painted(key: &'static str) -> PanelContent<'static> {
+    PanelContent::painted_by_app(key)
+}
+
+#[test]
+fn apps_painting_bodies_get_frames_and_learn_where_events_land() {
+    let mut harness = Harness::new(two(), 50, 8);
+    harness.content = app_painted;
+    let area = Rect::new(4, 2, 50, 8);
+    let component = harness.component();
+    let frame = component.frame_at(area);
+    assert_eq!(frame.area(), area);
+    assert_eq!(frame.body(&"left"), Some(Rect::new(5, 3, 18, 6)));
+    assert_eq!(frame.arrangement.panels[0].rect, Rect::new(4, 2, 20, 8));
+    // A press on a body is the body's; on a title row, the chrome's.
+    let press = |x, y| {
+        Event::Mouse(MouseEvent::new(
+            MouseEventKind::Down(MouseButton::Left),
+            Point::new(x, y),
+        ))
+    };
+    let routed = component.event_at(&press(30, 5), area);
+    assert_eq!(routed.hit, Some(PanelHit::Body("right")));
+    assert!(routed.chrome_changed, "focus moved");
+    let routed = component.event_at(&press(8, 2), area);
+    assert!(routed.is_chrome());
+    assert!(harness.layout.borrow().gesture_active());
+    // The rest of the gesture is the chrome's, wherever the pointer goes.
+    let release = Event::Mouse(MouseEvent::new(
+        MouseEventKind::Up(MouseButton::Left),
+        Point::new(30, 5),
+    ));
+    assert!(component.event_at(&release, area).is_chrome());
+    assert!(!harness.layout.borrow().gesture_active());
+    // Hovering a panel shows its controls: the chrome changes, the move is the body's.
+    let version = harness.layout.borrow().chrome_version();
+    let hover = Event::Mouse(MouseEvent::new(MouseEventKind::Move, Point::new(30, 5)));
+    let routed = component.event_at(&hover, area);
+    assert_eq!(routed.body(), Some(&"right"));
+    assert!(routed.chrome_changed);
+    assert_ne!(harness.layout.borrow().chrome_version(), version);
+    assert!(!component.event_at(&hover, area).chrome_changed);
+    // Outside the layout, nothing.
+    let outside = Event::Mouse(MouseEvent::new(MouseEventKind::Move, Point::new(1, 1)));
+    assert_eq!(component.event_at(&outside, area).hit, None);
+    // Keys: the keymap's are the chrome's, the rest the focused body's.
+    assert!(component.event_at(&Event::Key(ctrl_w()), area).is_chrome());
+    let plain = Event::Key(KeyStroke::simple(KeyCode::Char('x')));
+    assert_eq!(
+        component.event_at(&plain, area).hit,
+        Some(PanelHit::Body("left"))
+    );
+}
+
+#[test]
+fn frames_give_bare_panels_their_whole_place() {
+    let layout = two().with_spec(&"left", PanelSpec::new().bare(true));
+    let mut harness = Harness::new(layout, 50, 8);
+    harness.content = app_painted;
+    let component = harness.component();
+    let frame = component.frame_at(Rect::new(0, 0, 50, 8));
+    assert_eq!(frame.body(&"left"), Some(Rect::new(0, 0, 20, 8)));
+    assert_eq!(frame.hit(Point::new(3, 0)), Some(PanelHit::Body("left")));
+    // Minimized panels have no body.
+    drop(component);
+    harness
+        .layout
+        .borrow_mut()
+        .set_minimized(&"right", true)
+        .expect("minimize");
+    let component = harness.component();
+    let frame = component.frame_at(Rect::new(0, 0, 50, 8));
+    assert_eq!(frame.body(&"right"), None);
+}
+
+#[test]
+fn overlays_paint_the_drop_preview_over_bodies_painted_after() {
+    let mut harness = Harness::new(two(), 50, 8);
+    harness.content = app_painted;
+    let area = Rect::new(0, 0, 50, 8);
+    let component = harness.component();
+    let _ = component.frame_at(area);
+    let drag = |kind, x, y| Event::Mouse(MouseEvent::new(kind, Point::new(x, y)));
+    let _ = component.event_at(&drag(MouseEventKind::Down(MouseButton::Left), 8, 0), area);
+    let routed = component.event_at(&drag(MouseEventKind::Drag(MouseButton::Left), 35, 4), area);
+    assert!(routed.is_chrome() && routed.chrome_changed);
+    let preview = harness.layout.borrow().drop_preview().expect("preview");
+    let mut buffer = Buffer::empty(area);
+    let mut frame = Frame::new(&mut buffer);
+    {
+        let mut cx = PaintCx::new(&mut frame);
+        let painted = component.paint_at(&mut cx, area);
+        // The application paints a body over the preview, then the overlays.
+        let body = painted.body(&"right").expect("body");
+        cx.fill(
+            bmux_tui::paint::LocalRect::new(
+                i32::from(body.x),
+                i64::from(body.y),
+                body.width,
+                body.height,
+            ),
+            "x",
+            bmux_tui::style::Style::new(),
+        );
+        component.paint_overlays_at(&mut cx, area);
+    }
+    let cell = buffer
+        .get(Point::new(preview.x + 1, preview.y + 1))
+        .expect("cell");
+    assert_eq!(cell.symbol.to_string(), "x");
+    assert_eq!(cell.style.bg, PanelChrome::default().drop.bg);
+}
+
+#[test]
+fn padded_titles_are_not_padded_again_as_tabs() {
+    let mut harness = Harness::new(
+        PanelLayout::new(row([stack(["a", "b"]), panel("c")])),
+        40,
+        5,
+    );
+    harness.content = |key| PanelContent::new(format!(" {key} "), TextBlock::new(""));
+    let (rows, _) = harness.render();
+    assert!(rows[0].contains(" a │ b "), "{}", rows[0]);
+}
+
+#[test]
+fn cramped_relocations_move_a_panel_when_it_no_longer_fits() {
+    let mut layout = PanelLayout::new(row([panel("doc").fill(), panel("side")]))
+        .with_spec(&"doc", PanelSpec::new().min_width(40))
+        .with_spec(&"side", PanelSpec::new().min_width(30));
+    layout.set_relocation(
+        &"side",
+        Some(Relocation::when_cramped(Target::Edge {
+            of: "doc",
+            side: Direction::Down,
+        })),
+    );
+    let wide = layout.arrange(Rect::new(0, 0, 70, 20));
+    assert_eq!(wide.relocated, [] as [&str; 0]);
+    let narrow = layout.arrange(Rect::new(0, 0, 69, 20));
+    assert_eq!(narrow.relocated, ["side"]);
+    assert_eq!(narrow.panel(&"side").expect("shown").rect.width, 69);
+}
+
+#[test]
+fn kept_shown_clears_without_closing() {
+    let mut layout = two().with_spec(&"right", PanelSpec::new().auto_hide_below(60));
+    let area = Rect::new(0, 0, 50, 5);
+    layout.reveal(&"right").expect("reveal");
+    assert!(layout.arrange(area).shows(&"right"));
+    layout.set_kept_shown(&"right", false);
+    assert!(!layout.is_kept_shown(&"right"));
+    assert!(!layout.arrange(area).shows(&"right"));
+    assert!(!layout.is_closed(&"right"));
+    layout.set_kept_shown(&"right", true);
+    assert!(layout.arrange(area).shows(&"right"));
+}
+
+#[test]
+fn groups_follow_their_members_maximum_size() {
+    let layout = PanelLayout::new(column([row([panel("a"), panel("b")]), panel("c").fill()]))
+        .with_options(gap())
+        .with_spec(&"a", PanelSpec::new().max_height(4))
+        .with_spec(&"b", PanelSpec::new().max_height(6));
+    let arrangement = layout.arrange(Rect::new(0, 0, 20, 20));
+    assert_eq!(arrangement.panel(&"b").expect("b").rect.height, 6);
+    assert_eq!(arrangement.panel(&"c").expect("c").rect.height, 13);
+}
+
+#[test]
+fn absent_and_closed_panels_move_and_resize() {
+    let mut layout = three();
+    let area = Rect::new(0, 0, 32, 5);
+    layout.arrange_in(area);
+    layout.set_present(&"c", false);
+    layout
+        .move_panel(&"c", &Target::Root(Direction::Left))
+        .expect("move absent");
+    assert_eq!(layout.keys(), ["c", "a", "b"]);
+    assert_eq!(layout.focused(), Some(&"a"), "focus stays on a shown panel");
+    layout.resize(&"c", None, 4).expect("resize absent");
+    assert_eq!(layout.requested_size(&"c"), Some(Size::cells(14)));
+    assert!(!layout.is_present(&"c"));
+    assert!(!layout.is_default_size(&"c"));
+    layout.close(&"a").expect("close");
+    layout.resize(&"a", None, -2).expect("resize closed");
+    assert!(layout.is_closed(&"a"));
+    // `c` grew into `a` (10 to 6 cells), and `a` shrinks by 2 more.
+    assert_eq!(layout.requested_size(&"a"), Some(Size::cells(4)));
+}
+
+#[test]
+fn docking_by_drag_keeps_a_panels_cells_along_the_same_axis() {
+    // The first dock beside a panel keeps the moved panel's columns.
+    let mut layout = PanelLayout::new(row([
+        panel("chat").fill(),
+        panel("side").size(Size::cells(36)),
+    ]));
+    layout
+        .move_panel(
+            &"side",
+            &Target::Edge {
+                of: "chat",
+                side: Direction::Left,
+            },
+        )
+        .expect("dock");
+    assert_eq!(layout.keys(), ["side", "chat"]);
+    assert_eq!(layout.requested_size(&"side"), Some(Size::cells(36)));
+    let arrangement = layout.arrange(Rect::new(0, 0, 160, 20));
+    assert_eq!(arrangement.panel(&"side").expect("side").rect.width, 36);
+    // Joining a group along the same axis keeps them too.
+    let mut layout = three();
+    layout
+        .move_panel(
+            &"c",
+            &Target::Edge {
+                of: "a",
+                side: Direction::Left,
+            },
+        )
+        .expect("dock");
+    assert_eq!(layout.requested_size(&"c"), Some(Size::cells(10)));
+    // Across the axis, columns are not rows: an even split.
+    layout
+        .move_panel(
+            &"c",
+            &Target::Edge {
+                of: "b",
+                side: Direction::Down,
+            },
+        )
+        .expect("dock");
+    assert_eq!(layout.requested_size(&"c"), Some(Size::weight(1)));
+}
+
+#[test]
+fn unstackable_panels_refuse_tabs() {
+    let layout = two().with_spec(&"left", PanelSpec::new().stackable(false));
+    assert!(!layout.can_move(&"left", &Target::Stack("right")));
+    assert!(!layout.can_move(&"right", &Target::Stack("left")));
+    assert!(layout.can_move(
+        &"right",
+        &Target::Edge {
+            of: "left",
+            side: Direction::Down
+        }
+    ));
+}
+
+#[test]
+fn group_options_change_on_a_loaded_tree_and_saves_map_keys() {
+    let mut layout = PanelLayout::new(row([panel("a"), column([panel("b"), panel("c")])]));
+    layout
+        .update_group(&"b", |group| group.set_stack_below(Some(10)))
+        .expect("update");
+    assert_eq!(
+        layout.update_group(&"b", |group| group.set_stack_below(Some(10))),
+        Err(PanelRefusal::Unchanged)
+    );
+    let Node::Group(root) = layout.root() else {
+        panic!("a row");
+    };
+    let Node::Group(inner) = root.members()[1].node() else {
+        panic!("a column");
+    };
+    assert_eq!(inner.stack_below(), Some(10));
+    assert!(layout.update_groups(|group| group.set_grow_focused(Some(2))));
+    let save = layout.save().map_keys(str::to_uppercase);
+    assert_eq!(save.snapshot.focus.as_deref(), Some("A"));
+    let mut keys = Vec::new();
+    tree::keys(&save.snapshot.root, &mut keys);
+    assert_eq!(keys, ["A", "B", "C"]);
+    assert!(layout.is_default_size(&"a"));
+    layout.set_size(&"a", Size::cells(5)).expect("size");
+    assert!(!layout.is_default_size(&"a"));
+}
+
+#[test]
+fn remembering_groups_keep_their_last_focused_member() {
+    let mut layout = PanelLayout::new(row([
+        column([panel("s1"), panel("s2"), panel("s3")]).remember_focus(),
+        panel("main"),
+    ]))
+    .with_options(gap());
+    let area = Rect::new(0, 0, 40, 20);
+    let shapes = |layout: &PanelLayout<&'static str>| {
+        layout
+            .arrange(area)
+            .panels
+            .iter()
+            .map(|panel| panel.shape)
+            .collect::<Vec<_>>()
+    };
+    layout.set_mode(PanelMode::Accordion { hide: false });
+    // A new layout focuses its first panel, which the group remembers.
+    layout.focus(&"main").expect("focus");
+    assert_eq!(
+        shapes(&layout),
+        [
+            PanelShape::Normal,
+            PanelShape::Row,
+            PanelShape::Row,
+            PanelShape::Normal
+        ]
+    );
+    layout.focus(&"s2").expect("focus");
+    layout.focus(&"main").expect("focus");
+    assert_eq!(
+        shapes(&layout),
+        [
+            PanelShape::Row,
+            PanelShape::Normal,
+            PanelShape::Row,
+            PanelShape::Normal
+        ]
+    );
+    // grow_focused keeps growing the remembered member too.
+    let mut layout = PanelLayout::new(row([
+        column([panel("s1"), panel("s2")])
+            .grow_focused(3)
+            .remember_focus(),
+        panel("main"),
+    ]))
+    .with_options(gap());
+    layout.focus(&"s2").expect("focus");
+    layout.focus(&"main").expect("focus");
+    let arrangement = layout.arrange(Rect::new(0, 0, 40, 21));
+    assert_eq!(arrangement.panel(&"s2").expect("s2").rect.height, 15);
+}
+
+#[test]
+fn zoom_reports_mode_changes_and_leaves_on_double_click_or_minimize() {
+    let mut layout = two();
+    layout.focus(&"right").expect("focus");
+    layout.set_mode(PanelMode::Zoom);
+    assert!(
+        layout
+            .drain_events()
+            .contains(&PanelEvent::ModeChanged(PanelMode::Zoom))
+    );
+    layout.set_minimized(&"right", true).expect("minimize");
+    assert_eq!(layout.mode(), PanelMode::Normal);
+    assert!(
+        layout
+            .drain_events()
+            .contains(&PanelEvent::ModeChanged(PanelMode::Normal))
+    );
+    layout.set_minimized(&"right", false).expect("restore");
+    layout.set_mode(PanelMode::Zoom);
+    let harness = Harness::new(layout, 50, 6);
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 30, 0);
+    harness.mouse(MouseEventKind::Up(MouseButton::Left), 30, 0);
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 30, 0);
+    assert_eq!(harness.layout.borrow().mode(), PanelMode::Normal);
+    assert_eq!(harness.layout.borrow().maximized(), None);
+}
+
+#[test]
+fn dividers_beside_a_bare_panel_cover_the_bordered_ones_border() {
+    let options = PanelLayoutOptions {
+        side_by_side_overlay: Some((0, 1)),
+        ..PanelLayoutOptions::default()
+    };
+    let area = Rect::new(0, 0, 100, 20);
+    for side in [Direction::Left, Direction::Right] {
+        let mut layout = PanelLayout::new(row([
+            panel("chat").fill(),
+            panel("side").size(Size::cells(30)),
+        ]))
+        .with_options(options)
+        .with_spec(&"chat", PanelSpec::new().bare(true));
+        layout
+            .move_panel(&"side", &Target::Edge { of: "chat", side })
+            .expect("dock");
+        let arrangement = layout.arrange(area);
+        let side_rect = arrangement.panel(&"side").expect("side").rect;
+        let border = if side == Direction::Left {
+            side_rect.right() - 1
+        } else {
+            side_rect.x
+        };
+        assert_eq!(
+            arrangement.dividers[0].rect,
+            Rect::new(border, 0, 1, 20),
+            "{side:?}"
+        );
+    }
+}
+
+#[test]
+fn members_holding_groups_are_sized_by_a_key_inside() {
+    let mut layout = PanelLayout::new(row([
+        panel("doc").fill(),
+        column([panel("guide"), panel("threads")]).size(Size::cells(30)),
+    ]));
+    assert_eq!(layout.requested_size_at(&"guide", 1), Some(Size::cells(30)));
+    assert_eq!(
+        layout.requested_size_at(&"guide", 2),
+        None,
+        "the root is no member"
+    );
+    layout
+        .set_size_at(&"guide", 1, Size::cells(40))
+        .expect("size the column");
+    assert_eq!(
+        layout.requested_size_at(&"threads", 1),
+        Some(Size::cells(40))
+    );
+    assert!(!layout.is_default_size_at(&"guide", 1));
+    assert!(layout.is_default_size(&"guide"));
+    layout.reset_size_at(&"guide", 1).expect("reset the column");
+    assert_eq!(layout.requested_size_at(&"guide", 1), Some(Size::cells(30)));
+    assert_eq!(
+        layout.reset_size_at(&"guide", 1),
+        Err(PanelRefusal::Unchanged)
+    );
+}
+
+#[test]
+fn resetting_a_weight_after_a_drag_keeps_its_default_part() {
+    let mut layout =
+        PanelLayout::new(row([panel("a"), panel("b"), panel("c")])).with_options(gap());
+    let area = Rect::new(0, 0, 32, 5);
+    layout.arrange_in(area);
+    layout.resize_divider(0, 4).expect("drag");
+    let widths = |layout: &mut PanelLayout<&'static str>| {
+        layout
+            .arrange_in(area)
+            .panels
+            .iter()
+            .map(|panel| panel.rect.width)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(widths(&mut layout), [14, 6, 10]);
+    layout.reset_size(&"a").expect("reset");
+    // A third of the room again, the others keeping their proportion.
+    assert_eq!(widths(&mut layout)[0], 10);
+}
+
+#[test]
+fn right_titles_can_come_first_and_titles_keep_their_own_cells() {
+    let mut harness = Harness::new(PanelLayout::new(panel("a")), 30, 4);
+    harness.content = |_| {
+        PanelContent::new("a rather long title here", TextBlock::new(""))
+            .right_title("42%")
+            .right_title_first()
+            .min_title_width(4)
+    };
+    let (rows, _) = harness.render();
+    assert!(rows[0].contains("42%"), "{}", rows[0]);
+    assert!(rows[0].contains("a ra"), "{}", rows[0]);
+    harness.content =
+        |_| PanelContent::new("a rather long title here", TextBlock::new("")).right_title("42%");
+    let (rows, _) = harness.render();
+    assert!(!rows[0].contains("42%"), "{}", rows[0]);
 }

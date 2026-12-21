@@ -289,8 +289,8 @@ controls and saved layouts.
   `fill()` names the member that takes leftover room, `keep_one_expanded()`
   keeps a group from minimizing everything. `PanelSpec` sets each panel's
   limits (minimum and maximum width and height) and what it allows (closable,
-  minimizable, maximizable, movable, and whether closing hides it or only
-  reports `CloseRequested`).
+  minimizable, maximizable, movable, `stackable` behind tabs, `bare` without
+  pane chrome, and whether closing hides it or only reports `CloseRequested`).
 * **Window state.** Minimized panels collapse along their group's axis (a
   strip side by side, a title row stacked); the maximized panel is laid out
   alone; closed panels are hidden where they are and `reopen` brings them back
@@ -310,7 +310,10 @@ controls and saved layouts.
   `focus_only_below_height` (rows) show one panel alone: the
   `PanelSpec::primary(true)` one, else the focused one; with
   `bare_when_alone` it is drawn without border or title
-  (`Arrangement::bare`).
+  (`Arrangement::bare`). A group's size follows its members' `max_width` /
+  `max_height` when every member has one. `set_kept_shown(k, false)` lets
+  `auto_hide_below` hide a panel the application revealed itself, without
+  closing it.
 * **Relocation.** `PanelLayout::relocate_below(k, cols, target)` (or
   `set_relocation(k, Some(Relocation::new(cols, target).size(size)))`) shows a
   panel at a `Target` while the area is narrower than `cols`, for example a
@@ -323,21 +326,32 @@ controls and saved layouts.
   by `save()`); resizing while relocated, `set_size` and `reset_size` act on
   that size, and other members' sizes go back to the user's tree. Moving a
   relocated panel wins over its rule until the area is next wide enough.
+  `Relocation::when_cramped(target)` (or `.cramped(true)` on a width rule)
+  relocates the panel exactly when the layout, with it where the user put it,
+  no longer fits its panels' minimum widths.
 * **Modes and focus sizing.** `set_mode(PanelMode::Accordion { hide })`
   minimizes (or hides) every other member of the focused panel's group,
   following focus; `PanelMode::Zoom` shows the focused panel maximized;
   `PanelMode::Normal` turns modes off. Modes are transient: they never change
   the minimized or maximized panels and are not saved. In the component,
-  clicking a panel the accordion collapsed focuses it, and restoring a zoomed
-  panel (its control, `esc`, `ctrl+w z`) leaves the mode. A group's
+  clicking a panel the accordion collapsed focuses it (on release, so its
+  title can still be dragged), and restoring a zoomed panel (its control, a
+  title double click, `esc`, `ctrl+w z`) or minimizing it leaves the mode.
+  Every mode change is reported as `PanelEvent::ModeChanged`. A group's
   `grow_focused(weight)` gives the member holding focus that weight until
   the user resizes a divider of the group; `reset_size` or `reset` brings it
-  back.
+  back. A group marked `remember_focus()` keeps its last-focused member while
+  focus is elsewhere: `grow_focused` keeps growing it, and the accordion keeps
+  it expanded (when any group remembers focus, only such groups act in
+  accordion mode).
 * **Moves.** `move_panel(k, target)` swaps panels (`Target::Swap`), docks one
   beside another (`Target::Edge`, joining its group or splitting its place),
   stacks it behind tabs (`Target::Stack`) or docks it along a side of the whole
   layout (`Target::Root`). Empty groups disappear and one-member groups merge
-  into their parent, keeping proportions.
+  into their parent, keeping proportions. A panel docked along the axis it
+  was sized along keeps its cells or share (a 36-column sidebar docked on the
+  other side of the document stays 36 columns). Closed and absent panels move
+  and resize too, staying hidden.
 * **Commands and keys.** `PanelCommand` (focus or move in a direction, next
   and previous panel, grow, shrink, reset size or layout, maximize, minimize,
   close, next and previous tab) runs on the focused panel through
@@ -352,7 +366,18 @@ controls and saved layouts.
   the adaptive rules' user state (relocated panels' sizes, panels shown despite
   `auto_hide_below`, suspended relocations); a saved `PanelSnapshot` loads as a
   `PanelSave`. `reset()` and `reset_size(k)` restore
-  the defaults; `set_size(k, size)` sets a size the application decides.
+  the defaults (a default weight in the group's current units, so it keeps
+  its part of the room after a drag); `set_size(k, size)` sets a size the
+  application decides, and `requested_size(k)` / `is_default_size(k)` read
+  it. The `_at(k, level)` forms (`set_size_at`, `reset_size_at`,
+  `requested_size_at`, `is_default_size_at`) act on the member `level` groups
+  above `k`'s own, such as the column holding a panel. On a loaded tree,
+  `update_group(k, |group| group.set_stack_below(Some(80)))` changes the
+  group holding `k` and `update_groups` every group (`Group` has setters for
+  its axis, `stack_below`, `grow_focused`, `user_sized`, `keep_one_expanded`
+  and `remember_focus`, and `members_mut`); `Node::for_each_group_mut` does
+  the same on a saved tree, and `PanelSave::map_keys` /
+  `PanelSnapshot::map_keys` rename keys (saved indices to names).
 * **Component.** `PanelLayoutComponent::new(id, &layout)` draws the layout as
   bordered panes. Each panel's `PanelContent` gives its title (or tab label),
   right title, footer, own title actions (reported as `PanelEvent::Action`) and
@@ -368,7 +393,26 @@ controls and saved layouts.
   the focused panel's body. `PanelFeatures` turns any of this off
   (`PanelFeatures::layout_only()` keeps only drawing), `can_drop` limits where
   panels may go, and `PanelChrome` (or a `ComponentTheme`) styles it, border glyphs
-  (`borders`) and the text between tabs (`tab_separator`) included.
+  (`borders`) and the text between tabs (`tab_separator`) included. A title
+  padded with spaces is not padded again as a tab. Per panel,
+  `PanelContent::min_title_width` overrides the title cells controls leave,
+  and `right_title_first` cuts the title rather than drop the right title.
+* **Bodies the application paints.** An application that paints panel bodies
+  itself gives panels `PanelContent::painted_by_app(title)` (or `bare` with an
+  empty body) and draws at an area of the terminal: `paint_at(cx, area)`
+  paints the chrome (borders, titles, controls, dividers) and returns a
+  `PanelFrame` with the arrangement in terminal cells and each panel's body
+  (`frame.body(&k)`: inside its border, its whole place when bare or alone
+  and bare, none while minimized); paint bodies there, then
+  `paint_overlays_at(cx, area)` for the hovered or dragged divider and the
+  drop preview. `frame_at(area)` gives the same frame without painting.
+  `event_at(&event, area)` routes an event at that area and returns a
+  `PanelRouted`: the outcome, `hit` (`PanelHit::Chrome` for title rows,
+  borders, controls, dividers, gestures in progress and keymap keys, or
+  `PanelHit::Body(k)` for the panel whose body it belongs to; `is_chrome()`,
+  `body()`), and `chrome_changed` when hover or the layout changed what the
+  chrome shows. `PanelLayout::chrome_version()` and `gesture_active()` say the
+  same outside an event.
 
 ```rust
 use std::cell::RefCell;
@@ -386,6 +430,27 @@ let layout = RefCell::new(
 );
 let component = PanelLayoutComponent::new("workspace", &layout)
     .contents(|key| PanelContent::new(*key, TextBlock::new(format!("{key} body"))));
+```
+
+An application painting bodies itself:
+
+```rust,ignore
+let component = PanelLayoutComponent::new("workspace", &layout)
+    .contents(|key| PanelContent::painted_by_app(*key));
+// Paint: chrome, the bodies, then what the layout highlights over them.
+let frame = component.paint_at(cx, area);
+for (key, body) in &frame.bodies {
+    paint_body(cx, *key, *body);
+}
+component.paint_overlays_at(cx, area);
+// Route: the chrome's events stop here, the rest go to the body under them.
+let routed = component.event_at(&event, area);
+if let Some(key) = routed.body() {
+    handle_body_event(*key, &event);
+}
+if routed.chrome_changed {
+    request_redraw();
+}
 ```
 
 ## Panel chrome

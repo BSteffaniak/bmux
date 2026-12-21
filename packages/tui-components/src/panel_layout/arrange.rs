@@ -134,6 +134,31 @@ impl<K: PartialEq> Arrangement<K> {
 }
 
 impl<K> Arrangement<K> {
+    /// The same arrangement moved by `dx` columns and `dy` rows (for example from a
+    /// component's own coordinates to the terminal's).
+    #[must_use]
+    pub fn offset(mut self, dx: u16, dy: u16) -> Self {
+        let shift = |rect: &mut Rect| {
+            *rect = Rect::new(
+                rect.x.saturating_add(dx),
+                rect.y.saturating_add(dy),
+                rect.width,
+                rect.height,
+            );
+        };
+        shift(&mut self.area);
+        self.panels
+            .iter_mut()
+            .for_each(|panel| shift(&mut panel.rect));
+        self.groups
+            .iter_mut()
+            .for_each(|group| shift(&mut group.rect));
+        self.dividers
+            .iter_mut()
+            .for_each(|divider| shift(&mut divider.rect));
+        self
+    }
+
     const fn empty(area: Rect) -> Self {
         Self {
             area,
@@ -155,56 +180,56 @@ impl<K> Arrangement<K> {
 #[allow(clippy::too_many_lines)]
 pub(super) fn arrange<K: Ord + Clone>(layout: &PanelLayout<K>, area: Rect) -> Arrangement<K> {
     let mut arrangement = Arrangement::empty(area);
-    let effective = layout.effective_tree(area.width);
+    let effective = layout.effective_tree(area);
     if let Some((_, relocated)) = &effective {
         arrangement.relocated = relocated.iter().cloned().collect();
     }
     let root = effective.as_ref().map_or(&layout.root, |(tree, _)| tree);
     let mut order = Vec::new();
     tree::keys(root, &mut order);
-    let mut shown: BTreeSet<K> = order
+    let (mut shown, pushed_by_rules) = shown_by_rules(layout, &order, area);
+    let mut pushed = pushed_by_rules;
+    let focus = layout.focus.clone().filter(|key| shown.contains(key));
+    let recent: Vec<K> = layout
+        .recent_focus
         .iter()
-        .filter(|key| layout.is_open(key))
+        .filter(|key| shown.contains(*key))
         .cloned()
         .collect();
-    let mut pushed = BTreeSet::new();
-    for key in &order {
-        let spec = layout.spec(key);
-        if shown.contains(key)
-            && (spec.hide_below.is_some_and(|width| area.width < width)
-                || spec
-                    .hide_below_height
-                    .is_some_and(|height| area.height < height)
-                || (spec.auto_hide_below.is_some_and(|width| area.width < width)
-                    && !layout.kept_shown.contains(key)))
-        {
-            shown.remove(key);
-            pushed.insert(key.clone());
-        }
-    }
-    let focus = layout.focus.clone().filter(|key| shown.contains(key));
     let mut minimized: BTreeSet<K> = order
         .iter()
         .filter(|key| layout.is_minimized(key))
         .cloned()
         .collect();
-    if let (PanelMode::Accordion { hide }, Some(focus)) = (layout.mode, &focus)
-        && let Some(location) = tree::locate(root, focus)
-        && let Some((own, parent)) = location.path.split_last()
-        && let Some(Node::Group(group)) = tree::node_at(root, parent)
-    {
-        minimized.remove(focus);
-        for (index, member) in group.members.iter().enumerate() {
-            if index == *own {
+    if let PanelMode::Accordion { hide } = layout.mode {
+        // Groups that remember focus keep their last-focused member expanded; without any,
+        // the focused panel's group does.
+        let mut accordions = Vec::new();
+        remembering_groups(root, &mut Vec::new(), &recent, &mut accordions);
+        if accordions.is_empty()
+            && let Some(focus) = &focus
+            && let Some(location) = tree::locate(root, focus)
+            && let Some((own, parent)) = location.path.split_last()
+        {
+            accordions.push((parent.to_vec(), *own, focus.clone()));
+        }
+        for (path, own, kept) in accordions {
+            let Some(Node::Group(group)) = tree::node_at(root, &path) else {
                 continue;
-            }
-            let mut keys = Vec::new();
-            tree::keys(&member.node, &mut keys);
-            for key in keys {
-                if hide {
-                    shown.remove(&key);
-                } else if layout.spec(&key).minimizable {
-                    minimized.insert(key);
+            };
+            minimized.remove(&kept);
+            for (index, member) in group.members.iter().enumerate() {
+                if index == own {
+                    continue;
+                }
+                let mut keys = Vec::new();
+                tree::keys(&member.node, &mut keys);
+                for key in keys {
+                    if hide {
+                        shown.remove(&key);
+                    } else if layout.spec(&key).minimizable {
+                        minimized.insert(key);
+                    }
                 }
             }
         }
@@ -213,6 +238,7 @@ pub(super) fn arrange<K: Ord + Clone>(layout: &PanelLayout<K>, area: Rect) -> Ar
         layout,
         minimized,
         focus: focus.clone(),
+        recent,
     };
     let alone = layout
         .options
@@ -282,6 +308,92 @@ pub(super) fn arrange<K: Ord + Clone>(layout: &PanelLayout<K>, area: Rect) -> Ar
     arrangement
 }
 
+/// Open panels of `order` the width and height rules leave shown in `area`, and those they
+/// push out.
+fn shown_by_rules<K: Ord + Clone>(
+    layout: &PanelLayout<K>,
+    order: &[K],
+    area: Rect,
+) -> (BTreeSet<K>, BTreeSet<K>) {
+    let mut shown = BTreeSet::new();
+    let mut pushed = BTreeSet::new();
+    for key in order.iter().filter(|key| layout.is_open(key)) {
+        let spec = layout.spec(key);
+        if spec.hide_below.is_some_and(|width| area.width < width)
+            || spec
+                .hide_below_height
+                .is_some_and(|height| area.height < height)
+            || (spec.auto_hide_below.is_some_and(|width| area.width < width)
+                && !layout.kept_shown.contains(key))
+        {
+            pushed.insert(key.clone());
+        } else {
+            shown.insert(key.clone());
+        }
+    }
+    (shown, pushed)
+}
+
+/// Fewest columns `root` takes in `area` with the panels the width rules leave shown (for
+/// [`super::Relocation::cramped`]).
+pub(super) fn min_width<K: Ord + Clone>(
+    layout: &PanelLayout<K>,
+    root: &Node<K>,
+    area: Rect,
+) -> u16 {
+    let mut order = Vec::new();
+    tree::keys(root, &mut order);
+    let (shown, _) = shown_by_rules(layout, &order, area);
+    let arranger = Arranger {
+        layout,
+        minimized: order
+            .iter()
+            .filter(|key| layout.is_minimized(key))
+            .cloned()
+            .collect(),
+        focus: None,
+        recent: Vec::new(),
+    };
+    arranger.min_size(root, &shown, area.width).0
+}
+
+/// Every group under `node` that remembers focus with a shown panel focused in it: its path,
+/// the member holding the panel focused last, and that panel.
+fn remembering_groups<K: Ord + Clone>(
+    node: &Node<K>,
+    path: &mut Path,
+    recent: &[K],
+    out: &mut Vec<(Path, usize, K)>,
+) {
+    let Node::Group(group) = node else {
+        return;
+    };
+    if group.remember_focus
+        && let Some((own, key)) = remembered(group, recent)
+    {
+        out.push((path.clone(), own, key));
+    }
+    for (index, member) in group.members.iter().enumerate() {
+        path.push(index);
+        remembering_groups(&member.node, path, recent, out);
+        path.pop();
+    }
+}
+
+/// The member of `group` holding the panel focused most recently among `recent`, and that panel.
+fn remembered<K: PartialEq + Clone>(
+    group: &super::tree::Group<K>,
+    recent: &[K],
+) -> Option<(usize, K)> {
+    recent.iter().find_map(|key| {
+        group
+            .members
+            .iter()
+            .position(|member| tree::locate_in(&member.node, key, &mut Vec::new()))
+            .map(|own| (own, key.clone()))
+    })
+}
+
 /// Place `key` alone over the whole area, shown as `shape` (with its stack's tabs).
 fn place_alone<K: Ord + Clone>(
     root: &Node<K>,
@@ -326,6 +438,8 @@ struct Arranger<'a, K> {
     minimized: BTreeSet<K>,
     /// The focused panel, while it is shown.
     focus: Option<K>,
+    /// Shown panels focused, most recent first.
+    recent: Vec<K>,
 }
 
 /// One member's sizing inputs.
@@ -473,8 +587,16 @@ impl<K: Ord + Clone> Arranger<'_, K> {
         }
     }
 
-    /// Most cells `node` takes along `axis`, if limited.
-    fn max_along(&self, node: &Node<K>, axis: PanelGroupAxis, shown: &BTreeSet<K>) -> Option<u16> {
+    /// Most cells `node` takes along `axis` at about `width` columns, if limited. A group is
+    /// limited when every shown member is: along its own axis by their limits added up (with
+    /// collapsed members' cells and gaps), across it by the largest limit.
+    fn max_along(
+        &self,
+        node: &Node<K>,
+        axis: PanelGroupAxis,
+        shown: &BTreeSet<K>,
+        width: u16,
+    ) -> Option<u16> {
         let of = |key: &K| {
             let spec = self.layout.spec(key);
             match axis {
@@ -485,7 +607,43 @@ impl<K: Ord + Clone> Arranger<'_, K> {
         match node {
             Node::Panel(key) => of(key),
             Node::Stack(stack) => Self::shown_tab(stack, shown).and_then(of),
-            Node::Group(_) => None,
+            Node::Group(group) => {
+                let (own_axis, _) = Self::axis(group, width);
+                let flags = self.member_collapses(group, shown);
+                if flags.is_empty() {
+                    return None;
+                }
+                let mut limit: u16 = 0;
+                for (count, (index, collapses)) in flags.iter().enumerate() {
+                    let member = &group.members[*index].node;
+                    if own_axis == axis {
+                        let cells = if *collapses {
+                            self.collapsed_cells(axis)
+                        } else {
+                            self.max_along(member, axis, shown, width)?
+                        };
+                        limit = limit.saturating_add(cells);
+                        if count > 0 {
+                            limit = limit.saturating_add(self.gap());
+                        }
+                    } else if !*collapses {
+                        limit = limit.max(self.max_along(member, axis, shown, width)?);
+                    }
+                }
+                (limit > 0).then_some(limit)
+            }
+        }
+    }
+
+    /// Whether `node` is drawn without pane chrome ([`super::PanelSpec::bare`]): a bare panel,
+    /// or a stack showing one. Groups count as bordered.
+    fn bare(&self, node: &Node<K>, shown: &BTreeSet<K>) -> bool {
+        match node {
+            Node::Panel(key) => self.layout.spec(key).bare,
+            Node::Stack(stack) => {
+                Self::shown_tab(stack, shown).is_some_and(|key| self.layout.spec(key).bare)
+            }
+            Node::Group(_) => false,
         }
     }
 
@@ -547,6 +705,19 @@ impl<K: Ord + Clone> Arranger<'_, K> {
         shown: &BTreeSet<K>,
     ) -> Vec<Alloc> {
         let collapsed_cells = self.collapsed_cells(axis);
+        // The member that grows: the one holding focus, or for a group remembering focus the
+        // one holding the panel focused last.
+        let holder = if group.remember_focus {
+            remembered(group, &self.recent)
+        } else {
+            self.focus.as_ref().and_then(|focus| {
+                group
+                    .members
+                    .iter()
+                    .position(|member| tree::locate_in(&member.node, focus, &mut Vec::new()))
+                    .map(|own| (own, focus.clone()))
+            })
+        };
         flags
             .iter()
             .map(|(index, collapses)| {
@@ -554,10 +725,9 @@ impl<K: Ord + Clone> Arranger<'_, K> {
                 let grown = group
                     .grow_focused
                     .filter(|_| !group.user_sized)
-                    .filter(|_| {
-                        self.focus.as_ref().is_some_and(|focus| {
-                            tree::locate_in(&member.node, focus, &mut Vec::new())
-                        })
+                    .filter(|_| match &holder {
+                        Some((own, _)) => own == index,
+                        None => false,
                     });
                 let size = match grown {
                     Some(weight) => Size::Weight(weight),
@@ -572,7 +742,7 @@ impl<K: Ord + Clone> Arranger<'_, K> {
                 Alloc {
                     size,
                     min: if forced.is_some() { 0 } else { min },
-                    max: self.max_along(&member.node, axis, shown),
+                    max: self.max_along(&member.node, axis, shown, width),
                     collapsed: (forced.is_none() && *collapses).then_some(collapsed_cells),
                     fill: member.fill,
                 }
@@ -659,10 +829,12 @@ impl<K: Ord + Clone> Arranger<'_, K> {
                 let resizable = forced.is_none()
                     && allocs[slot].collapsed.is_none()
                     && allocs[slot + 1].collapsed.is_none();
+                let next = &group.members[flags[slot + 1].0].node;
+                let bare = (self.bare(&member.node, shown), self.bare(next, shown));
                 out.dividers.push(PlacedDivider {
                     group: group_index,
                     before: slot,
-                    rect: self.divider_rect(axis, cursor, start, end, rect),
+                    rect: self.divider_rect(axis, cursor, start, end, rect, bare),
                     axis,
                     resizable,
                 });
@@ -672,7 +844,10 @@ impl<K: Ord + Clone> Arranger<'_, K> {
     }
 
     /// The handle of a divider whose earlier member ends at `boundary` (exclusive), within
-    /// `[start, end)` along the axis.
+    /// `[start, end)` along the axis. `bare` says which neighbours have no border: an overlay
+    /// divider beside one covers the other's border (side by side), or the upper one's bottom
+    /// border (stacked, when the upper one is bordered), never a bare panel's content.
+    #[allow(clippy::too_many_arguments)]
     fn divider_rect(
         &self,
         axis: PanelGroupAxis,
@@ -680,8 +855,9 @@ impl<K: Ord + Clone> Arranger<'_, K> {
         start: u16,
         end: u16,
         rect: Rect,
+        bare: (bool, bool),
     ) -> Rect {
-        let mode = match (self.layout.options.divider_mode, axis) {
+        let configured = match (self.layout.options.divider_mode, axis) {
             (PanelDividerMode::Overlay { .. }, PanelGroupAxis::Horizontal) => self
                 .layout
                 .options
@@ -690,6 +866,19 @@ impl<K: Ord + Clone> Arranger<'_, K> {
                     PanelDividerMode::Overlay { before, after }
                 }),
             (mode, _) => mode,
+        };
+        let mode = match (configured, axis, bare) {
+            (PanelDividerMode::Overlay { .. }, PanelGroupAxis::Horizontal, (true, false)) => {
+                PanelDividerMode::Overlay {
+                    before: 0,
+                    after: 1,
+                }
+            }
+            (PanelDividerMode::Overlay { .. }, _, (false, true)) => PanelDividerMode::Overlay {
+                before: 1,
+                after: 0,
+            },
+            (mode, _, _) => mode,
         };
         let (offset, length) = match mode {
             PanelDividerMode::Gap => (boundary, 1),

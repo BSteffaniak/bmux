@@ -61,6 +61,14 @@ pub struct PanelSpec {
     pub priority: Option<u8>,
     /// How the panel shows while width rules push it out.
     pub fallback: Fallback,
+    /// Whether the panel can share a place with other panels behind tabs (be stacked onto
+    /// another panel, or have another stacked onto it).
+    pub stackable: bool,
+    /// Whether the panel is drawn without pane chrome (border, title row, controls), like
+    /// [`super::PanelContent::bare`]. The layout knows it too, so a divider beside it covers
+    /// the bordered neighbour's border instead of the bare panel's content, and
+    /// [`super::PanelFrame`] gives it its whole place as body.
+    pub bare: bool,
 }
 
 impl Default for PanelSpec {
@@ -81,6 +89,8 @@ impl Default for PanelSpec {
             primary: false,
             priority: None,
             fallback: Fallback::Hide,
+            stackable: true,
+            bare: false,
         }
     }
 }
@@ -208,6 +218,20 @@ impl PanelSpec {
         self.fallback = fallback;
         self
     }
+
+    /// Set whether the panel can share a place behind tabs (see [`Self::stackable`]).
+    #[must_use]
+    pub const fn stackable(mut self, stackable: bool) -> Self {
+        self.stackable = stackable;
+        self
+    }
+
+    /// Set whether the panel is drawn without pane chrome (see [`Self::bare`]).
+    #[must_use]
+    pub const fn bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
+        self
+    }
 }
 
 /// Why a layout operation did nothing.
@@ -283,6 +307,9 @@ pub enum PanelEvent<K> {
     Rebuilt,
     /// One of the panel's own title-row actions was clicked (its id).
     Action(K, String),
+    /// The transient mode changed ([`super::PanelLayout::set_mode`], or the component leaving
+    /// [`PanelMode::Zoom`]): the new mode.
+    ModeChanged(PanelMode),
 }
 
 impl<K> PanelEvent<K> {
@@ -291,7 +318,7 @@ impl<K> PanelEvent<K> {
     pub const fn changes_layout(&self) -> bool {
         !matches!(
             self,
-            Self::Focused(_) | Self::CloseRequested(_) | Self::Action(..)
+            Self::Focused(_) | Self::CloseRequested(_) | Self::Action(..) | Self::ModeChanged(_)
         )
     }
 }
@@ -327,7 +354,8 @@ pub enum Target<K> {
     Root(Direction),
 }
 
-/// Where a panel sits while the layout is narrow ([`super::PanelLayout::relocate_below`]).
+/// Where a panel sits while the layout is narrow ([`super::PanelLayout::relocate_below`]), or
+/// while the layout no longer fits at its minimum width ([`Relocation::when_cramped`]).
 ///
 /// The rule is keyed by panels, so it keeps working after the user rearranges the layout.
 /// The user's own arrangement stays what is saved: the relocation is applied only when the
@@ -336,6 +364,10 @@ pub enum Target<K> {
 pub struct Relocation<K> {
     /// Applies while the layout is narrower than this many columns.
     pub below: u16,
+    /// Applies too while the layout, with the panel where the user put it, is narrower than
+    /// its panels' minimum widths add up to ([`PanelSpec::min_width`]): the rule moves the
+    /// panel exactly when it no longer fits beside the rest.
+    pub cramped: bool,
     /// Where the panel sits meanwhile. [`Target::Swap`] is not a place and is ignored.
     pub target: Target<K>,
     /// Its size there until the user resizes it there (half the place it docks beside when
@@ -350,8 +382,28 @@ impl<K> Relocation<K> {
         Self {
             below,
             target,
+            cramped: false,
             size: None,
         }
+    }
+
+    /// Sit at `target` while the layout, with the panel where the user put it, does not fit
+    /// at its panels' minimum widths (see [`Self::cramped`]).
+    #[must_use]
+    pub const fn when_cramped(target: Target<K>) -> Self {
+        Self {
+            below: 0,
+            target,
+            cramped: true,
+            size: None,
+        }
+    }
+
+    /// Also apply while the layout does not fit at its minimum widths (see [`Self::cramped`]).
+    #[must_use]
+    pub const fn cramped(mut self, cramped: bool) -> Self {
+        self.cramped = cramped;
+        self
     }
 
     /// Set its size at the target until the user resizes it there.
@@ -371,7 +423,9 @@ pub enum PanelMode {
     #[default]
     Normal,
     /// Only the focused panel's member of its group is expanded: every other member of that
-    /// group is minimized (hidden with `hide`), following focus.
+    /// group is minimized (hidden with `hide`), following focus. When groups of the tree
+    /// [remember focus](super::Member::remember_focus), only those groups act, each keeping its
+    /// last-focused member expanded even while focus is elsewhere.
     Accordion {
         /// Hide the other members instead of minimizing them.
         hide: bool,

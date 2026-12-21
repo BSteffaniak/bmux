@@ -3,22 +3,30 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bmux_tui::geometry::Rect;
+
 use super::PanelLayout;
+use super::arrange::min_width;
 use super::layout::{place_node, set_size, share_of, size_in, take};
 use super::spec::Target;
 use super::tree::{self, Node, Path, Size, locate, member_at, node_at, node_at_mut, normalize};
 
 impl<K: Ord + Clone> PanelLayout<K> {
-    /// The tree to arrange at `width` columns, when relocation rules apply there: the user's
-    /// tree with each relocated panel moved to its rule's target, and the panels moved.
-    pub(super) fn effective_tree(&self, width: u16) -> Option<(Node<K>, BTreeSet<K>)> {
+    /// The tree to arrange in `area`, when relocation rules apply there: the user's tree with
+    /// each relocated panel moved to its rule's target, and the panels moved.
+    pub(super) fn effective_tree(&self, area: Rect) -> Option<(Node<K>, BTreeSet<K>)> {
         let mut effective: Option<Node<K>> = None;
         let mut moved = BTreeSet::new();
         for (key, relocation) in &self.relocations {
-            if width >= relocation.below || self.suspended.contains(key) || !self.is_open(key) {
+            if self.suspended.contains(key) || !self.is_open(key) {
                 continue;
             }
             let base = effective.as_ref().unwrap_or(&self.root);
+            let narrow = area.width < relocation.below;
+            let cramped = relocation.cramped && min_width(self, base, area) > area.width;
+            if !(narrow || cramped) {
+                continue;
+            }
             let anchor_ok = match &relocation.target {
                 Target::Edge { of, .. } | Target::Stack(of) => {
                     of != key && locate(base, of).is_some()
@@ -56,7 +64,7 @@ impl<K: Ord + Clone> PanelLayout<K> {
     pub(super) fn is_relocated(&self, key: &K) -> bool {
         self.relocations.contains_key(key)
             && self.last_area.is_some_and(|area| {
-                self.effective_tree(area.width)
+                self.effective_tree(area)
                     .is_some_and(|(_, moved)| moved.contains(key))
             })
     }

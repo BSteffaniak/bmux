@@ -319,6 +319,8 @@ pub struct PanelContent<'a> {
     title_content: Option<Element<'a>>,
     scrollbar: Option<(LayoutId, &'a dyn ScrollSource)>,
     bare: bool,
+    min_title: Option<u16>,
+    right_title_first: bool,
 }
 
 impl<'a> PanelContent<'a> {
@@ -335,6 +337,8 @@ impl<'a> PanelContent<'a> {
             title_content: None,
             scrollbar: None,
             bare: false,
+            min_title: None,
+            right_title_first: false,
         }
     }
 
@@ -386,6 +390,22 @@ impl<'a> PanelContent<'a> {
         self
     }
 
+    /// Keep the right title ahead of the title: when both do not fit, the title is cut (down
+    /// to its kept cells, [`Self::min_title_width`]) instead of the right title being dropped.
+    #[must_use]
+    pub const fn right_title_first(mut self) -> Self {
+        self.right_title_first = true;
+        self
+    }
+
+    /// Cells of this panel's title its window controls and actions leave it, instead of
+    /// [`PanelChrome::min_title_width`].
+    #[must_use]
+    pub const fn min_title_width(mut self, cells: u16) -> Self {
+        self.min_title = Some(cells);
+        self
+    }
+
     /// Text on the bottom border.
     #[must_use]
     pub fn footer(mut self, footer: impl Into<Line>) -> Self {
@@ -402,6 +422,116 @@ impl<'a> PanelContent<'a> {
     }
 }
 
+impl PanelContent<'static> {
+    /// A panel titled `title` whose body the application paints itself, into
+    /// [`PanelFrame::body`] (see [`PanelLayoutComponent::paint_at`]): its body paints nothing.
+    #[must_use]
+    pub fn painted_by_app(title: impl Into<Line>) -> Self {
+        Self::new(title, bmux_tui::composition::Column::new())
+    }
+}
+
+/// Where an event landed in a panel layout ([`PanelRouted::hit`], [`PanelFrame::hit`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PanelHit<K> {
+    /// The layout's chrome: a title row, border, window control, tab, title action, minimized
+    /// strip or divider, a pointer gesture of the layout in progress (a press on a title that
+    /// may become a drag, a panel or divider drag), or a key the keymap took.
+    Chrome,
+    /// The body of this panel: the pointer is inside it, or a key goes to it (the focused
+    /// panel).
+    Body(K),
+}
+
+/// What [`PanelLayoutComponent::event_at`] did with an event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelRouted<K> {
+    /// What the component returned (the body's own outcome for an event routed to it).
+    pub outcome: EventOutcome,
+    /// Where the event landed: `None` for a pointer over no panel or divider, a key with no
+    /// panel focused, or an event for every panel (a resize, a tick).
+    pub hit: Option<PanelHit<K>>,
+    /// Whether the chrome needs painting again: the layout changed, or its pointer state did
+    /// (hover over a panel, control or divider, a drag's preview).
+    pub chrome_changed: bool,
+}
+
+impl<K> PanelRouted<K> {
+    /// Whether the layout's chrome took the event ([`PanelHit::Chrome`]): the application
+    /// should not handle it as well.
+    #[must_use]
+    pub const fn is_chrome(&self) -> bool {
+        matches!(self.hit, Some(PanelHit::Chrome))
+    }
+
+    /// The panel whose body the event belongs to, if any.
+    #[must_use]
+    pub const fn body(&self) -> Option<&K> {
+        match &self.hit {
+            Some(PanelHit::Body(key)) => Some(key),
+            Some(PanelHit::Chrome) | None => None,
+        }
+    }
+}
+
+/// A panel layout placed at an area: its arrangement and every shown panel's body.
+///
+/// Rects are in the coordinates the area was given in (terminal cells for
+/// [`PanelLayoutComponent::event_at`]). For applications that paint panel bodies themselves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelFrame<K> {
+    /// The arrangement, moved to the area.
+    pub arrangement: Arrangement<K>,
+    /// Shown panels with room for a body, in arrangement order, and their body: inside the
+    /// border and title row, or the whole place of a bare panel (see [`PanelContent::bare`],
+    /// [`super::PanelSpec::bare`], [`Arrangement::bare`]). Minimized panels have none (unless
+    /// bare).
+    pub bodies: Vec<(K, Rect)>,
+    /// Whether dividers are drag handles ([`PanelFeatures::resize`]).
+    resize: bool,
+}
+
+impl<K: PartialEq + Clone> PanelFrame<K> {
+    /// The area the layout fills.
+    #[must_use]
+    pub const fn area(&self) -> Rect {
+        self.arrangement.area
+    }
+
+    /// Where `key`'s body is, if it is shown with room for one.
+    #[must_use]
+    pub fn body(&self, key: &K) -> Option<Rect> {
+        self.bodies
+            .iter()
+            .find(|(body, _)| body == key)
+            .map(|(_, rect)| *rect)
+    }
+
+    /// What is at `point`: a panel's body, the chrome (its title row, border, strip, or a
+    /// divider handle), or nothing.
+    #[must_use]
+    pub fn hit(&self, point: Point) -> Option<PanelHit<K>> {
+        if self.resize
+            && self
+                .arrangement
+                .dividers
+                .iter()
+                .any(|divider| divider.resizable && divider.rect.contains(point))
+        {
+            return Some(PanelHit::Chrome);
+        }
+        let placed = self
+            .arrangement
+            .panels
+            .iter()
+            .find(|placed| placed.rect.contains(point))?;
+        Some(match self.body(&placed.key) {
+            Some(body) if body.contains(point) => PanelHit::Body(placed.key.clone()),
+            _ => PanelHit::Chrome,
+        })
+    }
+}
+
 /// Pointer and key state of a component, kept in its [`PanelLayout`].
 #[derive(Debug, Clone)]
 pub(super) struct Interaction<K> {
@@ -414,10 +544,15 @@ pub(super) struct Interaction<K> {
     hovered_divider: Option<usize>,
     divider_drag: Option<(usize, Point)>,
     press: Option<(K, Point)>,
+    /// The press focuses its panel when released without a drag (a title an accordion
+    /// collapsed: focusing it at once would reflow the layout under the pointer).
+    press_focuses: bool,
     drag: Option<Drag<K>>,
     last_click: Option<(K, Instant)>,
     pending: Vec<KeyStroke>,
     refusal: Option<PanelRefusal>,
+    /// Where the last event landed.
+    hit: Option<PanelHit<K>>,
 }
 
 #[derive(Debug, Clone)]
@@ -437,10 +572,12 @@ impl<K> Default for Interaction<K> {
             hovered_divider: None,
             divider_drag: None,
             press: None,
+            press_focuses: false,
             drag: None,
             last_click: None,
             pending: Vec::new(),
             refusal: None,
+            hit: None,
         }
     }
 }
@@ -483,6 +620,22 @@ impl<K: Ord + Clone> PanelLayout<K> {
         !self.ui.pending.is_empty()
     }
 
+    /// Whether a pointer gesture of the component is in progress: a press on a title that may
+    /// become a drag, a panel drag or a divider drag. Its pointer events are the layout's.
+    #[must_use]
+    pub const fn gesture_active(&self) -> bool {
+        self.ui.drag.is_some() || self.ui.divider_drag.is_some() || self.ui.press.is_some()
+    }
+
+    /// Increases whenever anything the component draws changes: the layout
+    /// ([`Self::generation`]) or its pointer state (hover over a panel, control or divider, a
+    /// press, a drag and its preview). An application painting the chrome itself repaints it
+    /// when this changes.
+    #[must_use]
+    pub const fn chrome_version(&self) -> u64 {
+        self.generation().wrapping_add(self.ui.version)
+    }
+
     /// Stop any pointer gesture in progress (a drag, a divider drag).
     pub fn cancel_gesture(&mut self) {
         let ui = &mut self.ui;
@@ -490,6 +643,7 @@ impl<K: Ord + Clone> PanelLayout<K> {
             ui.drag = None;
             ui.divider_drag = None;
             ui.press = None;
+            ui.press_focuses = false;
             ui.version += 1;
         }
     }
@@ -623,11 +777,16 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
             .map(|(_, control)| *control);
         let shown = self.controls_shown(layout, &placed.key)
             && (self.features.minimize || self.features.maximize || self.features.close);
+        let min_title = self
+            .contents
+            .get(&placed.key)
+            .and_then(|content| content.min_title)
+            .unwrap_or(self.chrome.min_title_width);
         WindowControls::new(placed.shape)
             .glyphs(self.chrome.glyphs)
             .style(self.chrome.control)
             .hover_styles(self.chrome.control_hover, self.chrome.close_hover)
-            .min_title_width(self.chrome.min_title_width)
+            .min_title_width(min_title)
             .minimizable(self.features.minimize && spec.minimizable)
             .maximizable(self.features.maximize && spec.maximizable)
             .closable(self.features.close && spec.closable)
@@ -654,11 +813,17 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
             } else {
                 self.chrome.tab
             };
-            spans.push(Span::styled(" ", style));
-            for span in self.tab_label(tab).spans {
+            let label = self.tab_label(tab);
+            let (lead, trail) = tab_padding(&label);
+            if lead {
+                spans.push(Span::styled(" ", style));
+            }
+            for span in label.spans {
                 spans.push(Span::styled(span.content, style.patch(span.style)));
             }
-            spans.push(Span::styled(" ", style));
+            if trail {
+                spans.push(Span::styled(" ", style));
+            }
         }
         Line::from_spans(spans)
     }
@@ -692,6 +857,7 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
             for action in &content.actions {
                 pane = pane.action(action.clone());
             }
+            pane = pane.right_title_first(content.right_title_first);
         }
         (controls.apply(pane), controls)
     }
@@ -721,15 +887,181 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         )
     }
 
-    /// Whether `key` is drawn without pane chrome: its content is [`PanelContent::bare`], or
-    /// it is shown alone bare ([`super::Arrangement::bare`]).
+    /// Whether `key` is drawn without pane chrome: its content is [`PanelContent::bare`], its
+    /// spec is [`super::PanelSpec::bare`], or it is shown alone bare
+    /// ([`super::Arrangement::bare`]).
     fn is_bare(&self, layout: &PanelLayout<K>, key: &K) -> bool {
-        self.contents.get(key).is_some_and(|content| content.bare)
-            || layout
-                .ui
-                .laid_out
-                .as_ref()
-                .is_some_and(|arrangement| arrangement.bare)
+        let alone = layout
+            .ui
+            .laid_out
+            .as_ref()
+            .is_some_and(|arrangement| arrangement.bare);
+        self.bare_in(layout, alone, key)
+    }
+
+    fn bare_in(&self, layout: &PanelLayout<K>, alone: bool, key: &K) -> bool {
+        alone || layout.spec(key).bare || self.contents.get(key).is_some_and(|content| content.bare)
+    }
+
+    /// Where `placed`'s body is in `arrangement`: inside its pane's border, its whole place when
+    /// bare, nothing while minimized (unless bare) or too small.
+    fn body_rect(
+        &self,
+        layout: &PanelLayout<K>,
+        arrangement: &Arrangement<K>,
+        placed: &PlacedPanel<K>,
+    ) -> Option<Rect> {
+        let rect = if self.bare_in(layout, arrangement.bare, &placed.key) {
+            placed.rect
+        } else if placed.shape.minimized() {
+            return None;
+        } else {
+            let (pane, _) = self.pane(layout, placed);
+            pane.inner_area(&PaneState::new(placed.rect))
+        };
+        (rect.width > 0 && rect.height > 0).then_some(rect)
+    }
+
+    /// `arrangement` (laid out at the origin) as a frame moved to `area`.
+    fn frame_of(
+        &self,
+        layout: &PanelLayout<K>,
+        arrangement: Arrangement<K>,
+        area: Rect,
+    ) -> PanelFrame<K> {
+        let bodies = arrangement
+            .panels
+            .iter()
+            .filter_map(|placed| {
+                let body = self.body_rect(layout, &arrangement, placed)?;
+                Some((placed.key.clone(), offset(body, area.x, area.y)))
+            })
+            .collect();
+        PanelFrame {
+            arrangement: arrangement.offset(area.x, area.y),
+            bodies,
+            resize: self.features.resize,
+        }
+    }
+
+    /// Lay the layout out at `area` (in whatever coordinates the application uses, usually
+    /// terminal cells) without painting: each panel's place and body there. Routing with
+    /// [`Self::event_at`] uses the same arrangement.
+    #[must_use]
+    pub fn frame_at(&self, area: Rect) -> PanelFrame<K> {
+        let mut layout = self.layout.borrow_mut();
+        let arranged = layout
+            .arrange_in(Rect::new(0, 0, area.width, area.height))
+            .clone();
+        layout.ui.laid_out = Some(arranged.clone());
+        self.frame_of(&layout, arranged, area)
+    }
+
+    /// Paint the layout at `area` of `cx` (its local coordinates; terminal cells for a frame's
+    /// root context) and return where everything is. For an application that paints panel
+    /// bodies itself: give panels [`PanelContent::painted_by_app`] (or
+    /// [`PanelContent::bare`] with an empty body), call this first, paint each body into
+    /// [`PanelFrame::body`], then [`Self::paint_overlays_at`].
+    pub fn paint_at(&self, cx: &mut PaintCx<'_, '_>, area: Rect) -> PanelFrame<K> {
+        if area.is_empty() {
+            return self.frame_at(area);
+        }
+        cx.paint_component(self, area);
+        let layout = self.layout.borrow();
+        let arranged = layout
+            .ui
+            .laid_out
+            .clone()
+            .unwrap_or_else(|| layout.arrange(Rect::new(0, 0, area.width, area.height)));
+        self.frame_of(&layout, arranged, area)
+    }
+
+    /// Paint what the layout highlights over panel bodies at `area` (as given to
+    /// [`Self::paint_at`]): the hovered or dragged divider and where a dragged panel would go.
+    /// Call it after painting bodies yourself.
+    pub fn paint_overlays_at(&self, cx: &mut PaintCx<'_, '_>, area: Rect) {
+        let layout = self.layout.borrow();
+        let Some(arrangement) = layout.ui.laid_out.as_ref() else {
+            return;
+        };
+        cx.with_child(
+            i32::from(area.x),
+            i64::from(area.y),
+            LocalRect::new(0, 0, area.width, area.height),
+            |cx| {
+                for (index, divider) in arrangement.dividers.iter().enumerate() {
+                    if let Some(style) = self.divider_highlight(&layout, index, divider.resizable) {
+                        cx.restyle(local_rect(divider.rect), style);
+                    }
+                }
+                if let Some(preview) = layout.ui.drag.as_ref().and_then(|drag| drag.preview) {
+                    cx.restyle(local_rect(preview), self.chrome.drop);
+                }
+            },
+        );
+    }
+
+    /// Route `event` to the layout laid out at `area` (terminal cells: pointer positions are),
+    /// as painted with [`Self::paint_at`] or laid out with [`Self::frame_at`]. Returns what it
+    /// did, where the event landed (the chrome, or a panel's body for the application to
+    /// handle), and whether the chrome needs painting again.
+    #[must_use]
+    pub fn event_at(&self, event: &Event, area: Rect) -> PanelRouted<K> {
+        let node = self.layout(Constraints::tight(area.size()), &mut LayoutCx::new());
+        let before = self.layout.borrow().chrome_version();
+        let root = LayoutNode::with_children(
+            LayoutId::new(format!("{}.area", self.id.as_str())),
+            LogicalSize::terminal(CellSize::new(area.right(), area.bottom())),
+            vec![ChildLayout::new(u64::from(area.x), u64::from(area.y), node)],
+        );
+        let mut cx = EventCx::new(&root);
+        let child = &root.children[0];
+        let outcome = cx.with_child(child, |cx| self.event(event, &child.node, cx));
+        let layout = self.layout.borrow();
+        PanelRouted {
+            outcome,
+            hit: layout.ui.hit.clone(),
+            chrome_changed: layout.chrome_version() != before,
+        }
+    }
+
+    /// The highlight of divider `index` (hovered or dragged), if any.
+    fn divider_highlight(
+        &self,
+        layout: &PanelLayout<K>,
+        index: usize,
+        resizable: bool,
+    ) -> Option<Style> {
+        if !resizable || !self.features.resize {
+            None
+        } else if layout
+            .ui
+            .divider_drag
+            .is_some_and(|(active, _)| active == index)
+        {
+            Some(self.chrome.divider_active)
+        } else if layout.ui.hovered_divider == Some(index) {
+            Some(self.chrome.divider_hover)
+        } else {
+            None
+        }
+    }
+
+    /// Note where a pointer event lands, before the layout handles it.
+    fn note_pointer_hit(&self, mouse: MouseEvent, origin: Point) {
+        let mut layout = self.layout.borrow_mut();
+        let hit = if layout.gesture_active() {
+            Some(PanelHit::Chrome)
+        } else if mouse.position.x < origin.x || mouse.position.y < origin.y {
+            None
+        } else {
+            let point = Point::new(mouse.position.x - origin.x, mouse.position.y - origin.y);
+            layout.ui.laid_out.clone().and_then(|arrangement| {
+                let area = Rect::new(0, 0, arrangement.area.width, arrangement.area.height);
+                self.frame_of(&layout, arrangement, area).hit(point)
+            })
+        };
+        layout.ui.hit = hit;
     }
 
     /// The component of a placed panel: its pane over its body (or its minimized content),
@@ -739,10 +1071,11 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         layout: &PanelLayout<K>,
         placed: &PlacedPanel<K>,
     ) -> Element<'s> {
-        if let Some(content) = self.contents.get(&placed.key)
-            && self.is_bare(layout, &placed.key)
-        {
-            return Element::new(BodyRef(&content.body));
+        if self.is_bare(layout, &placed.key) {
+            return self.contents.get(&placed.key).map_or_else(
+                || Element::new(bmux_tui::composition::Column::new()),
+                |content| Element::new(BodyRef(&content.body)),
+            );
         }
         let (pane, _) = self.pane(layout, placed);
         let mut state = PaneState::new(placed.rect);
@@ -898,8 +1231,12 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
                     u16::try_from(self.chrome.tab_separator.chars().count()).unwrap_or(u16::MAX),
                 );
             }
-            let width = u16::try_from(self.tab_label(tab).plain_text().chars().count() + 2)
-                .unwrap_or(u16::MAX);
+            let label = self.tab_label(tab);
+            let (lead, trail) = tab_padding(&label);
+            let width = u16::try_from(
+                label.plain_text().chars().count() + usize::from(lead) + usize::from(trail),
+            )
+            .unwrap_or(u16::MAX);
             if x < cursor.saturating_add(width) {
                 return Some(tab.clone());
             }
@@ -1181,6 +1518,7 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
                         || point.y.abs_diff(origin_point.y) > 0;
                     if moved {
                         layout.ui.press = None;
+                        layout.ui.press_focuses = false;
                         if self.features.moves() && layout.spec(&key).movable {
                             let found = self.drop_target(layout, arrangement, &key, point);
                             let (target, preview) =
@@ -1199,6 +1537,11 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
                 }
                 MouseEventKind::Up(_) => {
                     layout.ui.press = None;
+                    if std::mem::take(&mut layout.ui.press_focuses) {
+                        let _ = layout.focus(&key);
+                        layout.ui.version += 1;
+                        return Some(EventOutcome::Redraw);
+                    }
                     return Some(EventOutcome::Handled);
                 }
                 _ => {}
@@ -1235,8 +1578,11 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
             }
             if placed.shape.minimized() {
                 if !layout.is_minimized(&key) {
-                    // Collapsed by an accordion mode: focusing expands it.
-                    let _ = layout.focus(&key);
+                    // Collapsed by an accordion mode: focusing expands it, on release so that
+                    // the layout does not reflow under the pointer before a drag can start.
+                    layout.ui.press = Some((key, point));
+                    layout.ui.press_focuses = true;
+                    layout.ui.version += 1;
                 } else if self.features.minimize
                     && let Err(refusal) = layout.set_minimized(&key, false)
                 {
@@ -1255,7 +1601,10 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
                 });
                 if double && self.features.double_click_maximize && self.features.maximize {
                     layout.ui.last_click = None;
-                    if let Err(refusal) = layout.toggle_maximize(&clicked) {
+                    if layout.mode() == PanelMode::Zoom {
+                        // Shown maximized by the zoom mode: restoring leaves the mode.
+                        layout.set_mode(PanelMode::Normal);
+                    } else if let Err(refusal) = layout.toggle_maximize(&clicked) {
                         layout.ui.refusal = Some(refusal);
                     }
                     return Some(EventOutcome::Redraw);
@@ -1281,6 +1630,8 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
     ) -> EventOutcome {
         {
             let mut layout = self.layout.borrow_mut();
+            // The keymap's keys are the chrome's; any other goes to the focused body.
+            layout.ui.hit = Some(PanelHit::Chrome);
             if layout.ui.drag.is_some() && stroke.key == KeyCode::Escape {
                 layout.cancel_gesture();
                 return EventOutcome::Redraw;
@@ -1336,14 +1687,16 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         cx: &mut EventCx<'_>,
     ) -> EventOutcome {
         let index = {
-            let layout = self.layout.borrow();
+            let mut layout = self.layout.borrow_mut();
             let focus = layout.focus.clone();
-            layout.ui.laid_out.as_ref().and_then(|arrangement| {
+            let index = layout.ui.laid_out.as_ref().and_then(|arrangement| {
                 arrangement
                     .panels
                     .iter()
                     .position(|placed| Some(&placed.key) == focus.as_ref())
-            })
+            });
+            layout.ui.hit = index.and(focus).map(PanelHit::Body);
+            index
         };
         index.map_or(EventOutcome::Ignored, |index| {
             self.route_to(layout_node, index, event, cx)
@@ -1393,6 +1746,8 @@ impl<K: Ord + Clone + Hash + Debug> Component for PanelLayoutComponent<'_, K> {
         for (key, content) in &self.contents {
             key.hash(&mut shape);
             content.bare.hash(&mut shape);
+            content.min_title.hash(&mut paint);
+            content.right_title_first.hash(&mut paint);
             for element in std::iter::once(&content.body).chain(content.title_content.iter()) {
                 let revision = element.revision();
                 revision.layout.hash(&mut shape);
@@ -1503,19 +1858,7 @@ impl<K: Ord + Clone + Hash + Debug> Component for PanelLayoutComponent<'_, K> {
                         .focusable(false),
                 );
             }
-            let highlight = if !resizable {
-                None
-            } else if layout
-                .ui
-                .divider_drag
-                .is_some_and(|(active, _)| active == index)
-            {
-                Some(self.chrome.divider_active)
-            } else if layout.ui.hovered_divider == Some(index) {
-                Some(self.chrome.divider_hover)
-            } else {
-                None
-            };
+            let highlight = self.divider_highlight(&layout, index, divider.resizable);
             if overlay {
                 if let Some(style) = highlight {
                     cx.restyle(local, style);
@@ -1529,24 +1872,18 @@ impl<K: Ord + Clone + Hash + Debug> Component for PanelLayoutComponent<'_, K> {
             }
         }
         if let Some(preview) = layout.ui.drag.as_ref().and_then(|drag| drag.preview) {
-            cx.restyle(
-                LocalRect::new(
-                    i32::from(preview.x),
-                    i64::from(preview.y),
-                    preview.width,
-                    preview.height,
-                ),
-                self.chrome.drop,
-            );
+            cx.restyle(local_rect(preview), self.chrome.drop);
         }
     }
 
     fn event(&self, event: &Event, layout_node: &LayoutNode, cx: &mut EventCx<'_>) -> EventOutcome {
+        self.layout.borrow_mut().ui.hit = None;
         match event {
             Event::Mouse(mouse) => {
                 let origin = cx
                     .find_visible_rect(&self.id)
                     .map_or(Point::new(0, 0), |rect| Point::new(rect.x, rect.y));
+                self.note_pointer_hit(*mouse, origin);
                 self.handle_mouse(*mouse, event, layout_node, origin, cx)
             }
             Event::Key(stroke) => self.handle_key(*stroke, event, layout_node, cx),
@@ -1561,6 +1898,31 @@ impl<K: Ord + Clone + Hash + Debug> Component for PanelLayoutComponent<'_, K> {
             }
         }
     }
+}
+
+/// Whether a tab label needs a space before and after it (a title padded itself is not padded
+/// again).
+fn tab_padding(label: &Line) -> (bool, bool) {
+    let text = label.plain_text();
+    (!text.starts_with(' '), !text.ends_with(' '))
+}
+
+const fn offset(rect: Rect, dx: u16, dy: u16) -> Rect {
+    Rect::new(
+        rect.x.saturating_add(dx),
+        rect.y.saturating_add(dy),
+        rect.width,
+        rect.height,
+    )
+}
+
+fn local_rect(rect: Rect) -> LocalRect {
+    LocalRect::new(
+        i32::from(rect.x),
+        i64::from(rect.y),
+        rect.width,
+        rect.height,
+    )
 }
 
 const fn axis_of(side: Direction) -> PanelGroupAxis {

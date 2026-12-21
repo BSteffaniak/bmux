@@ -44,7 +44,8 @@ mod tests;
 pub use arrange::{Arrangement, PlacedDivider, PlacedGroup, PlacedMember, PlacedPanel};
 pub use command::{KeymapOutcome, PanelCommand, PanelKeymap};
 pub use component::{
-    ControlsShown, PanelChrome, PanelContent, PanelFeatures, PanelLayoutComponent,
+    ControlsShown, PanelChrome, PanelContent, PanelFeatures, PanelFrame, PanelHit,
+    PanelLayoutComponent, PanelRouted,
 };
 pub use layout::{LayoutMenuEntry, PanelLayout, PanelLayoutOptions, PanelSave, PanelSnapshot};
 pub use spec::{

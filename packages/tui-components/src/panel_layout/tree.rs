@@ -107,6 +107,9 @@ pub struct Group<K> {
     /// Whether the user resized a divider of this group since its sizes were last reset.
     #[serde(default)]
     pub(super) user_sized: bool,
+    /// Whether the group remembers its last-focused member while focus is elsewhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) remember_focus: bool,
 }
 
 impl<K> Group<K> {
@@ -120,6 +123,114 @@ impl<K> Group<K> {
     #[must_use]
     pub fn members(&self) -> &[Member<K>] {
         &self.members
+    }
+
+    /// The members, to change their sizes or nodes (a loaded tree is normalized again).
+    pub fn members_mut(&mut self) -> &mut [Member<K>] {
+        &mut self.members
+    }
+
+    /// Set the axis members are laid out along.
+    pub const fn set_axis(&mut self, axis: PanelGroupAxis) {
+        self.axis = axis;
+    }
+
+    /// Whether one member stays expanded while the others are minimized
+    /// ([`Member::keep_one_expanded`]).
+    #[must_use]
+    pub const fn keeps_one_expanded(&self) -> bool {
+        self.keep_one_expanded
+    }
+
+    /// Set whether one member stays expanded ([`Member::keep_one_expanded`]).
+    pub const fn set_keep_one_expanded(&mut self, keep: bool) {
+        self.keep_one_expanded = keep;
+    }
+
+    /// The width below which a side-by-side group stacks ([`Member::stack_below`]).
+    #[must_use]
+    pub const fn stack_below(&self) -> Option<u16> {
+        self.stack_below
+    }
+
+    /// Set (or clear) the width below which it stacks ([`Member::stack_below`]).
+    pub const fn set_stack_below(&mut self, width: Option<u16>) {
+        self.stack_below = width;
+    }
+
+    /// The weight of the member holding focus ([`Member::grow_focused`]).
+    #[must_use]
+    pub const fn grow_focused(&self) -> Option<u32> {
+        self.grow_focused
+    }
+
+    /// Set (or clear) the weight of the member holding focus ([`Member::grow_focused`]).
+    pub const fn set_grow_focused(&mut self, weight: Option<u32>) {
+        self.grow_focused = match weight {
+            Some(0) => Some(1),
+            other => other,
+        };
+    }
+
+    /// Whether the user resized a divider of this group since its sizes were last reset (which
+    /// stops [`Member::grow_focused`]).
+    #[must_use]
+    pub const fn user_sized(&self) -> bool {
+        self.user_sized
+    }
+
+    /// Set whether the user resized this group.
+    pub const fn set_user_sized(&mut self, user_sized: bool) {
+        self.user_sized = user_sized;
+    }
+
+    /// Whether the group remembers its last-focused member ([`Member::remember_focus`]).
+    #[must_use]
+    pub const fn remembers_focus(&self) -> bool {
+        self.remember_focus
+    }
+
+    /// Set whether the group remembers its last-focused member ([`Member::remember_focus`]).
+    pub const fn set_remember_focus(&mut self, remember: bool) {
+        self.remember_focus = remember;
+    }
+}
+
+impl<K> Node<K> {
+    /// Call `visit` on every group under this node (this one included), outermost first.
+    pub fn for_each_group_mut(&mut self, visit: &mut impl FnMut(&mut Group<K>)) {
+        if let Self::Group(group) = self {
+            visit(group);
+            for member in &mut group.members {
+                member.node.for_each_group_mut(visit);
+            }
+        }
+    }
+
+    /// The same tree with every panel key mapped by `map` (for example from saved indices to
+    /// names).
+    #[must_use]
+    pub fn map_keys<L>(self, map: &mut impl FnMut(K) -> L) -> Node<L> {
+        match self {
+            Self::Panel(key) => Node::Panel(map(key)),
+            Self::Stack(stack) => Node::Stack(Stack {
+                tabs: stack.tabs.into_iter().map(&mut *map).collect(),
+                active: stack.active,
+            }),
+            Self::Group(group) => Node::Group(Group {
+                axis: group.axis,
+                members: group
+                    .members
+                    .into_iter()
+                    .map(|member| member.map_keys(map))
+                    .collect(),
+                keep_one_expanded: group.keep_one_expanded,
+                stack_below: group.stack_below,
+                grow_focused: group.grow_focused,
+                user_sized: group.user_sized,
+                remember_focus: group.remember_focus,
+            }),
+        }
     }
 }
 
@@ -174,6 +285,7 @@ pub fn group<K>(axis: PanelGroupAxis, members: impl IntoIterator<Item = Member<K
         stack_below: None,
         grow_focused: None,
         user_sized: false,
+        remember_focus: false,
     }))
 }
 
@@ -193,6 +305,44 @@ impl<K> Member<K> {
     #[must_use]
     pub const fn node(&self) -> &Node<K> {
         &self.node
+    }
+
+    /// The node, to change it (a loaded tree is normalized again).
+    pub const fn node_mut(&mut self) -> &mut Node<K> {
+        &mut self.node
+    }
+
+    /// The size used while its group is stacked by [`Self::stack_below`], if set.
+    #[must_use]
+    pub const fn requested_stacked(&self) -> Option<Size> {
+        self.stacked
+    }
+
+    /// Whether this member takes the room the other members leave ([`Self::fill`]).
+    #[must_use]
+    pub const fn fills(&self) -> bool {
+        self.fill
+    }
+
+    /// Set the requested size along the group's axis, in place.
+    pub const fn set_size(&mut self, size: Size) {
+        self.size = size;
+    }
+
+    /// Set (or clear) the size used while its group is stacked, in place.
+    pub const fn set_stacked_size(&mut self, size: Option<Size>) {
+        self.stacked = size;
+    }
+
+    /// The same member with every panel key mapped by `map`.
+    #[must_use]
+    pub fn map_keys<L>(self, map: &mut impl FnMut(K) -> L) -> Member<L> {
+        Member {
+            node: self.node.map_keys(map),
+            size: self.size,
+            stacked: self.stacked,
+            fill: self.fill,
+        }
     }
 
     /// The requested size along the group's axis.
@@ -249,6 +399,18 @@ impl<K> Member<K> {
     pub const fn grow_focused(mut self, weight: u32) -> Self {
         if let Node::Group(group) = &mut self.node {
             group.grow_focused = Some(if weight == 0 { 1 } else { weight });
+        }
+        self
+    }
+
+    /// For a group: remember the member that last held focus while focus is elsewhere. A
+    /// [`Self::grow_focused`] group keeps growing that member, and in
+    /// [`super::PanelMode::Accordion`] the group keeps it expanded and its other members
+    /// collapsed (when any group remembers focus, only such groups act in that mode).
+    #[must_use]
+    pub const fn remember_focus(mut self) -> Self {
+        if let Node::Group(group) = &mut self.node {
+            group.remember_focus = true;
         }
         self
     }
@@ -416,7 +578,8 @@ pub(super) fn normalize<K>(node: &mut Node<K>) -> bool {
                 matches!(&member.node, Node::Group(child)
                     if child.axis == group.axis
                         && child.stack_below.is_none()
-                        && child.grow_focused.is_none())
+                        && child.grow_focused.is_none()
+                        && !child.remember_focus)
             }) {
                 merge_child(&mut group.members, index);
             }

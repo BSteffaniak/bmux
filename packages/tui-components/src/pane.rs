@@ -425,6 +425,7 @@ pub struct Pane<'a> {
     hovered: Option<String>,
     title_hit: bool,
     min_title: u16,
+    right_title_first: bool,
     padding: Insets,
     border: bool,
     policy: PanePolicy,
@@ -446,6 +447,7 @@ impl Pane<'_> {
             hovered: None,
             title_hit: false,
             min_title: 0,
+            right_title_first: false,
             padding: Insets::all(0),
             border: true,
             policy: PanePolicy {
@@ -611,6 +613,15 @@ impl Pane<'_> {
         self
     }
 
+    /// Keep the right title ahead of the title: when both do not fit, the title is cut (down
+    /// to [`Self::min_title_width`] cells) instead of the right title being dropped. For a
+    /// right title that matters more than the end of the title (a status, a usage count).
+    #[must_use]
+    pub const fn right_title_first(mut self, first: bool) -> Self {
+        self.right_title_first = first;
+        self
+    }
+
     /// Register the title row as a clickable region `<pane id>.title` (for focus or
     /// double-click handling by the caller). Panes with title-bar dragging already
     /// register that id as their drag handle.
@@ -711,7 +722,13 @@ impl Pane<'_> {
         // The right title ends where the title would, and needs the whole title beside it.
         let right_title = self.right_title.as_ref().and_then(|right| {
             let width = u16::try_from(right.width()).unwrap_or(u16::MAX);
-            let needed = title_width
+            // Ahead of the title, the right title needs only the title's kept cells beside it.
+            let kept = if self.right_title_first {
+                title_width.map(|title| title.min(self.min_title))
+            } else {
+                title_width
+            };
+            let needed = kept
                 .filter(|title| *title > 0)
                 .map_or(0, |title| title.saturating_add(1))
                 .saturating_add(width);
