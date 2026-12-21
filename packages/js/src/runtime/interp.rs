@@ -678,6 +678,19 @@ impl Runtime {
                             r!(dst) = v;
                             continue;
                         }
+                        // A hole or an index past the end reads as undefined when nothing on
+                        // the prototype chain has elements.
+                        if f64::from(i) == n
+                            && i < u32::MAX
+                            && matches!(o.kind, ObjectKind::Ordinary | ObjectKind::Array { .. })
+                            && o.dense().is_some_and(|d| {
+                                d.get(i as usize).is_none_or(Val::is_empty)
+                            })
+                            && self.protos_without_elements(o.proto)
+                        {
+                            r!(dst) = Val::UNDEFINED;
+                            continue;
+                        }
                     }
                     let (o, k) = (r!(obj).get(), r!(key).get());
                     let v = self.get_elem(&o, &k)?;
@@ -1624,15 +1637,58 @@ impl Runtime {
                     ..
                 }
             );
-        if ok_kind
-            && let crate::object::Elements::Dense(d) = &mut o.elements
-            && let Some(slot) = d.get_mut(i as usize)
+        if !ok_kind {
+            return false;
+        }
+        let crate::object::Elements::Dense(d) = &mut o.elements else {
+            return false;
+        };
+        let idx = i as usize;
+        if let Some(slot) = d.get_mut(idx)
             && !slot.is_empty()
         {
             *slot = v;
             return true;
         }
-        false
+        // A hole or the next index: an ordinary addition when no prototype has elements.
+        if idx > d.len() || !o.extensible {
+            return false;
+        }
+        let proto = o.proto;
+        if !self.protos_without_elements(proto) {
+            return false;
+        }
+        let o = self.heap.obj_mut(g);
+        if let crate::object::Elements::Dense(d) = &mut o.elements {
+            if idx == d.len() {
+                d.push(v);
+            } else {
+                d[idx] = v;
+            }
+        }
+        if let ObjectKind::Array { length, .. } = &mut o.kind
+            && i >= *length
+        {
+            *length = i + 1;
+        }
+        self.heap.note_growth(8);
+        true
+    }
+
+    /// Whether no object on the prototype chain starting at `proto` can have (or intercept)
+    /// indexed properties: each is an ordinary object or array with no elements.
+    #[inline]
+    pub(crate) fn protos_without_elements(&self, mut proto: Option<Gc>) -> bool {
+        while let Some(p) = proto {
+            let o = self.heap.obj(p);
+            if !matches!(o.kind, ObjectKind::Ordinary | ObjectKind::Array { .. })
+                || !o.dense().is_some_and(Vec::is_empty)
+            {
+                return false;
+            }
+            proto = o.proto;
+        }
+        true
     }
 
     #[allow(clippy::float_cmp)] // Exact IEEE comparisons are what the spec requires.
