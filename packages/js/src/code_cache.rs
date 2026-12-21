@@ -519,6 +519,7 @@ impl Loader<'_, '_> {
             positions,
             param_names,
             lazy,
+            slack: crate::bytecode::Slack::default(),
         }))
     }
 

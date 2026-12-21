@@ -551,6 +551,19 @@ methods it touches. `startup` (engine creation) went from 2.64 M instructions an
 allocator calls to 1.9 M and 3 865, below the pre-ES2025 baseline (2.30 M, 4 919) with all of
 ES2025 and Intl present.
 
+Step 3b moves shaped property values out of `malloc`: an object's slots live inline in its own
+cell (four for ordinary objects, three for functions, two for errors), and a constructor's
+instances get as many inline slots as its previous instance ended up with (slack tracking on
+the constructor's code, up to 16). Objects that outgrow their inline slots move them to a slots
+cell in the cage (`heap::slots`: a `SlotVec` owns its storage the way a `Vec` owns its buffer,
+so borrowing an object borrows its slots; growing goes through `Heap::reserve_slots` before the
+object is borrowed). Allocator calls fell sharply where objects dominate (raytrace -49%,
+property-access -45%, deltablue -35%, splay -26%, hooks -24%, richards -19%), and instructions
+fell on object-heavy workloads (raytrace -4.7%, splay -3.7%, hooks -3.3%). Not done yet from
+step 3: prototypes in the shape and validity cells (prototype-dependent inline caches still
+check one global prototype epoch), and slack tracking for object literals (they get the
+default four slots).
+
 Where a cold react run's allocator calls come from (DHAT, by innermost engine frame, 638 K in
 all): the parser and lexer 384 K, the compiler 87 K, the runtime and builtins 74 K, the DOM
 28 K, object property storage 20 K, CSS 17 K, atoms 11 K, the heap 3 K. The object-model steps

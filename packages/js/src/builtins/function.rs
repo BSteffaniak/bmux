@@ -26,6 +26,7 @@ pub(super) fn install(rt: &mut Runtime) {
     let tte = rt.native_fn("", 0, throw_type_error, false);
     rt.heap.obj_mut(tte).set_extensible(false);
     let empty_name = Value::String(rt.heap.empty_str());
+    rt.heap.reserve_slots(tte, 2);
     let shapes = &mut rt.shapes;
     let o = rt.heap.obj_mut(tte);
     o.put_named(

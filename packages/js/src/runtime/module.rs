@@ -294,6 +294,7 @@ impl Runtime {
         });
         let env = self.modules.records[m].env;
         let tag = self.heap.alloc_str_text("Module");
+        self.heap.reserve_slots(g, 1);
         let shapes = &mut self.shapes;
         let o = self.heap.obj_mut(g);
         o.kind = ObjectKind::Namespace(Box::new(NamespaceData { env, bindings }));

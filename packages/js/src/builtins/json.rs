@@ -4,7 +4,7 @@ use super::arg;
 use super::object::is_array_value;
 use crate::atoms::{names, symbols};
 use crate::heap::Heap;
-use crate::object::{ObjectKind, Props, Slot};
+use crate::object::{ObjectKind, Slot};
 use crate::runtime::Runtime;
 use crate::shape::{CONFIGURABLE, ENUMERABLE, ROOT, ShapeId, WEC, WRITABLE};
 use crate::string::JsStr;
@@ -343,7 +343,8 @@ impl<U: Unit> Parser<'_, U> {
                 shape = Some(next);
             } else {
                 if let Some(s) = shape.take() {
-                    settle(rt, o, s, std::mem::take(&mut slots));
+                    settle(rt, o, s, &slots);
+                    slots.clear();
                 }
                 rt.define_value(o, r.key, v, WEC);
             }
@@ -353,7 +354,7 @@ impl<U: Unit> Parser<'_, U> {
             }
             if self.eat(b'}') {
                 if let Some(s) = shape {
-                    settle(rt, o, s, slots);
+                    settle(rt, o, s, &slots);
                 }
                 return Ok(Value::Object(o));
             }
@@ -418,13 +419,11 @@ impl<U: Unit> Parser<'_, U> {
 }
 
 /// Gives the fresh object `o` (still shapeless) the shape `shape` describing `slots`.
-fn settle(rt: &mut Runtime, o: Gc, shape: ShapeId, slots: Vec<Slot>) {
+fn settle(rt: &mut Runtime, o: Gc, shape: ShapeId, slots: &[Slot]) {
     if shape == ROOT {
         return;
     }
-    let obj = rt.heap.obj_mut(o);
-    obj.props = Props::Shaped(slots);
-    obj.set_shape_id(shape);
+    rt.heap.set_shaped_slots(o, slots, shape);
 }
 
 fn parse(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {

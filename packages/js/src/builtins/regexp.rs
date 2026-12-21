@@ -500,13 +500,15 @@ fn match_array(rt: &mut Runtime, re: &Regex, s: JsStr, caps: &Captures) -> JsRes
     for key in [names::INDEX, names::INPUT, names::GROUPS] {
         shape = rt.shapes.add(shape, key, WEC);
     }
-    let o = rt.heap.obj_mut(a);
-    o.props = Props::Shaped(vec![
-        Slot::Data(Val::from(num(ms))),
-        Slot::Data(Val::from(Value::String(s))),
-        Slot::Data(Val::from(groups)),
-    ]);
-    o.set_shape_id(shape);
+    rt.heap.set_shaped_slots(
+        a,
+        &[
+            Slot::Data(Val::from(num(ms))),
+            Slot::Data(Val::from(Value::String(s))),
+            Slot::Data(Val::from(groups)),
+        ],
+        shape,
+    );
     Ok(a)
 }
 

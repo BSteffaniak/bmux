@@ -467,6 +467,19 @@ impl Runtime {
         g
     }
 
+    /// A constructor's `this` object with `slots` inline property slots (its slack-tracking
+    /// hint; 0 for the default).
+    pub(crate) fn new_instance(&mut self, proto: Gc, slots: u8) -> Gc {
+        let g = self.heap.alloc_with_slots(
+            Object::new(Some(proto), ObjectKind::Ordinary),
+            usize::from(slots),
+        );
+        if self.in_native {
+            self.scratch.push(Value::Object(g));
+        }
+        g
+    }
+
     pub(crate) fn new_object_with(&mut self, proto: Option<Gc>, kind: ObjectKind) -> Gc {
         self.alloc(Object::new(proto, kind))
     }

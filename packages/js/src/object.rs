@@ -41,10 +41,10 @@ impl Slot {
 }
 
 /// Named-property storage.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Props {
-    /// Shared hidden class plus slot values.
-    Shaped(Vec<Slot>),
+    /// Shared hidden class plus slot values (in a slots cell, see `heap::slots`).
+    Shaped(crate::heap::SlotVec),
     /// Dictionary mode after deletions or many properties.
     Dict(Box<Dict>),
 }
@@ -740,7 +740,7 @@ pub enum ObjectKind {
 }
 
 /// An object.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Object {
     /// `[[Prototype]]`
     pub proto: Option<Gc>,
@@ -830,7 +830,7 @@ impl Object {
         Self {
             proto,
             meta: Meta(META_EXTENSIBLE | shape::ROOT),
-            props: Props::Shaped(Vec::new()),
+            props: Props::Shaped(crate::heap::SlotVec::EMPTY),
             elements: Elements::Dense(Vec::new()),
             kind,
             private: PrivateElements(None),
@@ -971,7 +971,7 @@ impl Object {
         if let Props::Shaped(slots) = &mut self.props {
             let keys = shapes.keys(self.meta.shape());
             let mut d = Dict::default();
-            for (i, ((k, a), s)) in keys.into_iter().zip(std::mem::take(slots)).enumerate() {
+            for (i, ((k, a), s)) in keys.into_iter().zip(slots.take()).enumerate() {
                 d.map.insert(k, i);
                 d.entries.push(Some((k, s, a)));
             }
@@ -979,8 +979,9 @@ impl Object {
         }
     }
 
-    /// Adds or replaces an own named property with the given storage and attributes.
-    pub fn put_named(&mut self, shapes: &mut Shapes, key: Atom, slot: Slot, attrs: Attrs) {
+    /// Adds or replaces an own named property with the given storage and attributes. Adding a
+    /// shaped property needs reserved slot capacity: call `Heap::put_named`, which reserves it.
+    pub(crate) fn put_named(&mut self, shapes: &mut Shapes, key: Atom, slot: Slot, attrs: Attrs) {
         match &mut self.props {
             Props::Shaped(slots) => {
                 let shape = self.meta.shape();
@@ -1027,14 +1028,28 @@ impl Object {
         }
     }
 
-    /// Releases spare capacity of the property and element storage (survivors of a
-    /// collection rarely keep growing).
-    pub fn trim(&mut self) {
-        if let Props::Shaped(s) = &mut self.props
-            && s.capacity() > s.len()
-        {
-            s.shrink_to_fit();
+    /// Number of own named properties.
+    #[must_use]
+    pub fn named_len(&self) -> usize {
+        match &self.props {
+            Props::Shaped(s) => s.len(),
+            Props::Dict(d) => d.map.len(),
         }
+    }
+
+    /// Whether adding a named property needs a bigger slots cell first (see
+    /// `Heap::reserve_slots`).
+    #[must_use]
+    pub const fn slots_full(&self) -> bool {
+        match &self.props {
+            Props::Shaped(s) => s.len() == s.capacity(),
+            Props::Dict(_) => false,
+        }
+    }
+
+    /// Releases spare capacity of the element storage (survivors of a collection rarely keep
+    /// growing; property slots are sized from the allocation site instead).
+    pub fn trim(&mut self) {
         if let Elements::Dense(v) = &mut self.elements
             && v.capacity() > v.len()
         {

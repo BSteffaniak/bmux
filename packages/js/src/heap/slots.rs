@@ -1,0 +1,185 @@
+//! Property slot storage: an object's shaped property values in a cell of their own.
+//!
+//! A [`SlotVec`] works like a `Vec<Slot>` whose buffer is a slots cell in the heap's cage
+//! instead of a `malloc` block: allocation is a bump or free-list pop, the collector frees it
+//! with its object, and it is sized from the allocation site's history (slack tracking) rather
+//! than by doubling from scratch. The vector exclusively owns its cell, the same way a `Vec`
+//! owns its buffer, so borrowing the object borrows the slots.
+//!
+//! Growing needs the heap (a new cell), so it happens in [`crate::heap::Heap::reserve_slots`]
+//! before an object is borrowed mutably; [`SlotVec::push`] only fills reserved capacity.
+
+use std::ptr::NonNull;
+
+use crate::object::Slot;
+use crate::value::Gc;
+
+/// Shaped property values (see the module docs).
+pub struct SlotVec {
+    /// The slots (dangling while `cap` is 0).
+    ptr: NonNull<Slot>,
+    /// The cell holding them, traced with the owning object.
+    cell: Option<Gc>,
+    len: u32,
+    cap: u32,
+}
+
+impl SlotVec {
+    /// An empty vector with no cell.
+    pub const EMPTY: Self = Self {
+        ptr: NonNull::dangling(),
+        cell: None,
+        len: 0,
+        cap: 0,
+    };
+
+    /// Wraps a fresh slots cell of `cap` slots whose first `len` slots are initialized.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must point at `cap` slots in the live slots cell `cell`, of which the first `len`
+    /// are initialized, and no other `SlotVec` may own that cell.
+    pub(super) const unsafe fn from_cell(ptr: NonNull<Slot>, cell: Gc, len: u32, cap: u32) -> Self {
+        Self {
+            ptr,
+            cell: Some(cell),
+            len,
+            cap,
+        }
+    }
+
+    /// An empty vector over `cap` slots inside its object's own cell (inline slots).
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must point at `cap` slots in the cell of the object that will own this vector,
+    /// past its payload, that nothing else refers to.
+    pub(super) const unsafe fn inline(ptr: NonNull<Slot>, cap: u32) -> Self {
+        Self {
+            ptr,
+            cell: None,
+            len: 0,
+            cap,
+        }
+    }
+
+    /// Number of slots.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Whether there are no slots.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Slots that fit without a new cell.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.cap as usize
+    }
+
+    /// The slots cell, if any (the collector marks it with the object).
+    #[must_use]
+    pub const fn cell(&self) -> Option<Gc> {
+        self.cell
+    }
+
+    /// The slots.
+    #[must_use]
+    pub const fn as_slice(&self) -> &[Slot] {
+        // SAFETY: the first `len` slots of the owned cell are initialized; the cell lives as
+        // long as its object (the collector marks it through the object, and only this vector
+        // refers to it), and the borrow of `self` covers it like a `Vec`'s buffer.
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len as usize) }
+    }
+
+    /// The slots, mutably.
+    #[must_use]
+    pub const fn as_mut_slice(&mut self) -> &mut [Slot] {
+        // SAFETY: as for `as_slice`; `&mut self` makes the borrow exclusive.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len as usize) }
+    }
+
+    /// Iterates the slots.
+    pub fn iter(&self) -> std::slice::Iter<'_, Slot> {
+        self.as_slice().iter()
+    }
+
+    /// Slot `i`.
+    #[must_use]
+    pub fn get(&self, i: usize) -> Option<&Slot> {
+        self.as_slice().get(i)
+    }
+
+    /// Slot `i`, mutably.
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut Slot> {
+        self.as_mut_slice().get_mut(i)
+    }
+
+    /// Appends a slot into reserved capacity.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the vector is full (`Heap::reserve_slots` was not called).
+    pub fn push(&mut self, slot: Slot) {
+        assert!(self.len < self.cap, "slot capacity not reserved");
+        // SAFETY: `len < cap`, so the slot is inside the owned cell; writing it initializes
+        // it before `len` covers it.
+        unsafe { self.ptr.as_ptr().add(self.len as usize).write(slot) };
+        self.len += 1;
+    }
+
+    /// Removes the last slot.
+    pub const fn pop(&mut self) -> Option<Slot> {
+        if self.len == 0 {
+            return None;
+        }
+        self.len -= 1;
+        // SAFETY: the slot was initialized and is no longer covered by `len`; `Slot` is plain
+        // data, so reading it out leaves nothing to drop twice.
+        Some(unsafe { self.ptr.as_ptr().add(self.len as usize).read() })
+    }
+
+    /// Takes the slots out, leaving the vector empty (its cell becomes garbage).
+    pub fn take(&mut self) -> Vec<Slot> {
+        let out = self.as_slice().to_vec();
+        *self = Self::EMPTY;
+        out
+    }
+}
+
+impl Default for SlotVec {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl std::fmt::Debug for SlotVec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
+    }
+}
+
+impl<'a> IntoIterator for &'a SlotVec {
+    type Item = &'a Slot;
+    type IntoIter = std::slice::Iter<'a, Slot>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl std::ops::Index<usize> for SlotVec {
+    type Output = Slot;
+    fn index(&self, i: usize) -> &Slot {
+        &self.as_slice()[i]
+    }
+}
+
+impl std::ops::IndexMut<usize> for SlotVec {
+    fn index_mut(&mut self, i: usize) -> &mut Slot {
+        &mut self.as_mut_slice()[i]
+    }
+}

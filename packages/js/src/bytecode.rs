@@ -1052,6 +1052,20 @@ pub struct FunctionCode {
     pub param_names: Vec<Atom>,
     /// For a function not compiled yet: how to parse and compile it on its first call.
     pub lazy: Option<Box<LazyCode>>,
+    /// Slack tracking for the objects this function makes as a constructor.
+    pub slack: Slack,
+}
+
+/// Slack tracking: how many inline property slots to give the objects a constructor makes,
+/// learned from the size its previous instance reached (V8's in-object slack tracking, kept
+/// to the last instance).
+#[derive(Debug, Default)]
+pub struct Slack {
+    /// The previous instance's raw cell handle (0 for none; it may have died since, which the
+    /// heap detects).
+    pub last: Cell<u32>,
+    /// Inline slots for the next instance (0 until learned).
+    pub slots: Cell<u8>,
 }
 
 /// A function compiled on its first call (see [`crate::ast::LazyFunction`]).

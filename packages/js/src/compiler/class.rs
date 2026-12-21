@@ -318,5 +318,6 @@ fn clone_code(c: &crate::bytecode::FunctionCode) -> crate::bytecode::FunctionCod
         positions: c.positions.clone(),
         param_names: c.param_names.clone(),
         lazy: None,
+        slack: crate::bytecode::Slack::default(),
     }
 }

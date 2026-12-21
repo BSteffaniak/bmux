@@ -75,8 +75,8 @@ pub(crate) fn install(rt: &mut Runtime) {
     integration::install(rt);
     let g = rt.intrinsics.global;
     let k = rt.atoms.intern_str("Intl");
-    let o = rt.heap.obj_mut(g);
-    o.put_named(
+    rt.heap.put_named(
+        g,
         &mut rt.shapes,
         k,
         crate::object::Slot::LazyPrototype,

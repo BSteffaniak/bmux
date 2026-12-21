@@ -81,6 +81,8 @@ pub const KIND_STR16: u32 = 3;
 pub const KIND_ROPE: u32 = 4;
 /// The kind word of a `BigInt` cell.
 pub const KIND_BIGINT: u32 = 5;
+/// The kind word of a slots cell (an object's shaped property values, see `heap::slots`).
+pub const KIND_SLOTS: u32 = 6;
 
 /// The head of a flat string cell; the code units follow it.
 #[repr(C)]
@@ -508,6 +510,43 @@ impl Space {
         self.alloc(KIND_OBJECT, o)
     }
 
+    /// Allocates an object cell with room for `inline` property slots after the object, which
+    /// become its (empty) shaped property storage.
+    pub fn alloc_object_inline(&self, mut o: Object, inline: usize) -> Gc {
+        use crate::object::Slot;
+        const OBJECT_BYTES: usize = cell_bytes_of::<Object>();
+        let bytes = OBJECT_BYTES + inline * std::mem::size_of::<Slot>();
+        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let header = self.header(g);
+        // SAFETY: a free cell of at least `bytes` bytes (as in `alloc`): the object payload,
+        // then `inline` 8-aligned slots starting `OBJECT_BYTES` into the cell, which only the
+        // object's slot vector refers to (invariant 4 holds for it as for a slots cell).
+        #[allow(clippy::cast_ptr_alignment)] // Cell payloads are 8-aligned.
+        unsafe {
+            let slots = header
+                .as_ptr()
+                .cast::<u8>()
+                .add(OBJECT_BYTES)
+                .cast::<Slot>();
+            let cap = u32::try_from(inline).expect("few inline slots");
+            o.props = crate::object::Props::Shaped(crate::heap::SlotVec::inline(
+                NonNull::new_unchecked(slots),
+                cap,
+            ));
+            header
+                .as_ptr()
+                .cast::<u8>()
+                .add(HEADER)
+                .cast::<Object>()
+                .write(o);
+            header.as_ptr().write(Header {
+                kind: KIND_OBJECT,
+                flags: 0,
+            });
+        }
+        g
+    }
+
     /// Allocates an environment cell.
     pub fn alloc_env(&self, e: Env) -> Gc {
         self.alloc(KIND_ENV, e)
@@ -516,6 +555,33 @@ impl Space {
     /// Allocates a `BigInt` cell.
     pub fn alloc_bigint(&self, b: BigInt) -> Gc {
         self.alloc(KIND_BIGINT, b)
+    }
+
+    /// Allocates a slots cell of `cap` slots holding a copy of `slots` (at most `cap`).
+    pub fn alloc_slots(&self, slots: &[crate::object::Slot], cap: usize) -> crate::heap::SlotVec {
+        use crate::object::Slot;
+        let cap = cap.max(slots.len()).max(1);
+        let bytes = HEADER + cap * std::mem::size_of::<Slot>();
+        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let header = self.header(g);
+        // SAFETY: a free cell of at least `bytes` bytes (as in `alloc`); `Slot` is 8-aligned
+        // and the slots follow the 8-byte header. The copies are plain data.
+        #[allow(clippy::cast_ptr_alignment)] // Cell payloads are 8-aligned.
+        unsafe {
+            let data = header.as_ptr().cast::<u8>().add(HEADER).cast::<Slot>();
+            for (i, s) in slots.iter().enumerate() {
+                data.add(i).write(s.clone());
+            }
+            header.as_ptr().write(Header {
+                kind: KIND_SLOTS,
+                flags: 0,
+            });
+            let len = u32::try_from(slots.len()).expect("fewer than 2^32 slots");
+            let cap = u32::try_from(cap).expect("fewer than 2^32 slots");
+            // SAFETY (from_cell): `cap` slots in a fresh slots cell nobody else owns, the first
+            // `len` written above.
+            crate::heap::SlotVec::from_cell(NonNull::new_unchecked(data), g, len, cap)
+        }
     }
 
     fn alloc<T>(&self, kind: u32, value: T) -> Gc {
@@ -1050,6 +1116,39 @@ mod tests {
             space.bigint(big).map(crate::bigint::BigInt::to_f64),
             Some(-42.0)
         );
+    }
+
+    #[test]
+    fn slot_storage_inline_and_in_cells() {
+        use crate::object::{Props, Slot};
+        use crate::value::Val;
+        let mut space = space();
+        let g = space.alloc_object_inline(Object::new(None, ObjectKind::Ordinary), 2);
+        {
+            let o = space.object_mut(g).unwrap();
+            let Props::Shaped(s) = &mut o.props else {
+                panic!("shaped");
+            };
+            assert_eq!((s.len(), s.capacity(), s.cell()), (0, 2, None));
+            s.push(Slot::Data(Val::number(1.0)));
+            s.push(Slot::Data(Val::number(2.0)));
+            assert!(s.pop().is_some());
+        }
+        let grown = {
+            let o = space.object(g).unwrap();
+            let Props::Shaped(s) = &o.props else {
+                panic!("shaped");
+            };
+            space.alloc_slots(s.as_slice(), 8)
+        };
+        assert_eq!((grown.len(), grown.capacity()), (1, 8));
+        assert!(grown.cell().is_some());
+        space.object_mut(g).unwrap().props = Props::Shaped(grown);
+        let o = space.object(g).unwrap();
+        let Props::Shaped(s) = &o.props else {
+            panic!("shaped");
+        };
+        assert!(matches!(s[0], Slot::Data(ref v) if v.as_number() == Some(1.0)));
     }
 
     #[test]

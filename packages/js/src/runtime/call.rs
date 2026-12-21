@@ -174,12 +174,13 @@ impl Runtime {
         match &self.heap.obj(g).kind {
             ObjectKind::Function(c) => {
                 let derived = c.code.is_derived;
+                let slots = c.code.slack.slots.get();
                 let this = if derived {
                     Value::Empty
                 } else {
                     let op = self.intrinsics.object_prototype;
                     let proto = self.proto_from_ctor(Some(&nt), op)?;
-                    Value::Object(self.new_object_with(Some(proto), ObjectKind::Ordinary))
+                    Value::Object(self.new_instance(proto, slots))
                 };
                 self.push_closure_frame(g, this, args, nt, Ret::Native, true)?;
                 self.run_rooted()

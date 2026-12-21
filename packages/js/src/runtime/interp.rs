@@ -9,6 +9,7 @@ use crate::atoms::{names, symbols};
 use crate::bigint::BigInt;
 use crate::bytecode::{BinOp, Const, ErrorKind, FunctionCode, IcEntry, IcKind, Instr, UnOp};
 use crate::heap::Env;
+use crate::heap::MAX_INLINE_SLOTS;
 use crate::object::{
     Closure, FieldRecord, ForInData, IterKind, Object, ObjectKind, PrivateElement, Slot,
 };
@@ -1454,12 +1455,13 @@ impl Runtime {
                         && let ObjectKind::Function(c) = &self.heap.obj(g).kind
                         && c.code.is_constructor()
                     {
+                        let slots = c.code.slack.slots.get();
                         let this = if c.code.is_derived {
                             Value::Empty
                         } else {
                             let op = self.intrinsics.object_prototype;
                             let proto = self.proto_from_ctor(Some(&f), op)?;
-                            Value::Object(self.new_object_with(Some(proto), ObjectKind::Ordinary))
+                            Value::Object(self.new_instance(proto, slots))
                         };
                         self.push_closure_frame(g, this, &argv, f, Ret::Reg(dst), true)?;
                         reload!();
@@ -1555,6 +1557,16 @@ impl Runtime {
                             );
                         }
                         v = frame.this.clone();
+                    }
+                    if construct && let Some(o) = v.as_object() {
+                        // Slack tracking: the next instance gets as many inline slots as this
+                        // one ended up with.
+                        let n = self.heap.obj(o).named_len().clamp(1, MAX_INLINE_SLOTS);
+                        let slack = &frame.code.slack.slots;
+                        #[allow(clippy::cast_possible_truncation)] // Clamped above.
+                        if usize::from(slack.get()) < n {
+                            slack.set(n as u8);
+                        }
                     }
                     self.frames.truncate(fi);
                     self.stack.truncate(base);
@@ -2063,6 +2075,7 @@ impl Runtime {
                         IcKind::Transition
                             if o.extensible()
                                 && !o.is_proto()
+                                && !o.slots_full()
                                 && e.epoch == epoch
                                 && proto_key(o.proto) == e.proto
                                 && self.shapes.is_live(e.holder) =>
@@ -2124,9 +2137,8 @@ impl Runtime {
                 if clean {
                     let count = self.shapes.count(shape);
                     let epoch = self.shapes.epoch();
-                    let shapes = &mut self.shapes;
-                    let o = self.heap.obj_mut(g);
-                    o.put_named(shapes, name, Slot::Data(Val::from(v)), WEC);
+                    self.heap
+                        .put_named(g, &mut self.shapes, name, Slot::Data(Val::from(v)), WEC);
                     self.heap.note_growth(24);
                     if let Some(next) = self.heap.obj(g).shape()
                         && self.shapes.count(next) == count + 1
@@ -3209,8 +3221,8 @@ impl Runtime {
         if needs_prototype {
             // The prototype object is made on first access (most functions are never
             // constructors).
-            let o = self.heap.obj_mut(g);
-            o.put_named(
+            self.heap.put_named(
+                g,
                 &mut self.shapes,
                 names::PROTOTYPE,
                 Slot::LazyPrototype,

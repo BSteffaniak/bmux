@@ -8,8 +8,11 @@
 //! leaves room for incremental marking (the worklist is explicit) and generations (cells
 //! could be segregated by age).
 
+mod slots;
 mod space;
 mod strings;
+
+pub use slots::SlotVec;
 
 use std::rc::Rc;
 
@@ -120,6 +123,12 @@ pub(crate) fn notify_collection(event: CollectionEvent) {
 const RETAIN_MIN: usize = 4 << 20;
 
 const OBJECT_BASE: usize = 160;
+
+/// Slots in an object's first slots cell when nothing better is known.
+const INITIAL_SLOTS: usize = 4;
+
+/// The most inline slots slack tracking gives an object.
+pub const MAX_INLINE_SLOTS: usize = 16;
 const ENV_BASE: usize = 96;
 
 /// The smallest allocation volume between collections. After a collection the next one runs
@@ -182,17 +191,101 @@ impl Heap {
         self.allocated_since_gc += size;
     }
 
+    /// Allocates an object with `slots` inline property slots (0: the default for its kind).
+    pub fn alloc_with_slots(&mut self, o: Object, slots: usize) -> Gc {
+        self.account(object_size(&o));
+        if let Some(p) = o.proto {
+            self.mark_proto(p);
+        }
+        let inline = if slots == 0 { INITIAL_SLOTS } else { slots };
+        let g = self.space.alloc_object_inline(o, inline);
+        if self.pin_objects {
+            self.pin(g);
+        }
+        g
+    }
+
     /// Allocates an object.
     pub fn alloc(&mut self, o: Object) -> Gc {
         self.account(object_size(&o));
         if let Some(p) = o.proto {
             self.mark_proto(p);
         }
-        let g = self.space.alloc_object(o);
+        let inline = match (&o.props, &o.kind) {
+            (Props::Shaped(s), _) if s.capacity() > 0 => 0,
+            (_, ObjectKind::Ordinary) => INITIAL_SLOTS,
+            (_, ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_)) => 3,
+            (_, ObjectKind::Error(_)) => 2,
+            _ => 0,
+        };
+        let g = if inline == 0 {
+            self.space.alloc_object(o)
+        } else {
+            self.space.alloc_object_inline(o, inline)
+        };
         if self.pin_objects {
             self.pin(g);
         }
         g
+    }
+
+    /// Makes room for `extra` more shaped properties on object `g` (a bigger slots cell, sized
+    /// from the slot hint or by doubling).
+    pub fn reserve_slots(&mut self, g: Gc, extra: usize) {
+        let Some(o) = self.space.object(g) else {
+            return;
+        };
+        let Props::Shaped(s) = &o.props else {
+            return;
+        };
+        if s.len() + extra <= s.capacity() {
+            return;
+        }
+        let cap = (s.len() + extra).max(if s.capacity() == 0 {
+            INITIAL_SLOTS
+        } else {
+            s.capacity() * 2
+        });
+        // Pacing counts property storage per property added (`object_size`, `note_growth`).
+        let grown = self.space.alloc_slots(s.as_slice(), cap);
+        self.obj_mut(g).props = Props::Shaped(grown);
+    }
+
+    /// Adds or replaces an own named property of object `g` (see `Object::put_named`).
+    pub fn put_named(
+        &mut self,
+        g: Gc,
+        shapes: &mut crate::shape::Shapes,
+        key: Atom,
+        slot: Slot,
+        attrs: crate::shape::Attrs,
+    ) {
+        if self.obj(g).slots_full() {
+            self.reserve_slots(g, 1);
+        }
+        self.obj_mut(g).put_named(shapes, key, slot, attrs);
+    }
+
+    /// Gives object `g` the shaped properties `slots` described by `shape` (a fresh object
+    /// built in one step).
+    pub fn set_shaped_slots(&mut self, g: Gc, slots: &[Slot], shape: crate::shape::ShapeId) {
+        self.account(slots.len() * 24);
+        let fits = matches!(&self.obj(g).props, Props::Shaped(s) if s.is_empty() && s.capacity() >= slots.len());
+        let o = if fits {
+            let o = self.obj_mut(g);
+            if let Props::Shaped(s) = &mut o.props {
+                for slot in slots {
+                    s.push(slot.clone());
+                }
+            }
+            o
+        } else {
+            let filled = self.space.alloc_slots(slots, slots.len());
+            let o = self.obj_mut(g);
+            o.props = Props::Shaped(filled);
+            o
+        };
+        o.set_shape_id(shape);
     }
 
     /// Flags `p` as used as a prototype.
@@ -399,6 +492,7 @@ impl Heap {
             refs.extend(o.proto.iter().copied());
             match &o.props {
                 Props::Shaped(slots) => {
+                    refs.extend(slots.cell());
                     for s in slots {
                         Self::trace_slot(refs, s);
                     }

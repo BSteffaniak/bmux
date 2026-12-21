@@ -97,6 +97,9 @@ impl Runtime {
 
     /// Defines (or replaces) an own data property without checks.
     pub(crate) fn define_value(&mut self, g: Gc, key: PropertyKey, v: Value, attrs: Attrs) {
+        if matches!(key, PropertyKey::Atom(_)) && self.heap.obj(g).slots_full() {
+            self.heap.reserve_slots(g, 1);
+        }
         let shapes = &mut self.shapes;
         let o = self.heap.obj_mut(g);
         match key {
@@ -136,9 +139,9 @@ impl Runtime {
             realm: self.realm,
         });
         let key = self.atoms.intern_str(name);
-        let shapes = &mut self.shapes;
-        self.heap.obj_mut(g).put_named(
-            shapes,
+        self.heap.put_named(
+            g,
+            &mut self.shapes,
             key,
             Slot::LazyBuiltin(index),
             WRITABLE | CONFIGURABLE,
@@ -188,6 +191,9 @@ impl Runtime {
         setter: Option<Gc>,
         attrs: Attrs,
     ) {
+        if matches!(key, PropertyKey::Atom(_)) && self.heap.obj(g).slots_full() {
+            self.heap.reserve_slots(g, 1);
+        }
         let shapes = &mut self.shapes;
         let o = self.heap.obj_mut(g);
         let slot = Slot::Accessor {
@@ -1192,8 +1198,8 @@ impl Runtime {
             }
             cur = po.proto;
         }
-        let o = self.heap.obj_mut(g);
-        o.put_named(&mut self.shapes, a, Slot::Data(Val::from(v)), WEC);
+        self.heap
+            .put_named(g, &mut self.shapes, a, Slot::Data(Val::from(v)), WEC);
         true
     }
 

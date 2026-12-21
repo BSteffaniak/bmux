@@ -352,6 +352,7 @@ impl<'a> Compiler<'a> {
             positions: ctx.positions,
             param_names: Vec::new(),
             lazy: None,
+            slack: crate::bytecode::Slack::default(),
         })
     }
 
@@ -710,6 +711,7 @@ impl<'a> Compiler<'a> {
                 inner: std::cell::RefCell::new(lazy.inner.clone()),
                 compiled: std::cell::OnceCell::new(),
             })),
+            slack: crate::bytecode::Slack::default(),
         })
     }
 
