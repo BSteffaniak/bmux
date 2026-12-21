@@ -508,6 +508,17 @@ fn navigator_performance_visibility_and_crypto_are_spec_shaped() {
             "string|en-US|true|true|boolean|true|string|true|true|number|mark,measure,navigation,paint,resource|\
              true|1|navigate|1|true|8|true|TypeMismatchError|QuotaExceededError|visible|false"
         );
+        // Secure random bytes: wide integer arrays are filled across their whole buffer, and
+        // draws differ (a 2^-128 chance of a false failure).
+        assert_eq!(
+            eval(
+                &document,
+                "const a = crypto.getRandomValues(new Uint32Array(4)), b = crypto.getRandomValues(new BigUint64Array(2)); \
+                 [a.join() !== crypto.getRandomValues(new Uint32Array(4)).join(), b[0] !== 0n || b[1] !== 0n, \
+                  crypto.randomUUID() !== crypto.randomUUID(), crypto.getRandomValues(new Uint8Array(0)).length].join()"
+            ),
+            "true,true,true,0"
+        );
         assert_eq!(
             eval(&document, "states.join(',')"),
             "loading,interactive,complete"

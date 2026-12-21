@@ -899,6 +899,27 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             Err(message) => Err(rt.throw_type_error(&message)),
         }
     });
+    // randomBytes(n) -> Uint8Array of n cryptographically secure bytes (Web Crypto's
+    // `getRandomValues` / `randomUUID`; the run's seeded generator in a simulation).
+    native!("randomBytes", |s, rt, a| {
+        let count = a.number(0)?;
+        if !(0.0..=65_536.0).contains(&count) {
+            return Err(rt.throw_dom_exception(
+                "QuotaExceededError",
+                "at most 65536 bytes of entropy at a time",
+            ));
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // Checked to lie in 0..=65536.
+        let mut bytes = vec![0; count as usize];
+        switchy_random::secure_fill_bytes(&mut bytes).map_err(|error| {
+            rt.throw_dom_exception(
+                "OperationError",
+                &format!("no random source available: {error}"),
+            )
+        })?;
+        JsResult::Ok(Bytes(bytes))
+    });
     // utf8Encode(string) -> Uint8Array; utf8Decode(bytes) -> string (U+FFFD for invalid
     // sequences, a leading BOM removed: the Encoding Standard's "UTF-8 decode").
     native!("utf8Encode", |s, rt, a| JsResult::Ok(Bytes(

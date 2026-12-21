@@ -7598,6 +7598,7 @@ dependencies = [
  "bmux_js",
  "rquickjs",
  "switchy_deflate",
+ "switchy_random 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_url",
 ]
 

@@ -13,6 +13,9 @@ version     = { workspace = true }
 [dependencies]
 bmux_html_models = { workspace = true }
 switchy_url      = { workspace = true }
+# `crypto.getRandomValues` / `randomUUID`: operating-system entropy natively, the run's
+# seeded generator when a simulation enables `switchy_random/simulator`.
+switchy_random = { workspace = true, features = ["rand"] }
 
 # bmux_js
 bmux_js = { workspace = true, optional = true }
@@ -38,7 +41,11 @@ switchy_deflate = { workspace = true }
 
 [features]
 default = []
-fail-on-warnings = ["bmux_html_models/fail-on-warnings", "bmux_js?/fail-on-warnings"]
+fail-on-warnings = [
+    "bmux_html_models/fail-on-warnings",
+    "bmux_js?/fail-on-warnings",
+    "switchy_random/fail-on-warnings",
+]
 
 # The `JsEngine` implementation on bmux_js, the owned ECMAScript engine.
 bmux_js = ["dep:bmux_js"]

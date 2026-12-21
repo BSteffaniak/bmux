@@ -4361,19 +4361,29 @@
     escape(s) { return String(s).replace(/([^\w-])/g, "\\$1").replace(/^(\d)/, "\\3$1 "); },
   };
   G.crypto = {
-    // Integer typed arrays only, at most 65536 bytes (Web Crypto). The engine's PRNG is not
-    // a CSPRNG: pages see random values, not secrets.
+    // Integer typed arrays only, at most 65536 bytes (Web Crypto), filled from the operating
+    // system's cryptographically secure source (the run's seeded generator in a simulation).
     getRandomValues(arr) {
       const tag = ArrayBuffer.isView(arr) ? Object.prototype.toString.call(arr).slice(8, -1) : "";
       if (!/^(Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|BigInt64|BigUint64)Array$/.test(tag)) {
         throw new DOMException("Failed to execute 'getRandomValues' on 'Crypto': The provided ArrayBufferView is of type '" + (tag || typeof arr) + "', which is not an integer array type.", "TypeMismatchError");
       }
       if (arr.byteLength > 65536) throw new DOMException("Failed to execute 'getRandomValues' on 'Crypto': The ArrayBufferView's byte length (" + arr.byteLength + ") exceeds the number of bytes of entropy available via this API (65536).", "QuotaExceededError");
-      const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
-      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+      new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength).set(H.randomBytes(arr.byteLength));
       return arr;
     },
-    randomUUID() { return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => { const r = (Math.random() * 16) | 0; return (c === "x" ? r : (r & 3) | 8).toString(16); }); },
+    // A version 4 UUID (RFC 9562) from 16 secure random bytes.
+    randomUUID() {
+      const b = H.randomBytes(16);
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      let hex = "";
+      for (let i = 0; i < 16; i++) {
+        hex += (b[i] < 16 ? "0" : "") + b[i].toString(16);
+        if (i === 3 || i === 5 || i === 7 || i === 9) hex += "-";
+      }
+      return hex;
+    },
     subtle: {},
   };
   G.NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 };

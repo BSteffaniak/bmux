@@ -139,7 +139,10 @@ their node. Other hosts keep the prelude's own listener lists.
   `GET` and `HEAD` from their asset resolver.
 - `bmux_js` has no promise rejection tracker yet, so unhandled rejections are
   not reported there, and its errors carry no `stack`.
-- `crypto.getRandomValues` and `randomUUID` use the engine's PRNG, not a CSPRNG.
+- `crypto.subtle` is empty. (`crypto.getRandomValues` and `randomUUID` draw from
+  the operating system's cryptographically secure source through
+  `switchy_random`, or from the run's seeded generator in a simulation build;
+  `Math.random` stays the script engine's fast PRNG.)
 - History traversal past the document's own entries is left to the host and
   not reported.
 - `MutationObserver` sees mutations made through the bindings, not ones the
