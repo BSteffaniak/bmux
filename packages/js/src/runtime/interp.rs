@@ -2342,7 +2342,16 @@ impl Runtime {
                 if y.is_negative() {
                     return self.range_error("Exponent must be non-negative");
                 }
-                if y.bit_len() > 32 && !(x.is_zero() || x.abs() == BigInt::from_i64(1)) {
+                if y.bit_len() > 32 {
+                    // Only 0, 1 and -1 survive a huge exponent (which does not fit a u64).
+                    if x.is_zero() {
+                        return Ok(Value::bigint_in(x.clone(), &mut self.heap));
+                    }
+                    if x.abs() == BigInt::from_i64(1) {
+                        let odd = !y.and(&BigInt::from_i64(1)).is_zero();
+                        let one = if odd { x.clone() } else { BigInt::from_i64(1) };
+                        return Ok(Value::bigint_in(one, &mut self.heap));
+                    }
                     return self.range_error("Maximum BigInt size exceeded");
                 }
                 let e = u64::try_from(y.to_i64_wrapping()).unwrap_or(0);
@@ -2356,7 +2365,8 @@ impl Runtime {
                 let neg = y.is_negative();
                 let amount = y.abs();
                 if amount.bit_len() > 32 {
-                    if left != neg {
+                    // Zero shifted any way is zero.
+                    if left != neg && !x.is_zero() {
                         return self.range_error("Maximum BigInt size exceeded");
                     }
                     return Ok(Value::bigint_in(
@@ -2372,10 +2382,14 @@ impl Runtime {
                 if left == neg {
                     x.shr_floor(n)
                 } else {
-                    if n > 1 << 30 {
+                    if n > 1 << 30 && !x.is_zero() {
                         return self.range_error("Maximum BigInt size exceeded");
                     }
-                    x.shl(n)
+                    if x.is_zero() {
+                        BigInt::zero()
+                    } else {
+                        x.shl(n)
+                    }
                 }
             }
             BinOp::UShr => {

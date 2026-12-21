@@ -459,3 +459,29 @@ fn pow_and_to_precision_round_correctly() {
         "9.999999999999999e-22 1.0e+2 0.000001",
     );
 }
+
+/// Regressions found by the differential fuzzer (`bmux_web_api`'s `fuzz_differential`).
+#[test]
+fn fuzz_regressions() {
+    // A huge exponent: only 0, 1 and -1 have a result.
+    check("0n ** 2n ** 64n", "0");
+    check("(-1n) ** (2n ** 64n + 1n)", "-1");
+    check("1n ** 2n ** 100n", "1");
+    check(
+        "try { 2n ** 2n ** 64n } catch (e) { e.constructor.name }",
+        "RangeError",
+    );
+    // Zero shifted by a huge amount is zero.
+    check(
+        "[0n << 2n ** 64n, 0n << 2n ** 31n, -5n >> 2n ** 64n].join()",
+        "0,0,-1",
+    );
+    // A tie between two shortest digit strings takes the even one (946.74200439453125).
+    check("String(Math.fround(946.742))", "946.7420043945312");
+    check("String(Math.fround(-987.326))", "-987.3259887695312");
+    // StringToBigInt on a string whose second character is multi-byte.
+    check(
+        "[\"0é\" == 0n, \"0é\" < 1n, BigInt.asIntN(8, 0n) == \"0\"].join()",
+        "false,false,true",
+    );
+}

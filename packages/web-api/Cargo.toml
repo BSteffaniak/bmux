@@ -31,6 +31,12 @@ required-features = ["bmux_js", "quickjs"]
 
 [[test]]
 harness           = false
+name              = "fuzz_differential"
+path              = "tests/fuzz_differential.rs"
+required-features = ["bmux_js", "quickjs"]
+
+[[test]]
+harness           = false
 name              = "test262_quickjs"
 path              = "tests/test262_quickjs.rs"
 required-features = ["quickjs"]

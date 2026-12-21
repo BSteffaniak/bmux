@@ -115,6 +115,33 @@ fed the host's tzdata release. `RuntimeOptions::time_zone` names the host's zone
 hook, like the clock): `Date`'s local time and `DateTimeFormat`'s default then follow it, with
 the earlier instant in a fold and the offset before a gap. `bmux_web_api` enables `intl-tzdb`.
 
+## Fuzzing
+
+`bmux_web_api`'s `fuzz_differential` test is an in-tree, dependency-free fuzzer: a seeded
+generator writes random programs over the deterministic parts of the language (numbers and
+their conversions, strings, BigInt, arrays and their methods, objects, getters, spread and
+destructuring, classes, generators, closures, loops and labels, `switch`, `try`, JSON, RegExp,
+Map / Set, typed arrays, `Date` in UTC, Proxy, Reflect, Symbol; never clocks, randomness, error
+message text, function source, locale data or the last bit of an implementation-approximated
+Number `**`), records every statement's value or thrown error constructor in a canonical form,
+and compares the text:
+
+```sh
+# bmux_js against QuickJS; node --jitless (when BMUX_BENCH_NODE is set) breaks ties
+scripts/bench-js-engines.sh cargo test --release -p bmux_web_api --features quickjs,bmux_js \
+    --test fuzz_differential -- --seconds 600 [--seed N]
+# bmux_js normally against bmux_js collecting every 4 KiB allocated
+cargo test --release -p bmux_web_api --features quickjs,bmux_js --test fuzz_differential -- \
+    --seconds 600 --mode gc-stress
+# a program and both outputs
+cargo test --release -p bmux_web_api --features quickjs,bmux_js --test fuzz_differential -- --print SEED
+```
+
+Mismatches are written to `target/fuzz/<seed>.js`. A mismatch where node agrees with `bmux_js`
+is a QuickJS deviation and is only counted. Without arguments the test runs 300 programs. The
+bugs it found have regression tests (`tests/engine.rs`, `fuzz_regressions`). A bytecode-mutation
+mode waits for the bytecode verifier (Track J2).
+
 ## test262
 
 `tests/test262.bundle.gz` holds a curated subset of [test262](https://github.com/tc39/test262)

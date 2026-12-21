@@ -1,0 +1,735 @@
+//! A dependency-free differential fuzzer for `bmux_js`.
+//!
+//! A seeded generator writes random programs over the deterministic parts of the language
+//! (no clocks, randomness, error message text, function source or locale data). Each program
+//! records the value (or thrown error constructor) of every statement in a canonical text
+//! form, and the fuzzer compares that text:
+//!
+//! * `--mode differential` (default): `bmux_js` against QuickJS;
+//! * `--mode gc-stress`: `bmux_js` normally against `bmux_js` collecting every few allocated
+//!   bytes, which turns a missing root into a different result or a crash.
+//!
+//! ```sh
+//! cargo test --release -p bmux_web_api --features quickjs,bmux_js --test fuzz_differential -- \
+//!     --seconds 600 [--seed 1] [--mode gc-stress] [--out DIR] [--print SEED]
+//! ```
+//!
+//! A mismatch is written to `--out` (default `target/fuzz`) as `<seed>.js` with both outputs,
+//! and the run fails. A bytecode-mutation mode against a verifier is left for when the engine
+//! has one. Without arguments the test runs a short smoke pass (a few hundred programs).
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// A small deterministic generator (xorshift64*).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % (n.max(1) as u64)).unwrap_or(0)
+    }
+
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+}
+
+const PRELUDE: &str = r#"
+var __out = [];
+function __show(v, d) {
+  d = d || 0;
+  if (d > 4) return "...";
+  var t = typeof v;
+  if (t === "number") return Object.is(v, -0) ? "-0" : String(v);
+  if (t === "bigint") return String(v) + "n";
+  if (t === "string") return JSON.stringify(v);
+  if (t === "symbol") return "Symbol(" + (v.description === undefined ? "" : v.description) + ")";
+  if (t === "function") return "function";
+  if (t === "undefined") return "undefined";
+  if (t === "boolean") return String(v);
+  if (v === null) return "null";
+  if (Array.isArray(v)) {
+    var parts = [];
+    for (var i = 0; i < v.length && i < 24; i++) parts.push(i in v ? __show(v[i], d + 1) : "hole");
+    return "[" + parts.join(",") + (v.length > 24 ? ",+" + (v.length - 24) : "") + "]";
+  }
+  if (v instanceof Map) {
+    var m = [];
+    v.forEach(function (val, key) { m.push(__show(key, d + 1) + "=>" + __show(val, d + 1)); });
+    return "Map{" + m.join(",") + "}";
+  }
+  if (v instanceof Set) {
+    var s = [];
+    v.forEach(function (val) { s.push(__show(val, d + 1)); });
+    return "Set{" + s.join(",") + "}";
+  }
+  if (v instanceof Error) return "Error:" + v.name;
+  var keys = Object.keys(v);
+  var out = [];
+  for (var k = 0; k < keys.length && k < 24; k++) out.push(JSON.stringify(keys[k]) + ":" + __show(v[keys[k]], d + 1));
+  return "{" + out.join(",") + "}";
+}
+function __rec(f) {
+  try {
+    __out.push(__show(f()));
+  } catch (e) {
+    __out.push("throw " + (e !== null && typeof e === "object" && typeof e.constructor === "function" ? e.constructor.name : __show(e)));
+  }
+}
+"#;
+
+/// The random program writer.
+struct Gen {
+    rng: Rng,
+    vars: usize,
+    funcs: usize,
+    depth: usize,
+}
+
+impl Gen {
+    fn number(&mut self) -> String {
+        let small = || {
+            [
+                "0", "1", "2", "3", "7", "10", "-1", "-5", "255", "256", "1024",
+            ]
+        };
+        match self.rng.below(10) {
+            0 => self
+                .rng
+                .pick(&[
+                    "NaN",
+                    "Infinity",
+                    "-Infinity",
+                    "-0",
+                    "0.5",
+                    "-0.5",
+                    "1.5",
+                    "2.5",
+                ])
+                .into(),
+            1 => self
+                .rng
+                .pick(&[
+                    "0.1",
+                    "0.2",
+                    "0.3",
+                    "1e21",
+                    "1e-7",
+                    "123.456",
+                    "1.7976931348623157e308",
+                    "5e-324",
+                ])
+                .into(),
+            2 => self
+                .rng
+                .pick(&[
+                    "2147483647",
+                    "2147483648",
+                    "-2147483649",
+                    "4294967295",
+                    "9007199254740993",
+                    "0x7fffffff",
+                    "0b1011",
+                    "0o17",
+                ])
+                .into(),
+            3 => format!("{}.{}", self.rng.below(1000), self.rng.below(1000)),
+            _ => self.rng.pick(&small()).into(),
+        }
+    }
+
+    fn string(&mut self) -> String {
+        self.rng
+            .pick(&[
+                "\"\"",
+                "\"abc\"",
+                "\"12\"",
+                "\" 1e3 \"",
+                "\"0x1f\"",
+                "\"é\"",
+                "\"\\u{1F600}x\"",
+                "\"a,b,c\"",
+                "\"Hello World\"",
+                "\"  pad \"",
+                "\"-0\"",
+                "\"true\"",
+                "\"null\"",
+                "\"\\n\\t\"",
+                "\"ABCdef\"",
+                "\"ß\"",
+                "\"İı\"",
+                "\"\\uD800\"",
+            ])
+            .into()
+    }
+
+    fn literal(&mut self) -> String {
+        match self.rng.below(12) {
+            0..=3 => self.number(),
+            4..=6 => self.string(),
+            7 => self.rng.pick(&["true", "false"]).into(),
+            8 => self.rng.pick(&["null", "undefined"]).into(),
+            9 => self
+                .rng
+                .pick(&[
+                    "0n",
+                    "1n",
+                    "-7n",
+                    "123456789012345678901234567890n",
+                    "2n ** 64n",
+                ])
+                .into(),
+            10 if self.vars > 0 => format!("v{}", self.rng.below(self.vars)),
+            _ => self.number(),
+        }
+    }
+
+    fn array(&mut self) -> String {
+        let n = self.rng.below(5);
+        let items: Vec<String> = (0..n).map(|_| self.expr()).collect();
+        if self.rng.chance(10) {
+            return format!("[{}, , {}]", items.join(", "), self.literal());
+        }
+        format!("[{}]", items.join(", "))
+    }
+
+    fn object(&mut self) -> String {
+        let n = self.rng.below(4);
+        let keys = ["a", "b", "c", "1", "\"x y\"", "length", "2"];
+        let mut items: Vec<String> = (0..n)
+            .map(|_| {
+                let k = keys[self.rng.below(keys.len())];
+                let v = self.expr();
+                format!("{k}: {v}")
+            })
+            .collect();
+        if self.rng.chance(15) {
+            let v = self.expr();
+            items.push(format!("get g() {{ return {v}; }}"));
+        }
+        if self.rng.chance(10) {
+            items.push(format!("...{}", self.array()));
+        }
+        format!("({{{}}})", items.join(", "))
+    }
+
+    fn call(&mut self) -> String {
+        let a = self.expr();
+        let b = self.expr();
+        match self.rng.below(66) {
+            0 => format!(
+                "Math.{}({a})",
+                self.rng.pick(&[
+                    "floor", "ceil", "abs", "sign", "trunc", "round", "sqrt", "fround", "clz32"
+                ])
+            ),
+            1 => format!("Math.{}({a}, {b})", self.rng.pick(&["max", "min", "imul"])),
+            2 => format!("String({a})"),
+            3 => format!("Number({a})"),
+            4 => format!(
+                "parseInt({a}, {})",
+                self.rng.pick(&["undefined", "2", "10", "16", "36", "0"])
+            ),
+            5 => format!("parseFloat({a})"),
+            // Radix conversion of non-integers or huge values is implementation-approximated.
+            6 => format!(
+                "(Math.trunc(Number({a})) % 1e15 || 0).toString({})",
+                self.rng.pick(&["2", "8", "16", "36"])
+            ),
+            7 => format!("Number({a}).toFixed({})", self.rng.below(8)),
+            8 => format!("Number({a}).toPrecision({})", 1 + self.rng.below(10)),
+            9 => format!("Number({a}).toExponential({})", self.rng.below(6)),
+            10 => format!(
+                "String({a}).slice({}, {})",
+                self.rng.below(4),
+                self.rng.below(6)
+            ),
+            11 => format!("String({a}).indexOf(String({b}))"),
+            12 => format!("String({a}).padStart({}, \"*\")", self.rng.below(8)),
+            13 => format!(
+                "String({a}).split({})",
+                self.rng.pick(&["\"\"", "\",\"", "\"b\"", "/,/"])
+            ),
+            14 => format!(
+                "String({a}).replace({}, {})",
+                self.rng.pick(&["\"a\"", "/[a-c]/g", "/(\\d)/"]),
+                self.rng.pick(&["\"$&$&\"", "\"-\"", "\"$1\""])
+            ),
+            15 => format!(
+                "String({a}).{}()",
+                self.rng.pick(&[
+                    "toUpperCase",
+                    "toLowerCase",
+                    "trim",
+                    "trimStart",
+                    "normalize",
+                    "at"
+                ])
+            ),
+            16 => format!("String({a}).codePointAt({})", self.rng.below(3)),
+            17 => format!("String({a}).repeat({})", self.rng.below(3)),
+            18 => format!(
+                "Array.from({{length: {}}}, (_, i) => i * {})",
+                self.rng.below(6),
+                self.number()
+            ),
+            19 => format!("{}.map((x, i) => {})", self.array(), self.small_expr("x")),
+            20 => format!("{}.filter((x) => {})", self.array(), self.small_expr("x")),
+            21 => format!(
+                "{}.reduce((s, x) => s + x, {})",
+                self.array(),
+                self.literal()
+            ),
+            22 => format!("{}.concat({}, {})", self.array(), self.array(), a),
+            23 => format!(
+                "{}.join({})",
+                self.array(),
+                self.rng.pick(&["", "\"-\"", "undefined", "null"])
+            ),
+            24 => format!(
+                "{}.slice({}, {})",
+                self.array(),
+                self.rng.below(3),
+                self.rng.pick(&["-1", "2", "undefined"])
+            ),
+            25 => format!("{}.sort()", self.array()),
+            // A comparator must be consistent (no NaN) for the order to be defined.
+            26 => format!(
+                "[{}].sort((x, y) => x - y)",
+                (0..self.rng.below(6))
+                    .map(|_| self.rng.below(50).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            27 => format!("{}.indexOf({a})", self.array()),
+            28 => format!("{}.includes({a})", self.array()),
+            29 => format!(
+                "[{a}, [{b}, [{a}]]].flat({})",
+                self.rng.pick(&["", "Infinity", "1"])
+            ),
+            30 => format!("Object.keys({})", self.object()),
+            31 => format!("Object.entries({})", self.object()),
+            32 => format!("Object.assign({}, {})", self.object(), self.object()),
+            33 => format!("JSON.stringify({a})"),
+            34 => format!("JSON.parse(JSON.stringify({}))", self.object()),
+            35 => format!("[...new Set({})]", self.array()),
+            36 => format!("new Map([[{a}, {b}], [{b}, {a}]])"),
+            37 => format!("`${{{a}}}|${{{b}}}`"),
+            38 => format!("[{a}, {b}].findLast((x) => {})", self.small_expr("x")),
+            39 => format!("[{a}, {b}].toSorted()"),
+            40 => format!("Object.fromEntries([[\"k\", {a}], [\"j\", {b}]])"),
+            41 => format!("Array.isArray({a})"),
+            42 => format!("Number.isInteger({a})"),
+            43 => format!(
+                "String.fromCharCode({}, {})",
+                self.rng.below(200),
+                self.rng.below(70000)
+            ),
+            44 => format!("/(\\w)(\\d)?/.exec(String({a}))"),
+            45 => format!("String({a}).match(/[a-z]+/g)"),
+            46 => format!("[...String({a}).matchAll(/./gu)].length"),
+            47 => format!(
+                "JSON.stringify({}, null, {})",
+                self.object(),
+                self.rng.pick(&["2", "\"\\t\"", "0"])
+            ),
+            48 => format!("JSON.stringify({a}, (k, v) => typeof v === \"number\" ? v + 1 : v)"),
+            49 => format!(
+                "new Date(Date.UTC({}, {}, {})).toISOString()",
+                1960 + self.rng.below(100),
+                self.rng.below(12),
+                1 + self.rng.below(28)
+            ),
+            50 => format!(
+                "new Date({}).getTime()",
+                self.rng.pick(&[
+                    "0",
+                    "8.64e15",
+                    "8.64e15 + 1",
+                    "-1",
+                    "\"2020-02-30\"",
+                    "\"2020-01-01T00:00:00Z\""
+                ])
+            ),
+            51 => format!(
+                "Array.from(new Uint8Array([{}, {}, 300, -1]))",
+                self.rng.below(300),
+                self.rng.below(300)
+            ),
+            52 => format!("new Float64Array([{a}, {b}]).map((x) => x * 2).join()"),
+            53 => format!(
+                "(() => {{ const o = {}; Object.defineProperty(o, \"q\", {{ value: {a}, enumerable: false }}); return [o.q, Object.keys(o), JSON.stringify(o)]; }})()",
+                self.object()
+            ),
+            54 => format!(
+                "(() => {{ const o = {}; delete o.a; return o; }})()",
+                self.object()
+            ),
+            55 => format!(
+                "(() => {{ const a = {}; a.length = {}; return a; }})()",
+                self.array(),
+                self.rng.below(5)
+            ),
+            56 => format!("Symbol.for(String({a})).description"),
+            57 => format!("Object.getOwnPropertyNames({}).length", self.object()),
+            58 => format!(
+                "new Proxy({}, {{ get: (t, k) => k in t ? t[k] : \"miss\" }}).zz",
+                self.object()
+            ),
+            59 => format!("Reflect.ownKeys({})", self.object()),
+            60 => format!("String.raw`a\\n${{{a}}}`"),
+            61 => format!(
+                "(function () {{ return arguments.length + typeof this; }}).call({a}, {b}, {a})"
+            ),
+            62 => format!(
+                "(() => {{ let n = 0; outer: for (const x of [1, 2, 3]) {{ for (const y of [1, 2]) {{ if (x * y > {}) break outer; n += x * y; }} }} return n; }})()",
+                self.rng.below(6)
+            ),
+            63 => format!("Number.parseFloat(String({a})).toString()"),
+            64 => format!("[{a}, {b}].with(0, {b})"),
+            _ => format!("Object.groupBy([1, 2, 3, {a}], (x) => x % 2 ? \"odd\" : \"even\")"),
+        }
+    }
+
+    /// An expression over `x` (callbacks).
+    fn small_expr(&mut self, x: &str) -> String {
+        match self.rng.below(6) {
+            0 => format!("{x} * 2"),
+            1 => format!("typeof {x} === \"number\""),
+            2 => format!("{x} + \"\""),
+            3 => format!("!{x}"),
+            4 => format!("{x} > {}", self.number()),
+            _ => x.to_string(),
+        }
+    }
+
+    fn function_expr(&mut self) -> String {
+        match self.rng.below(9) {
+            0 => format!(
+                "(([p, q = {}], {{r}}) => [p, q, r])({}, {})",
+                self.literal(),
+                self.array(),
+                self.object()
+            ),
+            1 => format!(
+                "((...rest) => rest.length + String(rest))({}, {})",
+                self.expr(),
+                self.expr()
+            ),
+            2 => format!(
+                "(function* () {{ yield {}; yield* [{}, {}]; }})().next().value",
+                self.expr(),
+                self.expr(),
+                self.expr()
+            ),
+            3 => format!(
+                "[...(function* () {{ yield {}; return {}; }})()]",
+                self.expr(),
+                self.expr()
+            ),
+            4 => format!(
+                "(() => {{ let s = {}; for (let i = 0; i < {}; i++) {{ s = s + i * {}; if (i === 3) continue; }} return s; }})()",
+                self.literal(),
+                self.rng.below(8),
+                self.number()
+            ),
+            5 => format!(
+                "(() => {{ try {{ {}; return \"ok\"; }} catch (e) {{ return e instanceof TypeError; }} finally {{ }} }})()",
+                self.expr()
+            ),
+            6 => format!(
+                "(() => {{ class A {{ constructor(v) {{ this.v = v; }} get w() {{ return this.v; }} static s() {{ return {}; }} }} class B extends A {{ get w() {{ return [super.w, {}]; }} }} return [new B({}).w, B.s()]; }})()",
+                self.expr(),
+                self.expr(),
+                self.expr()
+            ),
+            7 => format!(
+                "(() => {{ switch ({}) {{ case 1: return \"one\"; case \"abc\": return \"abc\"; default: return \"other\"; }} }})()",
+                self.expr()
+            ),
+            _ if self.funcs > 0 => format!(
+                "f{}({}, {})",
+                self.rng.below(self.funcs),
+                self.expr(),
+                self.expr()
+            ),
+            _ => format!("(({}) => {})({})", "z", self.small_expr("z"), self.expr()),
+        }
+    }
+
+    fn expr(&mut self) -> String {
+        if self.depth > 3 {
+            return self.literal();
+        }
+        self.depth += 1;
+        let e = match self.rng.below(20) {
+            0..=4 => self.literal(),
+            5 => self.array(),
+            6 => self.object(),
+            7..=8 => {
+                let op = self.rng.pick(&[
+                    "+", "-", "*", "/", "%", "**", "<<", ">>", ">>>", "&", "|", "^", "==", "===",
+                    "!=", "<", "<=", ">", "&&", "||", "??",
+                ]);
+                if op == "**" {
+                    // Number exponentiation is implementation-approximated (engines' `pow`
+                    // differ in the last bit): only exact cases, plus BigInt and mixed operands.
+                    let base = self.rng.pick(&[
+                        "-3", "-2", "0", "1", "2", "3", "7", "0.5", "2n", "-3n", "0n",
+                    ]);
+                    let exp = self.rng.pick(&["0", "1", "2", "5", "9", "3n", "0n", "-1n"]);
+                    format!("({base} ** {exp})")
+                } else {
+                    let a = self.expr();
+                    let b = self.expr();
+                    format!("({a} {op} {b})")
+                }
+            }
+            9 => {
+                let op = self.rng.pick(&["-", "+", "!", "~", "typeof ", "void "]);
+                format!("({op}({}))", self.expr())
+            }
+            10 => format!("({} ? {} : {})", self.expr(), self.expr(), self.expr()),
+            11 => format!(
+                "({})?.{}",
+                self.expr(),
+                self.rng.pick(&["a", "length", "b?.c", "[0]"])
+            ),
+            12 => format!(
+                "({})[{}]",
+                self.expr(),
+                self.rng.pick(&["0", "\"a\"", "\"length\"", "-1", "1.5"])
+            ),
+            13..=16 => self.call(),
+            _ => self.function_expr(),
+        };
+        self.depth -= 1;
+        e
+    }
+
+    fn program(&mut self) -> String {
+        let mut src = String::from(PRELUDE);
+        let n = 4 + self.rng.below(14);
+        for _ in 0..n {
+            match self.rng.below(10) {
+                0 => {
+                    let body = self.expr();
+                    let _ = writeln!(src, "function f{}(a, b) {{ return {body}; }}", self.funcs);
+                    self.funcs += 1;
+                }
+                1..=3 => {
+                    let e = self.expr();
+                    let v = self.vars;
+                    let _ = writeln!(
+                        src,
+                        "var v{v}; try {{ v{v} = {e}; }} catch (e) {{}}\n__rec(() => v{v});"
+                    );
+                    self.vars += 1;
+                }
+                _ => {
+                    let e = self.expr();
+                    let _ = writeln!(src, "__rec(() => {e});");
+                }
+            }
+        }
+        src.push_str("__out.join(\"\\n\");\n");
+        src
+    }
+}
+
+fn generate(seed: u64) -> String {
+    Gen {
+        rng: Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+        vars: 0,
+        funcs: 0,
+        depth: 0,
+    }
+    .program()
+}
+
+/// Runs a program on `bmux_js` (optionally collecting every `gc` bytes).
+fn run_bmux(src: &str, gc: Option<usize>) -> String {
+    let result = std::panic::catch_unwind(|| {
+        let mut rt = bmux_js::Runtime::new(bmux_js::RuntimeOptions {
+            max_steps: Some(20_000_000),
+            max_heap_bytes: Some(256 << 20),
+            ..bmux_js::RuntimeOptions::default()
+        });
+        rt.set_gc_interval(gc);
+        match rt.eval_script(src, "fuzz.js") {
+            Ok(v) => rt.display_value(&v),
+            Err(bmux_js::JsError::Terminated(_)) => "<terminated>".to_string(),
+            Err(e) => format!("<error {}>", e.error_name()),
+        }
+    });
+    result.unwrap_or_else(|_| "<panic>".to_string())
+}
+
+/// Runs a program on `node --jitless` (`BMUX_BENCH_NODE`, as `scripts/bench-js-engines.sh`
+/// sets it), the tie-breaker for a mismatch: `None` without node.
+fn run_node(src: &str, dir: &std::path::Path) -> Option<String> {
+    let node = std::env::var_os("BMUX_BENCH_NODE")?;
+    let file = dir.join("node-tiebreak.js");
+    let body = src.replace(
+        "__out.join(\"\\n\");\n",
+        "process.stdout.write(__out.join(\"\\n\"));\n",
+    );
+    std::fs::create_dir_all(dir).ok()?;
+    std::fs::write(&file, body).ok()?;
+    let out = std::process::Command::new(node)
+        .arg("--jitless")
+        .arg(&file)
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Runs a program on QuickJS.
+fn run_quickjs(src: &str) -> String {
+    let Ok(rt) = rquickjs::Runtime::new() else {
+        return "<no runtime>".into();
+    };
+    rt.set_memory_limit(256 << 20);
+    let budget = std::rc::Rc::new(std::cell::Cell::new(2_000_000u64));
+    let b = budget.clone();
+    rt.set_interrupt_handler(Some(Box::new(move || {
+        let left = b.get();
+        b.set(left.saturating_sub(1));
+        left == 0
+    })));
+    let Ok(ctx) = rquickjs::Context::full(&rt) else {
+        return "<no context>".into();
+    };
+    ctx.with(|ctx| {
+        // A sloppy-mode global script, as `bmux_js::Runtime::eval_script` runs it.
+        let mut options = rquickjs::context::EvalOptions::default();
+        options.global = true;
+        options.strict = false;
+        match ctx.eval_with_options::<rquickjs::Coerced<String>, _>(src, options) {
+            Ok(s) => s.0,
+            Err(rquickjs::Error::Exception) => {
+                let e = ctx.catch();
+                if budget.get() == 0 {
+                    return "<terminated>".to_string();
+                }
+                let name = e
+                    .as_object()
+                    .and_then(|o| o.get::<_, rquickjs::Object>("constructor").ok())
+                    .and_then(|c| c.get::<_, String>("name").ok())
+                    .unwrap_or_default();
+                format!("<error {name}>")
+            }
+            Err(e) => format!("<error {e}>"),
+        }
+    })
+}
+
+struct Args {
+    seconds: u64,
+    seed: u64,
+    gc: bool,
+    out: PathBuf,
+    print: Option<u64>,
+    count: Option<u64>,
+}
+
+fn args() -> Args {
+    let mut a = Args {
+        seconds: 0,
+        seed: 1,
+        gc: false,
+        out: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fuzz"),
+        print: None,
+        count: None,
+    };
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < argv.len() {
+        let next = argv.get(i + 1).cloned().unwrap_or_default();
+        match argv[i].as_str() {
+            "--seconds" => a.seconds = next.parse().unwrap_or(60),
+            "--seed" => a.seed = next.parse().unwrap_or(1),
+            "--mode" => a.gc = next == "gc-stress",
+            "--out" => a.out = PathBuf::from(next),
+            "--print" => a.print = next.parse().ok(),
+            "--count" => a.count = next.parse().ok(),
+            _ => {
+                i += 1;
+                continue;
+            }
+        }
+        i += 2;
+    }
+    a
+}
+
+fn main() {
+    let a = args();
+    if let Some(seed) = a.print {
+        let src = generate(seed);
+        println!(
+            "{src}\n// bmux_js:\n{}\n// quickjs:\n{}",
+            run_bmux(&src, None),
+            run_quickjs(&src)
+        );
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_secs(a.seconds);
+    let limit = a
+        .count
+        .unwrap_or(if a.seconds == 0 { 300 } else { u64::MAX });
+    let mut failures = 0;
+    let mut quickjs_only = 0;
+    let mut seed = a.seed;
+    let mut runs = 0u64;
+    while runs < limit && (a.seconds == 0 || Instant::now() < deadline) {
+        let src = generate(seed);
+        let ours = run_bmux(&src, None);
+        let theirs = if a.gc {
+            run_bmux(&src, Some(4096))
+        } else {
+            run_quickjs(&src)
+        };
+        if ours != theirs && !(ours == "<terminated>" || theirs == "<terminated>") {
+            // A third engine decides whether QuickJS is the one that deviates.
+            if !a.gc && run_node(&src, &a.out).is_some_and(|n| n == ours) {
+                quickjs_only += 1;
+                seed += 1;
+                runs += 1;
+                continue;
+            }
+            failures += 1;
+            let _ = std::fs::create_dir_all(&a.out);
+            let report = format!(
+                "{src}\n/* bmux_js:\n{ours}\n*/\n/* {}:\n{theirs}\n*/\n",
+                if a.gc { "gc-stress" } else { "quickjs" }
+            );
+            let _ = std::fs::write(a.out.join(format!("{seed}.js")), report);
+            println!("MISMATCH seed {seed}");
+            if failures >= 20 {
+                break;
+            }
+        }
+        seed += 1;
+        runs += 1;
+    }
+    println!(
+        "{runs} programs, {failures} mismatches, {quickjs_only} where node agrees with bmux_js ({} mode)",
+        if a.gc { "gc-stress" } else { "differential" }
+    );
+    assert_eq!(failures, 0, "mismatches written to {}", a.out.display());
+}

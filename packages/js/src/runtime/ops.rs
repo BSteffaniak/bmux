@@ -2193,7 +2193,8 @@ pub fn string_to_bigint(s: JsStr, heap: &crate::heap::Heap) -> Option<BigInt> {
         return Some(BigInt::zero());
     }
     let (radix, digits) = if text.len() > 2 && text.starts_with('0') {
-        match &text[..2] {
+        // `get`: the second character may be multi-byte ("0é").
+        match text.get(..2).unwrap_or("") {
             "0x" | "0X" => (16, &text[2..]),
             "0o" | "0O" => (8, &text[2..]),
             "0b" | "0B" => (2, &text[2..]),
