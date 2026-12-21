@@ -7,6 +7,8 @@
 #[allow(clippy::unreadable_literal, clippy::type_complexity)]
 pub mod tables;
 
+pub use tables::UNICODE_VERSION;
+
 use core::cmp::Ordering;
 
 const fn range_cmp(lo: u32, hi: u32, c: u32) -> Ordering {

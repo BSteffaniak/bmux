@@ -27,4 +27,5 @@ pub mod value;
 
 pub use runtime::{JsError, ModuleCodeCache, Persistent, Runtime, RuntimeOptions};
 pub use string::JsStr;
+pub use unicode::UNICODE_VERSION;
 pub use value::{Gc, JsResult, Throw, Value};
