@@ -602,8 +602,11 @@ pub enum InputEvent {
         /// Held modifiers.
         modifiers: Modifiers,
     },
-    /// A wheel turn over a document cell: `wheel` fires at the element there.
-    /// Deltas count cells (positive scrolls right and down).
+    /// A wheel turn over a document cell: `wheel` fires at the element there. Unless a
+    /// listener cancels it, the nearest scroll container around that element that can
+    /// move that way scrolls (chaining outwards at the edges); what none takes comes back
+    /// as [`DispatchOutcome::unconsumed_scroll`]. Deltas count cells (positive scrolls
+    /// right and down).
     Wheel {
         /// Where.
         point: CellPoint,
@@ -638,11 +641,100 @@ pub enum InputEvent {
         /// The activated node.
         node: NodeId,
     },
-    /// Move focus to a node, or clear it.
+    /// Move focus to a node, or clear it. A focused element inside scroll containers is
+    /// scrolled into view ([`DispatchOutcome::reveal`] carries the document part).
     Focus {
         /// The node to focus, or `None` to clear focus.
         node: Option<NodeId>,
     },
+    /// Keyboard-style scrolling (a host's `j` / `k`, Space, Page Down, `g` / `G`).
+    ///
+    /// It scrolls the scroll container under `point` (and its ancestors when it cannot move
+    /// that way), or without a point the focused element's scroll containers, then the
+    /// document's *main scroller*: when the document itself does not overflow the
+    /// viewport, the largest visible scroll container that can move that way. What no
+    /// scroll container takes comes back as [`DispatchOutcome::unconsumed_scroll`] for the
+    /// host to scroll the document by.
+    Scroll {
+        /// The cell whose scroll containers scroll, or `None` for focus / the main
+        /// scroller.
+        point: Option<CellPoint>,
+        /// Columns to scroll (positive scrolls right), in `granularity` units.
+        delta_cols: i32,
+        /// Rows to scroll (positive scrolls down), in `granularity` units.
+        delta_rows: i32,
+        /// What one unit of the deltas is.
+        granularity: ScrollGranularity,
+    },
+}
+
+/// The unit of a scroll delta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ScrollGranularity {
+    /// One cell (a column or a row).
+    #[default]
+    Line,
+    /// One page: the scrollport less two rows (or columns) of overlap, at least one.
+    Page,
+    /// The whole way: to the start (negative deltas) or the end (positive deltas).
+    Document,
+}
+
+/// Scrolling a document did not consume: the host scrolls its own view of the document
+/// (the root scroller) by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScrollRequest {
+    /// Columns (positive scrolls right), in `granularity` units.
+    pub delta_cols: i32,
+    /// Rows (positive scrolls down), in `granularity` units.
+    pub delta_rows: i32,
+    /// What one unit of the deltas is.
+    pub granularity: ScrollGranularity,
+}
+
+/// A scroll container (an element with `overflow` other than `visible` / `clip`) the
+/// document scrolls itself, as of a layout.
+///
+/// The host scrolls the document (the root scroller); the document scrolls these. Hosts
+/// can draw scrollbars from them and route wheel turns over them (see
+/// [`InputEvent::Wheel`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScrollContainer {
+    /// The element.
+    pub node: NodeId,
+    /// Its scrollport (padding box) in document cells.
+    pub rect: CellRect,
+    /// The clip from ancestor scroll containers, if any.
+    pub clip: Option<CellRect>,
+    /// How far it is scrolled, in cells (columns, rows).
+    pub offset: CellPoint,
+    /// The size of its scrollable overflow in cells (at least the scrollport's).
+    pub extent: CellPoint,
+    /// Whether the user may scroll it horizontally (`overflow-x: auto | scroll`; `hidden`
+    /// scrolls only from scripts).
+    pub scrolls_x: bool,
+    /// Whether the user may scroll it vertically.
+    pub scrolls_y: bool,
+}
+
+impl ScrollContainer {
+    /// The largest offset in cells (columns, rows).
+    #[must_use]
+    pub const fn max_offset(&self) -> CellPoint {
+        CellPoint::new(
+            self.extent.col.saturating_sub(self.rect.width),
+            self.extent.row.saturating_sub(self.rect.height),
+        )
+    }
+
+    /// Whether it can scroll at all (its overflow exceeds its scrollport).
+    #[must_use]
+    pub const fn overflows(&self) -> bool {
+        self.extent.col > self.rect.width || self.extent.row > self.rect.height
+    }
 }
 
 /// What changed since the last layout.
@@ -772,6 +864,16 @@ pub struct DispatchOutcome {
     pub focus: Option<NodeId>,
     /// What must be redone.
     pub dirty: Dirty,
+    /// Scrolling no scroll container took ([`InputEvent::Wheel`] and
+    /// [`InputEvent::Scroll`]): the host scrolls the document by it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub unconsumed_scroll: Option<ScrollRequest>,
+    /// A document rectangle (after the event's scrolling of scroll containers) the host
+    /// should scroll its view of the document to show: the root scroller's part of
+    /// scrolling an element into view (focus moves, fragment navigation,
+    /// `scrollIntoView`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub reveal: Option<CellRect>,
 }
 
 /// Text attributes of a run.
@@ -1292,6 +1394,11 @@ pub struct LayoutSnapshot {
     /// and the content may change with the next update).
     #[cfg_attr(feature = "serde", serde(default))]
     pub streaming: bool,
+    /// The scroll containers the document scrolls itself, outermost first. `rows` and
+    /// `cols` cover only the root scroller's overflow: content these clip does not extend
+    /// the document.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub scroll_containers: Vec<ScrollContainer>,
 }
 
 /// A laid-out document as a host shows it: its layout snapshot and the pixels of the islands
@@ -1358,5 +1465,83 @@ impl LayoutSnapshot {
         self.bands
             .iter()
             .filter(move |band| band.rows.start < rows.end && rows.start < band.rows.end)
+    }
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scroll_models_round_trip() {
+        let outcome = DispatchOutcome {
+            unconsumed_scroll: Some(ScrollRequest {
+                delta_cols: 0,
+                delta_rows: -1,
+                granularity: ScrollGranularity::Page,
+            }),
+            reveal: Some(CellRect::new(1, 2, 3, 4)),
+            ..DispatchOutcome::default()
+        };
+        let json = serde_json::to_string(&outcome).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DispatchOutcome>(&json).unwrap(),
+            outcome
+        );
+        let event = InputEvent::Scroll {
+            point: Some(CellPoint::new(3, 4)),
+            delta_cols: 0,
+            delta_rows: 5,
+            granularity: ScrollGranularity::Document,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(serde_json::from_str::<InputEvent>(&json).unwrap(), event);
+        let snapshot = LayoutSnapshot {
+            rows: 10,
+            scroll_containers: vec![ScrollContainer {
+                node: NodeId(7),
+                rect: CellRect::new(0, 1, 20, 8),
+                clip: None,
+                offset: CellPoint::new(0, 3),
+                extent: CellPoint::new(20, 40),
+                scrolls_x: false,
+                scrolls_y: true,
+            }],
+            ..LayoutSnapshot::default()
+        };
+        let json = serde_json::to_string(&snapshot).unwrap();
+        assert_eq!(
+            serde_json::from_str::<LayoutSnapshot>(&json).unwrap(),
+            snapshot
+        );
+    }
+
+    #[test]
+    fn older_payloads_without_scroll_fields_still_decode() {
+        let outcome: DispatchOutcome = serde_json::from_str(
+            r#"{"activations":[],"focus":null,"dirty":{"layout":false,"paint":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(outcome.unconsumed_scroll, None);
+        assert_eq!(outcome.reveal, None);
+        let mut value = serde_json::to_value(LayoutSnapshot::default()).unwrap();
+        value.as_object_mut().unwrap().remove("scroll_containers");
+        let snapshot: LayoutSnapshot = serde_json::from_value(value).unwrap();
+        assert_eq!(snapshot.scroll_containers, Vec::new());
+    }
+
+    #[test]
+    fn scroll_container_ranges() {
+        let container = ScrollContainer {
+            node: NodeId(1),
+            rect: CellRect::new(0, 0, 10, 5),
+            clip: None,
+            offset: CellPoint::default(),
+            extent: CellPoint::new(10, 25),
+            scrolls_x: false,
+            scrolls_y: true,
+        };
+        assert_eq!(container.max_offset(), CellPoint::new(0, 20));
+        assert!(container.overflows());
     }
 }

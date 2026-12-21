@@ -5923,6 +5923,7 @@ name = "bmux_html_models"
 version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
