@@ -34,7 +34,9 @@ fn main() {
         Some("encode-check") => encode_check(&args[2..]),
         Some("bench") => bench(&args[2..]),
         Some("profile") => profile(&args[2], &args[3], args[4].parse().unwrap()),
-        _ => panic!("usage: png synth DIR | freeze DIR | encode-check FILE... | bench FILE... | profile FILE decode|fast|balanced SECONDS"),
+        _ => panic!(
+            "usage: png synth DIR | freeze DIR | encode-check FILE... | bench FILE... | profile FILE decode|fast|balanced|reference-fast|reference-balanced SECONDS"
+        ),
     }
 }
 
@@ -731,7 +733,13 @@ fn reference_encode(
 }
 
 fn rgba_of(path: &str) -> (u32, u32, Vec<u8>) {
-    decode_rgba(&std::fs::read(path).unwrap(), 1 << 30).unwrap()
+    let bytes = std::fs::read(path).unwrap();
+    if bytes.starts_with(b"\x89PNG") {
+        return decode_rgba(&bytes, 1 << 30).unwrap();
+    }
+    // Photos come as JPEG: decode them (opaque RGBA) to measure PNG encoding of the pixels.
+    let raster = bmux_raster::decode(&bytes, u32::MAX, u32::MAX, 1 << 30).unwrap();
+    (raster.width, raster.height, raster.rgba)
 }
 
 /// Our encodings must decode to the same pixels in png 0.18.1; report sizes against its.
@@ -866,6 +874,12 @@ fn profile(path: &str, mode: &str, seconds: f64) {
                 .unwrap()
                 .rgba
                 .len(),
+            "reference-fast" => {
+                reference_encode(w, h, ColorType::Rgba, &rgba, png::Compression::Fast).len()
+            }
+            "reference-balanced" => {
+                reference_encode(w, h, ColorType::Rgba, &rgba, png::Compression::Balanced).len()
+            }
             "fast" => {
                 bmux_raster::png::encode(w, h, layout, &rgba, bmux_raster::png::Compression::Fast)
                     .unwrap()
