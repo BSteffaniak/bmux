@@ -183,17 +183,14 @@ impl LayoutTree {
     /// [`LayoutTree::needs_rebuild`].
     ///
     /// Returns `false` without changing the layout when a subtree cannot be rebuilt alone
-    /// (the change reaches the root, the source has no parent links, a vertical root writing
-    /// mode, an orthogonal flow): call [`LayoutTree::rebuild`] then. Unused boxes pile up
-    /// until a full rebuild, which this does itself once they outnumber the rest.
+    /// (the change reaches the root, the source has no parent links, an orthogonal box or a
+    /// `writing-mode` changed): call [`LayoutTree::rebuild`] then. Unused boxes pile up until
+    /// a full rebuild, which this does itself once they outnumber the rest.
     pub fn rebuild_subtrees<S: LayoutSource + ?Sized>(
         &mut self,
         source: &S,
         changed: &[NodeKey],
     ) -> bool {
-        if self.boxes.maps_frames() {
-            return false;
-        }
         let Some(roots) = self.boxes.subtree_roots(source, changed) else {
             return false;
         };
@@ -252,9 +249,13 @@ impl LayoutTree {
         for dead in garbage {
             self.cache[dead.index()] = BoxCache::default();
         }
+        let none = std::collections::BTreeSet::new();
         for &new in &added {
+            // Map the new boxes into their frame (and split orthogonal flows among them).
+            self.boxes.prepare_subtree(new, &none);
             self.invalidate(new);
         }
+        self.cache.resize_with(self.boxes.len(), BoxCache::default);
         self.invalidate(id);
         if self.boxes.garbage() * 2 > self.boxes.len() {
             self.rebuild(source);
@@ -333,11 +334,6 @@ impl LayoutTree {
     /// the boxes in place and invalidate only them and their ancestors (and, for inherited
     /// properties, their descendants); others flag a rebuild.
     pub fn update_style(&mut self, node: NodeKey, style: &ComputedValues) -> StyleChange {
-        if self.boxes.maps_frames() {
-            // Styles are stored in the logical frame; rebuild to map the new one.
-            self.needs_rebuild = true;
-            return StyleChange::Rebuild;
-        }
         let ids = self.boxes.boxes_of(node).to_vec();
         if ids.is_empty() {
             self.needs_rebuild = true;
@@ -365,6 +361,11 @@ impl LayoutTree {
             // (and keep) that used display.
             Arc::make_mut(&mut style.to_mut().reset).display = first.style.reset.display;
         }
+        // Styles are stored mapped to the frame each box lays out in.
+        let frame = self.boxes.frame_of(ids[0]);
+        if frame.is_vertical() {
+            style = std::borrow::Cow::Owned(writing::logical_style(&style, frame));
+        }
         let style = &*style;
         let old = self.boxes.get(ids[0]).style.clone();
         let change = classify_change(&old, style);
@@ -381,7 +382,22 @@ impl LayoutTree {
                         // Keep the used (blockified) display of the box.
                         Arc::make_mut(&mut new_style.reset).display = display;
                     }
+                    let contents = self
+                        .boxes
+                        .get(id)
+                        .orthogonal
+                        .map(|o| (self.boxes.get(id).children[0], o.inner));
                     self.boxes.get_mut(id).style = new_style;
+                    // An orthogonal box's contents take its formatting in their own frame.
+                    if let Some((inner, mode)) = contents {
+                        // (Its formatting properties are not mapped between frames.)
+                        let mut inner_style = boxtree::contents_style(style);
+                        if mode.is_vertical() {
+                            inner_style = writing::logical_style(&inner_style, mode);
+                        }
+                        self.boxes.get_mut(inner).style = inner_style;
+                        self.invalidate(inner);
+                    }
                     if change == StyleChange::Layout {
                         self.invalidate(id);
                         if !Arc::ptr_eq(&old.inherited, &style.inherited) {

@@ -140,6 +140,12 @@ change does not reach:
   siblings; inline-level children, which anonymous blocks wrap; table internals;
   `display: contents`) falls back to the subtree rebuild. Every structural path is checked
   against a build from scratch (`tests/groups.rs`, `tests/incremental.rs`).
+- **Mapped frames.** Documents with a vertical root or orthogonal flows store styles mapped
+  to the frame each box lays out in (`BoxTree::frame_of`). `update_style` maps the new style
+  into the box's frame (and an orthogonal box's formatting into its contents' box), and the
+  subtree paths (`rebuild_subtrees`, `splice_children`) split and map the boxes they build
+  (`BoxTree::prepare_subtree`), leaving kept subtrees as they are; only a change of an
+  orthogonal box itself or of a `writing-mode` falls back to a rebuild.
 - **Invalidation.** Dropping a box's cached layout (`BoxCache::clear`) bumps its epoch and
   clears its ancestors' caches; each ancestor also notes which child the change came
   through (`engine::groups::ChildLog`), so a container can tell which of its children

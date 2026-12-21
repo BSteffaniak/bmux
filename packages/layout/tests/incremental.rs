@@ -227,3 +227,111 @@ fn reused_lines_move_with_earlier_content() {
         );
     }
 }
+
+/// Incremental changes in documents whose styles are mapped to logical frames (a vertical
+/// root, orthogonal flows) match a build from scratch without rebuilding the tree.
+#[test]
+fn mapped_frames_relayout_incrementally() {
+    use bmux_layout::input::NodeKey;
+
+    let (mut source, nodes) = markup::parse(
+        r#"<div style="writing-mode:vertical-rl;height:150px"><div style="width:20px">aa</div><div style="writing-mode:horizontal-tb;font-size:10px;line-height:10px"><div style="display:flow-root"><p>one</p></div><div style="height:5px"></div></div><div style="display:flow-root"><div style="width:10px"></div></div></div>"#,
+    );
+    let measurer = MonospaceMeasurer::ahem();
+    let mut layout = LayoutTree::new(&source);
+    layout.layout(viewport(), &measurer);
+    let boxes = layout.box_tree().len();
+    let compare =
+        |layout: &mut LayoutTree, source: &bmux_layout::simple::SimpleTree, all: &[NodeKey]| {
+            let incremental = layout.layout(viewport(), &measurer);
+            let fresh = LayoutTree::new(source).layout(viewport(), &measurer);
+            assert_eq!(
+                geometry(&incremental, source, all),
+                geometry(&fresh, source, all)
+            );
+        };
+
+    // A style change in the vertical root's frame (a physical width) relayouts in place.
+    let root_style = source.style(nodes[0]).cloned();
+    let wider = style_from_css(root_style.as_ref(), "display:block;width:35px");
+    source.set_style(nodes[1], wider.clone());
+    assert_eq!(layout.update_style(nodes[1], &wider), StyleChange::Layout);
+    assert!(!layout.needs_rebuild());
+    compare(&mut layout, &source, &nodes);
+
+    // A style change on the orthogonal box (its height bounds its inline size).
+    let ortho = nodes[2];
+    let taller = style_from_css(
+        root_style.as_ref(),
+        "display:block;writing-mode:horizontal-tb;font-size:10px;line-height:10px;width:80px",
+    );
+    source.set_style(ortho, taller.clone());
+    assert_eq!(layout.update_style(ortho, &taller), StyleChange::Layout);
+    compare(&mut layout, &source, &nodes);
+
+    // A structural change inside the orthogonal flow rebuilds only that subtree.
+    let flow_root = nodes[3];
+    let parent = source.style(flow_root).cloned();
+    let p = source.element(None, style_from_css(parent.as_ref(), "display:block"));
+    source.text(p, "inserted");
+    source.insert(flow_root, 0, p);
+    assert!(layout.rebuild_subtrees(&source, &[flow_root]));
+    assert!(
+        layout.box_tree().len() > boxes,
+        "rebuilt in place, not from scratch"
+    );
+    let mut all = nodes.clone();
+    all.push(p);
+    compare(&mut layout, &source, &all);
+
+    // A block inserted among the vertical root's flow-root children by splicing.
+    let host = nodes[6];
+    let host_style = source.style(host).cloned();
+    let block = source.element(
+        None,
+        style_from_css(host_style.as_ref(), "display:block;width:7px"),
+    );
+    source.insert(host, 1, block);
+    assert!(layout.splice_children(&source, host, &[block], &[]));
+    all.push(block);
+    compare(&mut layout, &source, &all);
+}
+
+/// An orthogonal flow added below a rebuilt subtree in a document that mapped no frames yet
+/// is split and laid out in its own frame, as a build from scratch does.
+#[test]
+fn a_rebuilt_subtree_splits_a_new_orthogonal_flow() {
+    let (mut source, nodes) = markup::parse(
+        r#"<div><div style="display:flow-root"><p>one</p></div><div style="height:10px"></div></div>"#,
+    );
+    let measurer = MonospaceMeasurer::ahem();
+    let mut layout = LayoutTree::new(&source);
+    layout.layout(viewport(), &measurer);
+    assert!(!layout.box_tree().maps_frames());
+
+    let flow_root = nodes[1];
+    let parent = source.style(flow_root).cloned();
+    let vertical = source.element(
+        None,
+        style_from_css(
+            parent.as_ref(),
+            "display:block;writing-mode:vertical-rl;font-size:10px;line-height:10px",
+        ),
+    );
+    source.text(vertical, "aa bb");
+    source.insert(flow_root, 1, vertical);
+    assert!(layout.rebuild_subtrees(&source, &[flow_root]));
+    assert!(layout.box_tree().maps_frames(), "the new flow was split");
+    let incremental = layout.layout(viewport(), &measurer);
+    let fresh = LayoutTree::new(&source).layout(viewport(), &measurer);
+    let mut all = nodes.clone();
+    all.push(vertical);
+    assert_eq!(
+        geometry(&incremental, &source, &all),
+        geometry(&fresh, &source, &all)
+    );
+    let vertical_text = incremental.fragments().any(|(_, f)| {
+        matches!(&f.fragment.kind, bmux_layout::fragment::FragmentKind::Text(t) if t.vertical)
+    });
+    assert!(vertical_text);
+}

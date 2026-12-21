@@ -345,12 +345,13 @@ impl BoxTree {
         let writing_mode = root.map_or(WritingMode::HorizontalTb, |r| {
             builder.boxes[r.index()].style.inherited.writing_mode
         });
+        let none = std::collections::BTreeSet::new();
         let orthogonal =
-            root.is_some_and(|r| split_orthogonal(&mut builder.boxes, r, writing_mode));
+            root.is_some_and(|r| split_orthogonal(&mut builder.boxes, r, writing_mode, &none));
         if let Some(root) = root
             && (orthogonal || writing_mode.is_vertical())
         {
-            map_frames(&mut builder.boxes, root, writing_mode);
+            map_frames(&mut builder.boxes, root, writing_mode, &none);
         }
         Self {
             boxes: builder.boxes,
@@ -469,7 +470,11 @@ impl BoxTree {
         self.node_boxes = builder.node_boxes;
         let new = built?;
         let (old, fresh) = (self.get(id), self.get(new));
-        if std::mem::discriminant(&old.kind) != std::mem::discriminant(&fresh.kind)
+        // An orthogonal box was split (its kind and children moved to its contents), and a
+        // writing-mode change remaps every descendant: rebuild those from scratch.
+        if old.orthogonal.is_some()
+            || old.style.inherited.writing_mode != fresh.style.inherited.writing_mode
+            || std::mem::discriminant(&old.kind) != std::mem::discriminant(&fresh.kind)
             || old.inline_level != fresh.inline_level
             || old.is_out_of_flow() != fresh.is_out_of_flow()
             || old.style.reset.display != fresh.style.reset.display
@@ -515,6 +520,7 @@ impl BoxTree {
         }
         self.boxes[id.index()] = fresh;
         garbage.push(new);
+        let kept = reused.clone();
         let mut builder = Builder {
             source,
             boxes: std::mem::take(&mut self.boxes),
@@ -524,6 +530,7 @@ impl BoxTree {
         };
         builder.set_parents(id, Some(parent));
         self.boxes = builder.boxes;
+        self.prepare_subtree(id, &kept);
         for &g in &garbage {
             let style = self.boxes[g.index()].style.clone();
             self.boxes[g.index()] = dead_box(&style);
@@ -550,11 +557,7 @@ impl BoxTree {
     ) -> Option<(Vec<BoxId>, Vec<BoxId>)> {
         let p = self.get(parent);
         let parent_node = p.node?;
-        if p.kind != BoxKind::Block
-            || p.inline_content
-            || p.pseudo.is_some()
-            || p.parent.is_none()
-            || self.maps_frames()
+        if p.kind != BoxKind::Block || p.inline_content || p.pseudo.is_some() || p.parent.is_none()
         {
             return None;
         }
@@ -603,13 +606,9 @@ impl BoxTree {
                 continue;
             };
             builder.set_parents(id, Some(parent));
-            // An orthogonal flow inside would need its frames split and mapped.
-            let frame = self.writing_mode.is_vertical();
-            let orthogonal = subtree_of(&builder.boxes, id)
-                .iter()
-                .any(|&b| builder.b(b).style.inherited.writing_mode.is_vertical() != frame);
+            // (Orthogonal flows inside are split and mapped by `prepare_subtree` afterwards.)
             let at = insertion_point(&builder.boxes, &children, anchor)
-                .filter(|_| simple_child(builder.b(id)) && !orthogonal);
+                .filter(|_| simple_child(builder.b(id)));
             match at {
                 Some(at) => children.insert(at, id),
                 None => failed = true,
@@ -829,6 +828,39 @@ impl BoxTree {
         self.orthogonal || self.writing_mode.is_vertical()
     }
 
+    /// The writing mode of the frame `id`'s style is mapped to: its nearest orthogonal
+    /// ancestor's, else the root's.
+    #[must_use]
+    pub fn frame_of(&self, id: BoxId) -> WritingMode {
+        let mut current = self.get(id).parent;
+        while let Some(p) = current {
+            let b = self.get(p);
+            if let Some(o) = b.orthogonal {
+                return o.inner;
+            }
+            current = b.parent;
+        }
+        self.writing_mode
+    }
+
+    /// Splits orthogonal flows in, and maps the styles of, the subtree at `id` built anew
+    /// (physical styles) under its parent's frame; boxes in `kept` (and their subtrees) are
+    /// prepared already.
+    pub(crate) fn prepare_subtree(&mut self, id: BoxId, kept: &std::collections::BTreeSet<BoxId>) {
+        let frame = self.frame_of(id);
+        let split = match split_box(&mut self.boxes, id, frame) {
+            Some((inner, mode)) => {
+                split_orthogonal(&mut self.boxes, inner, mode, kept);
+                true
+            }
+            None => split_orthogonal(&mut self.boxes, id, frame, kept),
+        };
+        self.orthogonal |= split;
+        if self.maps_frames() {
+            map_frames(&mut self.boxes, id, frame, kept);
+        }
+    }
+
     /// The root box.
     #[must_use]
     pub const fn root(&self) -> Option<BoxId> {
@@ -956,63 +988,86 @@ fn anonymous_style(parent: &ComputedValues, display: Display) -> ComputedValues 
 /// the parent, and an anonymous child of the box's formatting kind holding its contents (CSS
 /// Writing Modes 4 §7.3: an orthogonal flow establishes an independent formatting context).
 /// Styles are still physical. Returns whether any box was split.
-fn split_orthogonal(boxes: &mut Vec<LayoutBox>, id: BoxId, frame: WritingMode) -> bool {
+fn split_orthogonal(
+    boxes: &mut Vec<LayoutBox>,
+    id: BoxId,
+    frame: WritingMode,
+    skip: &std::collections::BTreeSet<BoxId>,
+) -> bool {
     let mut split = false;
     let children = boxes[id.index()].children.clone();
     for child in children {
-        let b = &boxes[child.index()];
-        let mode = b.style.inherited.writing_mode;
-        let candidate = b.node.is_some()
-            && matches!(
-                b.kind,
-                BoxKind::Block | BoxKind::Flex | BoxKind::Grid | BoxKind::Table
-            )
-            && mode.is_vertical() != frame.is_vertical();
-        if !candidate {
-            split |= split_orthogonal(boxes, child, frame);
+        if skip.contains(&child) {
             continue;
         }
-        let inner = BoxId(boxes.len().try_into().unwrap_or(u32::MAX));
-        let outer = &mut boxes[child.index()];
-        let contents = LayoutBox {
-            kind: std::mem::replace(&mut outer.kind, BoxKind::Block),
-            node: None,
-            pseudo: None,
-            style: contents_style(&outer.style),
-            parent: Some(child),
-            children: std::mem::replace(&mut outer.children, vec![inner]),
-            inline_content: std::mem::take(&mut outer.inline_content),
-            inline_level: false,
-            split: InlineSplit::default(),
-            spans: TableSpans::default(),
-            outside_marker: outer.outside_marker.take(),
-            orthogonal: None,
-            stamp: next_stamp(),
-        };
-        // The box's children are now the contents box alone.
-        outer.stamp = next_stamp();
-        outer.orthogonal = Some(Orthogonal {
-            outer: frame,
-            inner: mode,
-        });
-        for &grandchild in contents
-            .children
-            .iter()
-            .chain(contents.outside_marker.iter())
-        {
-            boxes[grandchild.index()].parent = Some(inner);
+        match split_box(boxes, child, frame) {
+            Some((inner, mode)) => {
+                split_orthogonal(boxes, inner, mode, skip);
+                split = true;
+            }
+            None => split |= split_orthogonal(boxes, child, frame, skip),
         }
-        boxes.push(contents);
-        split_orthogonal(boxes, inner, mode);
-        split = true;
     }
     split
+}
+
+/// Splits `id` when its writing mode is orthogonal to `frame`: its contents move to a new
+/// anonymous child, returned with the box's writing mode.
+fn split_box(
+    boxes: &mut Vec<LayoutBox>,
+    id: BoxId,
+    frame: WritingMode,
+) -> Option<(BoxId, WritingMode)> {
+    let b = &boxes[id.index()];
+    let mode = b.style.inherited.writing_mode;
+    let candidate = b.node.is_some()
+        && b.orthogonal.is_none()
+        && matches!(
+            b.kind,
+            BoxKind::Block | BoxKind::Flex | BoxKind::Grid | BoxKind::Table
+        )
+        && mode.is_vertical() != frame.is_vertical();
+    if !candidate {
+        return None;
+    }
+    let inner = BoxId(boxes.len().try_into().unwrap_or(u32::MAX));
+    let outer = &mut boxes[id.index()];
+    let contents = LayoutBox {
+        kind: std::mem::replace(&mut outer.kind, BoxKind::Block),
+        node: None,
+        pseudo: None,
+        style: contents_style(&outer.style),
+        parent: Some(id),
+        children: std::mem::replace(&mut outer.children, vec![inner]),
+        inline_content: std::mem::take(&mut outer.inline_content),
+        inline_level: false,
+        split: InlineSplit::default(),
+        spans: TableSpans::default(),
+        outside_marker: outer.outside_marker.take(),
+        orthogonal: None,
+        stamp: next_stamp(),
+    };
+    // The box's children are now the contents box alone.
+    outer.stamp = next_stamp();
+    outer.orthogonal = Some(Orthogonal {
+        outer: frame,
+        inner: mode,
+    });
+    for &grandchild in contents
+        .children
+        .iter()
+        .chain(contents.outside_marker.iter())
+    {
+        boxes[grandchild.index()].parent = Some(inner);
+    }
+    boxes.push(contents);
+    Some((inner, mode))
 }
 
 /// The style of the anonymous box holding an orthogonal box's contents: inherited from the
 /// box, with its formatting (display type, flex / grid / multi-column / table properties)
 /// and none of its box decorations, sizes or position (the box keeps those).
-fn contents_style(style: &ComputedValues) -> ComputedValues {
+pub(crate) fn contents_style(style: &ComputedValues) -> ComputedValues {
     let mut out = anonymous_style(style, style.reset.display.blockify());
     let r = Arc::make_mut(&mut out.reset);
     let p = &style.reset;
@@ -1044,7 +1099,12 @@ fn contents_style(style: &ComputedValues) -> ComputedValues {
 
 /// Maps every box's style into the logical frame it lays out in: `frame` for `id` and its
 /// descendants, an orthogonal box's own writing mode for its contents.
-fn map_frames(boxes: &mut [LayoutBox], id: BoxId, frame: WritingMode) {
+fn map_frames(
+    boxes: &mut [LayoutBox],
+    id: BoxId,
+    frame: WritingMode,
+    skip: &std::collections::BTreeSet<BoxId>,
+) {
     let b = &mut boxes[id.index()];
     if frame.is_vertical() {
         b.style = crate::writing::logical_style(&b.style, frame);
@@ -1055,9 +1115,10 @@ fn map_frames(boxes: &mut [LayoutBox], id: BoxId, frame: WritingMode) {
         .iter()
         .chain(b.outside_marker.iter())
         .copied()
+        .filter(|child| !skip.contains(child))
         .collect();
     for child in children {
-        map_frames(boxes, child, inner);
+        map_frames(boxes, child, inner, skip);
     }
 }
 
