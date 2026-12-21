@@ -1058,7 +1058,7 @@ impl QuickJs {
                 return Ok(());
             };
             self.evaluate_quietly("__bmux.refreshEvalGuard()")?;
-            let source = {
+            let (source, name) = {
                 let page = self.host.page.borrow();
                 let import_map = page
                     .attribute(node, "type")
@@ -1081,7 +1081,7 @@ impl QuickJs {
                         bmux_web_fetch::Destination::Script,
                         crossorigin.as_deref(),
                     ) {
-                        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                        Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), url),
                         // The document script pass reports the failure.
                         Err(_) => continue,
                     }
@@ -1091,7 +1091,7 @@ impl QuickJs {
                         // The document script pass reports the refusal.
                         continue;
                     }
-                    text
+                    (text, format!("{}#inline-{}", self.platform.url(), node.0))
                 }
             };
             if !shimmed {
@@ -1106,24 +1106,12 @@ impl QuickJs {
                 "__bmux.markRun({id}); __bmux.setCurrentScript({id}); __bmuxParserWrites.begin()"
             ))?;
             self.host.parser_ran.borrow_mut().insert(node);
-            let outcome = self
+            // An uncaught exception is reported by the platform (an `error` event, then the
+            // console); a resource bound stops scripts as in its own script turns.
+            let ok = self
                 .platform
-                .evaluate(&source)
+                .run_classic_script(&source, &name)
                 .map_err(|error| stopped(&error))?;
-            let ok = outcome.is_ok();
-            if let Err(message) = outcome {
-                if message.contains("out of memory") {
-                    // As the platform's own script turns do: the bound stops scripts.
-                    let reason = format!(
-                        "the page exceeded its {} byte script memory bound",
-                        self.host.limits.script_memory_bytes
-                    );
-                    self.host
-                        .log(ConsoleLevel::Error, format!("scripts stopped: {reason}"));
-                    return Err(script_stopped(&reason));
-                }
-                self.host.log(ConsoleLevel::Error, message);
-            }
             let written = self.evaluate_quietly(&format!(
                 "__bmux.setCurrentScript(-1); __bmux.scriptDone({id}, {ok}, {external}); \
                  __bmuxParserWrites.end()"

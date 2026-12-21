@@ -20,6 +20,8 @@ const PRELUDE: &str = include_str!("prelude.js");
 
 /// Consecutive turns that may exceed the CPU budget before scripts stop.
 const OVERRUNS_BEFORE_STOP: u32 = 3;
+/// Most rounds of microtask checkpoint and rejection notification in one turn.
+const REJECTION_ROUNDS: usize = 8;
 /// Native stack the engine may use (the host's worker thread stack is larger).
 const MAX_STACK_BYTES: usize = 8 * 1024 * 1024;
 
@@ -80,6 +82,42 @@ impl State {
                 .log(ConsoleLevel::Error, format!("Uncaught {text}"));
         }
     }
+}
+
+/// Report an uncaught exception as HTML does: an `error` event at the window and, unless a
+/// listener cancels it, the console (with the top of its stack). A resource bound is
+/// recorded for the turn instead, without running script.
+pub fn report_exception<'js, R: JsRuntime<'js>>(rt: &R, state: &State, error: JsError) {
+    let JsError::Exception = error else {
+        state.report(exception_text(rt, error));
+        return;
+    };
+    let value = rt.catch(error);
+    let text = value_text(rt, &value);
+    if is_bound(&text) {
+        *state.fault.borrow_mut() = Some(text);
+        return;
+    }
+    if let Err(error) = engine_call(rt, "reportException", vec![value.clone()]) {
+        // The prelude cannot report it: log it directly.
+        let _ = rt.catch(error);
+        state.report(stack_text(rt, &value, text));
+    }
+}
+
+/// `text` with the top of `value`'s stack, when it has one.
+fn stack_text<'js, R: JsRuntime<'js>>(rt: &R, value: &R::Value, text: String) -> String {
+    if is_object(rt, value)
+        && let Ok(stack) = rt.get(value, "stack")
+        && rt.kind(&stack) == ValueKind::String
+        && let Ok(stack) = rt.to_string(&stack)
+    {
+        let lines: Vec<&str> = stack.lines().take(8).collect();
+        if !lines.is_empty() {
+            return format!("{text}\n{}", lines.join("\n"));
+        }
+    }
+    text
 }
 
 fn is_bound(text: &str) -> bool {
@@ -287,7 +325,7 @@ pub fn run_script_element<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>, nod
             match rt.eval_script(&source, &name) {
                 Ok(_) => true,
                 Err(error) => {
-                    state.report(exception_text(rt, error));
+                    report_exception(rt, state, error);
                     false
                 }
             }
@@ -302,7 +340,7 @@ pub fn run_script_element<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>, nod
                     true
                 }
                 Err(error) => {
-                    state.report(exception_text(rt, error));
+                    report_exception(rt, state, error);
                     false
                 }
             }
@@ -318,17 +356,8 @@ fn watch_rejection<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>, promise: &
         1,
         Box::new(move |rt: &R, call| {
             let reason = call.arg(0).cloned().unwrap_or_else(|| rt.undefined());
-            let mut text = value_text(rt, &reason);
-            if let Ok(stack) = rt.get(&reason, "stack")
-                && rt.kind(&stack) == ValueKind::String
-                && let Ok(stack) = rt.to_string(&stack)
-            {
-                let lines: Vec<&str> = stack.lines().take(8).collect();
-                if !lines.is_empty() {
-                    text = format!("{text}\n{}", lines.join("\n"));
-                }
-            }
-            reporter.report(text);
+            // A module's evaluation error is reported like a classic script's.
+            report_exception(rt, &reporter, rt.throw(reason));
             Ok(rt.undefined())
         }),
     );
@@ -508,14 +537,47 @@ impl<E: JsEngine> WebPlatform<E> {
             let mut failures = Vec::new();
             let result = match body(rt, &state) {
                 Ok(value) => value,
+                Err(JsError::Message(message)) => {
+                    failures.push(message);
+                    T::default()
+                }
                 Err(error) => {
-                    failures.push(exception_text(rt, error));
+                    report_exception(rt, &state, error);
                     T::default()
                 }
             };
-            // Promise reactions run within the same turn and budget.
-            for thrown in rt.perform_microtask_checkpoint() {
-                failures.push(value_text(rt, &thrown));
+            // Promise reactions run within the same turn and budget, then rejections still
+            // unhandled are notified (which may queue more reactions).
+            for _ in 0..REJECTION_ROUNDS {
+                for thrown in rt.perform_microtask_checkpoint() {
+                    let text = value_text(rt, &thrown);
+                    if is_bound(&text) {
+                        failures.push(text);
+                    } else {
+                        report_exception(rt, &state, rt.throw(thrown));
+                    }
+                }
+                if state.fault.borrow().is_some() || failures.iter().any(|text| is_bound(text)) {
+                    break;
+                }
+                let rejections = rt.take_rejections();
+                if rejections.is_empty() {
+                    break;
+                }
+                let mut list = Vec::with_capacity(rejections.len() * 3);
+                for rejection in rejections {
+                    list.extend([
+                        rejection.promise,
+                        rejection.reason,
+                        rt.boolean(rejection.handled),
+                    ]);
+                }
+                let notified = rt
+                    .new_array(list)
+                    .and_then(|list| engine_call(rt, "rejections", vec![list]));
+                if let Err(error) = notified {
+                    report_exception(rt, &state, error);
+                }
             }
             (result, failures)
         });
@@ -658,6 +720,24 @@ impl<E: JsEngine> WebPlatform<E> {
         })?;
         let failure = error.borrow_mut().take();
         Ok(failure.map_or(Ok(text), Err))
+    }
+
+    /// Run `source` as the classic script of a `<script>` element, named `name` in stack
+    /// traces (its URL, or the document URL with an `#inline-<node>` fragment for inline
+    /// scripts). An uncaught exception is reported as HTML does (an `error` event at the
+    /// window, then the console unless canceled); returns whether it ran without one.
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn run_classic_script(&mut self, source: &str, name: &str) -> Result<bool, Stopped> {
+        self.turn(|rt, state| match rt.eval_script(source, name) {
+            Ok(_) => Ok(true),
+            Err(error) => {
+                report_exception(rt, state, error);
+                Ok(false)
+            }
+        })
     }
 
     /// Advance document time to `now`: run due timers and animation frames.

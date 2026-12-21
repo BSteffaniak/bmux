@@ -202,6 +202,18 @@ pub struct PromiseCapability<V> {
     pub reject: V,
 }
 
+/// A promise rejection the engine tracked (HTML's `HostPromiseRejectionTracker`).
+#[derive(Debug, Clone)]
+pub struct Rejection<V> {
+    /// The promise.
+    pub promise: V,
+    /// Its rejection reason.
+    pub reason: V,
+    /// `false` for a rejection without a handler ("reject"), `true` for a handler added to
+    /// a promise that was rejected without one ("handle").
+    pub handled: bool,
+}
+
 /// One entered scope of a JavaScript engine. Values live as long as the
 /// scope (`'js`); [`JsRuntime::persist`] keeps one beyond it.
 pub trait JsRuntime<'js>: Sized {
@@ -372,6 +384,11 @@ pub trait JsRuntime<'js>: Sized {
     /// Run queued microtasks until the queue is empty (or the turn's CPU
     /// budget interrupts them). Returns what failing jobs threw.
     fn perform_microtask_checkpoint(&self) -> Vec<Self::Value>;
+    /// The promise rejections tracked since the last call, in order. Engines without a
+    /// rejection tracker return none (the default), so unhandled rejections go unreported.
+    fn take_rejections(&self) -> Vec<Rejection<Self::Value>> {
+        Vec::new()
+    }
 
     /// Keep `value` alive beyond this scope.
     fn persist(&self, value: Self::Value) -> Self::Persistent;

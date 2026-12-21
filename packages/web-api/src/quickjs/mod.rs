@@ -22,11 +22,20 @@ use rquickjs::{
 
 use crate::runtime::{
     Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime, ModuleLoader, NativeFn,
-    PromiseCapability, PromiseState, Property, ValueKind,
+    PromiseCapability, PromiseState, Property, Rejection, ValueKind,
 };
 
 /// Most failing microtasks collected by one checkpoint.
 const MAX_JOB_FAILURES: usize = 1000;
+
+/// Most promise rejections kept between two [`JsRuntime::take_rejections`] calls.
+const MAX_TRACKED_REJECTIONS: usize = 1000;
+
+/// A tracked rejection: the promise, its reason and whether a handler was added.
+type Tracked = (Persistent<Value<'static>>, Persistent<Value<'static>>, bool);
+
+/// The rejections the engine's tracker saw since they were last taken.
+type Rejections = Rc<RefCell<Vec<Tracked>>>;
 
 fn engine_error(error: rquickjs::Error) -> JsError {
     match error {
@@ -42,6 +51,14 @@ pub struct QuickJsEngine {
     runtime: Runtime,
     deadline: Rc<Cell<Option<Instant>>>,
     loader: Rc<RefCell<Option<Rc<dyn ModuleLoader>>>>,
+    rejections: Rejections,
+}
+
+impl Drop for QuickJsEngine {
+    fn drop(&mut self) {
+        // Persistent handles must be released while their runtime is alive.
+        self.rejections.borrow_mut().clear();
+    }
 }
 
 impl std::fmt::Debug for QuickJsEngine {
@@ -120,12 +137,27 @@ impl JsEngine for QuickJsEngine {
             HostResolver(Rc::clone(&loader)),
             HostLoader(Rc::clone(&loader)),
         );
+        let rejections: Rejections = Rc::new(RefCell::new(Vec::new()));
+        let tracked = Rc::clone(&rejections);
+        runtime.set_host_promise_rejection_tracker(Some(Box::new(
+            move |ctx: Ctx<'_>, promise: Value<'_>, reason: Value<'_>, handled: bool| {
+                let mut tracked = tracked.borrow_mut();
+                if tracked.len() < MAX_TRACKED_REJECTIONS {
+                    tracked.push((
+                        Persistent::save(&ctx, promise),
+                        Persistent::save(&ctx, reason),
+                        handled,
+                    ));
+                }
+            },
+        )));
         let context = Context::full(&runtime).map_err(|error| error.to_string())?;
         Ok(Self {
             context,
             runtime,
             deadline,
             loader,
+            rejections,
         })
     }
 
@@ -138,7 +170,9 @@ impl JsEngine for QuickJsEngine {
     }
 
     fn enter<T>(&self, body: impl for<'js> FnOnce(&Self::Runtime<'js>) -> T) -> T {
-        self.context.with(|ctx| body(&QuickJsRuntime { ctx }))
+        let rejections = Rc::clone(&self.rejections);
+        self.context
+            .with(|ctx| body(&QuickJsRuntime { ctx, rejections }))
     }
 
     fn collect_garbage(&self) {
@@ -150,6 +184,7 @@ impl JsEngine for QuickJsEngine {
 #[derive(Clone)]
 pub struct QuickJsRuntime<'js> {
     ctx: Ctx<'js>,
+    rejections: Rejections,
 }
 
 impl std::fmt::Debug for QuickJsRuntime<'_> {
@@ -180,10 +215,14 @@ impl<'js> QuickJsRuntime<'js> {
     }
 
     fn wrap(&self, name: &str, native: NativeFn<'js, Self>) -> JsResult<Function<'js>> {
+        let rejections = Rc::clone(&self.rejections);
         let function = Function::new(
             self.ctx.clone(),
             move |ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>| {
-                let rt = QuickJsRuntime { ctx };
+                let rt = QuickJsRuntime {
+                    ctx,
+                    rejections: Rc::clone(&rejections),
+                };
                 native(
                     &rt,
                     Call {
@@ -481,11 +520,15 @@ impl<'js> JsRuntime<'js> for QuickJsRuntime<'js> {
         let prototype = Object::new(self.ctx.clone()).map_err(engine_error)?;
         // `new Name(...)` builds an instance of the prototype (or of a
         // subclass's `new.target.prototype`) and runs the initializer on it.
+        let rejections = Rc::clone(&self.rejections);
         let constructor = Constructor::new_prototype(
             &self.ctx,
             prototype.clone(),
             move |ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>| {
-                let rt = QuickJsRuntime { ctx };
+                let rt = QuickJsRuntime {
+                    ctx,
+                    rejections: Rc::clone(&rejections),
+                };
                 let Some(init) = &init else {
                     return Err(Exception::throw_type(&rt.ctx, "Illegal constructor"));
                 };
@@ -628,6 +671,20 @@ impl<'js> JsRuntime<'js> for QuickJsRuntime<'js> {
             }
         }
         thrown
+    }
+
+    fn take_rejections(&self) -> Vec<Rejection<Value<'js>>> {
+        let tracked = std::mem::take(&mut *self.rejections.borrow_mut());
+        tracked
+            .into_iter()
+            .filter_map(|(promise, reason, handled)| {
+                Some(Rejection {
+                    promise: promise.restore(&self.ctx).ok()?,
+                    reason: reason.restore(&self.ctx).ok()?,
+                    handled,
+                })
+            })
+            .collect()
     }
 
     fn persist(&self, value: Value<'js>) -> Persistent<Value<'static>> {

@@ -45,5 +45,5 @@ pub use natives::{content_type, key_code};
 pub use platform::{Stopped, WebPlatform, display, exception_text, value_text};
 pub use runtime::{
     AccessorSpec, Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime,
-    ModuleLoader, NativeFn, PromiseCapability, PromiseState, Property, ValueKind,
+    ModuleLoader, NativeFn, PromiseCapability, PromiseState, Property, Rejection, ValueKind,
 };

@@ -56,17 +56,40 @@
   const STYLE = Symbol("style");
   const CE = Symbol("customElement");
 
+  // "Report an exception" (HTML): an `error` event at the window (`ErrorEvent`, cancelable;
+  // `onerror` gets the legacy five arguments), and the console unless a listener canceled it.
+  // An exception in a listener for that event is only logged. Never throws.
+  let reportingError = false;
+  function errorLocation(error) {
+    let stack = "";
+    try { stack = error && typeof error.stack === "string" ? error.stack : ""; } catch (e) {}
+    const m = /\(?((?:[a-z][a-z0-9+.-]*:)?[^\s()]+):(\d+):(\d+)\)?/i.exec(stack);
+    return m ? { filename: m[1], lineno: Number(m[2]), colno: Number(m[3]) } : { filename: "", lineno: 0, colno: 0 };
+  }
   function reportError(error) {
     let text;
+    let message;
     try {
+      message = error instanceof Error || (error && typeof error === "object" && "message" in error) ? String(error) : "Uncaught " + String(error);
       text = error && error.stack ? String(error) + "\n" + String(error.stack).split("\n").slice(0, 8).join("\n") : String(error);
     } catch (e) {
-      text = "unprintable exception";
+      message = text = "unprintable exception";
     }
-    H.log(3, "Uncaught " + text);
-    try {
-      if (typeof G.onerror === "function") G.onerror(String(error), "", 0, 0, error);
-    } catch (e) {}
+    let canceled = false;
+    if (!reportingError && typeof G.dispatchEvent === "function") {
+      reportingError = true;
+      try {
+        const where = errorLocation(error);
+        const ev = new ErrorEvent("error", { cancelable: true, message, filename: where.filename, lineno: where.lineno, colno: where.colno, error });
+        ev.isTrusted = true;
+        canceled = !fire(G, ev);
+      } catch (e) {
+        // The platform itself is not up yet (or the report failed): log only.
+      } finally {
+        reportingError = false;
+      }
+    }
+    if (!canceled) H.log(3, "Uncaught " + text);
   }
 
   // Custom element definitions by name and by constructor, and the element
@@ -340,7 +363,22 @@
     constructor(type, init) { super(type, init); this.submitter = (init && init.submitter) || null; }
   }
   class ErrorEvent extends Event {
-    constructor(type, init) { super(type, init); init = init || {}; this.message = init.message || ""; this.error = init.error; }
+    constructor(type, init) {
+      super(type, init);
+      init = init || {};
+      this.message = init.message === undefined ? "" : String(init.message);
+      this.filename = init.filename === undefined ? "" : String(init.filename);
+      this.lineno = init.lineno >>> 0; this.colno = init.colno >>> 0;
+      this.error = init.error;
+    }
+  }
+  class PromiseRejectionEvent extends Event {
+    constructor(type, init) {
+      if (!init || !("promise" in init)) throw new TypeError("Failed to construct 'PromiseRejectionEvent': required member promise is undefined.");
+      super(type, init);
+      this.promise = init.promise;
+      this.reason = init.reason;
+    }
   }
   class PopStateEvent extends Event {
     constructor(type, init) { super(type, init); this.state = init && init.state !== undefined ? init.state : null; this.hasUAVisualTransition = false; }
@@ -436,6 +474,12 @@
     const handler = handlerOf(node, ev.type);
     if (typeof handler === "function") {
       try {
+        // The window's `onerror` is an OnErrorEventHandler: it gets the message, source,
+        // line, column and error of an ErrorEvent, and returning true cancels it.
+        if (node === G && ev.type === "error" && ev instanceof ErrorEvent) {
+          if (callback(handler, node, [ev.message, ev.filename, ev.lineno, ev.colno, ev.error]) === true) ev.preventDefault();
+          return;
+        }
         const result = callback(handler, node, [ev]);
         if (result === false) ev.preventDefault();
       } catch (e) {
@@ -2630,7 +2674,12 @@
   G.cancelIdleCallback = G.clearTimeout;
   G.queueMicrotask = function queueMicrotask(fn) {
     if (typeof fn !== "function") throw new TypeError("Failed to execute 'queueMicrotask': parameter 1 is not of type 'Function'.");
-    H.queueMicrotask(fn);
+    // An exception in the callback is reported, as for any callback the event loop runs.
+    H.queueMicrotask(function microtask() { try { fn(); } catch (e) { reportError(e); } });
+  };
+  G.reportError = function (e) {
+    if (arguments.length === 0) throw new TypeError("Failed to execute 'reportError' on 'Window': 1 argument required, but only 0 present.");
+    reportError(e);
   };
 
   // Wall-clock time follows document time, so animations timed with
@@ -3915,6 +3964,43 @@
   G.document = wrap(H.document());
   Object.defineProperty(G, "event", { value: undefined, writable: true });
 
+  // ---------- unhandled promise rejections ----------
+  // HTML's "notify about rejected promises": the engine reports promises rejected without a
+  // handler (and handlers added to them later) once the microtask checkpoint is done; each
+  // still unhandled gets a cancelable `unhandledrejection` event at the window and, unless a
+  // listener canceled it, a console error. A handler added after that fires
+  // `rejectionhandled` as a task.
+  const notifiedRejections = new WeakSet();
+  function notifyRejections(list) {
+    const pending = new Map();
+    for (let i = 0; i + 3 <= list.length; i += 3) {
+      const promise = list[i], reason = list[i + 1], handled = list[i + 2];
+      if (!handled) { pending.set(promise, reason); continue; }
+      if (pending.delete(promise)) continue;
+      if (notifiedRejections.has(promise)) {
+        notifiedRejections.delete(promise);
+        setTimeout(() => fire(G, new PromiseRejectionEvent("rejectionhandled", { promise, reason })), 0);
+      }
+    }
+    for (const [promise, reason] of pending) {
+      let canceled = false;
+      try {
+        const ev = new PromiseRejectionEvent("unhandledrejection", { cancelable: true, promise, reason });
+        ev.isTrusted = true;
+        canceled = !fire(G, ev);
+      } catch (e) {}
+      notifiedRejections.add(promise);
+      if (canceled) continue;
+      let text;
+      try {
+        text = reason && reason.stack ? String(reason) + "\n" + String(reason.stack).split("\n").slice(0, 8).join("\n") : String(reason);
+      } catch (e) {
+        text = "unprintable rejection";
+      }
+      H.log(3, "Uncaught (in promise) " + text);
+    }
+  }
+
   // ---------- engine entry points ----------
   function hostEvent(type, target, bubbles, cancelable, detail) {
     let ev;
@@ -4035,6 +4121,8 @@
       const script = wrap(id);
       if (script && external) setTimeout(() => fire(script, new Event(ok ? "load" : "error")), 0);
     },
+    rejections: hostEntry(notifyRejections),
+    reportException: hostEntry(reportError),
     nodeId(node) { return node && node[ID] !== undefined ? node[ID] : -1; },
     refreshEvalGuard,
     wrapperCount() { return cache.size; },
