@@ -56,12 +56,48 @@ pub struct LayoutConfig {
     /// Width reserved by `overflow: scroll` scrollbars, in px (0 for overlay scrollbars and
     /// terminals).
     pub scrollbar_width: f32,
+    /// How block containers with many children group them (see [`FlowGroups`]).
+    pub flow_groups: FlowGroups,
 }
 
 impl Default for LayoutConfig {
     fn default() -> Self {
         Self {
             scrollbar_width: 0.0,
+            flow_groups: FlowGroups::default(),
+        }
+    }
+}
+
+/// Grouping of the in-flow children of wide block containers into
+/// [`FragmentKind::Group`](fragment::FragmentKind::Group) fragments.
+///
+/// A block container with at least `min_children` children lays them out in runs of about
+/// `size` children (run boundaries follow the children's box ids, so inserting or removing
+/// a child changes only its run): each run is laid out, cached and replayed as one unit and
+/// becomes one group fragment, so a change inside a container of `n` children costs about
+/// `size + n / size` instead of `n`. Grouping never changes where anything is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlowGroups {
+    /// The fewest children a container groups (`usize::MAX`: never).
+    pub min_children: usize,
+    /// The average number of children in a group (at least 1).
+    pub size: usize,
+}
+
+impl FlowGroups {
+    /// No grouping.
+    pub const NEVER: Self = Self {
+        min_children: usize::MAX,
+        size: 64,
+    };
+}
+
+impl Default for FlowGroups {
+    fn default() -> Self {
+        Self {
+            min_children: 256,
+            size: 64,
         }
     }
 }
@@ -190,6 +226,41 @@ impl LayoutTree {
         true
     }
 
+    /// Applies child list changes of `parent` (`inserted` nodes now among its children in
+    /// `source`, `removed` ones no longer) to its boxes in place when they are simple (see
+    /// the crate README, "Wide containers": elements with one block-level or out-of-flow box
+    /// each, in a block container with block-level children), touching only the changed
+    /// children, so inserting into a parent with many children costs what the insertion
+    /// does. Returns `false` when it could not (nothing changed: rebuild `parent`'s
+    /// subtree with [`LayoutTree::rebuild_subtrees`] instead).
+    pub fn splice_children<S: LayoutSource + ?Sized>(
+        &mut self,
+        source: &S,
+        parent: NodeKey,
+        inserted: &[NodeKey],
+        removed: &[NodeKey],
+    ) -> bool {
+        let &[id] = self.boxes.boxes_of(parent) else {
+            return false;
+        };
+        let Some((added, garbage)) = self.boxes.splice_children(source, id, inserted, removed)
+        else {
+            return false;
+        };
+        self.cache.resize_with(self.boxes.len(), BoxCache::default);
+        for dead in garbage {
+            self.cache[dead.index()] = BoxCache::default();
+        }
+        for &new in &added {
+            self.invalidate(new);
+        }
+        self.invalidate(id);
+        if self.boxes.garbage() * 2 > self.boxes.len() {
+            self.rebuild(source);
+        }
+        true
+    }
+
     /// Whether a structural change requires [`LayoutTree::rebuild`].
     #[must_use]
     pub const fn needs_rebuild(&self) -> bool {
@@ -230,6 +301,11 @@ impl LayoutTree {
                 cache.clear();
             }
             current = self.boxes.get(box_id).parent;
+            if let Some(parent) = current
+                && let Some(cache) = self.cache.get_mut(parent.index())
+            {
+                cache.child_log.note(box_id);
+            }
         }
     }
 

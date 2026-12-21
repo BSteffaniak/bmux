@@ -52,6 +52,9 @@ pub struct NodeItems {
     pub meta_below: bool,
     /// The children with such items below them, in tree order.
     pub meta_children: Vec<usize>,
+    /// Bumped whenever the items of the fragment or of a descendant are rebuilt or
+    /// dropped: what was derived from the subtree's items at an older value is stale.
+    pub subtree: u32,
 }
 
 impl DisplayList {

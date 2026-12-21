@@ -167,4 +167,12 @@ pub trait LayoutSource {
     fn parent(&self, _node: NodeKey) -> Option<NodeKey> {
         None
     }
+
+    /// The node before `node` among its parent's children in the tree `children`
+    /// describes (`Some(None)` for the first child), or `None` when not answered. Sources
+    /// that answer it let [`crate::LayoutTree::splice_children`] insert the boxes of a new
+    /// child without visiting its siblings.
+    fn previous_sibling(&self, _node: NodeKey) -> Option<Option<NodeKey>> {
+        None
+    }
 }

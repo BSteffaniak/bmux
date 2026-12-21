@@ -302,4 +302,11 @@ impl LayoutSource for SimpleTree {
     fn parent(&self, node: NodeKey) -> Option<NodeKey> {
         self.nodes.get(index(node))?.parent
     }
+
+    fn previous_sibling(&self, node: NodeKey) -> Option<Option<NodeKey>> {
+        let parent = self.nodes.get(index(node))?.parent?;
+        let siblings = self.child_keys(parent);
+        let at = siblings.iter().position(|&key| key == node)?;
+        Some(at.checked_sub(1).map(|before| siblings[before]))
+    }
 }

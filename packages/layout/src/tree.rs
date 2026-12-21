@@ -61,13 +61,18 @@ pub struct ScrollState {
 pub struct FlatFragment {
     /// The fragment (sizes, kind, text, box model).
     pub fragment: Arc<Fragment>,
-    /// The parent index.
+    /// The parent index: the fragment this one is a child of, groups skipped (the children
+    /// of a [`FragmentKind::Group`] have the group's parent as theirs).
     pub parent: Option<usize>,
-    /// Child indices in tree order.
+    /// Child indices in tree order (groups among them: walk through a group to its
+    /// children, which belong to this fragment).
     pub children: Vec<usize>,
-    /// The border box origin relative to the parent's border box origin
-    /// ([`FragmentTree::local`] sums these into layer coordinates).
+    /// The border box origin relative to the border box origin of the fragment whose
+    /// `children` list this one is in (its group's origin, for a group's children;
+    /// [`FragmentTree::local`] sums these into layer coordinates).
     pub offset: Point,
+    /// The fragment whose `children` list this one is in: `parent`, or a group.
+    holder: Option<usize>,
     /// The layer it moves with (index into [`FragmentTree::layers`]).
     pub layer: u32,
     /// The clip from ancestor scroll containers and clipping boxes (index into
@@ -377,6 +382,8 @@ struct StyleInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 struct Context {
     parent: Option<usize>,
+    /// The fragment whose children list it is in (its parent, or a group).
+    holder: Option<usize>,
     layer: u32,
     clip: Option<u32>,
     fixed: bool,
@@ -439,6 +446,17 @@ fn index_u32(index: usize) -> u32 {
 }
 
 fn style_info(boxes: &BoxTree, fragment: &Fragment) -> Option<StyleInfo> {
+    if fragment.is_group() {
+        // Its children paint as its parent's children would: with the blocks.
+        return Some(StyleInfo {
+            stacking: None,
+            block: true,
+            positioned: false,
+            float: false,
+            sticky: false,
+            scroll_container: false,
+        });
+    }
     let id = fragment.box_id?;
     if !matches!(
         fragment.kind,
@@ -527,6 +545,7 @@ impl FragmentTree {
             Point::ZERO,
             Context {
                 parent: None,
+                holder: None,
                 layer: 0,
                 clip: None,
                 fixed: false,
@@ -556,10 +575,10 @@ impl FragmentTree {
                     self.changes.changed.push(id);
                     if gained {
                         // Ancestors now hold a stacking context.
-                        let mut at = self.fragments[id].parent;
+                        let mut at = self.fragments[id].holder;
                         while let Some(parent) = at {
                             self.fragments[parent].below.contexts = true;
-                            at = self.fragments[parent].parent;
+                            at = self.fragments[parent].holder;
                         }
                     }
                 }
@@ -826,7 +845,7 @@ impl FragmentTree {
                 break;
             }
             path.push(current);
-            at = self.fragments[current].parent;
+            at = self.fragments[current].holder;
         }
         for &current in path.iter().rev() {
             base = base + self.fragments[current].offset;
@@ -1156,7 +1175,7 @@ impl FragmentTree {
         }
         let chain = |mut at: usize| {
             let mut out = vec![at];
-            while let Some(parent) = self.fragments[at].parent {
+            while let Some(parent) = self.fragments[at].holder {
                 out.push(parent);
                 at = parent;
             }
@@ -1218,6 +1237,13 @@ impl FragmentTree {
     pub fn children_right(&self, index: usize) -> Option<f32> {
         let child_index = self.fragments.get(index)?.child_index.as_ref()?;
         Some(child_index.right + self.origin(index).x)
+    }
+
+    /// The fragment whose `children` list holds `index`: its parent, or the group it is in
+    /// ([`FlatFragment::parent`] skips groups).
+    #[must_use]
+    pub fn holder(&self, index: usize) -> Option<usize> {
+        self.get(index).and_then(|flat| flat.holder)
     }
 
     /// The positions of a fragment's children whose extents reach `top..=bottom` (in the
@@ -1551,6 +1577,7 @@ impl Sync<'_> {
             parent: None,
             children: Vec::new(),
             offset: Point::ZERO,
+            holder: None,
             layer: 0,
             clip: None,
             fixed: false,
@@ -1624,6 +1651,7 @@ impl Sync<'_> {
         flat.live = false;
         flat.fragment = vacant();
         flat.parent = None;
+        flat.holder = None;
         flat.owned = Owned::default();
         self.tree.free.push(index);
         self.tree.changes.freed.push(index);
@@ -1718,6 +1746,7 @@ impl Sync<'_> {
             let flat = &mut self.tree.fragments[index];
             flat.fragment = fragment.clone();
             flat.parent = context.parent;
+            flat.holder = context.holder;
             flat.offset = offset;
             flat.layer = layer;
             flat.clip = context.clip;
@@ -1798,7 +1827,13 @@ impl Sync<'_> {
             layer
         };
         Context {
-            parent: Some(index),
+            // A group's children are its parent's.
+            parent: if fragment.is_group() {
+                context.parent
+            } else {
+                Some(index)
+            },
+            holder: Some(index),
             layer: child_layer,
             clip,
             fixed: is_fixed,
@@ -1908,10 +1943,22 @@ impl Sync<'_> {
         let tree = &*self.tree;
         let flat = &tree.fragments[index];
         let own = Rect::from_origin_size(Point::ZERO, flat.fragment.size);
-        let content = own
-            .deflate(&flat.fragment.border)
-            .deflate(&flat.fragment.padding);
-        let mut bounds = own;
+        let group = flat.fragment.is_group();
+        // Sticky children stick inside their parent's content box (a group's parent's).
+        let content = flat.holder.filter(|_| group).map_or_else(
+            || {
+                own.deflate(&flat.fragment.border)
+                    .deflate(&flat.fragment.padding)
+            },
+            |parent| {
+                tree.fragments[parent]
+                    .fragment
+                    .content_rect()
+                    .translate(Point::new(-flat.offset.x, -flat.offset.y))
+            },
+        );
+        // A group has no box of its own.
+        let mut bounds: Option<Rect> = (!group).then_some(own);
         let mut below = Below {
             scrollers: flat.fragment.flags.scroll_container,
             fixed: flat.fixed && !flat.context.fixed,
@@ -1945,8 +1992,9 @@ impl Sync<'_> {
                     _ => continue,
                 }
             }
-            bounds = bounds.union(&extent);
+            bounds = Some(bounds.map_or(extent, |b| b.union(&extent)));
         }
+        let bounds = bounds.unwrap_or(own);
         let child_index = (flat.children.len() > INDEXED_CHILDREN).then(|| {
             let mut index = ChildIndex {
                 monotone: true,

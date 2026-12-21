@@ -122,6 +122,31 @@ impl LayoutSource for Source<'_> {
             .then_some(NodeKey(parent.to_bits()))
     }
 
+    fn previous_sibling(&self, key: NodeKey) -> Option<Option<NodeKey>> {
+        let (id, generated) = split_key(key.0);
+        let id = id.filter(|&id| self.dom.is_alive(id))?;
+        if generated.is_some() || self.dom.flat_tree_used() {
+            return None;
+        }
+        let parent = self.dom.parent(id)?;
+        if closed_details(self.dom, parent) || self.dom.is_html_element(parent, "select") {
+            return None;
+        }
+        // The children `box_children` lists (elements and text), then the generated
+        // `::before` and marker boxes, which come first.
+        let mut at = self.dom.node(id).prev_sibling;
+        while let Some(before) = at {
+            if matches!(
+                self.dom.node(before).data,
+                ArenaData::Element(_) | ArenaData::Text(_) | ArenaData::CData(_)
+            ) {
+                return Some(Some(NodeKey(before.to_bits())));
+            }
+            at = self.dom.node(before).prev_sibling;
+        }
+        Some(None)
+    }
+
     fn node(&self, key: NodeKey) -> NodeData<'_> {
         let (id, generated) = split_key(key.0);
         let Some(id) = id.filter(|&id| self.dom.is_alive(id)) else {

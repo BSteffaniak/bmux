@@ -407,6 +407,7 @@ fn run(test: &XmlNode, variant: Variant, exp: &Expectations) -> Vec<String> {
         &tree,
         LayoutConfig {
             scrollbar_width: scrollbar,
+            ..LayoutConfig::default()
         },
     );
     let fragments = layout.layout(viewport, &MonospaceMeasurer::ahem());

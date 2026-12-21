@@ -495,6 +495,286 @@ impl BoxTree {
         Some(garbage)
     }
 
+    /// Applies child list changes of the block container box `parent` in place, when they
+    /// are simple: `removed` nodes were direct children with one block-level or
+    /// out-of-flow box each (or none, white space and `display: none`), and `inserted`
+    /// nodes (now children of `parent`'s element in `source`) are elements that generate one
+    /// such box, or collapsible white space. List items (whose markers count their
+    /// siblings), inline-level and table-internal boxes, `display: contents` and parents
+    /// with inline content are not, nor changes that would merge or feed anonymous blocks.
+    /// Returns the boxes added (roots of new subtrees) and the boxes left unused, or
+    /// `None` (nothing changed) when the changes are not simple.
+    pub(crate) fn splice_children<S: LayoutSource + ?Sized>(
+        &mut self,
+        source: &S,
+        parent: BoxId,
+        inserted: &[NodeKey],
+        removed: &[NodeKey],
+    ) -> Option<(Vec<BoxId>, Vec<BoxId>)> {
+        let p = self.get(parent);
+        let parent_node = p.node?;
+        if p.kind != BoxKind::Block
+            || p.inline_content
+            || p.pseudo.is_some()
+            || p.parent.is_none()
+            || self.writing_mode.is_vertical()
+        {
+            return None;
+        }
+        let parent_style = p.style.clone();
+        let gone = self.removed_boxes(source, parent, removed)?;
+        let inserting = self.insertions(source, parent_node, &parent_style, inserted)?;
+        let anchors = inserting
+            .iter()
+            .map(|&(node, _)| {
+                self.anchor(source, parent, node)
+                    .map(|anchor| match anchor {
+                        Anchor::First => None,
+                        Anchor::After(id) => Some(id),
+                    })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        self.check_splice(parent, &gone, &inserting, &anchors)?;
+        // Remove.
+        let original = std::mem::take(&mut self.boxes[parent.index()].children);
+        let mut children = original.clone();
+        let mut garbage = Vec::new();
+        for &id in &gone {
+            if let Some(at) = children.iter().position(|&c| c == id) {
+                children.remove(at);
+            }
+            garbage.extend(self.subtree(id));
+        }
+        // Insert.
+        let mut builder = Builder {
+            source,
+            boxes: std::mem::take(&mut self.boxes),
+            node_boxes: std::mem::take(&mut self.node_boxes),
+            blocked: None,
+            reused: std::collections::BTreeSet::new(),
+        };
+        let mut added = Vec::new();
+        let mut failed = false;
+        for (&(node, kind), anchor) in inserting.iter().zip(anchors) {
+            if kind == Insert::Space {
+                continue;
+            }
+            let NodeData::Element(data) = source.node(node) else {
+                continue;
+            };
+            let Some(id) = builder.build_element(node, own(data), ParentContext::Flow) else {
+                continue;
+            };
+            builder.set_parents(id, Some(parent));
+            let at = insertion_point(&builder.boxes, &children, anchor)
+                .filter(|_| simple_child(builder.b(id)));
+            match at {
+                Some(at) => children.insert(at, id),
+                None => failed = true,
+            }
+            added.push(id);
+        }
+        self.boxes = builder.boxes;
+        self.node_boxes = builder.node_boxes;
+        if failed {
+            // Not what was checked (it should not happen): the new boxes go, the removed
+            // ones stay as they were, and the caller rebuilds the subtree.
+            for &id in &added {
+                for g in self.subtree(id) {
+                    self.forget(g);
+                }
+            }
+            self.boxes[parent.index()].children = original;
+            return None;
+        }
+        for &g in &garbage {
+            self.forget(g);
+        }
+        self.boxes[parent.index()].children = children;
+        self.garbage += garbage.len();
+        Some((added, garbage))
+    }
+
+    /// The boxes of `removed` nodes, each a simple child of `parent` (nodes without boxes
+    /// are text or `display: none`), or `None` when one is not.
+    fn removed_boxes<S: LayoutSource + ?Sized>(
+        &self,
+        source: &S,
+        parent: BoxId,
+        removed: &[NodeKey],
+    ) -> Option<Vec<BoxId>> {
+        let mut gone = Vec::new();
+        for &node in removed {
+            match self.boxes_of(node) {
+                [] => match source.node(node) {
+                    NodeData::Text(_) => {}
+                    NodeData::Element(data)
+                        if data.style.reset.display.is_none() && data.pseudo.is_none() => {}
+                    NodeData::Element(_) => return None,
+                },
+                &[id] => {
+                    let b = self.get(id);
+                    if b.parent != Some(parent) || !simple_child(b) {
+                        return None;
+                    }
+                    gone.push(id);
+                }
+                _ => return None,
+            }
+        }
+        Some(gone)
+    }
+
+    /// What each inserted node adds (elements generating one simple box, collapsible white
+    /// space; `display: none` adds nothing), or `None` when one is not simple.
+    fn insertions<S: LayoutSource + ?Sized>(
+        &self,
+        source: &S,
+        parent_node: NodeKey,
+        parent_style: &ComputedValues,
+        inserted: &[NodeKey],
+    ) -> Option<Vec<(NodeKey, Insert)>> {
+        let mut inserting = Vec::new();
+        for &node in inserted {
+            if source.parent(node) != Some(parent_node) || !self.boxes_of(node).is_empty() {
+                return None;
+            }
+            match source.node(node) {
+                NodeData::Text(text) => {
+                    if !is_collapsible_whitespace(text, parent_style) {
+                        return None;
+                    }
+                    inserting.push((node, Insert::Space));
+                }
+                NodeData::Element(data) => {
+                    let style = &data.style;
+                    let display = style.reset.display;
+                    if display.is_none() {
+                        continue;
+                    }
+                    let out_of_flow = style.is_floated() || style.is_absolutely_positioned();
+                    let inline = matches!(
+                        display,
+                        Display::Normal {
+                            outside: DisplayOutside::Inline | DisplayOutside::RunIn,
+                            ..
+                        }
+                    );
+                    if data.pseudo.is_some()
+                        || display == Display::Contents
+                        || display.is_list_item()
+                        || is_table_internal(display)
+                        || matches!(data.kind, ElementKind::LineBreak)
+                        || (inline && !out_of_flow)
+                    {
+                        return None;
+                    }
+                    let kind = if out_of_flow {
+                        Insert::OutOfFlow
+                    } else {
+                        Insert::Block
+                    };
+                    inserting.push((node, kind));
+                }
+            }
+        }
+        Some(inserting)
+    }
+
+    /// Where a new child `node` of `parent` goes: after the last box of its nearest
+    /// earlier sibling that has any, or first; `None` when that is not known or not a child
+    /// of `parent`.
+    fn anchor<S: LayoutSource + ?Sized>(
+        &self,
+        source: &S,
+        parent: BoxId,
+        node: NodeKey,
+    ) -> Option<Anchor> {
+        let mut at = source.previous_sibling(node)?;
+        while let Some(before) = at {
+            match self.boxes_of(before) {
+                [] => {
+                    if let NodeData::Element(data) = source.node(before)
+                        && data.style.reset.display == Display::Contents
+                    {
+                        return None;
+                    }
+                    at = source.previous_sibling(before)?;
+                }
+                ids => {
+                    let last = *ids.last()?;
+                    return (self.get(last).parent == Some(parent)).then_some(Anchor::After(last));
+                }
+            }
+        }
+        Some(Anchor::First)
+    }
+
+    /// Whether the splice makes what building the children afresh makes: anonymous
+    /// blocks (runs of inline content) neither merge nor take in what changed.
+    fn check_splice(
+        &self,
+        parent: BoxId,
+        gone: &[BoxId],
+        inserting: &[(NodeKey, Insert)],
+        anchors: &[Option<BoxId>],
+    ) -> Option<()> {
+        let anonymous = |id: BoxId| id != PLACEHOLDER && self.get(id).node.is_none();
+        let mut children = self.get(parent).children.clone();
+        for &id in gone {
+            let at = children.iter().position(|&c| c == id)?;
+            if at > 0 && anonymous(children[at - 1]) {
+                return None;
+            }
+            children.remove(at);
+        }
+        for (&(_, kind), &anchor) in inserting.iter().zip(anchors) {
+            let at = insertion_point(&self.boxes, &children, anchor)?;
+            let before = at.checked_sub(1).map(|i| children[i]);
+            let after = children.get(at).copied();
+            let fails = match kind {
+                Insert::Block => false,
+                Insert::OutOfFlow => before.is_some_and(anonymous),
+                Insert::Space => after.is_some_and(anonymous),
+            } || (anchor.is_none()
+                && children.first().is_some_and(|&id| anonymous(id)));
+            if fails {
+                return None;
+            }
+            if kind != Insert::Space {
+                children.insert(at, PLACEHOLDER);
+            }
+        }
+        Some(())
+    }
+
+    /// `id` and every box below it (markers included).
+    fn subtree(&self, id: BoxId) -> Vec<BoxId> {
+        let mut out = Vec::new();
+        let mut stack = vec![id];
+        while let Some(g) = stack.pop() {
+            let b = self.get(g);
+            stack.extend(b.children.iter().copied());
+            stack.extend(b.outside_marker);
+            out.push(g);
+        }
+        out
+    }
+
+    /// Make `id` an unused box: off its node's list, with no children.
+    fn forget(&mut self, id: BoxId) {
+        if let Some(key) = self.boxes[id.index()].node
+            && let Some(ids) = self.node_boxes.get_mut(&key)
+        {
+            ids.retain(|&b| b != id);
+            if ids.is_empty() {
+                self.node_boxes.remove(&key);
+            }
+        }
+        let style = self.boxes[id.index()].style.clone();
+        self.boxes[id.index()] = dead_box(&style);
+    }
+
     /// The `overflow` propagated to the viewport.
     #[must_use]
     pub const fn viewport_overflow(&self) -> &ViewportOverflow {
@@ -637,6 +917,68 @@ fn is_collapsible_whitespace(text: &str, style: &ComputedValues) -> bool {
         WhiteSpaceCollapse::PreserveBreaks => text.chars().all(|c| matches!(c, ' ' | '\t' | '\r')),
         _ => text.is_empty(),
     }
+}
+
+/// Where an inserted child's box goes.
+enum Anchor {
+    /// First (after `::before` and marker boxes).
+    First,
+    /// Right after this box.
+    After(BoxId),
+}
+
+/// What an inserted node adds to a block container's children.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Insert {
+    /// A block-level box.
+    Block,
+    /// A float or absolutely positioned box.
+    OutOfFlow,
+    /// Collapsible white space (no box).
+    Space,
+}
+
+/// A box id standing for a box about to be inserted.
+const PLACEHOLDER: BoxId = BoxId(u32::MAX);
+
+/// Where a box inserted after `anchor` (or first, after `::before` and marker boxes)
+/// goes among `children` (placeholders count as inserted boxes).
+fn insertion_point(
+    boxes: &[LayoutBox],
+    children: &[BoxId],
+    anchor: Option<BoxId>,
+) -> Option<usize> {
+    anchor.map_or_else(
+        || {
+            Some(
+                children
+                    .iter()
+                    .take_while(|&&c| {
+                        c != PLACEHOLDER
+                            && matches!(
+                                boxes[c.index()].pseudo,
+                                Some(PseudoKind::Before | PseudoKind::Marker)
+                            )
+                    })
+                    .count(),
+            )
+        },
+        |anchor| children.iter().position(|&c| c == anchor).map(|at| at + 1),
+    )
+}
+
+/// Whether a box can be added to or removed from a block container's block-level children
+/// alone: one block-level or out-of-flow box of an element, not numbered by its siblings.
+fn simple_child(b: &LayoutBox) -> bool {
+    let generated = b.node.is_none() || b.pseudo.is_some();
+    !generated
+        && (b.is_block_level_in_flow() || b.is_out_of_flow())
+        && b.outside_marker.is_none()
+        && !b.style.reset.display.is_list_item()
+        && matches!(
+            b.kind,
+            BoxKind::Block | BoxKind::Flex | BoxKind::Grid | BoxKind::Table | BoxKind::Replaced(_)
+        )
 }
 
 /// Whether a display is a table-internal type that needs a table parent.

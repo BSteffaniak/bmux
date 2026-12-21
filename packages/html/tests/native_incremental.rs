@@ -4,15 +4,14 @@
 //!
 //! Each page is mutated at random (seeded, so failures replay): elements inserted and
 //! removed anywhere, text replaced, classes, ids and inline styles changed. After every
-//! step the mutated document is laid out and compared with a second document given the
-//! same mutations and laid out from scratch (a cell size change and back drops every
-//! cached style, box and layout).
+//! step the mutated document is laid out and compared with a new document given the same
+//! mutations and laid out once, from scratch.
 
 #![cfg(feature = "native")]
 
 use std::fmt::Write as _;
 
-use bmux_html::models::{CellPixels, LayoutSnapshot, NodeId, PagePolicy, ScriptPolicy, Viewport};
+use bmux_html::models::{LayoutSnapshot, NodeId, PagePolicy, ScriptPolicy, Viewport};
 use bmux_html::{Document, HtmlEngine, NodeKind};
 
 const VIEWPORT: Viewport = Viewport::new(80, 24);
@@ -172,16 +171,38 @@ fn mutate(document: &Document, rng: &mut Rng) -> String {
         .unwrap()
 }
 
-/// A layout from scratch of `document` as it is.
-fn from_scratch(document: &Document) -> std::sync::Arc<LayoutSnapshot> {
-    let other = Viewport {
-        cell_px: CellPixels {
-            width: 9,
-            height: 18,
-        },
-        ..VIEWPORT
-    };
-    let _ = document.layout(other);
+/// An element inserted among the children of `#wide`, when the page has it.
+fn insert_into_wide(document: &Document, rng: &mut Rng) -> Option<String> {
+    let choice = rng.below(1000);
+    document
+        .with_page(move |hosted| {
+            let mut page = hosted.page.borrow_mut();
+            let wide = page.element_by_id("wide")?;
+            let children = page.children(wide);
+            let tags = ["p", "div", "h2", "ul", "span"];
+            let tag = tags[choice % tags.len()];
+            let element = page.create_element(tag);
+            let text = page.create_text(&format!("Wide {tag} {choice}"));
+            page.insert_before(element, text, None).unwrap();
+            if choice % 4 == 1 {
+                let _ = page.set_attribute(element, "class", "float");
+            }
+            let before = children.get(choice % (children.len() + 1)).copied();
+            let _ = page.insert_before(wide, element, before);
+            Some(format!("insert {tag} into #wide before {before:?}"))
+        })
+        .unwrap()
+}
+
+/// A layout from scratch of the page after the mutations of `steps + 1` steps of seed
+/// `seed`: a new document given them, laid out once.
+fn from_scratch(source: &str, seed: u64, step: usize) -> std::sync::Arc<LayoutSnapshot> {
+    let document = load(source);
+    let mut rng = Rng(seed);
+    for _ in 0..=step {
+        mutate(&document, &mut rng);
+        insert_into_wide(&document, &mut rng);
+    }
     document.layout(VIEWPORT)
 }
 
@@ -210,25 +231,65 @@ fn first_difference(expected: &LayoutSnapshot, actual: &LayoutSnapshot) -> Optio
     ))
 }
 
+/// A page with a container wide enough to lay its children out in groups (and to take
+/// inserted and removed children in place).
+fn wide_page() -> String {
+    let mut body = String::new();
+    for index in 0..300 {
+        let _ = match index % 6 {
+            0 => write!(body, "<h2 class=\"title\">Heading {index}</h2>"),
+            1 => write!(
+                body,
+                "<p class=\"text\">Paragraph {index} with <a href=\"/p{index}\">a link</a> that wraps.</p>"
+            ),
+            2 => write!(body, "<div class=\"float\">float {index}</div>"),
+            3 => write!(body, "<ul><li>One {index}</li><li>Two</li></ul>"),
+            4 => write!(body, "<div style=\"margin:16px 0\">margins {index}</div>"),
+            _ => write!(body, "<div></div>"),
+        };
+    }
+    format!(
+        r#"<!DOCTYPE html><html><head><title>Wide</title><style>
+li:first-child {{ font-weight: bold }}
+h2 + p {{ margin-top: 0 }}
+.title {{ counter-increment: section }}
+.title::before {{ content: counter(section) ". " }}
+.float {{ float: left; width: 80px; height: 32px }}
+.big {{ height: 64px }}
+.hidden {{ display: none }}
+.sticky {{ position: sticky; top: 0 }}
+div:empty {{ height: 16px }}
+</style></head><body style="margin:0"><div id="wide">{body}</div></body></html>"#
+    )
+}
+
 #[test]
 fn incremental_relayout_matches_a_layout_from_scratch() {
-    let source = page();
+    check_random_mutations(&page(), 60);
+}
+
+#[test]
+fn incremental_relayout_of_a_wide_container_matches_a_layout_from_scratch() {
+    check_random_mutations(&wide_page(), 40);
+}
+
+fn check_random_mutations(source: &str, steps: usize) {
     for seed in [
         0x9e37_79b9_7f4a_7c15_u64,
         0x2545_f491_4f6c_dd1d,
         0x1234_5678_9abc_def1,
     ] {
-        let document = load(&source);
-        let reference = load(&source);
+        let document = load(source);
         let _ = document.layout(VIEWPORT);
-        let _ = reference.layout(VIEWPORT);
-        let (mut rng, mut twin) = (Rng(seed), Rng(seed));
+        let mut rng = Rng(seed);
         let mut log = Vec::new();
-        for step in 0..60 {
+        for step in 0..steps {
             log.push(mutate(&document, &mut rng));
-            mutate(&reference, &mut twin);
+            if let Some(change) = insert_into_wide(&document, &mut rng) {
+                log.push(change);
+            }
             let incremental = document.layout(VIEWPORT);
-            let expected = from_scratch(&reference);
+            let expected = from_scratch(source, seed, step);
             if let Some(difference) = first_difference(&expected, &incremental) {
                 panic!(
                     "seed {seed:#x} step {step}: {difference}\nmutations:\n{}",

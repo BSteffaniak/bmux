@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use bmux_html_models::{
     Anchor, BorderEdge, Borders, CellPoint, CellRect, ComputedStyle, FocusRole, Focusable,
@@ -207,14 +208,105 @@ pub fn node_rects(
 #[derive(Debug, Clone)]
 struct Entry {
     anchors: Anchors,
+    /// The ops, metadata ops first (`meta` of them), each phase in recording order.
     ops: Vec<Op>,
+    meta: usize,
     /// The paint that last used them.
     used: u32,
-    /// The item's anchors less its layer's whole-cell shift, for the tree epoch and layer
-    /// residual they were taken at (positions in a layer do not move between relayouts,
-    /// so a scroll step shifts these instead of snapping again), when they all come from
-    /// fragments of the item's layer.
-    local: Option<(u32, Point, Anchors)>,
+    /// Where the item's anchors came from, when they all come from fragments of the
+    /// item's layer: a later paint finds them by shifting instead of snapping again
+    /// (see [`Recorded`]).
+    local: Option<Recorded>,
+}
+
+/// An item's anchors less its layer's whole-cell shift, with the layer residual and the
+/// origins (in layer coordinates) of the fragments they were taken from. While those
+/// fragments are the same ones and all moved by one whole-cell offset (a scroll moves
+/// none; a relayout that moved a subtree moves all of an item's fragments together), the
+/// anchors moved by that many cells, so a scroll step or a relayout elsewhere shifts them
+/// instead of snapping again.
+#[derive(Debug, Clone, Copy)]
+struct Recorded {
+    residual: Point,
+    /// (fragment, generation, origin) of each fragment the anchors read.
+    sources: [(usize, u32, Point); 3],
+    count: u8,
+    local: Anchors,
+}
+
+impl Recorded {
+    /// The local anchors now, if they still apply.
+    fn now(&self, tree: &FragmentTree, residual: Point, cell: CellSize) -> Option<Anchors> {
+        if self.residual != residual {
+            return None;
+        }
+        let mut moved: Option<Point> = None;
+        for &(fragment, generation, origin) in &self.sources[..usize::from(self.count)] {
+            if tree.get(fragment)?.generation != generation {
+                return None;
+            }
+            let now = tree.origin(fragment);
+            let delta = Point::new(now.x - origin.x, now.y - origin.y);
+            match moved {
+                None => moved = Some(delta),
+                Some(by) if by == delta => {}
+                Some(_) => return None,
+            }
+        }
+        let by = moved.unwrap_or(Point::ZERO);
+        if by == Point::ZERO {
+            return Some(self.local);
+        }
+        let (cols, rows) = whole_cells(by, cell)?;
+        Some(self.local.shifted(cols, rows))
+    }
+}
+
+/// Keep applied metadata ops.
+fn capture(captured: &mut Captured<'_>, ops: &[Op], clip: Option<u32>, (dc, dr): (i32, i32)) {
+    captured.ops.extend(
+        ops.iter()
+            .filter(|op| op.phase() == Phase::Metadata)
+            .map(|op| MetaOp {
+                op: op.clone(),
+                clip,
+                dc,
+                dr,
+            }),
+    );
+}
+
+/// `by` in whole cells, when it is whole cells.
+#[allow(clippy::float_cmp)]
+// Exact: positions snap the same after a shift only when it is whole cells exactly.
+fn whole_cells(by: Point, cell: CellSize) -> Option<(i32, i32)> {
+    #[allow(clippy::cast_possible_truncation)]
+    // Bounded by document size / cell size.
+    let whole = |value: f32, size: f32| {
+        let cells = (value / size).round();
+        (cells * size == value).then_some(cells as i32)
+    };
+    Some((whole(by.x, cell.width)?, whole(by.y, cell.height)?))
+}
+
+impl Entry {
+    /// The ops of one phase.
+    fn phase_ops(&self, phase: Phase) -> &[Op] {
+        match phase {
+            Phase::Metadata => &self.ops[..self.meta],
+            Phase::Paint => &self.ops[self.meta..],
+        }
+    }
+}
+
+/// Order `ops` metadata first (stable within each phase); returns how many are metadata.
+fn partition_phases(ops: &mut Vec<Op>) -> usize {
+    let (meta, paint): (Vec<Op>, Vec<Op>) =
+        ops.drain(..).partition(|op| op.phase() == Phase::Metadata);
+    let count = meta.len();
+    ops.extend(meta);
+    ops.extend(paint);
+    count
 }
 
 /// The cached items of one fragment, for one generation of its display items.
@@ -241,6 +333,114 @@ pub struct CellPainter {
     cell: Option<CellSize>,
     generation: u32,
     live: usize,
+    meta: MetaCache,
+}
+
+/// The document's metadata ops by subtree, as the latest paints applied them.
+///
+/// The metadata pass walks the fragments with metadata below them from the root. A
+/// fragment whose subtree's items did not change since its ops were recorded, whose ops
+/// all come from its own layer and read positions only inside the subtree, and which moved
+/// by whole cells, applies its recorded ops shifted instead of visiting its descendants: a
+/// change inside a wide container visits the fragments on the path to it and their
+/// children, not every link and anchor of the document. Each subtree's ops are kept as
+/// shared pieces (its own items' ops and its children's pieces), so recording a fragment
+/// on the path copies piece handles, not ops.
+#[derive(Debug, Clone, Default)]
+struct MetaCache {
+    spans: BTreeMap<usize, Span>,
+}
+
+/// One metadata op as applied: with its item's clip and the shift it was applied with.
+#[derive(Debug, Clone)]
+struct MetaOp {
+    op: Op,
+    clip: Option<u32>,
+    dc: i32,
+    dr: i32,
+}
+
+/// Consecutive metadata ops of a subtree, applied shifted by `(dc, dr)` more.
+#[derive(Debug, Clone)]
+struct Piece {
+    ops: Arc<[MetaOp]>,
+    dc: i32,
+    dr: i32,
+}
+
+/// A fragment's subtree's metadata ops and what they were recorded at.
+#[derive(Debug, Clone)]
+struct Span {
+    pieces: Arc<[Piece]>,
+    /// The number of ops.
+    count: usize,
+    /// [`crate::list::NodeItems::subtree`] when recorded.
+    subtree: u32,
+    layer: u32,
+    /// The fragment's origin and its layer's placement when the ops were recorded.
+    origin: Point,
+    residual: Point,
+    col: i32,
+    row: i32,
+    /// The smallest column and row the ops' items read (`i32::MAX`: none).
+    min: (i32, i32),
+    /// Whether every op comes from an item of `layer` whose positions all come from the
+    /// item's layer.
+    uniform: bool,
+}
+
+impl Span {
+    /// The whole-cell shift that moves the recorded ops to where they apply now (the
+    /// fragment of layer `layer` at `origin`, its layer at `placement`), when they all can
+    /// be shifted and stay clear of the canvas's top and left edges.
+    fn shift(
+        &self,
+        layer: u32,
+        origin: Point,
+        placement: Placement,
+        cell: CellSize,
+    ) -> Option<(i32, i32)> {
+        if !self.uniform || self.layer != layer || self.residual != placement.residual {
+            return None;
+        }
+        let (dc, dr) = whole_cells(origin - self.origin, cell)?;
+        let (dc, dr) = (dc + placement.col - self.col, dr + placement.row - self.row);
+        let clear = |min: i32, by: i32| min == i32::MAX || min.saturating_add(by) >= 1;
+        (clear(self.min.0, dc) && clear(self.min.1, dr)).then_some((dc, dr))
+    }
+}
+
+/// One piece holding `pieces`' ops, shifts applied.
+fn compact(pieces: &[Piece]) -> Piece {
+    let ops: Vec<MetaOp> = pieces
+        .iter()
+        .flat_map(|piece| {
+            piece.ops.iter().map(|recorded| MetaOp {
+                dc: recorded.dc + piece.dc,
+                dr: recorded.dr + piece.dr,
+                ..recorded.clone()
+            })
+        })
+        .collect();
+    Piece {
+        ops: ops.into(),
+        dc: 0,
+        dr: 0,
+    }
+}
+
+/// Pieces above which a small subtree's ops are copied into one piece.
+const PIECES: usize = 16;
+
+/// Ops up to which a subtree's pieces are copied into one.
+const COMPACT_OPS: usize = 2048;
+
+/// What a metadata pass over one fragment's own items collected.
+struct Captured<'a> {
+    ops: &'a mut Vec<MetaOp>,
+    /// Whether every item could be shifted with its layer.
+    uniform: bool,
+    min: (i32, i32),
 }
 
 /// Marked nodes: by slot, with a set for nodes without one.
@@ -304,12 +504,15 @@ impl CellPainter {
         let mut projector = Projector::new(list, tree, cell);
         let mut visited = 0usize;
         // The document's metadata, in tree order, then what the layers show, in paint order.
-        for &index in &list.meta_order {
-            visited += self.project_node(&mut projector, list, tree, index, Phase::Metadata);
+        if list.nodes.first().is_some_and(|node| node.meta_below) && tree.get(0).is_some() {
+            let (span, _) = self.meta_node(&mut projector, list, tree, 0, &mut visited);
+            self.meta.spans.insert(0, span);
+        } else {
+            self.meta.spans.clear();
         }
         let selection = projector.selection();
         for &index in &selection {
-            visited += self.project_node(&mut projector, list, tree, index, Phase::Paint);
+            visited += self.project_node(&mut projector, list, tree, index, Phase::Paint, None);
         }
         projector.finish();
         if self.live > KEEP.max(4 * visited) {
@@ -320,8 +523,113 @@ impl CellPainter {
         }
     }
 
-    /// Project one fragment's items for one phase, from the cache where it applies.
-    /// Returns how many items it projected.
+    /// Apply the metadata of fragment `index`'s subtree: its recorded ops shifted when they
+    /// still apply (see [`MetaCache`]), else its own items' and then each child's.
+    /// Returns its span and the shift its recorded ops were applied with.
+    fn meta_node(
+        &mut self,
+        projector: &mut Projector<'_>,
+        list: &DisplayList,
+        tree: &FragmentTree,
+        index: usize,
+        visited: &mut usize,
+    ) -> (Span, (i32, i32)) {
+        let node = &list.nodes[index];
+        let flat = tree.get(index);
+        let layer = flat.map_or(0, |flat| flat.layer);
+        let placement = projector.placement(layer);
+        let origin = tree.origin(index);
+        let contained = flat.is_some_and(|flat| {
+            matches!(
+                flat.fragment.kind,
+                bmux_layout::fragment::FragmentKind::Box
+                    | bmux_layout::fragment::FragmentKind::Group
+            )
+        });
+        if let Some(span) = self.meta.spans.get(&index)
+            && contained
+            && span.subtree == node.subtree
+            && let Some((dc, dr)) = span.shift(layer, origin, placement, projector.cell)
+        {
+            let span = span.clone();
+            for piece in span.pieces.iter() {
+                for recorded in piece.ops.iter() {
+                    projector.apply_shifted(
+                        &recorded.op,
+                        recorded.clip,
+                        (recorded.dc + piece.dc + dc, recorded.dr + piece.dr + dr),
+                    );
+                }
+            }
+            *visited += span.count;
+            return (span, (dc, dr));
+        }
+        let mut own = Vec::new();
+        let mut captured = Captured {
+            ops: &mut own,
+            uniform: true,
+            min: (i32::MAX, i32::MAX),
+        };
+        *visited += self.project_node(
+            projector,
+            list,
+            tree,
+            index,
+            Phase::Metadata,
+            Some(&mut captured),
+        );
+        let (mut uniform, mut min) = (captured.uniform, captured.min);
+        let mut count = own.len();
+        let mut pieces = Vec::new();
+        if !own.is_empty() {
+            pieces.push(Piece {
+                ops: own.into(),
+                dc: 0,
+                dr: 0,
+            });
+        }
+        for &child in &node.meta_children {
+            let (span, (dc, dr)) = self.meta_node(projector, list, tree, child, visited);
+            uniform &= span.uniform && span.layer == layer;
+            let bump = |value: i32, by: i32| {
+                if value == i32::MAX {
+                    value
+                } else {
+                    value.saturating_add(by)
+                }
+            };
+            min = (
+                min.0.min(bump(span.min.0, dc)),
+                min.1.min(bump(span.min.1, dr)),
+            );
+            count += span.count;
+            pieces.extend(span.pieces.iter().map(|piece| Piece {
+                ops: Arc::clone(&piece.ops),
+                dc: piece.dc + dc,
+                dr: piece.dr + dr,
+            }));
+            self.meta.spans.insert(child, span);
+        }
+        if pieces.len() > PIECES && count <= COMPACT_OPS {
+            pieces = vec![compact(&pieces)];
+        }
+        let span = Span {
+            pieces: pieces.into(),
+            count,
+            subtree: node.subtree,
+            layer,
+            origin,
+            residual: placement.residual,
+            col: placement.col,
+            row: placement.row,
+            min,
+            uniform,
+        };
+        (span, (0, 0))
+    }
+
+    /// Project one fragment's items for one phase, from the cache where it applies, and
+    /// with `captured` the metadata ops as applied. Returns how many items it projected.
     fn project_node(
         &mut self,
         projector: &mut Projector<'_>,
@@ -329,7 +637,9 @@ impl CellPainter {
         tree: &FragmentTree,
         index: usize,
         phase: Phase,
+        mut captured: Option<&mut Captured<'_>>,
     ) -> usize {
+        let fragment_layer = tree.get(index).map(|flat| flat.layer);
         let generation = self.generation;
         let Some(node) = list.nodes.get(index) else {
             return 0;
@@ -348,50 +658,77 @@ impl CellPainter {
             visited += 1;
             let slot = &mut cache.items[at];
             let placement = projector.placement(item.layer());
-            let cached =
-                slot.as_ref()
-                    .and_then(|entry| entry.local)
-                    .filter(|&(epoch, residual, _)| {
-                        epoch == tree.epoch() && residual == placement.residual
+            let known = slot
+                .as_ref()
+                .and_then(|entry| entry.local)
+                .and_then(|recorded| recorded.now(tree, placement.residual, projector.cell));
+            let (anchors, local) = known.map_or_else(
+                || {
+                    let anchors = projector.anchors(item);
+                    let local = anchors.filter(|_| projector.single_layer(item)).map(|a| {
+                        let (sources, count) = projector.sources(item);
+                        Recorded {
+                            residual: placement.residual,
+                            sources,
+                            count,
+                            local: a.shifted(-placement.col, -placement.row),
+                        }
                     });
-            let (anchors, local) = if let Some((_, _, local)) = cached {
-                (
-                    Some(local.shifted(placement.col, placement.row)).filter(Anchors::clear),
-                    cached,
-                )
-            } else {
-                let anchors = projector.anchors(item);
-                let local = anchors.filter(|_| projector.single_layer(item)).map(|a| {
+                    (anchors, local)
+                },
+                // The record stays: positions are found from it while they still apply.
+                |local| {
                     (
-                        tree.epoch(),
-                        placement.residual,
-                        a.shifted(-placement.col, -placement.row),
+                        Some(local.shifted(placement.col, placement.row)).filter(Anchors::clear),
+                        slot.as_ref().and_then(|entry| entry.local),
                     )
-                });
-                (anchors, local)
-            };
+                },
+            );
+            if let Some(captured) = captured.as_deref_mut() {
+                // An item shifts with its fragment's subtree when its positions all come
+                // from its layer, the fragment's.
+                match anchors.filter(|_| local.is_some() && Some(item.layer()) == fragment_layer) {
+                    Some(anchors) => {
+                        let cols = &anchors.cols[..usize::from(anchors.ncols)];
+                        let rows = &anchors.rows[..usize::from(anchors.nrows)];
+                        let low = |values: &[i32]| values.iter().copied().min().unwrap_or(i32::MAX);
+                        captured.min =
+                            (captured.min.0.min(low(cols)), captured.min.1.min(low(rows)));
+                    }
+                    None => captured.uniform = false,
+                }
+            }
             match (slot.as_mut(), anchors) {
                 (Some(entry), Some(anchors)) if entry.anchors.delta(&anchors).is_some() => {
                     let by = entry.anchors.delta(&anchors).unwrap_or_default();
                     entry.used = generation;
                     entry.local = local;
-                    projector.apply_phase(&entry.ops, item.clip(), by, phase);
+                    projector.apply_phase(entry.phase_ops(phase), item.clip(), by, phase);
+                    if let Some(captured) = captured.as_deref_mut() {
+                        capture(captured, entry.phase_ops(phase), item.clip(), by);
+                    }
                 }
                 (_, anchors) => {
                     let mut ops = Vec::new();
                     projector.record(item, &mut ops);
-                    projector.apply_phase(&ops, item.clip(), (0, 0), phase);
+                    let meta = partition_phases(&mut ops);
+                    let entry = Entry {
+                        anchors: anchors.unwrap_or_default(),
+                        ops,
+                        meta,
+                        used: generation,
+                        local,
+                    };
+                    projector.apply_phase(entry.phase_ops(phase), item.clip(), (0, 0), phase);
+                    if let Some(captured) = captured.as_deref_mut() {
+                        capture(captured, entry.phase_ops(phase), item.clip(), (0, 0));
+                    }
                     match anchors {
-                        Some(anchors) => {
+                        Some(_) => {
                             if slot.is_none() {
                                 self.live += 1;
                             }
-                            *slot = Some(Entry {
-                                anchors,
-                                ops,
-                                used: generation,
-                                local,
-                            });
+                            *slot = Some(entry);
                         }
                         None => {
                             if slot.take().is_some() {
@@ -806,6 +1143,40 @@ impl<'a> Projector<'a> {
         anchors.clear().then_some(anchors)
     }
 
+    /// The fragments an item's anchors read positions from (with their generations and
+    /// origins now), and how many there are.
+    fn sources(&self, item: &DisplayItem) -> ([(usize, u32, Point); 3], u8) {
+        let mut out = [(0, 0, Point::ZERO); 3];
+        let mut count = 0u8;
+        let mut add = |fragment: usize| {
+            if usize::from(count) < out.len()
+                && let Some(flat) = self.tree.get(fragment)
+            {
+                out[usize::from(count)] = (fragment, flat.generation, self.tree.origin(fragment));
+                count += 1;
+            }
+        };
+        match item {
+            DisplayItem::Box(item) => {
+                add(item.fragment);
+                if let Some(legend) = item.legend {
+                    add(legend);
+                }
+            }
+            DisplayItem::Text(item) => {
+                add(item.fragment);
+                add(item.context_fragment);
+                if let Some(parent) = self.tree.get(item.fragment).and_then(|flat| flat.parent) {
+                    add(parent);
+                }
+            }
+            DisplayItem::Control(ControlItem { fragment, .. })
+            | DisplayItem::Island(IslandItem { fragment, .. }) => add(*fragment),
+            DisplayItem::Outline(_) => {}
+        }
+        (out, count)
+    }
+
     /// Whether every position an item's anchors read comes from fragments of its own layer
     /// (so the anchors move with that layer alone).
     fn single_layer(&self, item: &DisplayItem) -> bool {
@@ -865,6 +1236,12 @@ impl<'a> Projector<'a> {
     }
 
     /// Apply an item's projection with the item's clip.
+    /// Apply one op moved by `(columns, rows)`, with its item's clip.
+    fn apply_shifted(&mut self, op: &Op, clip: Option<u32>, (dc, dr): (i32, i32)) {
+        let clip = self.clip(clip);
+        self.apply(op, clip, dc, dr);
+    }
+
     /// Apply the ops of one phase of an item's projection, moved by `(columns, rows)`, with
     /// the item's clip.
     fn apply_phase(&mut self, ops: &[Op], clip: Option<u32>, (dc, dr): (i32, i32), phase: Phase) {

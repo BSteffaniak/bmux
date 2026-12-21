@@ -389,6 +389,9 @@ fn bench_insert() {
             let Some(parent) = parent else {
                 continue;
             };
+            if std::env::var("BENCH_CASE").is_ok_and(|only| only != target) {
+                continue;
+            }
             let mut times = Vec::new();
             for _ in 0..inserts {
                 let start = Instant::now();

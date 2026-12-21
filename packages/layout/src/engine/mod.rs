@@ -5,6 +5,7 @@ pub mod block;
 pub mod flex;
 pub mod float;
 pub mod grid;
+pub mod groups;
 pub mod inline;
 pub mod multicol;
 pub mod positioned;
@@ -212,6 +213,13 @@ pub struct BoxCache {
     /// What each in-flow child did the last times this box's children were flowed (kept
     /// when the box is invalidated, so an unchanged prefix and suffix are reused).
     pub flows: block::FlowRecords,
+    /// The children whose cached layout was dropped (group records made before do not
+    /// apply to their groups).
+    pub child_log: groups::ChildLog,
+    /// What each group of children did the last times they were flowed (wide containers).
+    pub groups: groups::GroupRecords,
+    /// The intrinsic contributions of each group of children (wide containers).
+    pub intrinsic_groups: groups::IntrinsicGroups,
 }
 
 impl BoxCache {
@@ -235,8 +243,8 @@ impl BoxCache {
         self.entries.push((key, output));
     }
 
-    /// Drops everything except the flow records, which stay usable for the children that
-    /// did not change.
+    /// Drops everything except the flow and group records and the child log, which stay
+    /// usable for the children that did not change.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.intrinsic = [None; 2];

@@ -374,35 +374,62 @@ fn vertical_sizes(
     )
 }
 
-/// What one in-flow child did to its parent's flow: the fragments and hoisted boxes it
-/// added, its baselines and how it moved the formatting context's position and pending
-/// margins, recorded at the position `pos` it started from.
+/// What one in-flow child (or one group of children) did to its parent's flow: the
+/// fragments and hoisted boxes it added, its baselines and how it moved the formatting
+/// context's position and pending margins, recorded at the position `pos` it started from.
 ///
-/// A child that neither saw nor placed floats and started and ended outside any
+/// Content that neither saw nor placed floats and started and ended outside any
 /// provisional position (blocks whose top margins are still collapsing) lays out the same
 /// wherever it starts, given the same pending margins: its record is replayed, moved by the
 /// difference in starting position, instead of laying it out again.
 #[derive(Debug)]
+pub struct Flow {
+    /// The formatting context position it started at.
+    pub(super) pos: f32,
+    /// The margins pending when it started.
+    pub(super) margin_in: CollapsedMargin,
+    /// What it added to the flow output, at `pos`.
+    pub(super) entries: Vec<(Point, Arc<Fragment>)>,
+    pub(super) hoisted: Vec<Hoisted>,
+    pub(super) first_baseline: Option<f32>,
+    pub(super) last_baseline: Option<f32>,
+    /// The position and pending margins it left.
+    pub(super) pos_out: f32,
+    pub(super) margin_out: CollapsedMargin,
+    /// The float ceiling it raised to, if it did.
+    pub(super) ceiling: Option<f32>,
+    /// The lowest position its float queries asked about.
+    pub(super) probe: f32,
+}
+
+/// The [`Flow`] of one child, valid while the child's cache epoch stays the same.
+#[derive(Debug)]
 pub struct ChildFlow {
-    child: BoxId,
+    pub(super) child: BoxId,
     /// The child's cache epoch when it was recorded.
     epoch: u32,
-    /// The formatting context position the child started at.
-    pos: f32,
-    /// The margins pending when it started.
-    margin_in: CollapsedMargin,
-    /// What it added to the flow output, at `pos`.
-    entries: Vec<(Point, Arc<Fragment>)>,
-    hoisted: Vec<Hoisted>,
-    first_baseline: Option<f32>,
-    last_baseline: Option<f32>,
-    /// The position and pending margins it left.
-    pos_out: f32,
-    margin_out: CollapsedMargin,
-    /// The float ceiling it raised to, if it did.
-    ceiling: Option<f32>,
-    /// The lowest position its float queries asked about.
-    probe: f32,
+    /// Whether the child's size does not depend on the containing block's height (the
+    /// record applies in a containing block of another height).
+    height_free: bool,
+    flow: Flow,
+}
+
+/// Whether a child's size depends on its containing block's height (percentage or
+/// `stretch` heights).
+pub(super) fn depends_on_height(b: &LayoutBox) -> bool {
+    let style = &b.style;
+    let heights = |height: f32| {
+        let cb = crate::geom::Size::new(Some(100.0), Some(height));
+        (
+            style.preferred_size(cb).height,
+            style.min_size(cb).height,
+            style.max_size(cb).height,
+        )
+    };
+    matches!(
+        style.reset.height,
+        bmux_css::properties::values::Size::Stretch
+    ) || heights(1000.0) != heights(2000.0)
 }
 
 /// The flow records of a block container's children, for the last few containing blocks
@@ -414,7 +441,7 @@ pub struct FlowRecords {
 
 /// The containing block a container's children were flowed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FlowKey {
+pub(super) struct FlowKey {
     x: u32,
     width: u32,
     height: Option<u32>,
@@ -422,7 +449,12 @@ struct FlowKey {
 }
 
 impl FlowKey {
-    fn new(cb: FlowCb) -> Self {
+    /// Whether `other` differs from this key in the containing block's height alone.
+    pub(super) fn same_but_height(&self, other: &Self) -> bool {
+        self.x == other.x && self.width == other.width && self.mode == other.mode
+    }
+
+    pub(super) fn new(cb: FlowCb) -> Self {
         Self {
             x: cb.x.to_bits(),
             width: cb.width.to_bits(),
@@ -433,13 +465,22 @@ impl FlowKey {
 }
 
 /// Containing blocks whose flow records a container keeps.
-const FLOW_RECORDS: usize = 8;
+pub(super) const FLOW_RECORDS: usize = 8;
 
 impl FlowRecords {
     fn get(&self, key: FlowKey) -> Option<&[Arc<ChildFlow>]> {
         self.records
             .iter()
             .find(|(k, _)| *k == key)
+            .map(|(_, records)| records.as_slice())
+    }
+
+    /// The records of the latest containing block differing from `key` in height alone.
+    fn compatible(&self, key: FlowKey) -> Option<&[Arc<ChildFlow>]> {
+        self.records
+            .iter()
+            .rev()
+            .find(|(k, _)| k.same_but_height(&key))
             .map(|(_, records)| records.as_slice())
     }
 
@@ -454,18 +495,26 @@ impl FlowRecords {
 
 /// Whether the formatting context is in a state flow records start and end in: no
 /// provisional position and no floats adjoining the pending margins.
-fn settled(bfc: &Bfc) -> bool {
+pub(super) fn settled(bfc: &Bfc) -> bool {
     !bfc.adjoining_floats && !bfc.provisional()
 }
 
 /// Replays a child's record at the current position, if it applies.
 fn replay(e: &mut Engine<'_>, record: &ChildFlow, bfc: &mut Bfc, out: &mut FlowOut) -> bool {
+    e.cache[record.child.index()].epoch == record.epoch && replay_flow(e, &record.flow, bfc, out)
+}
+
+/// Replays a record at the current position, if the formatting context's state lets it.
+pub(super) fn replay_flow(
+    e: &mut Engine<'_>,
+    record: &Flow,
+    bfc: &mut Bfc,
+    out: &mut FlowOut,
+) -> bool {
     let start = bfc.pos;
     let dy = start - record.pos;
-    let applies = e.cache[record.child.index()].epoch == record.epoch
-        && settled(bfc)
-        && bfc.margin == record.margin_in
-        && bfc.floats.clear_below(record.probe + dy);
+    let applies =
+        settled(bfc) && bfc.margin == record.margin_in && bfc.floats.clear_below(record.probe + dy);
     if !applies {
         return false;
     }
@@ -500,6 +549,70 @@ fn replay(e: &mut Engine<'_>, record: &ChildFlow, bfc: &mut Bfc, out: &mut FlowO
     true
 }
 
+/// The state of a formatting context where a record starts, to make a [`Flow`] of what
+/// happens next ([`Self::finish`]).
+pub(super) struct FlowStart {
+    pos: f32,
+    margin: CollapsedMargin,
+    settled: bool,
+    floats: usize,
+    ceiling: f32,
+    outer_probe: f32,
+}
+
+impl FlowStart {
+    pub(super) fn new(bfc: &Bfc) -> Self {
+        Self {
+            pos: bfc.pos,
+            margin: bfc.margin,
+            settled: settled(bfc),
+            floats: bfc.floats.len(),
+            ceiling: bfc.floats.ceiling(),
+            outer_probe: bfc.floats.start_probe(),
+        }
+    }
+
+    /// The position the record starts at.
+    pub(super) const fn pos(&self) -> f32 {
+        self.pos
+    }
+
+    /// The record of what `part` added since the start, when it can be replayed.
+    pub(super) fn finish(self, bfc: &Bfc, part: &FlowOut) -> Option<Flow> {
+        let probe = bfc.floats.end_probe(self.outer_probe);
+        let recordable = self.settled
+            && settled(bfc)
+            && bfc.floats.len() == self.floats
+            && bfc.floats.clear_below(probe);
+        recordable.then(|| Flow {
+            pos: self.pos,
+            margin_in: self.margin,
+            entries: part.children.clone(),
+            hoisted: part.hoisted.clone(),
+            first_baseline: part.first_baseline,
+            last_baseline: part.last_baseline,
+            pos_out: bfc.pos,
+            margin_out: bfc.margin,
+            ceiling: (bfc.floats.ceiling() > self.ceiling).then(|| bfc.floats.ceiling()),
+            probe,
+        })
+    }
+}
+
+impl FlowOut {
+    /// Appends what another output collected.
+    pub(super) fn append(&mut self, part: &mut Self) {
+        self.children.append(&mut part.children);
+        self.hoisted.append(&mut part.hoisted);
+        if let Some(first) = part.first_baseline {
+            if self.first_baseline.is_none() {
+                self.first_baseline = Some(first);
+            }
+            self.last_baseline = part.last_baseline;
+        }
+    }
+}
+
 /// Lays out one child and records what it did, when the record can be replayed.
 fn flow_and_record(
     e: &mut Engine<'_>,
@@ -508,39 +621,18 @@ fn flow_and_record(
     cb: FlowCb,
     out: &mut FlowOut,
 ) -> Option<Arc<ChildFlow>> {
-    let start = (bfc.pos, bfc.margin, settled(bfc));
-    let floats = bfc.floats.len();
-    let ceiling = bfc.floats.ceiling();
-    let outer_probe = bfc.floats.start_probe();
+    let start = FlowStart::new(bfc);
     let mut part = FlowOut::default();
     layout_flow_child(e, child, bfc, cb, &mut part);
-    let probe = bfc.floats.end_probe(outer_probe);
-    let recordable =
-        start.2 && settled(bfc) && bfc.floats.len() == floats && bfc.floats.clear_below(probe);
-    let record = recordable.then(|| {
+    let record = start.finish(bfc, &part).map(|flow| {
         Arc::new(ChildFlow {
             child,
             epoch: e.cache[child.index()].epoch,
-            pos: start.0,
-            margin_in: start.1,
-            entries: part.children.clone(),
-            hoisted: part.hoisted.clone(),
-            first_baseline: part.first_baseline,
-            last_baseline: part.last_baseline,
-            pos_out: bfc.pos,
-            margin_out: bfc.margin,
-            ceiling: (bfc.floats.ceiling() > ceiling).then(|| bfc.floats.ceiling()),
-            probe,
+            height_free: !depends_on_height(e.tree.get(child)),
+            flow,
         })
     });
-    out.children.append(&mut part.children);
-    out.hoisted.append(&mut part.hoisted);
-    if let Some(first) = part.first_baseline {
-        if out.first_baseline.is_none() {
-            out.first_baseline = Some(first);
-        }
-        out.last_baseline = part.last_baseline;
-    }
+    out.append(&mut part);
     record
 }
 
@@ -549,7 +641,8 @@ fn flow_and_record(
 /// Children are matched against the records of the last flow in the same containing
 /// block: an unchanged child whose record applies is replayed (moved to where it starts
 /// now) instead of laid out, so inserting or changing one child of a long container lays
-/// out that child and copies the rest.
+/// out that child and copies the rest. Containers with many children lay them out in
+/// groups (see [`super::groups`]).
 pub fn layout_flow_children(
     e: &mut Engine<'_>,
     container: BoxId,
@@ -558,10 +651,37 @@ pub fn layout_flow_children(
     out: &mut FlowOut,
 ) {
     let tree = e.tree;
+    let groups = e.config.flow_groups;
+    if tree.get(container).children.len() >= groups.min_children {
+        super::groups::layout_flow_groups(e, container, bfc, cb, out, groups.size.max(1));
+        return;
+    }
     let key = FlowKey::new(cb);
     let previous = std::mem::take(&mut e.cache[container.index()].flows);
-    let old = previous.get(key).unwrap_or(&[]);
+    // Records of another height apply to the children that do not depend on it.
+    let (old, exact) = previous.get(key).map_or_else(
+        || (previous.compatible(key).unwrap_or(&[]), false),
+        |old| (old, true),
+    );
     let children = &tree.get(container).children;
+    let records = flow_children(e, children, (old, exact), bfc, cb, out);
+    let mut kept = previous;
+    kept.put(key, records);
+    e.cache[container.index()].flows = kept;
+}
+
+/// Lays out `children` in order, replaying the records in `old` (in child order) that
+/// still apply (with `exact` false, records made in a containing block of another height:
+/// only those of children whose size does not depend on it). Returns the records of this
+/// flow.
+pub(super) fn flow_children(
+    e: &mut Engine<'_>,
+    children: &[BoxId],
+    (old, exact): (&[Arc<ChildFlow>], bool),
+    bfc: &mut Bfc,
+    cb: FlowCb,
+    out: &mut FlowOut,
+) -> Vec<Arc<ChildFlow>> {
     let mut records = Vec::with_capacity(children.len());
     let mut cursor = 0;
     for &child in children {
@@ -573,6 +693,7 @@ pub fn layout_flow_children(
                 &old[cursor - 1]
             });
         if let Some(record) = candidate
+            && (exact || record.height_free)
             && replay(e, record, bfc, out)
         {
             records.push(Arc::clone(record));
@@ -582,9 +703,7 @@ pub fn layout_flow_children(
             records.push(record);
         }
     }
-    let mut kept = previous;
-    kept.put(key, records);
-    e.cache[container.index()].flows = kept;
+    records
 }
 
 /// Lays out one block-level child (in flow, float or absolutely positioned).
@@ -1291,36 +1410,16 @@ pub fn intrinsic_block(e: &mut Engine<'_>, id: BoxId, constraint: Constraint) ->
     let b = tree.get(id);
     let pb = b.style.padding_border(None).horizontal()
         + b.style.scrollbar_gutter(e.config.scrollbar_width).width;
+    let groups = e.config.flow_groups;
     let content = if b.inline_content {
         inline::intrinsic_inline(e, id, constraint)
+    } else if b.children.len() >= groups.min_children {
+        super::groups::intrinsic_groups(e, id, constraint, groups.size.max(1))
     } else {
         let mut best: f32 = 0.0;
         let mut float_run: f32 = 0.0;
         for &child in &b.children {
-            let c = tree.get(child);
-            if c.style.is_absolutely_positioned() {
-                continue;
-            }
-            let contribution = e.contribution(child, constraint);
-            if c.style.is_floated() {
-                if c.style.reset.clear != Clear::None {
-                    float_run = 0.0;
-                }
-                match constraint {
-                    Constraint::Max => {
-                        float_run += contribution;
-                        best = best.max(float_run);
-                    }
-                    Constraint::Min => best = best.max(contribution),
-                }
-            } else {
-                if c.establishes_independent_context() && constraint == Constraint::Max {
-                    best = best.max(float_run + contribution);
-                } else {
-                    best = best.max(contribution);
-                }
-                float_run = 0.0;
-            }
+            super::groups::contribute(e, child, constraint, &mut best, &mut float_run);
         }
         best
     };

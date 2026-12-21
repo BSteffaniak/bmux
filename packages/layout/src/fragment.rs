@@ -56,6 +56,13 @@ pub enum FragmentKind {
     },
     /// Text.
     Text(TextFragment),
+    /// A run of consecutive children of a block container with many children, grouped so
+    /// that layout and the fragment tree touch only the group a change falls in (see the
+    /// crate README, "Wide containers"). A group is transparent: it has no box, paints
+    /// nothing, is never hit, and its children are its container's children for every
+    /// purpose but their offsets, which are relative to the group (at its origin, sized
+    /// zero; its `overflow` is its children's).
+    Group,
 }
 
 /// Bit flags describing a box fragment.
@@ -151,20 +158,35 @@ impl Fragment {
         self.padding_rect().deflate(&self.padding)
     }
 
-    /// Computes `overflow` from the padding box and the children (CSS Overflow 3 §2.2):
-    /// children's border boxes and, for children that do not clip, their own overflow.
-    pub fn compute_overflow(&mut self) {
-        let mut rect = self.padding_rect();
-        if rect.is_empty() {
-            rect = self.border_rect();
-        }
+    /// A group of `children` (offsets relative to the group's origin).
+    #[must_use]
+    pub fn group(children: Vec<Child>) -> Self {
+        let mut fragment = Self::new(FragmentKind::Group, Size::ZERO);
+        fragment.children = children;
+        fragment.overflow = fragment.children_extent().unwrap_or_default();
+        fragment
+    }
+
+    /// Whether this is a [`FragmentKind::Group`].
+    #[must_use]
+    pub const fn is_group(&self) -> bool {
+        matches!(self.kind, FragmentKind::Group)
+    }
+
+    /// The union of what the children contribute to scrollable overflow, relative to the
+    /// border-box origin (groups contribute their children's).
+    fn children_extent(&self) -> Option<Rect> {
         let mut content: Option<Rect> = None;
         for child in &self.children {
             let fragment = &child.fragment;
-            if matches!(fragment.kind, FragmentKind::Text(_)) && fragment.size.width <= 0.0 {
+            let child_rect = if fragment.is_group() {
+                if fragment.children.is_empty() {
+                    continue;
+                }
+                fragment.overflow
+            } else if matches!(fragment.kind, FragmentKind::Text(_)) && fragment.size.width <= 0.0 {
                 continue;
-            }
-            let child_rect = if fragment.flags.scroll_container {
+            } else if fragment.flags.scroll_container {
                 fragment.border_rect()
             } else {
                 fragment.overflow.union(&fragment.border_rect())
@@ -172,7 +194,17 @@ impl Fragment {
             let child_rect = child_rect.translate(child.offset);
             content = Some(content.map_or(child_rect, |c| c.union(&child_rect)));
         }
-        if let Some(content) = content {
+        content
+    }
+
+    /// Computes `overflow` from the padding box and the children (CSS Overflow 3 §2.2):
+    /// children's border boxes and, for children that do not clip, their own overflow.
+    pub fn compute_overflow(&mut self) {
+        let mut rect = self.padding_rect();
+        if rect.is_empty() {
+            rect = self.border_rect();
+        }
+        if let Some(content) = self.children_extent() {
             // Scrollable overflow includes the content plus the end padding.
             let padded = Rect::new(
                 content.x,

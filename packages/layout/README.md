@@ -88,6 +88,80 @@ is written for this engine (no Taffy dependency).
 layout, or rebuild) and invalidates only the box and its ancestors; `update_text` and
 `mark_dirty` do the same. `stats()` reports layouts vs cache hits.
 
+## Incremental layout
+
+A relayout costs what changed, not the size of the document. Each stage keeps what the
+change does not reach:
+
+- **Boxes.** `rebuild_subtrees` rebuilds the boxes of the nearest rebuild roots of the
+  changed nodes, reusing unchanged descendants' boxes (ids and caches) whole.
+  `splice_children` goes further for the common structural change: elements inserted into
+  or removed from a block container whose children are block-level get or lose their own
+  boxes, and nothing else is built (`LayoutSource::previous_sibling` places a new child
+  without visiting its siblings). Anything else (list items, whose markers count their
+  siblings; inline-level children, which anonymous blocks wrap; table internals;
+  `display: contents`) falls back to the subtree rebuild. Every structural path is checked
+  against a build from scratch (`tests/groups.rs`, `tests/incremental.rs`).
+- **Invalidation.** Dropping a box's cached layout (`BoxCache::clear`) bumps its epoch and
+  clears its ancestors' caches; each ancestor also notes which child the change came
+  through (`engine::groups::ChildLog`), so a container can tell which of its children
+  changed without looking at each.
+- **Block flow.** A block container's children are flowed against the records of the last
+  flow in the same containing block (`engine::block::Flow`): a child whose cache epoch is
+  unchanged and that neither saw nor placed floats, starting and ending outside a
+  provisional position with the same pending margins, is replayed (its fragments moved to
+  where it starts now) instead of laid out.
+- **Wide containers.** A block container with at least `FlowGroups::min_children` children
+  (256 by default) flows them in runs of about `FlowGroups::size` (64) whose boundaries
+  depend only on the children's box ids, so inserting or removing a child changes one run.
+  A run whose children are the same boxes, none noted in the container's child log since its
+  record, replays as one unit; its fragments are the children of one
+  `FragmentKind::Group` fragment, reused whole. Intrinsic contributions are summarized per
+  run the same way. A change inside a container of `n` children costs about
+  `size + n / size` replays, plus comparisons of box ids.
+- **Fragment tree.** `FragmentTree::update` syncs a new layout into the kept tree by `Arc`
+  identity (see below), touching new and replaced fragments and their parents' child
+  lists; `take_changes` tells the display list which slots changed or were freed.
+
+### Fragments and groups
+
+`Fragment` is immutable and shared (`Arc`); children are positioned relative to their
+parent's border box, so an unchanged subtree is reused at any position.
+
+A `FragmentKind::Group` fragment holds a run of a block container's children. It is
+transparent: no box (`box_id` and `node` are `None`), zero size at its origin, `overflow`
+equal to its children's, never painted or hit, and its children belong to the container for
+every purpose but their offsets, which are relative to the group. Code that walks fragments:
+
+- When reading `fragment.children`, treat a group's children as the container's
+  (`Fragment::is_group`). Groups appear only among the in-flow children of block
+  containers flowed by `engine::block::layout_flow_children`, never nested, and never in
+  multi-column, flex, grid, table or inline content.
+- In the `FragmentTree`, `FlatFragment::parent` skips groups (the container), while
+  `FlatFragment::children` lists the groups themselves (walk through them);
+  `FragmentTree::holder` gives the fragment whose child list holds an index (the group, for
+  a grouped child) and `FlatFragment::offset` is relative to it. `origin`, `rect`, bounds and
+  paint order account for groups.
+- Engine code that post-processes a block container's children (fragmentation, writing
+  mode mapping) must look through groups or keep the container below
+  `FlowGroups::min_children`; set `LayoutConfig::flow_groups` to `FlowGroups::NEVER` to
+  disable grouping.
+
+### FragmentTree
+
+Fragments live in a slab: an index stays the same while layout keeps producing the same
+`Arc` in the same place. Each slot stores its offset from its holder, layer, clip, style
+flags, subtree bounds (sticky ranges included) and, past 32 children, an index of the
+children's extents (`children_reaching`, `children_right`). The main entry points:
+
+- `LayoutTree::layout_into(viewport, measurer, scroll, &mut tree)`: lay out again into a
+  kept tree; `FragmentTree::take_changes()` returns `TreeChanges { changed, freed }`.
+- `set_scroll`: move every layer to new scroll offsets without a relayout.
+- Geometry: `origin`, `local`, `rect`, `padding_rect`, `content_rect`, `bounds`,
+  `layer_offset`, `clip_rect`; nodes: `fragments_of`, `get`, `fragments()`, `capacity()`.
+- Paint order: `visit_paint` / `visit_paint_filtered` (a `PaintFilter` prunes subtrees by
+  bounds and asks for the children reaching a band), `paint_order()`, `hit_test`.
+
 ## Text
 
 `TextMeasurer` is the text boundary: metrics, segments between break opportunities (with

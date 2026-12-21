@@ -73,6 +73,7 @@ pub fn update(
             node.meta_below = false;
             node.meta_children.clear();
             node.generation = node.generation.wrapping_add(1);
+            node.subtree = node.subtree.wrapping_add(1);
         }
     }
     let mut rebuild: Vec<usize> = changes
@@ -165,14 +166,15 @@ fn refresh_meta_below(
             if depth_of.contains_key(&index) {
                 break;
             }
+            // Through groups: their children lists hold the children.
             let mut depth = 0;
-            let mut up = tree.get(index).and_then(|flat| flat.parent);
+            let mut up = tree.holder(index);
             while let Some(parent) = up {
                 depth += 1;
-                up = tree.get(parent).and_then(|flat| flat.parent);
+                up = tree.holder(parent);
             }
             depth_of.insert(index, depth);
-            at = tree.get(index).and_then(|flat| flat.parent);
+            at = tree.holder(index);
         }
     }
     let mut order: Vec<(usize, usize)> = depth_of.into_iter().map(|(i, d)| (d, i)).collect();
@@ -188,6 +190,7 @@ fn refresh_meta_below(
             .filter(|&child| list.nodes.get(child).is_some_and(|n| n.meta_below))
             .collect();
         let node = &mut list.nodes[index];
+        node.subtree = node.subtree.wrapping_add(1);
         node.meta_below = node.meta || !children.is_empty();
         if node.meta_children != children {
             moved = true;
@@ -290,7 +293,7 @@ impl<'a> Builder<'a> {
         match &flat.fragment.kind {
             FragmentKind::Box => self.element(index, key),
             FragmentKind::Text(_) => self.text(index),
-            FragmentKind::InlineBox { .. } | FragmentKind::Line { .. } => {}
+            FragmentKind::InlineBox { .. } | FragmentKind::Line { .. } | FragmentKind::Group => {}
         }
     }
 

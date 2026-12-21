@@ -476,6 +476,7 @@ impl NativePage {
     /// when a subtree cannot be rebuilt alone.
     fn update_boxes(&mut self, cell: CellSize) {
         let changes = self.styles.take_changes();
+        let child_lists = self.native.dom.take_child_list_changes();
         // Elements whose replaced content or painted items may have changed without new
         // boxes: restyled, attributes changed, generated content changed.
         let dom = &self.native.dom;
@@ -523,7 +524,8 @@ impl NativePage {
             for &bits in &moved {
                 reshaped.extend([self.box_parent(bits), Some(NodeKey(bits))]);
             }
-            self.apply_changes(&changes, &mut reshaped) && self.rebuild_reshaped(&reshaped)
+            self.apply_changes(&changes, &mut reshaped)
+                && self.rebuild_reshaped(&reshaped, child_lists.as_deref())
         };
         if !updated {
             let source = source::Source {
@@ -582,7 +584,11 @@ impl NativePage {
 
     /// Rebuild the subtrees holding `reshaped` nodes (`None` asks for a full rebuild).
     /// Returns `false` when the whole tree must be rebuilt.
-    fn rebuild_reshaped(&mut self, reshaped: &[Option<NodeKey>]) -> bool {
+    fn rebuild_reshaped(
+        &mut self,
+        reshaped: &[Option<NodeKey>],
+        child_lists: Option<&[(Id, Id, bool)]>,
+    ) -> bool {
         let Some(boxes) = self.boxes.as_mut() else {
             return false;
         };
@@ -601,6 +607,12 @@ impl NativePage {
             hidden: &self.hidden,
             geometry: false,
         };
+        if let Some(lists) = child_lists {
+            splice(boxes, &source, lists, &mut changed);
+            if changed.is_empty() {
+                return !boxes.needs_rebuild();
+            }
+        }
         boxes.rebuild_subtrees(&source, &changed)
     }
 
@@ -1080,6 +1092,77 @@ impl NativePage {
         self.with_geometry(|tree| tree.bounding_client_rect(NodeKey(id.to_bits())))
             .flatten()
     }
+}
+
+/// Apply the child list changes of the `changed` elements that the box tree can take in
+/// place ([`LayoutTree::splice_children`]: an element inserted into or removed from a
+/// container of blocks touches that child, not its siblings), and drop from `changed`
+/// those elements and the new subtrees' elements (built with their boxes).
+fn splice(
+    boxes: &mut LayoutTree,
+    source: &source::Source<'_>,
+    lists: &[(Id, Id, bool)],
+    changed: &mut Vec<NodeKey>,
+) {
+    let dom = source.dom;
+    let mut by_parent: BTreeMap<Id, Vec<(Id, bool)>> = BTreeMap::new();
+    for &(node, parent, inserted) in lists {
+        by_parent.entry(parent).or_default().push((node, inserted));
+    }
+    let mut spliced = std::collections::BTreeSet::new();
+    let mut new = std::collections::BTreeSet::new();
+    for &key in changed.iter() {
+        let Some(parent) = Id::from_bits(key.0).filter(|&id| dom.is_alive(id)) else {
+            continue;
+        };
+        let Some(events) = by_parent.get(&parent) else {
+            continue;
+        };
+        // A node's first change says whether it was a child before, its last whether it
+        // is one now.
+        let mut first: BTreeMap<Id, bool> = BTreeMap::new();
+        let mut last: BTreeMap<Id, bool> = BTreeMap::new();
+        for &(node, inserted) in events {
+            first.entry(node).or_insert(inserted);
+            last.insert(node, inserted);
+        }
+        let removed: Vec<NodeKey> = first
+            .iter()
+            .filter(|&(_, &inserted)| !inserted)
+            .map(|(node, _)| NodeKey(node.to_bits()))
+            .collect();
+        let inserted: Vec<Id> = last
+            .iter()
+            .filter(|&(&node, &inserted)| {
+                inserted && dom.is_alive(node) && dom.parent(node) == Some(parent)
+            })
+            .map(|(&node, _)| node)
+            .collect();
+        let keys: Vec<NodeKey> = inserted
+            .iter()
+            .map(|node| NodeKey(node.to_bits()))
+            .collect();
+        if boxes.splice_children(source, key, &keys, &removed) {
+            spliced.insert(key);
+            new.extend(inserted);
+        }
+    }
+    if spliced.is_empty() {
+        return;
+    }
+    changed.retain(|key| {
+        if spliced.contains(key) {
+            return false;
+        }
+        let mut at = Id::from_bits(key.0).filter(|&id| dom.is_alive(id));
+        while let Some(node) = at {
+            if new.contains(&node) {
+                return false;
+            }
+            at = dom.parent(node);
+        }
+        true
+    });
 }
 
 /// The document's extent in cells (columns, rows): every fragment and painted item, each
