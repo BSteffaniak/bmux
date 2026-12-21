@@ -274,7 +274,9 @@ regenerate the variant expectations, then `TAFFY_WRITE_FAILURES=1 cargo test -p 
   started the next line, or the box and offset), so where the new layout breaks lines
   differently the page starts at the line holding that text (repeating what precedes it
   on that line). `column-span: all` applies to direct children
-  only; page-margin boxes (`@top-center` and the like) are not laid out.
+  only. Page-margin boxes (`@top-center` and the like) are not boxes of this tree:
+  `bmux_css` resolves them per page (`PageBox::margin_boxes`, `MarginBoxKind::rect`) and
+  hosts paint them (`bmux_html`'s print path draws their text).
 - Masonry, `text-wrap: balance`, `text-transform` widths, `shape-outside` (ignored by design),
   containing blocks formed by positioned inline boxes.
 - Table captions share the table fragment's border box (painters should not draw the table

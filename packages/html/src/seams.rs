@@ -397,6 +397,9 @@ pub struct PrintSetup {
     pub cell: crate::models::CellPixels,
     /// The host's color scheme.
     pub color_scheme: crate::models::ColorScheme,
+    /// Also draw each page's pixels, at this many device pixels per CSS px (page-margin
+    /// boxes and images are left out of the pixels).
+    pub raster: Option<f32>,
 }
 
 impl PrintSetup {
@@ -408,6 +411,7 @@ impl PrintSetup {
             margins: [72.0; 4],
             cell,
             color_scheme: crate::models::ColorScheme::Light,
+            raster: None,
         }
     }
 }
@@ -429,6 +433,8 @@ pub struct PrintedPage {
     pub margins: [f32; 4],
     /// The page painted to cells: the page box at the origin, the content in its area.
     pub snapshot: LayoutSnapshot,
+    /// Its pixels, when [`PrintSetup::raster`] asked for them.
+    pub raster: Option<crate::models::RasterImage>,
 }
 
 /// Where a [`LayoutEngine::full_snapshot`] puts the scroll containers.

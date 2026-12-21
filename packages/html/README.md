@@ -240,7 +240,11 @@ The host scrolls the document; the document scrolls its scroll containers
   `:right`, named pages via `page`), with the setup's page size and margins
   where they say `auto` (`PrintSetup::a4`), and each page comes back as a
   `PrintedPage` painted to cells (`LayoutSnapshot`) with its size, margins,
-  name and side. The screen styles and layout come back on the next layout.
+  name and side. Page-margin boxes (`@top-center { content: "…" }`, with
+  `counter(page)` and `counter(pages)`) print their content as one line of
+  text, aligned in the box as CSS Paged Media §5.3 places it. With
+  `PrintSetup::raster` each page also comes back in pixels (`bmux_paint`'s
+  rasterizer; page-margin boxes and images are left out of them). The screen styles and layout come back on the next layout.
 * **Wheel.** `InputEvent::Wheel` fires `wheel` at the element under the
   pointer; unless a listener cancels it, the nearest scroll container around
   that element that can move that way scrolls (per axis, chaining outwards at

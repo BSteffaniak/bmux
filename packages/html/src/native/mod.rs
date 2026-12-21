@@ -18,6 +18,7 @@ mod fonts;
 mod images;
 mod paint;
 mod parse;
+mod print;
 mod reconcile;
 mod scroll;
 mod source;
@@ -1031,6 +1032,8 @@ impl NativePage {
             inner: TextEngineMeasurer::with_cache(&font, &shapes),
         };
         let styles = &self.styles;
+        // Each page's resolved box, by index, for its page-margin boxes.
+        let mut boxes_by_page: BTreeMap<usize, bmux_css::page::PageBox> = BTreeMap::new();
         let pages = boxes.paginate_with(&measurer, &mut |request| {
             let page = styles.page_box(
                 &bmux_css::page::PageContext {
@@ -1043,44 +1046,25 @@ impl NativePage {
                 setup.margins,
             );
             let [top, right, bottom, left] = page.margins;
-            bmux_layout::PageSpec {
+            let spec = bmux_layout::PageSpec {
                 size: Size::new(page.size.0, page.size.1),
                 margins: bmux_layout::geom::Sides::new(top, right, bottom, left),
-            }
+            };
+            boxes_by_page.insert(request.index, page);
+            spec
         });
+        let count = pages.len();
         let printed = pages
-            .into_iter()
+            .iter()
             .map(|page| {
-                let size = page.spec.size;
-                let tree = FragmentTree::new(
-                    &page.fragment,
+                let page_box = boxes_by_page.get(&page.index);
+                self.print_page(
+                    page,
                     boxes.box_tree(),
-                    Size::new(
-                        AvailableSpace::Definite(size.width),
-                        AvailableSpace::Definite(size.height),
-                    ),
-                    &ScrollState::default(),
-                );
-                let list = bmux_paint::build(
-                    &tree,
-                    &paint::PageSource {
-                        page: &self.native,
-                        styles: &self.styles,
-                        assets: &self.assets,
-                        images: &self.images,
-                    },
-                );
-                let snapshot = bmux_paint::cells::project_all(&list, &tree, cell).snapshot;
-                let m = page.spec.margins;
-                crate::seams::PrintedPage {
-                    index: page.index,
-                    name: page.name.as_deref().map(str::to_string),
-                    left: page.left,
-                    blank: page.blank,
-                    size: (size.width, size.height),
-                    margins: [m.top, m.right, m.bottom, m.left],
-                    snapshot,
-                }
+                    (page_box, count),
+                    cell,
+                    setup.raster,
+                )
             })
             .collect();
         // Back to screen styles: everything restyles, and the boxes and layout are rebuilt.
@@ -1495,6 +1479,14 @@ fn box_shaping_element(dom: &bmux_dom::Dom, element: Id) -> bool {
             )
         )
         || dom.local_name(element) == Some("svg")
+}
+
+/// Whole cells `px` covers at `size` px per cell.
+fn cells_of(px: f32, size: f32) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // Page extents are far below u32 cells.
+    let cells = (px / size.max(1.0)).ceil().max(0.0) as u32;
+    cells
 }
 
 /// A text measurer that skips bidi analysis for text with no right-to-left characters
