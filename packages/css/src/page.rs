@@ -96,6 +96,185 @@ pub enum PageMargin {
     Percent(f32),
 }
 
+/// A page-margin box (CSS Paged Media 3 §5): one of the sixteen boxes around the page area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MarginBoxKind {
+    /// `@top-left-corner`.
+    TopLeftCorner,
+    /// `@top-left`.
+    TopLeft,
+    /// `@top-center`.
+    TopCenter,
+    /// `@top-right`.
+    TopRight,
+    /// `@top-right-corner`.
+    TopRightCorner,
+    /// `@right-top`.
+    RightTop,
+    /// `@right-middle`.
+    RightMiddle,
+    /// `@right-bottom`.
+    RightBottom,
+    /// `@bottom-right-corner`.
+    BottomRightCorner,
+    /// `@bottom-right`.
+    BottomRight,
+    /// `@bottom-center`.
+    BottomCenter,
+    /// `@bottom-left`.
+    BottomLeft,
+    /// `@bottom-left-corner`.
+    BottomLeftCorner,
+    /// `@left-bottom`.
+    LeftBottom,
+    /// `@left-middle`.
+    LeftMiddle,
+    /// `@left-top`.
+    LeftTop,
+}
+
+impl MarginBoxKind {
+    /// Every kind with its at-rule name.
+    pub const ALL: [(Self, &'static str); 16] = [
+        (Self::TopLeftCorner, "top-left-corner"),
+        (Self::TopLeft, "top-left"),
+        (Self::TopCenter, "top-center"),
+        (Self::TopRight, "top-right"),
+        (Self::TopRightCorner, "top-right-corner"),
+        (Self::RightTop, "right-top"),
+        (Self::RightMiddle, "right-middle"),
+        (Self::RightBottom, "right-bottom"),
+        (Self::BottomRightCorner, "bottom-right-corner"),
+        (Self::BottomRight, "bottom-right"),
+        (Self::BottomCenter, "bottom-center"),
+        (Self::BottomLeft, "bottom-left"),
+        (Self::BottomLeftCorner, "bottom-left-corner"),
+        (Self::LeftBottom, "left-bottom"),
+        (Self::LeftMiddle, "left-middle"),
+        (Self::LeftTop, "left-top"),
+    ];
+
+    /// The kind an at-rule name gives.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(_, n)| n.eq_ignore_ascii_case(name))
+            .map(|(kind, _)| *kind)
+    }
+
+    /// The box's rectangle on a page of `size` with `margins` (CSS px: top, right, bottom,
+    /// left), as `(x, y, width, height)`: corners take the margins' corner squares; the
+    /// three boxes of a side share the side's length beside the corners in thirds.
+    #[must_use]
+    pub fn rect(self, size: (f32, f32), margins: [f32; 4]) -> (f32, f32, f32, f32) {
+        let (w, h) = size;
+        let [top, right, bottom, left] = margins;
+        let inner_w = (w - left - right).max(0.0);
+        let inner_h = (h - top - bottom).max(0.0);
+        let third_w = inner_w / 3.0;
+        let third_h = inner_h / 3.0;
+        let (two_w, two_h) = (left + third_w + third_w, top + third_h + third_h);
+        let (bottom_y, right_x) = (h - bottom, w - right);
+        match self {
+            Self::TopLeftCorner => (0.0, 0.0, left, top),
+            Self::TopLeft => (left, 0.0, third_w, top),
+            Self::TopCenter => (left + third_w, 0.0, third_w, top),
+            Self::TopRight => (two_w, 0.0, third_w, top),
+            Self::TopRightCorner => (right_x, 0.0, right, top),
+            Self::RightTop => (right_x, top, right, third_h),
+            Self::RightMiddle => (right_x, top + third_h, right, third_h),
+            Self::RightBottom => (right_x, two_h, right, third_h),
+            Self::BottomRightCorner => (right_x, bottom_y, right, bottom),
+            Self::BottomRight => (two_w, bottom_y, third_w, bottom),
+            Self::BottomCenter => (left + third_w, bottom_y, third_w, bottom),
+            Self::BottomLeft => (left, bottom_y, third_w, bottom),
+            Self::BottomLeftCorner => (0.0, bottom_y, left, bottom),
+            Self::LeftBottom => (0.0, two_h, left, third_h),
+            Self::LeftMiddle => (0.0, top + third_h, left, third_h),
+            Self::LeftTop => (0.0, top, left, third_h),
+        }
+    }
+
+    /// How text aligns in the box horizontally: -1 start, 0 center, 1 end (§5.3: left boxes
+    /// and corners start, centers center, right boxes end).
+    #[must_use]
+    pub const fn align(self) -> i8 {
+        match self {
+            // Boxes of the left side and the left corners hug the page area.
+            Self::TopRight
+            | Self::BottomRight
+            | Self::TopLeftCorner
+            | Self::LeftTop
+            | Self::LeftMiddle
+            | Self::LeftBottom
+            | Self::BottomLeftCorner => 1,
+            Self::TopLeft
+            | Self::BottomLeft
+            | Self::TopRightCorner
+            | Self::RightTop
+            | Self::RightMiddle
+            | Self::RightBottom
+            | Self::BottomRightCorner => -1,
+            Self::TopCenter | Self::BottomCenter => 0,
+        }
+    }
+}
+
+/// A piece of a page-margin box's `content`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarginContent {
+    /// A string.
+    Text(Arc<str>),
+    /// `counter(page)`: the page number (from 1).
+    Page,
+    /// `counter(pages)`: the page count.
+    Pages,
+}
+
+/// A page-margin box's `content` (`none` is empty).
+pub type MarginBoxContent = Vec<MarginContent>;
+
+/// Resolves `content` to text for page `number` (from 1) of `count`.
+#[must_use]
+pub fn margin_text(content: &[MarginContent], number: usize, count: usize) -> String {
+    content
+        .iter()
+        .map(|part| match part {
+            MarginContent::Text(text) => text.to_string(),
+            MarginContent::Page => number.to_string(),
+            MarginContent::Pages => count.to_string(),
+        })
+        .collect()
+}
+
+fn margin_content(cursor: &mut Cursor<'_>) -> Option<MarginBoxContent> {
+    if cursor.expect_ident_matching("none").is_ok()
+        || cursor.expect_ident_matching("normal").is_ok()
+    {
+        return Some(Vec::new());
+    }
+    let mut parts = Vec::new();
+    while !cursor.is_exhausted() {
+        match cursor.next()? {
+            ComponentValue::Token(Token::QuotedString(text), _) => {
+                parts.push(MarginContent::Text(Arc::from(text.as_str())));
+            }
+            ComponentValue::Function(function) if function.name.eq_ignore_ascii_case("counter") => {
+                let mut args = Cursor::new(&function.arguments);
+                let name = args.expect_ident().ok()?.to_ascii_lowercase();
+                parts.push(match name.as_str() {
+                    "page" => MarginContent::Page,
+                    "pages" => MarginContent::Pages,
+                    _ => return None,
+                });
+            }
+            _ => return None,
+        }
+    }
+    Some(parts)
+}
+
 /// An `@page` rule.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PageRule {
@@ -105,6 +284,8 @@ pub struct PageRule {
     pub size: Option<PageSize>,
     /// `margin-top`, `-right`, `-bottom`, `-left`.
     pub margins: [Option<PageMargin>; 4],
+    /// Its page-margin boxes with their `content`.
+    pub margin_boxes: Vec<(MarginBoxKind, MarginBoxContent)>,
 }
 
 /// The page a box is resolved for.
@@ -121,12 +302,14 @@ pub struct PageContext<'a> {
 }
 
 /// A page's resolved box in CSS px.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PageBox {
     /// Width and height.
     pub size: (f32, f32),
     /// Margins: top, right, bottom, left.
     pub margins: [f32; 4],
+    /// The page-margin boxes with content, in [`MarginBoxKind`] order.
+    pub margin_boxes: Vec<(MarginBoxKind, MarginBoxContent)>,
 }
 
 impl PageBox {
@@ -273,8 +456,28 @@ pub fn parse_page_rule(
         ..PageRule::default()
     };
     for item in parse_block_contents(contents) {
-        let BlockItem::Declaration(declaration) = item else {
-            continue;
+        let declaration = match item {
+            BlockItem::Declaration(declaration) => declaration,
+            BlockItem::Rule(crate::syntax::Rule::At(at)) => {
+                // A page-margin box: its `content` (other properties are not used).
+                if let (Some(kind), Some(block)) = (MarginBoxKind::from_name(&at.name), &at.block) {
+                    let content = parse_block_contents(&block.contents)
+                        .into_iter()
+                        .filter_map(|item| match item {
+                            BlockItem::Declaration(d) if d.name.eq_ignore_ascii_case("content") => {
+                                margin_content(&mut Cursor::new(trim(&d.value)))
+                            }
+                            _ => None,
+                        })
+                        .next_back();
+                    if let Some(content) = content {
+                        rule.margin_boxes.retain(|(k, _)| *k != kind);
+                        rule.margin_boxes.push((kind, content));
+                    }
+                }
+                continue;
+            }
+            _ => continue,
         };
         let mut cursor = Cursor::new(trim(&declaration.value));
         let name = declaration.name.to_ascii_lowercase();
@@ -341,9 +544,14 @@ pub fn resolve_page<'r>(
     matching.sort_by_key(|&(specificity, order, _)| (specificity, order));
     let mut size = PageSize::Auto;
     let mut margins = [PageMargin::Auto; 4];
+    let mut boxes: std::collections::BTreeMap<MarginBoxKind, MarginBoxContent> =
+        std::collections::BTreeMap::new();
     for (_, _, rule) in matching {
         if let Some(value) = rule.size {
             size = value;
+        }
+        for (kind, content) in &rule.margin_boxes {
+            boxes.insert(*kind, content.clone());
         }
         for (slot, value) in margins.iter_mut().zip(rule.margins) {
             if let Some(value) = value {
@@ -367,7 +575,11 @@ pub fn resolve_page<'r>(
             PageMargin::Percent(p) => basis * p / 100.0,
         };
     }
-    PageBox { size, margins: out }
+    PageBox {
+        size,
+        margins: out,
+        margin_boxes: boxes.into_iter().filter(|(_, c)| !c.is_empty()).collect(),
+    }
 }
 
 #[cfg(test)]
@@ -405,6 +617,34 @@ mod tests {
             matches!(r.margins[2], Some(PageMargin::Px(px)) if (px - long / 14.85).abs() < 0.01)
         );
         assert!(parse_page_rule(&parse_component_values(":nope"), &[]).is_none());
+    }
+
+    #[test]
+    fn margin_boxes_parse_cascade_and_resolve_counters() {
+        let rules = [
+            rule(
+                "",
+                r#"margin: 20px; @top-center { content: "Report" } @bottom-right { content: "Page " counter(page) " of " counter(pages) }"#,
+            ),
+            rule(":first", "@top-center { content: none }"),
+        ];
+        let page = |index| PageContext {
+            index,
+            name: None,
+            left: index % 2 == 1,
+            blank: false,
+        };
+        let first = resolve_page(&rules, &page(0), (200.0, 300.0), [0.0; 4]);
+        assert_eq!(first.margin_boxes.len(), 1, "{:?}", first.margin_boxes);
+        let second = resolve_page(&rules, &page(1), (200.0, 300.0), [0.0; 4]);
+        assert_eq!(second.margin_boxes.len(), 2);
+        let (kind, content) = &second.margin_boxes[1];
+        assert_eq!(*kind, MarginBoxKind::BottomRight);
+        assert_eq!(margin_text(content, 2, 5), "Page 2 of 5");
+        assert_eq!(
+            MarginBoxKind::TopCenter.rect((200.0, 300.0), [20.0; 4]),
+            (20.0 + 160.0 / 3.0, 0.0, 160.0 / 3.0, 20.0)
+        );
     }
 
     #[test]
