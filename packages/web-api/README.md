@@ -143,6 +143,8 @@ their node. Other hosts keep the prelude's own listener lists.
   host makes for input; `IntersectionObserver` reports every target as
   intersecting once.
 - Dynamically inserted external scripts run when inserted, not as async tasks.
+  Scripts the fragment parser creates (`innerHTML`, `insertAdjacentHTML`,
+  `outerHTML`) never run, as in browsers.
 - JSON and CSS modules and import attributes are not supported.
 - WPT `dom/events` and `html/webappapis` subsets are not tracked yet; React 19,
   hydration and Svelte are not in the gate yet.
