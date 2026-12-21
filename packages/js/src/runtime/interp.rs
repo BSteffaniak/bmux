@@ -2314,6 +2314,8 @@ impl Runtime {
         home: Option<Gc>,
     ) -> Gc {
         use crate::ast::FunctionKind as K;
+        let compiled = code.lazy.as_ref().and_then(|l| l.compiled.get()).cloned();
+        let code = compiled.unwrap_or(code);
         let i = &self.intrinsics;
         let proto = if code.is_async && code.is_generator {
             i.async_generator_function_prototype
@@ -2789,7 +2791,7 @@ impl Runtime {
             Some(p),
             ObjectKind::Arguments {
                 env: mapped_env,
-                map,
+                map: Box::new(map),
             },
         );
         o.elements = crate::object::Elements::Dense(args.into_iter().map(Some).collect());
@@ -2917,10 +2919,7 @@ impl Runtime {
         let p = self.intrinsics.async_from_sync_iterator_prototype;
         let g = self.new_object_with(
             Some(p),
-            ObjectKind::AsyncFromSyncIterator {
-                iterator: sync,
-                next,
-            },
+            ObjectKind::AsyncFromSyncIterator(Box::new((sync, next))),
         );
         let n = self.get(g, names::NEXT.into())?;
         Ok((Value::Object(g), n))
@@ -2936,7 +2935,7 @@ impl Runtime {
         if let Value::Object(ig) = it
             && next.as_object() == Some(self.intrinsics.array_iterator_next)
             && let ObjectKind::ArrayIterator {
-                target: Some(Value::Object(t)),
+                target: Some(t),
                 index,
                 kind: IterKind::Values,
             } = &self.heap.obj(*ig).kind

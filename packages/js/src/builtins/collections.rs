@@ -382,7 +382,7 @@ fn iterator_next(rt: &mut Runtime, this: &Value, set: bool) -> JsResult<Value> {
             target,
             index,
             kind,
-        } => (*target, *index, *kind),
+        } => (*target, *index as usize, *kind),
         _ => return incompatible(rt, "next"),
     };
     let proto_ok = match (target, set) {
@@ -420,7 +420,7 @@ fn iterator_next(rt: &mut Runtime, this: &Value, set: bool) -> JsResult<Value> {
         }
         Some((k, v)) => {
             if let ObjectKind::MapIterator { index, .. } = &mut rt.heap.obj_mut(it).kind {
-                *index = i;
+                *index = u32::try_from(i).unwrap_or(u32::MAX);
             }
             let r = match kind {
                 IterKind::Keys => k,

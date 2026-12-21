@@ -494,25 +494,17 @@ fn copy_within(
 
 fn entries(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let o = rt.to_object(this)?;
-    Ok(create_array_iterator(
-        rt,
-        Value::Object(o),
-        IterKind::Entries,
-    ))
+    Ok(create_array_iterator(rt, o, IterKind::Entries))
 }
 
 fn keys(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let o = rt.to_object(this)?;
-    Ok(create_array_iterator(rt, Value::Object(o), IterKind::Keys))
+    Ok(create_array_iterator(rt, o, IterKind::Keys))
 }
 
 fn values(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let o = rt.to_object(this)?;
-    Ok(create_array_iterator(
-        rt,
-        Value::Object(o),
-        IterKind::Values,
-    ))
+    Ok(create_array_iterator(rt, o, IterKind::Values))
 }
 
 fn callback(rt: &mut Runtime, args: &[Value], what: &str) -> JsResult<(Value, Value)> {

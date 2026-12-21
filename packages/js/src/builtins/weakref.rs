@@ -50,9 +50,10 @@ fn weak_ref_ctor(
     }
     let op = rt.intrinsics.object_prototype;
     let proto = rt.proto_from_ctor(Some(nt), op)?;
-    Ok(Value::Object(
-        rt.new_object_with(Some(proto), ObjectKind::WeakRef(target)),
-    ))
+    Ok(Value::Object(rt.new_object_with(
+        Some(proto),
+        ObjectKind::WeakRef(Box::new(target)),
+    )))
 }
 
 fn weak_ref_deref(
@@ -64,7 +65,7 @@ fn weak_ref_deref(
     if let Value::Object(g) = this
         && let ObjectKind::WeakRef(t) = &rt.heap.obj(*g).kind
     {
-        return Ok(t.clone());
+        return Ok((**t).clone());
     }
     incompatible(rt, "WeakRef.prototype.deref")
 }

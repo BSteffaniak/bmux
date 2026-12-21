@@ -189,7 +189,7 @@ fn async_function_ctor(
 }
 
 /// Creates an array iterator over `target`.
-pub fn create_array_iterator(rt: &mut Runtime, target: Value, kind: IterKind) -> Value {
+pub fn create_array_iterator(rt: &mut Runtime, target: Gc, kind: IterKind) -> Value {
     let p = rt.intrinsics.array_iterator_prototype;
     Value::Object(rt.new_object_with(
         Some(p),
@@ -216,13 +216,10 @@ fn array_iterator_next(
             target,
             index,
             kind,
-        } => (target.clone(), *index, *kind),
+        } => (*target, *index, *kind),
         _ => return incompatible(rt, "Array Iterator.prototype.next"),
     };
-    let Some(t) = target else {
-        return Ok(rt.iter_result(Value::Undefined, true));
-    };
-    let Value::Object(tg) = t else {
+    let Some(tg) = target else {
         return Ok(rt.iter_result(Value::Undefined, true));
     };
     let len = if matches!(rt.heap.obj(tg).kind, ObjectKind::TypedArray(_)) {
@@ -265,7 +262,7 @@ fn string_iterator_next(
     };
     let g = *g;
     let (s, i) = match &rt.heap.obj(g).kind {
-        ObjectKind::StringIterator { target, index } => (target.clone(), *index),
+        ObjectKind::StringIterator(it) => (it.0.clone(), it.1),
         _ => return incompatible(rt, "String Iterator.prototype.next"),
     };
     let Some(s) = s else {
@@ -273,14 +270,14 @@ fn string_iterator_next(
     };
     match s.code_point_at(i) {
         None => {
-            if let ObjectKind::StringIterator { target, .. } = &mut rt.heap.obj_mut(g).kind {
-                *target = None;
+            if let ObjectKind::StringIterator(it) = &mut rt.heap.obj_mut(g).kind {
+                it.0 = None;
             }
             Ok(rt.iter_result(Value::Undefined, true))
         }
         Some((_, n)) => {
-            if let ObjectKind::StringIterator { index, .. } = &mut rt.heap.obj_mut(g).kind {
-                *index += n;
+            if let ObjectKind::StringIterator(it) = &mut rt.heap.obj_mut(g).kind {
+                it.1 += n;
             }
             let piece = s.slice(i, i + n);
             Ok(rt.iter_result(Value::String(piece), false))
@@ -393,9 +390,9 @@ fn async_generator_throw(
 
 fn afs_parts(rt: &mut Runtime, this: &Value) -> JsResult<(Value, Value)> {
     if let Value::Object(g) = this
-        && let ObjectKind::AsyncFromSyncIterator { iterator, next } = &rt.heap.obj(*g).kind
+        && let ObjectKind::AsyncFromSyncIterator(p) = &rt.heap.obj(*g).kind
     {
-        return Ok((iterator.clone(), next.clone()));
+        return Ok((p.0.clone(), p.1.clone()));
     }
     rt.type_error("not an async-from-sync iterator")
 }
@@ -563,13 +560,7 @@ fn afs_throw(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
 /// Creates a string iterator.
 pub fn create_string_iterator(rt: &mut Runtime, s: JsStr) -> Value {
     let p = rt.intrinsics.string_iterator_prototype;
-    Value::Object(rt.new_object_with(
-        Some(p),
-        ObjectKind::StringIterator {
-            target: Some(s),
-            index: 0,
-        },
-    ))
+    Value::Object(rt.new_object_with(Some(p), ObjectKind::StringIterator(Box::new((Some(s), 0)))))
 }
 
 #[allow(dead_code)]

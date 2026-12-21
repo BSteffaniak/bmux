@@ -685,7 +685,7 @@ fn to_string_tag(
 
 fn iter(rt: &mut Runtime, this: &Value, kind: IterKind) -> JsResult<Value> {
     let (g, _, _) = validate(rt, this, "TypedArray iteration")?;
-    Ok(create_array_iterator(rt, Value::Object(g), kind))
+    Ok(create_array_iterator(rt, g, kind))
 }
 
 /// Relative index: `ToIntegerOrInfinity` then clamp into `0..=len`.

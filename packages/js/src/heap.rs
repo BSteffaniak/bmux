@@ -42,9 +42,83 @@ enum Cell {
     Env(Env),
 }
 
+/// Cells in fixed-size chunks: growing the heap never moves (or copies) existing cells and
+/// wastes at most one partly used chunk, unlike a doubling vector.
+struct Cells {
+    chunks: Vec<Box<[Cell]>>,
+    len: usize,
+}
+
+/// Cells per chunk (a power of two).
+const CHUNK_BITS: usize = 10;
+const CHUNK: usize = 1 << CHUNK_BITS;
+
+impl Cells {
+    const fn new() -> Self {
+        Self {
+            chunks: Vec::new(),
+            len: 0,
+        }
+    }
+
+    const fn len(&self) -> usize {
+        self.len
+    }
+
+    fn push(&mut self, cell: Cell) {
+        if self.len == self.chunks.len() << CHUNK_BITS {
+            self.chunks
+                .push(std::iter::repeat_with(|| Cell::Free).take(CHUNK).collect());
+        }
+        let i = self.len;
+        self.chunks[i >> CHUNK_BITS][i & (CHUNK - 1)] = cell;
+        self.len += 1;
+    }
+
+    fn get(&self, i: usize) -> Option<&Cell> {
+        if i < self.len {
+            Some(&self.chunks[i >> CHUNK_BITS][i & (CHUNK - 1)])
+        } else {
+            None
+        }
+    }
+
+    fn get_mut(&mut self, i: usize) -> Option<&mut Cell> {
+        if i < self.len {
+            Some(&mut self.chunks[i >> CHUNK_BITS][i & (CHUNK - 1)])
+        } else {
+            None
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Cell> {
+        self.chunks.iter().flat_map(|c| c.iter()).take(self.len)
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut Cell> {
+        self.chunks
+            .iter_mut()
+            .flat_map(|c| c.iter_mut())
+            .take(self.len)
+    }
+}
+
+impl std::ops::Index<usize> for Cells {
+    type Output = Cell;
+    fn index(&self, i: usize) -> &Cell {
+        &self.chunks[i >> CHUNK_BITS][i & (CHUNK - 1)]
+    }
+}
+
+impl std::ops::IndexMut<usize> for Cells {
+    fn index_mut(&mut self, i: usize) -> &mut Cell {
+        &mut self.chunks[i >> CHUNK_BITS][i & (CHUNK - 1)]
+    }
+}
+
 /// The heap.
 pub struct Heap {
-    cells: Vec<Cell>,
+    cells: Cells,
     marks: Vec<bool>,
     free: Vec<u32>,
     worklist: Vec<Gc>,
@@ -72,9 +146,15 @@ impl Default for Heap {
 const OBJECT_BASE: usize = 160;
 const ENV_BASE: usize = 96;
 
+/// The smallest allocation volume between collections. After a collection the next one runs
+/// once as many bytes were allocated as survived (the heap at most doubles between
+/// collections), so peak memory tracks the live size while a collection costs at most one
+/// mark per allocated byte.
+const MIN_GC_THRESHOLD: usize = 1 << 20;
+
 fn object_size(o: &Object) -> usize {
     let props = match &o.props {
-        Props::Shaped { slots, .. } => slots.len() * 24,
+        Props::Shaped(slots) => slots.len() * 24,
         Props::Dict(_) => 256,
     };
     let elems = match &o.elements {
@@ -98,7 +178,7 @@ impl Heap {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            cells: Vec::new(),
+            cells: Cells::new(),
             marks: Vec::new(),
             free: Vec::new(),
             worklist: Vec::new(),
@@ -106,7 +186,7 @@ impl Heap {
             gc_interval: None,
             bytes: 0,
             allocated_since_gc: 0,
-            gc_threshold: 8 * 1024 * 1024,
+            gc_threshold: MIN_GC_THRESHOLD,
             collections: 0,
         }
     }
@@ -225,7 +305,7 @@ impl Heap {
 
     /// Calls `f` for every live object.
     pub fn for_each_object(&self, mut f: impl FnMut(&Object)) {
-        for c in &self.cells {
+        for c in self.cells.iter() {
             if let Cell::Object(o) = c {
                 f(o);
             }
@@ -319,7 +399,7 @@ impl Heap {
             Cell::Object(o) => {
                 refs.extend(o.proto.iter().copied());
                 match &o.props {
-                    Props::Shaped { slots, .. } => {
+                    Props::Shaped(slots) => {
                         for s in slots {
                             Self::trace_slot(refs, s);
                         }
@@ -413,18 +493,14 @@ impl Heap {
                     }
                     ObjectKind::Generator(gd) => Self::trace_generator(refs, gd),
                     ObjectKind::Arguments { env, .. } => refs.extend(env.iter().copied()),
-                    ObjectKind::ArrayIterator { target, .. } => {
-                        if let Some(t) = target {
-                            Self::push_value(refs, t);
-                        }
+                    ObjectKind::ArrayIterator { target, .. }
+                    | ObjectKind::MapIterator { target, .. } => {
+                        refs.extend(target.iter().copied());
                     }
-                    ObjectKind::MapIterator { target, .. } => refs.extend(target.iter().copied()),
-                    ObjectKind::RegExpStringIterator { regexp, .. } => {
-                        Self::push_value(refs, regexp);
-                    }
-                    ObjectKind::AsyncFromSyncIterator { iterator, next } => {
-                        Self::push_value(refs, iterator);
-                        Self::push_value(refs, next);
+                    ObjectKind::RegExpStringIterator(r) => Self::push_value(refs, &r.regexp),
+                    ObjectKind::AsyncFromSyncIterator(p) => {
+                        Self::push_value(refs, &p.0);
+                        Self::push_value(refs, &p.1);
                     }
                     ObjectKind::ForIn(f) => {
                         refs.extend(f.object.iter().copied());
@@ -457,7 +533,7 @@ impl Heap {
                     | ObjectKind::BigInt(_)
                     | ObjectKind::Date(_)
                     | ObjectKind::RegExp(_)
-                    | ObjectKind::StringIterator { .. }
+                    | ObjectKind::StringIterator(_)
                     | ObjectKind::ArrayBuffer(_) => {}
                     ObjectKind::TypedArray(t) => refs.push(t.buffer),
                     ObjectKind::DataView(v) => refs.push(v.buffer),
@@ -492,7 +568,7 @@ impl Heap {
             }) = c
             {
                 if dead_ref(target) {
-                    *target = Value::Undefined;
+                    **target = Value::Undefined;
                 }
                 continue;
             }
@@ -592,7 +668,7 @@ impl Heap {
         self.allocated_since_gc = 0;
         self.gc_threshold = self
             .gc_interval
-            .unwrap_or_else(|| (live_bytes * 2).max(8 * 1024 * 1024));
+            .unwrap_or_else(|| live_bytes.max(MIN_GC_THRESHOLD));
         self.collections += 1;
         freed
     }
@@ -601,6 +677,6 @@ impl Heap {
 fn dict_slots(p: &Props) -> Vec<&Slot> {
     match p {
         Props::Dict(d) => d.slots(),
-        Props::Shaped { slots, .. } => slots.iter().collect(),
+        Props::Shaped(slots) => slots.iter().collect(),
     }
 }

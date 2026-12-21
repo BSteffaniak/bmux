@@ -38,12 +38,7 @@ impl Slot {
 #[derive(Debug, Clone)]
 pub enum Props {
     /// Shared hidden class plus slot values.
-    Shaped {
-        /// The shape.
-        shape: ShapeId,
-        /// Slot values, indexed by shape slot.
-        slots: Vec<Slot>,
-    },
+    Shaped(Vec<Slot>),
     /// Dictionary mode after deletions or many properties.
     Dict(Box<Dict>),
 }
@@ -86,7 +81,7 @@ pub enum Elements {
     /// Dense values with default attributes (writable, enumerable, configurable); `None` holes.
     Dense(Vec<Option<Value>>),
     /// Sparse or attribute-carrying elements.
-    Sparse(BTreeMap<u32, (Slot, Attrs)>),
+    Sparse(Box<BTreeMap<u32, (Slot, Attrs)>>),
 }
 
 /// Dense arrays grow up to this many holes past the end before switching to sparse storage.
@@ -570,6 +565,21 @@ pub struct ViewData {
     pub length: Option<usize>,
 }
 
+/// A `RegExp` string iterator (`matchAll`).
+#[derive(Debug, Clone)]
+pub struct RegExpStringIteratorData {
+    /// The regexp.
+    pub regexp: Value,
+    /// The string.
+    pub string: JsStr,
+    /// Global flag.
+    pub global: bool,
+    /// Unicode flag.
+    pub unicode: bool,
+    /// Finished.
+    pub done: bool,
+}
+
 /// Exotic and internal object kinds.
 #[derive(Debug, Clone)]
 pub enum ObjectKind {
@@ -613,7 +623,7 @@ pub enum ObjectKind {
     /// A `WeakSet`.
     WeakSet(Box<MapData>),
     /// A `WeakRef` (the target is traced weakly; undefined once collected).
-    WeakRef(Value),
+    WeakRef(Box<Value>),
     /// A `FinalizationRegistry`.
     FinalizationRegistry(Box<RegistryData>),
     /// A Promise.
@@ -627,12 +637,12 @@ pub enum ObjectKind {
         /// The function environment for mapped arguments.
         env: Option<Gc>,
         /// Environment slot for each mapped index.
-        map: Vec<Option<u32>>,
+        map: Box<Vec<Option<u32>>>,
     },
     /// An Array iterator.
     ArrayIterator {
         /// The iterated object (`None` when exhausted).
-        target: Option<Value>,
+        target: Option<Gc>,
         /// Next index.
         index: u32,
         /// What to produce.
@@ -643,37 +653,16 @@ pub enum ObjectKind {
         /// The map or set (`None` when exhausted).
         target: Option<Gc>,
         /// Next entry position.
-        index: usize,
+        index: u32,
         /// What to produce.
         kind: IterKind,
     },
-    /// A String iterator.
-    StringIterator {
-        /// The string (`None` when exhausted).
-        target: Option<JsStr>,
-        /// Next code unit index.
-        index: usize,
-    },
+    /// A String iterator: the string (`None` when exhausted) and the next code unit index.
+    StringIterator(Box<(Option<JsStr>, usize)>),
     /// A `RegExp` string iterator (`matchAll`).
-    RegExpStringIterator {
-        /// The regexp.
-        regexp: Value,
-        /// The string.
-        string: JsStr,
-        /// Global flag.
-        global: bool,
-        /// Unicode flag.
-        unicode: bool,
-        /// Finished.
-        done: bool,
-    },
-    /// An async-from-sync iterator wrapper.
-    AsyncFromSyncIterator {
-        /// The sync iterator.
-        iterator: Value,
-        /// Its `next` method.
-        next: Value,
-    },
+    RegExpStringIterator(Box<RegExpStringIteratorData>),
+    /// An async-from-sync iterator wrapper: the sync iterator and its `next` method.
+    AsyncFromSyncIterator(Box<(Value, Value)>),
     /// `for-in` state.
     ForIn(Box<ForInData>),
     /// A module namespace object.
@@ -696,6 +685,8 @@ pub struct Object {
     /// The object is (or was) some object's prototype: layout changes start a new
     /// prototype epoch (see [`Shapes::bump_epoch`]).
     pub is_proto: bool,
+    /// The hidden class while `props` is shaped.
+    pub shape_id: ShapeId,
     /// Named properties.
     pub props: Props,
     /// Indexed properties.
@@ -749,10 +740,8 @@ impl Object {
             proto,
             extensible: true,
             is_proto: false,
-            props: Props::Shaped {
-                shape: shape::ROOT,
-                slots: Vec::new(),
-            },
+            shape_id: shape::ROOT,
+            props: Props::Shaped(Vec::new()),
             elements: Elements::Dense(Vec::new()),
             kind,
             private: PrivateElements(None),
@@ -773,7 +762,7 @@ impl Object {
     #[must_use]
     pub const fn shape(&self) -> Option<ShapeId> {
         match &self.props {
-            Props::Shaped { shape, .. } => Some(*shape),
+            Props::Shaped(_) => Some(self.shape_id),
             Props::Dict(_) => None,
         }
     }
@@ -782,7 +771,7 @@ impl Object {
     #[must_use]
     pub fn slot_at(&self, i: u32) -> Option<&Slot> {
         match &self.props {
-            Props::Shaped { slots, .. } => slots.get(i as usize),
+            Props::Shaped(slots) => slots.get(i as usize),
             Props::Dict(_) => None,
         }
     }
@@ -794,15 +783,15 @@ impl Object {
                 Some(Some((name, slot, attrs))) if *name == key => Some((slot, attrs)),
                 _ => None,
             },
-            Props::Shaped { .. } => None,
+            Props::Shaped(_) => None,
         }
     }
 
     /// Appends a data slot and moves to `shape` (an inline-cached property addition).
     pub fn push_slot(&mut self, shape: ShapeId, v: Value) {
-        if let Props::Shaped { shape: s, slots } = &mut self.props {
+        if let Props::Shaped(slots) = &mut self.props {
             slots.push(Slot::Data(v));
-            *s = shape;
+            self.shape_id = shape;
         }
     }
 
@@ -814,13 +803,13 @@ impl Object {
                 Some(Some((k, s, _))) if *k == key => Some(s),
                 _ => None,
             },
-            Props::Shaped { .. } => None,
+            Props::Shaped(_) => None,
         }
     }
 
     /// Writes a data slot by index (shaped mode, for inline caches).
     pub fn set_slot_at(&mut self, i: u32, v: Value) {
-        if let Props::Shaped { slots, .. } = &mut self.props
+        if let Props::Shaped(slots) = &mut self.props
             && let Some(s) = slots.get_mut(i as usize)
         {
             *s = Slot::Data(v);
@@ -831,7 +820,7 @@ impl Object {
     #[must_use]
     pub fn get_named(&self, shapes: &Shapes, key: Atom) -> Option<(u32, OwnProperty)> {
         match &self.props {
-            Props::Shaped { shape, slots } => shapes.lookup(*shape, key).map(|(i, attrs)| {
+            Props::Shaped(slots) => shapes.lookup(self.shape_id, key).map(|(i, attrs)| {
                 (
                     i,
                     OwnProperty {
@@ -855,8 +844,8 @@ impl Object {
     }
 
     fn make_dict(&mut self, shapes: &Shapes) {
-        if let Props::Shaped { shape, slots } = &mut self.props {
-            let keys = shapes.keys(*shape);
+        if let Props::Shaped(slots) = &mut self.props {
+            let keys = shapes.keys(self.shape_id);
             let mut d = Dict::default();
             for (i, ((k, a), s)) in keys.into_iter().zip(std::mem::take(slots)).enumerate() {
                 d.map.insert(k, i);
@@ -869,7 +858,8 @@ impl Object {
     /// Adds or replaces an own named property with the given storage and attributes.
     pub fn put_named(&mut self, shapes: &mut Shapes, key: Atom, slot: Slot, attrs: Attrs) {
         match &mut self.props {
-            Props::Shaped { shape, slots } => {
+            Props::Shaped(slots) => {
+                let shape = &mut self.shape_id;
                 if let Some((i, old)) = shapes.lookup(*shape, key) {
                     if old == attrs {
                         slots[i as usize] = slot;
@@ -918,7 +908,8 @@ impl Object {
         if self.is_proto {
             shapes.bump_epoch();
         }
-        if let Props::Shaped { shape, slots } = &mut self.props {
+        if let Props::Shaped(slots) = &mut self.props {
+            let shape = &mut self.shape_id;
             if shapes.lookup(*shape, key).is_none() {
                 return false;
             }
@@ -944,7 +935,7 @@ impl Object {
     #[must_use]
     pub fn named_keys(&self, shapes: &Shapes) -> Vec<(Atom, Attrs)> {
         match &self.props {
-            Props::Shaped { shape, .. } => shapes.keys(*shape),
+            Props::Shaped(_) => shapes.keys(self.shape_id),
             Props::Dict(d) => d
                 .entries
                 .iter()
@@ -979,7 +970,7 @@ impl Object {
                     m.insert(u32::try_from(i).unwrap_or(u32::MAX), (Slot::Data(val), WEC));
                 }
             }
-            self.elements = Elements::Sparse(m);
+            self.elements = Elements::Sparse(Box::new(m));
         }
     }
 

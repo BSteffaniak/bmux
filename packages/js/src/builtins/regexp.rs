@@ -586,13 +586,13 @@ fn symbol_match_all(
     let p = rt.intrinsics.regexp_string_iterator_prototype;
     Ok(Value::Object(rt.new_object_with(
         Some(p),
-        ObjectKind::RegExpStringIterator {
+        ObjectKind::RegExpStringIterator(Box::new(crate::object::RegExpStringIteratorData {
             regexp: matcher,
             string: s,
             global,
             unicode,
             done: false,
-        },
+        })),
     )))
 }
 
@@ -607,13 +607,13 @@ fn string_iterator_next(
     };
     let it = *it;
     let (r, s, global, unicode, done) = match &rt.heap.obj(it).kind {
-        ObjectKind::RegExpStringIterator {
-            regexp,
-            string,
-            global,
-            unicode,
-            done,
-        } => (regexp.clone(), string.clone(), *global, *unicode, *done),
+        ObjectKind::RegExpStringIterator(d) => (
+            d.regexp.clone(),
+            d.string.clone(),
+            d.global,
+            d.unicode,
+            d.done,
+        ),
         _ => return rt.type_error("not a RegExp String Iterator"),
     };
     if done {
@@ -623,8 +623,8 @@ fn string_iterator_next(
         return Ok(rt.iter_result(Value::Undefined, true));
     };
     let set_done = |rt: &mut Runtime| {
-        if let ObjectKind::RegExpStringIterator { done, .. } = &mut rt.heap.obj_mut(it).kind {
-            *done = true;
+        if let ObjectKind::RegExpStringIterator(d) = &mut rt.heap.obj_mut(it).kind {
+            d.done = true;
         }
     };
     let res = regexp_exec(rt, rg, &s)?;

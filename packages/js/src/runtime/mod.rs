@@ -677,8 +677,8 @@ impl Runtime {
         let mut atom_marks = vec![false; self.atoms.len()];
         let shapes = &self.shapes;
         self.heap.for_each_object(|o| match &o.props {
-            crate::object::Props::Shaped { shape, .. } => {
-                shapes.mark_chain(*shape, &mut shape_marks, |k| {
+            crate::object::Props::Shaped(_) => {
+                shapes.mark_chain(o.shape_id, &mut shape_marks, |k| {
                     if let Some(m) = atom_marks.get_mut(k.0 as usize) {
                         *m = true;
                     }
