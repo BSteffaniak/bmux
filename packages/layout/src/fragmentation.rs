@@ -661,15 +661,49 @@ pub fn cut(
     info: &dyn BreakInfo,
     slice: &Slice,
 ) -> Vec<(Point, Arc<Fragment>)> {
-    let mut out = Vec::new();
-    let mut lead = 0.0;
-    for (origin, fragment) in items {
-        if let Some((at, piece, grew)) = piece(fragment, *origin, slice, info) {
-            out.push((Point::new(at.x, at.y - slice.start + lead), piece));
-            lead += grew;
-        }
+    let pieces: Vec<_> = items
+        .iter()
+        .filter_map(|(origin, fragment)| piece(fragment, *origin, slice, info))
+        .collect();
+    let (below, _) = shifts(&pieces);
+    pieces
+        .into_iter()
+        .zip(below)
+        .map(|((at, piece, _), below)| (Point::new(at.x, at.y - slice.start + below), piece))
+        .collect()
+}
+
+/// How far each of `pieces` (at their positions in the content) moves down for the pieces
+/// above it that grew (cloned decorations, repeated table parts): the growth of every piece
+/// ending at or above its top, so siblings beside a grown piece (in a flex line or grid row)
+/// stay where they are. Also the largest total, for the container's height.
+fn shifts(pieces: &[(Point, Arc<Fragment>, f32)]) -> (Vec<f32>, f32) {
+    let grown: Vec<(usize, f32, f32)> = pieces
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, grew))| *grew > 0.0)
+        .map(|(index, (at, piece, grew))| (index, at.y + piece.size.height - grew, *grew))
+        .collect();
+    if grown.is_empty() {
+        return (vec![0.0; pieces.len()], 0.0);
     }
-    out
+    let below: Vec<f32> = pieces
+        .iter()
+        .enumerate()
+        .map(|(index, (at, _, _))| {
+            grown
+                .iter()
+                .filter(|(other, end, _)| *other != index && *end <= at.y + EPSILON)
+                .map(|(_, _, grew)| grew)
+                .sum()
+        })
+        .collect();
+    let total = pieces
+        .iter()
+        .zip(&below)
+        .map(|((_, _, grew), below)| below + grew)
+        .fold(0.0, f32::max);
+    (below, total)
 }
 
 /// The part of `fragment` at `origin` inside `slice`, at its position in the content, and how
@@ -746,17 +780,19 @@ fn piece(
             fragment: header,
         });
     }
-    for (offset, child) in children(fragment) {
-        let at = Point::new(offset.x, top + offset.y);
-        if let Some((at, child, grew)) = piece(child, at, slice, info) {
-            placed.push(Child {
-                offset: Point::new(at.x, at.y - piece_top + shift),
-                fragment: child,
-            });
-            shift += grew;
-        }
+    let pieces: Vec<_> = children(fragment)
+        .filter_map(|(offset, child)| {
+            piece(child, Point::new(offset.x, top + offset.y), slice, info)
+        })
+        .collect();
+    let grown = shifts(&pieces);
+    for ((at, child, _), below) in pieces.into_iter().zip(&grown.0) {
+        placed.push(Child {
+            offset: Point::new(at.x, at.y - piece_top + shift + below),
+            fragment: child,
+        });
     }
-    let mut height = piece_bottom - piece_top + shift;
+    let mut height = piece_bottom - piece_top + shift + grown.1;
     if cut_bottom
         && let Some((x, footer)) = part(TablePart::Footer, &|t, _| t >= slice.end - EPSILON)
     {

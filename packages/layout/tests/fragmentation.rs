@@ -248,3 +248,21 @@ fn percentages_in_columns_resolve_against_the_container_height() {
     );
     assert_xywh(doc.xywh(1), (0.0, 0.0, 100.0, 40.0));
 }
+
+#[test]
+fn growth_from_cloned_decorations_shifts_only_what_is_below() {
+    // A grid row whose first cell clones a 5px top border on continuation: on the second
+    // page the second cell stays at the top; nothing beside the grown cell moves.
+    let (pages, nodes) = pages(
+        r#"<div style="display:grid;grid-template-columns:50px 50px"><div style="box-decoration-break:clone;border-top:5px solid"><div style="height:150px"></div></div><div><div style="height:150px"></div></div></div>"#,
+        PAGE,
+    );
+    assert_eq!(pages.len(), 2);
+    let cloned = boxes(&pages[1], nodes[1]);
+    let plain = boxes(&pages[1], nodes[3]);
+    assert_eq!(cloned.len(), 1);
+    assert_eq!(plain.len(), 1);
+    assert_eq!(plain[0].1, 0.0, "{plain:?}");
+    // The cloned cell's content starts below its repeated border.
+    assert_eq!(boxes(&pages[1], nodes[2])[0].1, 5.0);
+}

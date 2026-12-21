@@ -111,7 +111,8 @@ is written for this engine (no Taffy dependency).
    - `cut` gives a fragmentainer's content: fragments inside it whole, boxes straddling its
      edges sliced (`box-decoration-break: slice` drops the border and padding on cut
      edges; `clone` keeps them, and they take space), and sliced tables repeat their
-     header and footer row groups.
+     header and footer row groups. What a piece grows by moves only the content below it
+     (not its neighbours in a flex line or grid row).
    - Multi-column layout fragments its column content (percentage block sizes in columns
      resolve against the container's height); `LayoutTree::paginate_with(measurer, spec)`
      lays a document out for paged media: `spec` gives each page's box and margins for its
@@ -268,8 +269,7 @@ regenerate the variant expectations, then `TAFFY_WRITE_FAILURES=1 cargo test -p 
   elements are never orthogonal roots.
 - Fragmentation cuts laid-out content rather than laying it out again per fragmentainer, so
   a box's inline size (and pages of different widths) cannot change between
-  fragmentainers, and in-flow siblings after a box that grew by cloned decorations or a
-  repeated table part shift by that growth. `column-span: all` applies to direct children
+  fragmentainers. `column-span: all` applies to direct children
   only; page-margin boxes (`@top-center` and the like) are not laid out.
 - Masonry, `text-wrap: balance`, `text-transform` widths, `shape-outside` (ignored by design),
   containing blocks formed by positioned inline boxes.
