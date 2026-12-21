@@ -1,0 +1,382 @@
+//! Load, layout, relayout and scroll times of the native backend on real pages (saved
+//! copies of <https://bmux.dev/docs> and its install page) and on synthetic large DOMs.
+//!
+//! ```sh
+//! cargo test --release -p bmux_html --features native --test bench_pages -- --ignored --nocapture
+//! ```
+//!
+//! For each page it reports the median of:
+//!
+//! * `load`: parse, style and the first layout (`HtmlEngine::load` and `Document::layout`),
+//! * `swap`: replacing `documentElement`'s children (`innerHTML`, as a single-page app's
+//!   navigation does) with the other page's and laying out again,
+//! * `relayout`: a layout at a new viewport width,
+//! * `scroll`: a wheel turn over the content column and the layout that shows it.
+//!
+//! Without `--ignored` the same workloads run once each as smoke tests, with bounds generous
+//! enough for debug builds that catch accidental quadratic or exponential paths.
+
+#![cfg(feature = "native")]
+
+use std::time::{Duration, Instant};
+
+use bmux_html::models::{
+    CellPoint, InputEvent, Modifiers, NodeId, PagePolicy, ScriptPolicy, Viewport,
+};
+use bmux_html::{Document, HtmlEngine, NodeKind};
+
+const DOCS: &str = include_str!("fixtures/bmuxdev/docs.html");
+const INSTALL: &str = include_str!("fixtures/bmuxdev/install.html");
+
+const VIEWPORT: Viewport = Viewport::new(120, 40);
+
+fn policy() -> PagePolicy {
+    PagePolicy {
+        script: ScriptPolicy::Off,
+        ..PagePolicy::default()
+    }
+}
+
+/// What `documentElement.innerHTML` holds for `page`.
+fn inner_html(page: &str) -> String {
+    let start = page
+        .find("<html")
+        .and_then(|at| page[at..].find('>').map(|end| at + end + 1))
+        .unwrap_or(0);
+    let end = page.rfind("</html>").unwrap_or(page.len());
+    page[start..end].to_string()
+}
+
+/// The bmux.dev docs layout (a full-height flex column with a scrolling sidebar and
+/// content column) with `sections` content sections.
+fn synthetic_docs(sections: usize) -> String {
+    let mut html = String::from(
+        r#"<!DOCTYPE html><html style="height:100%"><head><title>Docs</title></head>
+<body style="height:100%;overflow:auto;margin:0">
+<div style="display:flex;flex-direction:column;overflow-y:auto;width:100%;height:100%">
+<header style="display:flex;padding:12px;gap:8px"><a href="/">bmux</a><a href="/docs">Docs</a></header>
+<main style="display:flex;min-height:0;flex-grow:1">
+<aside style="overflow-y:auto;width:200px;min-width:200px">"#,
+    );
+    for index in 0..sections / 4 {
+        html.push_str(&format!(
+            "<a href=\"/docs/{index}\" style=\"display:block;padding:4px\">Page {index}</a>"
+        ));
+    }
+    html.push_str(r#"</aside><div style="overflow-y:auto;min-height:0;flex-grow:1;padding:24px">"#);
+    for index in 0..sections {
+        html.push_str(&format!(
+            "<h2 id=\"s{index}\">Section {index}</h2>\
+             <div style=\"margin-bottom:16px\">Paragraph {index} with <a href=\"#s{index}\">a link</a>, \
+             <code>inline code</code> and <strong>some strong text</strong> that wraps over \
+             several lines at narrow widths because it keeps going for a while.</div>\
+             <div style=\"display:grid;grid-template-columns:auto 1fr;gap:8px\">\
+             <span>Key {index}</span><span>Value {index}</span></div>\
+             <ul><li>One</li><li>Two <em>three</em></li></ul>"
+        ));
+    }
+    html.push_str("</div></main></div></body></html>");
+    html
+}
+
+/// `depth` levels of nested auto-sized flex rows and grids around short text: intrinsic
+/// sizing without caching is exponential in the depth.
+fn nested(depth: usize, breadth: usize) -> String {
+    fn level(out: &mut String, depth: usize, breadth: usize) {
+        if depth == 0 {
+            out.push_str("<span>leaf text</span>");
+            return;
+        }
+        let style = if depth.is_multiple_of(2) {
+            "display:flex;flex-wrap:wrap;gap:2px"
+        } else {
+            "display:grid;grid-template-columns:repeat(2,auto);gap:2px"
+        };
+        out.push_str(&format!("<div style=\"{style}\">"));
+        for _ in 0..breadth {
+            out.push_str("<div style=\"display:inline-block;width:max-content\">");
+            level(out, depth - 1, if depth > 3 { 1 } else { breadth });
+            out.push_str("</div>");
+        }
+        out.push_str("</div>");
+    }
+    let mut body = String::new();
+    level(&mut body, depth, breadth);
+    format!("<!doctype html><html><body>{body}</body></html>")
+}
+
+/// `depth` nested containers cycling through a flex row, a flex column, an auto-sized grid
+/// and a shrink-to-fit inline block, each with a sibling: every level asks its child for
+/// intrinsic sizes and lays it out again at its final size.
+fn deep(depth: usize) -> String {
+    let mut body = String::new();
+    for level in 0..depth {
+        let style = match level % 4 {
+            0 => "display:flex",
+            1 => "display:flex;flex-direction:column;align-items:flex-start",
+            2 => "display:grid;grid-template-columns:auto 1fr",
+            _ => "display:inline-block",
+        };
+        body.push_str(&format!(
+            "<div style=\"{style}\"><span>level {level}</span>"
+        ));
+    }
+    body.push_str("<p>The innermost paragraph of text.</p>");
+    for _ in 0..depth {
+        body.push_str("</div>");
+    }
+    format!("<!doctype html><html><body>{body}</body></html>")
+}
+
+fn load(source: &str) -> Document {
+    HtmlEngine::native()
+        .load(source, None, policy())
+        .expect("load")
+}
+
+fn document_element(document: &Document) -> NodeId {
+    document
+        .with_page(|hosted| {
+            let page = hosted.page.borrow();
+            let root = page.document();
+            page.children(root)
+                .into_iter()
+                .find(|&child| page.kind(child) == Some(NodeKind::Element))
+        })
+        .unwrap()
+        .expect("documentElement")
+}
+
+fn swap(document: &Document, root: NodeId, html: &str) {
+    let html = html.to_string();
+    document
+        .with_page(move |hosted| hosted.page.borrow_mut().set_inner_html(root, &html))
+        .unwrap()
+        .expect("innerHTML");
+}
+
+/// A script geometry query (`getBoundingClientRect`) after a layout.
+fn geometry(document: &Document, node: NodeId) {
+    let rect = document
+        .with_page(move |hosted| hosted.page.borrow().node_rect_px(node))
+        .unwrap();
+    assert!(rect.is_some());
+}
+
+fn wheel(document: &Document, rows: i32) {
+    let _ = document
+        .dispatch(InputEvent::Wheel {
+            point: CellPoint::new(80, 20),
+            delta_cols: 0,
+            delta_rows: rows,
+            modifiers: Modifiers::default(),
+        })
+        .unwrap();
+}
+
+#[derive(Default)]
+struct Times {
+    load: Vec<Duration>,
+    swap: Vec<Duration>,
+    relayout: Vec<Duration>,
+    scroll: Vec<Duration>,
+    geometry: Vec<Duration>,
+}
+
+fn median(times: &mut [Duration]) -> Duration {
+    times.sort();
+    times.get(times.len() / 2).copied().unwrap_or_default()
+}
+
+/// One run of every workload on `source`, swapping to `other` and back.
+fn run(source: &str, other: &str, times: &mut Times) {
+    let start = Instant::now();
+    let document = load(source);
+    let snapshot = document.layout(VIEWPORT);
+    times.load.push(start.elapsed());
+    assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+    assert!(!snapshot.runs.is_empty());
+
+    let root = document_element(&document);
+    let start = Instant::now();
+    geometry(&document, root);
+    times.geometry.push(start.elapsed());
+
+    for html in [inner_html(other), inner_html(source)] {
+        let start = Instant::now();
+        swap(&document, root, &html);
+        let snapshot = document.layout(VIEWPORT);
+        times.swap.push(start.elapsed());
+        assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+    }
+
+    let start = Instant::now();
+    let _ = document.layout(Viewport::new(90, 40));
+    times.relayout.push(start.elapsed());
+    let _ = document.layout(VIEWPORT);
+
+    for rows in [3, 3, -3, 3] {
+        let start = Instant::now();
+        wheel(&document, rows);
+        let _ = document.layout(VIEWPORT);
+        times.scroll.push(start.elapsed());
+    }
+}
+
+fn pages() -> Vec<(&'static str, String, String)> {
+    vec![
+        ("docs", DOCS.to_string(), INSTALL.to_string()),
+        ("install", INSTALL.to_string(), DOCS.to_string()),
+        ("synthetic-docs", synthetic_docs(1500), synthetic_docs(1400)),
+        ("nested-flex-grid", nested(14, 2), nested(13, 2)),
+        ("deep-160", deep(160), deep(159)),
+    ]
+}
+
+#[test]
+#[ignore = "benchmark"]
+fn bench_pages() {
+    // Warm up (font registration, user-agent sheet).
+    run(DOCS, INSTALL, &mut Times::default());
+    println!(
+        "{:<18} {:>10} {:>10} {:>10} {:>10} {:>10}",
+        "page", "load", "swap", "relayout", "scroll", "geometry"
+    );
+    for (name, source, other) in pages() {
+        if std::env::var("BENCH_PAGE").is_ok_and(|only| !name.contains(only.as_str())) {
+            continue;
+        }
+        let mut times = Times::default();
+        let runs = if name.starts_with("synthetic") { 5 } else { 15 };
+        for _ in 0..runs {
+            run(&source, &other, &mut times);
+        }
+        println!(
+            "{name:<18} {:>10.2?} {:>10.2?} {:>10.2?} {:>10.2?} {:>10.2?}",
+            median(&mut times.load),
+            median(&mut times.swap),
+            median(&mut times.relayout),
+            median(&mut times.scroll),
+            median(&mut times.geometry),
+        );
+    }
+}
+
+/// Every workload once, in any build: bounds far above release times that still catch
+/// accidental quadratic or exponential paths in debug builds.
+#[test]
+fn real_pages_lay_out_quickly() {
+    let limit = if cfg!(debug_assertions) {
+        Duration::from_secs(4)
+    } else {
+        Duration::from_millis(400)
+    };
+    for (name, source, other) in pages() {
+        if name.starts_with("synthetic") {
+            continue;
+        }
+        let mut times = Times::default();
+        run(&source, &other, &mut times);
+        let total: Duration = times
+            .load
+            .iter()
+            .chain(&times.swap)
+            .chain(&times.relayout)
+            .chain(&times.scroll)
+            .sum();
+        assert!(total < limit, "{name} took {total:?}");
+    }
+}
+
+/// The docs page with its own scripts (`HyperChad`'s runtime and the live page module).
+#[cfg(feature = "quickjs")]
+mod scripted {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use bmux_html::models::{PagePolicy, Viewport};
+    use bmux_html::{AssetRequest, Document, HtmlEngine};
+
+    use super::{
+        DOCS, INSTALL, Times, VIEWPORT, document_element, inner_html, median, swap, wheel,
+    };
+
+    fn assets(request: &AssetRequest) -> Option<Vec<u8>> {
+        let file: &[u8] = if request.url.contains("hyperchad") {
+            include_bytes!("fixtures/bmuxdev/hyperchad.min.js")
+        } else if request.url.ends_with("live-page.js") {
+            include_bytes!("fixtures/bmuxdev/live-page.js")
+        } else if request.url.ends_with("live-viewer.js") {
+            include_bytes!("fixtures/bmuxdev/live-viewer.js")
+        } else {
+            return None;
+        };
+        Some(file.to_vec())
+    }
+
+    fn load(source: &str) -> Document {
+        HtmlEngine::native()
+            .with_resolver(Arc::new(assets))
+            .load(source, Some("https://bmux.dev/docs"), PagePolicy::default())
+            .expect("load")
+    }
+
+    fn settle(document: &Document, clock: &mut u64) {
+        for _ in 0..50 {
+            *clock += 16;
+            let _ = document.tick(Duration::from_millis(*clock));
+            match document.next_wake() {
+                Ok(Some(wake)) if wake <= Duration::from_millis(*clock + 16) => {}
+                _ => break,
+            }
+        }
+    }
+
+    pub fn run(times: &mut Times) {
+        let mut clock = 0;
+        let start = Instant::now();
+        let document = load(DOCS);
+        let snapshot = document.layout(VIEWPORT);
+        settle(&document, &mut clock);
+        let _ = document.layout(VIEWPORT);
+        times.load.push(start.elapsed());
+        assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+        let root = document_element(&document);
+        for html in [inner_html(INSTALL), inner_html(DOCS)] {
+            let start = Instant::now();
+            swap(&document, root, &html);
+            let _ = document.layout(VIEWPORT);
+            settle(&document, &mut clock);
+            let _ = document.layout(VIEWPORT);
+            times.swap.push(start.elapsed());
+        }
+        let start = Instant::now();
+        let _ = document.layout(Viewport::new(90, 40));
+        times.relayout.push(start.elapsed());
+        let _ = document.layout(VIEWPORT);
+        for rows in [3, 3, -3, 3] {
+            let start = Instant::now();
+            wheel(&document, rows);
+            let _ = document.layout(VIEWPORT);
+            times.scroll.push(start.elapsed());
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_scripted_docs() {
+        run(&mut Times::default());
+        let mut times = Times::default();
+        for _ in 0..9 {
+            run(&mut times);
+        }
+        println!(
+            "{:<18} {:>10.2?} {:>10.2?} {:>10.2?} {:>10.2?}",
+            "docs+scripts",
+            median(&mut times.load),
+            median(&mut times.swap),
+            median(&mut times.relayout),
+            median(&mut times.scroll),
+        );
+    }
+}
