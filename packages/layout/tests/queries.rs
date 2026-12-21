@@ -254,3 +254,74 @@ fn rescrolling_moves_and_clips_without_layout() {
         moved.bounding_client_rect(nodes[3])
     );
 }
+
+/// The topmost fragment at a document point by scanning the whole paint order backwards.
+fn scanned_hit(tree: &bmux_layout::tree::FragmentTree, point: Point) -> Option<usize> {
+    tree.paint_order().iter().rev().copied().find(|&index| {
+        let f = &tree.fragments()[index];
+        index != 0
+            && f.visible
+            && !matches!(
+                f.fragment.kind,
+                bmux_layout::fragment::FragmentKind::Line { .. }
+            )
+            && tree
+                .clip_rect(index)
+                .is_none_or(|clip| clip.contains(point))
+            && tree.rect(index).contains(point)
+    })
+}
+
+#[test]
+fn indexed_hit_tests_match_a_full_scan_at_any_scroll() {
+    let mut rows = String::new();
+    for index in 0..40 {
+        rows.push_str(&format!(
+            "<p style=\"margin:0;height:12px\">row {index} <span style=\"position:relative;z-index:1\">over</span></p>"
+        ));
+    }
+    let markup_text = format!(
+        r#"<div style="height:90px;overflow:auto"><h3 style="position:sticky;top:0;height:10px;margin:0;background:red">sticky</h3>{rows}<div style="height:40px;overflow:auto">{rows}</div></div><div style="position:fixed;top:5px;left:50px;width:40px;height:30px;z-index:2">fixed</div><div style="position:absolute;top:20px;left:10px;width:60px;height:20px;z-index:-1">under</div>{rows}"#
+    );
+    let (source, nodes) = markup::parse(&markup_text);
+    let mut layout = LayoutTree::new(&source);
+    let viewport = Size::new(
+        AvailableSpace::Definite(200.0),
+        AvailableSpace::Definite(100.0),
+    );
+    let mut tree = layout.layout(viewport, &MonospaceMeasurer::ahem());
+    let scrollers: Vec<_> = tree
+        .scroll_containers()
+        .iter()
+        .filter_map(|&index| tree.fragments()[index].node())
+        .collect();
+    assert_eq!(scrollers.len(), 2, "{nodes:?}");
+    for (outer, inner, viewport_y) in [
+        (0.0, 0.0, 0.0),
+        (37.0, 0.0, 0.0),
+        (120.0, 15.0, 0.0),
+        (400.0, 200.0, 30.0),
+    ] {
+        let mut scroll = ScrollState::default();
+        scroll
+            .containers
+            .insert(scrollers[0], Point::new(0.0, outer));
+        scroll
+            .containers
+            .insert(scrollers[1], Point::new(0.0, inner));
+        scroll.viewport = Point::new(0.0, viewport_y);
+        tree.set_scroll(&scroll);
+        for y in (0..300).step_by(3) {
+            for x in (0..200).step_by(7) {
+                #[allow(clippy::cast_precision_loss)]
+                let point = Point::new(x as f32 + 0.5, y as f32 + 0.5);
+                let document = Point::new(point.x, point.y + viewport_y);
+                assert_eq!(
+                    tree.hit_test(point).map(|hit| hit.fragment),
+                    scanned_hit(&tree, document),
+                    "at {point:?} with {scroll:?}"
+                );
+            }
+        }
+    }
+}

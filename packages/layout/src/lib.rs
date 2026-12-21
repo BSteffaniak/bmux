@@ -25,6 +25,7 @@ pub mod boxtree;
 mod engine;
 pub mod fragment;
 pub mod geom;
+pub mod index;
 pub mod input;
 pub mod markup;
 pub mod simple;

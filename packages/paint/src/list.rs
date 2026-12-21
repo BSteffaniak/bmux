@@ -15,7 +15,7 @@ use bmux_html_models::{
 };
 use bmux_layout::geom::Rect;
 
-pub use crate::index::RowIndex;
+pub use bmux_layout::index::RowIndex;
 
 /// A document's display list.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -35,6 +35,9 @@ pub struct DisplayList {
     pub meta: Vec<u32>,
     /// Table cells that draw grid lines, by table, in paint order.
     pub grids: BTreeMap<NodeId, Vec<u32>>,
+    /// A dense number for every node that may get an anchor or a focus target (anchors,
+    /// focusable elements, links), so projections mark them without a set lookup.
+    pub slots: BTreeMap<NodeId, u32>,
 }
 
 /// One layer's items.

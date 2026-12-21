@@ -332,6 +332,36 @@ fn bench_scroll() {
     }
 }
 
+/// A small DOM change and the layout that shows it, alone and many times: a paragraph
+/// appended to the content column of the docs page and of the synthetic docs page.
+///
+/// ```sh
+/// cargo test --release -p bmux_html --features native --test bench_pages -- --ignored --nocapture bench_insert
+/// ```
+#[test]
+#[ignore = "benchmark"]
+fn bench_insert() {
+    for (name, source) in [
+        ("docs", DOCS.to_string()),
+        ("synthetic-docs", synthetic_docs(1500)),
+    ] {
+        let document = load(&source);
+        let _ = document.layout(VIEWPORT);
+        let Some(content) = by_id(&document, "docs-body") else {
+            continue;
+        };
+        let mut times = Vec::new();
+        for _ in 0..40 {
+            let start = Instant::now();
+            insert_paragraph(&document, content);
+            let snapshot = document.layout(VIEWPORT);
+            times.push(start.elapsed());
+            assert!(snapshot.error.is_none());
+        }
+        println!("{name:<18} insert median {:>10.2?}", median(&mut times));
+    }
+}
+
 /// Every workload once, in any build: bounds far above release times that still catch
 /// accidental quadratic or exponential paths in debug builds.
 #[test]

@@ -1,4 +1,4 @@
-//! A spatial index of a layer's items by the rows they span.
+//! A spatial index of a layer's items (display items, fragments) by the rows they span.
 //!
 //! Items are bucketed into fixed bands of layer px. Items spanning many bands (page-tall
 //! wrappers) are kept aside and checked on every query, so no item is stored more than a few

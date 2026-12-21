@@ -19,6 +19,7 @@ use crate::Viewport;
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::fragment::{Fragment, FragmentKind};
 use crate::geom::{Point, Rect, Sides, Size};
+use crate::index::RowIndex;
 use crate::input::NodeKey;
 use crate::style::StyleExt;
 
@@ -228,6 +229,10 @@ pub struct FragmentTree {
     clip_rects: Vec<Rect>,
     /// The scroll containers' first fragments.
     scrollers: Vec<usize>,
+    /// Each layer's hit-testable fragments by row.
+    hit_index: Vec<RowIndex>,
+    /// Each fragment's position in paint order.
+    paint_rank: Vec<u32>,
 }
 
 /// Style data the queries and paint order need, captured per fragment.
@@ -503,12 +508,15 @@ impl FragmentTree {
             offsets: Vec::new(),
             clip_rects: Vec::new(),
             scrollers: Vec::new(),
+            hit_index: Vec::new(),
+            paint_rank: Vec::new(),
         };
         tree.scrollers = tree.find_scroll_containers();
         tree.root_context = tree.build_stacking(0, 0);
         let mut order = Vec::with_capacity(tree.fragments.len());
         tree.paint_context(&tree.root_context, &mut order);
         tree.paint_order = order;
+        tree.index_hits();
         tree.place(scroll);
         tree
     }
@@ -1080,28 +1088,47 @@ impl FragmentTree {
         self.paint_context(&context, out);
     }
 
-    /// The topmost fragment at a point in viewport coordinates.
+    /// The topmost fragment at a point in viewport coordinates, found through each layer's
+    /// row index (the layers' offsets applied at query time), so a hit test costs what lies
+    /// under the point.
     #[must_use]
     pub fn hit_test(&self, point: Point) -> Option<Hit> {
         let doc_point = Point::new(
             point.x + self.scroll.viewport.x,
             point.y + self.scroll.viewport.y,
         );
-        for &index in self.paint_order.iter().rev() {
+        // Each layer's index holds the fragments that may be hit (visible, not lines, not the
+        // document); the hit is the one painted last among those under the point.
+        let mut best: Option<(u32, usize)> = None;
+        let mut candidates = Vec::new();
+        for (layer, index) in self.hit_index.iter().enumerate() {
+            let y = doc_point.y
+                - self
+                    .offsets
+                    .get(layer)
+                    .copied()
+                    .unwrap_or_default()
+                    .total()
+                    .y;
+            candidates.clear();
+            index.query(y, y, &mut candidates);
+            for &candidate in &candidates {
+                let candidate = candidate as usize;
+                let rank = self.paint_rank[candidate];
+                if best.is_some_and(|(top, _)| top >= rank)
+                    || self
+                        .clip_rect(candidate)
+                        .is_some_and(|c| !c.contains(doc_point))
+                    || !self.rect(candidate).contains(doc_point)
+                {
+                    continue;
+                }
+                best = Some((rank, candidate));
+            }
+        }
+        best.map(|(_, index)| {
             let f = &self.fragments[index];
-            if index == 0 || !f.visible || matches!(f.fragment.kind, FragmentKind::Line { .. }) {
-                continue;
-            }
-            if self
-                .clip_rect(index)
-                .is_some_and(|c| !c.contains(doc_point))
-            {
-                continue;
-            }
             let rect = self.rect(index);
-            if !rect.contains(doc_point) {
-                continue;
-            }
             let local = doc_point - rect.origin();
             let mut node = f.fragment.node;
             let text_offset = match &f.fragment.kind {
@@ -1134,13 +1161,36 @@ impl FragmentTree {
                     ancestor = self.fragments[a].parent;
                 }
             }
-            return Some(Hit {
+            Hit {
                 fragment: index,
                 node,
                 local,
                 text_offset,
-            });
+            }
+        })
+    }
+
+    /// Each layer's hit-testable fragments by the rows of layer px they span, and every
+    /// fragment's position in paint order (`u32::MAX` when it is not painted).
+    fn index_hits(&mut self) {
+        let mut rank = vec![u32::MAX; self.fragments.len()];
+        for (position, &index) in self.paint_order.iter().enumerate() {
+            rank[index] = index_u32(position);
         }
-        None
+        let mut extents: Vec<Vec<(u32, f32, f32)>> = vec![Vec::new(); self.layers.len()];
+        for (index, f) in self.fragments.iter().enumerate() {
+            if index == 0
+                || rank[index] == u32::MAX
+                || !f.visible
+                || matches!(f.fragment.kind, FragmentKind::Line { .. })
+            {
+                continue;
+            }
+            if let Some(layer) = extents.get_mut(f.layer as usize) {
+                layer.push((index_u32(index), f.local.y, f.local.bottom()));
+            }
+        }
+        self.hit_index = extents.iter().map(|items| RowIndex::new(items)).collect();
+        self.paint_rank = rank;
     }
 }

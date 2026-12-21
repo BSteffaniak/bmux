@@ -214,6 +214,30 @@ pub struct CellPainter {
     live: usize,
 }
 
+/// Marked nodes: by slot, with a set for nodes without one.
+#[derive(Debug, Clone, Default)]
+struct Marks {
+    slots: Vec<bool>,
+    others: BTreeSet<NodeId>,
+}
+
+impl Marks {
+    fn new(slots: usize) -> Self {
+        Self {
+            slots: vec![false; slots],
+            others: BTreeSet::new(),
+        }
+    }
+
+    /// Mark a node; whether it was not marked yet.
+    fn insert(&mut self, slot: u32, node: NodeId) -> bool {
+        match self.slots.get_mut(slot as usize) {
+            Some(marked) => !std::mem::replace(marked, true),
+            None => self.others.insert(node),
+        }
+    }
+}
+
 /// Cached items kept regardless of use.
 const KEEP: usize = 8192;
 
@@ -258,7 +282,6 @@ impl CellPainter {
         let generation = self.generation;
         let mut projector = Projector::new(list, tree, cell);
         let selection = projector.selection();
-        let mut scratch = Vec::new();
         for &index in &selection {
             let Some(item) = list.items.get(index as usize) else {
                 continue;
@@ -269,14 +292,8 @@ impl CellPainter {
             match slot {
                 Some(entry) if entry.movable && movable && entry.residual == placement.residual => {
                     entry.used = generation;
-                    let (dc, dr) = (placement.col - entry.col, placement.row - entry.row);
-                    if (dc, dr) == (0, 0) {
-                        projector.apply_all(&entry.ops, item.clip());
-                    } else {
-                        scratch.clear();
-                        scratch.extend(entry.ops.iter().map(|op| op.shifted(dc, dr)));
-                        projector.apply_all(&scratch, item.clip());
-                    }
+                    let by = (placement.col - entry.col, placement.row - entry.row);
+                    projector.apply_shifted(&entry.ops, item.clip(), by);
                 }
                 _ => {
                     let mut ops = Vec::new();
@@ -329,11 +346,12 @@ enum Op {
     /// A fragment target (the first one per node counts).
     Anchor {
         node: NodeId,
+        slot: u32,
         name: String,
         rect: CellRect,
     },
-    /// An element's focus target.
-    Focus(Focusable),
+    /// An element's focus target, with its node's slot.
+    Focus(Focusable, u32),
     /// A table whose frame joins its cell grid.
     Table {
         node: NodeId,
@@ -353,6 +371,8 @@ enum Op {
     /// Painted link geometry, and for text a focus target for the link.
     LinkRect {
         link: u32,
+        /// The link node's slot.
+        slot: u32,
         rect: CellRect,
         focus: bool,
     },
@@ -384,31 +404,6 @@ fn shift_rect(rect: CellRect, dc: i32, dr: i32) -> CellRect {
 
 fn shift_point(point: CellPoint, dc: i32, dr: i32) -> CellPoint {
     CellPoint::new(shift(point.col, dc), shift(point.row, dr))
-}
-
-impl Op {
-    /// The op moved by `dc` columns and `dr` rows.
-    fn shifted(&self, dc: i32, dr: i32) -> Self {
-        let mut op = self.clone();
-        match &mut op {
-            Self::NodeRect(rect)
-            | Self::Anchor { rect, .. }
-            | Self::Table { rect, .. }
-            | Self::Box { rect, .. }
-            | Self::LinkRect { rect, .. } => *rect = shift_rect(*rect, dc, dr),
-            Self::Focus(focus) => focus.rect = shift_rect(focus.rect, dc, dr),
-            Self::Gridded(_) => {}
-            Self::Rule(rule) => rule.start = shift_point(rule.start, dc, dr),
-            Self::Run { run, ellipsis, .. } => {
-                run.origin = shift_point(run.origin, dc, dr);
-                if let Some((_, padding)) = ellipsis {
-                    *padding = shift_rect(*padding, dc, dr);
-                }
-            }
-            Self::Island { island, .. } => island.rect = shift_rect(island.rect, dc, dr),
-        }
-        op
-    }
 }
 
 /// A cell's border edges as rules (clipless), and whether it has any: the cell grid joins
@@ -479,9 +474,10 @@ struct Projector<'a> {
     snapshot: LayoutSnapshot,
     /// Whether painted items their clips hide entirely are left out.
     cull: bool,
-    anchored: BTreeSet<NodeId>,
-    /// Nodes with a focus target.
-    focus_nodes: BTreeSet<NodeId>,
+    /// Nodes with an anchor, by slot (see [`DisplayList::slots`]).
+    anchored: Marks,
+    /// Nodes with a focus target, by slot.
+    focus_nodes: Marks,
     /// Tables whose cells drew grid lines.
     gridded: BTreeSet<NodeId>,
     /// Tables in paint order with their border rect, clip and borders.
@@ -506,8 +502,8 @@ impl<'a> Projector<'a> {
             cell,
             snapshot: LayoutSnapshot::default(),
             cull: true,
-            anchored: BTreeSet::new(),
-            focus_nodes: BTreeSet::new(),
+            anchored: Marks::new(list.slots.len()),
+            focus_nodes: Marks::new(list.slots.len()),
             gridded: BTreeSet::new(),
             tables: Vec::new(),
             ellipsized: BTreeMap::new(),
@@ -595,57 +591,85 @@ impl<'a> Projector<'a> {
 
     /// Apply an item's projection with the item's clip.
     fn apply_all(&mut self, ops: &[Op], clip: Option<u32>) {
+        self.apply_shifted(ops, clip, (0, 0));
+    }
+
+    /// Apply an item's projection moved by `(columns, rows)`, with the item's clip.
+    fn apply_shifted(&mut self, ops: &[Op], clip: Option<u32>, (dc, dr): (i32, i32)) {
         let clip = self.clip(clip);
         for op in ops {
-            self.apply(op, clip);
+            self.apply(op, clip, dc, dr);
         }
     }
 
-    fn apply(&mut self, op: &Op, clip: Option<CellRect>) {
+    #[allow(clippy::too_many_lines)]
+    // One match over the op kinds, each moved and clipped the same way.
+    fn apply(&mut self, op: &Op, clip: Option<CellRect>, dc: i32, dr: i32) {
+        let moved = |rect: CellRect| shift_rect(rect, dc, dr);
         match op {
             Op::NodeRect(_) => {}
-            Op::Anchor { node, name, rect } => {
-                if self.anchored.insert(*node) {
+            Op::Anchor {
+                node,
+                slot,
+                name,
+                rect,
+            } => {
+                if self.anchored.insert(*slot, *node) {
                     self.snapshot.anchors.push(Anchor {
                         name: name.clone(),
                         node: *node,
-                        rect: *rect,
+                        rect: moved(*rect),
                     });
                 }
             }
-            Op::Focus(focus) => {
-                self.focus_nodes.insert(focus.node);
-                self.snapshot.focusables.push(focus.clone());
+            Op::Focus(focus, slot) => {
+                self.focus_nodes.insert(*slot, focus.node);
+                let mut focus = focus.clone();
+                focus.rect = moved(focus.rect);
+                self.snapshot.focusables.push(focus);
             }
             Op::Table {
                 node,
                 rect,
                 borders,
-            } => self.tables.push((*node, *rect, clip, *borders)),
+            } => self.tables.push((*node, moved(*rect), clip, *borders)),
             Op::Gridded(table) => {
                 self.gridded.insert(*table);
             }
             Op::Box { node, rect, style } => {
+                let rect = moved(*rect);
                 if !self.hides(rect.rows(), clip) {
                     self.snapshot.boxes.push(LayoutBox {
                         node: *node,
-                        rect: *rect,
+                        rect,
                         style: *style,
                         clip,
                     });
                 }
             }
-            Op::Rule(rule) => self.push_rule(rule, clip),
-            Op::LinkRect { link, rect, focus } => {
+            Op::Rule(rule) => {
+                let rule = Rule {
+                    start: shift_point(rule.start, dc, dr),
+                    ..*rule
+                };
+                self.push_rule(&rule, clip);
+            }
+            Op::LinkRect {
+                link,
+                slot,
+                rect,
+                focus,
+            } => {
+                let rect = moved(*rect);
                 if let Some(link) = self.link(Some(*link))
                     && let Some(region) = self.snapshot.links.get_mut(link as usize)
                 {
-                    push_clipped(&mut region.rects, *rect, clip);
+                    push_clipped(&mut region.rects, rect, clip);
                     let node = region.node;
-                    if *focus && self.focus_nodes.insert(node) {
+                    if *focus && self.focus_nodes.insert(*slot, node) {
                         self.snapshot.focusables.push(Focusable {
                             node,
-                            rect: *rect,
+                            rect,
                             role: FocusRole::Link,
                             tab_index: 0,
                         });
@@ -657,17 +681,19 @@ impl<'a> Projector<'a> {
                 link,
                 ellipsis,
             } => {
-                let row = run.origin.row;
-                if self.hides(row..row + 1, clip) {
+                let origin = shift_point(run.origin, dc, dr);
+                if self.hides(origin.row..origin.row + 1, clip) {
                     return;
                 }
                 let mut run = run.clone();
+                run.origin = origin;
                 run.link = self.link(*link);
                 run.clip = clip;
                 let index = self.snapshot.runs.len();
                 self.snapshot.runs.push(run);
                 if let Some((context, padding)) = ellipsis {
-                    let clip = clip.map_or(*padding, |clip| clip.intersection(padding));
+                    let padding = moved(*padding);
+                    let clip = clip.map_or(padding, |clip| clip.intersection(&padding));
                     self.ellipsized
                         .entry(*context)
                         .or_insert_with(|| (clip, Vec::new()))
@@ -677,8 +703,10 @@ impl<'a> Projector<'a> {
             }
             Op::Island { island, link } => {
                 let link = self.link(*link);
-                if !self.hides(island.rect.rows(), clip) {
+                let rect = moved(island.rect);
+                if !self.hides(rect.rows(), clip) {
                     let mut island = island.clone();
+                    island.rect = rect;
                     island.link = link;
                     island.clip = clip;
                     self.snapshot.islands.push(island);
@@ -692,6 +720,19 @@ impl<'a> Projector<'a> {
         if !self.hides(rule_rows(&rule), clip) {
             self.snapshot.rules.push(rule);
         }
+    }
+
+    /// A node's slot ([`DisplayList::slots`]).
+    fn slot(&self, node: NodeId) -> u32 {
+        self.list.slots.get(&node).copied().unwrap_or(u32::MAX)
+    }
+
+    /// A list link's node's slot.
+    fn link_slot(&self, link: u32) -> u32 {
+        self.list
+            .links
+            .get(link as usize)
+            .map_or(u32::MAX, |link| self.slot(link.node))
     }
 
     fn placement(&self, layer: u32) -> Placement {
@@ -781,17 +822,21 @@ impl<'a> Projector<'a> {
             if let Some(name) = &item.anchor {
                 ops.push(Op::Anchor {
                     node,
+                    slot: self.slot(node),
                     name: name.clone(),
                     rect,
                 });
             }
             if let Some((role, tab_index)) = item.focus {
-                ops.push(Op::Focus(Focusable {
-                    node,
-                    rect,
-                    role,
-                    tab_index,
-                }));
+                ops.push(Op::Focus(
+                    Focusable {
+                        node,
+                        rect,
+                        role,
+                        tab_index,
+                    },
+                    self.slot(node),
+                ));
             }
         }
         let computed = item.style;
@@ -827,21 +872,7 @@ impl<'a> Projector<'a> {
         if hidden || (computed.background.is_none() && !computed.borders.any_visible()) {
             return;
         }
-        let mut computed = computed;
-        // Only edges that occupy layout space are drawn.
-        let [top, right, bottom, left] = item.border_widths;
-        if top <= 0.0 {
-            computed.borders.top = BorderEdge::default();
-        }
-        if right <= 0.0 {
-            computed.borders.right = BorderEdge::default();
-        }
-        if bottom <= 0.0 {
-            computed.borders.bottom = BorderEdge::default();
-        }
-        if left <= 0.0 {
-            computed.borders.left = BorderEdge::default();
-        }
+        let computed = drawn_edges(computed, item.border_widths);
         let bar = item
             .bar
             .and_then(|heavy| bar_line(rect, &computed, heavy))
@@ -1033,6 +1064,7 @@ impl<'a> Projector<'a> {
             if let Some(link) = link {
                 ops.push(Op::LinkRect {
                     link,
+                    slot: self.link_slot(link),
                     rect,
                     focus: true,
                 });
@@ -1040,6 +1072,7 @@ impl<'a> Projector<'a> {
             for (node, name) in &item.anchors {
                 ops.push(Op::Anchor {
                     node: *node,
+                    slot: self.slot(*node),
                     name: name.clone(),
                     rect,
                 });
@@ -1112,6 +1145,7 @@ impl<'a> Projector<'a> {
         if let Some(link) = item.link {
             ops.push(Op::LinkRect {
                 link,
+                slot: self.link_slot(link),
                 rect,
                 focus: false,
             });
@@ -1195,6 +1229,22 @@ pub fn slider(fraction: f64, width: u32) -> String {
             std::cmp::Ordering::Greater => '─',
         })
         .collect()
+}
+
+/// `style` with only the border edges that occupy layout space.
+fn drawn_edges(mut style: ComputedStyle, widths: [f32; 4]) -> ComputedStyle {
+    let [top, right, bottom, left] = widths;
+    for (edge, width) in [
+        (&mut style.borders.top, top),
+        (&mut style.borders.right, right),
+        (&mut style.borders.bottom, bottom),
+        (&mut style.borders.left, left),
+    ] {
+        if width <= 0.0 {
+            *edge = BorderEdge::default();
+        }
+    }
+    style
 }
 
 /// A bar (a thin filled box given one row) as a line across its row.

@@ -78,6 +78,9 @@ is written for this engine (no Taffy dependency).
    Fragments sit in their layer's coordinates and queries apply the layers' offsets, so
    `FragmentTree::set_scroll` moves a layout to other scroll offsets in time linear in the
    number of layers and clips, without flattening or laying anything out.
+   `hit_test` reads each layer's `index::RowIndex` of fragments (fixed bands of layer px),
+   applying the layers' offsets at query time, so a hit test costs what lies under the
+   point.
 5. **Cell snapping** (`snap`): every edge maps through one monotonic rounding, so containment
    and ordering are preserved; text fragments get a paint row. Default cell 8x16 px.
 

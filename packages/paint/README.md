@@ -23,7 +23,7 @@ clip and group opacity:
 Items sit in the coordinates of their fragment tree layer (the document, a scroll
 container's content, a fixed or sticky box), with their clip as a node of the tree's clip
 chains, so one list stays valid at every scroll offset: scrolling moves layers, it does not
-rebuild the list. Each layer keeps a `RowIndex` of its items by the rows of layer px they
+rebuild the list. Each layer keeps a `RowIndex` (`bmux_layout::index`, re-exported) of its items by the rows of layer px they
 span (fixed 256 px bands, with page-tall items kept aside), so painting a scrolled layer
 reads only what its clip may show. The list also records the items that add snapshot
 metadata wherever they are (focus targets, anchors, links) and the table cells that draw

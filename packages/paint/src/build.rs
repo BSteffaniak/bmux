@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use bmux_css::properties::ComputedValues;
 use bmux_css::properties::keywords::Visibility as CssVisibility;
 use bmux_css::properties::values::{Display, DisplayInside, DisplayInternal, TextDecorationLine};
-use bmux_html_models::{LineStyle, Rgba, TextStyle};
+use bmux_html_models::{LineStyle, NodeId, Rgba, TextStyle};
 use bmux_layout::fragment::FragmentKind;
 use bmux_layout::input::NodeKey;
 use bmux_layout::tree::{FlatFragment, FragmentTree};
@@ -69,6 +69,25 @@ fn index(list: &mut DisplayList, tree: &FragmentTree) {
         if meta {
             list.meta.push(at);
         }
+        let mut slot = |node: NodeId| {
+            let next = u32::try_from(list.slots.len()).unwrap_or(u32::MAX);
+            list.slots.entry(node).or_insert(next);
+        };
+        match item {
+            DisplayItem::Box(item) if item.anchor.is_some() || item.focus.is_some() => {
+                slot(item.node);
+            }
+            DisplayItem::Text(item) => {
+                for (node, _) in &item.anchors {
+                    slot(*node);
+                }
+            }
+            _ => {}
+        }
+    }
+    for link in &list.links {
+        let next = u32::try_from(list.slots.len()).unwrap_or(u32::MAX);
+        list.slots.entry(link.node).or_insert(next);
     }
     list.index_layers(tree.layers().len(), |item| match item {
         DisplayItem::Box(BoxItem { rect, .. })

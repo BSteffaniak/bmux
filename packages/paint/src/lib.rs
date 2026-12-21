@@ -18,7 +18,6 @@
 
 mod build;
 pub mod cells;
-mod index;
 mod list;
 #[cfg(feature = "raster")]
 pub mod raster;
