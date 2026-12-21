@@ -107,6 +107,9 @@ pub(crate) struct GlobalLex {
     pub mutable: bool,
 }
 
+/// Entries in [`Runtime::lookup_cache`] (a power of two).
+pub(crate) const LOOKUP_CACHE_SIZE: usize = 1 << 11;
+
 /// Global lexical bindings by name, each at a stable index (bindings are never removed), so
 /// inline caches can refer to them by index.
 #[derive(Debug, Default)]
@@ -287,6 +290,10 @@ pub struct Runtime {
     pub(crate) max_heap: Option<usize>,
     pub(crate) max_call_depth: usize,
     pub(crate) template_cache: BTreeMap<(usize, u32), Gc>,
+    /// A direct-mapped cache of named-property lookups by (receiver shape, name), shared by
+    /// all get sites: a site whose own inline cache holds another shape (a polymorphic site)
+    /// finds the lookup here instead of walking shapes and prototypes again.
+    pub(crate) lookup_cache: Box<[(u32, u32, crate::bytecode::IcEntry)]>,
     pub(crate) persistent: BTreeMap<u64, Value>,
     pub(crate) next_persistent: u64,
     pub(crate) pending_exception: Option<Value>,
@@ -341,6 +348,8 @@ impl Runtime {
             max_heap: options.max_heap_bytes,
             max_call_depth: options.max_call_depth,
             template_cache: BTreeMap::new(),
+            lookup_cache: vec![(0, 0, crate::bytecode::IcEntry::default()); LOOKUP_CACHE_SIZE]
+                .into_boxed_slice(),
             persistent: BTreeMap::new(),
             next_persistent: 0,
             pending_exception: None,

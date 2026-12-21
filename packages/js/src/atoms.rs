@@ -148,9 +148,59 @@ pub struct Atoms {
     /// String atoms first interned from runtime strings (computed keys, JSON keys) and never
     /// used by compiled code or the host: collected when no live object has them as a key.
     collectable: Vec<bool>,
-    map: BTreeMap<Box<[u16]>, Atom>,
+    /// Interned strings by content. A hash map, not a `BTreeMap`: every computed property
+    /// key and parsed JSON key is looked up here, and ordered lookups cost one full string
+    /// comparison per tree level (a tenth of some page profiles).
+    map: std::collections::HashMap<Box<[u16]>, Atom, UnitsHashBuilder>,
     registry: BTreeMap<Box<[u16]>, Atom>,
 }
+
+/// A fast, deterministic hasher for UTF-16 keys (FNV-1a over the code units, then a final
+/// mix): atom keys are short and not attacker-chosen in a way that matters for a per-page table.
+#[derive(Clone, Copy, Default)]
+pub struct UnitsHasher(u64);
+
+impl std::hash::Hasher for UnitsHasher {
+    fn finish(&self) -> u64 {
+        let mut h = self.0;
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^ (h >> 33)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        for &b in bytes {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = h;
+    }
+
+    fn write_u16(&mut self, n: u16) {
+        let h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        self.0 = (h ^ u64::from(n)).wrapping_mul(0x0100_0000_01b3);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        let h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        self.0 = (h ^ n as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+}
+
+/// Builds [`UnitsHasher`]s.
+pub type UnitsHashBuilder = std::hash::BuildHasherDefault<UnitsHasher>;
 
 impl Default for Atoms {
     fn default() -> Self {
@@ -188,7 +238,7 @@ impl Atoms {
         let mut a = Self {
             entries: Vec::new(),
             collectable: Vec::new(),
-            map: BTreeMap::new(),
+            map: std::collections::HashMap::default(),
             registry: BTreeMap::new(),
         };
         for s in PREINTERNED {

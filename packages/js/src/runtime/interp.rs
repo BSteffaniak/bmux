@@ -1747,48 +1747,20 @@ impl Runtime {
         code: &FunctionCode,
     ) -> JsResult<Value> {
         if let Value::Object(g) = obj {
-            let o = self.heap.obj(*g);
-            if let Some(shape) = o.shape() {
+            if let Some(shape) = self.heap.obj(*g).shape() {
                 let e = code.ics[ic as usize].get();
-                if e.shape == shape + 1 {
-                    match e.kind {
-                        IcKind::Own => {
-                            if let Some(Slot::Data(v)) = o.slot_at(e.slot) {
-                                return Ok(v.get());
-                            }
-                        }
-                        IcKind::Proto | IcKind::Absent
-                            if e.epoch == self.shapes.epoch() && proto_key(o.proto) == e.proto =>
-                        {
-                            if e.kind == IcKind::Absent {
-                                return Ok(Value::Undefined);
-                            }
-                            let h = self.heap.obj(Gc::new(e.holder - 1));
-                            if let Some(Slot::Data(v)) =
-                                h.slot_at(e.slot).or_else(|| h.dict_slot_at(e.slot, name))
-                            {
-                                return Ok(v.get());
-                            }
-                        }
-                        IcKind::Getter
-                            if e.holder == 0
-                                || (e.epoch == self.shapes.epoch()
-                                    && proto_key(o.proto) == e.proto) =>
-                        {
-                            let h = if e.holder == 0 {
-                                o
-                            } else {
-                                self.heap.obj(Gc::new(e.holder - 1))
-                            };
-                            if let Some(Slot::Accessor { get: Some(f), .. }) =
-                                h.slot_at(e.slot).or_else(|| h.dict_slot_at(e.slot, name))
-                            {
-                                let f = *f;
-                                return self.call(&Value::Object(f), obj, &[]);
-                            }
-                        }
-                        _ => {}
-                    }
+                if e.shape == shape + 1
+                    && let Some(r) = self.ic_get_hit(*g, obj, e, name)
+                {
+                    return r;
+                }
+                let (s, a, m) = self.lookup_cache[lookup_index(shape, name)];
+                if s == shape + 1
+                    && a == name.0
+                    && let Some(r) = self.ic_get_hit(*g, obj, m, name)
+                {
+                    code.ics[ic as usize].set(m);
+                    return r;
                 }
             }
             return self.get_prop_miss(*g, obj, name, ic, code);
@@ -1800,6 +1772,54 @@ impl Runtime {
             return Ok(Value::Number(s.len() as f64));
         }
         self.get_v(obj, PropertyKey::Atom(name))
+    }
+
+    /// A named get through inline cache entry `e`, already known to name the receiver's
+    /// shape; `None` when the entry no longer applies.
+    #[inline]
+    fn ic_get_hit(
+        &mut self,
+        g: Gc,
+        obj: &Value,
+        entry: IcEntry,
+        name: Atom,
+    ) -> Option<JsResult<Value>> {
+        let recv = self.heap.obj(g);
+        let protos_ok =
+            || entry.epoch == self.shapes.epoch() && proto_key(recv.proto) == entry.proto;
+        match entry.kind {
+            IcKind::Own => {
+                if let Some(Slot::Data(v)) = recv.slot_at(entry.slot) {
+                    return Some(Ok(v.get()));
+                }
+            }
+            IcKind::Absent if protos_ok() => return Some(Ok(Value::Undefined)),
+            IcKind::Proto if protos_ok() => {
+                let holder = self.heap.obj(Gc::new(entry.holder - 1));
+                if let Some(Slot::Data(v)) = holder
+                    .slot_at(entry.slot)
+                    .or_else(|| holder.dict_slot_at(entry.slot, name))
+                {
+                    return Some(Ok(v.get()));
+                }
+            }
+            IcKind::Getter if entry.holder == 0 || protos_ok() => {
+                let holder = if entry.holder == 0 {
+                    recv
+                } else {
+                    self.heap.obj(Gc::new(entry.holder - 1))
+                };
+                if let Some(Slot::Accessor { get: Some(f), .. }) = holder
+                    .slot_at(entry.slot)
+                    .or_else(|| holder.dict_slot_at(entry.slot, name))
+                {
+                    let f = *f;
+                    return Some(self.call(&Value::Object(f), obj, &[]));
+                }
+            }
+            _ => {}
+        }
+        None
     }
 
     /// The inline cache miss path of a named get: looks the property up and records the
@@ -1847,11 +1867,15 @@ impl Runtime {
                             } else {
                                 IcKind::Proto
                             };
-                            code.ics[ic as usize].set(entry(kind));
+                            let e = entry(kind);
+                            code.ics[ic as usize].set(e);
+                            self.lookup_cache[lookup_index(shape, name)] = (shape + 1, name.0, e);
                             Ok(v.into_value())
                         }
                         Slot::Accessor { get: Some(f), .. } => {
-                            code.ics[ic as usize].set(entry(IcKind::Getter));
+                            let e = entry(IcKind::Getter);
+                            code.ics[ic as usize].set(e);
+                            self.lookup_cache[lookup_index(shape, name)] = (shape + 1, name.0, e);
                             self.call(&Value::Object(f), obj, &[])
                         }
                         Slot::Accessor { get: None, .. } => Ok(Value::Undefined),
@@ -3729,6 +3753,13 @@ const fn ic_kind_ok(kind: &ObjectKind) -> bool {
             | ObjectKind::Namespace(_)
             | ObjectKind::TypedArray(_)
     )
+}
+
+/// The [`Runtime::lookup_cache`] slot of a (shape, name) pair.
+#[inline]
+const fn lookup_index(shape: u32, name: Atom) -> usize {
+    (shape.wrapping_mul(0x9E37_79B9) ^ name.0.wrapping_mul(0x85EB_CA6B)) as usize >> 4
+        & (super::LOOKUP_CACHE_SIZE - 1)
 }
 
 /// A prototype as stored in inline cache entries: its cell index + 1, or 0 for none.
