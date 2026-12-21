@@ -343,7 +343,7 @@ impl Heap {
                         }
                     }
                 }
-                for (_, p) in &o.private {
+                for (_, p) in o.private.iter() {
                     match p {
                         PrivateElement::Field(v) => Self::push_value(refs, v),
                         PrivateElement::Method(m) => refs.push(*m),

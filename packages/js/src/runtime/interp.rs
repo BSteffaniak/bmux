@@ -2545,7 +2545,7 @@ impl Runtime {
         if self.heap.obj(*g).private_index(*a).is_some() {
             return self.type_error("cannot initialize private member twice on the same object");
         }
-        self.heap.obj_mut(*g).private.push((*a, e));
+        self.heap.obj_mut(*g).private.vec_mut().push((*a, e));
         Ok(())
     }
 
@@ -2567,7 +2567,7 @@ impl Runtime {
         let name = format!("{prefix}{d}");
         self.define_value(*fg, names::NAME.into(), Value::str(&name), CONFIGURABLE);
         let list: &mut Vec<(Atom, PrivateElement)> = if is_static {
-            &mut self.heap.obj_mut(*cg).private
+            self.heap.obj_mut(*cg).private.vec_mut()
         } else {
             match &mut self.heap.obj_mut(*cg).kind {
                 ObjectKind::Function(cl) => &mut cl.private_methods,

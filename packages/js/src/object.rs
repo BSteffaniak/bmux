@@ -703,7 +703,33 @@ pub struct Object {
     /// Exotic behavior and internal slots.
     pub kind: ObjectKind,
     /// Private elements (class private fields, methods, accessors).
-    pub private: Vec<(Atom, PrivateElement)>,
+    pub private: PrivateElements,
+}
+
+/// An object's private elements, allocated only for objects that have some (most never do).
+#[derive(Debug, Clone, Default)]
+#[allow(clippy::box_collection)] // One pointer in every object instead of a 24-byte Vec.
+pub struct PrivateElements(Option<Box<Vec<(Atom, PrivateElement)>>>);
+
+impl PrivateElements {
+    /// The elements as a growable list (allocated on first use).
+    pub fn vec_mut(&mut self) -> &mut Vec<(Atom, PrivateElement)> {
+        self.0.get_or_insert_with(Box::default)
+    }
+}
+
+impl std::ops::Deref for PrivateElements {
+    type Target = [(Atom, PrivateElement)];
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
+impl std::ops::DerefMut for PrivateElements {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.vec_mut()
+    }
 }
 
 /// A property found on an object.
@@ -729,7 +755,7 @@ impl Object {
             },
             elements: Elements::Dense(Vec::new()),
             kind,
-            private: Vec::new(),
+            private: PrivateElements(None),
         }
     }
 
