@@ -37,12 +37,59 @@ struct Shape {
     attrs: Attrs,
     /// Number of properties including this one (slot index = count - 1).
     count: u32,
-    transitions: BTreeMap<(Atom, Attrs), ShapeId>,
-    table: OnceCell<BTreeMap<Atom, (u32, Attrs)>>,
+    transitions: Transitions,
+    #[allow(clippy::box_collection)] // Most shapes never build a table: one word when empty.
+    table: OnceCell<Box<BTreeMap<Atom, (u32, Attrs)>>>,
     /// Lookups answered by walking (the table is built only for shapes looked up often).
     walks: std::cell::Cell<u8>,
     /// Collected: no live object had this shape or a descendant at the last sweep.
     dead: bool,
+}
+
+/// A shape's outgoing transitions. Most shapes have at most one (objects built the same way
+/// form chains), so a single transition is stored inline instead of in a map node.
+#[allow(clippy::box_collection)] // Boxed so the common variants stay 16 bytes.
+enum Transitions {
+    None,
+    One(Atom, Attrs, ShapeId),
+    Many(Box<BTreeMap<(Atom, Attrs), ShapeId>>),
+}
+
+impl Transitions {
+    fn get(&self, key: Atom, attrs: Attrs) -> Option<ShapeId> {
+        match self {
+            Self::None => None,
+            Self::One(k, a, next) => (*k == key && *a == attrs).then_some(*next),
+            Self::Many(m) => m.get(&(key, attrs)).copied(),
+        }
+    }
+
+    fn insert(&mut self, key: Atom, attrs: Attrs, next: ShapeId) {
+        match self {
+            Self::None => *self = Self::One(key, attrs, next),
+            Self::One(k, a, n) => {
+                let mut m = BTreeMap::new();
+                m.insert((*k, *a), *n);
+                m.insert((key, attrs), next);
+                *self = Self::Many(Box::new(m));
+            }
+            Self::Many(m) => {
+                m.insert((key, attrs), next);
+            }
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(ShapeId) -> bool) {
+        match self {
+            Self::None => {}
+            Self::One(_, _, next) => {
+                if !keep(*next) {
+                    *self = Self::None;
+                }
+            }
+            Self::Many(m) => m.retain(|_, next| keep(*next)),
+        }
+    }
 }
 
 /// The shape tree.
@@ -68,7 +115,7 @@ impl Shapes {
                 key: Atom(u32::MAX),
                 attrs: 0,
                 count: 0,
-                transitions: BTreeMap::new(),
+                transitions: Transitions::None,
                 table: OnceCell::new(),
                 walks: std::cell::Cell::new(0),
                 dead: false,
@@ -127,7 +174,7 @@ impl Shapes {
                     t.entry(s.key).or_insert((s.count - 1, s.attrs));
                     cur = s.parent;
                 }
-                t
+                Box::new(t)
             })
             .get(&key)
             .copied()
@@ -135,7 +182,7 @@ impl Shapes {
 
     /// The shape after adding `key` with `attrs` (cached transition).
     pub fn add(&mut self, id: ShapeId, key: Atom, attrs: Attrs) -> ShapeId {
-        if let Some(&next) = self.shapes[id as usize].transitions.get(&(key, attrs)) {
+        if let Some(next) = self.shapes[id as usize].transitions.get(key, attrs) {
             return next;
         }
         let next = ShapeId::try_from(self.shapes.len()).unwrap_or(ShapeId::MAX);
@@ -145,14 +192,14 @@ impl Shapes {
             key,
             attrs,
             count,
-            transitions: BTreeMap::new(),
+            transitions: Transitions::None,
             table: OnceCell::new(),
             walks: std::cell::Cell::new(0),
             dead: false,
         });
         self.shapes[id as usize]
             .transitions
-            .insert((key, attrs), next);
+            .insert(key, attrs, next);
         next
     }
 
@@ -207,7 +254,7 @@ impl Shapes {
             if !marks.get(i).copied().unwrap_or(true) && !self.shapes[i].dead {
                 let s = &mut self.shapes[i];
                 s.dead = true;
-                s.transitions = BTreeMap::new();
+                s.transitions = Transitions::None;
                 s.table = OnceCell::new();
                 freed += 1;
             }
@@ -215,7 +262,7 @@ impl Shapes {
         if freed > 0 {
             let dead: Vec<bool> = self.shapes.iter().map(|s| s.dead).collect();
             for s in self.shapes.iter_mut().filter(|s| !s.dead) {
-                s.transitions.retain(|_, next| !dead[*next as usize]);
+                s.transitions.retain(|next| !dead[next as usize]);
             }
         }
         freed

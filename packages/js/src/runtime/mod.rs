@@ -760,6 +760,18 @@ impl Runtime {
                 }
             }
         });
+        // Keys a for-in loop has yet to produce (or must skip) stay interned.
+        self.heap.for_each_object(|o| {
+            if let crate::object::ObjectKind::ForIn(f) = &o.kind {
+                for k in f.pending.iter().chain(&f.visited) {
+                    if let crate::value::PropertyKey::Atom(a) = k
+                        && let Some(m) = atom_marks.get_mut(a.0 as usize)
+                    {
+                        *m = true;
+                    }
+                }
+            }
+        });
         self.shapes.sweep(&shape_marks);
         if self.atoms.has_collectable() {
             self.atoms.sweep(&atom_marks);

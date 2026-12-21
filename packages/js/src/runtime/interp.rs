@@ -1581,7 +1581,7 @@ impl Runtime {
                         ObjectKind::ForIn(Box::new(ForInData {
                             object: target,
                             pending: Vec::new(),
-                            visited: Vec::new(),
+                            visited: std::collections::BTreeSet::new(),
                             loaded: false,
                         })),
                     ));
@@ -3514,15 +3514,11 @@ impl Runtime {
                 return Ok(None);
             };
             if !loaded {
-                let keys = self.own_property_keys(obj)?;
-                let strs: Vec<Value> = keys
-                    .into_iter()
-                    .filter(|k| !self.key_is_symbol(*k))
-                    .map(|k| self.key_to_value(k))
-                    .collect();
+                let mut keys = self.own_property_keys(obj)?;
+                keys.retain(|k| !self.key_is_symbol(*k));
+                keys.reverse();
                 if let ObjectKind::ForIn(d) = &mut self.heap.obj_mut(it).kind {
-                    d.pending = strs;
-                    d.pending.reverse();
+                    d.pending = keys;
                     d.loaded = true;
                 }
             }
@@ -3538,20 +3534,27 @@ impl Runtime {
                 }
                 continue;
             };
-            let visited = match &self.heap.obj(it).kind {
-                ObjectKind::ForIn(d) => d.visited.iter().any(|v| v.strict_equals(&k)),
+            let first = match &mut self.heap.obj_mut(it).kind {
+                ObjectKind::ForIn(d) => d.visited.insert(k),
                 _ => false,
             };
-            if visited {
+            if !first {
                 continue;
             }
-            if let ObjectKind::ForIn(d) = &mut self.heap.obj_mut(it).kind {
-                d.visited.push(k.clone());
-            }
-            let pk = self.to_property_key(&k)?;
-            match self.get_own_property(obj, pk)? {
-                Some(d) if d.enumerable == Some(true) => return Ok(Some(k)),
-                _ => {}
+            // Ordinary storage answers enumerability without building a descriptor.
+            let o = self.heap.obj(obj);
+            let enumerable = if ic_kind_ok(&o.kind)
+                && !(k == PropertyKey::Atom(names::LENGTH)
+                    && matches!(o.kind, ObjectKind::Array { .. }))
+            {
+                o.get_own(&self.shapes, k)
+                    .map(|p| p.attrs & ENUMERABLE != 0)
+            } else {
+                self.get_own_property(obj, k)?
+                    .map(|d| d.enumerable == Some(true))
+            };
+            if enumerable == Some(true) {
+                return Ok(Some(self.key_to_value(k)));
             }
         }
     }

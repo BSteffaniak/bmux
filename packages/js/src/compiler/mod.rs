@@ -294,7 +294,12 @@ impl<'a> Compiler<'a> {
         needs_args: bool,
         is_class_constructor: bool,
     ) -> Rc<FunctionCode> {
-        let ctx = self.fns.pop().expect("function context");
+        let mut ctx = self.fns.pop().expect("function context");
+        // Compiled code lives as long as its closures: drop the growth slack.
+        ctx.instrs.shrink_to_fit();
+        ctx.consts.shrink_to_fit();
+        ctx.handlers.shrink_to_fit();
+        ctx.positions.shrink_to_fit();
         let this_mode = if ctx.kind == FunctionKind::Arrow {
             ThisMode::Lexical
         } else if ctx.strict {

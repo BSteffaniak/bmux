@@ -440,10 +440,10 @@ pub enum IterKind {
 pub struct ForInData {
     /// The object being enumerated (changes as the prototype chain is walked).
     pub object: Option<Gc>,
-    /// Keys of the current object not yet visited.
-    pub pending: Vec<Value>,
-    /// Keys already produced (to skip shadowed names).
-    pub visited: Vec<Value>,
+    /// String keys of the current object not yet visited (in reverse order).
+    pub pending: Vec<PropertyKey>,
+    /// Keys already seen (to skip shadowed names).
+    pub visited: std::collections::BTreeSet<PropertyKey>,
     /// Whether the current object's keys have been loaded.
     pub loaded: bool,
 }

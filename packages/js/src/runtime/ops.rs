@@ -241,9 +241,8 @@ impl Runtime {
         if !plain {
             return false;
         }
-        o.get_own(&self.shapes, key).is_none_or(|p| {
-            p.attrs & crate::shape::CONFIGURABLE != 0 && (!hidden || o.extensible)
-        })
+        o.get_own(&self.shapes, key)
+            .is_none_or(|p| p.attrs & crate::shape::CONFIGURABLE != 0 && (!hidden || o.extensible))
     }
 
     fn trap(&mut self, handler: Gc, name: Atom) -> JsResult<Option<Value>> {
