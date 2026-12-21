@@ -3,6 +3,8 @@
 
 mod width_data;
 
+pub use width_data::UNICODE_VERSION;
+
 #[inline]
 fn class(ch: char) -> usize {
     let cp = ch as usize;

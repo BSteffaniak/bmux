@@ -1,9 +1,19 @@
-//! Offline migration tool. Compile beside the pinned 0.2.2 reference tables
-//! (see README). No reference implementation is linked into the product.
-include!("reference.rs");
+//! Offline migration tool. Compile as a crate root inside the pinned
+//! unicode-width 0.2.3 `src/` directory (see README). No reference
+//! implementation is linked into the product.
+#![allow(dead_code)]
+
+mod lookup;
+mod props;
+#[path = "gen/tables.rs"]
+mod tables;
+mod width_info;
+
+use lookup::{single_char_width, width_in_str};
+use width_info::WidthInfo;
 
 fn main() {
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
     // Refine scalar equivalence classes: two scalars may share a class only
     // if they have identical output and successor in EVERY reachable state.
     let mut classes = vec![0u16; 0x110000];
@@ -11,7 +21,7 @@ fn main() {
     let mut class_count = 0;
     let mut i = 0;
     while i < states.len() {
-        let mut seen = HashMap::new();
+        let mut seen = BTreeMap::new();
 
         for (cp, class) in classes.iter_mut().enumerate() {
             let Some(c) = char::from_u32(cp as u32) else {
@@ -44,7 +54,13 @@ fn main() {
             });
         page_ids.push(u8::try_from(id).unwrap());
     }
-    println!("// Generated Unicode 17 narrow-width transition data. See tools/README.md.");
+    let (major, minor, update) = tables::UNICODE_VERSION;
+    println!(
+        "// Generated Unicode {major}.{minor}.{update} narrow-width transition data. See tools/README.md."
+    );
+    println!(
+        "/// The Unicode version of the width tables.\npub const UNICODE_VERSION: &str = \"{major}.{minor}.{update}\";"
+    );
     println!(
         "#[rustfmt::skip]\npub(super) static PAGE: [u8; {}] = {:?};",
         page_ids.len(),
