@@ -12,14 +12,15 @@ use crate::values::length::{ClampMode, ComputedLengthPercentage, Length, LengthP
 use super::context::{ComputeContext, ComputedColor};
 use super::custom::UnparsedValue;
 use super::keywords::{
-    Appearance, BackgroundAttachment, BackgroundBox, BorderCollapse, BorderStyle, BoxSizing,
-    CaptionSide, Clear, ColumnFill, ColumnSpan, ContentVisibility, Direction, EmptyCells,
-    FlexDirection, FlexWrap, Float, FontKerning, FontVariantCaps, ForcedColorAdjust, Hyphens,
-    ImageRendering, Isolation, LineBreak, ListStylePosition, MixBlendMode, ObjectFit, Overflow,
-    OverflowWrap, PointerEvents, Position, Resize, ScrollBehavior, ScrollbarWidth, TableLayout,
-    TextAlign, TextAlignLast, TextDecorationSkipInk, TextDecorationStyle, TextJustify,
-    TextOrientation, TextRendering, TextTransform, TextUnderlinePosition, TextWrapMode,
-    TextWrapStyle, UnicodeBidi, UserSelect, Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
+    Appearance, BackgroundAttachment, BackgroundBox, BorderCollapse, BorderStyle,
+    BoxDecorationBreak, BoxSizing, BreakBetween, BreakInside, CaptionSide, Clear, ColumnFill,
+    ColumnSpan, ContentVisibility, Direction, EmptyCells, FlexDirection, FlexWrap, Float,
+    FontKerning, FontVariantCaps, ForcedColorAdjust, Hyphens, ImageRendering, Isolation, LineBreak,
+    ListStylePosition, MixBlendMode, ObjectFit, Overflow, OverflowWrap, PointerEvents, Position,
+    Resize, ScrollBehavior, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast,
+    TextDecorationSkipInk, TextDecorationStyle, TextJustify, TextOrientation, TextRendering,
+    TextTransform, TextUnderlinePosition, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect,
+    Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
 };
 use super::values::{
     AlignKeyword, Alignment, AspectRatio, BackgroundRepeat, BackgroundSize, BorderWidth,
@@ -28,9 +29,9 @@ use super::values::{
     ContainerType, Content, CornerRadius, Counters, CursorValue, DecorationLength, Display,
     FlexBasis, FontFamilyList, FontSize, FontStyle, FontWeight, Gap, GridAutoFlow, GridLine,
     GridTemplate, GridTemplateAreas, ITEMS_KEYWORDS, LengthPercentageOrAuto, LineHeight,
-    ListStyleType, Quotes, SELF_KEYWORDS, Shadow, Size, Spacing, SpecifiedImage, SpecifiedTabSize,
-    SpecifiedTransform, TabSize, TextDecorationLine, TextOverflow, TrackBreadth, TrackSize,
-    VerticalAlign, ZIndex,
+    ListStyleType, PageName, Quotes, SELF_KEYWORDS, Shadow, Size, Spacing, SpecifiedImage,
+    SpecifiedTabSize, SpecifiedTransform, TabSize, TextDecorationLine, TextOverflow, TrackBreadth,
+    TrackSize, VerticalAlign, ZIndex,
 };
 
 /// A CSS-wide keyword.
@@ -1025,6 +1026,16 @@ properties! {
             parse ColumnSpan::parse, compute same;
         ColumnFill, "column-fill", column_fill: ColumnFill => ColumnFill = ColumnFill::Balance,
             parse ColumnFill::parse, compute same;
+        BreakBefore, "break-before", break_before: BreakBetween => BreakBetween = BreakBetween::Auto,
+            parse BreakBetween::parse, compute same;
+        BreakAfter, "break-after", break_after: BreakBetween => BreakBetween = BreakBetween::Auto,
+            parse BreakBetween::parse, compute same;
+        BreakInside, "break-inside", break_inside: BreakInside => BreakInside = BreakInside::Auto,
+            parse BreakInside::parse, compute same;
+        BoxDecorationBreak, "box-decoration-break", box_decoration_break: BoxDecorationBreak => BoxDecorationBreak = BoxDecorationBreak::Slice,
+            parse BoxDecorationBreak::parse, compute same;
+        Page, "page", page: PageName => PageName = PageName::default(),
+            parse PageName::parse, compute same;
         ScrollBehavior, "scroll-behavior", scroll_behavior: ScrollBehavior => ScrollBehavior = ScrollBehavior::Auto,
             parse ScrollBehavior::parse, compute same;
         ScrollbarWidth, "scrollbar-width", scrollbar_width: ScrollbarWidth => ScrollbarWidth = ScrollbarWidth::Auto,

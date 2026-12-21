@@ -706,6 +706,12 @@ impl ToComputedCss for Contain {
     }
 }
 
+impl ToComputedCss for super::values::PageName {
+    fn to_computed_css(&self, _: &SerializeContext<'_>) -> String {
+        self.0.as_deref().unwrap_or("auto").to_string()
+    }
+}
+
 impl ToComputedCss for ContainerName {
     fn to_computed_css(&self, _: &SerializeContext<'_>) -> String {
         if self.0.is_empty() {

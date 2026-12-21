@@ -531,6 +531,8 @@ struct CascadeData {
     invalidation: InvalidationMap,
     layers: Vec<LayerNode>,
     font_faces: Vec<FontFaceRule>,
+    /// `@page` rules in order (those whose media matched).
+    pages: Vec<Arc<crate::page::PageRule>>,
     keyframes: BTreeMap<Arc<str>, Arc<KeyframesRule>>,
     registered: BTreeMap<Arc<str>, Arc<PropertyRule>>,
     has_container_rules: bool,
@@ -676,7 +678,8 @@ impl Collector<'_> {
                         .registered
                         .insert(property.name.clone(), property.clone());
                 }
-                CssRule::Page(_) | CssRule::StartingStyle(_) => {}
+                CssRule::Page(page) => self.data.pages.push(page.clone()),
+                CssRule::StartingStyle(_) => {}
             }
         }
     }
@@ -1019,6 +1022,23 @@ impl Stylist {
     #[must_use]
     pub fn font_faces(&self) -> &[FontFaceRule] {
         &self.data.font_faces
+    }
+
+    /// The box of `page` from the `@page` rules of the sheets whose media match the device
+    /// (see [`crate::page::resolve_page`] for the defaults).
+    #[must_use]
+    pub fn page_box(
+        &self,
+        page: &crate::page::PageContext<'_>,
+        default_size: (f32, f32),
+        default_margins: [f32; 4],
+    ) -> crate::page::PageBox {
+        crate::page::resolve_page(
+            self.data.pages.iter().map(|rule| &**rule),
+            page,
+            default_size,
+            default_margins,
+        )
     }
 
     /// A `@keyframes` rule by name.

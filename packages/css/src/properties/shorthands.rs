@@ -7,8 +7,9 @@ use crate::syntax::{Cursor, ParseResult};
 use crate::values::color::Color;
 
 use super::keywords::{
-    BorderStyle, FlexDirection, FlexWrap, FontVariantCaps, ListStylePosition, Overflow,
-    TextDecorationStyle, TextWrapMode, TextWrapStyle, WhiteSpaceCollapse,
+    BorderStyle, BreakBetween, BreakInside, FlexDirection, FlexWrap, FontVariantCaps,
+    ListStylePosition, Overflow, TextDecorationStyle, TextWrapMode, TextWrapStyle,
+    WhiteSpaceCollapse,
 };
 use super::longhands::{CssWideKeyword, LonghandId as L, PropertyDeclaration as D, parse_longhand};
 use super::values::{
@@ -122,6 +123,9 @@ shorthands! {
     TextWrap, "text-wrap" => [TextWrapMode, TextWrapStyle];
     Container, "container" => [ContainerName, ContainerType];
     Columns, "columns" => [ColumnWidth, ColumnCount];
+    PageBreakBefore, "page-break-before" => [BreakBefore];
+    PageBreakAfter, "page-break-after" => [BreakAfter];
+    PageBreakInside, "page-break-inside" => [BreakInside];
     ColumnRule, "column-rule" => [ColumnRuleWidth, ColumnRuleStyle, ColumnRuleColor];
 }
 
@@ -1276,6 +1280,32 @@ impl ShorthandId {
                     D::ContainerName(name),
                     kind.map_or_else(|| initial(L::ContainerType), D::ContainerType),
                 ])
+            }
+            // CSS Fragmentation 3 §3.4: legacy aliases (`always` is `page`).
+            Self::PageBreakBefore | Self::PageBreakAfter => {
+                let ident = cursor.expect_ident()?;
+                let value = match ident.to_ascii_lowercase().as_str() {
+                    "auto" => BreakBetween::Auto,
+                    "always" => BreakBetween::Page,
+                    "avoid" => BreakBetween::Avoid,
+                    "left" => BreakBetween::Left,
+                    "right" => BreakBetween::Right,
+                    _ => return Err(cursor.error("page-break-*")),
+                };
+                Ok(vec![if self == Self::PageBreakBefore {
+                    D::BreakBefore(value)
+                } else {
+                    D::BreakAfter(value)
+                }])
+            }
+            Self::PageBreakInside => {
+                let ident = cursor.expect_ident()?;
+                let value = match ident.to_ascii_lowercase().as_str() {
+                    "auto" => BreakInside::Auto,
+                    "avoid" => BreakInside::Avoid,
+                    _ => return Err(cursor.error("page-break-inside")),
+                };
+                Ok(vec![D::BreakInside(value)])
             }
             Self::Columns => {
                 let mut width = None;

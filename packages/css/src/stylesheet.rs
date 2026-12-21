@@ -150,8 +150,8 @@ pub enum CssRule {
     Keyframes(Arc<KeyframesRule>),
     /// `@property`.
     Property(Arc<PropertyRule>),
-    /// `@page` with its declarations.
-    Page(Arc<PropertyDeclarationBlock>),
+    /// `@page`.
+    Page(Arc<crate::page::PageRule>),
     /// `@starting-style` contents (kept, not applied by the cascade).
     StartingStyle(Vec<Self>),
 }
@@ -603,10 +603,8 @@ impl SheetParser<'_, '_> {
                 property_rule(name, block).map(|rule| CssRule::Property(Arc::new(rule)))
             }
             ("page", Some(block)) if parent.is_none() => {
-                let items = parse_block_contents(&block.contents);
-                Some(CssRule::Page(Arc::new(
-                    PropertyDeclarationBlock::from_items(&items),
-                )))
+                crate::page::parse_page_rule(&at.prelude, &block.contents)
+                    .map(|rule| CssRule::Page(Arc::new(rule)))
             }
             _ => None,
         }

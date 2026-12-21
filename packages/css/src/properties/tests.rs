@@ -283,3 +283,35 @@ fn multicol_properties() {
     assert!(valid("column-fill", "auto"));
     assert!(!valid("column-span", "2"));
 }
+
+#[test]
+fn fragmentation_properties_and_legacy_aliases() {
+    use super::keywords::{BoxDecorationBreak, BreakBetween, BreakInside};
+    use super::values::PageName;
+    assert_eq!(
+        parse("break-before", "avoid-column").as_deref(),
+        Some(&[D::BreakBefore(BreakBetween::AvoidColumn)][..])
+    );
+    assert_eq!(
+        parse("page-break-after", "always").as_deref(),
+        Some(&[D::BreakAfter(BreakBetween::Page)][..])
+    );
+    assert_eq!(
+        parse("page-break-inside", "avoid").as_deref(),
+        Some(&[D::BreakInside(BreakInside::Avoid)][..])
+    );
+    assert!(!valid("page-break-inside", "left"));
+    assert_eq!(
+        parse("box-decoration-break", "clone").as_deref(),
+        Some(&[D::BoxDecorationBreak(BoxDecorationBreak::Clone)][..])
+    );
+    assert_eq!(
+        parse("page", "chapter").as_deref(),
+        Some(&[D::Page(PageName(Some("chapter".into())))][..])
+    );
+    assert_eq!(
+        parse("page", "auto").as_deref(),
+        Some(&[D::Page(PageName(None))][..])
+    );
+    assert!(!valid("page", "inherit chapter"));
+}

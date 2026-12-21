@@ -310,6 +310,28 @@ keyword_enum! {
 }
 
 keyword_enum! {
+    /// `break-before` / `break-after` (CSS Fragmentation 3 §3.1).
+    BreakBetween {
+        Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", Page = "page", Left = "left",
+        Right = "right", Recto = "recto", Verso = "verso", AvoidColumn = "avoid-column",
+        Column = "column", Always = "always"
+    }
+    default Auto
+}
+
+keyword_enum! {
+    /// `break-inside` (CSS Fragmentation 3 §3.2).
+    BreakInside { Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column" }
+    default Auto
+}
+
+keyword_enum! {
+    /// `box-decoration-break` (CSS Fragmentation 3 §5.4).
+    BoxDecorationBreak { Slice = "slice", Clone = "clone" }
+    default Slice
+}
+
+keyword_enum! {
     /// `column-fill` (CSS Multi-column Layout 1 §7.1).
     ColumnFill { Balance = "balance", Auto = "auto", BalanceAll = "balance-all" }
     default Balance

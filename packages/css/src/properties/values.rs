@@ -3264,6 +3264,31 @@ impl ContainerName {
     }
 }
 
+/// `page` (CSS Paged Media 3 §6): `auto` (`None`) or a page name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct PageName(pub Option<Arc<str>>);
+
+impl PageName {
+    /// Parses.
+    ///
+    /// # Errors
+    ///
+    /// Fails on invalid input.
+    pub fn parse(cursor: &mut Cursor<'_>) -> ParseResult<Self> {
+        let name = cursor.expect_ident()?;
+        if name.eq_ignore_ascii_case("auto") {
+            return Ok(Self(None));
+        }
+        if ["initial", "inherit", "unset", "default", "revert"]
+            .iter()
+            .any(|r| name.eq_ignore_ascii_case(r))
+        {
+            return Err(cursor.error("reserved page name"));
+        }
+        Ok(Self(Some(Arc::from(name))))
+    }
+}
+
 /// `aspect-ratio`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AspectRatio {

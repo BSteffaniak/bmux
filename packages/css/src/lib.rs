@@ -21,6 +21,7 @@
 pub mod cascade;
 pub mod math;
 pub mod media;
+pub mod page;
 pub mod properties;
 pub mod selectors;
 pub mod stylesheet;
