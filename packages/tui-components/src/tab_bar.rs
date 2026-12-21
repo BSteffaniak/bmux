@@ -311,6 +311,20 @@ impl TabBarState {
     pub const fn hovered(&self) -> Option<usize> {
         self.hovered
     }
+
+    /// Set the hovered tab index, or clear hover, for a host that hit-tests
+    /// the pointer itself (for example with [`TabBar::hit_rects`]) rather than
+    /// routing mouse events to the bar. The tab paints in
+    /// [`TabBarStyles::hovered`] unless it is pressed, selected or disabled.
+    ///
+    /// Returns whether the hovered tab changed, so the host knows to redraw.
+    /// Event handling still revises hover by the bar's mouse policy: a bar
+    /// whose policy disables hover clears it on its next event.
+    pub fn set_hovered(&mut self, hovered: Option<usize>) -> bool {
+        let changed = self.hovered != hovered;
+        self.hovered = hovered;
+        changed
+    }
 }
 
 /// Outcome from tab-bar input handling.
@@ -1865,6 +1879,109 @@ mod close_tests {
             ),
             TabBarOutcome::Redraw
         );
+    }
+}
+
+#[cfg(test)]
+mod host_hover_tests {
+    use std::cell::RefCell;
+
+    use bmux_tui::buffer::Buffer;
+    use bmux_tui::component::{Component, Constraints, LayoutCx};
+    use bmux_tui::frame::Frame;
+    use bmux_tui::geometry::{Point, Rect};
+    use bmux_tui::paint::PaintCx;
+    use bmux_tui::style::{Color, Style};
+
+    use super::{TabBar, TabBarComponent, TabBarPolicy, TabBarState, TabBarStyles, TabItem};
+
+    fn styles() -> TabBarStyles {
+        TabBarStyles {
+            normal: Style::new().fg(Color::BrightBlack),
+            selected: Style::new().fg(Color::Black).bg(Color::Cyan),
+            focused: Style::new(),
+            hovered: Style::new().fg(Color::White).bg(Color::Blue),
+            pressed: Style::new().bg(Color::Red),
+            disabled: Style::new().fg(Color::Magenta),
+            separator: Style::new(),
+        }
+    }
+
+    /// Paint a bare (non-interactive) bar and return the background of
+    /// each tab's first label cell.
+    fn backgrounds(items: &[TabItem<'_>], state: &RefCell<TabBarState>) -> Vec<Option<Color>> {
+        let component = TabBarComponent::new("tabs", items, state)
+            .policy(TabBarPolicy::bare())
+            .styles(styles());
+        let layout = component.layout(Constraints::for_width(20), &mut LayoutCx::new());
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 20, 1));
+        let mut frame = Frame::new(&mut buffer);
+        component.paint(&layout, &mut PaintCx::new(&mut frame));
+        drop(frame);
+        TabBar::new(items)
+            .policy(TabBarPolicy::bare())
+            .hit_rects(Rect::new(0, 0, 20, 1))
+            .iter()
+            .map(|rect| {
+                buffer
+                    .get(Point::new(rect.x + 1, 0))
+                    .and_then(|cell| cell.style.bg)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn host_set_hover_styles_the_tab_of_a_bar_without_mouse_input() {
+        let items = [
+            TabItem::new("a", "One"),
+            TabItem::new("b", "Two"),
+            TabItem::new("c", "Six"),
+        ];
+        let state = RefCell::new(TabBarState::new(Some(0)));
+        assert_eq!(backgrounds(&items, &state), [Some(Color::Cyan), None, None]);
+
+        assert!(state.borrow_mut().set_hovered(Some(2)));
+        assert_eq!(state.borrow().hovered(), Some(2));
+        assert_eq!(
+            backgrounds(&items, &state),
+            [Some(Color::Cyan), None, Some(Color::Blue)]
+        );
+
+        // Setting the same hover again reports no change.
+        assert!(!state.borrow_mut().set_hovered(Some(2)));
+        assert!(state.borrow_mut().set_hovered(Some(1)));
+        assert_eq!(
+            backgrounds(&items, &state),
+            [Some(Color::Cyan), Some(Color::Blue), None]
+        );
+
+        assert!(state.borrow_mut().set_hovered(None));
+        assert!(!state.borrow_mut().set_hovered(None));
+        assert_eq!(backgrounds(&items, &state), [Some(Color::Cyan), None, None]);
+    }
+
+    #[test]
+    fn host_hover_yields_to_the_selected_and_disabled_styles() {
+        let items = [
+            TabItem::new("a", "One"),
+            TabItem::new("b", "Two").disabled(true),
+        ];
+        let state = RefCell::new(TabBarState::new(Some(0)));
+        state.borrow_mut().set_hovered(Some(0));
+        assert_eq!(backgrounds(&items, &state), [Some(Color::Cyan), None]);
+        state.borrow_mut().set_hovered(Some(1));
+        assert_eq!(backgrounds(&items, &state), [Some(Color::Cyan), None]);
+    }
+
+    #[test]
+    fn host_hover_changes_the_paint_revision_only() {
+        let items = [TabItem::new("a", "One"), TabItem::new("b", "Two")];
+        let state = RefCell::new(TabBarState::new(Some(0)));
+        let before = TabBarComponent::new("tabs", &items, &state).revision();
+        state.borrow_mut().set_hovered(Some(1));
+        let after = TabBarComponent::new("tabs", &items, &state).revision();
+        assert_eq!(before.layout, after.layout);
+        assert_ne!(before.paint, after.paint);
     }
 }
 
