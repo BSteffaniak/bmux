@@ -303,8 +303,36 @@ controls and saved layouts.
   minimums), `fallback(Fallback::Overlay)` lists such panels in
   `Arrangement::overlays` for the application to show as a modal or drawer,
   `Member::stack_below(cols)` stacks a side-by-side group when narrow (sized by
-  `stacked_size`), and `PanelLayoutOptions::focus_only_below` shows only the
-  focused panel.
+  `stacked_size`). `PanelSpec::auto_hide_below(cols)` is the soft form of
+  `hide_below`: the panel hides when narrow unless the user showed it
+  (`reveal`, `reopen`; `close` forgets that, `is_kept_shown` reports it, and
+  `save()` keeps it). `PanelLayoutOptions::focus_only_below` (columns) and
+  `focus_only_below_height` (rows) show one panel alone: the
+  `PanelSpec::primary(true)` one, else the focused one; with
+  `bare_when_alone` it is drawn without border or title
+  (`Arrangement::bare`).
+* **Relocation.** `PanelLayout::relocate_below(k, cols, target)` (or
+  `set_relocation(k, Some(Relocation::new(cols, target).size(size)))`) shows a
+  panel at a `Target` while the area is narrower than `cols`, for example a
+  side panel under the document with `Target::Edge { of: doc, side:
+  Direction::Down }`. Rules are keyed by panels, so they survive the user
+  rearranging the layout, and they are applied only when arranging: the
+  user's tree stays what `root()` and `snapshot()` hold, and
+  `Arrangement::relocated` lists the panels moved. A relocated panel keeps its
+  own size there (`Relocation::size` until the user resizes it there, kept
+  by `save()`); resizing while relocated, `set_size` and `reset_size` act on
+  that size, and other members' sizes go back to the user's tree. Moving a
+  relocated panel wins over its rule until the area is next wide enough.
+* **Modes and focus sizing.** `set_mode(PanelMode::Accordion { hide })`
+  minimizes (or hides) every other member of the focused panel's group,
+  following focus; `PanelMode::Zoom` shows the focused panel maximized;
+  `PanelMode::Normal` turns modes off. Modes are transient: they never change
+  the minimized or maximized panels and are not saved. In the component,
+  clicking a panel the accordion collapsed focuses it, and restoring a zoomed
+  panel (its control, `esc`, `ctrl+w z`) leaves the mode. A group's
+  `grow_focused(weight)` gives the member holding focus that weight until
+  the user resizes a divider of the group; `reset_size` or `reset` brings it
+  back.
 * **Moves.** `move_panel(k, target)` swaps panels (`Target::Swap`), docks one
   beside another (`Target::Edge`, joining its group or splitting its place),
   stacks it behind tabs (`Target::Stack`) or docks it along a side of the whole
@@ -320,7 +348,10 @@ controls and saved layouts.
   `drain_events()` takes them and `has_layout_changes()` says whether any is
   worth saving. `snapshot()` / `restore(snapshot)` save and load the layout
   (serde); restoring drops panels the layout no longer has and places new ones
-  where the default layout puts them. `reset()` and `reset_size(k)` restore
+  where the default layout puts them. `save()` / `load(save)` do the same plus
+  the adaptive rules' user state (relocated panels' sizes, panels shown despite
+  `auto_hide_below`, suspended relocations); a saved `PanelSnapshot` loads as a
+  `PanelSave`. `reset()` and `reset_size(k)` restore
   the defaults; `set_size(k, size)` sets a size the application decides.
 * **Component.** `PanelLayoutComponent::new(id, &layout)` draws the layout as
   bordered panes. Each panel's `PanelContent` gives its title (or tab label),
