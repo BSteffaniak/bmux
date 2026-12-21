@@ -1,5 +1,6 @@
-//! Images the native backend loads through the page's asset loader: raster images decoded
-//! by `bmux_raster`, SVG documents kept as source with their natural size.
+//! Images the native backend loads through the page's asset loader: raster images (PNG,
+//! JPEG, GIF, BMP, WebP) decoded by `bmux_raster`, SVG documents parsed by `bmux_svg` (or
+//! kept as source without `svg-raster`) with their natural size.
 
 use std::collections::BTreeMap;
 #[cfg(not(feature = "svg-raster"))]
@@ -74,6 +75,7 @@ fn load(assets: &AssetLoader, url: &str) -> Loaded {
     if SIGNATURES
         .iter()
         .any(|signature| bytes.starts_with(signature))
+        || bmux_raster::webp::is_webp(&bytes)
     {
         return bmux_raster::decode(&bytes, MAX_SIDE, MAX_SIDE, MAX_DECODED_BYTES).map_or(
             Loaded::Failed,

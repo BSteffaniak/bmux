@@ -21,8 +21,8 @@
 //! Supported: shapes, full path data (arcs included), fill / stroke with every stroke
 //! property, opacity, transforms (SVG and CSS syntax), `viewBox` / `preserveAspectRatio`,
 //! nested `<svg>`, `<g>`, `<use>` (cycle-safe), `<symbol>`, `<switch>`, linear / radial
-//! gradients, patterns, clip paths, masks, markers, images (PNG, JPEG, GIF, BMP and nested
-//! SVG), text with `<tspan>` / `<textPath>`, and the common filter primitives. See the
+//! gradients, patterns, clip paths, masks, markers, images (PNG, JPEG, GIF, BMP, WebP and
+//! nested SVG), text with `<tspan>` / `<textPath>`, and the common filter primitives. See the
 //! README for the exact coverage and the documented gaps.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
