@@ -1,0 +1,240 @@
+//! Incremental relayout on the native backend: after any DOM change, the snapshot the
+//! next layout produces (restyling, rebuilding boxes, laying out and painting only what
+//! the change reaches) is the one a layout from scratch produces.
+//!
+//! Each page is mutated at random (seeded, so failures replay): elements inserted and
+//! removed anywhere, text replaced, classes, ids and inline styles changed. After every
+//! step the mutated document is laid out and compared with a second document given the
+//! same mutations and laid out from scratch (a cell size change and back drops every
+//! cached style, box and layout).
+
+#![cfg(feature = "native")]
+
+use std::fmt::Write as _;
+
+use bmux_html::models::{CellPixels, LayoutSnapshot, NodeId, PagePolicy, ScriptPolicy, Viewport};
+use bmux_html::{Document, HtmlEngine, NodeKind};
+
+const VIEWPORT: Viewport = Viewport::new(80, 24);
+
+fn load(source: &str) -> Document {
+    HtmlEngine::native()
+        .load(
+            source,
+            None,
+            PagePolicy {
+                script: ScriptPolicy::Off,
+                ..PagePolicy::default()
+            },
+        )
+        .expect("load")
+}
+
+/// A small deterministic generator (xorshift).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        usize::try_from(self.next() % (bound.max(1) as u64)).unwrap_or(0)
+    }
+}
+
+/// A docs-like page with structural selectors, sibling combinators, counters, floats,
+/// tables, lists, a scroll container and sticky and positioned boxes.
+fn page() -> String {
+    let mut body = String::new();
+    for index in 0..12 {
+        let _ = write!(
+            body,
+            "<h2 id=\"h{index}\" class=\"title\">Heading {index}</h2>\
+             <p class=\"text\">Paragraph {index} with <a href=\"/p{index}\">a link</a> and \
+             <code>code</code> that wraps over the line at narrow widths.</p>\
+             <ul><li>One {index}</li><li>Two</li><li>Three <em>em</em></li></ul>"
+        );
+    }
+    format!(
+        r#"<!DOCTYPE html><html><head><title>Mutations</title><style>
+li:first-child {{ font-weight: bold }}
+li:last-child {{ text-decoration: underline }}
+li:nth-child(2n) {{ background: #eef }}
+h2 + p {{ margin-top: 0 }}
+h2 ~ ul {{ border-left: 1px solid #888 }}
+p:only-child {{ color: red }}
+.title {{ counter-increment: section }}
+.title::before {{ content: counter(section) ". " }}
+.float {{ float: left; width: 80px; height: 32px; background: #fce }}
+.big {{ height: 64px }}
+.hidden {{ display: none }}
+.sticky {{ position: sticky; top: 0; background: #eee }}
+.abs {{ position: absolute; top: 8px; right: 0; width: 64px }}
+div:empty {{ height: 16px; background: #ddd }}
+</style></head><body style="margin:0">
+<div class="sticky">Sticky bar</div>
+<div id="pane" style="height:160px;overflow:auto">{body}</div>
+<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>
+<div class="abs">Positioned</div>
+{body}
+</body></html>"#
+    )
+}
+
+/// The page's elements in tree order (below `<body>`).
+fn elements(document: &Document) -> Vec<NodeId> {
+    document
+        .with_page(|hosted| {
+            let page = hosted.page.borrow();
+            let mut out = Vec::new();
+            let mut stack = vec![page.document()];
+            while let Some(node) = stack.pop() {
+                if page.kind(node) == Some(NodeKind::Element) {
+                    out.push(node);
+                }
+                let children = page.children(node);
+                stack.extend(children.into_iter().rev());
+            }
+            let body = out
+                .iter()
+                .position(|&node| page.tag_name(node).as_deref() == Some("body"))
+                .unwrap_or(0);
+            out.split_off(body + 1)
+        })
+        .unwrap()
+}
+
+/// One mutation, picked from `rng`; applied identically to every document given the same
+/// draws.
+fn mutate(document: &Document, rng: &mut Rng) -> String {
+    let targets = elements(document);
+    let target = targets[rng.below(targets.len())];
+    let kind = rng.below(8);
+    let choice = rng.below(1000);
+    document
+        .with_page(move |hosted| {
+            let mut page = hosted.page.borrow_mut();
+            let children = page.children(target);
+            match kind {
+                0 | 1 => {
+                    let tags = ["p", "div", "li", "span", "h2", "ul"];
+                    let tag = tags[choice % tags.len()];
+                    let element = page.create_element(tag);
+                    let text = page.create_text(&format!("Inserted {tag} {choice}"));
+                    page.insert_before(element, text, None).unwrap();
+                    if choice.is_multiple_of(3) {
+                        let _ = page.set_attribute(element, "class", "title");
+                    }
+                    let before = (!children.is_empty())
+                        .then(|| children[choice % (children.len() + 1)..].first().copied())
+                        .flatten();
+                    let _ = page.insert_before(target, element, before);
+                    format!("insert {tag} into {target:?} before {before:?}")
+                }
+                2 => {
+                    let _ = page.remove(target);
+                    format!("remove {target:?}")
+                }
+                3 => {
+                    let _ = page.set_text_content(target, &format!("Text {choice} here"));
+                    format!("text of {target:?}")
+                }
+                4 => {
+                    let classes = ["", "big", "hidden", "float", "title", "text", "sticky"];
+                    let class = classes[choice % classes.len()];
+                    let _ = page.set_attribute(target, "class", class);
+                    format!("class {class} on {target:?}")
+                }
+                5 => {
+                    let styles = ["", "height:48px", "margin:12px", "color:blue", "width:50%"];
+                    let style = styles[choice % styles.len()];
+                    let _ = page.set_attribute(target, "style", style);
+                    format!("style {style} on {target:?}")
+                }
+                6 => {
+                    let _ = page.set_attribute(target, "id", &format!("id{choice}"));
+                    format!("id on {target:?}")
+                }
+                _ => {
+                    // Move an element: remove and insert elsewhere.
+                    if let Some(&child) = children.first() {
+                        let _ = page.remove(child);
+                        let _ = page.insert_before(target, child, None);
+                    }
+                    format!("move first child of {target:?} to its end")
+                }
+            }
+        })
+        .unwrap()
+}
+
+/// A layout from scratch of `document` as it is.
+fn from_scratch(document: &Document) -> std::sync::Arc<LayoutSnapshot> {
+    let other = Viewport {
+        cell_px: CellPixels {
+            width: 9,
+            height: 18,
+        },
+        ..VIEWPORT
+    };
+    let _ = document.layout(other);
+    document.layout(VIEWPORT)
+}
+
+fn first_difference(expected: &LayoutSnapshot, actual: &LayoutSnapshot) -> Option<String> {
+    let expected = format!("{expected:#?}");
+    let actual = format!("{actual:#?}");
+    let line = expected
+        .lines()
+        .zip(actual.lines())
+        .position(|(a, b)| a != b)
+        .or_else(|| {
+            (expected.lines().count() != actual.lines().count())
+                .then(|| expected.lines().count().min(actual.lines().count()))
+        })?;
+    let context = |text: &str| {
+        text.lines()
+            .skip(line.saturating_sub(10))
+            .take(16)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    Some(format!(
+        "line {line}\n--- from scratch\n{}\n--- incremental\n{}",
+        context(&expected),
+        context(&actual)
+    ))
+}
+
+#[test]
+fn incremental_relayout_matches_a_layout_from_scratch() {
+    let source = page();
+    for seed in [
+        0x9e37_79b9_7f4a_7c15_u64,
+        0x2545_f491_4f6c_dd1d,
+        0x1234_5678_9abc_def1,
+    ] {
+        let document = load(&source);
+        let reference = load(&source);
+        let _ = document.layout(VIEWPORT);
+        let _ = reference.layout(VIEWPORT);
+        let (mut rng, mut twin) = (Rng(seed), Rng(seed));
+        let mut log = Vec::new();
+        for step in 0..60 {
+            log.push(mutate(&document, &mut rng));
+            mutate(&reference, &mut twin);
+            let incremental = document.layout(VIEWPORT);
+            let expected = from_scratch(&reference);
+            if let Some(difference) = first_difference(&expected, &incremental) {
+                panic!(
+                    "seed {seed:#x} step {step}: {difference}\nmutations:\n{}",
+                    log.join("\n")
+                );
+            }
+        }
+    }
+}

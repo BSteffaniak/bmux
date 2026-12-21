@@ -333,7 +333,8 @@ fn bench_scroll() {
 }
 
 /// A small DOM change and the layout that shows it, alone and many times: a paragraph
-/// appended to the content column of the docs page and of the synthetic docs page.
+/// appended to the content column of the docs page and of synthetic docs pages of about
+/// 2 000, 20 000 and 100 000 elements (`BENCH_PAGE` picks pages by name).
 ///
 /// ```sh
 /// cargo test --release -p bmux_html --features native --test bench_pages -- --ignored --nocapture bench_insert
@@ -341,10 +342,20 @@ fn bench_scroll() {
 #[test]
 #[ignore = "benchmark"]
 fn bench_insert() {
-    for (name, source) in [
-        ("docs", DOCS.to_string()),
-        ("synthetic-docs", synthetic_docs(1500)),
+    for (name, sections) in [
+        ("docs", 0),
+        ("synthetic-2k", 150),
+        ("synthetic-20k", 1500),
+        ("synthetic-100k", 7500),
     ] {
+        if std::env::var("BENCH_PAGE").is_ok_and(|only| !name.contains(only.as_str())) {
+            continue;
+        }
+        let source = if sections == 0 {
+            DOCS.to_string()
+        } else {
+            synthetic_docs(sections)
+        };
         let document = load(&source);
         let _ = document.layout(VIEWPORT);
         let Some(content) = by_id(&document, "docs-body") else {
