@@ -16,7 +16,7 @@ use crate::modules::PageModules;
 use crate::natives::{self, number};
 use crate::runtime::{EngineLimits, JsEngine, JsError, JsResult, JsRuntime, ValueKind};
 
-const PRELUDE: &str = include_str!("prelude.js");
+pub(crate) const PRELUDE: &str = include_str!("prelude.js");
 /// The Trusted Types API, which the prelude compiles the first time a page uses it.
 pub const TRUSTED_TYPES: &str = include_str!("trusted_types.js");
 
@@ -44,8 +44,8 @@ pub struct State {
     /// The hosting document.
     pub host: Rc<dyn WebHost>,
     /// A bound a nested evaluation hit (memory or CPU), for the turn to act
-    /// on.
-    pub fault: RefCell<Option<String>>,
+    /// on (shared by every frame of the page).
+    pub fault: Rc<RefCell<Option<String>>>,
     /// Module resolution and loading (import maps).
     pub modules: Rc<PageModules>,
     /// The document URL once a same-document navigation changed it.
@@ -55,6 +55,8 @@ pub struct State {
     pub compile_hooked: bool,
     /// Whether it asks now (the page turns it on once a policy applies).
     pub compile_active: Rc<std::cell::Cell<bool>>,
+    /// The browsing context: its realm, origin, parent and child frames.
+    pub frame: crate::frames::FrameInfo,
 }
 
 impl State {
@@ -371,6 +373,79 @@ pub fn run_script_element<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>, nod
     }
 }
 
+/// Run one script element of `state`'s document (in the current realm, its own), with
+/// `currentScript` set for a classic script.
+fn run_one_script<'js, R: JsRuntime<'js>>(
+    rt: &R,
+    state: &Rc<State>,
+    node: NodeId,
+    classic: bool,
+) -> JsResult<()> {
+    let id = rt.number(number(node));
+    // Policies the document declared before this script now govern it (and `eval`).
+    state.host.script_starting(node);
+    engine_call(rt, "refreshEvalGuard", Vec::new())?;
+    if classic {
+        engine_call(rt, "setCurrentScript", vec![id])?;
+    }
+    let ok = run_script_element(rt, state, node);
+    if classic {
+        engine_call(rt, "setCurrentScript", vec![rt.number(-1.0)])?;
+    }
+    let src = state.host.attribute(node, "src").is_some();
+    engine_call(
+        rt,
+        "scriptDone",
+        vec![rt.number(number(node)), rt.boolean(ok), rt.boolean(src)],
+    )?;
+    Ok(())
+}
+
+/// The parser's script pass for a frame document, within the current turn (in the frame's
+/// realm): classic scripts in order, then `async`, then `interactive`, then deferred and
+/// module scripts (the caller fires `loaded`).
+///
+/// # Errors
+///
+/// * A script hit a resource bound.
+pub(crate) fn run_scripts_in<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
+    let host = &state.host;
+    let scripts = host
+        .query_selector_all(host.document(), "script")
+        .unwrap_or_default();
+    let mut asynchronous = Vec::new();
+    let mut deferred = Vec::new();
+    for node in scripts {
+        let was = engine_call(rt, "markRun", vec![rt.number(number(node))])?;
+        if rt.to_bool(&was) {
+            continue;
+        }
+        let external = host.attribute(node, "src").is_some();
+        let is_async = host.attribute(node, "async").is_some();
+        let is_defer = host.attribute(node, "defer").is_some();
+        match script_kind(&**host, node) {
+            ScriptKind::Data => {}
+            ScriptKind::ImportMap => run_one_script(rt, state, node, false)?,
+            ScriptKind::Module if is_async => asynchronous.push((node, false)),
+            ScriptKind::Module => deferred.push((node, false)),
+            ScriptKind::Classic if external && is_async => asynchronous.push((node, true)),
+            ScriptKind::Classic if external && is_defer => deferred.push((node, true)),
+            ScriptKind::Classic => run_one_script(rt, state, node, true)?,
+        }
+        if state.fault.borrow().is_some() {
+            return Ok(());
+        }
+    }
+    for (node, classic) in asynchronous {
+        run_one_script(rt, state, node, classic)?;
+    }
+    engine_call(rt, "interactive", Vec::new())?;
+    for (node, classic) in deferred {
+        run_one_script(rt, state, node, classic)?;
+    }
+    Ok(())
+}
+
 /// Report a module evaluation promise's rejection when it settles.
 fn watch_rejection<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>, promise: &R::Value) {
     let reporter = Rc::clone(state);
@@ -487,7 +562,7 @@ fn detail_object<'js, R: JsRuntime<'js>>(rt: &R, detail: &EventDetail) -> JsResu
     Ok(object)
 }
 
-fn engine_call<'js, R: JsRuntime<'js>>(
+pub(crate) fn engine_call<'js, R: JsRuntime<'js>>(
     rt: &R,
     name: &str,
     args: Vec<R::Value>,
@@ -530,14 +605,20 @@ impl<E: JsEngine> WebPlatform<E> {
         let compile_active = Rc::new(std::cell::Cell::new(false));
         let compile_hooked = engine.hook_compile_strings(Rc::clone(&compile_active));
         engine.set_module_loader(Rc::clone(&modules) as Rc<dyn crate::runtime::ModuleLoader>);
+        let frame = crate::frames::FrameInfo::top(
+            Rc::new(crate::frames::Frames::default()),
+            &host.resolve(""),
+        );
         let state = Rc::new(State {
             host,
-            fault: RefCell::new(None),
+            fault: Rc::new(RefCell::new(None)),
             modules,
             document_url: RefCell::new(None),
             compile_hooked,
             compile_active,
+            frame,
         });
+        state.frame.frames.register(&state);
         engine.enter(|rt| -> Result<(), String> {
             natives::install(rt, &state).map_err(|error| exception_text(rt, error))?;
             rt.eval_script(PRELUDE, "bmux:prelude.js")
@@ -731,32 +812,15 @@ impl<E: JsEngine> WebPlatform<E> {
         for (node, classic) in deferred {
             self.run_script(node, classic)?;
         }
+        // Frames load before their parent: their `load` events come first.
+        self.turn(|rt, state| crate::frames::open_all(rt, state))?;
         self.turn(|rt, _| engine_call(rt, "loaded", Vec::new()).map(|_| ()))
     }
 
     /// Run one script element in its own turn (with `currentScript` set for
     /// a classic script).
     fn run_script(&mut self, node: NodeId, classic: bool) -> Result<(), Stopped> {
-        self.turn(|rt, state| {
-            let id = rt.number(number(node));
-            // Policies the document declared before this script now govern it (and `eval`).
-            state.host.script_starting(node);
-            engine_call(rt, "refreshEvalGuard", Vec::new())?;
-            if classic {
-                engine_call(rt, "setCurrentScript", vec![id])?;
-            }
-            let ok = run_script_element(rt, state, node);
-            if classic {
-                engine_call(rt, "setCurrentScript", vec![rt.number(-1.0)])?;
-            }
-            let src = state.host.attribute(node, "src").is_some();
-            engine_call(
-                rt,
-                "scriptDone",
-                vec![rt.number(number(node)), rt.boolean(ok), rt.boolean(src)],
-            )?;
-            Ok(())
-        })
+        self.turn(|rt, state| run_one_script(rt, state, node, classic))
     }
 
     /// The document's current URL (it changes with same-document
@@ -813,7 +877,16 @@ impl<E: JsEngine> WebPlatform<E> {
         #[allow(clippy::cast_precision_loss)]
         // Milliseconds of document time, far below 2^52.
         let ms = now.as_secs_f64() * 1000.0;
-        self.turn(|rt, _| engine_call(rt, "tick", vec![rt.number(ms)]).map(|_| ()))
+        self.turn(|rt, state| {
+            engine_call(rt, "tick", vec![rt.number(ms)])?;
+            // Every frame's timers and animation frames run on the page's clock.
+            for frame in state.frame.frames.nested() {
+                crate::runtime::in_realm(rt, frame.frame.realm, || {
+                    engine_call(rt, "tick", vec![rt.number(ms)]).map(|_| ())
+                })?;
+            }
+            Ok(())
+        })
     }
 
     /// Dispatch a host event; returns whether its default action should run.
@@ -863,10 +936,21 @@ impl<E: JsEngine> WebPlatform<E> {
         if self.stopped.is_some() {
             return None;
         }
+        let frames = self.state.frame.frames.nested();
         let ms = self.engine.enter(|rt| {
-            engine_call(rt, "nextWake", Vec::new())
-                .and_then(|value| rt.to_number(&value))
-                .unwrap_or(-1.0)
+            let wake = || {
+                engine_call(rt, "nextWake", Vec::new())
+                    .and_then(|value| rt.to_number(&value))
+                    .unwrap_or(-1.0)
+            };
+            let mut ms = wake();
+            for frame in &frames {
+                let next = crate::runtime::in_realm(rt, frame.frame.realm, wake);
+                if next >= 0.0 && (ms < 0.0 || next < ms) {
+                    ms = next;
+                }
+            }
+            ms
         });
         (ms >= 0.0 && ms.is_finite()).then(|| Duration::from_secs_f64(ms / 1000.0))
     }

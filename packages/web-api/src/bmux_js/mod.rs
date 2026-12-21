@@ -20,7 +20,7 @@ pub use bmux_js::heap::{CollectionEvent, set_collection_observer};
 
 use crate::runtime::{
     Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime, ModuleLoader, NativeFn,
-    PromiseCapability, PromiseState, Property, Rejection, ValueKind,
+    PromiseCapability, PromiseState, Property, RealmId, Rejection, ValueKind,
 };
 
 /// Approximate native stack one nested call level needs, used to derive the call depth limit.
@@ -56,6 +56,8 @@ enum Pending {
 struct Shared {
     roots: Rc<RootTable>,
     pending: RefCell<Option<Pending>>,
+    /// The compile hook, installed in every realm (see `JsEngine::hook_compile_strings`).
+    compile_hook: RefCell<Option<bmux_js::CompileHook>>,
 }
 
 impl Shared {
@@ -117,6 +119,7 @@ impl JsEngine for BmuxJsEngine {
         let shared = Rc::new(Shared {
             roots: runtime.root_table(),
             pending: RefCell::new(None),
+            compile_hook: RefCell::new(None),
         });
         let deadline = runtime.deadline_handle();
         Ok(Self {
@@ -150,18 +153,19 @@ impl JsEngine for BmuxJsEngine {
     }
 
     fn hook_compile_strings(&self, active: Rc<Cell<bool>>) -> bool {
-        self.runtime
-            .borrow_mut()
-            .set_compile_hook(Some(Rc::new(move |rt, request| {
-                if active.get() {
-                    compile_strings(rt, request)
-                } else {
-                    Ok(match request.code {
-                        Value::String(code) => Some(*code),
-                        _ => None,
-                    })
-                }
-            })));
+        // The hook asks the current realm's page, so every realm (frame) gets the same one.
+        let hook: bmux_js::CompileHook = Rc::new(move |rt, request| {
+            if active.get() {
+                compile_strings(rt, request)
+            } else {
+                Ok(match request.code {
+                    Value::String(code) => Some(*code),
+                    _ => None,
+                })
+            }
+        });
+        *self.shared.compile_hook.borrow_mut() = Some(Rc::clone(&hook));
+        self.runtime.borrow_mut().set_compile_hook(Some(hook));
         true
     }
 }
@@ -762,6 +766,31 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         let parse = self.global_function(&["JSON", "parse"])?;
         let text = self.string(text)?;
         self.call(&parse, self.undefined(), vec![text])
+    }
+
+    fn create_realm(&self) -> Option<RealmId> {
+        let hook = self.shared.compile_hook.borrow().clone();
+        let realm = self.with(|rt| {
+            let realm = rt.create_realm();
+            if let Some(hook) = hook {
+                rt.with_realm(realm, |rt| rt.set_compile_hook(Some(hook)));
+            }
+            realm
+        });
+        Some(RealmId(realm.index()))
+    }
+
+    fn enter_realm(&self, realm: RealmId) -> RealmId {
+        let previous = self.with(|rt| rt.enter_realm(bmux_js::Realm::from_index(realm.0)));
+        RealmId(previous.index())
+    }
+
+    fn current_realm(&self) -> RealmId {
+        RealmId(self.with(|rt| rt.current_realm().index()))
+    }
+
+    fn caller_realm(&self) -> RealmId {
+        RealmId(self.with(|rt| rt.caller_realm().index()))
     }
 }
 

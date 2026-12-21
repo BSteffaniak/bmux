@@ -1761,7 +1761,28 @@
     get content() { const f = G.document.createDocumentFragment(); for (const c of this.childNodes) f.appendChild(c.cloneNode(true)); return f; }
   }
   htmlClass("template", HTMLTemplateElement);
-  class HTMLIFrameElement extends HTMLElement { get contentWindow() { return null; } get contentDocument() { return null; } }
+  // An iframe's browsing context is another realm in this heap (see frames.rs): `null` on
+  // engines without realms, or when the host has no frame for it.
+  class HTMLIFrameElement extends HTMLElement {
+    get contentWindow() { return H.frameWindow(this[ID]); }
+    get contentDocument() { return H.frameDocument(this[ID]); }
+    get src() { const v = this.getAttribute("src"); return v === null || v === "" ? "" : new URL(v, locationHref).href; }
+    set src(v) { this.setAttribute("src", v); }
+    get srcdoc() { return this.getAttribute("srcdoc") || ""; }
+    set srcdoc(v) { this.setAttribute("srcdoc", v); }
+    get name() { return this.getAttribute("name") || ""; }
+    set name(v) { this.setAttribute("name", v); }
+    setAttribute(k, v) {
+      super.setAttribute(k, v);
+      const name = String(k).toLowerCase();
+      if (name === "src" || name === "srcdoc") H.frameChanged(this[ID]);
+    }
+    removeAttribute(k) {
+      super.removeAttribute(k);
+      const name = String(k).toLowerCase();
+      if (name === "src" || name === "srcdoc") H.frameChanged(this[ID]);
+    }
+  }
   htmlClass("iframe", HTMLIFrameElement);
   class HTMLUnknownElement extends HTMLElement {}
   G.HTMLUnknownElement = HTMLUnknownElement;
@@ -3067,7 +3088,7 @@
       u.hash = v.startsWith("#") ? v.slice(1) : v;
       navigate(u.href.indexOf("#") < 0 ? u.href + "#" : u.href, false);
     },
-    get origin() { return urlPart("origin"); },
+    get origin() { const o = urlPart("origin"); return o === "null" ? H.frameOrigin() : o; },
     get ancestorOrigins() { return []; },
     assign(v) { navigate(v, false); },
     replace(v) { navigate(v, true); },
@@ -3164,20 +3185,30 @@
   G.focus = G.blur = function () {};
   G.print = function () {};
   G.stop = function () {};
-  G.postMessage = function (message, options) {
-    const data = G.structuredClone(message);
-    setTimeout(() => fire(G, new MessageEvent("message", { data, origin: location.origin, source: G })), 0);
-  };
+  // A native, so it knows which realm (frame) called it: the message's source and origin.
+  G.postMessage = H.postMessage;
   G.open = function (url) { if (url) H.navigate(String(url)); return null; };
   G.close = function () {};
   G.alert = function (msg) { H.log(1, "alert: " + String(msg)); };
   G.confirm = function (msg) { H.log(1, "confirm: " + String(msg)); return false; };
   G.prompt = function (msg) { H.log(1, "prompt: " + String(msg)); return null; };
   G.getSelection = function () { return { rangeCount: 0, isCollapsed: true, type: "None", removeAllRanges() {}, addRange() {}, getRangeAt() { return new Range(); }, collapse() {}, toString() { return ""; } }; };
-  G.window = G; G.self = G; G.top = G; G.parent = G; G.frames = G; G.frameElement = null; G.opener = null;
+  G.window = G; G.self = G; G.opener = null;
+  Object.defineProperty(G, "parent", { configurable: true, get: () => H.parentWindow() });
+  Object.defineProperty(G, "top", { configurable: true, get: () => H.topWindow() });
+  Object.defineProperty(G, "frameElement", { configurable: true, get: () => H.frameElement() });
+  Object.defineProperty(G, "length", { configurable: true, get: () => H.frameCount() });
+  // `frames[i]` (the window itself otherwise).
+  const framesView = new Proxy(G, {
+    get(target, key) {
+      if (typeof key === "string" && /^(0|[1-9][0-9]*)$/.test(key)) return H.frameAt(Number(key));
+      return Reflect.get(target, key, target);
+    },
+  });
+  Object.defineProperty(G, "frames", { configurable: true, get: () => framesView });
   G.name = "";
   G.isSecureContext = true;
-  G.origin = "null";
+  G.origin = H.frameOrigin();
 
   function computedStyle(el, pseudo) {
     const id = el && el[ID];
@@ -3316,6 +3347,10 @@
   }
 
   // ---------- data and text ----------
+  // The structured clone of `value` into this realm. Built-in types are recognized by their
+  // internal slots (class tags), so a value from another frame's realm clones too.
+  const objectTag = (v) => Object.prototype.toString.call(v).slice(8, -1);
+  const isError = Error.isError || ((v) => v instanceof Error);
   function clone(value, seen) {
     if (value === null || typeof value !== "object") {
       if (typeof value === "function" || typeof value === "symbol") throw new DOMException("value could not be cloned", "DataCloneError");
@@ -3323,14 +3358,15 @@
     }
     if (seen.has(value)) return seen.get(value);
     let out;
-    if (value instanceof Date) out = new Date(value.getTime());
-    else if (value instanceof RegExp) out = new RegExp(value.source, value.flags);
-    else if (value instanceof Map) { out = new Map(); seen.set(value, out); for (const [k, v] of value) out.set(clone(k, seen), clone(v, seen)); return out; }
-    else if (value instanceof Set) { out = new Set(); seen.set(value, out); for (const v of value) out.add(clone(v, seen)); return out; }
-    else if (ArrayBuffer.isView(value)) out = new value.constructor(value);
-    else if (value instanceof ArrayBuffer) out = value.slice(0);
-    else if (value instanceof Error) { out = new value.constructor(value.message); out.name = value.name; }
-    else if (value instanceof Node) throw new DOMException("value could not be cloned", "DataCloneError");
+    const tag = objectTag(value);
+    if (tag === "Date") out = new Date(Date.prototype.getTime.call(value));
+    else if (tag === "RegExp") out = new RegExp(value.source, value.flags);
+    else if (tag === "Map") { out = new Map(); seen.set(value, out); Map.prototype.forEach.call(value, (v, k) => out.set(clone(k, seen), clone(v, seen))); return out; }
+    else if (tag === "Set") { out = new Set(); seen.set(value, out); Set.prototype.forEach.call(value, (v) => out.add(clone(v, seen))); return out; }
+    else if (ArrayBuffer.isView(value)) out = tag === "DataView" ? new DataView(clone(value.buffer, seen), value.byteOffset, value.byteLength) : new G[tag](value);
+    else if (tag === "ArrayBuffer") out = ArrayBuffer.prototype.slice.call(value, 0);
+    else if (isError(value)) { const C = typeof G[value.name] === "function" && G[value.name].prototype instanceof Error ? G[value.name] : Error; out = new C(value.message); out.name = value.name; }
+    else if (value instanceof Node || (typeof value.nodeType === "number" && typeof value.cloneNode === "function")) throw new DOMException("value could not be cloned", "DataCloneError");
     else if (value instanceof Blob) out = value instanceof File ? Object.assign(makeBlob(File, value[BYTES], value.type), { _name: value.name, _lastModified: value.lastModified }) : makeBlob(Blob, value[BYTES], value.type);
     else if (value instanceof FormData) throw new DOMException("FormData object could not be cloned", "DataCloneError");
     else if (Array.isArray(value)) { out = []; seen.set(value, out); for (let i = 0; i < value.length; i++) out[i] = clone(value[i], seen); return out; }
@@ -4687,7 +4723,64 @@
     return true;
   }
 
+  // Windows of cross-origin frames as this realm sees them: only what HTML lets another
+  // origin reach (CrossOriginProperties); anything else is a SecurityError.
+  const remoteWindows = new Map();
+  function remoteWindow(id) {
+    let w = remoteWindows.get(id);
+    if (w) return w;
+    const navigateTo = (v) => H.remoteNavigate(id, String(v));
+    const location = Object.freeze(Object.create(null, {
+      href: { set: navigateTo, enumerable: true },
+      replace: { value: navigateTo, enumerable: true },
+    }));
+    const allowed = {
+      postMessage(message, options) { H.remotePost(id, message, options); },
+      close() {}, focus() {}, blur() {},
+      get closed() { return false; },
+      get frames() { return w; }, get self() { return w; }, get window() { return w; },
+      get length() { return H.remoteFrames(id); },
+      get parent() { return H.remoteParent(id); },
+      get top() { return H.remoteTop(id); },
+      get opener() { return null; },
+      get location() { return location; },
+    };
+    const blocked = (key) => new DOMException("Blocked a frame from accessing a cross-origin frame (" + String(key) + ").", "SecurityError");
+    // Promise resolution and conversions look these up: they read as undefined.
+    const quiet = new Set(["then", Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable, Symbol.toPrimitive]);
+    w = new Proxy(Object.create(null), {
+      get(t, key) {
+        if (Object.prototype.hasOwnProperty.call(allowed, key)) return Reflect.get(allowed, key, w);
+        if (quiet.has(key)) return undefined;
+        throw blocked(key);
+      },
+      set(t, key, value) {
+        if (key === "location") { navigateTo(value); return true; }
+        throw blocked(key);
+      },
+      has(t, key) { return Object.prototype.hasOwnProperty.call(allowed, key); },
+      ownKeys() { return []; },
+      getOwnPropertyDescriptor(t, key) { throw blocked(key); },
+      defineProperty(t, key) { throw blocked(key); },
+      deleteProperty(t, key) { throw blocked(key); },
+      getPrototypeOf() { return null; },
+      setPrototypeOf() { return false; },
+    });
+    remoteWindows.set(id, w);
+    return w;
+  }
+
   const engine = {
+    // `postMessage` to this window: the message is cloned into this realm now and delivered
+    // in a task (frames.rs checked the target origin).
+    receiveMessage(message, origin, source) {
+      const data = clone(message, new Map());
+      setTimeout(() => fire(G, new MessageEvent("message", { data, origin, source })), 0);
+    },
+    remoteWindow,
+    nodeWrapper(id) { return wrap(id) || null; },
+    // A frame finished loading: `load` at its `<iframe>`.
+    frameLoaded(id) { const el = wrap(id); if (el) fire(el, new Event("load")); },
     dispatch: hostEntry(function (type, id, bubbles, cancelable, detail) {
       const target = wrap(id);
       if (!target) return true;

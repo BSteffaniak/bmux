@@ -424,6 +424,31 @@ pub trait JsRuntime<'js>: Sized {
     ///
     /// * `text` is not JSON.
     fn json_parse(&self, text: &str) -> JsResult<Self::Value>;
+
+    /// Create a realm (a new global object and builtins in this heap; see [`RealmId`]), or
+    /// `None` when the engine has a single realm.
+    fn create_realm(&self) -> Option<RealmId> {
+        None
+    }
+
+    /// Make `realm` current (what [`JsRuntime::global`], scripts and new objects use) and
+    /// return the realm that was. Functions keep their realm: calling another realm's
+    /// function runs it there. See [`in_realm`].
+    fn enter_realm(&self, realm: RealmId) -> RealmId {
+        let _ = realm;
+        RealmId::MAIN
+    }
+
+    /// The current realm.
+    fn current_realm(&self) -> RealmId {
+        RealmId::MAIN
+    }
+
+    /// The realm whose code called the running native (HTML's incumbent realm): another
+    /// realm when the call crossed realms, else the current one.
+    fn caller_realm(&self) -> RealmId {
+        self.current_realm()
+    }
 }
 
 /// Resolves and loads module scripts for an engine.
@@ -443,6 +468,25 @@ pub trait ModuleLoader {
     /// * The module cannot be fetched (for example, the page policy denies
     ///   it).
     fn load(&self, url: &str) -> Result<String, String>;
+}
+
+/// A realm of an engine heap: its own global object and builtins (an iframe's window), sharing
+/// the heap and job queue with the others. [`RealmId::MAIN`] is the one the engine starts
+/// with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RealmId(pub u32);
+
+impl RealmId {
+    /// The realm an engine starts with.
+    pub const MAIN: Self = Self(0);
+}
+
+/// Runs `body` with `realm` current, then makes the previous realm current again.
+pub fn in_realm<'js, R: JsRuntime<'js>, T>(rt: &R, realm: RealmId, body: impl FnOnce() -> T) -> T {
+    let previous = rt.enter_realm(realm);
+    let result = body();
+    rt.enter_realm(previous);
+    result
 }
 
 /// Resource bounds of one engine heap.

@@ -15,7 +15,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use bmux_web_api::{LoadedImage, Stopped, TextMetrics, UrlChange, WebHost, WebPlatform};
+use bmux_web_api::{
+    FrameDocument, LoadedImage, Stopped, TextMetrics, UrlChange, WebHost, WebPlatform,
+};
 
 use crate::assets::AssetLoader;
 use crate::models::{
@@ -86,6 +88,10 @@ fn decode_image(bytes: &[u8]) -> Option<RasterImage> {
     })
 }
 
+/// Makes the page of a frame's document with the same backend as its parent: its HTML
+/// source, parsed to the end (the web platform runs its scripts), under `assets`.
+pub type FramePages = Rc<dyn Fn(&str, AssetLoader) -> SharedPage>;
+
 /// The document as the web platform sees it.
 pub struct PageHost {
     pub page: SharedPage,
@@ -93,7 +99,10 @@ pub struct PageHost {
     pub hooks: ScriptHooks,
     pub limits: ResourceLimits,
     pub viewport: Cell<Viewport>,
-    pub console: RefCell<Vec<ConsoleMessage>>,
+    /// Console messages, shared with the page's frames.
+    pub console: Rc<RefCell<Vec<ConsoleMessage>>>,
+    /// Pages for `<iframe>` documents (`None`: no frames).
+    pub frame_pages: Option<FramePages>,
     pub activations: RefCell<Vec<Activation>>,
     pub requests: RefCell<Vec<ScriptRequest>>,
     pub storage: RefCell<BTreeMap<String, String>>,
@@ -463,6 +472,102 @@ impl WebHost for PageHost {
             console.remove(0);
         }
         console.push(message);
+    }
+
+    fn open_frame(&self, element: NodeId) -> Option<FrameDocument> {
+        let pages = self.frame_pages.as_ref()?;
+        let (srcdoc, src, sandbox) = {
+            let page = self.page.borrow();
+            if !page
+                .tag_name(element)
+                .is_some_and(|tag| tag.eq_ignore_ascii_case("iframe"))
+            {
+                return None;
+            }
+            (
+                page.attribute(element, "srcdoc"),
+                page.attribute(element, "src")
+                    .filter(|src| !src.trim().is_empty()),
+                page.attribute(element, "sandbox"),
+            )
+        };
+        let tokens: Vec<String> = sandbox
+            .as_deref()
+            .map(|s| {
+                s.split_ascii_whitespace()
+                    .map(str::to_ascii_lowercase)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let sandboxed = sandbox.is_some();
+        let scripts = !sandboxed || tokens.iter().any(|t| t == "allow-scripts");
+        let opaque = sandboxed && !tokens.iter().any(|t| t == "allow-same-origin");
+        let base = self.assets.base().to_string();
+        // `srcdoc` wins over `src`; a frame with neither (or `about:blank`) is an empty
+        // document. Both inherit the parent's origin and policies.
+        let (source, url, inherit) = if let Some(doc) = srcdoc {
+            (doc, "about:srcdoc".to_string(), true)
+        } else if let Some(src) = src {
+            let url = self.assets.resolve_href(&src);
+            if url == "about:blank" {
+                (String::new(), url, true)
+            } else {
+                match self
+                    .assets
+                    .fetch_for(&url, bmux_web_fetch::Destination::IFrame)
+                {
+                    Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), url, false),
+                    Err(error) => {
+                        self.log(
+                            ConsoleLevel::Error,
+                            format!("cannot load frame {url}: {}", error.message),
+                        );
+                        (String::new(), "about:blank".to_string(), true)
+                    }
+                }
+            }
+        } else {
+            (String::new(), "about:blank".to_string(), true)
+        };
+        let document_base = if inherit { base } else { url.clone() };
+        let assets = match self.assets.frame(&document_base, inherit) {
+            Ok(assets) => assets,
+            Err(error) => {
+                self.log(
+                    ConsoleLevel::Error,
+                    format!("cannot load frame {url}: {}", error.message),
+                );
+                return None;
+            }
+        };
+        let page = pages(&source, assets.clone());
+        let host = Rc::new(Self {
+            page,
+            assets,
+            hooks: self.hooks.clone(),
+            limits: self.limits,
+            viewport: Cell::new(self.viewport.get()),
+            console: Rc::clone(&self.console),
+            frame_pages: Some(Rc::clone(pages)),
+            activations: RefCell::new(Vec::new()),
+            requests: RefCell::new(Vec::new()),
+            storage: RefCell::new(BTreeMap::new()),
+            images: RefCell::new(Images::default()),
+            #[cfg(feature = "canvas")]
+            canvases: RefCell::new(BTreeMap::new()),
+            canvas_sizes: RefCell::new(BTreeMap::new()),
+            relaid: Cell::new(false),
+            url: RefCell::new(None),
+            parser_ran: RefCell::new(std::collections::BTreeSet::new()),
+            hide_parser_ran: Cell::new(false),
+        });
+        Some(FrameDocument {
+            host,
+            url,
+            inherits_origin: inherit && !opaque,
+            opaque_origin: opaque,
+            scripts,
+        })
     }
 
     fn base_url(&self) -> String {
@@ -956,6 +1061,7 @@ impl QuickJs {
         page: SharedPage,
         assets: AssetLoader,
         hooks: ScriptHooks,
+        frame_pages: Option<FramePages>,
     ) -> Result<Self, HtmlError> {
         let limits = assets.policy().limits;
         let storage = hooks
@@ -969,7 +1075,8 @@ impl QuickJs {
             hooks,
             limits,
             viewport: Cell::new(Viewport::new(80, 24)),
-            console: RefCell::new(Vec::new()),
+            console: Rc::new(RefCell::new(Vec::new())),
+            frame_pages,
             activations: RefCell::new(Vec::new()),
             requests: RefCell::new(Vec::new()),
             storage: RefCell::new(storage),

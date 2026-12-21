@@ -12,6 +12,32 @@ use bmux_html_models::{
 };
 
 /// The DOM `nodeType` of an element.
+/// The document of an `<iframe>`'s browsing context (see [`WebHost::open_frame`]).
+pub struct FrameDocument {
+    /// The frame's document, as the web platform sees it.
+    pub host: std::rc::Rc<dyn WebHost>,
+    /// The document's URL (`about:srcdoc`, `about:blank`, or the fetched `src`).
+    pub url: String,
+    /// It has its parent's origin (`srcdoc`, `about:blank`); otherwise its URL's.
+    pub inherits_origin: bool,
+    /// Its origin is a new opaque one whatever its URL (`sandbox` without
+    /// `allow-same-origin`).
+    pub opaque_origin: bool,
+    /// Whether scripts may run in it (`sandbox` without `allow-scripts`: no).
+    pub scripts: bool,
+}
+
+impl std::fmt::Debug for FrameDocument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrameDocument")
+            .field("url", &self.url)
+            .field("inherits_origin", &self.inherits_origin)
+            .field("opaque_origin", &self.opaque_origin)
+            .field("scripts", &self.scripts)
+            .finish_non_exhaustive()
+    }
+}
+
 pub const ELEMENT_NODE: u16 = 1;
 /// The DOM `nodeType` of a text node.
 pub const TEXT_NODE: u16 = 3;
@@ -307,6 +333,14 @@ pub trait WebHost {
     fn resolve(&self, href: &str) -> String;
     /// A script asked to navigate to another document.
     fn navigate(&self, href: &str);
+    /// The document of the browsing context `element` (an `<iframe>`) hosts: its `srcdoc`,
+    /// or its `src` fetched under the page policy, or `about:blank`. Called once per frame,
+    /// when a script first reaches it or the document finishes loading. `None` when the host
+    /// has no frames (the default) or the element has no browsing context.
+    fn open_frame(&self, element: NodeId) -> Option<FrameDocument> {
+        let _ = element;
+        None
+    }
     /// The document URL changed without loading another document (history
     /// API or fragment navigation).
     fn url_changed(&self, href: &str, change: UrlChange) {

@@ -1,0 +1,193 @@
+//! `<iframe>` browsing contexts: each frame document is another realm of the page's
+//! `bmux_js` heap. `QuickJS` has one realm per runtime here, so frames are `bmux_js` only
+//! (`contentWindow` stays `null` on the `QuickJS` engine).
+
+#![cfg(all(feature = "bmux_js", any(feature = "simulator", feature = "native")))]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bmux_html::models::{PagePolicy, Viewport};
+use bmux_html::{AssetRequest, HtmlEngine};
+
+const BASE: &str = "https://app.test/site/";
+
+fn assets(request: &AssetRequest) -> Option<Vec<u8>> {
+    let body: &str = match request.url.as_str() {
+        "https://app.test/site/child.html" => {
+            "<!doctype html><title>child</title><script>window.childValue = 42; \
+             window.childOrigin = location.origin; \
+             addEventListener('message', (e) => { parent.postMessage('echo:' + e.data, '*'); });\
+             </script><p id=p>from src</p>"
+        }
+        _ => return None,
+    };
+    Some(body.as_bytes().to_vec())
+}
+
+fn eval(document: &bmux_html::Document, source: &str) -> String {
+    document.evaluate(source).expect("evaluate")
+}
+
+/// Run due timers until nothing is scheduled.
+fn settle(document: &bmux_html::Document) {
+    for ms in 1..200 {
+        document.tick(Duration::from_millis(ms)).unwrap();
+        if document.next_wake().unwrap().is_none() {
+            break;
+        }
+    }
+}
+
+macro_rules! frames_suite {
+    ($name:ident, $engine:expr) => {
+        mod $name {
+            use super::*;
+
+            fn load(source: &str) -> bmux_html::Document {
+                let engine: HtmlEngine = $engine;
+                let document = engine
+                    .with_resolver(Arc::new(assets))
+                    .load(source, Some(BASE), PagePolicy::default())
+                    .expect("load");
+                let _ = document.layout(Viewport::new(40, 10));
+                document
+            }
+
+            #[test]
+            fn srcdoc_frames_are_separate_realms_linked_to_their_parent() {
+                let document = load(
+                    r#"<body><script>window.log = [];</script>
+                    <iframe id=f srcdoc="<script>window.inner = 7; parent.log.push('child ran:' + (frameElement && frameElement.id));</script><p id=q>hello</p>"
+                        onload="log.push('iframe load')"></iframe>
+                    <script>addEventListener('load', () => log.push('window load'));</script></body>"#,
+                );
+                assert_eq!(
+                    eval(&document, "log.join()"),
+                    "child ran:f,iframe load,window load"
+                );
+                assert_eq!(
+                    eval(
+                        &document,
+                        "const f = document.getElementById('f'); const w = f.contentWindow;
+                         [w.inner, typeof inner, w.document.getElementById('q').textContent,
+                          f.contentDocument === w.document, w.parent === window, w.top === window,
+                          w.frameElement === f, frames[0] === w, length, w.Array !== Array,
+                          w.eval('[1]') instanceof w.Array, Array.isArray(w.eval('[1]')),
+                          window.parent === window, frameElement].join()"
+                    ),
+                    "7,undefined,hello,true,true,true,true,true,1,true,true,true,true,"
+                );
+            }
+
+            #[test]
+            fn post_message_crosses_frames_with_source_and_origin() {
+                let document = load(
+                    r#"<body><script>window.got = [];
+                    addEventListener('message', (e) => got.push(e.data + '|' + e.origin + '|' + (e.source === document.getElementById('c').contentWindow)));
+                    </script><iframe id=c src="child.html"></iframe></body>"#,
+                );
+                assert_eq!(
+                    eval(&document, "{ const w = document.getElementById('c').contentWindow; [w.childValue, w.childOrigin, w.document.getElementById('p').textContent].join() }"),
+                    "42,https://app.test,from src"
+                );
+                eval(
+                    &document,
+                    "{ const w = document.getElementById('c').contentWindow;
+                     w.postMessage({ n: 1 }.n, '*');
+                     w.postMessage('wrong', 'https://elsewhere.test');
+                     w.postMessage('same', '/'); }",
+                );
+                settle(&document);
+                assert_eq!(
+                    eval(&document, "got.join(' ')"),
+                    "echo:1|https://app.test|true echo:same|https://app.test|true"
+                );
+            }
+
+            #[test]
+            fn cross_origin_frames_get_a_restricted_window() {
+                let document = load(
+                    r#"<body><script>window.got = [];
+                    addEventListener('message', (e) => got.push(e.data + '|' + e.origin));</script>
+                    <iframe id=s sandbox="allow-scripts" srcdoc="<script>window.secret = 1; addEventListener('message', (e) => e.source.postMessage('pong:' + e.data + ':' + e.origin, '*'));</script>"></iframe>
+                    </body>"#,
+                );
+                assert_eq!(
+                    eval(
+                        &document,
+                        "const s = document.getElementById('s'); const w = s.contentWindow;
+                         let blocked; try { w.secret; } catch (e) { blocked = e.name; }
+                         [s.contentDocument, blocked, w.closed, w.window === w, w.parent === window,
+                          'postMessage' in w].join()"
+                    ),
+                    ",SecurityError,false,true,true,true"
+                );
+                eval(&document, "document.getElementById('s').contentWindow.postMessage('ping', '*')");
+                settle(&document);
+                assert_eq!(eval(&document, "got.join()"), "pong:ping:https://app.test|null");
+            }
+
+            #[test]
+            fn sandboxed_frames_without_allow_scripts_run_no_scripts() {
+                let document = load(
+                    r#"<body><iframe id=s sandbox="allow-same-origin" srcdoc="<script>parent.ran = true;</script><b>x</b>"></iframe></body>"#,
+                );
+                assert_eq!(
+                    eval(&document, "[typeof ran, document.getElementById('s').contentDocument.querySelector('b').textContent].join()"),
+                    "undefined,x"
+                );
+            }
+
+            #[test]
+            fn changing_srcdoc_loads_a_new_document() {
+                let document = load(
+                    r#"<body><iframe id=f srcdoc="<i>one</i>"></iframe></body>"#,
+                );
+                assert_eq!(
+                    eval(
+                        &document,
+                        "const f = document.getElementById('f'); const first = f.contentWindow;
+                         f.srcdoc = '<script>window.v = 2</script><i>two</i>';
+                         [f.contentWindow === first, f.contentWindow.v, f.contentDocument.querySelector('i').textContent].join()"
+                    ),
+                    "false,2,two"
+                );
+            }
+
+            #[test]
+            fn frames_navigate_through_their_location() {
+                let document = load(
+                    r#"<body><iframe id=a srcdoc="<i>a</i>"></iframe><iframe id=b sandbox="allow-scripts" srcdoc="<i>b</i>"></iframe></body>"#,
+                );
+                assert_eq!(
+                    eval(
+                        &document,
+                        "{ const a = document.getElementById('a'), b = document.getElementById('b');
+                           a.contentWindow.location.href = 'child.html';
+                           b.contentWindow.location = 'child.html';
+                           [a.contentWindow.childValue, a.getAttribute('src'), b.contentDocument === null /* still sandboxed */,
+                            b.getAttribute('src')].join() }"
+                    ),
+                    "42,https://app.test/site/child.html,true,https://app.test/site/child.html"
+                );
+            }
+
+            #[test]
+            fn each_frame_has_its_own_content_security_policy() {
+                let document = load(
+                    r#"<body><iframe id=f srcdoc="<html><head><meta http-equiv=Content-Security-Policy content=&quot;script-src 'unsafe-inline'&quot;></head><body><script>try { eval('1'); window.evalRan = true; } catch (e) { window.evalRan = e.name; }</script></body></html>"></iframe></body>"#,
+                );
+                assert_eq!(
+                    eval(&document, "[eval('1 + 1'), document.getElementById('f').contentWindow.evalRan].join()"),
+                    "2,EvalError"
+                );
+            }
+        }
+    };
+}
+
+#[cfg(feature = "simulator")]
+frames_suite!(simulator, HtmlEngine::simulator());
+#[cfg(feature = "native")]
+frames_suite!(native, HtmlEngine::native());

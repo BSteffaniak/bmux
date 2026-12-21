@@ -29,6 +29,7 @@
 pub mod bmux_js;
 #[cfg(any(feature = "quickjs", feature = "bmux_js"))]
 mod code_cache;
+mod frames;
 mod host;
 mod modules;
 mod natives;
@@ -38,12 +39,13 @@ pub mod quickjs;
 mod runtime;
 
 pub use host::{
-    COMMENT_NODE, DOCUMENT_NODE, ELEMENT_NODE, FetchRequest, FetchResponse, LoadedImage, TEXT_NODE,
-    TextMetrics, UrlChange, WebHost,
+    COMMENT_NODE, DOCUMENT_NODE, ELEMENT_NODE, FetchRequest, FetchResponse, FrameDocument,
+    LoadedImage, TEXT_NODE, TextMetrics, UrlChange, WebHost,
 };
 pub use natives::{content_type, key_code};
 pub use platform::{Stopped, WebPlatform, display, exception_text, value_text};
 pub use runtime::{
     AccessorSpec, Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime,
-    ModuleLoader, NativeFn, PromiseCapability, PromiseState, Property, Rejection, ValueKind,
+    ModuleLoader, NativeFn, PromiseCapability, PromiseState, Property, RealmId, Rejection,
+    ValueKind, in_realm,
 };

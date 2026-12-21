@@ -268,7 +268,19 @@ impl HtmlEngine {
                         Some(Box::new(simulator::SimulatorRasterizer)),
                         assets,
                     );
-                    start_scripts(&mut hosted, hooks);
+                    #[cfg(feature = "quickjs")]
+                    let frames: Option<quickjs::FramePages> = Some(std::rc::Rc::new(
+                        move |source: &str, assets: AssetLoader| {
+                            let page =
+                                simulator::SimulatorPage::load(source, assets.clone(), &options);
+                            apply_document_metadata(&page, &assets, MetadataUntil::End);
+                            let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
+                            page
+                        },
+                    ));
+                    #[cfg(not(feature = "quickjs"))]
+                    let frames = None;
+                    start_scripts(&mut hosted, hooks, frames);
                     Ok(hosted)
                 })
             }
@@ -279,7 +291,19 @@ impl HtmlEngine {
                 let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
                 let mut hosted =
                     document::Hosted::new(page, Some(raster::default_rasterizer()), assets);
-                start_scripts(&mut hosted, hooks);
+                #[cfg(feature = "quickjs")]
+                let frames: Option<quickjs::FramePages> =
+                    Some(std::rc::Rc::new(|source: &str, assets: AssetLoader| {
+                        // Parsed to the end: the web platform runs the frame's scripts.
+                        let mut page = native::NativePage::load(source, assets.clone(), false);
+                        while page.next_parser_script().is_some() {}
+                        apply_document_metadata(&page, &assets, MetadataUntil::End);
+                        let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
+                        page
+                    }));
+                #[cfg(not(feature = "quickjs"))]
+                let frames = None;
+                start_scripts(&mut hosted, hooks, frames);
                 if hosted.script.is_none() {
                     // No engine drives the paused parse: finish it now.
                     while hosted.page.borrow_mut().next_parser_script().is_some() {}
@@ -335,7 +359,12 @@ impl HtmlEngine {
 /// the policy allow scripts. A failure to start is reported to the console;
 /// the page then renders without scripts.
 #[cfg_attr(not(any(feature = "simulator", feature = "native")), allow(dead_code))]
-fn start_scripts(hosted: &mut document::Hosted, hooks: ScriptHooks) {
+fn start_scripts(
+    hosted: &mut document::Hosted,
+    hooks: ScriptHooks,
+    #[cfg(feature = "quickjs")] frames: Option<quickjs::FramePages>,
+    #[cfg(not(feature = "quickjs"))] frames: Option<()>,
+) {
     apply_document_metadata(
         &*hosted.page.borrow(),
         &hosted.assets,
@@ -348,6 +377,7 @@ fn start_scripts(hosted: &mut document::Hosted, hooks: ScriptHooks) {
             std::rc::Rc::clone(&hosted.page),
             hosted.assets.clone(),
             hosted.hooks.clone(),
+            frames,
         ) {
             Ok(engine) => {
                 hosted.script = Some(Box::new(engine));

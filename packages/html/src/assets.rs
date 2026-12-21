@@ -456,6 +456,8 @@ pub struct AssetLoader {
     blobs: BlobStore,
     /// CSP violations not yet delivered as events and reports.
     violations: Arc<Violations>,
+    /// The network the loader was made with (frames' documents load through it too).
+    network: NetworkHooks,
 }
 
 /// Document state the CSP checks share: `<meta>` policies already applied, the frozen base
@@ -661,6 +663,7 @@ impl AssetLoader {
             fetchers: Arc::new(Mutex::new(Fetchers { network, local })),
             document: Arc::new(Mutex::new(DocumentState::default())),
             reports: hooks.host.clone(),
+            network: hooks.clone(),
             blobs,
             violations,
         })
@@ -990,6 +993,34 @@ impl AssetLoader {
                 .csp_list
                 .sandbox_flags()
                 .contains(SandboxFlags::SCRIPTS)
+    }
+
+    /// A loader for the document of a frame at `base`, under the same page policy, resolver
+    /// and network. With `inherit` (a `srcdoc` or `about:blank` frame, whose policy container
+    /// is its parent's), this document's CSP list governs it too.
+    ///
+    /// # Errors
+    ///
+    /// * `base` is not a URL relative references can resolve against.
+    pub fn frame(&self, base: &str, inherit: bool) -> Result<Self, HtmlError> {
+        let loader = Self::with_network(
+            Some(base),
+            self.policy.clone(),
+            Arc::clone(&self.resolver),
+            &self.network,
+            &DocumentResponse::default(),
+        )?;
+        if inherit {
+            let csp = self.csp_list();
+            let mut fetchers = loader
+                .fetchers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for client in fetchers.clients_mut() {
+                client.policy_container.csp_list = csp.clone();
+            }
+        }
+        Ok(loader)
     }
 
     /// The document's CSP list (response headers and `<meta>` policies so far).

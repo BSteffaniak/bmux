@@ -838,6 +838,10 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     )));
     native!("navigate", |s, rt, a| {
         let href = s.resolve(&a.string(0)?);
+        if s.frame.parent.is_some() {
+            // A frame navigates itself, not the page.
+            return crate::frames::navigate(rt, &s, &href);
+        }
         s.host.navigate(&href);
         JsResult::Ok(())
     });
@@ -1101,5 +1105,6 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     });
 
     rt.set(&table, "compileHooked", rt.boolean(state.compile_hooked))?;
+    crate::frames::install(rt, state, &table)?;
     rt.set(&rt.global(), "__host", table)
 }
