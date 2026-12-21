@@ -616,7 +616,79 @@ pub(crate) fn write_ansi_cursor(writer: &mut impl Write, cursor: Option<Cursor>)
     Ok(())
 }
 
-// Only skip gaps whose omitted output is exactly one byte per cell and cannot
+// Only split at simple, self-contained cells. Leave wide, combining, disputed
+// and malformed symbols to the normal emitter, including its cursor repairs.
+fn gap_cell(buffer: &Buffer, point: Point) -> Option<(Style, usize)> {
+    let cell = buffer.raw(point)?;
+    if cell.width() != 1 || cell.is_wide_continuation() {
+        return None;
+    }
+    let tables = buffer.tables();
+    let len = match cell.single_byte() {
+        Some(b' '..=b'~') => 1,
+        None if tables.text(&cell) == "▀" => 3,
+        _ => return None,
+    };
+    let style = tables.style(cell);
+    style.link.is_none().then_some((style, len))
+}
+
+// Count with the real encoder so defaults, reverse, color reduction and reset
+// selection cost exactly what would be sent. Never buffer the gap itself.
+#[derive(Default)]
+struct WireLength(usize);
+
+impl Write for WireLength {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn gap_saves_bytes(
+    buffer: &Buffer,
+    y: u16,
+    gap: std::ops::Range<u16>,
+    depth: AnsiOutput<'_>,
+) -> io::Result<bool> {
+    let Some((left, _)) = gap_cell(buffer, Point::new(gap.start - 1, y)) else {
+        return Ok(false);
+    };
+    let resume = Point::new(gap.end, y);
+    let Some((right, _)) = gap_cell(buffer, resume) else {
+        return Ok(false);
+    };
+    let mut jump = WireLength::default();
+    write_ansi_move_to(&mut jump, resume)?;
+    if left != right {
+        write_ansi_style_change(&mut jump, left, right, depth)?;
+    }
+    let mut repaint = WireLength::default();
+    let mut style = left;
+    for x in gap {
+        let Some((next, len)) = gap_cell(buffer, Point::new(x, y)) else {
+            return Ok(false);
+        };
+        if style != next {
+            write_ansi_style_change(&mut repaint, style, next, depth)?;
+            style = next;
+        }
+        repaint.0 += len;
+        if repaint.0 > jump.0 {
+            return Ok(true);
+        }
+    }
+    if style != right {
+        write_ansi_style_change(&mut repaint, style, right, depth)?;
+    }
+    Ok(repaint.0 > jump.0)
+}
+
+// First split long plain runs, including links and complex neighbors. These gaps
+// cost exactly one byte per cell and cannot
 // affect the active style. A CUP is at most 14 bytes for u16 coordinates (plus
 // one), so 16 cells conservatively pays for it without buffering or costing SGR.
 fn emit_sparse_row_span(
@@ -663,6 +735,60 @@ fn emit_sparse_row_span(
             && current.raw(Point::new(x, y)).is_some_and(|cell| {
                 Some(cell.style_bits()) == style && !cell.is_wide_continuation()
             })
+        {
+            written += emit_costed_span(
+                writer,
+                previous,
+                current,
+                y,
+                start..gap_start,
+                active_style,
+                depth,
+            )?;
+            start = x;
+        }
+        // Advance past a changed/ineligible cell; an eligible run was already scanned.
+        if x < span.end {
+            x += 1;
+        }
+    }
+    Ok(written
+        + emit_costed_span(
+            writer,
+            previous,
+            current,
+            y,
+            start..span.end,
+            active_style,
+            depth,
+        )?)
+}
+
+fn emit_costed_span(
+    writer: &mut impl Write,
+    previous: &Buffer,
+    current: &Buffer,
+    y: u16,
+    span: std::ops::Range<u16>,
+    active_style: &mut Style,
+    depth: AnsiOutput<'_>,
+) -> io::Result<usize> {
+    let mut start = span.start;
+    let mut x = start;
+    let mut written = 0;
+    while x < span.end {
+        let gap_start = x;
+        while x < span.end {
+            let point = Point::new(x, y);
+            if !previous.same_cell_at(current, point) || gap_cell(current, point).is_none() {
+                break;
+            }
+            x += 1;
+        }
+        if gap_start > start
+            && gap_start < x
+            && x < span.end
+            && gap_saves_bytes(current, y, gap_start..x, depth)?
         {
             emit_row_span(writer, current, y, start, gap_start, active_style, depth)?;
             written += usize::from(gap_start - start);
@@ -1677,6 +1803,129 @@ mod tests {
         )
         .unwrap();
         wire
+    }
+
+    #[test]
+    fn sparse_long_ascii_keeps_links_and_complex_boundaries() {
+        use crate::capabilities::TerminalOutputFeatures;
+        use crate::link::LinkTable;
+        let mut links = LinkTable::new();
+        let linked = Style::new().link(links.insert("https://a", None).unwrap());
+        let area = Rect::new(0, 0, 40, 1);
+        for (symbol, style, width) in [
+            ("X", linked, 1),
+            ("界", Style::new(), 2),
+            ("e\u{301}", Style::new(), 1),
+        ] {
+            let mut previous = Buffer::empty(area);
+            previous.fill(area, ".", style);
+            let mut current = previous.clone();
+            for x in [0, 38] {
+                current.set_cell(Point::new(x, 0), symbol, style);
+            }
+            let mut wire = Vec::new();
+            let stats = super::write_ansi_frame_diff_within(
+                &mut wire,
+                &previous,
+                &current,
+                None,
+                AnsiOutput {
+                    color_depth: TerminalColorDepth::TrueColor,
+                    features: if style == linked {
+                        TerminalOutputFeatures::ALL
+                    } else {
+                        TerminalOutputFeatures::default()
+                    },
+                    links: Some(&links),
+                },
+                None,
+            )
+            .unwrap();
+            assert_eq!(stats.changed_cells, 2 * width);
+            if style == linked {
+                let text = String::from_utf8(wire).unwrap();
+                assert_eq!(text.matches("https://a").count(), 1);
+                assert!(text.contains("X\x1b[1;39HX"));
+            } else {
+                assert_eq!(replay_frame(previous, &wire), current);
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_scoped_origin_costs_reduced_colors() {
+        let area = Rect::new(30, 12, 15, 2);
+        let mut previous = Buffer::empty(area);
+        let ink = Style::new().fg(Color::Rgb(254, 0, 0));
+        previous.fill(area, ".", ink);
+        previous.set_cell(
+            Point::new(34, 13),
+            " ",
+            Style::new().fg(Color::Rgb(255, 0, 0)),
+        );
+        let mut current = previous.clone();
+        for x in [30, 33, 35, 44] {
+            current.set_cell(Point::new(x, 13), "X", ink);
+        }
+        for (depth, count) in [
+            (TerminalColorDepth::TrueColor, 2),
+            (TerminalColorDepth::Ansi16, 3),
+            (TerminalColorDepth::Ansi256, 3),
+        ] {
+            let mut wire = Vec::new();
+            let stats = super::write_ansi_frame_diff_within(
+                &mut wire,
+                &previous,
+                &current,
+                None,
+                depth.into(),
+                Some(&[Rect::new(33, 13, 3, 1)]),
+            )
+            .unwrap();
+            assert_eq!(stats.changed_cells, count);
+            let mut expected = previous.clone();
+            for x in [33, 35] {
+                expected.set_cell(Point::new(x, 13), "X", AnsiOutput::from(depth).reduce(ink));
+            }
+            if count == 3 {
+                expected.set_cell(Point::new(34, 13), " ", AnsiOutput::from(depth).reduce(ink));
+            }
+            assert_eq!(replay_frame(previous.clone(), &wire), expected);
+        }
+    }
+
+    #[test]
+    fn sparse_color_gaps_preserve_reverse_spaces_and_clipped_edges() {
+        let ink = Style::new()
+            .fg(Color::Rgb(120, 140, 160))
+            .bg(Color::Rgb(201, 202, 203));
+        for n in [1, 4, 32] {
+            let mut previous = Buffer::empty(Rect::new(0, 0, n + 4, 1));
+            for x in 2..2 + n {
+                let style = Style::new()
+                    .fg(Color::Rgb(44, 55, 66))
+                    .bg(Color::Rgb(77, 88, 99));
+                let (symbol, style) = if x % 2 == 0 {
+                    (" ", style.add_modifier(Modifier::REVERSED))
+                } else {
+                    ("▀", style)
+                };
+                previous.set_cell(Point::new(x, 0), symbol, style);
+            }
+            let mut current = previous.clone();
+            for x in [1, n + 2] {
+                current.set_cell(Point::new(x, 0), "▀", ink);
+            }
+            let reference = reference_row_diff(&previous, &current);
+            let mut wire = Vec::new();
+            let stats = write_ansi_frame_diff(&mut wire, &previous, &current, None).unwrap();
+            assert_eq!(stats.changed_cells, 2);
+            assert_eq!(replay_frame(previous.clone(), &wire), current);
+            assert_eq!(replay_frame(previous, &reference), current);
+            let full = reference.len() + b"\x1b[?25l".len();
+            eprintln!("gap {n}: {full} -> {} bytes", wire.len());
+            assert!(wire.len() < full);
+        }
     }
 
     #[test]
