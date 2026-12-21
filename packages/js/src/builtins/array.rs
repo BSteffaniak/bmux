@@ -1,6 +1,5 @@
 //! `Array` and `Array.prototype`.
 
-use crate::value::Val;
 use super::iterator::create_array_iterator;
 use super::object::is_array_value;
 use super::{arg, getter, make_ctor};
@@ -10,6 +9,7 @@ use crate::runtime::Runtime;
 use crate::runtime::ops::{PropDesc, index_key};
 use crate::shape::{CONFIGURABLE, WEC, WRITABLE};
 use crate::string::JsStr;
+use crate::value::Val;
 use crate::value::{Gc, JsResult, PropertyKey, Value};
 
 const MAX_SAFE: u64 = 9_007_199_254_740_991;

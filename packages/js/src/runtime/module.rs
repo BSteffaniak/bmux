@@ -12,7 +12,7 @@ use crate::heap::{Env, Heap};
 use crate::module::{ModuleInfo, NamespaceData, NsBinding};
 use crate::object::{NativeImpl, Object, ObjectKind, PromiseState};
 use crate::parser::{ParseOptions, parse};
-use crate::value::{Val, Atom, Gc, JsResult, PropertyKey, Throw, Value};
+use crate::value::{Atom, Gc, JsResult, PropertyKey, Throw, Val, Value};
 
 #[derive(Debug, Clone)]
 enum Status {

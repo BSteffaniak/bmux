@@ -294,10 +294,13 @@ pub const fn to_int32_from_u32(u: u32) -> i32 {
 
 /// `ToInt32`.
 #[must_use]
+#[inline]
 pub fn to_int32(x: f64) -> i32 {
-    if x.is_finite() && x.abs() < 2_147_483_648.0 {
+    // Truncation then wrapping modulo 2^32, exact while the truncated value fits in an i64
+    // (NaN converts to 0).
+    if x.abs() < 9_223_372_036_854_775_808.0 || x.is_nan() {
         #[allow(clippy::cast_possible_truncation)]
-        let r = x as i32;
+        let r = x as i64 as i32;
         return r;
     }
     to_int32_from_u32(to_uint32(x))

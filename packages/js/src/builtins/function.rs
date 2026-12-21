@@ -1,12 +1,12 @@
 //! `Function`, `Function.prototype` and `%ThrowTypeError%`.
 
-use crate::value::Val;
 use super::{arg, make_ctor};
 use crate::atoms::{names, symbols};
 use crate::object::{BoundFunction, ObjectKind};
 use crate::runtime::Runtime;
 use crate::shape::CONFIGURABLE;
 use crate::string::JsStr;
+use crate::value::Val;
 use crate::value::{JsResult, Value};
 
 pub(super) fn install(rt: &mut Runtime) {

@@ -10,7 +10,7 @@ use crate::object::{
     AsyncGenRequest, CoroutineKind, GenState, GeneratorData, NativeImpl, ObjectKind,
     ReactionHandler, SavedFrame,
 };
-use crate::value::{Val, Gc, JsResult, Throw, Value};
+use crate::value::{Gc, JsResult, Throw, Val, Value};
 
 pub use super::module::Modules;
 
@@ -329,7 +329,10 @@ impl Runtime {
         argc: usize,
         ret: Ret,
     ) -> JsResult<()> {
-        let (code, env) = self.closure_code(callee)?;
+        let (code, env) = match &self.heap.obj(callee).kind {
+            ObjectKind::Function(c) if c.code.lazy.is_none() => (c.code.clone(), c.env),
+            _ => self.closure_code(callee)?,
+        };
         if self.frames.len() >= self.max_call_depth {
             return self.range_error("Maximum call stack size exceeded");
         }
@@ -337,15 +340,13 @@ impl Runtime {
             ThisMode::Lexical => Val::UNDEFINED,
             ThisMode::Strict => this,
             ThisMode::Sloppy if this.as_object().is_some() => this,
+            ThisMode::Sloppy if this.is_nullish() => Val::object(self.intrinsics.global),
             ThisMode::Sloppy => Val::from(self.bind_this(&code, this.into_value())),
         };
         let base = self.stack.len();
         let n = argc.min(code.param_regs as usize);
         self.stack.reserve(code.num_regs as usize);
-        for i in 0..n {
-            let v = self.stack[start + i].clone();
-            self.stack.push(v);
-        }
+        self.stack.extend_from_within(start..start + n);
         self.stack
             .resize(base + code.num_regs as usize, Val::UNDEFINED);
         let async_promise = if code.is_async && !code.is_generator {
@@ -354,18 +355,23 @@ impl Runtime {
             None
         };
         let saved_args = if code.needs_args {
-            self.stack[start..start + argc].iter().map(Val::get).collect()
+            self.stack[start..start + argc]
+                .iter()
+                .map(Val::get)
+                .collect()
         } else {
             Box::default()
         };
-        self.frames.push(Frame {
+        self.frames.reserve(1);
+        let len = self.frames.len();
+        self.frames.spare_capacity_mut()[0].write(Frame {
             args: saved_args,
             code,
             pc: 0,
             base,
             env,
             env_depth: 0,
-            this: Val::from(this),
+            this,
             callee: Some(callee),
             new_target: Val::UNDEFINED,
             ret,
@@ -373,6 +379,9 @@ impl Runtime {
             async_promise,
             construct: false,
         });
+        // SAFETY: `reserve(1)` made room for one more frame and the slot at `len` was just
+        // initialized.
+        unsafe { self.frames.set_len(len + 1) };
         Ok(())
     }
 
@@ -392,8 +401,11 @@ impl Runtime {
             }
             return self.call(f, this, &buf[..argc]);
         }
-        let argv: Vec<Value> = self.stack[start..start + argc].iter().map(Val::get).collect();
-        self.call(f, this, &argv)
+        let list: Vec<Value> = self.stack[start..start + argc]
+            .iter()
+            .map(Val::get)
+            .collect();
+        self.call(f, this, &list)
     }
 
     pub(crate) fn bind_this(&mut self, code: &FunctionCode, this: Value) -> Value {

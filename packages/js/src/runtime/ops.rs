@@ -5,7 +5,7 @@ use crate::bigint::BigInt;
 use crate::object::{Elements, ObjectKind, Slot};
 use crate::shape::{ACCESSOR, Attrs, CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
 use crate::string::JsStr;
-use crate::value::{Val, Atom, Gc, JsResult, PropertyKey, Throw, Value};
+use crate::value::{Atom, Gc, JsResult, PropertyKey, Throw, Val, Value};
 
 use super::Runtime;
 

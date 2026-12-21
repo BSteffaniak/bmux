@@ -1,11 +1,11 @@
 //! Promises: the job machinery and the `Promise` built-in.
 
-use crate::value::Val;
 use super::{arg, getter, make_ctor};
 use crate::atoms::{names, symbols};
 use crate::object::{NativeImpl, ObjectKind, PromiseData, PromiseState, Reaction, ReactionHandler};
 use crate::runtime::{Job, Runtime, native_data};
 use crate::shape::{CONFIGURABLE, WEC};
+use crate::value::Val;
 use crate::value::{Gc, JsResult, PropertyKey, Throw, Value};
 
 pub(super) fn install(rt: &mut Runtime) {

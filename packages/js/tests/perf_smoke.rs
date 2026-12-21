@@ -70,6 +70,10 @@ fn run_file() {
         let t0 = Instant::now();
         let v = rt.eval_script(&src, &path).expect("script");
         let dt = t0.elapsed();
-        println!("{} {:>8.1} ms", rt.display_value(&v), dt.as_secs_f64() * 1000.0);
+        println!(
+            "{} {:>8.1} ms",
+            rt.display_value(&v),
+            dt.as_secs_f64() * 1000.0
+        );
     }
 }

@@ -8,7 +8,7 @@ use crate::bytecode::{FunctionCode, ScopeDesc};
 use crate::compiler::{Compiler, EvalEnv};
 use crate::parser::{ParseOptions, parse, parse_with_private_names};
 use crate::string::JsStr;
-use crate::value::{Val, Gc, JsResult, Throw, Value};
+use crate::value::{Gc, JsResult, Throw, Val, Value};
 
 /// The flavor of function created by a `Function`-like constructor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

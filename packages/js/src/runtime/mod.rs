@@ -116,21 +116,21 @@ pub(crate) struct GlobalLexTable {
 }
 
 impl GlobalLexTable {
-    pub fn get(&self, name: &Atom) -> Option<&GlobalLex> {
-        self.index.get(name).map(|&i| &self.slots[i as usize])
+    pub fn get(&self, name: Atom) -> Option<&GlobalLex> {
+        self.index.get(&name).map(|&i| &self.slots[i as usize])
     }
 
-    pub fn get_mut(&mut self, name: &Atom) -> Option<&mut GlobalLex> {
-        self.index.get(name).map(|&i| &mut self.slots[i as usize])
+    pub fn get_mut(&mut self, name: Atom) -> Option<&mut GlobalLex> {
+        self.index.get(&name).map(|&i| &mut self.slots[i as usize])
     }
 
-    pub fn contains_key(&self, name: &Atom) -> bool {
-        self.index.contains_key(name)
+    pub fn contains_key(&self, name: Atom) -> bool {
+        self.index.contains_key(&name)
     }
 
     /// Adds (or replaces) a binding.
     pub fn insert(&mut self, name: Atom, b: GlobalLex) {
-        if let Some(slot) = self.get_mut(&name) {
+        if let Some(slot) = self.get_mut(name) {
             *slot = b;
             return;
         }

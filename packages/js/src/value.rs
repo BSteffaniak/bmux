@@ -367,7 +367,10 @@ impl Val {
             // invariant); the borrowed handle is never dropped (`ManuallyDrop`) and cannot outlive
             // `self`, so that count keeps the string alive for the borrow.
             let s = unsafe { JsStr::from_raw(self.ptr()) };
-            Some(StrRef(std::mem::ManuallyDrop::new(s), std::marker::PhantomData))
+            Some(StrRef(
+                std::mem::ManuallyDrop::new(s),
+                std::marker::PhantomData,
+            ))
         } else {
             None
         }
@@ -500,7 +503,10 @@ impl Val {
 /// The address bits of a heap pointer, which must fit in the 48-bit payload.
 fn pointer_bits(p: *const ()) -> u64 {
     let bits = p as usize as u64;
-    assert!(bits & !PAYLOAD == 0, "heap pointer outside the 48-bit range");
+    assert!(
+        bits & !PAYLOAD == 0,
+        "heap pointer outside the 48-bit range"
+    );
     bits
 }
 
@@ -615,11 +621,13 @@ mod val_tests {
         }
         let nan = Val::number(f64::from_bits(0xFFFF_0000_0000_0001));
         assert!(matches!(nan.get(), Value::Number(n) if n.is_nan()));
-        let s = JsStr::from("abc");
-        let v = Val::string(s.clone());
+        let v = Val::string(JsStr::from("abc"));
         let w = v.clone();
         drop(v);
-        assert_eq!(w.as_str().map(|s| s.to_rust_string()), Some("abc".to_string()));
+        assert_eq!(
+            w.as_str().map(|s| s.to_rust_string()),
+            Some("abc".to_string())
+        );
         assert!(w.strict_equals(&Val::string(JsStr::from("abc"))));
         assert_eq!(std::mem::size_of::<Val>(), 8);
     }
