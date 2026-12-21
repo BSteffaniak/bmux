@@ -1391,6 +1391,23 @@ impl Runtime {
                         .iter()
                         .map(Val::get)
                         .collect();
+                    // A bytecode constructor runs in this loop (its frame returns into `dst`)
+                    // instead of a nested run.
+                    if let Value::Object(g) = f
+                        && let ObjectKind::Function(c) = &self.heap.obj(g).kind
+                        && c.code.is_constructor()
+                    {
+                        let this = if c.code.is_derived {
+                            Value::Empty
+                        } else {
+                            let op = self.intrinsics.object_prototype;
+                            let proto = self.proto_from_ctor(Some(&f), op)?;
+                            Value::Object(self.new_object_with(Some(proto), ObjectKind::Ordinary))
+                        };
+                        self.push_closure_frame(g, this, &argv, f, Ret::Reg(dst), true)?;
+                        reload!();
+                        break 'body;
+                    }
                     let v = self.construct(&f, &argv, None)?;
                     r!(dst) = Val::from(v);
                 }
