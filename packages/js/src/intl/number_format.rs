@@ -899,7 +899,8 @@ impl NumberFormat {
         };
         let mut parts = Vec::new();
         let int = &d.int;
-        let grouped = int.len() >= primary + min_group && !self.use_grouping.is_empty();
+        let grouped =
+            int.len() >= primary.saturating_add(min_group) && !self.use_grouping.is_empty();
         if grouped {
             let mut groups: Vec<&str> = Vec::new();
             let mut end = int.len();
