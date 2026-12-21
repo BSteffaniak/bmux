@@ -603,6 +603,21 @@ closures + calls             57.9 ms
 regexp + json                10.2 ms
 ```
 
-Math functions (`sin`, `exp`, `pow`, ...) currently delegate to the Rust standard library
-behind `src/math.rs`, so results may differ in the last bit across platforms; an owned
-fdlibm-style implementation can replace that module without touching callers.
+## Numbers and math
+
+- `Number::toString` uses an owned Ryū (`number::dtoa`): the shortest digits that read back as
+  the same double, the closer of two candidates and on an exact tie the even one, as the
+  specification asks (the standard library's formatter rounds such ties up). A 512-entry cache
+  of recent conversions serves `ToString` on numbers.
+- Decimal strings (`Number()`, `parseFloat`, numeric literals, `JSON.parse`) convert with an
+  owned `number::strtod`: Clinger's exact fast path, then Eisel–Lemire, then an exact
+  big-integer quotient for the rare inputs those cannot decide. Tests check both directions
+  against the standard library on a million random doubles, long digit strings and the usual
+  hard cases (halfway points, subnormal boundaries, 767-digit inputs).
+- `Math` functions are an owned port of fdlibm (`src/math`), bit-identical on every platform
+  (only IEEE 754 basic operations, no fused multiply-add); `sqrt` is the IEEE square root.
+  Tests compare every function with the platform's math library over 200 000 inputs (within 2
+  ulps, `tanh` and `atanh` within 3 as fdlibm documents) plus exact special values, and the
+  large-argument reduction (Payne–Hanek) uses 2/π and π/2 tables computed by
+  `tools/generate_number_tables.rs`, which also writes the Ryū and Eisel–Lemire power-of-five
+  tables (`cargo test -p bmux_js --test generate_number_tables -- --ignored`).
