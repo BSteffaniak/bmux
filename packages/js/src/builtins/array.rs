@@ -1164,6 +1164,10 @@ fn sort(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         return rt.type_error("The comparison function must be either a function or undefined");
     }
     let (o, len) = this_obj(rt, this)?;
+    // ES2026: nothing to sort, and no element is read or written.
+    if len <= 1 {
+        return Ok(Value::Object(o));
+    }
     let mut items = Vec::new();
     for k in 0..len {
         if has_i(rt, o, k)? {
@@ -1175,10 +1179,9 @@ fn sort(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     for (i, v) in sorted.into_iter().enumerate() {
         set_i(rt, o, i as u64, v)?;
     }
+    // Every hole found before sorting is deleted afterwards (DeletePropertyOrThrow).
     for k in n..len {
-        if has_i(rt, o, k)? {
-            delete_i(rt, o, k)?;
-        }
+        delete_i(rt, o, k)?;
     }
     Ok(Value::Object(o))
 }

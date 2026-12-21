@@ -143,7 +143,12 @@ enum Jump {
         env_depth: u16,
     },
     /// A `for-of` loop iterator that must be closed on abrupt exits.
-    IterClose { iter: Reg, is_async: bool },
+    IterClose {
+        iter: Reg,
+        is_async: bool,
+        /// A destructuring pattern's "iterator done" flag: closed only while it is false.
+        done: Option<Reg>,
+    },
 }
 
 #[derive(Debug, Clone)]

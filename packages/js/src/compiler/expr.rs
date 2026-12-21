@@ -1352,20 +1352,23 @@ impl Compiler<'_> {
     fn assign(&mut self, op: AssignOp, target: &Pattern, value: &Expr, dst: Reg) -> CResult<()> {
         match op {
             AssignOp::Assign => match target {
-                Pattern::Ident(n, _) => {
+                Pattern::Ident(n, span) => {
+                    // `(f) = function () {}` infers no name (see the parser's cover grammar).
+                    let paren = self.source.as_bytes().get(span.start as usize) == Some(&b'(');
+                    let hint = (!paren).then_some(n);
                     // A dynamic reference (`with`, sloppy `eval`) is resolved before the right
                     // side runs, and the value is put to that same binding object.
                     if let Resolved::Dynamic(name) = self.resolve_name(n) {
                         let base = self.reg();
                         self.emit(Instr::ResolveRef { dst: base, name });
-                        self.expr_named(value, dst, Some(n))?;
+                        self.expr_named(value, dst, hint)?;
                         self.emit(Instr::SetRef {
                             base,
                             name,
                             src: dst,
                         });
                     } else {
-                        self.expr_named(value, dst, Some(n))?;
+                        self.expr_named(value, dst, hint)?;
                         self.store_name(n, dst);
                     }
                 }

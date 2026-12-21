@@ -1,6 +1,6 @@
 //! Destructuring for declarations, parameters and assignment.
 
-use super::{CResult, Compiler};
+use super::{CResult, Compiler, Jump};
 use crate::ast::{Expr, MemberProp, Pattern, PropKey};
 use crate::bytecode::{Handler, Instr, Reg, UnOp};
 
@@ -83,13 +83,10 @@ impl Compiler<'_> {
                         Prepared::Member { obj, name }
                     }
                     MemberProp::Computed(k) => {
+                        // The key is converted when the value is put (after the value is
+                        // read), not here.
                         let key = self.reg();
                         self.expr(k, key)?;
-                        self.emit(Instr::Un {
-                            op: UnOp::ToPropertyKey,
-                            dst: key,
-                            src: key,
-                        });
                         Prepared::Elem { obj, key }
                     }
                     MemberProp::Private(n) => {
@@ -286,6 +283,13 @@ impl Compiler<'_> {
             value: false,
         });
         let env_depth = self.fr().env_depth;
+        // A generator `return` while the pattern runs (a `yield` in a default or target)
+        // closes the iterator unless it is done.
+        self.f().jumps.push(Jump::IterClose {
+            iter,
+            is_async: false,
+            done: Some(done),
+        });
         let start = self.here();
         for el in elems {
             let em = self.mark();
@@ -356,6 +360,7 @@ impl Compiler<'_> {
                 None => self.bind_pattern(r, arr, mode)?,
             }
         }
+        self.f().jumps.pop();
         let end = self.here();
         // Normal completion: close the iterator unless it is exhausted.
         let jd = self.emit(Instr::JmpTrue {

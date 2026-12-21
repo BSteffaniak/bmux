@@ -573,14 +573,11 @@ impl Compiler<'_> {
                     }
                     return;
                 }
-                Jump::IterClose { iter, is_async } => {
-                    // Reaching this entry means the jump leaves the loop owning the iterator.
-                    if is_async {
-                        self.async_iter_close(iter);
-                    } else {
-                        self.emit(Instr::IterClose { iter });
-                    }
-                }
+                Jump::IterClose {
+                    iter,
+                    is_async,
+                    done,
+                } => self.close_on_jump(iter, is_async, done),
             }
         }
         if let Some(v) = value {
@@ -595,6 +592,32 @@ impl Compiler<'_> {
                 self.patch_here(j);
             }
             self.emit(Instr::Return { src: v });
+        }
+    }
+
+    /// Closes an iterator a jump leaves (a loop's, or a destructuring pattern's on a generator
+    /// `return`; the pattern's only while its `done` flag is false).
+    fn close_on_jump(&mut self, iter: Reg, is_async: bool, done: Option<Reg>) {
+        let skip = done.map(|cond| {
+            let j = self.emit(Instr::JmpTrue {
+                cond,
+                target: u32::MAX,
+            });
+            // Marked done first: if `return` throws, the pattern's own handler must not close
+            // the iterator again.
+            self.emit(Instr::LoadBool {
+                dst: cond,
+                value: true,
+            });
+            j
+        });
+        if is_async {
+            self.async_iter_close(iter);
+        } else {
+            self.emit(Instr::IterClose { iter });
+        }
+        if let Some(j) = skip {
+            self.patch_here(j);
         }
     }
 
@@ -809,6 +832,7 @@ impl Compiler<'_> {
                 self.f().jumps.push(Jump::IterClose {
                     iter,
                     is_async: *is_await,
+                    done: None,
                 });
                 self.push_loop_target(labels);
                 let env_depth = self.fr().env_depth;

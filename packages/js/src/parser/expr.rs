@@ -359,23 +359,7 @@ impl Parser<'_> {
                 optional: false, ..
             }
             | Expr::SuperMember(..) => Ok(Pattern::Expr(Box::new(expr))),
-            Expr::Paren(inner, _) => {
-                let inner = *inner;
-                match inner.unparen() {
-                    Expr::Ident(..)
-                    | Expr::Member {
-                        optional: false, ..
-                    }
-                    | Expr::SuperMember(..) => {
-                        let mut e = inner;
-                        while let Expr::Paren(i, _) = e {
-                            e = *i;
-                        }
-                        self.expr_to_assignment_target(e, false)
-                    }
-                    _ => self.error("invalid assignment target", span.start),
-                }
-            }
+            Expr::Paren(inner, _) => self.paren_assignment_target(*inner, span),
             Expr::Array(elems, span) if destructure => {
                 let mut out = Vec::new();
                 let mut rest = None;
@@ -439,6 +423,39 @@ impl Parser<'_> {
             }
             Expr::Assign { .. } if destructure => {
                 self.error("invalid assignment target", span.start)
+            }
+            _ => self.error("invalid assignment target", span.start),
+        }
+    }
+
+    /// `(target)` as a simple assignment target.
+    fn paren_assignment_target(
+        &mut self,
+        inner: Expr,
+        span: crate::lexer::Span,
+    ) -> Result<Pattern, SyntaxError> {
+        match inner.unparen() {
+            Expr::Ident(..)
+            | Expr::Member {
+                optional: false, ..
+            }
+            | Expr::SuperMember(..) => {
+                let mut e = inner;
+                while let Expr::Paren(i, _) = e {
+                    e = *i;
+                }
+                // A parenthesized name is not an IdentifierRef for NamedEvaluation: its span
+                // starts at the `(`, which tells the compiler not to infer a function name.
+                match self.expr_to_assignment_target(e, false)? {
+                    Pattern::Ident(name, s) => Ok(Pattern::Ident(
+                        name,
+                        crate::lexer::Span {
+                            start: span.start,
+                            end: s.end,
+                        },
+                    )),
+                    p => Ok(p),
+                }
             }
             _ => self.error("invalid assignment target", span.start),
         }
