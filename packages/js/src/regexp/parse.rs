@@ -568,6 +568,13 @@ impl P<'_> {
             }
             return Ok(Node::Char(u32::from('k')));
         }
+        if let Some((set, strings)) = self.string_property_escape()? {
+            return Ok(Node::Class {
+                set,
+                negate: false,
+                strings: longest_first(strings),
+            });
+        }
         if let Some((set, negate)) = self.class_escape()? {
             return Ok(Node::Class {
                 set,
@@ -636,6 +643,40 @@ impl P<'_> {
     }
 
     /// `\d \D \s \S \w \W \p{..} \P{..}`.
+    /// After `\\` in `v` mode: `p{Name}` naming a property of strings (`\\P` is an error).
+    fn string_property_escape(&mut self) -> R<Option<(CharSet, Vec<Vec<u32>>)>> {
+        if !self.v || !(self.peek_is('p') || self.peek_is('P')) || !self.at_offset_is(1, '{') {
+            return Ok(None);
+        }
+        let negated = self.peek_is('P');
+        let start = self.i + 2;
+        let mut end = start;
+        while self.s.get(end).is_some_and(|&c| c != u32::from('}')) {
+            end += 1;
+        }
+        let name: String = self.s[start..end.min(self.s.len())]
+            .iter()
+            .filter_map(|&c| char::from_u32(c))
+            .collect();
+        let Some((singles, seqs)) = unicode::string_property(&name) else {
+            return Ok(None);
+        };
+        if negated {
+            return Err(format!("\\P{{{name}}} names a property of strings"));
+        }
+        self.i = end + 1;
+        let mut set = CharSet::default();
+        for (a, b) in singles {
+            set.add(a, b);
+        }
+        set.normalize();
+        Ok(Some((set, seqs.into_iter().map(<[u32]>::to_vec).collect())))
+    }
+
+    fn at_offset_is(&self, k: usize, c: char) -> bool {
+        self.s.get(self.i + k) == Some(&u32::from(c))
+    }
+
     fn class_escape(&mut self) -> R<Option<(CharSet, bool)>> {
         let Some(ch) = self.peek().and_then(char::from_u32) else {
             return Ok(None);
@@ -1039,6 +1080,9 @@ impl P<'_> {
         }
         if self.peek_is('\\') {
             self.i += 1;
+            if let Some(found) = self.string_property_escape()? {
+                return Ok(found);
+            }
             if let Some((s, neg)) = self.class_escape()? {
                 return Ok((if neg { s.complement(0x10_FFFF) } else { s }, Vec::new()));
             }
@@ -1188,6 +1232,12 @@ fn property_set(text: &str) -> Option<CharSet> {
     }
     set.normalize();
     Some(set)
+}
+
+/// Orders class strings longest first, as `v`-mode classes try them.
+fn longest_first(mut strings: Vec<Vec<u32>>) -> Vec<Vec<u32>> {
+    strings.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    strings
 }
 
 /// The ranges of `Changes_When_NFKC_Casefolded`, derived once from the normalization data.

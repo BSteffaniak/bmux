@@ -921,6 +921,9 @@ pub struct ScopeDesc {
     /// Number of runtime environments between the caller's current env and its function's
     /// variable scope (unused for global code).
     pub in_function: bool,
+    /// The eval call is in a non-arrow function's parameter list, where eval code may not
+    /// declare `arguments`.
+    pub in_params: bool,
 }
 
 /// Class creation data.

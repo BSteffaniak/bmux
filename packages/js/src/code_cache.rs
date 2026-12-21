@@ -23,7 +23,7 @@ use crate::string::JsStr;
 use crate::value::Atom;
 
 /// The format version written first; bytes with another version are rejected.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 struct Writer<'a> {
     out: Vec<u8>,
@@ -216,6 +216,7 @@ impl Writer<'_> {
                     d.class_field,
                     d.this_in_env,
                     d.in_function,
+                    d.in_params,
                 ] {
                     self.bool(b);
                 }
@@ -509,7 +510,7 @@ impl Loader<'_, '_> {
                 }))
             }
             8 => {
-                let mut b = [false; 7];
+                let mut b = [false; 8];
                 for x in &mut b {
                     *x = self.bool()?;
                 }
@@ -526,6 +527,7 @@ impl Loader<'_, '_> {
                     class_field: b[4],
                     this_in_env: b[5],
                     in_function: b[6],
+                    in_params: b[7],
                     private_names,
                 }))
             }

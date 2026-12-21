@@ -154,6 +154,8 @@ enum Route {
 /// Per-function compile state.
 #[allow(clippy::struct_excessive_bools)] // Independent flags.
 struct FnCtx {
+    /// Compiling the parameter list (defaults and destructuring).
+    in_params: bool,
     scopes: Vec<Scope>,
     instrs: Vec<Instr>,
     consts: Vec<Const>,
@@ -208,6 +210,18 @@ pub struct EvalEnv {
 
 type CResult<T> = Result<T, SyntaxError>;
 
+/// The names a script or eval body declares with `var` or top-level function declarations.
+#[must_use]
+pub fn var_declared_names(body: &[Stmt]) -> Vec<Name> {
+    let mut names = stmt::var_declared_names(body, true);
+    names.extend(
+        stmt::top_function_decls(body)
+            .iter()
+            .filter_map(|f| f.name.clone()),
+    );
+    names
+}
+
 fn name_str(n: &str) -> JsStr {
     JsStr::from(n)
 }
@@ -253,6 +267,7 @@ impl<'a> Compiler<'a> {
             is_eval: false,
             is_module: false,
             positions: Vec::new(),
+            in_params: false,
         });
     }
 
@@ -1147,6 +1162,7 @@ impl Compiler<'_> {
         }
         // Non-simple parameters: defaults, destructuring, rest.
         if !simple {
+            self.f().in_params = true;
             for (n, _) in &param_names {
                 if let Some(b) = self.binding_mut(n) {
                     b.kind = BindKind::Let;
@@ -1173,6 +1189,7 @@ impl Compiler<'_> {
                     b.initialized = true;
                 }
             }
+            self.f().in_params = false;
         }
         if separate_body_scope {
             let mut names: Vec<(Name, BindKind)> = Vec::new();

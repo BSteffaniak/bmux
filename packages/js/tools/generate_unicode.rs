@@ -281,7 +281,7 @@ fn generate_unicode_tables() {
         .collect();
     scx_ranges.sort_unstable();
     out.push_str(
-        "/// Script_Extensions overrides; code points not listed use their Script value.\n",
+        "/// `Script_Extensions` overrides; code points not listed use their `Script` value.\n",
     );
     out.push_str("pub static SCX_RANGES: &[(u32, u32, &[u8])] = &[\n");
     for (a, b, ids) in &scx_ranges {
@@ -410,6 +410,49 @@ fn generate_unicode_tables() {
         }
     }
     write_map(&mut out, "SIMPLE_FOLD", &fold);
+
+    // Properties of strings (RegExp `v` mode), from the emoji sequence files.
+    type Members = (Vec<(u32, u32)>, BTreeSet<Vec<u32>>);
+    let mut props: BTreeMap<String, Members> = BTreeMap::new();
+    for file in ["emoji-sequences.txt", "emoji-zwj-sequences.txt"] {
+        for line in read(&dir, file).lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let f: Vec<&str> = line.split(';').map(str::trim).collect();
+            let entry = props.entry(f[1].to_string()).or_default();
+            if let Some((lo, hi)) = f[0].split_once("..") {
+                entry.0.push((hex(lo), hex(hi)));
+            } else {
+                let seq: Vec<u32> = f[0].split_whitespace().map(hex).collect();
+                if seq.len() == 1 {
+                    entry.0.push((seq[0], seq[0]));
+                } else {
+                    entry.1.insert(seq);
+                }
+            }
+        }
+    }
+    out.push_str(
+        "/// Properties of strings: (name, single code points, longer sequences).\n\
+         pub static STRING_PROPERTIES: &[(&str, &[(u32, u32)], &[&[u32]])] = &[\n",
+    );
+    for (name, (mut singles, seqs)) in props {
+        singles.sort_unstable();
+        writeln!(out, "    (\"{name}\", &[").unwrap();
+        write_range_body(&mut out, &singles);
+        out.push_str("    ], &[\n");
+        for s in &seqs {
+            out.push_str("        &[");
+            for c in s {
+                write!(out, "0x{c:X}, ").unwrap();
+            }
+            out.push_str("],\n");
+        }
+        out.push_str("    ]),\n");
+    }
+    out.push_str("];\n\n");
 
     // Sanity: everything is within range and sorted.
     let check: BTreeSet<u32> = upper.iter().map(|p| p.0).collect();

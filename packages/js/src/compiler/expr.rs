@@ -809,6 +809,7 @@ impl Compiler<'_> {
             this_in_env: true,
             private_names,
             in_function: self.fns.len() > 1,
+            in_params: f.in_params && f.kind != crate::ast::FunctionKind::Arrow,
         };
         self.konst(Const::Scope(Rc::new(desc)))
     }

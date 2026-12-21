@@ -2277,6 +2277,15 @@ impl Runtime {
         let g = self.intrinsics.global;
         let existing = self.get_own_property(g, name.into())?;
         if function {
+            // CanDeclareGlobalFunction: a non-configurable property must be a writable,
+            // enumerable data property.
+            if let Some(p) = &existing
+                && p.configurable != Some(true)
+                && !(p.value.is_some() && p.writable == Some(true) && p.enumerable == Some(true))
+            {
+                let n = self.atoms.debug_name(name);
+                return self.type_error(&format!("Cannot declare global function '{n}'"));
+            }
             if existing.is_none_or(|p| p.configurable == Some(true)) {
                 self.define_property_or_throw(
                     g,

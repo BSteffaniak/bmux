@@ -231,6 +231,16 @@ impl Runtime {
             Ok(p) => p,
             Err(e) => return self.syntax_error(&e.message),
         };
+        // Sloppy eval code in a parameter list may not declare `arguments` (its variables
+        // would land in the parameter scope).
+        if desc.in_params
+            && !program.strict
+            && (crate::compiler::var_declared_names(&program.body)
+                .iter()
+                .any(|n| &**n == "arguments"))
+        {
+            return self.syntax_error("eval code in parameters may not declare 'arguments'");
+        }
         // Describe the caller's environment chain for name resolution.
         let mut outer = Vec::new();
         let mut env = caller.env;

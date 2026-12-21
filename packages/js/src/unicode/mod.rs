@@ -145,6 +145,35 @@ pub fn binary_property(name: &str) -> Option<&'static [(u32, u32)]> {
         .map(|(_, _, r)| *r)
 }
 
+/// A property of strings' members: single code point ranges and longer sequences.
+pub type StringProperty = (Vec<(u32, u32)>, Vec<&'static [u32]>);
+
+/// A property of strings (`v`-mode RegExp): its single code points and longer sequences.
+/// `RGI_Emoji` is the union of the others.
+#[must_use]
+pub fn string_property(name: &str) -> Option<StringProperty> {
+    let parts: Vec<_> = match name {
+        "RGI_Emoji" => tables::STRING_PROPERTIES.iter().collect(),
+        "Basic_Emoji"
+        | "Emoji_Keycap_Sequence"
+        | "RGI_Emoji_Flag_Sequence"
+        | "RGI_Emoji_Modifier_Sequence"
+        | "RGI_Emoji_Tag_Sequence"
+        | "RGI_Emoji_ZWJ_Sequence" => tables::STRING_PROPERTIES
+            .iter()
+            .filter(|(n, _, _)| *n == name)
+            .collect(),
+        _ => return None,
+    };
+    let mut singles = Vec::new();
+    let mut seqs = Vec::new();
+    for (_, s, q) in parts {
+        singles.extend_from_slice(s);
+        seqs.extend_from_slice(q);
+    }
+    Some((singles, seqs))
+}
+
 /// Whether `c` is in `ranges` (sorted, disjoint).
 #[must_use]
 pub fn ranges_contain(ranges: &[(u32, u32)], c: u32) -> bool {
