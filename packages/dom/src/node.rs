@@ -408,6 +408,9 @@ impl NodeFlags {
     /// removed, a shadow root attached or a slot's assignment changed (set with
     /// `LAYOUT_DIRTY`, so layout can tell child list changes from style changes).
     pub const CHILDREN_DIRTY: Self = Self(1 << 9);
+    /// The node was linked into a parent at some point (linking it again moves it; see
+    /// [`crate::Dom::order_version`]).
+    pub const EVER_LINKED: Self = Self(1 << 10);
 
     /// Whether every bit of `other` is set.
     #[must_use]

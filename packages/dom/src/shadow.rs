@@ -129,6 +129,7 @@ impl Dom {
         }
         self.bump_version();
         self.bump_structure();
+        self.order_version = self.order_version.wrapping_add(1);
         Ok(shadow)
     }
 
@@ -308,6 +309,7 @@ impl Dom {
             .unwrap_or_default();
         if slottables != old {
             self.bump_structure();
+            self.order_version = self.order_version.wrapping_add(1);
             self.signal_slot_change(slot);
             for &n in &old {
                 if !slottables.contains(&n)

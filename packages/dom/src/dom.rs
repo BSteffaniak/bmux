@@ -78,6 +78,8 @@ pub struct Dom {
     pub(crate) removed: Option<Vec<(NodeId, NodeId)>>,
     /// See [`Dom::sheet_version`].
     pub(crate) sheet_version: u64,
+    /// See [`Dom::order_version`].
+    pub(crate) order_version: u64,
     pub(crate) activations: Vec<Activation>,
     pub(crate) known: KnownAtoms,
 }
@@ -144,6 +146,7 @@ impl Dom {
             invalidations: Vec::new(),
             removed: Some(Vec::new()),
             sheet_version: 0,
+            order_version: 0,
             activations: Vec::new(),
         };
         let document = dom.create_document(true);
@@ -196,6 +199,16 @@ impl Dom {
     #[must_use]
     pub const fn structure_version(&self) -> u64 {
         self.structure_version
+    }
+
+    /// The order version: changes whenever the relative (flat) tree order of nodes that
+    /// stay in the tree may change: a node linked a second time (moved), a shadow root
+    /// attached or a slot's assigned nodes changed. Inserting new nodes and removing nodes
+    /// keep it, so an order of nodes computed at one order version holds for those still
+    /// there at the next.
+    #[must_use]
+    pub const fn order_version(&self) -> u64 {
+        self.order_version
     }
 
     pub(crate) const fn bump_structure(&mut self) {
@@ -1265,6 +1278,12 @@ impl Dom {
     pub(crate) fn link(&mut self, parent: NodeId, before: Option<NodeId>, child: NodeId) {
         debug_assert!(self.node(child).parent.is_none());
         self.bump_structure();
+        let flags = &mut self.node_mut(child).flags;
+        if flags.contains(NodeFlags::EVER_LINKED) {
+            self.order_version = self.order_version.wrapping_add(1);
+        } else {
+            flags.set(NodeFlags::EVER_LINKED, true);
+        }
         let prev = before.map_or_else(
             || self.node(parent).last_child,
             |before| self.node(before).prev_sibling,
