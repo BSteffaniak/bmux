@@ -8,6 +8,7 @@
 //! cargo test -p bmux_js --test test262 -- --filter built-ins/JSON --verbose
 //! cargo test -p bmux_js --test test262 -- --parse-only       # syntax / early errors only
 //! BMUX_JS_GC_STRESS=16384 cargo test -p bmux_js --release --test test262 -- --all
+//! BMUX_JS_TEST262_WHY=1 cargo test -p bmux_js --test test262 -- --filter built-ins/JSON  # errors
 //! ```
 //!
 //! `BMUX_JS_GC_STRESS=<bytes>` collects after every that many allocated bytes, which turns
@@ -287,6 +288,11 @@ fn run_engine(src: &str, meta: &Meta, strict: bool, harness: &Harness, path: &st
         rt.eval_script(&code, path)
     };
     let result = result.map(|_| ()).and_then(|()| rt.run_jobs());
+    if std::env::var_os("BMUX_JS_TEST262_WHY").is_some()
+        && let Err(e) = &result
+    {
+        eprintln!("WHY {path} (strict {strict}): {e}");
+    }
     match (&meta.negative_phase, result) {
         (Some(phase), Err(e)) => {
             let ty = meta.negative_type.as_deref().unwrap_or("");

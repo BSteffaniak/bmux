@@ -262,7 +262,17 @@ fn builtin_exec(rt: &mut Runtime, r: Gc, s: &JsStr) -> JsResult<Value> {
             }
             return Ok(Value::Null);
         }
-        let start = usize::try_from(last_index).unwrap_or(usize::MAX);
+        let mut start = usize::try_from(last_index).unwrap_or(usize::MAX);
+        // Unicode matching sees code points: an index inside a surrogate pair starts at the
+        // pair (the character that code unit belongs to).
+        if mf.unicode
+            && start > 0
+            && start < units.len()
+            && (0xDC00..0xE000).contains(&units[start])
+            && (0xD800..0xDC00).contains(&units[start - 1])
+        {
+            start -= 1;
+        }
         match match_at(&d.pattern, units, start, mf) {
             Err(_) => return rt.range_error("regular expression is too complex"),
             Ok(Some(c)) => break c,

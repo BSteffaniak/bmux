@@ -411,7 +411,8 @@ fn delegate(
         ));
     }
     let r = arg(args, 0);
-    if !r.is_nullish()
+    // Only objects are asked for a custom matcher (primitives' prototypes are not).
+    if r.is_object()
         && let Some(m) = rt.get_method(&r, sym.into())?
     {
         let mut call_args = vec![this.clone()];
@@ -441,7 +442,7 @@ fn match_all(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
         return rt.type_error("String.prototype.matchAll called on null or undefined");
     }
     let r = arg(args, 0);
-    if !r.is_nullish() {
+    if r.is_object() {
         if is_regexp(rt, &r)? {
             let Value::Object(rg) = &r else {
                 unreachable!()
@@ -487,12 +488,18 @@ fn normalize(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
     } else {
         rt.to_string(&f)?
     };
-    let form = form.to_rust_string();
-    if !matches!(form.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD") {
+    let Ok(form) = form
+        .to_rust_string()
+        .parse::<switchy_unicode_normalization::Form>()
+    else {
         return rt.range_error("The normalization form should be one of NFC, NFD, NFKC, NFKD.");
-    }
-    // Normalization data is not bundled yet; ASCII text is already normalized.
-    Ok(Value::String(s))
+    };
+    Ok(
+        match switchy_unicode_normalization::normalize_utf16(s.units(), form) {
+            std::borrow::Cow::Borrowed(_) => Value::String(s),
+            std::borrow::Cow::Owned(units) => Value::String(JsStr::from_units(units)),
+        },
+    )
 }
 
 fn pad(rt: &mut Runtime, this: &Value, args: &[Value], at_start: bool) -> JsResult<Value> {
@@ -662,7 +669,7 @@ fn replace_impl(rt: &mut Runtime, this: &Value, args: &[Value], all: bool) -> Js
     }
     let search_value = arg(args, 0);
     let replace_value = arg(args, 1);
-    if !search_value.is_nullish() {
+    if search_value.is_object() {
         if all && is_regexp(rt, &search_value)? {
             let Value::Object(rg) = &search_value else {
                 unreachable!()
@@ -771,7 +778,7 @@ fn split(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
     }
     let sep = arg(args, 0);
     let limit = arg(args, 1);
-    if !sep.is_nullish()
+    if sep.is_object()
         && let Some(m) = rt.get_method(&sep, symbols::SPLIT.into())?
     {
         return rt.call(&m, &sep, &[this.clone(), limit]);

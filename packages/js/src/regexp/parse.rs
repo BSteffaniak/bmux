@@ -735,6 +735,8 @@ impl P<'_> {
             'v' => 11,
             'f' => 12,
             'r' => 13,
+            // `ClassEscape :: b` is a backspace in every mode.
+            'b' if in_class => 8,
             'c' => {
                 if let Some(l) = self.peek().and_then(char::from_u32)
                     && l.is_ascii_alphabetic()
@@ -1048,6 +1050,14 @@ impl P<'_> {
                 Vec::new(),
             ));
         }
+        if let Some(c) = self.v_single_char()? {
+            return Ok((
+                CharSet {
+                    ranges: vec![(c, c)],
+                },
+                Vec::new(),
+            ));
+        }
         Err("invalid set operand".into())
     }
 
@@ -1165,6 +1175,10 @@ fn property_set(text: &str) -> Option<CharSet> {
                 let mut cn = CharSet::default();
                 gc_set(&["Cn"], &mut cn);
                 set = cn.complement(0x10_FFFF);
+            } else if name == "Changes_When_NFKC_Casefolded" || name == "CWKCF" {
+                for &(a, b) in changes_when_nfkc_casefolded() {
+                    set.add(a, b);
+                }
             } else {
                 for &(a, b) in unicode::binary_property(name)? {
                     set.add(a, b);
@@ -1174,6 +1188,24 @@ fn property_set(text: &str) -> Option<CharSet> {
     }
     set.normalize();
     Some(set)
+}
+
+/// The ranges of `Changes_When_NFKC_Casefolded`, derived once from the normalization data.
+fn changes_when_nfkc_casefolded() -> &'static [(u32, u32)] {
+    static RANGES: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
+    RANGES.get_or_init(|| {
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+            if switchy_unicode_normalization::changes_when_nfkc_casefolded(c) {
+                let cp = c as u32;
+                match out.last_mut() {
+                    Some(last) if last.1 + 1 == cp => last.1 = cp,
+                    _ => out.push((cp, cp)),
+                }
+            }
+        }
+        out
+    })
 }
 
 fn gc_set(cats: &[&str], set: &mut CharSet) {

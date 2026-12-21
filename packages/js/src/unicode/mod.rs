@@ -135,6 +135,8 @@ pub fn general_category_by_name(name: &str) -> Option<Vec<&'static str>> {
 /// The ranges of a binary property by canonical name or alias.
 #[must_use]
 pub fn binary_property(name: &str) -> Option<&'static [(u32, u32)]> {
+    // `space` is a UCD alias of White_Space alongside `WSpace`.
+    let name = if name == "space" { "White_Space" } else { name };
     tables::BINARY_PROPERTIES
         .iter()
         .find(|(n, a, _)| *n == name || *a == name)
