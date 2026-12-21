@@ -1135,3 +1135,434 @@ fn dropping_a_tab_on_an_earlier_tab_takes_its_place() {
         ["a", "b", "c"]
     );
 }
+
+fn review() -> PanelLayout<&'static str> {
+    PanelLayout::new(row([
+        panel("files").size(Size::cells(20)),
+        panel("doc").fill(),
+        panel("threads").size(Size::cells(30)),
+    ]))
+    .with_options(gap())
+    .relocate_below(
+        &"threads",
+        100,
+        Target::Edge {
+            of: "doc",
+            side: Direction::Down,
+        },
+    )
+}
+
+fn with_spot_size(layout: PanelLayout<&'static str>, size: Size) -> PanelLayout<&'static str> {
+    let mut layout = layout;
+    let relocation = layout.relocation(&"threads").cloned().expect("rule");
+    layout.set_relocation(&"threads", Some(relocation.size(size)));
+    layout
+}
+
+const WIDE: Rect = Rect::new(0, 0, 120, 30);
+const NARROW: Rect = Rect::new(0, 0, 80, 30);
+
+#[test]
+fn relocation_moves_a_panel_while_narrow_and_back() {
+    let mut layout = with_spot_size(review(), Size::cells(8));
+    let wide = layout.arrange_in(WIDE).clone();
+    assert_eq!(
+        rects(&wide),
+        [
+            ("files", Rect::new(0, 0, 20, 30)),
+            ("doc", Rect::new(21, 0, 68, 30)),
+            ("threads", Rect::new(90, 0, 30, 30)),
+        ]
+    );
+    assert_eq!(wide.relocated, [] as [&str; 0]);
+    let narrow = layout.arrange_in(NARROW).clone();
+    assert_eq!(
+        rects(&narrow),
+        [
+            ("files", Rect::new(0, 0, 20, 30)),
+            ("doc", Rect::new(21, 0, 59, 21)),
+            ("threads", Rect::new(21, 22, 59, 8)),
+        ]
+    );
+    assert_eq!(narrow.relocated, ["threads"]);
+    // The user's tree is unchanged, and so is what is saved.
+    assert_eq!(layout.keys(), ["files", "doc", "threads"]);
+    assert_eq!(layout.snapshot().root, review().snapshot().root);
+    assert_eq!(rects(&layout.arrange_in(WIDE).clone()), rects(&wide));
+}
+
+#[test]
+fn relocated_panels_remember_their_own_size_there() {
+    let mut layout = with_spot_size(review(), Size::cells(8));
+    let narrow = layout.arrange_in(NARROW).clone();
+    let divider = narrow
+        .dividers
+        .iter()
+        .position(|divider| divider.axis == PanelGroupAxis::Vertical)
+        .expect("divider under the document");
+    layout.resize_divider(divider, -2).expect("resize");
+    assert_eq!(
+        layout
+            .arrange_in(NARROW)
+            .panel(&"threads")
+            .expect("shown")
+            .rect,
+        Rect::new(21, 20, 59, 10)
+    );
+    // Its width on the right is its own.
+    assert_eq!(
+        layout
+            .arrange_in(WIDE)
+            .panel(&"threads")
+            .expect("shown")
+            .rect,
+        Rect::new(90, 0, 30, 30)
+    );
+    assert_eq!(
+        layout
+            .arrange_in(NARROW)
+            .panel(&"threads")
+            .expect("shown")
+            .rect,
+        Rect::new(21, 20, 59, 10)
+    );
+    // Resizing on the right does not change its height below.
+    layout.arrange_in(WIDE);
+    layout.resize(&"threads", None, 4).expect("grow");
+    assert_eq!(
+        layout
+            .arrange_in(WIDE)
+            .panel(&"threads")
+            .expect("shown")
+            .rect,
+        Rect::new(86, 0, 34, 30)
+    );
+    assert_eq!(
+        layout
+            .arrange_in(NARROW)
+            .panel(&"threads")
+            .expect("shown")
+            .rect,
+        Rect::new(21, 20, 59, 10)
+    );
+    // `set_size` and `reset_size` act on the spot it is in.
+    layout.set_size(&"threads", Size::cells(5)).expect("set");
+    assert_eq!(
+        layout
+            .arrange_in(NARROW)
+            .panel(&"threads")
+            .expect("shown")
+            .rect,
+        Rect::new(21, 25, 59, 5)
+    );
+    layout.reset_size(&"threads").expect("reset");
+    assert_eq!(
+        layout
+            .arrange_in(NARROW)
+            .panel(&"threads")
+            .expect("shown")
+            .rect,
+        Rect::new(21, 22, 59, 8)
+    );
+    assert_eq!(
+        layout
+            .arrange_in(WIDE)
+            .panel(&"threads")
+            .expect("shown")
+            .rect,
+        Rect::new(86, 0, 34, 30)
+    );
+}
+
+#[test]
+fn resizing_beside_a_relocated_panel_reaches_the_users_tree() {
+    let mut layout = with_spot_size(review(), Size::cells(8));
+    let narrow = layout.arrange_in(NARROW).clone();
+    let divider = narrow
+        .dividers
+        .iter()
+        .position(|divider| divider.axis == PanelGroupAxis::Horizontal)
+        .expect("divider after files");
+    layout.resize_divider(divider, 5).expect("resize");
+    assert_eq!(
+        layout
+            .arrange_in(NARROW)
+            .panel(&"files")
+            .expect("shown")
+            .rect,
+        Rect::new(0, 0, 25, 30)
+    );
+    // The files panel is wider in the user's tree too.
+    assert_eq!(
+        layout.arrange_in(WIDE).panel(&"files").expect("shown").rect,
+        Rect::new(0, 0, 25, 30)
+    );
+    assert_eq!(
+        layout
+            .arrange_in(WIDE)
+            .panel(&"threads")
+            .expect("shown")
+            .rect,
+        Rect::new(90, 0, 30, 30)
+    );
+}
+
+#[test]
+fn relocated_spot_sizes_survive_snapshots_and_old_snapshots_load() {
+    let mut layout = with_spot_size(review(), Size::cells(8));
+    layout.arrange_in(NARROW);
+    layout.set_size(&"threads", Size::cells(12)).expect("set");
+    let json: &'static str =
+        String::leak(serde_json::to_string(&layout.save()).expect("serialize"));
+    let snapshot: PanelSave<&str> = serde_json::from_str(json).expect("deserialize");
+    assert_eq!(snapshot.spot_sizes, [("threads", Size::cells(12))]);
+    let mut restored = with_spot_size(review(), Size::cells(8));
+    restored.load(snapshot);
+    assert_eq!(
+        restored
+            .arrange_in(NARROW)
+            .panel(&"threads")
+            .expect("shown")
+            .rect,
+        Rect::new(21, 18, 59, 12)
+    );
+    // A snapshot saved before relocations, kept panels and grown groups existed.
+    let mut value: serde_json::Value = serde_json::from_str(json).expect("value");
+    let object = value.as_object_mut().expect("object");
+    object.remove("spot_sizes");
+    object.remove("kept_shown");
+    object.remove("relocation_suspended");
+    let group = object["root"]["Group"].as_object_mut().expect("group");
+    group.remove("grow_focused");
+    group.remove("user_sized");
+    let old_json: &'static str = String::leak(value.to_string());
+    let old: PanelSave<&str> = serde_json::from_str(old_json).expect("old snapshots load");
+    assert_eq!(old.spot_sizes, []);
+    assert_eq!(old.kept_shown, [] as [&str; 0]);
+    let mut restored = with_spot_size(review(), Size::cells(8));
+    restored.load(old);
+    assert_eq!(
+        restored
+            .arrange_in(NARROW)
+            .panel(&"threads")
+            .expect("shown")
+            .rect,
+        Rect::new(21, 22, 59, 8)
+    );
+}
+
+#[test]
+fn moving_a_relocated_panel_suspends_its_rule_until_wide_again() {
+    let mut layout = review();
+    layout.arrange_in(NARROW);
+    layout
+        .move_panel(&"threads", &Target::Root(Direction::Left))
+        .expect("move");
+    let narrow = layout.arrange_in(NARROW).clone();
+    assert_eq!(narrow.relocated, [] as [&str; 0], "the user's move wins");
+    assert_eq!(narrow.panels[0].key, "threads");
+    assert_eq!(layout.save().relocation_suspended, ["threads"]);
+    // Wide again: the rule resumes, from where the user put the panel.
+    layout.arrange_in(WIDE);
+    assert_eq!(layout.save().relocation_suspended, [] as [&str; 0]);
+    let narrow = layout.arrange_in(NARROW).clone();
+    assert_eq!(narrow.relocated, ["threads"]);
+    let doc = narrow.panel(&"doc").expect("shown").rect;
+    let threads = narrow.panel(&"threads").expect("shown").rect;
+    assert_eq!(threads.y, doc.bottom() + 1);
+    assert_eq!(layout.arrange_in(WIDE).panels[0].key, "threads");
+}
+
+#[test]
+fn auto_hidden_panels_show_when_the_user_asks() {
+    let mut layout = review().with_spec(
+        &"files",
+        PanelSpec::new().auto_hide_below(100).hide_below(60),
+    );
+    assert!(layout.arrange(WIDE).shows(&"files"));
+    assert!(!layout.arrange(NARROW).shows(&"files"));
+    assert_eq!(layout.arrange(NARROW).pushed_out, ["files"]);
+    layout.reveal(&"files").expect("show");
+    assert!(layout.is_kept_shown(&"files"));
+    assert!(layout.arrange(NARROW).shows(&"files"));
+    assert!(!layout.arrange(Rect::new(0, 0, 50, 30)).shows(&"files"));
+    let saved = layout.save();
+    assert_eq!(saved.kept_shown, ["files"]);
+    layout.close(&"files").expect("close");
+    assert!(!layout.is_kept_shown(&"files"));
+    layout.reopen(&"files").expect("reopen");
+    assert!(layout.arrange(NARROW).shows(&"files"));
+    layout.close(&"files").expect("close");
+    layout.load(saved);
+    assert!(layout.arrange(NARROW).shows(&"files"));
+}
+
+#[test]
+fn a_tiny_area_shows_the_primary_panel_alone_and_bare() {
+    let mut layout = review()
+        .with_spec(&"doc", PanelSpec::new().primary(true))
+        .with_options(PanelLayoutOptions {
+            focus_only_below_height: Some(10),
+            bare_when_alone: true,
+            ..gap()
+        });
+    layout.focus(&"files").expect("focus");
+    let tiny = layout.arrange(Rect::new(0, 0, 120, 8));
+    assert_eq!(rects(&tiny), [("doc", Rect::new(0, 0, 120, 8))]);
+    assert!(tiny.focus_only && tiny.bare);
+    let full = layout.arrange(WIDE);
+    assert_eq!(full.panels.len(), 3);
+    assert!(!full.focus_only && !full.bare);
+}
+
+#[test]
+fn accordion_mode_follows_focus_without_saving() {
+    let mut layout =
+        PanelLayout::new(column([panel("a"), panel("b"), panel("c")])).with_options(gap());
+    let area = Rect::new(0, 0, 20, 20);
+    layout.focus(&"b").expect("focus");
+    layout.set_mode(PanelMode::Accordion { hide: false });
+    let shapes = |layout: &PanelLayout<&'static str>| {
+        layout
+            .arrange(area)
+            .panels
+            .iter()
+            .map(|panel| (panel.key, panel.shape))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shapes(&layout),
+        [
+            ("a", PanelShape::Row),
+            ("b", PanelShape::Normal),
+            ("c", PanelShape::Row)
+        ]
+    );
+    layout.focus(&"c").expect("focus");
+    assert_eq!(
+        shapes(&layout),
+        [
+            ("a", PanelShape::Row),
+            ("b", PanelShape::Row),
+            ("c", PanelShape::Normal)
+        ]
+    );
+    assert_eq!(layout.snapshot().minimized, [] as [&str; 0]);
+    assert!(!layout.is_minimized(&"a"));
+    layout.set_mode(PanelMode::Accordion { hide: true });
+    assert_eq!(
+        rects(&layout.arrange(area)),
+        [("c", Rect::new(0, 0, 20, 20))]
+    );
+    layout.set_mode(PanelMode::Normal);
+    assert_eq!(layout.arrange(area).panels.len(), 3);
+}
+
+#[test]
+fn zoom_mode_maximizes_the_focused_panel_without_saving() {
+    let mut layout = three();
+    layout.focus(&"b").expect("focus");
+    layout.set_mode(PanelMode::Zoom);
+    let area = Rect::new(0, 0, 32, 5);
+    let zoomed = layout.arrange(area);
+    assert_eq!(rects(&zoomed), [("b", area)]);
+    assert_eq!(zoomed.maximized, Some("b"));
+    assert_eq!(layout.maximized(), None);
+    assert_eq!(layout.snapshot().maximized, None);
+    layout.focus(&"c").expect("focus");
+    assert_eq!(rects(&layout.arrange(area)), [("c", area)]);
+    // Restoring leaves the mode.
+    layout
+        .command(PanelCommand::RestoreMaximized)
+        .expect("leave zoom");
+    assert_eq!(layout.mode(), PanelMode::Normal);
+    assert_eq!(layout.arrange(area).panels.len(), 3);
+}
+
+#[test]
+fn grow_focused_stops_after_a_manual_resize() {
+    let mut layout = PanelLayout::new(row([panel("a"), panel("b"), panel("c")]).grow_focused(3))
+        .with_options(gap());
+    let area = Rect::new(0, 0, 52, 5);
+    let widths = |layout: &mut PanelLayout<&'static str>| {
+        layout
+            .arrange_in(area)
+            .panels
+            .iter()
+            .map(|panel| panel.rect.width)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(widths(&mut layout), [30, 10, 10]);
+    layout.focus(&"b").expect("focus");
+    assert_eq!(widths(&mut layout), [10, 30, 10]);
+    layout.resize_divider(0, 2).expect("resize");
+    assert_eq!(widths(&mut layout), [12, 28, 10]);
+    layout.focus(&"c").expect("focus");
+    assert_eq!(widths(&mut layout), [12, 28, 10], "the user's sizes stay");
+    let json: &'static str =
+        String::leak(serde_json::to_string(&layout.snapshot()).expect("serialize"));
+    let snapshot: PanelSnapshot<&str> = serde_json::from_str(json).expect("deserialize");
+    let mut restored = PanelLayout::new(row([panel("a"), panel("b"), panel("c")]).grow_focused(3))
+        .with_options(gap());
+    restored.restore(snapshot);
+    assert_eq!(widths(&mut restored), [12, 28, 10]);
+    layout.reset_size(&"a").expect("reset");
+    assert_eq!(widths(&mut layout), [10, 10, 30]);
+}
+
+#[test]
+fn dragging_a_relocated_panel_does_not_snap_back() {
+    let harness = Harness::new(with_spot_size(review(), Size::cells(8)), 80, 30);
+    let _ = harness.render();
+    let threads = harness
+        .layout
+        .borrow()
+        .arrangement()
+        .and_then(|arrangement| arrangement.panel(&"threads").map(|panel| panel.rect))
+        .expect("shown under the document");
+    assert_eq!(threads.y, 22);
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 40, 22);
+    harness.mouse(MouseEventKind::Drag(MouseButton::Left), 40, 23);
+    assert_eq!(harness.layout.borrow().dragging(), Some(&"threads"));
+    harness.mouse(MouseEventKind::Drag(MouseButton::Left), 0, 15);
+    harness.mouse(MouseEventKind::Up(MouseButton::Left), 0, 15);
+    let _ = harness.render();
+    let arrangement = harness.layout.borrow().arrangement().expect("arranged");
+    assert_eq!(arrangement.relocated, [] as [&str; 0]);
+    assert_eq!(arrangement.panels[0].key, "threads");
+    assert_eq!(arrangement.panels[0].rect.x, 0);
+}
+
+#[test]
+fn clicking_a_panel_an_accordion_collapsed_focuses_it() {
+    let mut layout = PanelLayout::new(column([panel("a"), panel("b"), panel("c")]));
+    layout.focus(&"b").expect("focus");
+    layout.set_mode(PanelMode::Accordion { hide: false });
+    let harness = Harness::new(layout, 20, 20);
+    let _ = harness.render();
+    harness.mouse(MouseEventKind::Down(MouseButton::Left), 5, 0);
+    assert_eq!(harness.layout.borrow().focused(), Some(&"a"));
+    assert!(!harness.layout.borrow().is_minimized(&"b"));
+    let arrangement = harness.layout.borrow().arrange(Rect::new(0, 0, 20, 20));
+    assert_eq!(arrangement.panels[0].shape, PanelShape::Normal);
+    assert_eq!(arrangement.panels[1].shape, PanelShape::Row);
+}
+
+#[test]
+fn a_panel_alone_and_bare_draws_only_its_body() {
+    let layout = review()
+        .with_spec(&"doc", PanelSpec::new().primary(true))
+        .with_options(PanelLayoutOptions {
+            focus_only_below_height: Some(10),
+            bare_when_alone: true,
+            ..PanelLayoutOptions::default()
+        });
+    let harness = Harness::new(layout, 60, 6);
+    let (rows, hits) = harness.render();
+    assert!(rows[0].starts_with("doc body"), "{rows:?}");
+    assert!(
+        !hits.iter().any(|id| id.starts_with("work.doc.")),
+        "{hits:?}"
+    );
+}

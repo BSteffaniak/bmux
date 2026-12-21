@@ -1,12 +1,14 @@
 //! [`PanelLayout`]: the keyed panel tree with its window state and operations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bmux_tui::geometry::Rect;
 use serde::{Deserialize, Serialize};
 
 use super::arrange::{Arrangement, arrange};
-use super::spec::{CloseBehavior, Direction, PanelEvent, PanelRefusal, PanelSpec, Target};
+use super::spec::{
+    CloseBehavior, Direction, PanelEvent, PanelMode, PanelRefusal, PanelSpec, Relocation, Target,
+};
 use super::tree::{
     self, Location, Member, Node, Path, Size, Stack, locate, member_at, member_at_mut, node_at,
     node_at_mut, normalize,
@@ -27,8 +29,14 @@ pub struct PanelLayoutOptions {
     pub side_by_side_overlay: Option<(u16, u16)>,
     /// Columns of a panel minimized side by side.
     pub strip_width: u16,
-    /// Below this many columns, only the focused panel is shown.
+    /// Below this many columns, only one panel is shown: the [`PanelSpec::primary`] one,
+    /// else the focused one, else the first.
     pub focus_only_below: Option<u16>,
+    /// Below this many rows, only one panel is shown, as with `focus_only_below`.
+    pub focus_only_below_height: Option<u16>,
+    /// Draw the one panel shown by `focus_only_below` or `focus_only_below_height` without
+    /// pane chrome (border and title): [`super::Arrangement::bare`].
+    pub bare_when_alone: bool,
 }
 
 impl Default for PanelLayoutOptions {
@@ -41,6 +49,8 @@ impl Default for PanelLayoutOptions {
             side_by_side_overlay: None,
             strip_width: WindowControls::new(crate::panel_chrome::PanelShape::Strip).strip_width(),
             focus_only_below: None,
+            focus_only_below_height: None,
+            bare_when_alone: false,
         }
     }
 }
@@ -99,6 +109,30 @@ pub struct PanelSnapshot<K> {
     pub focus: Option<K>,
 }
 
+/// Everything a layout saves: its [`PanelSnapshot`] and the adaptive rules' user state.
+///
+/// That state is relocated panels' own sizes, panels shown despite
+/// [`PanelSpec::auto_hide_below`], and suspended relocation rules. Serialized flat, so a saved
+/// [`PanelSnapshot`] loads as a `PanelSave` too. Serializable when `K` is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(bound(serialize = "K: Serialize", deserialize = "K: Deserialize<'de>"))]
+pub struct PanelSave<K> {
+    /// The tree and window state.
+    #[serde(flatten)]
+    pub snapshot: PanelSnapshot<K>,
+    /// Sizes panels keep where their relocation rules put them
+    /// ([`PanelLayout::relocate_below`]).
+    #[serde(default)]
+    pub spot_sizes: Vec<(K, Size)>,
+    /// Panels the user showed although [`PanelSpec::auto_hide_below`] would hide them.
+    #[serde(default)]
+    pub kept_shown: Vec<K>,
+    /// Panels whose relocation rule is suspended because the user moved them while it
+    /// applied, until the layout is next wide enough.
+    #[serde(default)]
+    pub relocation_suspended: Vec<K>,
+}
+
 /// A keyed tree of panels with sizes and window state, and every operation on it.
 ///
 /// * **Tree.** Groups lay members out along an axis ([`super::row`], [`super::column`]),
@@ -109,9 +143,12 @@ pub struct PanelSnapshot<K> {
 ///   out alone), and close: a closed panel is hidden where it is, keeping its place and size
 ///   for [`Self::reopen`]. Panels the application does not have right now are absent
 ///   ([`Self::set_present`]): hidden the same way, but not closed.
-/// * **Width rules.** [`PanelSpec::hide_below`], [`PanelSpec::priority`],
-///   [`Member::stack_below`] and [`PanelLayoutOptions::focus_only_below`] adapt the layout to
-///   narrow areas without changing it.
+/// * **Width rules.** [`PanelSpec::hide_below`], [`PanelSpec::auto_hide_below`],
+///   [`PanelSpec::priority`], [`Member::stack_below`], [`PanelLayoutOptions::focus_only_below`]
+///   and relocation rules ([`Self::relocate_below`]) adapt the layout to narrow areas without
+///   changing it.
+/// * **Modes.** [`PanelMode`] (accordion, zoom) changes how the layout shows, never what is
+///   saved, and [`Member::grow_focused`] grows the focused member of a group.
 /// * **Moves.** Panels swap, dock beside one another (splitting a place when needed), stack
 ///   behind tabs, or dock along a side of the layout ([`Target`]).
 /// * **Events.** Every change is reported ([`PanelEvent`], [`Self::drain_events`]), and
@@ -128,9 +165,14 @@ pub struct PanelLayout<K> {
     pub(super) maximized: Option<K>,
     pub(super) focus: Option<K>,
     pub(super) options: PanelLayoutOptions,
+    pub(super) relocations: BTreeMap<K, Relocation<K>>,
+    pub(super) spot_sizes: BTreeMap<K, Size>,
+    pub(super) kept_shown: BTreeSet<K>,
+    pub(super) suspended: BTreeSet<K>,
+    pub(super) mode: PanelMode,
     generation: u64,
     events: Vec<PanelEvent<K>>,
-    last_area: Option<Rect>,
+    pub(super) last_area: Option<Rect>,
     last: Option<Arrangement<K>>,
     pub(super) ui: super::component::Interaction<K>,
 }
@@ -155,6 +197,11 @@ impl<K: Ord + Clone> PanelLayout<K> {
             maximized: None,
             focus: keys.first().cloned(),
             options: PanelLayoutOptions::default(),
+            relocations: BTreeMap::new(),
+            spot_sizes: BTreeMap::new(),
+            kept_shown: BTreeSet::new(),
+            suspended: BTreeSet::new(),
+            mode: PanelMode::Normal,
             generation: 0,
             events: Vec::new(),
             last_area: None,
@@ -194,6 +241,49 @@ impl<K: Ord + Clone> PanelLayout<K> {
             entry.minimized = true;
         }
         self
+    }
+
+    /// Below `width` columns of layout area, show `key` at `target` instead of where the
+    /// user put it (for example under the document: `Target::Edge { of: document, side:
+    /// Direction::Down }`). See [`Relocation`].
+    #[must_use]
+    pub fn relocate_below(mut self, key: &K, width: u16, target: Target<K>) -> Self {
+        self.set_relocation(key, Some(Relocation::new(width, target)));
+        self
+    }
+
+    /// Set (or with `None` remove) `key`'s relocation rule.
+    pub fn set_relocation(&mut self, key: &K, relocation: Option<Relocation<K>>) {
+        let changed = match relocation {
+            Some(relocation) => {
+                self.relocations.insert(key.clone(), relocation.clone()) != Some(relocation)
+            }
+            None => self.relocations.remove(key).is_some(),
+        };
+        if changed {
+            self.touch();
+        }
+    }
+
+    /// `key`'s relocation rule.
+    #[must_use]
+    pub fn relocation(&self, key: &K) -> Option<&Relocation<K>> {
+        self.relocations.get(key)
+    }
+
+    /// Set the transient mode ([`PanelMode`]): never saved, and never changes the minimized
+    /// or maximized panels.
+    pub fn set_mode(&mut self, mode: PanelMode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.touch();
+        }
+    }
+
+    /// The transient mode.
+    #[must_use]
+    pub const fn mode(&self) -> PanelMode {
+        self.mode
     }
 
     /// Replace `key`'s spec.
@@ -297,6 +387,12 @@ impl<K: Ord + Clone> PanelLayout<K> {
         self.entries.get(key).is_some_and(|entry| entry.present)
     }
 
+    /// Whether the user showed `key` where [`PanelSpec::auto_hide_below`] would hide it.
+    #[must_use]
+    pub fn is_kept_shown(&self, key: &K) -> bool {
+        self.kept_shown.contains(key)
+    }
+
     /// Whether `key` is minimized.
     #[must_use]
     pub fn is_minimized(&self, key: &K) -> bool {
@@ -393,10 +489,21 @@ impl<K: Ord + Clone> PanelLayout<K> {
     }
 
     /// Place the layout in `area` and remember it for geometric operations (directional
-    /// focus and moves, keyboard resizing) and [`Self::arrangement`].
+    /// focus and moves, keyboard resizing) and [`Self::arrangement`]. A relocation rule the
+    /// user suspended by moving its panel resumes once `area` is wide enough again.
     pub fn arrange_in(&mut self, area: Rect) -> &Arrangement<K> {
         if self.last_area != Some(area) {
             self.last = None;
+        }
+        let relocations = &self.relocations;
+        let before = self.suspended.len();
+        self.suspended.retain(|key| {
+            relocations
+                .get(key)
+                .is_some_and(|relocation| area.width < relocation.below)
+        });
+        if self.suspended.len() != before {
+            self.touch();
         }
         self.last_area = Some(area);
         let arranged = self.last.take().unwrap_or_else(|| arrange(self, area));
@@ -461,8 +568,15 @@ impl<K: Ord + Clone> PanelLayout<K> {
             return;
         }
         self.entries.insert(key.clone(), Entry::new(spec));
-        let placed =
-            target.is_some_and(|target| self.place_node(Node::Panel(key.clone()), None, &target));
+        let placed = target.is_some_and(|target| {
+            place_node(
+                &mut self.root,
+                Node::Panel(key.clone()),
+                None,
+                &target,
+                None,
+            )
+        });
         if !placed {
             self.append(Node::Panel(key.clone()));
         }
@@ -761,6 +875,7 @@ impl<K: Ord + Clone> PanelLayout<K> {
         if let Some(entry) = self.entries.get_mut(key) {
             entry.closed = true;
         }
+        self.kept_shown.remove(key);
         if self.maximized.as_ref() == Some(key) {
             self.maximized = None;
             self.emit(PanelEvent::Maximized(None));
@@ -771,7 +886,8 @@ impl<K: Ord + Clone> PanelLayout<K> {
         Ok(())
     }
 
-    /// Reopen a closed panel where it was.
+    /// Reopen a closed panel where it was. It shows even where [`PanelSpec::auto_hide_below`]
+    /// would hide it, until it is closed again.
     ///
     /// # Errors
     ///
@@ -782,14 +898,17 @@ impl<K: Ord + Clone> PanelLayout<K> {
             return Err(PanelRefusal::Unchanged);
         }
         entry.closed = false;
+        self.kept_shown.insert(key.clone());
         self.emit(PanelEvent::Reopened(key.clone()));
         self.fix_focus();
         Ok(())
     }
 
     /// Show `key` and focus it, whatever hides it: reopen it if closed, restore it if
-    /// minimized, show its tab, and restore the layout if another panel is maximized. Its
-    /// presence is the application's and is not changed.
+    /// minimized, show it where [`PanelSpec::auto_hide_below`] would hide it (until it is
+    /// closed), show its tab, and restore the layout if another panel is maximized. Its
+    /// presence is the application's and is not changed, and [`PanelSpec::hide_below`] still
+    /// hides it.
     ///
     /// # Errors
     ///
@@ -801,6 +920,9 @@ impl<K: Ord + Clone> PanelLayout<K> {
         }
         if entry.closed {
             self.reopen(key)?;
+        }
+        if self.kept_shown.insert(key.clone()) && self.spec(key).auto_hide_below.is_some() {
+            self.emit(PanelEvent::Reopened(key.clone()));
         }
         if self.is_minimized(key) {
             if let Some(entry) = self.entries.get_mut(key) {
@@ -921,6 +1043,10 @@ impl<K: Ord + Clone> PanelLayout<K> {
         if !self.can_move(key, target) {
             return Err(PanelRefusal::InvalidTarget);
         }
+        // The user moving a relocated panel wins over its rule until the area is wide again.
+        if self.is_relocated(key) {
+            self.suspended.insert(key.clone());
+        }
         if let Target::Swap(other) = target {
             self.swap(key, other);
         } else if let Some((path, from, to)) = self.same_stack(key, target) {
@@ -932,9 +1058,9 @@ impl<K: Ord + Clone> PanelLayout<K> {
             }
             self.touch();
         } else {
-            let size = self.take(key);
+            let size = take(&mut self.root, key);
             normalize(&mut self.root);
-            if !self.place_node(Node::Panel(key.clone()), size, target) {
+            if !place_node(&mut self.root, Node::Panel(key.clone()), size, target, None) {
                 self.append(Node::Panel(key.clone()));
             }
             normalize(&mut self.root);
@@ -1004,128 +1130,15 @@ impl<K: Ord + Clone> PanelLayout<K> {
         self.touch();
     }
 
-    /// Remove `key` from the tree, returning the size its member had (if it was a member).
-    fn take(&mut self, key: &K) -> Option<Size> {
-        let location = locate(&self.root, key)?;
-        if location.tab.is_some() {
-            if let Some(Node::Stack(stack)) = node_at_mut(&mut self.root, &location.path) {
-                let tab = location.tab.unwrap_or(0);
-                stack.tabs.remove(tab);
-                if stack.active > tab || stack.active >= stack.tabs.len() {
-                    stack.active = stack.active.saturating_sub(1);
-                }
-            }
-            return None;
-        }
-        let (last, parent) = location.path.split_last()?;
-        match node_at_mut(&mut self.root, parent)? {
-            Node::Group(group) => Some(group.members.remove(*last).size),
-            Node::Panel(_) | Node::Stack(_) => None,
-        }
-    }
-
-    /// Put `node` at `target`; `size` is the size it had where it came from. Returns whether
-    /// the target was found.
-    fn place_node(&mut self, node: Node<K>, own: Option<Size>, target: &Target<K>) -> bool {
-        match target {
-            Target::Root(side) => {
-                let axis = axis_of(*side);
-                let before = matches!(side, Direction::Left | Direction::Up);
-                let root = std::mem::replace(&mut self.root, Node::Group(empty_group(axis)));
-                let mut group = match root {
-                    Node::Group(group) if group.axis == axis && group.stack_below.is_none() => {
-                        group
-                    }
-                    other => super::tree::Group {
-                        members: vec![Member::new(other).size(Size::Weight(3))],
-                        ..empty_group(axis)
-                    },
-                };
-                let docked = match own {
-                    Some(kept @ (Size::Cells(_) | Size::Share(_))) => kept,
-                    Some(Size::Weight(_)) | None if group.members.len() == 1 => Size::Weight(1),
-                    Some(Size::Weight(_)) | None => average_weight(&group.members),
-                };
-                let member = Member::new(node).size(docked);
-                if before {
-                    group.members.insert(0, member);
-                } else {
-                    group.members.push(member);
-                }
-                self.root = Node::Group(group);
-                true
-            }
-            Target::Stack(of) => {
-                let Some(location) = locate(&self.root, of) else {
-                    return false;
-                };
-                let Node::Panel(key) = node else {
-                    return false;
-                };
-                match node_at_mut(&mut self.root, &location.path) {
-                    Some(Node::Stack(stack)) => {
-                        let at = location.tab.map_or(stack.tabs.len(), |tab| tab + 1);
-                        stack.tabs.insert(at, key);
-                        stack.active = at;
-                        true
-                    }
-                    Some(slot @ Node::Panel(_)) => {
-                        let Node::Panel(existing) =
-                            std::mem::replace(slot, Node::Panel(key.clone()))
-                        else {
-                            return false;
-                        };
-                        *slot = Node::Stack(Stack {
-                            tabs: vec![existing, key],
-                            active: 1,
-                        });
-                        true
-                    }
-                    _ => false,
-                }
-            }
-            Target::Edge { of, side } => {
-                let Some(location) = locate(&self.root, of) else {
-                    return false;
-                };
-                let axis = axis_of(*side);
-                let before = matches!(side, Direction::Left | Direction::Up);
-                let path = location.path;
-                // Into the parent group when it runs this way.
-                if let Some((last, parent)) = path.split_last()
-                    && let Some(Node::Group(group)) = node_at_mut(&mut self.root, parent)
-                    && group.axis == axis
-                    && group.stack_below.is_none()
-                {
-                    let given = split_room(&mut group.members, *last);
-                    let at = if before { *last } else { *last + 1 };
-                    group.members.insert(at, Member::new(node).size(given));
-                    super::tree::reduce_weights(&mut group.members);
-                    return true;
-                }
-                // Otherwise split the place in two along the axis.
-                let Some(slot) = node_at_mut(&mut self.root, &path) else {
-                    return false;
-                };
-                let existing = std::mem::replace(slot, Node::Panel(of.clone()));
-                let pair = if before {
-                    vec![Member::new(node), Member::new(existing)]
-                } else {
-                    vec![Member::new(existing), Member::new(node)]
-                };
-                *slot = Node::Group(super::tree::Group {
-                    members: pair,
-                    ..empty_group(axis)
-                });
-                true
-            }
-            Target::Swap(_) => false,
-        }
-    }
-
     /// Put `node` at the end of the root.
     fn append(&mut self, node: Node<K>) {
-        let _ = self.place_node(node, None, &Target::Root(Direction::Right));
+        let _ = place_node(
+            &mut self.root,
+            node,
+            None,
+            &Target::Root(Direction::Right),
+            None,
+        );
         normalize(&mut self.root);
     }
 
@@ -1229,71 +1242,60 @@ impl<K: Ord + Clone> PanelLayout<K> {
         let new_second = total - new_first;
         let available = group.available.max(1);
         let stacked = group.stacked;
+        let moved = [first.index, second.index];
         let lengths: Vec<(usize, u16, bool)> = group
             .members
             .iter()
-            .map(|member| (member.index, member.length, member.collapsed))
+            .map(|member| {
+                let length = if member.index == first.index {
+                    new_first
+                } else if member.index == second.index {
+                    new_second
+                } else {
+                    member.length
+                };
+                (member.index, length, member.collapsed)
+            })
             .collect();
-        let (first_index, second_index) = (first.index, second.index);
-        let Some(Node::Group(tree_group)) = node_at_mut(&mut self.root, &group.path) else {
-            return Err(PanelRefusal::NotResizable);
-        };
-        let size_of = |member: &Member<K>| {
-            if stacked {
-                member.stacked.unwrap_or(Size::Weight(1))
-            } else {
-                member.size
-            }
-        };
-        let any_weight = [first_index, second_index]
-            .iter()
-            .any(|index| matches!(size_of(&tree_group.members[*index]), Size::Weight(_)));
-        if any_weight {
-            // Rebase every shown expanded weight to its current length, so members that did
-            // not move keep their room.
-            for (index, length, collapsed) in &lengths {
-                let member = &mut tree_group.members[*index];
-                if !collapsed && matches!(size_of(member), Size::Weight(_)) {
-                    set_size(member, stacked, Size::Weight(u32::from((*length).max(1))));
-                }
-            }
-        }
-        for (index, length) in [(first_index, new_first), (second_index, new_second)] {
-            let member = &mut tree_group.members[index];
-            let size = match size_of(member) {
-                Size::Cells(_) => Size::Cells(length),
-                // Arranging rounds a share's cells down, so round the share up: it lays
-                // out at exactly `length` again.
-                Size::Share(_) => Size::Share(
-                    u16::try_from(
-                        (u32::from(length) * u32::from(super::tree::SHARE_SCALE))
-                            .div_ceil(u32::from(available.max(1))),
-                    )
-                    .unwrap_or(super::tree::SHARE_SCALE)
-                    .min(super::tree::SHARE_SCALE),
-                ),
-                Size::Weight(_) => Size::Weight(u32::from(length.max(1))),
-            };
-            set_size(member, stacked, size);
+        let path = group.path.clone();
+        if let Some((mut effective, relocated)) = self.effective_tree(arrangement.area.width) {
+            // The arrangement is of the tree with relocations: resize that, then carry the
+            // sizes back to the user's tree and the relocated panels' own sizes.
+            resize_group(&mut effective, &path, stacked, available, &lengths, moved)?;
+            self.write_back(&effective, &path, stacked, available, &lengths, &relocated);
+        } else {
+            resize_group(&mut self.root, &path, stacked, available, &lengths, moved)?;
         }
         self.emit(PanelEvent::Resized);
         Ok(())
     }
 
-    /// Give `key` (its member, or its stack's) the size it has in the default layout.
+    /// Give `key` (its member, or its stack's) the size it has in the default layout (while a
+    /// relocation rule puts it elsewhere, the rule's size there).
     ///
     /// # Errors
     ///
     /// When `key` is not in the layout, or already has its default size.
     pub fn reset_size(&mut self, key: &K) -> Result<(), PanelRefusal> {
+        if self.is_relocated(key) {
+            self.spot_sizes.remove(key).ok_or(PanelRefusal::Unchanged)?;
+            self.emit(PanelEvent::Resized);
+            return Ok(());
+        }
         let location = locate(&self.root, key).ok_or(PanelRefusal::Unknown)?;
+        // Its group's sizes count as defaults again (for [`Member::grow_focused`]): in a group
+        // that grows its focused member, every member gets its default size back.
+        let regrow = location
+            .path
+            .split_last()
+            .is_some_and(|(_, parent)| self.reset_group_sizes(parent));
         let default = locate(&self.default_root, key)
             .and_then(|location| member_at(&self.default_root, &location.path))
             .map(|member| (member.size, member.stacked))
             .ok_or(PanelRefusal::NotResizable)?;
         let member =
             member_at_mut(&mut self.root, &location.path).ok_or(PanelRefusal::NotResizable)?;
-        if (member.size, member.stacked) == default {
+        if (member.size, member.stacked) == default && !regrow {
             return Err(PanelRefusal::Unchanged);
         }
         (member.size, member.stacked) = default;
@@ -1301,14 +1303,60 @@ impl<K: Ord + Clone> PanelLayout<K> {
         Ok(())
     }
 
+    /// Clear the user-sized mark of the group at `path`; for a group growing its focused
+    /// member, give every member its default size too. Returns whether it was marked.
+    fn reset_group_sizes(&mut self, path: &[usize]) -> bool {
+        let Some(Node::Group(group)) = node_at(&self.root, path) else {
+            return false;
+        };
+        if !group.user_sized {
+            return false;
+        }
+        let defaults: Vec<Option<(Size, Option<Size>)>> = if group.grow_focused.is_some() {
+            group
+                .members
+                .iter()
+                .map(|member| {
+                    let mut keys = Vec::new();
+                    tree::keys(&member.node, &mut keys);
+                    let location = locate(&self.default_root, keys.first()?)?;
+                    // The default member holding the same first panel, at the same depth.
+                    let at = location.path.get(..=path.len())?;
+                    member_at(&self.default_root, at).map(|member| (member.size, member.stacked))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let Some(Node::Group(group)) = node_at_mut(&mut self.root, path) else {
+            return false;
+        };
+        group.user_sized = false;
+        for (member, default) in group.members.iter_mut().zip(defaults) {
+            if let Some(default) = default {
+                (member.size, member.stacked) = default;
+            }
+        }
+        true
+    }
+
     /// Set the size `key` (or the stack holding it) takes in its group, for a size the app
-    /// decides (a focused panel's weight, a size from its own settings). Changes nothing and
-    /// reports nothing when it already has that size.
+    /// decides (a focused panel's weight, a size from its own settings). While a relocation
+    /// rule puts `key` elsewhere, this is its size there. Changes nothing and reports nothing
+    /// when it already has that size.
     ///
     /// # Errors
     ///
     /// When `key` is not in the layout, or is the whole layout.
     pub fn set_size(&mut self, key: &K, size: Size) -> Result<(), PanelRefusal> {
+        if self.is_relocated(key) {
+            // Its size where its relocation rule puts it.
+            if self.spot_sizes.get(key) != Some(&size) {
+                self.spot_sizes.insert(key.clone(), size);
+                self.emit(PanelEvent::Resized);
+            }
+            return Ok(());
+        }
         let location = locate(&self.root, key).ok_or(PanelRefusal::Unknown)?;
         let member =
             member_at_mut(&mut self.root, &location.path).ok_or(PanelRefusal::NotResizable)?;
@@ -1335,6 +1383,8 @@ impl<K: Ord + Clone> PanelLayout<K> {
             entry.minimized = false;
         }
         self.maximized = None;
+        self.spot_sizes.clear();
+        self.suspended.clear();
         self.fix_focus();
         self.emit(PanelEvent::Rebuilt);
     }
@@ -1369,9 +1419,54 @@ impl<K: Ord + Clone> PanelLayout<K> {
         }
     }
 
+    /// Everything to save: [`Self::snapshot`] and the adaptive rules' user state. Prefer this
+    /// to [`Self::snapshot`] for layouts with relocation or auto-hide rules.
+    #[must_use]
+    pub fn save(&self) -> PanelSave<K> {
+        PanelSave {
+            snapshot: self.snapshot(),
+            spot_sizes: self
+                .spot_sizes
+                .iter()
+                .map(|(key, size)| (key.clone(), *size))
+                .collect(),
+            kept_shown: self.kept_shown.iter().cloned().collect(),
+            relocation_suspended: self.suspended.iter().cloned().collect(),
+        }
+    }
+
     /// Load a saved layout. Panels the layout no longer has are dropped; panels it has that
-    /// the snapshot lacks go where the default layout puts them.
+    /// the snapshot lacks go where the default layout puts them. The adaptive rules' user
+    /// state is kept ([`Self::load`] loads it too).
     pub fn restore(&mut self, snapshot: PanelSnapshot<K>) {
+        self.restore_snapshot(snapshot);
+        self.emit(PanelEvent::Rebuilt);
+    }
+
+    /// Load everything [`Self::save`] saved (or a saved [`PanelSnapshot`], which loads as a
+    /// [`PanelSave`] without adaptive state).
+    pub fn load(&mut self, save: PanelSave<K>) {
+        self.restore_snapshot(save.snapshot);
+        let known: BTreeSet<K> = self.entries.keys().cloned().collect();
+        self.spot_sizes = save
+            .spot_sizes
+            .into_iter()
+            .filter(|(key, _)| known.contains(key))
+            .collect();
+        self.kept_shown = save
+            .kept_shown
+            .into_iter()
+            .filter(|key| known.contains(key))
+            .collect();
+        self.suspended = save
+            .relocation_suspended
+            .into_iter()
+            .filter(|key| known.contains(key))
+            .collect();
+        self.emit(PanelEvent::Rebuilt);
+    }
+
+    fn restore_snapshot(&mut self, snapshot: PanelSnapshot<K>) {
         let mut root = snapshot.root;
         let known: std::collections::BTreeSet<K> = self.entries.keys().cloned().collect();
         let mut seen = std::collections::BTreeSet::new();
@@ -1394,11 +1489,11 @@ impl<K: Ord + Clone> PanelLayout<K> {
             entry.closed = snapshot.closed.contains(key);
         }
         self.maximized = snapshot.maximized.filter(|key| known.contains(key));
+
         if let Some(focus) = snapshot.focus.filter(|key| known.contains(key)) {
             self.focus = Some(focus);
         }
         self.fix_focus();
-        self.emit(PanelEvent::Rebuilt);
     }
 
     /// Put `key` next to the panel it follows (or precedes) in the default layout.
@@ -1440,7 +1535,13 @@ impl<K: Ord + Clone> PanelLayout<K> {
         let node = Node::Panel(key);
         match placed {
             Some((of, side, own)) => {
-                if !self.place_node(node.clone(), own, &Target::Edge { of, side }) {
+                if !place_node(
+                    &mut self.root,
+                    node.clone(),
+                    own,
+                    &Target::Edge { of, side },
+                    None,
+                ) {
                     self.append(node);
                 }
             }
@@ -1450,12 +1551,139 @@ impl<K: Ord + Clone> PanelLayout<K> {
     }
 }
 
+/// Remove `key` from the tree, returning the size its member had (if it was a member).
+pub(super) fn take<K: PartialEq>(root: &mut Node<K>, key: &K) -> Option<Size> {
+    let location = locate(root, key)?;
+    if location.tab.is_some() {
+        if let Some(Node::Stack(stack)) = node_at_mut(root, &location.path) {
+            let tab = location.tab.unwrap_or(0);
+            stack.tabs.remove(tab);
+            if stack.active > tab || stack.active >= stack.tabs.len() {
+                stack.active = stack.active.saturating_sub(1);
+            }
+        }
+        return None;
+    }
+    let (last, parent) = location.path.split_last()?;
+    match node_at_mut(root, parent)? {
+        Node::Group(group) => Some(group.members.remove(*last).size),
+        Node::Panel(_) | Node::Stack(_) => None,
+    }
+}
+
+/// Put `node` at `target` under `root`; `own` is the size it had where it came from, and
+/// `docked_size` the size it takes there instead (without taking room from its neighbours). Returns
+/// whether the target was found.
+pub(super) fn place_node<K: PartialEq + Clone>(
+    root: &mut Node<K>,
+    node: Node<K>,
+    own: Option<Size>,
+    target: &Target<K>,
+    docked_size: Option<Size>,
+) -> bool {
+    match target {
+        Target::Root(side) => {
+            let axis = axis_of(*side);
+            let before = matches!(side, Direction::Left | Direction::Up);
+            let old = std::mem::replace(root, Node::Group(empty_group(axis)));
+            let mut group = match old {
+                Node::Group(group) if group.axis == axis && group.stack_below.is_none() => group,
+                other => super::tree::Group {
+                    members: vec![Member::new(other).size(Size::Weight(3))],
+                    ..empty_group(axis)
+                },
+            };
+            let docked = match docked_size.or(own) {
+                Some(kept @ (Size::Cells(_) | Size::Share(_))) => kept,
+                Some(weight) if docked_size.is_some() => weight,
+                Some(Size::Weight(_)) | None if group.members.len() == 1 => Size::Weight(1),
+                Some(Size::Weight(_)) | None => average_weight(&group.members),
+            };
+            let member = Member::new(node).size(docked);
+            if before {
+                group.members.insert(0, member);
+            } else {
+                group.members.push(member);
+            }
+            *root = Node::Group(group);
+            true
+        }
+        Target::Stack(of) => {
+            let Some(location) = locate(root, of) else {
+                return false;
+            };
+            let Node::Panel(key) = node else {
+                return false;
+            };
+            match node_at_mut(root, &location.path) {
+                Some(Node::Stack(stack)) => {
+                    let at = location.tab.map_or(stack.tabs.len(), |tab| tab + 1);
+                    stack.tabs.insert(at, key);
+                    stack.active = at;
+                    true
+                }
+                Some(slot @ Node::Panel(_)) => {
+                    let Node::Panel(existing) = std::mem::replace(slot, Node::Panel(key.clone()))
+                    else {
+                        return false;
+                    };
+                    *slot = Node::Stack(Stack {
+                        tabs: vec![existing, key],
+                        active: 1,
+                    });
+                    true
+                }
+                _ => false,
+            }
+        }
+        Target::Edge { of, side } => {
+            let Some(location) = locate(root, of) else {
+                return false;
+            };
+            let axis = axis_of(*side);
+            let before = matches!(side, Direction::Left | Direction::Up);
+            let path = location.path;
+            // Into the parent group when it runs this way.
+            if let Some((last, parent)) = path.split_last()
+                && let Some(Node::Group(group)) = node_at_mut(root, parent)
+                && group.axis == axis
+                && group.stack_below.is_none()
+            {
+                let given = docked_size.unwrap_or_else(|| split_room(&mut group.members, *last));
+                let at = if before { *last } else { *last + 1 };
+                group.members.insert(at, Member::new(node).size(given));
+                super::tree::reduce_weights(&mut group.members);
+                return true;
+            }
+            // Otherwise split the place in two along the axis.
+            let docked = docked_size.unwrap_or_default();
+            let Some(slot) = node_at_mut(root, &path) else {
+                return false;
+            };
+            let existing = std::mem::replace(slot, Node::Panel(of.clone()));
+            let pair = if before {
+                vec![Member::new(node).size(docked), Member::new(existing)]
+            } else {
+                vec![Member::new(existing), Member::new(node).size(docked)]
+            };
+            *slot = Node::Group(super::tree::Group {
+                members: pair,
+                ..empty_group(axis)
+            });
+            true
+        }
+        Target::Swap(_) => false,
+    }
+}
+
 const fn empty_group<K>(axis: PanelGroupAxis) -> super::tree::Group<K> {
     super::tree::Group {
         axis,
         members: Vec::new(),
         keep_one_expanded: false,
         stack_below: None,
+        grow_focused: None,
+        user_sized: false,
     }
 }
 
@@ -1503,7 +1731,78 @@ fn split_room<K>(members: &mut [Member<K>], at: usize) -> Size {
     }
 }
 
-const fn set_size<K>(member: &mut Member<K>, stacked: bool, size: Size) {
+/// `member`'s size along its group's axis, in its group's stacked form when `stacked`.
+pub(super) const fn size_in<K>(member: &Member<K>, stacked: bool) -> Size {
+    if stacked {
+        match member.stacked {
+            Some(size) => size,
+            None => Size::Weight(1),
+        }
+    } else {
+        member.size
+    }
+}
+
+/// Size the members of the group at `path` under `root` to `lengths` (member index, cells,
+/// collapsed): the two `moved` members take their new cells in their own kind of size, and
+/// when either is weighted every shown expanded weight is rebased to its cells, so members
+/// that did not move keep their room. Marks the group as sized by the user.
+fn resize_group<K>(
+    root: &mut Node<K>,
+    path: &[usize],
+    stacked: bool,
+    available: u16,
+    lengths: &[(usize, u16, bool)],
+    moved: [usize; 2],
+) -> Result<(), PanelRefusal> {
+    let Some(Node::Group(group)) = node_at_mut(root, path) else {
+        return Err(PanelRefusal::NotResizable);
+    };
+    if lengths
+        .iter()
+        .any(|(index, _, _)| *index >= group.members.len())
+    {
+        return Err(PanelRefusal::NotResizable);
+    }
+    let any_weight = moved
+        .iter()
+        .any(|index| matches!(size_in(&group.members[*index], stacked), Size::Weight(_)));
+    if any_weight {
+        for (index, length, collapsed) in lengths {
+            let member = &mut group.members[*index];
+            if !collapsed && matches!(size_in(member, stacked), Size::Weight(_)) {
+                set_size(member, stacked, Size::Weight(u32::from((*length).max(1))));
+            }
+        }
+    }
+    for (index, length, _) in lengths {
+        if !moved.contains(index) {
+            continue;
+        }
+        let member = &mut group.members[*index];
+        let size = match size_in(member, stacked) {
+            Size::Cells(_) => Size::Cells(*length),
+            Size::Share(_) => Size::Share(share_of(*length, available)),
+            Size::Weight(_) => Size::Weight(u32::from((*length).max(1))),
+        };
+        set_size(member, stacked, size);
+    }
+    group.user_sized = true;
+    Ok(())
+}
+
+/// The share of `available` cells that lays out at exactly `length` cells: arranging rounds
+/// a share's cells down, so this rounds up.
+pub(super) fn share_of(length: u16, available: u16) -> u16 {
+    u16::try_from(
+        (u32::from(length) * u32::from(super::tree::SHARE_SCALE))
+            .div_ceil(u32::from(available.max(1))),
+    )
+    .unwrap_or(super::tree::SHARE_SCALE)
+    .min(super::tree::SHARE_SCALE)
+}
+
+pub(super) const fn set_size<K>(member: &mut Member<K>, stacked: bool, size: Size) {
     if stacked {
         member.stacked = Some(size);
     } else {

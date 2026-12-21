@@ -3,7 +3,7 @@
 use bmux_keyboard::{KeyCode, KeyStroke, Modifiers};
 
 use super::PanelLayout;
-use super::spec::{Direction, PanelRefusal};
+use super::spec::{Direction, PanelMode, PanelRefusal};
 use crate::panel_group::PanelGroupAxis;
 
 /// A command on the focused panel, from a key, a menu or a control.
@@ -27,7 +27,7 @@ pub enum PanelCommand {
     ResetLayout,
     /// Maximize the focused panel, or restore it.
     ToggleMaximize,
-    /// Restore the layout when a panel is maximized.
+    /// Restore the layout when a panel is maximized (or leave [`PanelMode::Zoom`]).
     RestoreMaximized,
     /// Minimize the focused panel, or restore it.
     ToggleMinimize,
@@ -90,6 +90,9 @@ impl<K: Ord + Clone> PanelLayout<K> {
             PanelCommand::RestoreMaximized => {
                 return if self.restore_maximized() {
                     Ok(())
+                } else if self.mode == PanelMode::Zoom {
+                    self.set_mode(PanelMode::Normal);
+                    Ok(())
                 } else {
                     Err(PanelRefusal::Unchanged)
                 };
@@ -104,6 +107,13 @@ impl<K: Ord + Clone> PanelLayout<K> {
                 self.resize(&focused, axis, -i32::from(cells.max(1)))
             }
             PanelCommand::ResetSize => self.reset_size(&focused),
+            // Shown maximized by the zoom mode: restoring leaves the mode.
+            PanelCommand::ToggleMaximize
+                if self.mode == PanelMode::Zoom && self.maximized() != Some(&focused) =>
+            {
+                self.set_mode(PanelMode::Normal);
+                Ok(())
+            }
             PanelCommand::ToggleMaximize => self.toggle_maximize(&focused).map(|_| ()),
             PanelCommand::ToggleMinimize => self.toggle_minimize(&focused).map(|_| ()),
             PanelCommand::Close => self.close(&focused),

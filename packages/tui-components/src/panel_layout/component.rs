@@ -26,7 +26,7 @@ use bmux_tui::text::{Line, Span};
 use super::PanelLayout;
 use super::arrange::{Arrangement, PlacedPanel};
 use super::command::{KeymapOutcome, PanelCommand, PanelKeymap};
-use super::spec::{Direction, PanelEvent, PanelRefusal, Target};
+use super::spec::{Direction, PanelEvent, PanelMode, PanelRefusal, Target};
 use crate::pane::{Pane, PaneComponent, PaneState, PaneStyles, PaneTitleAction};
 use crate::panel_chrome::{
     DOUBLE_CLICK, PanelShape, TitleTarget, WindowControl, WindowControls, WindowGlyphs,
@@ -706,10 +706,11 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         if point.y != placed.rect.y
             || placed.shape == PanelShape::Strip
             || placed.tabs.len() > 1
-            || !self
+            || self.is_bare(layout, &placed.key)
+            || self
                 .contents
                 .get(&placed.key)
-                .is_some_and(|content| content.title_content.is_some() && !content.bare)
+                .is_none_or(|content| content.title_content.is_none())
         {
             return false;
         }
@@ -720,9 +721,15 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         )
     }
 
-    /// Whether `key`'s content is [`PanelContent::bare`].
-    fn is_bare(&self, key: &K) -> bool {
+    /// Whether `key` is drawn without pane chrome: its content is [`PanelContent::bare`], or
+    /// it is shown alone bare ([`super::Arrangement::bare`]).
+    fn is_bare(&self, layout: &PanelLayout<K>, key: &K) -> bool {
         self.contents.get(key).is_some_and(|content| content.bare)
+            || layout
+                .ui
+                .laid_out
+                .as_ref()
+                .is_some_and(|arrangement| arrangement.bare)
     }
 
     /// The component of a placed panel: its pane over its body (or its minimized content),
@@ -733,7 +740,7 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         placed: &PlacedPanel<K>,
     ) -> Element<'s> {
         if let Some(content) = self.contents.get(&placed.key)
-            && content.bare
+            && self.is_bare(layout, &placed.key)
         {
             return Element::new(BodyRef(&content.body));
         }
@@ -909,6 +916,17 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         shape: PanelShape,
     ) {
         let result = match control {
+            // Collapsed by an accordion mode, not minimized: focusing expands it.
+            WindowControl::Minimize if shape.minimized() && !layout.is_minimized(key) => {
+                layout.focus(key)
+            }
+            // Shown maximized by the zoom mode: restoring leaves the mode.
+            WindowControl::Maximize
+                if layout.mode() == PanelMode::Zoom && layout.maximized() != Some(key) =>
+            {
+                layout.set_mode(PanelMode::Normal);
+                Ok(())
+            }
             WindowControl::Minimize => {
                 if shape.minimized() {
                     layout.set_minimized(key, false)
@@ -967,7 +985,7 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         // layout focuses, restores or arms a drag), so its own regions work.
         let forward = self.title_content_at(&layout, placed, point);
         if (point.y == placed.rect.y || placed.shape == PanelShape::Strip)
-            && !self.is_bare(&key)
+            && !self.is_bare(&layout, &key)
             && let Some(outcome) = self.press_title(&mut layout, placed, point)
         {
             if forward {
@@ -1034,7 +1052,7 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
                     std::mem::replace(&mut layout.ui.hovered_panel, hovered_panel.clone());
                 let hovered_control = panel_index.and_then(|index| {
                     let placed = &arrangement.panels[index];
-                    if self.is_bare(&placed.key) {
+                    if self.is_bare(&layout, &placed.key) {
                         return None;
                     }
                     let (pane, controls) = self.pane(&layout, placed);
@@ -1216,7 +1234,10 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
                 Some(TitleTarget::Title) | None => {}
             }
             if placed.shape.minimized() {
-                if self.features.minimize
+                if !layout.is_minimized(&key) {
+                    // Collapsed by an accordion mode: focusing expands it.
+                    let _ = layout.focus(&key);
+                } else if self.features.minimize
                     && let Err(refusal) = layout.set_minimized(&key, false)
                 {
                     layout.ui.refusal = Some(refusal);
@@ -1438,7 +1459,7 @@ impl<K: Ord + Clone + Hash + Debug> Component for PanelLayoutComponent<'_, K> {
             if moves
                 && layout.spec(&placed.key).movable
                 && !placed.shape.minimized()
-                && !self.is_bare(&placed.key)
+                && !self.is_bare(&layout, &placed.key)
                 && placed.rect.width > 2
             {
                 cx.push_hit(

@@ -101,6 +101,12 @@ pub struct Group<K> {
     /// Below this width, a side-by-side group stacks its members instead.
     #[serde(default)]
     pub(super) stack_below: Option<u16>,
+    /// While the members have their default sizes, the member holding focus has this weight.
+    #[serde(default)]
+    pub(super) grow_focused: Option<u32>,
+    /// Whether the user resized a divider of this group since its sizes were last reset.
+    #[serde(default)]
+    pub(super) user_sized: bool,
 }
 
 impl<K> Group<K> {
@@ -166,6 +172,8 @@ pub fn group<K>(axis: PanelGroupAxis, members: impl IntoIterator<Item = Member<K
         members: members.into_iter().collect(),
         keep_one_expanded: false,
         stack_below: None,
+        grow_focused: None,
+        user_sized: false,
     }))
 }
 
@@ -231,6 +239,16 @@ impl<K> Member<K> {
     pub const fn stack_below(mut self, width: u16) -> Self {
         if let Node::Group(group) = &mut self.node {
             group.stack_below = Some(width);
+        }
+        self
+    }
+
+    /// For a group: while the user has not resized a divider of it (since the last reset),
+    /// the member holding the focused panel has weight `weight`, so it grows as focus moves.
+    #[must_use]
+    pub const fn grow_focused(mut self, weight: u32) -> Self {
+        if let Node::Group(group) = &mut self.node {
+            group.grow_focused = Some(if weight == 0 { 1 } else { weight });
         }
         self
     }
@@ -312,7 +330,7 @@ pub(super) fn locate<K: PartialEq>(node: &Node<K>, key: &K) -> Option<Location> 
     Some(Location { path, tab })
 }
 
-fn locate_in<K: PartialEq>(node: &Node<K>, key: &K, path: &mut Path) -> bool {
+pub(super) fn locate_in<K: PartialEq>(node: &Node<K>, key: &K, path: &mut Path) -> bool {
     match node {
         Node::Panel(panel) => panel == key,
         Node::Stack(stack) => stack.tabs.contains(key),
@@ -400,7 +418,9 @@ pub(super) fn normalize<K>(node: &mut Node<K>) -> bool {
             // Merge same-axis children into this group.
             while let Some(index) = group.members.iter().position(|member| {
                 matches!(&member.node, Node::Group(child)
-                    if child.axis == group.axis && child.stack_below.is_none())
+                    if child.axis == group.axis
+                        && child.stack_below.is_none()
+                        && child.grow_focused.is_none())
             }) {
                 merge_child(&mut group.members, index);
             }

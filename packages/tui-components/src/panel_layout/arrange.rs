@@ -5,14 +5,17 @@ use std::collections::BTreeSet;
 use bmux_tui::geometry::Rect;
 
 use super::PanelLayout;
-use super::tree::{Member, Node, Path, SHARE_SCALE, Size};
+use super::spec::PanelMode;
+use super::tree::{self, Member, Node, Path, SHARE_SCALE, Size};
 use crate::panel_chrome::PanelShape;
 use crate::panel_group::{PanelDividerMode, PanelGroupAxis};
 
 /// A panel tree placed in an area: where every shown panel, group and divider is.
 ///
 /// Arrangements are pure results of the layout and the area ([`PanelLayout::arrange`]), so
-/// painting, hit testing and keyboard commands all agree with one another.
+/// painting, hit testing and keyboard commands all agree with one another. Tree paths refer to
+/// the tree as arranged: the layout's own tree with the relocation rules that apply
+/// ([`PanelLayout::relocate_below`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Arrangement<K> {
     /// The area arranged.
@@ -30,9 +33,14 @@ pub struct Arrangement<K> {
     pub overlays: Vec<K>,
     /// The panel laid out alone over the whole area, if one is maximized.
     pub maximized: Option<K>,
-    /// Whether only the focused panel is shown because the area is narrow
+    /// Whether only one panel is shown because the area is narrow or short
     /// ([`super::PanelLayoutOptions::focus_only_below`]).
     pub focus_only: bool,
+    /// Whether that one panel is drawn without pane chrome
+    /// ([`super::PanelLayoutOptions::bare_when_alone`]).
+    pub bare: bool,
+    /// Panels shown where their relocation rules put them, in key order.
+    pub relocated: Vec<K>,
 }
 
 /// A shown panel.
@@ -136,15 +144,24 @@ impl<K> Arrangement<K> {
             overlays: Vec::new(),
             maximized: None,
             focus_only: false,
+            bare: false,
+            relocated: Vec::new(),
         }
     }
 }
 
 /// Arrange `layout` in `area`.
+// One pass per rule, in the order they apply; splitting it would scatter that order.
+#[allow(clippy::too_many_lines)]
 pub(super) fn arrange<K: Ord + Clone>(layout: &PanelLayout<K>, area: Rect) -> Arrangement<K> {
     let mut arrangement = Arrangement::empty(area);
+    let effective = layout.effective_tree(area.width);
+    if let Some((_, relocated)) = &effective {
+        arrangement.relocated = relocated.iter().cloned().collect();
+    }
+    let root = effective.as_ref().map_or(&layout.root, |(tree, _)| tree);
     let mut order = Vec::new();
-    super::tree::keys(&layout.root, &mut order);
+    tree::keys(root, &mut order);
     let mut shown: BTreeSet<K> = order
         .iter()
         .filter(|key| layout.is_open(key))
@@ -157,39 +174,80 @@ pub(super) fn arrange<K: Ord + Clone>(layout: &PanelLayout<K>, area: Rect) -> Ar
             && (spec.hide_below.is_some_and(|width| area.width < width)
                 || spec
                     .hide_below_height
-                    .is_some_and(|height| area.height < height))
+                    .is_some_and(|height| area.height < height)
+                || (spec.auto_hide_below.is_some_and(|width| area.width < width)
+                    && !layout.kept_shown.contains(key)))
         {
             shown.remove(key);
             pushed.insert(key.clone());
         }
     }
-    let arranger = Arranger { layout };
-    let single = layout
-        .maximized
-        .clone()
-        .filter(|key| shown.contains(key))
+    let focus = layout.focus.clone().filter(|key| shown.contains(key));
+    let mut minimized: BTreeSet<K> = order
+        .iter()
+        .filter(|key| layout.is_minimized(key))
+        .cloned()
+        .collect();
+    if let (PanelMode::Accordion { hide }, Some(focus)) = (layout.mode, &focus)
+        && let Some(location) = tree::locate(root, focus)
+        && let Some((own, parent)) = location.path.split_last()
+        && let Some(Node::Group(group)) = tree::node_at(root, parent)
+    {
+        minimized.remove(focus);
+        for (index, member) in group.members.iter().enumerate() {
+            if index == *own {
+                continue;
+            }
+            let mut keys = Vec::new();
+            tree::keys(&member.node, &mut keys);
+            for key in keys {
+                if hide {
+                    shown.remove(&key);
+                } else if layout.spec(&key).minimizable {
+                    minimized.insert(key);
+                }
+            }
+        }
+    }
+    let arranger = Arranger {
+        layout,
+        minimized,
+        focus: focus.clone(),
+    };
+    let alone = layout
+        .options
+        .focus_only_below
+        .is_some_and(|width| area.width < width)
+        || layout
+            .options
+            .focus_only_below_height
+            .is_some_and(|height| area.height < height);
+    let single = (layout.mode == PanelMode::Zoom)
+        .then(|| focus.clone())
+        .flatten()
+        .or_else(|| layout.maximized.clone().filter(|key| shown.contains(key)))
         .map(|key| (key, PanelShape::Maximized))
         .or_else(|| {
-            layout
-                .options
-                .focus_only_below
-                .filter(|width| area.width < *width)
-                .and_then(|_| {
-                    layout
-                        .focus
-                        .clone()
-                        .filter(|key| shown.contains(key))
+            alone
+                .then(|| {
+                    order
+                        .iter()
+                        .find(|key| shown.contains(*key) && layout.spec(key).primary)
+                        .cloned()
+                        .or_else(|| focus.clone())
                         .or_else(|| order.iter().find(|key| shown.contains(*key)).cloned())
                 })
+                .flatten()
                 .map(|key| {
                     arrangement.focus_only = true;
+                    arrangement.bare = layout.options.bare_when_alone;
                     (key, PanelShape::Normal)
                 })
         });
     if single.is_none() {
         // Hide panels with a priority, lowest first, until the rest fit.
         loop {
-            let (width, height) = arranger.min_size(&layout.root, &shown, area.width);
+            let (width, height) = arranger.min_size(root, &shown, area.width);
             if width <= area.width && height <= area.height {
                 break;
             }
@@ -216,34 +274,26 @@ pub(super) fn arrange<K: Ord + Clone>(layout: &PanelLayout<K>, area: Rect) -> Ar
         }
     }
     if let Some((key, shape)) = single {
-        place_alone(layout, &shown, key, shape, &mut arrangement);
+        place_alone(root, &shown, key, shape, &mut arrangement);
         return arrangement;
     }
     let mut path = Vec::new();
-    arranger.place(
-        &layout.root,
-        &mut path,
-        area,
-        None,
-        None,
-        &shown,
-        &mut arrangement,
-    );
+    arranger.place(root, &mut path, area, None, None, &shown, &mut arrangement);
     arrangement
 }
 
 /// Place `key` alone over the whole area, shown as `shape` (with its stack's tabs).
 fn place_alone<K: Ord + Clone>(
-    layout: &PanelLayout<K>,
+    root: &Node<K>,
     shown: &BTreeSet<K>,
     key: K,
     shape: PanelShape,
     arrangement: &mut Arrangement<K>,
 ) {
-    let location = super::tree::locate(&layout.root, &key);
+    let location = tree::locate(root, &key);
     let (path, tabs) = match &location {
         Some(location) if location.tab.is_some() => {
-            let tabs = match super::tree::node_at(&layout.root, &location.path) {
+            let tabs = match tree::node_at(root, &location.path) {
                 Some(Node::Stack(stack)) => stack
                     .tabs
                     .iter()
@@ -272,6 +322,10 @@ fn place_alone<K: Ord + Clone>(
 
 struct Arranger<'a, K> {
     layout: &'a PanelLayout<K>,
+    /// Panels collapsed now: the minimized ones, with the mode's changes.
+    minimized: BTreeSet<K>,
+    /// The focused panel, while it is shown.
+    focus: Option<K>,
 }
 
 /// One member's sizing inputs.
@@ -309,9 +363,9 @@ impl<K: Ord + Clone> Arranger<'_, K> {
     /// minimized tab, a group whose shown members all collapse.
     fn collapses(&self, node: &Node<K>, shown: &BTreeSet<K>) -> bool {
         match node {
-            Node::Panel(key) => self.layout.is_minimized(key),
+            Node::Panel(key) => self.minimized.contains(key),
             Node::Stack(stack) => {
-                Self::shown_tab(stack, shown).is_some_and(|key| self.layout.is_minimized(key))
+                Self::shown_tab(stack, shown).is_some_and(|key| self.minimized.contains(key))
             }
             Node::Group(group) => {
                 let flags = self.member_collapses(group, shown);
@@ -497,10 +551,18 @@ impl<K: Ord + Clone> Arranger<'_, K> {
             .iter()
             .map(|(index, collapses)| {
                 let member: &Member<K> = &group.members[*index];
-                let size = if stacked {
-                    member.stacked.unwrap_or(Size::Weight(1))
-                } else {
-                    member.size
+                let grown = group
+                    .grow_focused
+                    .filter(|_| !group.user_sized)
+                    .filter(|_| {
+                        self.focus.as_ref().is_some_and(|focus| {
+                            tree::locate_in(&member.node, focus, &mut Vec::new())
+                        })
+                    });
+                let size = match grown {
+                    Some(weight) => Size::Weight(weight),
+                    None if stacked => member.stacked.unwrap_or(Size::Weight(1)),
+                    None => member.size,
                 };
                 let (min_w, min_h) = self.min_size(&member.node, shown, width);
                 let min = match axis {

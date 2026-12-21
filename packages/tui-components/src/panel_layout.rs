@@ -34,6 +34,7 @@ mod arrange;
 mod command;
 mod component;
 mod layout;
+mod relocate;
 mod spec;
 mod tree;
 
@@ -45,6 +46,9 @@ pub use command::{KeymapOutcome, PanelCommand, PanelKeymap};
 pub use component::{
     ControlsShown, PanelChrome, PanelContent, PanelFeatures, PanelLayoutComponent,
 };
-pub use layout::{LayoutMenuEntry, PanelLayout, PanelLayoutOptions, PanelSnapshot};
-pub use spec::{CloseBehavior, Direction, Fallback, PanelEvent, PanelRefusal, PanelSpec, Target};
+pub use layout::{LayoutMenuEntry, PanelLayout, PanelLayoutOptions, PanelSave, PanelSnapshot};
+pub use spec::{
+    CloseBehavior, Direction, Fallback, PanelEvent, PanelMode, PanelRefusal, PanelSpec, Relocation,
+    Target,
+};
 pub use tree::{Group, Member, Node, SHARE_SCALE, Size, Stack, column, group, panel, row, stack};

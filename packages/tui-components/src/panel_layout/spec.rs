@@ -49,6 +49,13 @@ pub struct PanelSpec {
     pub hide_below: Option<u16>,
     /// Hidden while the whole layout is shorter than this many rows.
     pub hide_below_height: Option<u16>,
+    /// Hidden while the whole layout is narrower than this many columns, unless the user
+    /// showed it ([`super::PanelLayout::reveal`] or [`super::PanelLayout::reopen`]; closing
+    /// it forgets that). [`Self::hide_below`] hides it whatever the user did.
+    pub auto_hide_below: Option<u16>,
+    /// Whether this panel is the one shown when only one is
+    /// ([`super::PanelLayoutOptions::focus_only_below`]), ahead of the focused panel.
+    pub primary: bool,
     /// When panels do not fit their minimum sizes, panels with a priority are hidden, lowest
     /// first, until the rest fit. Panels without one are never hidden for room.
     pub priority: Option<u8>,
@@ -70,6 +77,8 @@ impl Default for PanelSpec {
             max_height: None,
             hide_below: None,
             hide_below_height: None,
+            auto_hide_below: None,
+            primary: false,
             priority: None,
             fallback: Fallback::Hide,
         }
@@ -166,6 +175,23 @@ impl PanelSpec {
     #[must_use]
     pub const fn hide_below_height(mut self, height: u16) -> Self {
         self.hide_below_height = Some(height);
+        self
+    }
+
+    /// Hide the panel while the layout is narrower than `width` columns, unless the user
+    /// showed it ([`super::PanelLayout::reveal`], [`super::PanelLayout::reopen`]). With
+    /// [`Fallback::Overlay`] it is offered as an overlay meanwhile.
+    #[must_use]
+    pub const fn auto_hide_below(mut self, width: u16) -> Self {
+        self.auto_hide_below = Some(width);
+        self
+    }
+
+    /// Make this the panel shown when only one is
+    /// ([`super::PanelLayoutOptions::focus_only_below`]), ahead of the focused panel.
+    #[must_use]
+    pub const fn primary(mut self, primary: bool) -> Self {
+        self.primary = primary;
         self
     }
 
@@ -299,4 +325,57 @@ pub enum Target<K> {
     Stack(K),
     /// Along one side of the whole layout.
     Root(Direction),
+}
+
+/// Where a panel sits while the layout is narrow ([`super::PanelLayout::relocate_below`]).
+///
+/// The rule is keyed by panels, so it keeps working after the user rearranges the layout.
+/// The user's own arrangement stays what is saved: the relocation is applied only when the
+/// layout is arranged.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Relocation<K> {
+    /// Applies while the layout is narrower than this many columns.
+    pub below: u16,
+    /// Where the panel sits meanwhile. [`Target::Swap`] is not a place and is ignored.
+    pub target: Target<K>,
+    /// Its size there until the user resizes it there (half the place it docks beside when
+    /// unset). Cells or a share ([`super::Size::percent`]) keep best.
+    pub size: Option<super::Size>,
+}
+
+impl<K> Relocation<K> {
+    /// Sit at `target` while the layout is narrower than `below` columns.
+    #[must_use]
+    pub const fn new(below: u16, target: Target<K>) -> Self {
+        Self {
+            below,
+            target,
+            size: None,
+        }
+    }
+
+    /// Set its size at the target until the user resizes it there.
+    #[must_use]
+    pub const fn size(mut self, size: super::Size) -> Self {
+        self.size = Some(size);
+        self
+    }
+}
+
+/// A transient way of showing the layout ([`super::PanelLayout::set_mode`]). Modes apply when
+/// the layout is arranged: they never change the saved minimized or maximized panels and are
+/// not part of snapshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PanelMode {
+    /// The layout as it is.
+    #[default]
+    Normal,
+    /// Only the focused panel's member of its group is expanded: every other member of that
+    /// group is minimized (hidden with `hide`), following focus.
+    Accordion {
+        /// Hide the other members instead of minimizing them.
+        hide: bool,
+    },
+    /// The focused panel is shown maximized.
+    Zoom,
 }
