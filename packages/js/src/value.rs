@@ -7,7 +7,8 @@ use crate::string::JsStr;
 
 /// A handle to a garbage-collected heap cell (object or environment).
 ///
-/// Stored as the cell index + 1 so `Option<Gc>` takes four bytes.
+/// The cell's 32-bit address in the heap (region and granule, never zero), so `Option<Gc>` takes
+/// four bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Gc(pub(crate) std::num::NonZeroU32);
 
@@ -21,16 +22,26 @@ impl Gc {
         }
     }
 
-    /// The cell index (stable for the cell's lifetime).
+    /// A handle from its raw (non-zero) bits.
+    #[must_use]
+    pub(crate) const fn from_raw(raw: u32) -> Self {
+        match std::num::NonZeroU32::new(raw) {
+            Some(n) => Self(n),
+            None => Self(std::num::NonZeroU32::MAX),
+        }
+    }
+
+    /// The raw bits: the cell's address in the heap (see `heap::space`).
+    #[must_use]
+    pub(crate) const fn raw(self) -> u32 {
+        self.0.get()
+    }
+
+    /// The cell's identity (stable for the cell's lifetime; `Gc::new` of it gives the handle
+    /// back).
     #[must_use]
     pub const fn index(self) -> u32 {
         self.0.get() - 1
-    }
-
-    /// The cell index as a `usize`.
-    #[must_use]
-    pub(crate) const fn idx(self) -> usize {
-        (self.0.get() - 1) as usize
     }
 }
 

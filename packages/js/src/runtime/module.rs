@@ -274,7 +274,7 @@ impl Runtime {
             crate::object::Slot::Data(Val::from(Value::str("Module"))),
             0,
         );
-        o.extensible = false;
+        o.set_extensible(false);
         g
     }
 

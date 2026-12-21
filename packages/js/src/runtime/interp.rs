@@ -1959,8 +1959,8 @@ impl Runtime {
                             return Ok(());
                         }
                         IcKind::Transition
-                            if o.extensible
-                                && !o.is_proto
+                            if o.extensible()
+                                && !o.is_proto()
                                 && e.epoch == epoch
                                 && proto_key(o.proto) == e.proto
                                 && self.shapes.is_live(e.holder) =>
@@ -2003,7 +2003,7 @@ impl Runtime {
                     });
                     return Ok(());
                 }
-            } else if recv.extensible && !recv.is_proto {
+            } else if recv.extensible() && !recv.is_proto() {
                 // Adding a property: cacheable when no prototype has the name.
                 let proto = recv.proto;
                 let mut cur = proto;
@@ -2109,7 +2109,7 @@ impl Runtime {
             return true;
         }
         // A hole or the next index: an ordinary addition when no prototype has elements.
-        if idx > d.len() || !o.extensible {
+        if idx > d.len() || !o.extensible() {
             return false;
         }
         let proto = o.proto;
@@ -3472,7 +3472,7 @@ impl Runtime {
         {
             *length_writable = false;
         }
-        o.extensible = false;
+        o.set_extensible(false);
     }
 
     fn create_arguments(&mut self, mapped: bool) -> Gc {

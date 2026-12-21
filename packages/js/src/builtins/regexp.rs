@@ -77,7 +77,7 @@ fn record_fast_paths(rt: &mut Runtime) {
 /// slot 0, nothing else).
 fn fresh_shape(rt: &Runtime, r: Gc) -> bool {
     let o = rt.heap.obj(r);
-    Some(o.shape_id) == rt.regexp_fast.instance_shape && matches!(o.props, Props::Shaped(_))
+    Some(o.shape_id()) == rt.regexp_fast.instance_shape && matches!(o.props, Props::Shaped(_))
 }
 
 /// `r`'s compiled pattern and flags when the `RegExp` protocol is unobservable on it (see
@@ -251,7 +251,7 @@ impl Runtime {
         self.define_value(g, names::LAST_INDEX.into(), Value::from(0), WRITABLE);
         if proto == rp {
             // Shapes are collected when unused, so the latest fresh object's is the current one.
-            self.regexp_fast.instance_shape = Some(self.heap.obj(g).shape_id);
+            self.regexp_fast.instance_shape = Some(self.heap.obj(g).shape_id());
         }
         Ok(g)
     }
@@ -453,7 +453,7 @@ fn match_array(rt: &mut Runtime, re: &Regex, s: &JsStr, caps: &Captures) -> JsRe
     let (ms, _) = caps[0].unwrap_or((0, 0));
     let groups = groups_object(rt, re, s, caps)?;
     let a = rt.new_array(capture_values(s, caps));
-    let mut shape = rt.heap.obj(a).shape_id;
+    let mut shape = rt.heap.obj(a).shape_id();
     for key in [names::INDEX, names::INPUT, names::GROUPS] {
         shape = rt.shapes.add(shape, key, WEC);
     }
@@ -463,7 +463,7 @@ fn match_array(rt: &mut Runtime, re: &Regex, s: &JsStr, caps: &Captures) -> JsRe
         Slot::Data(Val::from(Value::String(s.clone()))),
         Slot::Data(Val::from(groups)),
     ]);
-    o.shape_id = shape;
+    o.set_shape_id(shape);
     Ok(a)
 }
 

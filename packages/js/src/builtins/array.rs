@@ -136,7 +136,7 @@ fn plain_dense(rt: &Runtime, o: Gc) -> Option<&Vec<Val>> {
             length_writable: true,
             ..
         }
-    ) || !obj.extensible
+    ) || !obj.extensible()
         || obj.proto != Some(rt.intrinsics.array_prototype)
     {
         return None;

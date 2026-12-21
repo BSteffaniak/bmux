@@ -23,7 +23,7 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.define_value(fp, symbols::HAS_INSTANCE.into(), Value::Object(hi), 0);
     // %ThrowTypeError% and the poisoned `caller` / `arguments` accessors.
     let tte = rt.native_fn("", 0, throw_type_error, false);
-    rt.heap.obj_mut(tte).extensible = false;
+    rt.heap.obj_mut(tte).set_extensible(false);
     let shapes = &mut rt.shapes;
     let o = rt.heap.obj_mut(tte);
     o.put_named(

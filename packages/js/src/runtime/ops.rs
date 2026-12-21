@@ -241,8 +241,9 @@ impl Runtime {
         if !plain {
             return false;
         }
-        o.get_own(&self.shapes, key)
-            .is_none_or(|p| p.attrs & crate::shape::CONFIGURABLE != 0 && (!hidden || o.extensible))
+        o.get_own(&self.shapes, key).is_none_or(|p| {
+            p.attrs & crate::shape::CONFIGURABLE != 0 && (!hidden || o.extensible())
+        })
     }
 
     fn trap(&mut self, handler: Gc, name: Atom) -> JsResult<Option<Value>> {
@@ -311,7 +312,7 @@ impl Runtime {
         if o.proto == proto {
             return Ok(true);
         }
-        if !o.extensible {
+        if !o.extensible() {
             return Ok(false);
         }
         if matches!(o.kind, ObjectKind::Namespace(_)) {
@@ -353,7 +354,7 @@ impl Runtime {
             }
             return Ok(r);
         }
-        Ok(self.heap.obj(g).extensible)
+        Ok(self.heap.obj(g).extensible())
     }
 
     /// `[[PreventExtensions]]`.
@@ -375,7 +376,7 @@ impl Runtime {
             return Ok(r);
         }
         let o = self.heap.obj_mut(g);
-        o.extensible = false;
+        o.set_extensible(false);
         Ok(true)
     }
 
@@ -552,7 +553,7 @@ impl Runtime {
     /// `OrdinaryDefineOwnProperty` / `ValidateAndApplyPropertyDescriptor`.
     pub(crate) fn ordinary_define(&mut self, g: Gc, key: PropertyKey, desc: PropDesc) -> bool {
         let current = self.ordinary_get_own_property(g, key);
-        let extensible = self.heap.obj(g).extensible;
+        let extensible = self.heap.obj(g).extensible();
         let Some(current) = current else {
             if !extensible {
                 return false;
@@ -699,7 +700,7 @@ impl Runtime {
                     && desc.writable == Some(true)
                     && desc.enumerable == Some(true)
                     && desc.configurable == Some(true)
-                    && self.heap.obj(g).extensible
+                    && self.heap.obj(g).extensible()
                 {
                     let ok = {
                         let o = self.heap.obj(g);
@@ -1102,7 +1103,7 @@ impl Runtime {
     /// property. Returns false (doing nothing) when the general algorithm is needed.
     fn try_add_named(&mut self, g: Gc, a: crate::value::Atom, v: &Value) -> bool {
         let o = self.heap.obj(g);
-        if !o.extensible
+        if !o.extensible()
             || !matches!(
                 o.kind,
                 ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error(_)

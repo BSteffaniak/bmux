@@ -684,13 +684,8 @@ pub enum ObjectKind {
 pub struct Object {
     /// `[[Prototype]]`
     pub proto: Option<Gc>,
-    /// `[[Extensible]]`
-    pub extensible: bool,
-    /// The object is (or was) some object's prototype: layout changes start a new
-    /// prototype epoch (see [`Shapes::bump_epoch`]).
-    pub is_proto: bool,
-    /// The hidden class while `props` is shaped.
-    pub shape_id: ShapeId,
+    /// The hidden class, `[[Extensible]]` and the prototype flag in one word.
+    meta: Meta,
     /// Named properties.
     pub props: Props,
     /// Indexed properties.
@@ -699,6 +694,38 @@ pub struct Object {
     pub kind: ObjectKind,
     /// Private elements (class private fields, methods, accessors).
     pub private: PrivateElements,
+}
+
+/// An object's hidden class (while its properties are shaped) and two flags, packed into one
+/// word so the object cell stays small.
+#[derive(Debug, Clone, Copy)]
+struct Meta(u32);
+
+const META_EXTENSIBLE: u32 = 1 << 31;
+const META_PROTO: u32 = 1 << 30;
+const META_SHAPE: u32 = META_PROTO - 1;
+
+impl Meta {
+    const fn shape(self) -> ShapeId {
+        self.0 & META_SHAPE
+    }
+
+    fn set_shape(&mut self, shape: ShapeId) {
+        assert!(shape <= META_SHAPE, "too many hidden classes");
+        self.0 = (self.0 & !META_SHAPE) | shape;
+    }
+
+    const fn is(self, flag: u32) -> bool {
+        self.0 & flag != 0
+    }
+
+    const fn set(&mut self, flag: u32, on: bool) {
+        if on {
+            self.0 |= flag;
+        } else {
+            self.0 &= !flag;
+        }
+    }
 }
 
 /// An object's private elements, allocated only for objects that have some (most never do).
@@ -742,14 +769,47 @@ impl Object {
     pub const fn new(proto: Option<Gc>, kind: ObjectKind) -> Self {
         Self {
             proto,
-            extensible: true,
-            is_proto: false,
-            shape_id: shape::ROOT,
+            meta: Meta(META_EXTENSIBLE | shape::ROOT),
             props: Props::Shaped(Vec::new()),
             elements: Elements::Dense(Vec::new()),
             kind,
             private: PrivateElements(None),
         }
+    }
+
+    /// The hidden class (meaningful while the properties are shaped).
+    #[must_use]
+    pub const fn shape_id(&self) -> ShapeId {
+        self.meta.shape()
+    }
+
+    /// Sets the hidden class directly, for builtins that build an object's slots and shape in one
+    /// step (the shape must describe exactly the slots the object holds).
+    pub(crate) fn set_shape_id(&mut self, shape: ShapeId) {
+        self.meta.set_shape(shape);
+    }
+
+    /// `[[Extensible]]`.
+    #[must_use]
+    pub const fn extensible(&self) -> bool {
+        self.meta.is(META_EXTENSIBLE)
+    }
+
+    /// Sets `[[Extensible]]`.
+    pub const fn set_extensible(&mut self, extensible: bool) {
+        self.meta.set(META_EXTENSIBLE, extensible);
+    }
+
+    /// Whether the object is (or was) some object's prototype: layout changes start a new
+    /// prototype epoch (see [`Shapes::bump_epoch`]).
+    #[must_use]
+    pub const fn is_proto(&self) -> bool {
+        self.meta.is(META_PROTO)
+    }
+
+    /// Flags the object as used as a prototype.
+    pub const fn set_is_proto(&mut self) {
+        self.meta.set(META_PROTO, true);
     }
 
     /// Whether the object is callable.
@@ -766,7 +826,7 @@ impl Object {
     #[must_use]
     pub const fn shape(&self) -> Option<ShapeId> {
         match &self.props {
-            Props::Shaped(_) => Some(self.shape_id),
+            Props::Shaped(_) => Some(self.meta.shape()),
             Props::Dict(_) => None,
         }
     }
@@ -795,7 +855,7 @@ impl Object {
     pub fn push_slot(&mut self, shape: ShapeId, v: Val) {
         if let Props::Shaped(slots) = &mut self.props {
             slots.push(Slot::Data(v));
-            self.shape_id = shape;
+            self.meta.set_shape(shape);
         }
     }
 
@@ -824,7 +884,7 @@ impl Object {
     #[must_use]
     pub fn get_named(&self, shapes: &Shapes, key: Atom) -> Option<(u32, OwnProperty)> {
         match &self.props {
-            Props::Shaped(slots) => shapes.lookup(self.shape_id, key).map(|(i, attrs)| {
+            Props::Shaped(slots) => shapes.lookup(self.meta.shape(), key).map(|(i, attrs)| {
                 (
                     i,
                     OwnProperty {
@@ -849,7 +909,7 @@ impl Object {
 
     fn make_dict(&mut self, shapes: &Shapes) {
         if let Props::Shaped(slots) = &mut self.props {
-            let keys = shapes.keys(self.shape_id);
+            let keys = shapes.keys(self.meta.shape());
             let mut d = Dict::default();
             for (i, ((k, a), s)) in keys.into_iter().zip(std::mem::take(slots)).enumerate() {
                 d.map.insert(k, i);
@@ -863,42 +923,42 @@ impl Object {
     pub fn put_named(&mut self, shapes: &mut Shapes, key: Atom, slot: Slot, attrs: Attrs) {
         match &mut self.props {
             Props::Shaped(slots) => {
-                let shape = &mut self.shape_id;
-                if let Some((i, old)) = shapes.lookup(*shape, key) {
+                let shape = self.meta.shape();
+                if let Some((i, old)) = shapes.lookup(shape, key) {
                     if old == attrs {
                         slots[i as usize] = slot;
                         return;
                     }
-                    if self.is_proto {
+                    if self.meta.is(META_PROTO) {
                         shapes.bump_epoch();
                     }
                     self.make_dict(shapes);
                     self.put_named(shapes, key, slot, attrs);
                     return;
                 }
-                if self.is_proto {
+                if self.meta.is(META_PROTO) {
                     shapes.bump_epoch();
                 }
-                if shapes.count(*shape) >= 64 {
+                if shapes.count(shape) >= 64 {
                     self.make_dict(shapes);
                     self.put_named(shapes, key, slot, attrs);
                     return;
                 }
-                *shape = shapes.add(*shape, key, attrs);
+                self.meta.set_shape(shapes.add(shape, key, attrs));
                 slots.push(slot);
             }
             Props::Dict(d) => {
                 if let Some(&i) = d.map.get(&key)
                     && let Some(e) = d.entries[i].as_mut()
                 {
-                    if self.is_proto && e.2 != attrs {
+                    if self.meta.is(META_PROTO) && e.2 != attrs {
                         shapes.bump_epoch();
                     }
                     e.1 = slot;
                     e.2 = attrs;
                     return;
                 }
-                if self.is_proto {
+                if self.meta.is(META_PROTO) {
                     shapes.bump_epoch();
                 }
                 d.map.insert(key, d.entries.len());
@@ -924,7 +984,7 @@ impl Object {
 
     /// Replaces the storage of an existing own named property, keeping its attributes.
     pub fn replace_named(&mut self, shapes: &Shapes, key: Atom, slot: Slot) {
-        let shape = self.shape_id;
+        let shape = self.meta.shape();
         match &mut self.props {
             Props::Shaped(slots) => {
                 if let Some((i, _)) = shapes.lookup(shape, key) {
@@ -943,17 +1003,17 @@ impl Object {
 
     /// Removes an own named property; returns whether it existed.
     pub fn remove_named(&mut self, shapes: &Shapes, key: Atom) -> bool {
-        if self.is_proto {
+        if self.meta.is(META_PROTO) {
             shapes.bump_epoch();
         }
         if let Props::Shaped(slots) = &mut self.props {
-            let shape = &mut self.shape_id;
-            if shapes.lookup(*shape, key).is_none() {
+            let shape = self.meta.shape();
+            if shapes.lookup(shape, key).is_none() {
                 return false;
             }
             // Deleting the most recently added property just steps back to the parent shape.
-            if shapes.last_key(*shape) == Some(key) {
-                *shape = shapes.parent(*shape);
+            if shapes.last_key(shape) == Some(key) {
+                self.meta.set_shape(shapes.parent(shape));
                 slots.pop();
                 return true;
             }
@@ -973,7 +1033,7 @@ impl Object {
     #[must_use]
     pub fn named_keys(&self, shapes: &Shapes) -> Vec<(Atom, Attrs)> {
         match &self.props {
-            Props::Shaped(_) => shapes.keys(self.shape_id),
+            Props::Shaped(_) => shapes.keys(self.meta.shape()),
             Props::Dict(d) => d
                 .entries
                 .iter()
@@ -1050,11 +1110,11 @@ impl Object {
         if let Elements::Dense(vec) = &mut self.elements {
             let idx = i as usize;
             if idx < vec.len() {
-                if !vec[idx].is_empty() || self.extensible {
+                if !vec[idx].is_empty() || self.meta.is(META_EXTENSIBLE) {
                     vec[idx] = v;
                     return true;
                 }
-            } else if idx == vec.len() && self.extensible {
+            } else if idx == vec.len() && self.meta.is(META_EXTENSIBLE) {
                 vec.push(v);
                 return true;
             }
