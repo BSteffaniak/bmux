@@ -235,3 +235,32 @@ fn modules() {
     let r = rt.eval_module("import { missing } from './math.js';", "bad.js");
     assert_eq!(r.map(|_| ()).unwrap_err().error_name(), "SyntaxError");
 }
+
+#[test]
+fn runtime_names_and_shapes_are_collected() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    let before = rt.name_counts();
+    rt.eval_script(
+        "var keep = { stays: 1 }; keep['dyn' + 1] = 2; \
+         (function () { for (var i = 0; i < 5000; i++) { var o = {}; o['k' + i] = i; o['j' + i] = i; } })();",
+        "t.js",
+    )
+    .unwrap();
+    let grown = rt.name_counts();
+    assert!(grown.0 >= before.0 + 10_000, "{before:?} {grown:?}");
+    for _ in 0..4 {
+        rt.collect_garbage();
+    }
+    let after = rt.name_counts();
+    assert!(after.0 < before.0 + 100, "atoms {before:?} -> {after:?}");
+    assert!(after.1 < grown.1 / 2, "shapes {grown:?} -> {after:?}");
+    // Surviving objects keep working, and freed names intern afresh.
+    let v = rt
+        .eval_script(
+            "keep.dyn1 + keep['dyn' + 1] + keep.stays + ({ ['k' + 7]: 3 })['k7']",
+            "u.js",
+        )
+        .unwrap();
+    assert_eq!(rt.display_value(&v), "8");
+    let _ = Value::Undefined;
+}

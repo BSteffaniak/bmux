@@ -36,6 +36,8 @@ struct Shape {
     count: u32,
     transitions: BTreeMap<(Atom, Attrs), ShapeId>,
     table: OnceCell<BTreeMap<Atom, (u32, Attrs)>>,
+    /// Collected: no live object had this shape or a descendant at the last sweep.
+    dead: bool,
 }
 
 /// The shape tree.
@@ -63,6 +65,7 @@ impl Shapes {
                 count: 0,
                 transitions: BTreeMap::new(),
                 table: OnceCell::new(),
+                dead: false,
             }],
             epoch: std::cell::Cell::new(1),
         }
@@ -131,6 +134,7 @@ impl Shapes {
             count,
             transitions: BTreeMap::new(),
             table: OnceCell::new(),
+            dead: false,
         });
         self.shapes[id as usize]
             .transitions
@@ -162,6 +166,57 @@ impl Shapes {
         }
         out.reverse();
         out
+    }
+
+    /// Marks `id` and its ancestors in `marks` (indexed by shape id) and calls `key` for the
+    /// key of each newly marked shape.
+    pub fn mark_chain(&self, id: ShapeId, marks: &mut [bool], mut key: impl FnMut(Atom)) {
+        let mut cur = id;
+        while cur != ROOT {
+            let i = cur as usize;
+            if i >= marks.len() || marks[i] {
+                return;
+            }
+            marks[i] = true;
+            let s = &self.shapes[i];
+            key(s.key);
+            cur = s.parent;
+        }
+    }
+
+    /// Frees shapes not in `marks`: their transition and lookup tables are dropped and live
+    /// shapes forget transitions to them. Ids are never reused, so inline caches that still
+    /// name a freed shape simply never match again. Returns the number freed.
+    pub fn sweep(&mut self, marks: &[bool]) -> usize {
+        let mut freed = 0;
+        for i in 1..self.shapes.len() {
+            if !marks.get(i).copied().unwrap_or(true) && !self.shapes[i].dead {
+                let s = &mut self.shapes[i];
+                s.dead = true;
+                s.transitions = BTreeMap::new();
+                s.table = OnceCell::new();
+                freed += 1;
+            }
+        }
+        if freed > 0 {
+            let dead: Vec<bool> = self.shapes.iter().map(|s| s.dead).collect();
+            for s in self.shapes.iter_mut().filter(|s| !s.dead) {
+                s.transitions.retain(|_, next| !dead[*next as usize]);
+            }
+        }
+        freed
+    }
+
+    /// Number of shapes not freed.
+    #[must_use]
+    pub fn live_len(&self) -> usize {
+        self.shapes.iter().filter(|s| !s.dead).count()
+    }
+
+    /// Whether `id` is a live shape.
+    #[must_use]
+    pub fn is_live(&self, id: ShapeId) -> bool {
+        self.shapes.get(id as usize).is_some_and(|s| !s.dead)
     }
 
     /// Number of shapes allocated.

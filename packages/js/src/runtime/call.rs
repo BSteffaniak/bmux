@@ -50,7 +50,7 @@ impl Runtime {
                     Ret::Native,
                     false,
                 )?;
-                self.run(None)
+                self.run_rooted()
             }
             ObjectKind::Native(n) => {
                 let imp = n.imp.clone();
@@ -126,6 +126,18 @@ impl Runtime {
         r
     }
 
+    /// Runs the pushed frame; native callers get the result rooted in the scratch list (it may
+    /// be the only reference while they go on to run more script).
+    fn run_rooted(&mut self) -> JsResult<Value> {
+        let r = self.run(None);
+        if self.in_native
+            && let Ok(v @ Value::Object(_)) = &r
+        {
+            self.scratch.push(v.clone());
+        }
+        r
+    }
+
     /// Constructs with `new`.
     ///
     /// # Errors
@@ -158,7 +170,7 @@ impl Runtime {
                     Value::Object(self.new_object_with(Some(proto), ObjectKind::Ordinary))
                 };
                 self.push_closure_frame(g, this, args, nt, Ret::Native, true)?;
-                self.run(None)
+                self.run_rooted()
             }
             ObjectKind::Native(n) => {
                 let imp = n.imp.clone();

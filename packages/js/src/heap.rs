@@ -223,6 +223,15 @@ impl Heap {
         matches!(self.cells.get(g.idx()), Some(Cell::Object(_)))
     }
 
+    /// Calls `f` for every live object.
+    pub fn for_each_object(&self, mut f: impl FnMut(&Object)) {
+        for c in &self.cells {
+            if let Cell::Object(o) = c {
+                f(o);
+            }
+        }
+    }
+
     /// Number of live cells.
     #[must_use]
     pub const fn live_cells(&self) -> usize {

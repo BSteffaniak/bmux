@@ -1398,7 +1398,8 @@ impl Runtime {
                             if o.extensible
                                 && !o.is_proto
                                 && e.epoch == epoch
-                                && proto_key(o.proto) == e.proto =>
+                                && proto_key(o.proto) == e.proto
+                                && self.shapes.is_live(e.holder) =>
                         {
                             o.push_slot(e.holder, v);
                             self.heap.note_growth(24);

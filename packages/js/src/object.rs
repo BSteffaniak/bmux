@@ -62,6 +62,11 @@ impl Dict {
         self.entries.iter().flatten().map(|(_, s, _)| s).collect()
     }
 
+    /// The keys, in insertion order.
+    pub fn keys(&self) -> impl Iterator<Item = Atom> + '_ {
+        self.entries.iter().flatten().map(|(k, _, _)| *k)
+    }
+
     fn compact(&mut self) {
         if self.entries.len() > 16 && self.map.len() * 2 < self.entries.len() {
             self.entries.retain(Option::is_some);

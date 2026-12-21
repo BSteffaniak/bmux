@@ -7,6 +7,8 @@ use crate::value::{Atom, PropertyKey};
 
 enum Entry {
     Str(JsStr),
+    /// A collected runtime atom (ids are never reused).
+    Free,
     Sym {
         description: Option<JsStr>,
         registered: bool,
@@ -143,6 +145,9 @@ pub mod symbols {
 /// The atom table.
 pub struct Atoms {
     entries: Vec<Entry>,
+    /// String atoms first interned from runtime strings (computed keys, JSON keys) and never
+    /// used by compiled code or the host: collected when no live object has them as a key.
+    collectable: Vec<bool>,
     map: BTreeMap<Box<[u16]>, Atom>,
     registry: BTreeMap<Box<[u16]>, Atom>,
 }
@@ -182,6 +187,7 @@ impl Atoms {
     pub fn new() -> Self {
         let mut a = Self {
             entries: Vec::new(),
+            collectable: Vec::new(),
             map: BTreeMap::new(),
             registry: BTreeMap::new(),
         };
@@ -196,25 +202,68 @@ impl Atoms {
 
     /// Interns UTF-16 text as a string atom.
     pub fn intern(&mut self, units: &[u16]) -> Atom {
-        if let Some(a) = self.map.get(units) {
-            return *a;
+        if let Some(&a) = self.map.get(units) {
+            self.pin(a);
+            return a;
         }
         let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
         self.entries
             .push(Entry::Str(JsStr::from_units(units.to_vec())));
+        self.collectable.push(false);
         self.map.insert(units.into(), atom);
         atom
     }
 
+    fn pin(&mut self, a: Atom) {
+        if let Some(c) = self.collectable.get_mut(a.0 as usize) {
+            *c = false;
+        }
+    }
+
     /// Interns a JavaScript string.
+    /// New atoms made here are collectable (see [`Atoms::sweep`]) until compiled code or the
+    /// host interns the same text with [`Atoms::intern`].
     pub fn intern_js(&mut self, s: &JsStr) -> Atom {
         if let Some(a) = self.map.get(s.units()) {
             return *a;
         }
         let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
         self.entries.push(Entry::Str(s.clone()));
+        self.collectable.push(true);
         self.map.insert(s.units().into(), atom);
         atom
+    }
+
+    /// Frees collectable string atoms whose `marks` entry is false (indexed by atom id).
+    /// Returns how many were freed. Freed ids are never handed out again, so an id that
+    /// escaped marking can never come to name a different string.
+    pub fn sweep(&mut self, marks: &[bool]) -> usize {
+        let mut freed = 0;
+        for (i, c) in self.collectable.iter_mut().enumerate() {
+            if *c && !marks.get(i).copied().unwrap_or(true) {
+                if let Entry::Str(s) = std::mem::replace(&mut self.entries[i], Entry::Free) {
+                    self.map.remove(s.units());
+                }
+                *c = false;
+                freed += 1;
+            }
+        }
+        freed
+    }
+
+    /// Number of atoms not freed.
+    #[must_use]
+    pub fn live_len(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| !matches!(e, Entry::Free))
+            .count()
+    }
+
+    /// Whether any atom is collectable (so a sweep can free something).
+    #[must_use]
+    pub fn has_collectable(&self) -> bool {
+        self.collectable.iter().any(|c| *c)
     }
 
     /// Interns Rust text.
@@ -245,6 +294,7 @@ impl Atoms {
             description,
             registered: false,
         });
+        self.collectable.push(false);
         atom
     }
 
@@ -258,6 +308,7 @@ impl Atoms {
             description: Some(key.clone()),
             registered: true,
         });
+        self.collectable.push(false);
         self.registry.insert(key.units().into(), atom);
         atom
     }
@@ -322,7 +373,7 @@ impl Atoms {
                     .map(JsStr::to_rust_string)
                     .unwrap_or_default()
             ),
-            None => String::new(),
+            Some(Entry::Free) | None => String::new(),
         }
     }
 

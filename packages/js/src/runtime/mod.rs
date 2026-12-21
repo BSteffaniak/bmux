@@ -490,6 +490,14 @@ impl Runtime {
         self.gc();
     }
 
+    /// Live interned names (atoms) and hidden-class shapes, for memory diagnostics. A full
+    /// [`Runtime::collect_garbage`] followed by this reflects what is still reachable once
+    /// names have been swept (every fourth collection).
+    #[must_use]
+    pub fn name_counts(&self) -> (usize, usize) {
+        (self.atoms.live_len(), self.shapes.live_len())
+    }
+
     pub(crate) fn maybe_gc(&mut self) -> JsResult<()> {
         if self.heap.allocated_since_gc > self.heap.gc_threshold {
             self.gc();
@@ -599,6 +607,39 @@ impl Runtime {
         heap.finish_collection();
         for (cleanup, held) in std::mem::take(&mut self.heap.finalized) {
             self.jobs.push_back(Job::Callback(cleanup, vec![held]));
+        }
+        if self.heap.collections % 4 == 1 {
+            self.sweep_names();
+        }
+    }
+
+    /// Frees hidden-class shapes no live object uses and runtime-interned property names no
+    /// live object has as a key (see [`crate::shape::Shapes::sweep`] and
+    /// [`crate::atoms::Atoms::sweep`]). Runs after a collection, when every remaining cell is
+    /// live.
+    fn sweep_names(&mut self) {
+        let mut shape_marks = vec![false; self.shapes.len()];
+        let mut atom_marks = vec![false; self.atoms.len()];
+        let shapes = &self.shapes;
+        self.heap.for_each_object(|o| match &o.props {
+            crate::object::Props::Shaped { shape, .. } => {
+                shapes.mark_chain(*shape, &mut shape_marks, |k| {
+                    if let Some(m) = atom_marks.get_mut(k.0 as usize) {
+                        *m = true;
+                    }
+                });
+            }
+            crate::object::Props::Dict(d) => {
+                for k in d.keys() {
+                    if let Some(m) = atom_marks.get_mut(k.0 as usize) {
+                        *m = true;
+                    }
+                }
+            }
+        });
+        self.shapes.sweep(&shape_marks);
+        if self.atoms.has_collectable() {
+            self.atoms.sweep(&atom_marks);
         }
     }
 
