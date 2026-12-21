@@ -18,7 +18,7 @@ default until the switch gate below passes.
 | Heap | `heap`, `object`, `shape` | Precise mark-sweep arena of 88-byte cells in fixed-size chunks with explicit roots; collection once as many bytes were allocated as survived (at least 1 MiB), trimming survivors' spare capacity; collection only at interpreter safe points so native code may hold handles; ephemeron handling for `WeakMap`. Function `prototype` objects are created on first access. Objects use shared shapes (hidden classes; a shape's single transition is stored inline, lookup tables only for shapes looked up often) and switch to dictionary mode after deletes or many properties; dense / sparse element storage. |
 | Strings | `string`, `atoms` | Immutable UTF-16: up to 11 code units inline in the reference-counted cell, flat strings in one buffer, lazy rope concatenation (flattened on first read; iterative flatten and drop). Interned names are found through a hash map (an in-crate FNV hasher; a `BTreeMap` cost a string comparison per level on every computed key). |
 | Builtins | `builtins` | Object, Function, Array, String, Number, Boolean, Symbol, BigInt (owned arbitrary precision), Error types, Math, JSON, Map / Set / WeakMap / WeakSet, Promise (all combinators), iterators, generators, Reflect, Proxy, Date (injectable clock and time zone offset), RegExp, `eval`, URI functions, `ArrayBuffer` (resizable, `transfer`), `SharedArrayBuffer` (growable, single-threaded), the eleven typed arrays as integer-indexed exotic objects, `DataView`, `Atomics`, `WeakRef` and `FinalizationRegistry` (weakly traced; cleanup callbacks run as jobs after a collection). |
-| RegExp | `regexp` | Owned backtracking matcher following the spec's continuation semantics: flags `dgimsuyv`, named groups, lookbehind, back references, Unicode property escapes (general categories, scripts, script extensions, binary properties), `v`-mode set operations and `\q{}` strings, Annex B syntax in non-Unicode mode. |
+| RegExp | `regexp`, `builtins::regexp` | `switchy_regex`'s ECMAScript front end (owned, in MoosicBox): flags `dgimsuyv`, named groups (duplicates in different alternatives), lookbehind, back references, Unicode property escapes (general categories, scripts, script extensions, binary properties, properties of strings), `v`-mode set operations and `\q{}` strings, Annex B syntax in non-Unicode mode. Patterns without back references or lookaround run on its automata (lazy DFA, one-pass DFA, bounded backtracker, Pike VM) over the UTF-16 string in linear time, so no such pattern can backtrack catastrophically; the rest run on its matcher that follows the specification's continuation semantics. `regexp::data` hands it this crate's Unicode tables. `exec`, `test`, `@@match`, `@@replace` and `@@split` skip the observable protocol steps (`exec` / `flags` lookups, species, `lastIndex` conversions) on a RegExp whose only own property is `lastIndex` and whose prototype and constructor are untouched, and build match arrays in their final shape. |
 | Modules | `runtime::module` | Host loader callback, linking with cycles, live bindings, namespace objects, `import.meta`, dynamic `import()`, top-level await (the host job queue is drained while a module body is pending). |
 
 ## Embedding API
@@ -424,6 +424,10 @@ growth of the peak resident set):
 The previous round's workload geometric means were 2.48x (time) and 1.74x (heap); richards went
 from 2.95x to 1.49x, navier-stokes from 3.78x to 1.42x, crypto from 3.83x to 2.03x.
 
+On the current tree (`switchy_regex` automata and the RegExp fast paths, Track J4) the regexp
+workload runs in 52 ms against QuickJS's 109 ms in the same session (0.48x; peak 6264 KiB
+against 2168 KiB).
+
 | criterion | status |
 | --- | --- |
 | test262 at or above QuickJS | **pass**: 27 312 against 27 283 (normal and GC stress) |
@@ -448,7 +452,7 @@ What remains, in order of expected effect:
   malloc / free and a tenth in tracing; the heap may still double between collections).
 - Compiled code size: 16-byte instructions and 24-byte inline-cache entries per site make
   compiled code the largest single heap consumer on the pages (about 1.9 MB for react).
-- Strings: Latin-1 storage, and strings as heap cells rather than `Rc` (regexp and string-ops are
+- Strings: Latin-1 storage, and strings as heap cells rather than `Rc` (string-ops is among
   the worst workloads at about 3x).
 - Compile speed: the compile workloads are about 2.7x QuickJS.
 

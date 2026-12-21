@@ -1,16 +1,17 @@
-//! Regular expressions: an owned backtracking engine.
+//! Regular expressions: `switchy_regex`'s ECMAScript engine with this crate's Unicode data.
 //!
-//! Supports the flags `dgimsuyv`, named groups, lookahead and lookbehind, back references,
-//! Unicode property escapes (general categories, scripts, script extensions and binary
-//! properties) and `v`-mode set operations, with Annex B syntax in non-Unicode mode.
+//! Patterns without back references or lookaround run on `switchy_regex`'s automata (lazy DFA,
+//! one-pass DFA, bounded backtracker, Pike VM) in linear time; the rest run on its matcher that
+//! follows the specification's continuation semantics. Property escapes, case folding and group
+//! name characters come from [`crate::unicode`] (see [`data`]), so `RegExp` sees the same Unicode
+//! version as the rest of the engine.
 
-pub mod exec;
-pub mod parse;
+mod data;
 
 use std::rc::Rc;
 
-pub use exec::{Captures, MatchError, MatchFlags, match_at};
-pub use parse::{Flags, Pattern, parse_pattern};
+pub use data::JsUnicode;
+pub use switchy_regex::ecma::{Captures, Flags, MatchError, Regex};
 
 /// Parsed flag bits.
 #[derive(Debug, Clone, Copy, Default)]
@@ -65,28 +66,32 @@ pub fn parse_flags(flags: &str) -> Result<FlagSet, String> {
 }
 
 impl FlagSet {
-    /// Parser flags.
+    /// The flags that change what the pattern means.
     #[must_use]
-    pub const fn parse_flags(&self) -> Flags {
+    pub const fn pattern_flags(&self) -> Flags {
         Flags {
-            unicode: self.unicode,
-            sets: self.unicode_sets,
             ignore_case: self.ignore_case,
             multiline: self.multiline,
             dot_all: self.dot_all,
+            unicode: self.unicode,
+            unicode_sets: self.unicode_sets,
         }
     }
 
-    /// Matcher flags.
+    /// `u` or `v`: the pattern matches code points.
     #[must_use]
-    pub const fn match_flags(&self) -> MatchFlags {
-        MatchFlags {
-            unicode: self.unicode || self.unicode_sets,
-            ignore_case: self.ignore_case,
-            multiline: self.multiline,
-            dot_all: self.dot_all,
-        }
+    pub const fn unicode_mode(&self) -> bool {
+        self.unicode || self.unicode_sets
     }
+}
+
+/// Compiles `pattern` (UTF-16 code units) with `flags`.
+///
+/// # Errors
+///
+/// * The pattern does not match the grammar for the flags.
+pub fn compile(pattern: &[u16], flags: &FlagSet) -> Result<Regex, String> {
+    Regex::new(pattern, flags.pattern_flags(), &JsUnicode)
 }
 
 /// Validates a pattern and flags (early errors for regular expression literals).
@@ -97,7 +102,7 @@ impl FlagSet {
 pub fn validate(pattern: &str, flags: &str) -> Result<(), String> {
     let f = parse_flags(flags)?;
     let units: Vec<u16> = pattern.encode_utf16().collect();
-    parse_pattern(&units, f.parse_flags()).map(|_| ())
+    Regex::validate(&units, f.pattern_flags(), &JsUnicode)
 }
 
 /// A compiled regular expression object's internal slots.
@@ -108,7 +113,7 @@ pub struct RegExpObject {
     /// The flags string (`[[OriginalFlags]]`).
     pub flags: crate::string::JsStr,
     /// The compiled matcher.
-    pub pattern: Rc<Pattern>,
+    pub pattern: Rc<Regex>,
     /// Parsed flags.
     pub flag_set: FlagSet,
 }
@@ -119,13 +124,9 @@ mod tests {
 
     fn find(p: &str, flags: &str, input: &str) -> Option<(usize, usize)> {
         let f = parse_flags(flags).unwrap();
-        let pat = parse_pattern(&p.encode_utf16().collect::<Vec<_>>(), f.parse_flags()).unwrap();
+        let re = compile(&p.encode_utf16().collect::<Vec<_>>(), &f).unwrap();
         let s: Vec<u16> = input.encode_utf16().collect();
-        (0..=s.len()).find_map(|i| {
-            match_at(&pat, &s, i, f.match_flags())
-                .unwrap()
-                .map(|c| c[0].unwrap())
-        })
+        re.exec_utf16(&s, 0, false).unwrap().map(|c| c[0].unwrap())
     }
 
     #[test]
@@ -140,7 +141,9 @@ mod tests {
         assert_eq!(find("\\p{Lu}+", "u", "abCDe"), Some((2, 4)));
         assert_eq!(find("\\p{Script=Greek}", "u", "aβ"), Some((1, 2)));
         assert_eq!(find("[\\p{L}--[a-z]]", "v", "abC"), Some((2, 3)));
+        assert_eq!(find("\\p{RGI_Emoji}", "v", "a\u{1F600}"), Some((1, 3)));
         assert_eq!(find("K", "iu", "\u{212A}"), Some((0, 1)));
+        assert_eq!(find("\u{e9}", "i", "\u{c9}"), Some((0, 1)));
         assert_eq!(find("a{2,3}?", "", "aaaa"), Some((0, 2)));
         assert_eq!(find("(a*)*b", "", "aaab"), Some((0, 4)));
         assert_eq!(find(".", "u", "\u{1F600}"), Some((0, 2)));
@@ -152,6 +155,7 @@ mod tests {
         assert!(validate("a**", "").is_err());
         assert!(validate("\\p{Foo}", "u").is_err());
         assert!(validate("(?<a>.)(?<a>.)", "").is_err());
+        assert!(validate("(?<a>.)|(?<a>.)", "").is_ok());
         assert!(validate("\\k<x>", "u").is_err());
         assert!(validate("{", "u").is_err());
         assert!(validate("{", "").is_ok());

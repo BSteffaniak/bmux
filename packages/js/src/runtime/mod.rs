@@ -315,6 +315,8 @@ pub struct Runtime {
     pub(crate) suspend: call::Suspend,
     pub(crate) current_native: Option<Gc>,
     pub(crate) async_return_pending: Vec<Gc>,
+    /// What the `RegExp` fast paths check (see `builtins::regexp::RegExpFast`).
+    pub(crate) regexp_fast: crate::builtins::regexp::RegExpFast,
     pub(crate) job_errors: Vec<Value>,
     pub(crate) join_stack: std::collections::BTreeSet<u32>,
     pub(crate) random_state: u64,
@@ -372,6 +374,7 @@ impl Runtime {
             suspend: call::Suspend::None,
             current_native: None,
             async_return_pending: Vec::new(),
+            regexp_fast: crate::builtins::regexp::RegExpFast::default(),
             job_errors: Vec::new(),
             join_stack: std::collections::BTreeSet::new(),
             random_state: 0x9E37_79B9_7F4A_7C15,

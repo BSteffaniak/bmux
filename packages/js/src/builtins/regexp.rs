@@ -4,12 +4,142 @@ use std::rc::Rc;
 
 use super::{arg, getter, make_ctor};
 use crate::atoms::{names, symbols};
-use crate::object::ObjectKind;
-use crate::regexp::{RegExpObject, match_at, parse_flags, parse_pattern};
+use crate::object::{Object, ObjectKind, Props, Slot};
+use crate::regexp::{
+    Captures, FlagSet, RegExpObject, Regex, compile as compile_pattern, parse_flags,
+};
 use crate::runtime::Runtime;
-use crate::shape::{CONFIGURABLE, WRITABLE};
+use crate::shape::{CONFIGURABLE, ShapeId, WEC, WRITABLE};
 use crate::string::JsStr;
-use crate::value::{Gc, JsResult, PropertyKey, Value};
+use crate::value::{Gc, JsResult, PropertyKey, Val, Value};
+
+/// What the `RegExp` fast paths check before skipping the observable steps of the `RegExp`
+/// protocol (`Get(R, "exec")`, `Get(R, "flags")` and the flag getters, the species constructor,
+/// `lastIndex` conversions): a `RegExp` object whose only own property is `lastIndex`, whose
+/// prototype is the intrinsic `RegExp.prototype` with its original methods and getters, and a
+/// `RegExp` constructor with its original `@@species` getter. Nothing a script can see differs
+/// then.
+#[derive(Debug, Default)]
+pub struct RegExpFast {
+    /// The shape of a fresh `RegExp` object (only `lastIndex`, at slot 0).
+    instance_shape: Option<ShapeId>,
+    /// `RegExp.prototype` properties and the function each must still hold.
+    proto: Vec<(PropertyKey, Gc)>,
+    /// The original `RegExp[@@species]` getter.
+    species: Option<Gc>,
+}
+
+/// The function a data or accessor slot holds.
+fn slot_function(slot: &Slot) -> Option<Gc> {
+    match slot {
+        Slot::Data(v) => v.get().as_object(),
+        Slot::Accessor { get, .. } => *get,
+        Slot::LazyPrototype => None,
+    }
+}
+
+fn record_fast_paths(rt: &mut Runtime) {
+    let rp = rt.intrinsics.regexp_prototype;
+    let mut keys: Vec<PropertyKey> = vec![
+        names::EXEC.into(),
+        names::FLAGS.into(),
+        names::CONSTRUCTOR.into(),
+    ];
+    for name in [
+        "dotAll",
+        "global",
+        "hasIndices",
+        "ignoreCase",
+        "multiline",
+        "sticky",
+        "unicode",
+        "unicodeSets",
+    ] {
+        keys.push(rt.atoms.key_str(name));
+    }
+    let proto = keys
+        .into_iter()
+        .filter_map(|k| {
+            let slot = rt.heap.obj(rp).get_own(&rt.shapes, k)?.slot;
+            Some((k, slot_function(&slot)?))
+        })
+        .collect();
+    let species = rt
+        .heap
+        .obj(rt.intrinsics.regexp)
+        .get_own(&rt.shapes, symbols::SPECIES.into())
+        .and_then(|p| slot_function(&p.slot));
+    rt.regexp_fast.proto = proto;
+    rt.regexp_fast.species = species;
+}
+
+/// Whether `r` has the shape of a fresh `RegExp` object (`lastIndex` a writable data property at
+/// slot 0, nothing else).
+fn fresh_shape(rt: &Runtime, r: Gc) -> bool {
+    let o = rt.heap.obj(r);
+    Some(o.shape_id) == rt.regexp_fast.instance_shape && matches!(o.props, Props::Shaped(_))
+}
+
+/// `r`'s compiled pattern and flags when the `RegExp` protocol is unobservable on it (see
+/// [`RegExpFast`]).
+fn pristine(rt: &Runtime, r: Gc) -> Option<(Rc<Regex>, FlagSet)> {
+    let o = rt.heap.obj(r);
+    let ObjectKind::RegExp(d) = &o.kind else {
+        return None;
+    };
+    let rp = rt.intrinsics.regexp_prototype;
+    if o.proto != Some(rp) || !fresh_shape(rt, r) {
+        return None;
+    }
+    let fast = &rt.regexp_fast;
+    let proto = rt.heap.obj(rp);
+    let same = |obj: &Object, key: PropertyKey, want: Gc| {
+        obj.get_own(&rt.shapes, key)
+            .is_some_and(|p| slot_function(&p.slot) == Some(want))
+    };
+    if !fast.proto.iter().all(|&(k, g)| same(proto, k, g)) {
+        return None;
+    }
+    if fast.proto.len() != 11 || proto.proto != Some(rt.intrinsics.object_prototype) {
+        return None;
+    }
+    let species = fast.species?;
+    if !same(
+        rt.heap.obj(rt.intrinsics.regexp),
+        symbols::SPECIES.into(),
+        species,
+    ) {
+        return None;
+    }
+    Some((d.pattern.clone(), d.flag_set))
+}
+
+/// `lastIndex` as a length, read straight from the slot when it is a number on a fresh-shaped
+/// `RegExp`.
+fn last_index(rt: &mut Runtime, r: Gc) -> JsResult<u64> {
+    if fresh_shape(rt, r)
+        && let Some(Slot::Data(v)) = rt.heap.obj(r).slot_at(0)
+        && let Value::Number(n) = v.get()
+    {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        return Ok(if n.is_nan() || n <= 0.0 {
+            0
+        } else {
+            n.min(9_007_199_254_740_991.0) as u64
+        });
+    }
+    let li = rt.get(r, names::LAST_INDEX.into())?;
+    rt.to_length(&li)
+}
+
+/// `Set(R, "lastIndex", n, true)`, straight into the slot on a fresh-shaped `RegExp`.
+fn set_last_index(rt: &mut Runtime, r: Gc, n: usize) -> JsResult<()> {
+    if fresh_shape(rt, r) {
+        rt.heap.obj_mut(r).set_slot_at(0, Val::from(num(n)));
+        return Ok(());
+    }
+    rt.put_v(&Value::Object(r), names::LAST_INDEX.into(), num(n), true)
+}
 
 pub(super) fn install(rt: &mut Runtime) {
     let op = rt.intrinsics.object_prototype;
@@ -59,6 +189,7 @@ pub(super) fn install(rt: &mut Runtime) {
         Value::str("RegExp String Iterator"),
         CONFIGURABLE,
     );
+    record_fast_paths(rt);
 }
 
 #[allow(clippy::unnecessary_wraps)] // Native functions share one signature.
@@ -92,7 +223,7 @@ impl Runtime {
             Ok(fs) => fs,
             Err(m) => return self.syntax_error(&format!("Invalid regular expression flags: {m}")),
         };
-        let pattern = match parse_pattern(source.units(), fs.parse_flags()) {
+        let pattern = match compile_pattern(source.units(), &fs) {
             Ok(p) => p,
             Err(m) => {
                 return self.syntax_error(&format!("Invalid regular expression: /{source}/: {m}"));
@@ -118,6 +249,10 @@ impl Runtime {
         let proto = self.proto_from_ctor(nt, rp)?;
         let g = self.new_object_with(Some(proto), ObjectKind::Ordinary);
         self.define_value(g, names::LAST_INDEX.into(), Value::from(0), WRITABLE);
+        if proto == rp {
+            // Shapes are collected when unused, so the latest fresh object's is the current one.
+            self.regexp_fast.instance_shape = Some(self.heap.obj(g).shape_id);
+        }
         Ok(g)
     }
 
@@ -234,94 +369,114 @@ const fn num(i: usize) -> Value {
     Value::Number(i as f64)
 }
 
-/// `RegExpBuiltinExec`.
-#[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
-#[allow(clippy::too_many_lines)] // Result object construction per spec.
-fn builtin_exec(rt: &mut Runtime, r: Gc, s: &JsStr) -> JsResult<Value> {
-    let Some(d) = regexp_data(rt, &Value::Object(r)) else {
-        return rt.type_error("RegExp exec called on incompatible receiver");
-    };
-    let li = rt.get(r, names::LAST_INDEX.into())?;
-    let mut last_index = rt.to_length(&li)?;
-    let fs = d.flag_set;
+/// The matching half of `RegExpBuiltinExec`: reads and updates `lastIndex` and finds the match.
+fn exec_raw(
+    rt: &mut Runtime,
+    r: Gc,
+    re: &Regex,
+    fs: FlagSet,
+    s: &JsStr,
+) -> JsResult<Option<Captures>> {
+    let mut last_index = last_index(rt, r)?;
     let global_or_sticky = fs.global || fs.sticky;
     if !global_or_sticky {
         last_index = 0;
     }
     let units = s.units();
-    let mf = fs.match_flags();
-    let caps = loop {
-        if last_index > units.len() as u64 {
-            if global_or_sticky {
-                rt.put_v(
-                    &Value::Object(r),
-                    names::LAST_INDEX.into(),
-                    Value::from(0),
-                    true,
-                )?;
-            }
-            return Ok(Value::Null);
-        }
-        let mut start = usize::try_from(last_index).unwrap_or(usize::MAX);
-        // Unicode matching sees code points: an index inside a surrogate pair starts at the
-        // pair (the character that code unit belongs to).
-        if mf.unicode
-            && start > 0
-            && start < units.len()
-            && (0xDC00..0xE000).contains(&units[start])
-            && (0xD800..0xDC00).contains(&units[start - 1])
-        {
-            start -= 1;
-        }
-        match match_at(&d.pattern, units, start, mf) {
+    // The search moves on from `lastIndex` by itself (by code points in Unicode mode, starting
+    // at the pair when `lastIndex` is inside one); a sticky search stays there.
+    let found = if last_index > units.len() as u64 {
+        None
+    } else {
+        let start = usize::try_from(last_index).unwrap_or(usize::MAX);
+        match re.exec_utf16(units, start, fs.sticky) {
             Err(_) => return rt.range_error("regular expression is too complex"),
-            Ok(Some(c)) => break c,
-            Ok(None) => {
-                if fs.sticky {
-                    rt.put_v(
-                        &Value::Object(r),
-                        names::LAST_INDEX.into(),
-                        Value::from(0),
-                        true,
-                    )?;
-                    return Ok(Value::Null);
-                }
-                last_index = advance(s, last_index, mf.unicode);
-            }
+            Ok(found) => found,
         }
     };
-    let (ms, me) = caps[0].unwrap_or((0, 0));
     if global_or_sticky {
-        rt.put_v(&Value::Object(r), names::LAST_INDEX.into(), num(me), true)?;
+        let end = found.as_ref().and_then(|c| c[0]).map_or(0, |(_, e)| e);
+        set_last_index(rt, r, end)?;
     }
-    let values: Vec<Value> = caps
-        .iter()
+    Ok(found)
+}
+
+/// Each group name once, in order, with the group of that name that took part (duplicate names
+/// sit in different alternatives, so at most one did).
+fn named_groups<'a>(
+    names: &'a [Option<String>],
+    caps: &[Option<(usize, usize)>],
+) -> Vec<(&'a str, Option<usize>)> {
+    let mut out: Vec<(&str, Option<usize>)> = Vec::new();
+    for (i, n) in names.iter().enumerate() {
+        let Some(n) = n.as_deref() else { continue };
+        let took_part = caps.get(i + 1).copied().flatten().map(|_| i + 1);
+        match out.iter_mut().find(|(m, _)| *m == n) {
+            Some(entry) => entry.1 = entry.1.or(took_part),
+            None => out.push((n, took_part)),
+        }
+    }
+    out
+}
+
+/// The `groups` object of a match (undefined when the pattern has no named groups).
+fn groups_object(rt: &mut Runtime, re: &Regex, s: &JsStr, caps: &Captures) -> JsResult<Value> {
+    let names = re.group_names();
+    if !names.iter().any(Option::is_some) {
+        return Ok(Value::Undefined);
+    }
+    let g = rt.new_object_with(None, ObjectKind::Ordinary);
+    for (n, group) in named_groups(names, caps) {
+        let v = match group.and_then(|i| caps[i]) {
+            Some((x, y)) => Value::String(s.slice(x, y)),
+            None => Value::Undefined,
+        };
+        let k = rt.atoms.key_str(n);
+        rt.create_data_property_or_throw(g, k, v)?;
+    }
+    Ok(Value::Object(g))
+}
+
+/// A match's captures as strings (undefined for groups that did not take part), group 0 first.
+fn capture_values(s: &JsStr, caps: &Captures) -> Vec<Value> {
+    caps.iter()
         .map(|c| match c {
             Some((a, b)) => Value::String(s.slice(*a, *b)),
             None => Value::Undefined,
         })
-        .collect();
-    let a = rt.new_array(values);
-    rt.create_data_property_or_throw(a, names::INDEX.into(), num(ms))?;
-    rt.create_data_property_or_throw(a, names::INPUT.into(), Value::String(s.clone()))?;
-    let has_names = d.pattern.names.iter().any(Option::is_some);
-    let groups = if has_names {
-        let g = rt.new_object_with(None, ObjectKind::Ordinary);
-        for (i, n) in d.pattern.names.iter().enumerate() {
-            if let Some(n) = n {
-                let v = match caps[i + 1] {
-                    Some((x, y)) => Value::String(s.slice(x, y)),
-                    None => Value::Undefined,
-                };
-                let k = rt.atoms.key_str(n);
-                rt.create_data_property_or_throw(g, k, v)?;
-            }
-        }
-        Value::Object(g)
-    } else {
-        Value::Undefined
+        .collect()
+}
+
+/// The result array of a match: the captures, then `index`, `input` and `groups` as data
+/// properties (built in one step with their shape, which is what defining them in order gives).
+fn match_array(rt: &mut Runtime, re: &Regex, s: &JsStr, caps: &Captures) -> JsResult<Gc> {
+    let (ms, _) = caps[0].unwrap_or((0, 0));
+    let groups = groups_object(rt, re, s, caps)?;
+    let a = rt.new_array(capture_values(s, caps));
+    let mut shape = rt.heap.obj(a).shape_id;
+    for key in [names::INDEX, names::INPUT, names::GROUPS] {
+        shape = rt.shapes.add(shape, key, WEC);
+    }
+    let o = rt.heap.obj_mut(a);
+    o.props = Props::Shaped(vec![
+        Slot::Data(Val::from(num(ms))),
+        Slot::Data(Val::from(Value::String(s.clone()))),
+        Slot::Data(Val::from(groups)),
+    ]);
+    o.shape_id = shape;
+    Ok(a)
+}
+
+/// `RegExpBuiltinExec`.
+#[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
+fn builtin_exec(rt: &mut Runtime, r: Gc, s: &JsStr) -> JsResult<Value> {
+    let Some((re, fs)) = regexp_parts(rt, r) else {
+        return rt.type_error("RegExp exec called on incompatible receiver");
     };
-    rt.create_data_property_or_throw(a, names::GROUPS.into(), groups)?;
+    let Some(caps) = exec_raw(rt, r, &re, fs, s)? else {
+        return Ok(Value::Null);
+    };
+    let a = match_array(rt, &re, s, &caps)?;
     if fs.has_indices {
         let mut pairs = Vec::new();
         for c in &caps {
@@ -331,13 +486,13 @@ fn builtin_exec(rt: &mut Runtime, r: Gc, s: &JsStr) -> JsResult<Value> {
             });
         }
         let ia = rt.new_array(pairs.clone());
-        let ig = if has_names {
+        let names = re.group_names();
+        let ig = if names.iter().any(Option::is_some) {
             let g = rt.new_object_with(None, ObjectKind::Ordinary);
-            for (i, n) in d.pattern.names.iter().enumerate() {
-                if let Some(n) = n {
-                    let k = rt.atoms.key_str(n);
-                    rt.create_data_property_or_throw(g, k, pairs[i + 1].clone())?;
-                }
+            for (n, group) in named_groups(names, &caps) {
+                let v = group.map_or(Value::Undefined, |i| pairs[i].clone());
+                let k = rt.atoms.key_str(n);
+                rt.create_data_property_or_throw(g, k, v)?;
             }
             Value::Object(g)
         } else {
@@ -347,6 +502,14 @@ fn builtin_exec(rt: &mut Runtime, r: Gc, s: &JsStr) -> JsResult<Value> {
         rt.create_data_property_or_throw(a, names::INDICES.into(), Value::Object(ia))?;
     }
     Ok(Value::Object(a))
+}
+
+/// A `RegExp` object's compiled pattern and flags.
+fn regexp_parts(rt: &Runtime, r: Gc) -> Option<(Rc<Regex>, FlagSet)> {
+    match &rt.heap.obj(r).kind {
+        ObjectKind::RegExp(d) => Some((d.pattern.clone(), d.flag_set)),
+        _ => None,
+    }
 }
 
 /// `RegExpExec`.
@@ -385,6 +548,9 @@ fn exec(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
 fn test(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let r = this_regexp_object(rt, this, "test")?;
     let s = rt.to_string(&arg(args, 0))?;
+    if let Some((re, fs)) = pristine(rt, r) {
+        return Ok(Value::Bool(exec_raw(rt, r, &re, fs, &s)?.is_some()));
+    }
     Ok(Value::Bool(!matches!(regexp_exec(rt, r, &s)?, Value::Null)))
 }
 
@@ -530,6 +696,26 @@ fn symbol_match(
 ) -> JsResult<Value> {
     let r = this_regexp_object(rt, this, "[Symbol.match]")?;
     let s = rt.to_string(&arg(args, 0))?;
+    if let Some((re, fs)) = pristine(rt, r)
+        && fs.global
+    {
+        set_last_index(rt, r, 0)?;
+        let mut matches = Vec::new();
+        while let Some(caps) = exec_raw(rt, r, &re, fs, &s)? {
+            let (a, b) = caps[0].unwrap_or((0, 0));
+            if a == b {
+                let li = last_index(rt, r)?;
+                let next = advance(&s, li, fs.unicode_mode());
+                set_last_index(rt, r, usize::try_from(next).unwrap_or(usize::MAX))?;
+            }
+            matches.push(Value::String(s.slice(a, b)));
+        }
+        return Ok(if matches.is_empty() {
+            Value::Null
+        } else {
+            Value::Object(rt.new_array(matches))
+        });
+    }
     let flags = flags_of(rt, r)?;
     if !has_flag(&flags, b'g') {
         return regexp_exec(rt, r, &s);
@@ -658,6 +844,9 @@ fn symbol_replace(
     if !functional {
         replace_value = Value::String(rt.to_string(&replace_value)?);
     }
+    if let Some((re, fs)) = pristine(rt, r) {
+        return replace_fast(rt, r, &re, fs, &s, &replace_value, functional);
+    }
     let flags = flags_of(rt, r)?;
     let global = has_flag(&flags, b'g');
     let full_unicode = has_flag(&flags, b'u') || has_flag(&flags, b'v');
@@ -744,6 +933,79 @@ fn symbol_replace(
     Ok(Value::String(JsStr::from_units(acc)))
 }
 
+/// `RegExp.prototype[@@replace]` on a pristine `RegExp`: the same matches, replacements and
+/// `lastIndex` updates, without the result objects.
+#[allow(clippy::too_many_arguments)] // The method's state, passed on.
+fn replace_fast(
+    rt: &mut Runtime,
+    r: Gc,
+    re: &Regex,
+    fs: FlagSet,
+    s: &JsStr,
+    replace_value: &Value,
+    functional: bool,
+) -> JsResult<Value> {
+    if fs.global {
+        set_last_index(rt, r, 0)?;
+    }
+    let mut results: Vec<Captures> = Vec::new();
+    while let Some(caps) = exec_raw(rt, r, re, fs, s)? {
+        let (a, b) = caps[0].unwrap_or((0, 0));
+        results.push(caps);
+        if !fs.global {
+            break;
+        }
+        if a == b {
+            let li = last_index(rt, r)?;
+            let next = advance(s, li, fs.unicode_mode());
+            set_last_index(rt, r, usize::try_from(next).unwrap_or(usize::MAX))?;
+        }
+    }
+    let mut acc: Vec<u16> = Vec::new();
+    let mut next_pos = 0usize;
+    for caps in results {
+        let (position, end) = caps[0].unwrap_or((0, 0));
+        let mut values = capture_values(s, &caps);
+        let matched = match values.remove(0) {
+            Value::String(m) => m,
+            _ => JsStr::empty(),
+        };
+        let named = groups_object(rt, re, s, &caps)?;
+        let replacement = if functional {
+            let mut call_args = Vec::with_capacity(values.len() + 4);
+            call_args.push(Value::String(matched.clone()));
+            call_args.extend(values);
+            call_args.push(num(position));
+            call_args.push(Value::String(s.clone()));
+            if !named.is_undefined() {
+                call_args.push(named);
+            }
+            let v = rt.call(replace_value, &Value::Undefined, &call_args)?;
+            rt.to_string(&v)?
+        } else {
+            let Value::String(template) = replace_value else {
+                unreachable!()
+            };
+            if template.units().contains(&u16::from(b'$')) {
+                super::string::get_substitution(
+                    rt, &matched, s, position, &values, &named, template,
+                )?
+            } else {
+                template.clone()
+            }
+        };
+        if position >= next_pos {
+            acc.extend_from_slice(&s.units()[next_pos..position]);
+            acc.extend_from_slice(replacement.units());
+            next_pos = end;
+        }
+    }
+    if next_pos < s.len() {
+        acc.extend_from_slice(&s.units()[next_pos..]);
+    }
+    Ok(Value::String(JsStr::from_units(acc)))
+}
+
 fn symbol_search(
     rt: &mut Runtime,
     this: &Value,
@@ -772,6 +1034,75 @@ fn symbol_search(
     }
 }
 
+/// `RegExp.prototype[@@split]` on a pristine `RegExp`: the splitter the specification constructs
+/// is the same pattern with `y`, tried at each position in turn; searching forward for the
+/// leftmost match finds the same matches without the trials.
+#[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
+fn split_fast(
+    rt: &mut Runtime,
+    re: &Regex,
+    fs: FlagSet,
+    s: &JsStr,
+    limit: &Value,
+) -> JsResult<Value> {
+    let lim = if limit.is_undefined() {
+        u32::MAX
+    } else {
+        rt.to_uint32(limit)?
+    };
+    let mut out = Vec::new();
+    if lim == 0 {
+        return Ok(Value::Object(rt.new_array(out)));
+    }
+    let units = s.units();
+    let size = units.len();
+    let exec = |rt: &mut Runtime, at: usize, sticky: bool| -> JsResult<Option<Captures>> {
+        re.exec_utf16(units, at, sticky)
+            .or_else(|_| rt.range_error("regular expression is too complex"))
+    };
+    if size == 0 {
+        if exec(rt, 0, true)?.is_none() {
+            out.push(Value::String(s.clone()));
+        }
+        return Ok(Value::Object(rt.new_array(out)));
+    }
+    let unicode = fs.unicode_mode();
+    let (mut p, mut q) = (0usize, 0usize);
+    while q < size {
+        let Some(caps) = exec(rt, q, false)? else {
+            break;
+        };
+        let (start, end) = caps[0].unwrap_or((0, 0));
+        if start >= size {
+            break;
+        }
+        // The specification's trial at `start` succeeds here; trials before it failed.
+        q = start;
+        let e = end.min(size);
+        if e == p {
+            q = usize::try_from(advance(s, q as u64, unicode)).unwrap_or(usize::MAX);
+            continue;
+        }
+        out.push(Value::String(s.slice(p, q)));
+        if out.len() as u64 == u64::from(lim) {
+            return Ok(Value::Object(rt.new_array(out)));
+        }
+        p = e;
+        for c in &caps[1..] {
+            out.push(match c {
+                Some((a, b)) => Value::String(s.slice(*a, *b)),
+                None => Value::Undefined,
+            });
+            if out.len() as u64 == u64::from(lim) {
+                return Ok(Value::Object(rt.new_array(out)));
+            }
+        }
+        q = p;
+    }
+    out.push(Value::String(s.slice(p, size)));
+    Ok(Value::Object(rt.new_array(out)))
+}
+
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
 fn symbol_split(
     rt: &mut Runtime,
@@ -781,6 +1112,9 @@ fn symbol_split(
 ) -> JsResult<Value> {
     let r = this_regexp_object(rt, this, "[Symbol.split]")?;
     let s = rt.to_string(&arg(args, 0))?;
+    if let Some((re, fs)) = pristine(rt, r) {
+        return split_fast(rt, &re, fs, &s, &arg(args, 1));
+    }
     let default = rt.intrinsics.regexp;
     let c = rt.species_constructor(r, default)?;
     let flags = flags_of(rt, r)?;

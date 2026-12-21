@@ -210,6 +210,59 @@ fn regexp_and_date() {
 }
 
 #[test]
+fn regexp_fast_paths_stay_observable() {
+    // Unmodified RegExp objects take the fast paths; these must give what the protocol gives.
+    check("'a-b-c'.split(/-/).join()", "a,b,c");
+    check("'abc'.split(/(?:)/).join()", "a,b,c");
+    check("'a1b22c'.split(/(\\d)(\\d)?/).join('|')", "a|1||b|2|2|c");
+    check("'x\u{1F600}y'.split(/(?:)/u).length", "3");
+    check("'a,b,c'.split(/,/, 2).join()", "a,b");
+    check("var r = /a/g; 'aXa'.replace(r, 'b') + r.lastIndex", "bXb0");
+    check(
+        "var r = /a/y; r.lastIndex = 2; 'aXa'.replace(r, 'b') + r.lastIndex",
+        "aXb3",
+    );
+    check("'aaa'.replace(/a*?/g, '-')", "-a-a-a-");
+    check("'abc'.replace(/(?<x>b)/, '[$<x>$1$&]')", "a[bbb]c");
+    check("'abc'.replace(/b/, (m, i, s) => m + i + s.length)", "ab13c");
+    check("'abab'.match(/b/g).length + ''", "2");
+    check("var r = /b/g; r.test('abab') + ',' + r.lastIndex", "true,2");
+    // A changed `exec`, `flags` getter or species is seen.
+    check(
+        "var r = /a/g; r.exec = function () { return null }; 'aaa'.replace(r, 'b')",
+        "aaa",
+    );
+    check(
+        "RegExp.prototype.exec = function () { return null }; /a/.test('a')",
+        "false",
+    );
+    check(
+        "Object.defineProperty(RegExp.prototype, 'flags', { get() { return '' } });
+         'aaa'.replace(/a/g, 'b')",
+        "baa",
+    );
+    check(
+        "class R extends RegExp { exec(s) { return null } }; new R('a').test('a')",
+        "false",
+    );
+    check(
+        "var n = 0; var r = /a/g; r.lastIndex = { valueOf() { n++; return 0 } }; r.test('a'); n",
+        "1",
+    );
+    check(
+        "var seen = false;
+         Object.defineProperty(RegExp, Symbol.species, { get() { seen = true; return RegExp } });
+         'a-b'.split(/-/); seen",
+        "true",
+    );
+    // Duplicate named groups in different alternatives.
+    check(
+        "var m = /(?<y>\\d{4})|(?<y>[a-z]+)/.exec('abc'); m.groups.y + ',' + m.length",
+        "abc,3",
+    );
+}
+
+#[test]
 fn modules() {
     let mut rt = Runtime::new(RuntimeOptions::default());
     rt.set_module_loader(Box::new(|spec, _referrer| match spec {

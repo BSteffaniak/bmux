@@ -13,13 +13,18 @@ repository = { workspace = true }
 version    = { workspace = true }
 
 [dependencies]
+# RegExp matching: the ECMAScript front end and automata of the owned regex engine.
+switchy_regex = { workspace = true }
 # Unicode normalization (String.prototype.normalize) and the RegExp
 # Changes_When_NFKC_Casefolded property.
 switchy_unicode_normalization = { workspace = true }
 
 [features]
 default          = []
-fail-on-warnings = ["switchy_unicode_normalization/fail-on-warnings"]
+fail-on-warnings = [
+    "switchy_regex/fail-on-warnings",
+    "switchy_unicode_normalization/fail-on-warnings",
+]
 
 [[test]]
 harness = false

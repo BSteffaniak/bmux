@@ -14,7 +14,7 @@ mod number;
 mod object;
 pub mod promise;
 mod reflect;
-mod regexp;
+pub mod regexp;
 mod string;
 mod symbol;
 pub mod typed_array;
