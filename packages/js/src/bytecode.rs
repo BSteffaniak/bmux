@@ -852,6 +852,8 @@ pub enum IcKind {
     GlobalDict,
     /// The property is on neither the receiver nor its prototypes.
     Absent,
+    /// A global lexical binding (`let` / `const` / `class` of a script) at index `slot`.
+    GlobalLex,
 }
 
 /// One inline cache entry.

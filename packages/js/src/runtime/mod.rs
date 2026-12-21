@@ -107,6 +107,58 @@ pub(crate) struct GlobalLex {
     pub mutable: bool,
 }
 
+/// Global lexical bindings by name, each at a stable index (bindings are never removed), so
+/// inline caches can refer to them by index.
+#[derive(Debug, Default)]
+pub(crate) struct GlobalLexTable {
+    index: BTreeMap<Atom, u32>,
+    slots: Vec<GlobalLex>,
+}
+
+impl GlobalLexTable {
+    pub fn get(&self, name: &Atom) -> Option<&GlobalLex> {
+        self.index.get(name).map(|&i| &self.slots[i as usize])
+    }
+
+    pub fn get_mut(&mut self, name: &Atom) -> Option<&mut GlobalLex> {
+        self.index.get(name).map(|&i| &mut self.slots[i as usize])
+    }
+
+    pub fn contains_key(&self, name: &Atom) -> bool {
+        self.index.contains_key(name)
+    }
+
+    /// Adds (or replaces) a binding.
+    pub fn insert(&mut self, name: Atom, b: GlobalLex) {
+        if let Some(slot) = self.get_mut(&name) {
+            *slot = b;
+            return;
+        }
+        let i = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
+        self.index.insert(name, i);
+        self.slots.push(b);
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &GlobalLex> {
+        self.slots.iter()
+    }
+
+    /// The index of a binding.
+    pub fn index_of(&self, name: Atom) -> Option<u32> {
+        self.index.get(&name).copied()
+    }
+
+    /// The binding at an index from [`GlobalLexTable::index_of`].
+    pub fn at(&self, i: u32) -> Option<&GlobalLex> {
+        self.slots.get(i as usize)
+    }
+
+    /// The binding at an index from [`GlobalLexTable::index_of`].
+    pub fn at_mut(&mut self, i: u32) -> Option<&mut GlobalLex> {
+        self.slots.get_mut(i as usize)
+    }
+}
+
 /// A host cache of compiled module code, keyed by source text (see [`crate::code_cache`]).
 pub trait ModuleCodeCache {
     /// Whether modules with this source are cached at all (small sources compile faster than
@@ -220,7 +272,7 @@ pub struct Runtime {
     pub(crate) atoms: Atoms,
     pub(crate) shapes: Shapes,
     pub(crate) intrinsics: Intrinsics,
-    pub(crate) global_lex: BTreeMap<Atom, GlobalLex>,
+    pub(crate) global_lex: GlobalLexTable,
     /// Changes whenever a global lexical binding is added (global inline caches check it).
     pub(crate) global_lex_version: u32,
     pub(crate) stack: Vec<Val>,
@@ -276,7 +328,7 @@ impl Runtime {
             atoms: Atoms::new(),
             shapes: Shapes::new(),
             intrinsics: Intrinsics::default(),
-            global_lex: BTreeMap::new(),
+            global_lex: GlobalLexTable::default(),
             global_lex_version: 1,
             stack: Vec::with_capacity(1024),
             frames: Vec::new(),

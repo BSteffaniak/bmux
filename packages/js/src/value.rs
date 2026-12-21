@@ -42,7 +42,11 @@ pub struct Atom(pub(crate) u32);
 pub type Sym = Atom;
 
 /// An ECMAScript language value.
+///
+/// The discriminant is a full word so moves of a value are two word copies (a byte-sized tag
+/// next to sub-word payloads made the compiler copy values piecewise).
 #[derive(Clone, Debug, Default)]
+#[repr(u64)]
 pub enum Value {
     /// `undefined`
     #[default]
