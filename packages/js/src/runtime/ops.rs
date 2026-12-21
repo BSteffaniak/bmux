@@ -55,6 +55,7 @@ impl PropDesc {
     fn from_slot(slot: &Slot, attrs: Attrs) -> Self {
         match slot {
             Slot::Data(v) => Self::data(v.clone(), attrs),
+            Slot::LazyPrototype => Self::data(Value::Undefined, attrs),
             Slot::Accessor { get, set } => Self {
                 value: None,
                 writable: None,
@@ -381,7 +382,8 @@ impl Runtime {
         Ok(d)
     }
 
-    pub(crate) fn ordinary_get_own_property(&self, g: Gc, key: PropertyKey) -> Option<PropDesc> {
+    pub(crate) fn ordinary_get_own_property(&mut self, g: Gc, key: PropertyKey) -> Option<PropDesc> {
+        self.force_lazy_prototype(g, key);
         let o = self.heap.obj(g);
         match &o.kind {
             ObjectKind::TypedArray(_) => {
@@ -891,6 +893,7 @@ impl Runtime {
                             self.call(&Value::Object(f), receiver, &[])
                         }
                         Slot::Accessor { get: None, .. } => Ok(Value::Undefined),
+                        Slot::LazyPrototype => Ok(self.materialize_prototype(cur)),
                     };
                 }
                 Some(None) => match o.proto {

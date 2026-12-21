@@ -21,6 +21,9 @@ pub enum Slot {
         /// `[[Set]]`
         set: Option<Gc>,
     },
+    /// A function's `prototype` object, created on first access (see
+    /// `Runtime::materialize_prototype`); a writable data property.
+    LazyPrototype,
 }
 
 impl Slot {
@@ -29,7 +32,7 @@ impl Slot {
     pub fn value(&self) -> Value {
         match self {
             Self::Data(v) => v.clone(),
-            Self::Accessor { .. } => Value::Undefined,
+            Self::Accessor { .. } | Self::LazyPrototype => Value::Undefined,
         }
     }
 }
@@ -899,6 +902,25 @@ impl Object {
                 }
                 d.map.insert(key, d.entries.len());
                 d.entries.push(Some((key, slot, attrs)));
+            }
+        }
+    }
+
+    /// Replaces the storage of an existing own named property, keeping its attributes.
+    pub fn replace_named(&mut self, shapes: &Shapes, key: Atom, slot: Slot) {
+        let shape = self.shape_id;
+        match &mut self.props {
+            Props::Shaped(slots) => {
+                if let Some((i, _)) = shapes.lookup(shape, key) {
+                    slots[i as usize] = slot;
+                }
+            }
+            Props::Dict(d) => {
+                if let Some(&i) = d.map.get(&key)
+                    && let Some(e) = d.entries[i].as_mut()
+                {
+                    e.1 = slot;
+                }
             }
         }
     }

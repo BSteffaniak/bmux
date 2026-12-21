@@ -1355,6 +1355,7 @@ impl Runtime {
                             self.call(&Value::Object(f), obj, &[])
                         }
                         Slot::Accessor { get: None, .. } => Ok(Value::Undefined),
+                        Slot::LazyPrototype => Ok(self.materialize_prototype(cur)),
                     };
                 }
                 let Some(p) = o.proto else {
@@ -2329,8 +2330,6 @@ impl Runtime {
         let needs_prototype = code.is_generator || (code.kind == K::Normal && !code.is_async);
         let length = code.length;
         let name = code.name.clone();
-        let is_gen = code.is_generator;
-        let is_async = code.is_async;
         let g = self.heap.alloc(Object::new(
             Some(proto),
             ObjectKind::Function(Box::new(Closure {
@@ -2348,27 +2347,56 @@ impl Runtime {
         self.define_value(g, names::LENGTH.into(), Value::from(length), CONFIGURABLE);
         self.define_value(g, names::NAME.into(), Value::String(name), CONFIGURABLE);
         if needs_prototype {
-            let pp = if is_gen {
-                if is_async {
-                    self.intrinsics.async_generator_prototype
-                } else {
-                    self.intrinsics.generator_prototype
-                }
-            } else {
-                self.intrinsics.object_prototype
-            };
-            let p = self.heap.alloc(Object::new(Some(pp), ObjectKind::Ordinary));
-            if !is_gen {
-                self.define_value(
-                    p,
-                    names::CONSTRUCTOR.into(),
-                    Value::Object(g),
-                    WRITABLE | CONFIGURABLE,
-                );
-            }
-            self.define_value(g, names::PROTOTYPE.into(), Value::Object(p), WRITABLE);
+            // The prototype object is made on first access (most functions are never
+            // constructors).
+            let o = self.heap.obj_mut(g);
+            o.put_named(&mut self.shapes, names::PROTOTYPE, Slot::LazyPrototype, WRITABLE);
         }
         g
+    }
+
+    /// Creates the `prototype` object of function `f` whose `prototype` property is still a
+    /// [`Slot::LazyPrototype`], stores it in the property and returns it.
+    pub(crate) fn materialize_prototype(&mut self, f: Gc) -> Value {
+        let (is_gen, is_async) = match &self.heap.obj(f).kind {
+            ObjectKind::Function(c) => (c.code.is_generator, c.code.is_async),
+            _ => (false, false),
+        };
+        let pp = if is_gen {
+            if is_async {
+                self.intrinsics.async_generator_prototype
+            } else {
+                self.intrinsics.generator_prototype
+            }
+        } else {
+            self.intrinsics.object_prototype
+        };
+        let p = self.heap.alloc(Object::new(Some(pp), ObjectKind::Ordinary));
+        if !is_gen {
+            self.define_value(
+                p,
+                names::CONSTRUCTOR.into(),
+                Value::Object(f),
+                WRITABLE | CONFIGURABLE,
+            );
+        }
+        let o = self.heap.obj_mut(f);
+        o.replace_named(&self.shapes, names::PROTOTYPE, Slot::Data(Value::Object(p)));
+        Value::Object(p)
+    }
+
+    /// Materializes a lazy `prototype` before its property is read as a descriptor.
+    pub(crate) fn force_lazy_prototype(&mut self, g: Gc, key: PropertyKey) {
+        if key != PropertyKey::Atom(names::PROTOTYPE) {
+            return;
+        }
+        let o = self.heap.obj(g);
+        if matches!(o.kind, ObjectKind::Function(_))
+            && let Some((_, p)) = o.get_named(&self.shapes, names::PROTOTYPE)
+            && matches!(p.slot, Slot::LazyPrototype)
+        {
+            self.materialize_prototype(g);
+        }
     }
 
     pub(crate) fn set_function_name(&mut self, f: Gc, key: PropertyKey, prefix: &str) {

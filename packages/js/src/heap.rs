@@ -343,7 +343,7 @@ impl Heap {
     fn trace_slot(refs: &mut Vec<Gc>, s: &Slot) {
         match s {
             Slot::Data(Value::Object(g)) => refs.push(*g),
-            Slot::Data(_) => {}
+            Slot::Data(_) | Slot::LazyPrototype => {}
             Slot::Accessor { get, set } => {
                 refs.extend(get.iter().copied());
                 refs.extend(set.iter().copied());
