@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use bmux_fonts::Face;
 use bmux_html_models::{IslandId, LineStyle, RasterImage, Rgba, TextStyle};
 use bmux_layout::geom::Rect;
+use bmux_layout::tree::FragmentTree;
 use bmux_raster::path::composite::{composite, fill_mask, fill_path, premultiply};
 use bmux_raster::path::{
     BlendMode, FillRule, Mask, Paint, Path, PathSink, Pixmap, Transform, rasterize_in,
@@ -61,10 +62,12 @@ impl Default for RasterOptions {
     }
 }
 
-/// Draw `list` into a new pixmap.
+/// Draw `list` (built from `tree`) into a new pixmap, with `tree`'s layers where its
+/// scroll offsets put them.
 #[must_use]
 pub fn rasterize(
     list: &DisplayList,
+    tree: &FragmentTree,
     options: &RasterOptions,
     islands: &dyn IslandPixels,
 ) -> Pixmap {
@@ -102,12 +105,46 @@ pub fn rasterize(
         None,
     );
     for item in &list.items {
+        let offset = tree.layer_offset(item.layer()).total();
+        let clip = item.clip().and_then(|clip| tree.clip_node_rect(clip));
         match item {
-            DisplayItem::Box(item) => painter.boxed(item),
-            DisplayItem::Text(item) => painter.text(item),
-            DisplayItem::Control(item) => painter.control(item),
-            DisplayItem::Island(item) => painter.island(item, islands),
-            DisplayItem::Outline(item) => painter.outline(item),
+            DisplayItem::Box(item) => painter.boxed(
+                &BoxItem {
+                    rect: item.rect.translate(offset),
+                    content: item.content.translate(offset),
+                    ..item.clone()
+                },
+                clip,
+            ),
+            DisplayItem::Text(item) => painter.text(
+                &TextItem {
+                    rect: item.rect.translate(offset),
+                    ..item.clone()
+                },
+                clip,
+            ),
+            DisplayItem::Control(item) => painter.control(
+                &ControlItem {
+                    rect: item.rect.translate(offset),
+                    ..item.clone()
+                },
+                clip,
+            ),
+            DisplayItem::Island(item) => painter.island(
+                &IslandItem {
+                    rect: item.rect.translate(offset),
+                    ..item.clone()
+                },
+                clip,
+                islands,
+            ),
+            DisplayItem::Outline(item) => painter.outline(
+                &OutlineItem {
+                    rect: item.rect.translate(offset),
+                    ..item.clone()
+                },
+                clip,
+            ),
         }
     }
     painter.pixmap
@@ -221,7 +258,7 @@ impl Painter<'_> {
         self.fill(&rect_path(rect), rgba, opacity, clip);
     }
 
-    fn boxed(&mut self, item: &BoxItem) {
+    fn boxed(&mut self, item: &BoxItem, clip: Option<Rect>) {
         if !item.visible {
             return;
         }
@@ -232,10 +269,10 @@ impl Painter<'_> {
                     &rounded_path(item.rect, item.radii),
                     background,
                     item.opacity,
-                    item.clip,
+                    clip,
                 );
             } else {
-                self.fill_rect(item.rect, background, item.opacity, item.clip);
+                self.fill_rect(item.rect, background, item.opacity, clip);
             }
         }
         let borders = item.style.borders;
@@ -260,7 +297,7 @@ impl Painter<'_> {
                 continue;
             }
             let rgba = edge.color.unwrap_or(self.options.foreground);
-            self.line(strip, edge.line, horizontal, rgba, item.opacity, item.clip);
+            self.line(strip, edge.line, horizontal, rgba, item.opacity, clip);
         }
     }
 
@@ -396,9 +433,9 @@ impl Painter<'_> {
         }
     }
 
-    fn text(&mut self, item: &TextItem) {
+    fn text(&mut self, item: &TextItem, clip: Option<Rect>) {
         if let Some(background) = item.background {
-            self.fill_rect(item.rect, background, item.opacity, item.clip);
+            self.fill_rect(item.rect, background, item.opacity, clip);
         }
         let mut text = item.as_str().replace(['\n', '\t', '\u{AD}'], " ");
         if item.rtl {
@@ -411,18 +448,18 @@ impl Painter<'_> {
             Some(item.rect.width),
             item.style,
             item.opacity,
-            item.clip,
+            clip,
         );
     }
 
-    fn control(&mut self, item: &ControlItem) {
+    fn control(&mut self, item: &ControlItem, clip: Option<Rect>) {
         match &item.text {
             ControlText::Blank => {}
             ControlText::Range(fraction) => {
                 let r = item.rect;
                 let track = Rect::new(r.x, r.y + r.height / 2.0 - 1.0, r.width, 2.0);
                 let rgba = item.style.color.unwrap_or(self.options.foreground);
-                self.fill_rect(track, rgba, item.opacity * 0.5, item.clip);
+                self.fill_rect(track, rgba, item.opacity * 0.5, clip);
                 #[allow(clippy::cast_possible_truncation)]
                 // The fraction is within 0..=1.
                 let x = r.width.mul_add(fraction.clamp(0.0, 1.0) as f32, r.x);
@@ -435,7 +472,7 @@ impl Painter<'_> {
                     ),
                     rgba,
                     item.opacity,
-                    item.clip,
+                    clip,
                 );
             }
             ControlText::Text(text) => {
@@ -447,16 +484,13 @@ impl Painter<'_> {
                     Some(item.rect.width),
                     item.style,
                     item.opacity,
-                    Some(
-                        item.clip
-                            .map_or(item.rect, |clip| clip.intersect(&item.rect)),
-                    ),
+                    Some(clip.map_or(item.rect, |clip| clip.intersect(&item.rect))),
                 );
             }
         }
     }
 
-    fn island(&mut self, item: &IslandItem, islands: &dyn IslandPixels) {
+    fn island(&mut self, item: &IslandItem, clip: Option<Rect>, islands: &dyn IslandPixels) {
         let r = item.rect;
         if r.width <= 0.0 || r.height <= 0.0 {
             return;
@@ -471,14 +505,14 @@ impl Painter<'_> {
         let Some(image) = islands.pixels(item.island, width, height) else {
             // A placeholder frame.
             let rgba = Rgba::new(128, 128, 128, 255);
-            self.fill_rect(r, Rgba::new(235, 235, 235, 255), item.opacity, item.clip);
+            self.fill_rect(r, Rgba::new(235, 235, 235, 255), item.opacity, clip);
             self.line(
                 Rect::new(r.x, r.y, r.width, 1.0),
                 LineStyle::Solid,
                 true,
                 rgba,
                 item.opacity,
-                item.clip,
+                clip,
             );
             self.line(
                 Rect::new(r.x, r.bottom() - 1.0, r.width, 1.0),
@@ -486,7 +520,7 @@ impl Painter<'_> {
                 true,
                 rgba,
                 item.opacity,
-                item.clip,
+                clip,
             );
             self.line(
                 Rect::new(r.x, r.y, 1.0, r.height),
@@ -494,7 +528,7 @@ impl Painter<'_> {
                 false,
                 rgba,
                 item.opacity,
-                item.clip,
+                clip,
             );
             self.line(
                 Rect::new(r.right() - 1.0, r.y, 1.0, r.height),
@@ -502,11 +536,11 @@ impl Painter<'_> {
                 false,
                 rgba,
                 item.opacity,
-                item.clip,
+                clip,
             );
             return;
         };
-        self.image(&image, r, item.opacity, item.clip);
+        self.image(&image, r, item.opacity, clip);
     }
 
     /// Draw straight-alpha pixels into `rect` (nearest-neighbour scaled).
@@ -555,7 +589,7 @@ impl Painter<'_> {
         }
     }
 
-    fn outline(&mut self, item: &OutlineItem) {
+    fn outline(&mut self, item: &OutlineItem, clip: Option<Rect>) {
         let rgba = if item.focus_ring {
             self.options.focus
         } else {
@@ -579,7 +613,7 @@ impl Painter<'_> {
             ),
         ];
         for (strip, horizontal) in strips {
-            self.line(strip, item.line, horizontal, rgba, item.opacity, item.clip);
+            self.line(strip, item.line, horizontal, rgba, item.opacity, clip);
         }
     }
 }

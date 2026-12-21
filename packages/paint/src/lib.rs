@@ -18,6 +18,7 @@
 
 mod build;
 pub mod cells;
+mod index;
 mod list;
 #[cfg(feature = "raster")]
 pub mod raster;
@@ -26,7 +27,7 @@ pub mod style;
 
 pub use build::build;
 pub use list::{
-    BoxItem, BoxRole, ControlItem, ControlText, DisplayItem, DisplayList, IslandItem, Link,
-    OutlineItem, TextItem,
+    BoxItem, BoxRole, ControlItem, ControlText, DisplayItem, DisplayList, IslandItem, LayerItems,
+    Link, OutlineItem, RowIndex, TextItem,
 };
 pub use source::{ControlContent, IslandContent, PaintSource, Pseudo, Resolved, Semantics};

@@ -192,8 +192,10 @@ The host scrolls the document; the document scrolls its scroll containers
   first with their scrollport, clip, offset and extent in cells and which
   axes the user may scroll (`auto` / `scroll`; `hidden` scrolls only from
   scripts), so hosts can draw scrollbars and route wheel turns. Scrolling
-  flattens the latest layout again without laying anything out, then
-  repaints.
+  moves the latest layout's layers without laying anything out or building
+  its display list again, then projects what the scrolled containers show:
+  painted items a clip hides entirely are left out of the snapshot (focus
+  targets, anchors and links still cover the whole document).
 * **Wheel.** `InputEvent::Wheel` fires `wheel` at the element under the
   pointer; unless a listener cancels it, the nearest scroll container around
   that element that can move that way scrolls (per axis, chaining outwards at

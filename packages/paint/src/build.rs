@@ -34,14 +34,77 @@ pub fn build(tree: &FragmentTree, source: &dyn PaintSource) -> DisplayList {
             links: Vec::new(),
             width: size.width,
             height: size.height,
+            ..DisplayList::default()
         },
         links: BTreeMap::new(),
         opacity: group_opacities(tree, source),
     };
-    for index in tree.paint_order() {
+    for &index in tree.paint_order() {
         builder.fragment(index);
     }
-    builder.list
+    let mut list = builder.list;
+    index(&mut list, tree);
+    list
+}
+
+/// Index a built list: items by layer and rows, metadata items and table grids.
+fn index(list: &mut DisplayList, tree: &FragmentTree) {
+    for (at, item) in list.items.iter().enumerate() {
+        let Ok(at) = u32::try_from(at) else {
+            break;
+        };
+        let meta = match item {
+            DisplayItem::Box(item) => {
+                if let BoxRole::TableCell { table: Some(table) } = item.role
+                    && draws_grid(item)
+                {
+                    list.grids.entry(table).or_default().push(at);
+                }
+                !item.generated && (item.anchor.is_some() || item.focus.is_some())
+            }
+            DisplayItem::Text(item) => item.link.is_some() || !item.anchors.is_empty(),
+            DisplayItem::Island(item) => item.link.is_some(),
+            DisplayItem::Control(_) | DisplayItem::Outline(_) => false,
+        };
+        if meta {
+            list.meta.push(at);
+        }
+    }
+    list.index_layers(tree.layers().len(), |item| match item {
+        DisplayItem::Box(BoxItem { rect, .. })
+        | DisplayItem::Control(ControlItem { rect, .. })
+        | DisplayItem::Island(IslandItem { rect, .. }) => Some((rect.y, rect.bottom())),
+        DisplayItem::Text(text) => {
+            // A run takes a row inside its parent's rows: index it by both.
+            let parent = tree
+                .get(text.fragment)
+                .and_then(|flat| flat.parent)
+                .and_then(|parent| tree.get(parent));
+            match parent {
+                Some(parent) if parent.layer == text.layer => Some((
+                    text.rect.y.min(parent.local.y),
+                    text.rect.bottom().max(parent.local.bottom()),
+                )),
+                Some(_) => Some((f32::NEG_INFINITY, f32::INFINITY)),
+                None => Some((text.rect.y, text.rect.bottom())),
+            }
+        }
+        DisplayItem::Outline(_) => None,
+    });
+}
+
+/// Whether a table cell draws any grid line (an edge that is visible and takes space).
+fn draws_grid(item: &BoxItem) -> bool {
+    let borders = &item.style.borders;
+    let [top, right, bottom, left] = item.border_widths;
+    [
+        (borders.top, top),
+        (borders.right, right),
+        (borders.bottom, bottom),
+        (borders.left, left),
+    ]
+    .iter()
+    .any(|(edge, width)| edge.is_visible() && *width > 0.0)
 }
 
 /// The group opacity of every fragment: its own element's opacity times its ancestors'.
@@ -153,14 +216,16 @@ impl<'a> Builder<'a> {
             .and_then(|legend| self.tree.fragments_of(legend).first().copied());
         let opacity = self.opacity[index];
         let clip = flat.clip;
+        let layer = flat.layer;
         self.list.items.push(DisplayItem::Box(BoxItem {
             fragment: index,
             node,
             generated: !real,
             visible,
-            rect: flat.rect,
-            content: flat.content_rect(),
+            rect: flat.local,
+            content: flat.local_content_rect(),
             clip,
+            layer,
             border_widths: [
                 fragment.border.top,
                 fragment.border.right,
@@ -168,7 +233,7 @@ impl<'a> Builder<'a> {
                 fragment.border.left,
             ],
             style: computed,
-            radii: conv::radii(style, flat.rect.width),
+            radii: conv::radii(style, flat.local.width),
             role,
             bar: bar.filter(|_| real),
             anchor: semantics.anchor,
@@ -182,27 +247,31 @@ impl<'a> Builder<'a> {
         let r = &style.reset;
         if !r.outline_style.is_none_or_hidden() && r.outline_width > 0.0 {
             self.list.items.push(DisplayItem::Outline(OutlineItem {
+                fragment: index,
                 node,
-                rect: flat.rect,
+                rect: flat.local,
                 width: r.outline_width,
                 offset: r.outline_offset,
                 line: conv::line_style(r.outline_style),
                 color: conv::rgba(&style.resolve_color(&r.outline_color)),
                 focus_ring: false,
                 clip,
+                layer,
                 opacity,
             }));
         }
         if semantics.focused {
             self.list.items.push(DisplayItem::Outline(OutlineItem {
+                fragment: index,
                 node,
-                rect: flat.rect,
+                rect: flat.local,
                 width: 2.0,
                 offset: 1.0,
                 line: LineStyle::Solid,
                 color: None,
                 focus_ring: true,
                 clip,
+                layer,
                 opacity: 1.0,
             }));
         }
@@ -213,10 +282,11 @@ impl<'a> Builder<'a> {
             self.list.items.push(DisplayItem::Control(ControlItem {
                 fragment: index,
                 node,
-                rect: flat.rect,
+                rect: flat.local,
                 text: ControlText::Blank,
                 style: TextStyle::default(),
                 clip,
+                layer,
                 font_size,
                 opacity,
             }));
@@ -227,7 +297,7 @@ impl<'a> Builder<'a> {
                 fragment: index,
                 node,
                 island: bmux_html_models::IslandId(node.0),
-                rect: flat.content_rect(),
+                rect: flat.local_content_rect(),
                 kind: content.kind,
                 intrinsic: content.intrinsic,
                 source: content.source,
@@ -235,6 +305,7 @@ impl<'a> Builder<'a> {
                 caption: content.caption,
                 link,
                 clip,
+                layer,
                 opacity,
             }));
             return;
@@ -252,10 +323,11 @@ impl<'a> Builder<'a> {
             self.list.items.push(DisplayItem::Control(ControlItem {
                 fragment: index,
                 node,
-                rect: flat.content_rect(),
+                rect: flat.local_content_rect(),
                 text,
                 style: text_style,
                 clip,
+                layer,
                 font_size,
                 opacity,
             }));
@@ -474,14 +546,15 @@ impl<'a> Builder<'a> {
                 style.reset.overflow_x != bmux_css::properties::keywords::Overflow::Visible
                     && conv::ellipsis(style)
             })
-            .map(|_| context_flat.padding_rect());
+            .map(|_| context_flat.local_padding_rect());
         let context_node = self.source.node_id(context);
         self.list.items.push(DisplayItem::Text(TextItem {
             fragment: index,
             node: resolved.node,
             context: context_node,
-            context_content: context_flat.content_rect(),
-            rect: flat.rect,
+            context_content: context_flat.local_content_rect(),
+            context_layer: context_flat.layer,
+            rect: flat.local,
             baseline: text.baseline,
             text: text.text.clone(),
             range: text.range.clone(),
@@ -493,6 +566,7 @@ impl<'a> Builder<'a> {
             anchors,
             ellipsis,
             clip: flat.clip,
+            layer: flat.layer,
             font_size: resolved.style.inherited.font_size,
             opacity: self.opacity[index],
         }));

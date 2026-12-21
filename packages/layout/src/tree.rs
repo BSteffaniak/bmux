@@ -1,6 +1,13 @@
-//! The flattened fragment tree in document coordinates, stacking contexts and geometry
-//! queries (CSSOM View: `getBoundingClientRect`, `getClientRects`, offset / client / scroll
+//! The flattened fragment tree, its paint layers, stacking contexts and geometry queries
+//! (CSSOM View: `getBoundingClientRect`, `getClientRects`, offset / client / scroll
 //! metrics, hit testing).
+//!
+//! Fragments are positioned in the coordinates of their **layer**: a part of the tree that
+//! moves as one when the document scrolls. The root layer is the document; the content of
+//! each scroll container, each fixed-positioned box and each sticky-positioned box start
+//! layers of their own. Scrolling changes only the layers' offsets ([`FragmentTree::set_scroll`],
+//! linear in the number of layers): queries apply them as they read a fragment, so nothing
+//! is flattened again.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -11,7 +18,7 @@ use bmux_css::properties::values::{Contain, ZIndex};
 use crate::Viewport;
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::fragment::{Fragment, FragmentKind};
-use crate::geom::{Point, Rect, Size};
+use crate::geom::{Point, Rect, Sides, Size};
 use crate::input::NodeKey;
 use crate::style::StyleExt;
 
@@ -24,7 +31,7 @@ pub struct ScrollState {
     pub containers: BTreeMap<NodeKey, Point>,
 }
 
-/// One fragment in document coordinates.
+/// One fragment, positioned in its layer.
 #[allow(clippy::struct_excessive_bools)]
 // Independent per-fragment flags read by queries and painting.
 #[derive(Debug, Clone)]
@@ -35,10 +42,14 @@ pub struct FlatFragment {
     pub parent: Option<usize>,
     /// Child indices in tree order.
     pub children: Vec<usize>,
-    /// The border box in document coordinates (after scrolling and sticky offsets).
-    pub rect: Rect,
-    /// The clip from ancestor scroll containers, in document coordinates.
-    pub clip: Option<Rect>,
+    /// The border box in its layer's coordinates: where it is with every scroll offset and
+    /// sticky or fixed shift at zero ([`FragmentTree::rect`] places it in the document).
+    pub local: Rect,
+    /// The layer it moves with (index into [`FragmentTree::layers`]).
+    pub layer: u32,
+    /// The clip from ancestor scroll containers and clipping boxes (index into
+    /// [`FragmentTree::clips`]; [`FragmentTree::clip_rect`] evaluates it).
+    pub clip: Option<u32>,
     /// Whether the box is fixed positioned (does not move with the viewport scroll).
     pub fixed: bool,
     /// Whether the box is positioned (an offset parent candidate).
@@ -56,19 +67,84 @@ impl FlatFragment {
         self.fragment.node
     }
 
-    /// The padding box in document coordinates.
+    /// The padding box in layer coordinates.
     #[must_use]
-    pub fn padding_rect(&self) -> Rect {
-        self.rect.deflate(&self.fragment.border)
+    pub fn local_padding_rect(&self) -> Rect {
+        self.local.deflate(&self.fragment.border)
     }
 
-    /// The content box in document coordinates.
+    /// The content box in layer coordinates.
     #[must_use]
-    pub fn content_rect(&self) -> Rect {
-        self.padding_rect().deflate(&self.fragment.padding)
+    pub fn local_content_rect(&self) -> Rect {
+        self.local_padding_rect().deflate(&self.fragment.padding)
     }
 }
 
+/// What starts a layer, and how it moves.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LayerKind {
+    /// The document: does not move (the host scrolls the viewport over it).
+    Root,
+    /// The content of a scroll container: moves against the container's scroll offset.
+    Scroll {
+        /// The scroll container's fragment (it sits in the parent layer).
+        container: usize,
+        /// The scroll container's node, whose offset applies.
+        node: Option<NodeKey>,
+    },
+    /// A fixed-positioned box and its subtree: move with the viewport scroll.
+    Fixed {
+        /// The fixed box's fragment.
+        fragment: usize,
+    },
+    /// A sticky-positioned box and its subtree: shifted to stay inside its scrollport
+    /// (CSS Position 3 §3.4).
+    Sticky {
+        /// The sticky box's fragment.
+        fragment: usize,
+        /// The nearest scroll container above it (`None`: the viewport).
+        scrollport: Option<usize>,
+        /// Its insets, resolved against the scrollport.
+        inset: Sides<Option<f32>>,
+    },
+}
+
+/// A paint layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layer {
+    /// What starts it.
+    pub kind: LayerKind,
+    /// The layer it sits in (`None` for the root layer).
+    pub parent: Option<u32>,
+    /// The clip every fragment of the layer is under (index into [`FragmentTree::clips`]).
+    pub clip: Option<u32>,
+}
+
+/// One clipping box in a clip chain: a scroll container or a box clipping its overflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipNode {
+    /// The enclosing clip.
+    pub parent: Option<u32>,
+    /// The clipping box's fragment (its padding box clips).
+    pub fragment: usize,
+}
+
+/// How far a layer is moved from its own coordinates into the document.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LayerOffset {
+    /// The part scroll containers contribute (the negated scroll offsets around it).
+    pub scroll: Point,
+    /// The part fixed (the viewport scroll) and sticky boxes contribute.
+    pub shift: Point,
+}
+
+impl LayerOffset {
+    /// The whole offset.
+    #[must_use]
+    pub fn total(&self) -> Point {
+        self.scroll + self.shift
+    }
+}
 /// A stacking context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StackingContext {
@@ -143,6 +219,15 @@ pub struct FragmentTree {
     scroll: ScrollState,
     root_context: StackingContext,
     styles: Vec<Option<StyleInfo>>,
+    paint_order: Vec<usize>,
+    layers: Vec<Layer>,
+    clips: Vec<ClipNode>,
+    /// Each layer's offset at `scroll`.
+    offsets: Vec<LayerOffset>,
+    /// Each clip node's rectangle at `scroll`.
+    clip_rects: Vec<Rect>,
+    /// The scroll containers' first fragments.
+    scrollers: Vec<usize>,
 }
 
 /// Style data the queries and paint order need, captured per fragment.
@@ -160,10 +245,11 @@ struct StyleInfo {
 
 struct Builder<'a> {
     boxes: &'a BoxTree,
-    scroll: &'a ScrollState,
     viewport: Size,
     out: Vec<FlatFragment>,
     styles: Vec<Option<StyleInfo>>,
+    layers: Vec<Layer>,
+    clips: Vec<ClipNode>,
 }
 
 fn creates_stacking_context(boxes: &BoxTree, id: BoxId) -> Option<i32> {
@@ -196,15 +282,31 @@ fn creates_stacking_context(boxes: &BoxTree, id: BoxId) -> Option<i32> {
     None
 }
 
+fn index_u32(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
+}
+
+/// Where a fragment's subtree goes in the tree being flattened.
+#[derive(Clone, Copy)]
+struct Place {
+    origin: Point,
+    parent: Option<usize>,
+    clip: Option<u32>,
+    fixed: bool,
+    layer: u32,
+}
+
 impl Builder<'_> {
-    fn flatten(
-        &mut self,
-        fragment: &Arc<Fragment>,
-        origin: Point,
-        parent: Option<usize>,
-        clip: Option<Rect>,
-        fixed: bool,
-    ) -> usize {
+    fn push_layer(&mut self, kind: LayerKind, parent: u32, clip: Option<u32>) -> u32 {
+        self.layers.push(Layer {
+            kind,
+            parent: Some(parent),
+            clip,
+        });
+        index_u32(self.layers.len() - 1)
+    }
+
+    fn flatten(&mut self, fragment: &Arc<Fragment>, place: Place) -> usize {
         let index = self.out.len();
         let info = fragment.box_id.and_then(|id| {
             if !matches!(
@@ -224,16 +326,33 @@ impl Builder<'_> {
             })
         });
         let b = fragment.box_id.map(|id| self.boxes.get(id));
-        let is_fixed = fixed
+        let is_fixed = place.fixed
             || (matches!(fragment.kind, FragmentKind::Box)
                 && b.is_some_and(|b| b.style.position_value() == Position::Fixed));
-        let rect = Rect::from_origin_size(origin, fragment.size);
+        let mut layer = place.layer;
+        // The outermost fixed box moves with the viewport, its subtree with it.
+        if is_fixed && !place.fixed {
+            layer = self.push_layer(LayerKind::Fixed { fragment: index }, layer, place.clip);
+        }
+        if info.is_some_and(|info| info.sticky) && place.parent.is_some() {
+            layer = self.push_layer(
+                LayerKind::Sticky {
+                    fragment: index,
+                    scrollport: None,
+                    inset: Sides::default(),
+                },
+                layer,
+                place.clip,
+            );
+        }
+        let rect = Rect::from_origin_size(place.origin, fragment.size);
         self.out.push(FlatFragment {
             fragment: fragment.clone(),
-            parent,
+            parent: place.parent,
             children: Vec::new(),
-            rect,
-            clip,
+            local: rect,
+            layer,
+            clip: place.clip,
             fixed: is_fixed,
             positioned: info.is_some_and(|i| i.positioned),
             table_part: b.is_some_and(|b| {
@@ -243,127 +362,74 @@ impl Builder<'_> {
         });
         self.styles.push(info);
         let scrolls = fragment.flags.scroll_container;
-        let scroll_offset = if scrolls {
-            fragment
-                .node
-                .and_then(|n| self.scroll.containers.get(&n).copied())
-                .unwrap_or(Point::ZERO)
-        } else {
-            Point::ZERO
-        };
-        let child_clip = if fragment.flags.scroll_container
+        let child_clip = if scrolls
             || b.is_some_and(|b| {
                 b.style.clips_overflow() && matches!(fragment.kind, FragmentKind::Box)
             }) {
-            let padding = rect.deflate(&fragment.border);
-            Some(clip.map_or(padding, |c| c.intersect(&padding)))
+            self.clips.push(ClipNode {
+                parent: place.clip,
+                fragment: index,
+            });
+            Some(index_u32(self.clips.len() - 1))
         } else {
-            clip
+            place.clip
+        };
+        let child_layer = if scrolls && !fragment.children.is_empty() {
+            self.push_layer(
+                LayerKind::Scroll {
+                    container: index,
+                    node: fragment.node,
+                },
+                layer,
+                child_clip,
+            )
+        } else {
+            layer
         };
         for child in &fragment.children {
-            let child_fixed = is_fixed;
-            let child_origin = origin + child.offset - scroll_offset;
             let child_index = self.flatten(
                 &child.fragment,
-                child_origin,
-                Some(index),
-                child_clip,
-                child_fixed,
+                Place {
+                    origin: place.origin + child.offset,
+                    parent: Some(index),
+                    clip: child_clip,
+                    fixed: is_fixed,
+                    layer: child_layer,
+                },
             );
             self.out[index].children.push(child_index);
         }
         index
     }
 
-    /// Applies sticky offsets (CSS Position 3 §3.4) top-down.
-    #[allow(clippy::useless_let_if_seq)]
-    // Each inset refines the offset in turn, as the specification describes.
-    fn apply_sticky(&mut self) {
-        for index in 0..self.out.len() {
-            let Some(info) = self.styles[index] else {
+    /// Resolve each sticky layer's scrollport and insets.
+    fn resolve_sticky(&mut self) {
+        for layer in &mut self.layers {
+            let LayerKind::Sticky {
+                fragment,
+                scrollport,
+                inset,
+            } = &mut layer.kind
+            else {
                 continue;
             };
-            if !info.sticky {
-                continue;
-            }
-            let Some(id) = self.out[index].fragment.box_id else {
-                continue;
-            };
-            let style = &self.boxes.get(id).style;
-            // The nearest scrollport.
+            let index = *fragment;
             let mut ancestor = self.out[index].parent;
-            let mut view = Rect::new(
-                self.scroll.viewport.x,
-                self.scroll.viewport.y,
-                self.viewport.width,
-                self.viewport.height,
-            );
+            let mut view = self.viewport;
             while let Some(a) = ancestor {
                 if self.styles[a].is_some_and(|i| i.scroll_container) {
-                    view = self.out[a].padding_rect();
+                    *scrollport = Some(a);
+                    view = self.out[a].local_padding_rect().size();
                     break;
                 }
                 ancestor = self.out[a].parent;
             }
-            let Some(parent) = self.out[index].parent else {
-                continue;
-            };
-            let cb = self.out[parent].content_rect();
-            let rect = self.out[index].rect;
-            let margin = self.out[index].fragment.margin;
-            let inset = style.inset(Size::new(Some(view.width), Some(view.height)));
-            let mut dy = 0.0f32;
-            if let Some(top) = inset.top
-                && rect.y < view.y + top
-            {
-                dy = (view.y + top - rect.y)
-                    .min((cb.bottom() - rect.bottom() - margin.bottom).max(0.0));
-            }
-            if let Some(bottom) = inset.bottom
-                && rect.bottom() > view.bottom() - bottom
-            {
-                dy = (view.bottom() - bottom - rect.bottom())
-                    .max(-(rect.y - margin.top - cb.y).max(0.0));
-            }
-            let mut dx = 0.0f32;
-            if let Some(left) = inset.left
-                && rect.x < view.x + left
-            {
-                dx = (view.x + left - rect.x)
-                    .min((cb.right() - rect.right() - margin.right).max(0.0));
-            }
-            if let Some(right) = inset.right
-                && rect.right() > view.right() - right
-            {
-                dx = (view.right() - right - rect.right())
-                    .max(-(rect.x - margin.left - cb.x).max(0.0));
-            }
-            if dx != 0.0 || dy != 0.0 {
-                self.shift_subtree(index, Point::new(dx, dy));
-            }
-        }
-    }
-
-    fn shift_subtree(&mut self, index: usize, delta: Point) {
-        self.out[index].rect = self.out[index].rect.translate(delta);
-        let children = self.out[index].children.clone();
-        for child in children {
-            self.shift_subtree(child, delta);
-        }
-    }
-
-    /// Fixed boxes are positioned against the viewport: move them by the viewport scroll so
-    /// document coordinates stay consistent.
-    fn apply_fixed(&mut self) {
-        let delta = self.scroll.viewport;
-        if delta == Point::ZERO {
-            return;
-        }
-        for index in 0..self.out.len() {
-            let is_top_fixed =
-                self.out[index].fixed && self.out[index].parent.is_none_or(|p| !self.out[p].fixed);
-            if is_top_fixed {
-                self.shift_subtree(index, delta);
+            if let Some(id) = self.out[index].fragment.box_id {
+                *inset = self
+                    .boxes
+                    .get(id)
+                    .style
+                    .inset(Size::new(Some(view.width), Some(view.height)));
             }
         }
     }
@@ -384,14 +450,27 @@ impl FragmentTree {
         );
         let mut builder = Builder {
             boxes,
-            scroll,
             viewport: viewport_size,
             out: Vec::new(),
             styles: Vec::new(),
+            layers: vec![Layer {
+                kind: LayerKind::Root,
+                parent: None,
+                clip: None,
+            }],
+            clips: Vec::new(),
         };
-        builder.flatten(document, Point::ZERO, None, None, false);
-        builder.apply_fixed();
-        builder.apply_sticky();
+        builder.flatten(
+            document,
+            Place {
+                origin: Point::ZERO,
+                parent: None,
+                clip: None,
+                fixed: false,
+                layer: 0,
+            },
+        );
+        builder.resolve_sticky();
         let mut by_node: BTreeMap<NodeKey, Vec<usize>> = BTreeMap::new();
         for (index, f) in builder.out.iter().enumerate() {
             if let Some(node) = f.fragment.node
@@ -400,47 +479,257 @@ impl FragmentTree {
                 by_node.entry(node).or_default().push(index);
             }
         }
-        let styles = builder.styles;
-        let fragments = builder.out;
+        let Builder {
+            out,
+            styles,
+            layers,
+            clips,
+            ..
+        } = builder;
         let mut tree = Self {
-            fragments,
+            fragments: out,
             by_node,
             viewport: viewport_size,
-            scroll: scroll.clone(),
+            scroll: ScrollState::default(),
             root_context: StackingContext {
                 fragment: 0,
                 z_index: 0,
                 children: Vec::new(),
             },
             styles,
+            paint_order: Vec::new(),
+            layers,
+            clips,
+            offsets: Vec::new(),
+            clip_rects: Vec::new(),
+            scrollers: Vec::new(),
         };
+        tree.scrollers = tree.find_scroll_containers();
         tree.root_context = tree.build_stacking(0, 0);
+        let mut order = Vec::with_capacity(tree.fragments.len());
+        tree.paint_context(&tree.root_context, &mut order);
+        tree.paint_order = order;
+        tree.place(scroll);
         tree
     }
 
-    /// The same layout flattened again with other scroll offsets: scrolling moves and clips
-    /// fragments without laying anything out. `boxes` is the box tree the layout came from.
-    #[must_use]
-    pub fn rescrolled(&self, boxes: &BoxTree, scroll: &ScrollState) -> Self {
-        let Some(document) = self.fragments.first() else {
-            return self.clone();
-        };
-        let viewport = Size::new(
-            crate::geom::AvailableSpace::Definite(self.viewport.width),
-            crate::geom::AvailableSpace::Definite(self.viewport.height),
-        );
-        Self::new(&document.fragment, boxes, viewport, scroll)
+    /// Move the layers to other scroll offsets: scrolling moves and clips fragments without
+    /// laying out or flattening anything (linear in the number of layers and clips).
+    pub fn set_scroll(&mut self, scroll: &ScrollState) {
+        if &self.scroll != scroll || self.offsets.len() != self.layers.len() {
+            self.place(scroll);
+        }
     }
 
-    /// The scroll offsets the tree was flattened with.
+    /// Compute the layers' offsets and the clips' rectangles at `scroll`.
+    fn place(&mut self, scroll: &ScrollState) {
+        self.scroll = scroll.clone();
+        let mut offsets = Vec::with_capacity(self.layers.len());
+        for layer in &self.layers {
+            let base = layer
+                .parent
+                .map_or_else(LayerOffset::default, |parent| offsets[parent as usize]);
+            let offset = match &layer.kind {
+                LayerKind::Root => base,
+                LayerKind::Scroll { node, .. } => {
+                    let by = node
+                        .and_then(|node| scroll.containers.get(&node).copied())
+                        .unwrap_or(Point::ZERO);
+                    LayerOffset {
+                        scroll: base.scroll - by,
+                        shift: base.shift,
+                    }
+                }
+                LayerKind::Fixed { .. } => LayerOffset {
+                    scroll: base.scroll,
+                    shift: base.shift + scroll.viewport,
+                },
+                LayerKind::Sticky {
+                    fragment,
+                    scrollport,
+                    inset,
+                } => {
+                    let delta = self.sticky_delta(
+                        &offsets,
+                        base,
+                        (*fragment, *scrollport, inset),
+                        scroll.viewport,
+                    );
+                    LayerOffset {
+                        scroll: base.scroll,
+                        shift: base.shift + delta,
+                    }
+                }
+            };
+            offsets.push(offset);
+        }
+        let mut clip_rects: Vec<Rect> = Vec::with_capacity(self.clips.len());
+        for clip in &self.clips {
+            let flat = &self.fragments[clip.fragment];
+            // Clips follow the scroll offsets around the clipping box, not sticky or
+            // fixed shifts.
+            let padding = flat
+                .local
+                .translate(offsets[flat.layer as usize].scroll)
+                .deflate(&flat.fragment.border);
+            clip_rects.push(clip.parent.map_or(padding, |parent| {
+                clip_rects[parent as usize].intersect(&padding)
+            }));
+        }
+        self.offsets = offsets;
+        self.clip_rects = clip_rects;
+    }
+
+    /// A sticky box's shift (CSS Position 3 §3.4) with the layers placed so far.
+    #[allow(clippy::useless_let_if_seq)]
+    // Each inset refines the offset in turn, as the specification describes.
+    fn sticky_delta(
+        &self,
+        offsets: &[LayerOffset],
+        base: LayerOffset,
+        (index, scrollport, inset): (usize, Option<usize>, &Sides<Option<f32>>),
+        viewport_scroll: Point,
+    ) -> Point {
+        let placed = |at: usize| {
+            let flat = &self.fragments[at];
+            flat.local.translate(offsets[flat.layer as usize].total())
+        };
+        let flat = &self.fragments[index];
+        let view = scrollport.map_or_else(
+            || {
+                Rect::new(
+                    viewport_scroll.x,
+                    viewport_scroll.y,
+                    self.viewport.width,
+                    self.viewport.height,
+                )
+            },
+            |a| placed(a).deflate(&self.fragments[a].fragment.border),
+        );
+        let Some(parent) = flat.parent else {
+            return Point::ZERO;
+        };
+        let parent_flat = &self.fragments[parent];
+        let cb = placed(parent)
+            .deflate(&parent_flat.fragment.border)
+            .deflate(&parent_flat.fragment.padding);
+        let rect = flat.local.translate(base.total());
+        let margin = flat.fragment.margin;
+        let mut dy = 0.0f32;
+        if let Some(top) = inset.top
+            && rect.y < view.y + top
+        {
+            dy =
+                (view.y + top - rect.y).min((cb.bottom() - rect.bottom() - margin.bottom).max(0.0));
+        }
+        if let Some(bottom) = inset.bottom
+            && rect.bottom() > view.bottom() - bottom
+        {
+            dy = (view.bottom() - bottom - rect.bottom())
+                .max(-(rect.y - margin.top - cb.y).max(0.0));
+        }
+        let mut dx = 0.0f32;
+        if let Some(left) = inset.left
+            && rect.x < view.x + left
+        {
+            dx = (view.x + left - rect.x).min((cb.right() - rect.right() - margin.right).max(0.0));
+        }
+        if let Some(right) = inset.right
+            && rect.right() > view.right() - right
+        {
+            dx = (view.right() - right - rect.right()).max(-(rect.x - margin.left - cb.x).max(0.0));
+        }
+        Point::new(dx, dy)
+    }
+
+    /// The scroll offsets the layers are placed at.
     #[must_use]
     pub const fn scroll_state(&self) -> &ScrollState {
         &self.scroll
     }
 
+    /// The paint layers; index 0 is the root layer, and every layer comes after the layer
+    /// it sits in.
+    #[must_use]
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
+    }
+
+    /// A layer's offset at the current scroll offsets.
+    #[must_use]
+    pub fn layer_offset(&self, layer: u32) -> LayerOffset {
+        self.offsets
+            .get(layer as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The clip nodes; every node comes after its parent.
+    #[must_use]
+    pub fn clips(&self) -> &[ClipNode] {
+        &self.clips
+    }
+
+    /// A clip node's rectangle in document coordinates at the current scroll offsets.
+    #[must_use]
+    pub fn clip_node_rect(&self, clip: u32) -> Option<Rect> {
+        self.clip_rects.get(clip as usize).copied()
+    }
+
+    /// A fragment's border box in document coordinates (after scrolling and sticky and
+    /// fixed shifts).
+    ///
+    /// # Panics
+    ///
+    /// When `index` is out of range.
+    #[must_use]
+    pub fn rect(&self, index: usize) -> Rect {
+        let flat = &self.fragments[index];
+        flat.local.translate(self.layer_offset(flat.layer).total())
+    }
+
+    /// A fragment's padding box in document coordinates.
+    ///
+    /// # Panics
+    ///
+    /// When `index` is out of range.
+    #[must_use]
+    pub fn padding_rect(&self, index: usize) -> Rect {
+        self.rect(index)
+            .deflate(&self.fragments[index].fragment.border)
+    }
+
+    /// A fragment's content box in document coordinates.
+    ///
+    /// # Panics
+    ///
+    /// When `index` is out of range.
+    #[must_use]
+    pub fn content_rect(&self, index: usize) -> Rect {
+        self.padding_rect(index)
+            .deflate(&self.fragments[index].fragment.padding)
+    }
+
+    /// The clip from a fragment's ancestor scroll containers and clipping boxes, in document
+    /// coordinates.
+    ///
+    /// # Panics
+    ///
+    /// When `index` is out of range.
+    #[must_use]
+    pub fn clip_rect(&self, index: usize) -> Option<Rect> {
+        self.fragments[index]
+            .clip
+            .and_then(|clip| self.clip_node_rect(clip))
+    }
+
     /// The scroll containers' first fragments (index order: ancestors before descendants).
     #[must_use]
-    pub fn scroll_containers(&self) -> Vec<usize> {
+    pub fn scroll_containers(&self) -> &[usize] {
+        &self.scrollers
+    }
+
+    fn find_scroll_containers(&self) -> Vec<usize> {
         self.fragments
             .iter()
             .enumerate()
@@ -507,7 +796,7 @@ impl FragmentTree {
     pub fn document_size(&self) -> Size {
         self.fragments.first().map_or(Size::ZERO, |f| {
             let o = f.fragment.overflow;
-            Size::new(o.right().max(f.rect.width), o.bottom().max(f.rect.height))
+            Size::new(o.right().max(f.local.width), o.bottom().max(f.local.height))
         })
     }
 
@@ -521,7 +810,7 @@ impl FragmentTree {
     pub fn client_rects(&self, node: NodeKey) -> Vec<Rect> {
         self.fragments_of(node)
             .iter()
-            .map(|&i| self.to_client(self.fragments[i].rect))
+            .map(|&i| self.to_client(self.rect(i)))
             .collect()
     }
 
@@ -570,7 +859,7 @@ impl FragmentTree {
             ),
             |p| {
                 let pf = &self.fragments[p];
-                let origin = self.to_client(pf.padding_rect()).origin();
+                let origin = self.to_client(self.padding_rect(p)).origin();
                 (rect.x - origin.x, rect.y - origin.y, pf.fragment.node)
             },
         );
@@ -666,10 +955,8 @@ impl FragmentTree {
     /// inline content, positioned boxes and zero z-index contexts in tree order, then
     /// positive z-index contexts.
     #[must_use]
-    pub fn paint_order(&self) -> Vec<usize> {
-        let mut out = Vec::with_capacity(self.fragments.len());
-        self.paint_context(&self.root_context, &mut out);
-        out
+    pub fn paint_order(&self) -> &[usize] {
+        &self.paint_order
     }
 
     fn paint_context(&self, context: &StackingContext, out: &mut Vec<usize>) {
@@ -800,25 +1087,28 @@ impl FragmentTree {
             point.x + self.scroll.viewport.x,
             point.y + self.scroll.viewport.y,
         );
-        let order = self.paint_order();
-        for &index in order.iter().rev() {
+        for &index in self.paint_order.iter().rev() {
             let f = &self.fragments[index];
             if index == 0 || !f.visible || matches!(f.fragment.kind, FragmentKind::Line { .. }) {
                 continue;
             }
-            if f.clip.is_some_and(|c| !c.contains(doc_point)) {
+            if self
+                .clip_rect(index)
+                .is_some_and(|c| !c.contains(doc_point))
+            {
                 continue;
             }
-            if !f.rect.contains(doc_point) {
+            let rect = self.rect(index);
+            if !rect.contains(doc_point) {
                 continue;
             }
-            let local = doc_point - f.rect.origin();
+            let local = doc_point - rect.origin();
             let mut node = f.fragment.node;
             let text_offset = match &f.fragment.kind {
                 FragmentKind::Text(text) => {
                     let len = text.source_range.end - text.source_range.start;
-                    let fraction = if f.rect.width > 0.0 {
-                        (local.x / f.rect.width).clamp(0.0, 1.0)
+                    let fraction = if rect.width > 0.0 {
+                        (local.x / rect.width).clamp(0.0, 1.0)
                     } else {
                         0.0
                     };

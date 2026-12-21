@@ -70,12 +70,14 @@ is written for this engine (no Taffy dependency).
    - **Replaced**: CSS 2.1 §10.3.2 / §10.6.2 sizing and the §10.4 min / max ratio table.
    - **Intrinsic sizing**: min-content / max-content / fit-content for every mode.
 4. **Output** (`fragment`, `tree`): immutable fragments (children relative to the parent's
-   border box, so cached subtrees are reused), flattened into a `FragmentTree` in document
-   coordinates with scroll offsets, clips, sticky and fixed handling; stacking contexts and
+   border box, so cached subtrees are reused), flattened into a `FragmentTree` of paint
+   layers (the document, each scroll container's content, each fixed and sticky box) with
+   clip chains; stacking contexts and
    CSS 2.1 Appendix E paint order; `bounding_client_rect`, `client_rects`, offset / client /
    scroll metrics, `scroll_containers` / `scroll_range`, and `hit_test` (with text offsets).
-   `FragmentTree::rescrolled` flattens a layout again with other scroll offsets without
-   laying anything out.
+   Fragments sit in their layer's coordinates and queries apply the layers' offsets, so
+   `FragmentTree::set_scroll` moves a layout to other scroll offsets in time linear in the
+   number of layers and clips, without flattening or laying anything out.
 5. **Cell snapping** (`snap`): every edge maps through one monotonic rounding, so containment
    and ordering are preserved; text fragments get a paint row. Default cell 8x16 px.
 

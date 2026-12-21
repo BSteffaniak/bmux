@@ -255,7 +255,8 @@ fn list_item_outside_marker() {
         .tree
         .fragments()
         .iter()
-        .find(|f| f.fragment.flags.marker)
+        .position(|f| f.fragment.flags.marker)
+        .map(|index| doc.tree.rect(index))
         .unwrap();
     let width_of = |text: &str| {
         let doc = layout(
@@ -266,13 +267,9 @@ fn list_item_outside_marker() {
         );
         doc.xywh(1).2
     };
-    assert!(
-        (marker.rect.right() - 40.0).abs() < 0.01,
-        "{:?}",
-        marker.rect
-    );
-    assert!((marker.rect.width - width_of("\u{2022} ")).abs() < 0.01);
-    assert!(marker.rect.width > width_of("\u{2022}"));
+    assert!((marker.right() - 40.0).abs() < 0.01, "{:?}", marker);
+    assert!((marker.width - width_of("\u{2022} ")).abs() < 0.01);
+    assert!(marker.width > width_of("\u{2022}"));
 }
 
 #[test]

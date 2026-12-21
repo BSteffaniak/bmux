@@ -127,8 +127,8 @@ fn snapping_preserves_containment_for_every_fragment() {
         let f = &doc.tree.fragments()[s.index];
         if let Some(parent) = f.parent {
             let p = snapped[parent].rect;
-            let parent_rect = doc.tree.fragments()[parent].rect;
-            if parent_rect.union(&f.rect) == parent_rect {
+            let parent_rect = doc.tree.rect(parent);
+            if parent_rect.union(&doc.tree.rect(s.index)) == parent_rect {
                 assert!(p.contains(&s.rect), "{:?} not in {:?}", s.rect, p);
             }
         }
@@ -234,11 +234,12 @@ fn rescrolling_moves_and_clips_without_layout() {
     let mut scroll = ScrollState::default();
     scroll.containers.insert(scroller, Point::new(0.0, 50.0));
     layout.reset_stats();
-    let moved = tree.rescrolled(layout.box_tree(), &scroll);
+    let mut moved = tree.clone();
+    moved.set_scroll(&scroll);
     assert_eq!(layout.stats().layouts, 0);
     let rect = moved.bounding_client_rect(nodes[3]).unwrap();
     assert!((rect.y - (30.0 - 50.0)).abs() < 0.01, "{rect:?}");
-    let clip = moved.get(moved.fragments_of(nodes[3])[0]).unwrap().clip;
+    let clip = moved.clip_rect(moved.fragments_of(nodes[3])[0]);
     assert_eq!(
         clip,
         Some(bmux_layout::geom::Rect::new(0.0, 0.0, 100.0, 100.0))

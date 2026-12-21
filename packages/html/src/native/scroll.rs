@@ -7,7 +7,7 @@
 //! container's scrollable overflow in the painted (cell) layout. The painted layout
 //! applies them rounded to whole cells; script geometry applies them as they are.
 //!
-//! Changing an offset flattens the latest fragment tree again ([`FragmentTree::rescrolled`])
+//! Changing an offset moves the latest fragment tree's layers ([`FragmentTree::set_scroll`])
 //! so hit tests follow at once; the next layout repaints from it without laying out.
 
 use bmux_css::properties::keywords::Overflow;
@@ -100,8 +100,7 @@ const fn px32(value: f64) -> f32 {
 fn bounds(tree: &FragmentTree, key: NodeKey) -> Option<Rect> {
     tree.fragments_of(key)
         .iter()
-        .filter_map(|&index| tree.get(index))
-        .map(|flat| flat.rect)
+        .map(|&index| tree.rect(index))
         .reduce(|a, b| a.union(&b))
 }
 
@@ -127,8 +126,9 @@ impl NativePage {
     pub(super) fn port_of(&self, key: NodeKey) -> Option<ScrollPort> {
         let laid = self.laid.as_ref()?;
         let range = laid.tree.scroll_range(key)?;
-        let flat = laid.tree.get(*laid.tree.fragments_of(key).first()?)?;
-        let padding = flat.padding_rect();
+        let index = *laid.tree.fragments_of(key).first()?;
+        let flat = laid.tree.get(index)?;
+        let padding = laid.tree.padding_rect(index);
         let offset = self
             .scroll
             .containers
@@ -137,8 +137,9 @@ impl NativePage {
             .unwrap_or(Point::ZERO);
         let visible = flat.visible
             && !padding.is_empty()
-            && flat
-                .clip
+            && laid
+                .tree
+                .clip_rect(index)
                 .is_none_or(|clip| !clip.intersect(&padding).is_empty());
         Some(ScrollPort {
             node: split_key(key.0).0.map_or(NodeId(key.0), ext),
@@ -166,18 +167,20 @@ impl NativePage {
         // Non-negative offsets and ranges in cells, far below u32 limits.
         let cells = |value: f32, size: f32| (value / size).round().max(0.0) as u32;
         tree.scroll_containers()
-            .into_iter()
-            .filter_map(|index| {
+            .iter()
+            .filter_map(|&index| {
                 let flat = tree.get(index)?;
                 let key = flat.node()?;
                 let range = tree.scroll_range(key)?;
-                let rect = to_cells(snap_rect(flat.padding_rect(), cell));
+                let rect = to_cells(snap_rect(tree.padding_rect(index), cell));
                 let offset = shown.containers.get(&key).copied().unwrap_or(Point::ZERO);
                 let (scrolls_x, scrolls_y) = self.user_axes(key);
                 Some(ScrollContainer {
                     node: split_key(key.0).0.map_or(NodeId(key.0), ext),
                     rect,
-                    clip: flat.clip.map(|clip| to_cells(snap_rect(clip, cell))),
+                    clip: tree
+                        .clip_rect(index)
+                        .map(|clip| to_cells(snap_rect(clip, cell))),
                     offset: CellPoint::new(
                         cells(offset.x, cell.width),
                         cells(offset.y, cell.height),
@@ -195,13 +198,11 @@ impl NativePage {
 
     /// Flatten the latest layout again with the current offsets.
     fn reflatten(&mut self) {
-        let (Some(laid), Some(boxes)) = (self.laid.as_mut(), self.boxes.as_ref()) else {
+        let Some(laid) = self.laid.as_mut() else {
             return;
         };
         let shown = painted(&self.scroll, laid.cell);
-        if laid.tree.scroll_state() != &shown {
-            laid.tree = laid.tree.rescrolled(boxes.box_tree(), &shown);
-        }
+        laid.tree.set_scroll(&shown);
     }
 
     /// Set one container's offset (clamped); records the change for `scroll` events.
@@ -297,8 +298,8 @@ impl NativePage {
         };
         laid.tree
             .scroll_containers()
-            .into_iter()
-            .filter_map(|index| laid.tree.get(index)?.node())
+            .iter()
+            .filter_map(|&index| laid.tree.get(index)?.node())
             .filter_map(|key| self.port_of(key))
             .collect()
     }
@@ -327,7 +328,7 @@ impl NativePage {
             let Some((target, padding, offset)) = self.laid.as_ref().and_then(|laid| {
                 let tree = &laid.tree;
                 let target = bounds(tree, key)?;
-                let flat = tree.get(*tree.fragments_of(container).first()?)?;
+                let padding = tree.padding_rect(*tree.fragments_of(container).first()?);
                 let offset = self
                     .scroll
                     .containers
@@ -342,7 +343,7 @@ impl NativePage {
                     .copied()
                     .unwrap_or(Point::ZERO);
                 let target = target.translate(Point::new(shown.x - offset.x, shown.y - offset.y));
-                Some((target, flat.padding_rect(), offset))
+                Some((target, padding, offset))
             }) else {
                 continue;
             };

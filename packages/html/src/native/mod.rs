@@ -57,7 +57,6 @@ use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
 /// metrics, for script geometry: what a browser would report, in CSS px.
 struct Geometry {
     key: (u64, u64, u64, Viewport),
-    boxes: LayoutTree,
     /// Flattened with the page's scroll offsets as they are (not rounded to cells).
     tree: FragmentTree,
 }
@@ -67,9 +66,27 @@ struct Laid {
     tree: FragmentTree,
     /// The display list painted from `tree`.
     list: bmux_paint::DisplayList,
-    rects: Vec<(NodeId, CellRect)>,
+    /// The document's extent in cells (columns, rows), which scrolling does not change.
+    extent: (u32, u32),
+    /// The focused element the list was painted with.
+    focused: Option<Id>,
+    /// Every island the list paints.
     islands: Vec<IslandId>,
     cell: CellSize,
+}
+
+/// What a relayout keeps from the latest layout when only scroll offsets changed.
+struct Kept {
+    list: bmux_paint::DisplayList,
+    extent: (u32, u32),
+}
+
+/// Facts about the document that change only with it: its flat-tree order (node id bits to
+/// position) and title, at a DOM version.
+struct Facts {
+    version: u64,
+    order: Arc<BTreeMap<u64, usize>>,
+    title: Option<String>,
 }
 
 /// A document in the native backend.
@@ -107,6 +124,8 @@ pub struct NativePage {
     scroll_dirty: bool,
     /// Scroll containers whose offsets changed since [`Page::take_scrolled`].
     scrolled: Vec<NodeId>,
+    /// The flat-tree order and title of the document at a DOM version.
+    facts: Option<Facts>,
 }
 
 impl std::fmt::Debug for NativePage {
@@ -160,6 +179,7 @@ impl NativePage {
             scroll: ScrollState::default(),
             scroll_dirty: false,
             scrolled: Vec::new(),
+            facts: None,
         };
         if !scripting {
             page.finish_parsing();
@@ -181,6 +201,24 @@ impl NativePage {
 
     fn id(&self, node: NodeId) -> Option<Id> {
         self.native.id(node)
+    }
+
+    /// The flat-tree order and title, computed once per DOM version.
+    fn facts(&mut self) -> (Arc<BTreeMap<u64, usize>>, Option<String>) {
+        let version = self.version();
+        if let Some(facts) = &self.facts
+            && facts.version == version
+        {
+            return (Arc::clone(&facts.order), facts.title.clone());
+        }
+        let order = Arc::new(self.flat_tree_order());
+        let title = self.title();
+        self.facts = Some(Facts {
+            version,
+            order: Arc::clone(&order),
+            title: title.clone(),
+        });
+        (order, title)
     }
 
     /// Each node's position in a preorder walk of the flat tree from the document
@@ -542,38 +580,31 @@ impl NativePage {
         }
     }
 
-    /// Lay out (when anything changed) for `viewport`.
-    fn relayout(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
-        self.viewport = viewport;
-        self.restyle(viewport);
-        let cell = CellSize {
-            width: f32::from(viewport.cell_px.width.max(1)),
-            height: f32::from(viewport.cell_px.height.max(1)),
-        };
-        let key = (self.version(), self.styles.generation);
-        if self.built != Some(key) || self.boxes.is_none() {
-            self.update_boxes(cell);
-            self.built = Some(key);
-        }
-        let laid_key = (
-            self.version(),
-            self.styles.generation,
-            self.images.completions,
-            viewport,
-        );
+    /// The tree to paint for `viewport`: the latest layout moved to the current scroll
+    /// offsets when only they changed (with its display list and extent, when the focused
+    /// element did not change either), else a new layout.
+    fn place_tree(
+        &mut self,
+        viewport: Viewport,
+        cell: CellSize,
+        focused: Option<Id>,
+    ) -> Result<(FragmentTree, Option<Kept>), HtmlError> {
         let previous = self.laid.take();
+        let unchanged = self.laid_key == Some(self.layout_key(viewport));
         let Some(boxes) = self.boxes.as_mut() else {
             return Err(HtmlError::new(ErrorKind::Layout, "no box tree"));
         };
         let shown = scroll::painted(&self.scroll, cell);
-        let mut tree = match previous {
-            // Only scroll offsets (or nothing) changed: flatten the latest layout again.
-            Some(previous) if self.laid_key == Some(laid_key) && previous.cell == cell => {
-                if previous.tree.scroll_state() == &shown {
-                    previous.tree
-                } else {
-                    previous.tree.rescrolled(boxes.box_tree(), &shown)
-                }
+        let (mut tree, kept) = match previous {
+            // Only scroll offsets (or nothing) changed: move the latest layout's layers.
+            Some(previous) if unchanged && previous.cell == cell => {
+                let mut tree = previous.tree;
+                tree.set_scroll(&shown);
+                let kept = (previous.focused == focused).then_some(Kept {
+                    list: previous.list,
+                    extent: previous.extent,
+                });
+                (tree, kept)
             }
             _ => {
                 let font = MonospaceFont::cells(cell.width, cell.height);
@@ -587,30 +618,68 @@ impl NativePage {
                     AvailableSpace::Definite(f32::from(viewport.cols) * cell.width),
                     AvailableSpace::Definite(f32::from(viewport.rows.max(1)) * cell.height),
                 );
-                boxes.layout_with_scroll(size, &measurer, &shown)
+                (boxes.layout_with_scroll(size, &measurer, &shown), None)
             }
         };
         // Content may have shrunk (or stopped scrolling): keep offsets in range.
         if scroll::clamp(&mut self.scroll, &tree) {
-            tree = tree.rescrolled(boxes.box_tree(), &scroll::painted(&self.scroll, cell));
+            tree.set_scroll(&scroll::painted(&self.scroll, cell));
         }
-        let viewport_clips = boxes.box_tree().viewport_overflow().clips();
-        let list = bmux_paint::build(
-            &tree,
-            &paint::PageSource {
-                page: &self.native,
-                styles: &self.styles,
-                assets: &self.assets,
-                images: &self.images,
+        Ok((tree, kept))
+    }
+
+    /// What the latest layout showed: DOM version, style generation, image loads, viewport.
+    const fn layout_key(&self, viewport: Viewport) -> (u64, u64, u64, Viewport) {
+        (
+            self.version(),
+            self.styles.generation,
+            self.images.completions,
+            viewport,
+        )
+    }
+
+    /// Lay out (when anything changed) for `viewport`.
+    fn relayout(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
+        self.viewport = viewport;
+        self.restyle(viewport);
+        let cell = CellSize {
+            width: f32::from(viewport.cell_px.width.max(1)),
+            height: f32::from(viewport.cell_px.height.max(1)),
+        };
+        let key = (self.version(), self.styles.generation);
+        if self.built != Some(key) || self.boxes.is_none() {
+            self.update_boxes(cell);
+            self.built = Some(key);
+        }
+        let laid_key = self.layout_key(viewport);
+        let focused = self.native.dom.focused_element(self.native.dom.document());
+        let (tree, kept) = self.place_tree(viewport, cell, focused)?;
+        let viewport_clips = self.boxes.as_ref().map_or((false, false), |boxes| {
+            boxes.box_tree().viewport_overflow().clips()
+        });
+        let (list, extent) = kept.map_or_else(
+            || {
+                let list = bmux_paint::build(
+                    &tree,
+                    &paint::PageSource {
+                        page: &self.native,
+                        styles: &self.styles,
+                        assets: &self.assets,
+                        images: &self.images,
+                    },
+                );
+                (list, None)
             },
+            |kept| (kept.list, Some(kept.extent)),
         );
         let painted = bmux_paint::cells::project(&list, &tree, cell);
         let mut snapshot = painted.snapshot;
         snapshot.viewport = Some(viewport);
-        snapshot.title = self.title();
+        let (order, title) = self.facts();
+        snapshot.title = title;
         // The root scroller's scrollable overflow: what scroll containers clip does not
-        // extend the document.
-        let (cols, rows) = document_extent(&tree, &snapshot, cell);
+        // extend the document, so scrolling them does not change it.
+        let (cols, rows) = extent.unwrap_or_else(|| document_extent(&tree, &snapshot, cell));
         let (clip_x, clip_y) = viewport_clips;
         snapshot.cols = if clip_x {
             u32::from(viewport.cols)
@@ -626,7 +695,6 @@ impl NativePage {
         // Sequential focus order (HTML 6.6.3): positive `tabindex` ascending, then
         // `tabindex` 0 in shadow-including flat-tree order (slotted content where its
         // slot is), then negative (click-focusable only), never by geometry.
-        let order = self.flat_tree_order();
         snapshot.focusables.sort_by_key(|focusable| {
             (
                 crate::models::tab_order_class(focusable.tab_index),
@@ -636,11 +704,20 @@ impl NativePage {
         index_bands(&mut snapshot, DEFAULT_BAND_ROWS);
         let document = self.native.dom.document();
         self.native.dom.clear_layout_dirty(document);
+        let islands = list
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                bmux_paint::DisplayItem::Island(island) => Some(island.island),
+                _ => None,
+            })
+            .collect();
         self.laid = Some(Laid {
             tree,
             list,
-            rects: painted.rects,
-            islands: snapshot.islands.iter().map(|island| island.id).collect(),
+            extent: (cols, rows),
+            focused,
+            islands,
             cell,
         });
         self.laid_key = Some(laid_key);
@@ -685,7 +762,7 @@ impl NativePage {
             && g.key == key
             && g.tree.scroll_state() != &self.scroll
         {
-            g.tree = g.tree.rescrolled(g.boxes.box_tree(), &self.scroll);
+            g.tree.set_scroll(&self.scroll);
         }
         if geometry.as_ref().is_none_or(|g| g.key != key) {
             let source = source::Source {
@@ -704,7 +781,7 @@ impl NativePage {
                 AvailableSpace::Definite(f32::from(viewport.rows.max(1)) * f32::from(cell.height)),
             );
             let tree = boxes.layout_with_scroll(size, measurer, &self.scroll);
-            *geometry = Some(Geometry { key, boxes, tree });
+            *geometry = Some(Geometry { key, tree });
         }
         geometry.as_ref().map(|g| query(&g.tree))
     }
@@ -730,23 +807,28 @@ fn document_extent(tree: &FragmentTree, snapshot: &LayoutSnapshot, cell: CellSiz
             .then_some(cut)
         })
     };
-    let fragments = tree.fragments().iter().skip(1).filter_map(|flat| {
-        if matches!(
-            flat.fragment.kind,
-            bmux_layout::fragment::FragmentKind::Line { .. }
-        ) {
-            return None;
-        }
-        let snapped = bmux_layout::snap::snap_rect(flat.rect, cell);
-        if snapped.col_end() <= 0 || snapped.row_end() <= 0 {
-            return None;
-        }
-        let rect = scroll::to_cells(snapped);
-        let clip = flat
-            .clip
-            .map(|clip| scroll::to_cells(bmux_layout::snap::snap_rect(clip, cell)));
-        clipped(rect, clip)
-    });
+    let fragments = tree
+        .fragments()
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(|(index, flat)| {
+            if matches!(
+                flat.fragment.kind,
+                bmux_layout::fragment::FragmentKind::Line { .. }
+            ) {
+                return None;
+            }
+            let snapped = bmux_layout::snap::snap_rect(tree.rect(index), cell);
+            if snapped.col_end() <= 0 || snapped.row_end() <= 0 {
+                return None;
+            }
+            let rect = scroll::to_cells(snapped);
+            let clip = tree
+                .clip_rect(index)
+                .map(|clip| scroll::to_cells(bmux_layout::snap::snap_rect(clip, cell)));
+            clipped(rect, clip)
+        });
     fragments
         .chain(
             snapshot
@@ -1078,9 +1160,9 @@ impl StyleEngine for NativePage {
                 Some(match property_lower.as_str() {
                     "width" | "height" => {
                         let rect = if border_box {
-                            flat.rect
+                            flat.local
                         } else {
-                            flat.content_rect()
+                            flat.local_content_rect()
                         };
                         if property_lower == "width" {
                             rect.width
@@ -1109,12 +1191,9 @@ impl LayoutEngine for NativePage {
 
     fn node_rect(&self, node: NodeId) -> Option<CellRect> {
         // An element's box, or the union of its text runs for inline elements.
-        self.laid
-            .as_ref()?
-            .rects
-            .iter()
-            .filter(|(id, _)| *id == node)
-            .map(|(_, rect)| *rect)
+        let laid = self.laid.as_ref()?;
+        bmux_paint::cells::node_rects(&laid.list, &laid.tree, laid.cell, node)
+            .into_iter()
             .reduce(|a, b| {
                 let (col, row) = (a.col.min(b.col), a.row.min(b.row));
                 CellRect::new(
@@ -1476,7 +1555,8 @@ impl Page for NativePage {
             foreground,
             ..bmux_paint::raster::RasterOptions::default()
         };
-        let pixmap = bmux_paint::raster::rasterize(&laid.list, &options, &IslandMap(islands));
+        let pixmap =
+            bmux_paint::raster::rasterize(&laid.list, &laid.tree, &options, &IslandMap(islands));
         let width = u32::try_from(pixmap.width).unwrap_or(u32::MAX);
         let height = u32::try_from(pixmap.height).unwrap_or(u32::MAX);
         Ok(RasterImage {

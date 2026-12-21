@@ -145,9 +145,14 @@ fn the_document_is_one_viewport_tall() {
         })
         .unwrap();
     assert!(snapshot.scroll_containers.iter().all(|c| c.node != body));
-    // Content below the scrollports is clipped, and its links take no cells.
-    let deep = run(&snapshot, "Deep link");
-    assert!(!shows(deep), "{deep:?}");
+    // Content below the scrollports is clipped (left out of the snapshot), and its links
+    // take no cells.
+    assert!(
+        !snapshot
+            .runs
+            .iter()
+            .any(|run| run.text.contains("Deep link") && shows(run))
+    );
     let link = snapshot
         .links
         .iter()

@@ -109,9 +109,9 @@ fn geometry(
         .iter()
         .map(|&node| format!("{node:?} {:?}", tree.bounding_client_rect(node)))
         .collect();
-    for flat in tree.fragments() {
+    for (index, flat) in tree.fragments().iter().enumerate() {
         if let bmux_layout::fragment::FragmentKind::Text(text) = &flat.fragment.kind {
-            out.push(format!("{:?} {:?}", text.as_str(), flat.rect));
+            out.push(format!("{:?} {:?}", text.as_str(), tree.rect(index)));
         }
     }
     let _ = source;

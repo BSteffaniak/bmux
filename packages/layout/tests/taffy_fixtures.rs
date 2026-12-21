@@ -356,8 +356,9 @@ fn compare(
     let rect = tree
         .fragments_of(key)
         .first()
-        .and_then(|&i| tree.get(i))
-        .map_or(Rect::new(parent_abs.0, parent_abs.1, 0.0, 0.0), |f| f.rect);
+        .map_or(Rect::new(parent_abs.0, parent_abs.1, 0.0, 0.0), |&i| {
+            tree.rect(i)
+        });
     let actual = if rounding {
         round_rect(rect, parent_abs)
     } else {

@@ -202,12 +202,7 @@ fn cell_projection_snaps_boxes_runs_and_links() {
             .iter()
             .any(|f| f.node == NodeId(elements[4].0))
     );
-    assert!(
-        projected
-            .rects
-            .iter()
-            .any(|(node, _)| *node == NodeId(elements[1].0))
-    );
+    assert!(!cells::node_rects(&list, &tree, CELL, NodeId(elements[1].0)).is_empty());
 }
 
 #[test]
@@ -236,13 +231,9 @@ fn links_a_scroll_container_clips_take_only_their_shown_cells() {
     assert_eq!(rects("two").len(), 1);
     assert!(rects("three").is_empty(), "{:?}", rects("three"));
     assert!(rects("four").is_empty());
-    // The text is still painted, cut by its clip.
-    let three = snapshot
-        .runs
-        .iter()
-        .find(|run| run.text == "three")
-        .unwrap();
-    assert!(three.clip.is_some_and(|clip| !clip.contains(three.origin)));
+    // Text the clip hides entirely is left out of the snapshot; the shown text stays.
+    assert!(!snapshot.runs.iter().any(|run| run.text == "three"));
+    assert!(snapshot.runs.iter().any(|run| run.text == "two"));
 }
 
 #[cfg(feature = "raster")]
@@ -256,7 +247,7 @@ fn raster_draws_backgrounds_borders_and_glyphs() {
         area: Some(bmux_layout::geom::Rect::new(0.0, 0.0, 320.0, 160.0)),
         ..RasterOptions::default()
     };
-    let pixmap = rasterize(&list, &options, &NoIslands);
+    let pixmap = rasterize(&list, &tree, &options, &NoIslands);
     assert_eq!((pixmap.width, pixmap.height), (320, 160));
     let straight = |x: usize, y: usize| {
         let p = pixmap.pixel(x, y);
