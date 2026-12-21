@@ -7,7 +7,6 @@
 #[allow(
     dead_code,
     unused_imports,
-    unused_variables,
     clippy::derive_partial_eq_without_eq,
     clippy::let_unit_value,
     clippy::missing_const_for_fn

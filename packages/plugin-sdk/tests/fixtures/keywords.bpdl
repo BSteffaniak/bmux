@@ -1,0 +1,29 @@
+// Fixture for `tests/generated_code_warnings.rs`: generated code that must
+// build without warnings where it is `include!`d, as a build script's output
+// is: Rust keywords as operation, field, case, type and interface names, and
+// an interface whose only operation streams.
+plugin acme.keywords version 1;
+capability WATCH = acme.keywords.watch;
+capability CONTROL = acme.keywords.control;
+
+/// The only operation streams, so the plain dispatcher reads no body.
+@capability(WATCH)
+interface watcher {
+    record subject { name: string }
+    command watch(request: subject) -> unit emits u64;
+}
+
+/// Keywords wherever a name stands.
+@capability(CONTROL)
+interface type {
+    enum mode { self, continue, plain }
+    variant step {
+        continue { self: u32, type: string },
+        self(u32),
+        break,
+    }
+    record self { self: u32, type: string, move: mode, super: step? }
+    command continue(self: u32, loop: self) -> step;
+    command crate() -> self;
+    command match(super: string) -> mode;
+}

@@ -146,16 +146,16 @@ fn interface_module_counts(schema: &Schema) -> BTreeMap<&str, usize> {
 }
 
 fn interface_module_name(iface: &Interface, duplicate_name: bool) -> String {
-    let base = snake_case(&iface.name);
     if duplicate_name {
         format!(
-            "{base}_v{}",
+            "{}_v{}",
+            snake_case(&iface.name),
             iface
                 .interface_version
                 .expect("validated duplicate interface names require explicit versions")
         )
     } else {
-        base
+        rust_member(&iface.name)
     }
 }
 
@@ -172,7 +172,7 @@ pub fn interface_module(package: &crate::ir::Package, iface: &crate::ir::Interfa
         > 1;
     match (duplicate, iface.version) {
         (true, Some(version)) => format!("{}_v{version}", snake_case(&iface.name)),
-        _ => snake_case(&iface.name),
+        _ => rust_member(&iface.name),
     }
 }
 
@@ -355,7 +355,7 @@ fn emit_versioned_interface_aliases(
         if module_counts.get(iface.name.as_str()).copied().unwrap_or(0) > 1
             && iface.interface_version == Some(1)
         {
-            let base = snake_case(&iface.name);
+            let base = rust_member(&iface.name);
             let versioned = interface_module_name(iface, true);
             let _ = writeln!(
                 out,
@@ -491,7 +491,7 @@ fn emit_interface(
         let _ = writeln!(
             out,
             "    impl ::bmux_plugin_sdk::EventPayload for {} {{\n        const SCHEMA: &'static str = {payload_schema:?};\n    }}\n",
-            pascal_case(&name)
+            rust_type_name(&name)
         );
     }
 
@@ -533,7 +533,7 @@ fn emit_redacted_variant_debug(name: &str, cases: &[VariantCase], out: &mut Stri
     out.push_str("fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {\n");
     out.push_str("match self {\n");
     for case in cases {
-        let case_name = pascal_case(&case.name);
+        let case_name = rust_type_name(&case.name);
         if case.value.is_some() {
             // A value has no fields, so nothing in it is secret.
             let _ = writeln!(
@@ -585,7 +585,7 @@ fn emit_record(r: &RecordDef, types: TypeScope<'_>, non_eq_types: &NonEqTypeSet,
     let TypeScope {
         imports, own_types, ..
     } = types;
-    let name = pascal_case(&r.name);
+    let name = rust_type_name(&r.name);
     let secret = r.fields.iter().any(|field| field.secret);
     let debug = if secret { "" } else { "Debug, " };
     emit_docs(&r.docs, "    ", out);
@@ -624,6 +624,9 @@ fn emit_record(r: &RecordDef, types: TypeScope<'_>, non_eq_types: &NonEqTypeSet,
         }
         if let Some(adapter) = serde_bytes_adapter(&f.ty) {
             let _ = writeln!(out, "        #[serde(with = \"{adapter}\")]");
+        }
+        if let Some(rename) = member_rename(&f.name) {
+            let _ = writeln!(out, "        {rename}");
         }
         emit_docs(&f.docs, "        ", out);
         let _ = writeln!(out, "        pub {field_name}: {ty},");
@@ -787,7 +790,7 @@ fn literal_expression(value: &Literal, ty: &TypeRef, types: TypeScope<'_>) -> St
             format!(
                 "{}::{}",
                 rust_type(ty, imports, own_types),
-                pascal_case(case)
+                rust_type_name(case)
             )
         }
         (Literal::List(items), TypeRef::List(inner)) => format!(
@@ -827,7 +830,7 @@ fn type_has_default(ty: &crate::ast::TypeRef) -> bool {
 /// Emit a `flags` type as a transparent `u64` bit set: flag `i` is bit `i`
 /// in declaration order, so the wire form is one integer.
 fn emit_flags(flags: &crate::ast::FlagsDef, out: &mut String) {
-    let name = pascal_case(&flags.name);
+    let name = rust_type_name(&flags.name);
     emit_docs(&flags.docs, "    ", out);
     out.push_str("    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, ::serde::Serialize, ::serde::Deserialize)]
 ");
@@ -896,7 +899,7 @@ fn emit_flags(flags: &crate::ast::FlagsDef, out: &mut String) {
 /// float; no `Ord`/`Hash` for `json`), converts to and from the inner type,
 /// and displays as it.
 fn emit_newtype(newtype: &crate::ast::NewtypeDef, types: TypeScope<'_>, out: &mut String) {
-    let name = pascal_case(&newtype.name);
+    let name = rust_type_name(&newtype.name);
     let inner = rust_type(&newtype.inner, types.imports, types.own_types);
     let TypeRef::Primitive(primitive) = newtype.inner else {
         // Validation admits primitives only.
@@ -1017,7 +1020,7 @@ fn emit_variant(
     let TypeScope {
         imports, own_types, ..
     } = types;
-    let name = pascal_case(&v.name);
+    let name = rust_type_name(&v.name);
     let secret = v
         .cases
         .iter()
@@ -1066,7 +1069,7 @@ fn emit_variant(
     }
 
     if let Some(default_case) = v.cases.iter().find(|c| c.is_default) {
-        let case_name = pascal_case(&default_case.name);
+        let case_name = rust_type_name(&default_case.name);
         let _ = writeln!(
             out,
             "    impl Default for {name} {{\n        fn default() -> Self {{ Self::{case_name} }}\n    }}\n",
@@ -1081,8 +1084,11 @@ fn emit_variant_case(
     own_types: &OwnTypeMap,
     out: &mut String,
 ) {
-    let case_name = pascal_case(&case.name);
+    let case_name = rust_type_name(&case.name);
     emit_docs(&case.docs, "        ", out);
+    if let Some(rename) = case_rename(&case.name) {
+        let _ = writeln!(out, "        {rename}");
+    }
     if let Some(value) = &case.value {
         // A newtype variant: serde writes the value where a struct case
         // writes its fields, in every tagging.
@@ -1109,6 +1115,9 @@ fn emit_variant_case(
             if let Some(adapter) = serde_bytes_adapter(&f.ty) {
                 let _ = writeln!(out, "            #[serde(with = \"{adapter}\")]");
             }
+            if let Some(rename) = member_rename(&f.name) {
+                let _ = writeln!(out, "            {rename}");
+            }
             let _ = writeln!(out, "            {field_name}: {ty},");
         }
         out.push_str("        },\n");
@@ -1116,18 +1125,21 @@ fn emit_variant_case(
 }
 
 fn emit_enum(e: &EnumDef, out: &mut String) {
-    let name = pascal_case(&e.name);
+    let name = rust_type_name(&e.name);
     emit_docs(&e.docs, "    ", out);
     out.push_str("    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ::serde::Serialize, ::serde::Deserialize)]\n");
     out.push_str("    #[serde(rename_all = \"snake_case\")]\n");
     let _ = writeln!(out, "    pub enum {name} {{");
     for c in &e.cases {
-        let _ = writeln!(out, "        {},", pascal_case(&c.name));
+        if let Some(rename) = case_rename(&c.name) {
+            let _ = writeln!(out, "        {rename}");
+        }
+        let _ = writeln!(out, "        {},", rust_type_name(&c.name));
     }
     out.push_str("    }\n\n");
 
     if let Some(default_case) = e.cases.iter().find(|c| c.is_default) {
-        let case_name = pascal_case(&default_case.name);
+        let case_name = rust_type_name(&default_case.name);
         let _ = writeln!(
             out,
             "    impl Default for {name} {{\n        fn default() -> Self {{ Self::{case_name} }}\n    }}\n",
@@ -1420,7 +1432,7 @@ fn emit_provider_adapter(
         let (InterfaceItem::Query(op) | InterfaceItem::Command(op)) = item else {
             continue;
         };
-        let name = snake_case(&op.name);
+        let name = rust_member(&op.name);
         let request_ty = transport_request_type(op);
         let request_ty = if op.params.is_empty() {
             request_ty
@@ -1654,6 +1666,7 @@ fn emit_transport_client(
 
 fn emit_dispatch_client_function(iface: &Interface, op: &Operation, out: &mut String) {
     let name = snake_case(&op.name);
+    let method = rust_member(&op.name);
     let endpoint = format!("{}Endpoint", pascal_case(&op.name));
     let request = transport_request_type(op);
     let service = format!("{}Service", pascal_case(&iface.name));
@@ -1676,16 +1689,18 @@ fn emit_dispatch_client_function(iface: &Interface, op: &Operation, out: &mut St
     );
     let _ = writeln!(
         out,
-        "            ::bmux_plugin_sdk::typed_dispatch::dispatch_service::<{endpoint}, dyn super::{service} + Send + Sync, _, _>(target, request, {stream}, |provider, request, stream| async move {{"
+        "            ::bmux_plugin_sdk::typed_dispatch::dispatch_service::<{endpoint}, dyn super::{service} + Send + Sync, _, _>(target, request, {stream}, |provider, {}, stream| async move {{",
+        if op.params.is_empty() {
+            "_request"
+        } else {
+            "request"
+        }
     );
     let mut args = op
         .params
         .iter()
         .map(|field| format!("request.{}", rust_member(&field.name)))
         .collect::<Vec<_>>();
-    if op.params.is_empty() {
-        out.push_str("                let _ = request;\n");
-    }
     if op.emits.is_some() {
         out.push_str("                let stream = stream.ok_or_else(|| ::bmux_plugin_sdk::PluginError::ServiceProtocol { details: \"streaming operation requires an event sink\".to_string() })?;\n");
         args.push("stream.typed_sink()".to_string());
@@ -1693,11 +1708,19 @@ fn emit_dispatch_client_function(iface: &Interface, op: &Operation, out: &mut St
     } else {
         out.push_str("                let _ = stream;\n");
     }
-    let _ = writeln!(
-        out,
-        "                Ok(provider.{name}({}).await)",
-        args.join(", ")
-    );
+    if matches!(op.returns, TypeRef::Unit) {
+        let _ = writeln!(
+            out,
+            "                provider.{method}({}).await;\n                Ok(())",
+            args.join(", ")
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "                Ok(provider.{method}({}).await)",
+            args.join(", ")
+        );
+    }
     out.push_str("            }).await\n        }\n\n");
 }
 
@@ -1749,6 +1772,9 @@ fn emit_transport_endpoint(
             }
             if let Some(adapter) = serde_bytes_adapter(&param.ty) {
                 let _ = writeln!(out, "            #[serde(with = \"{adapter}\")]");
+            }
+            if let Some(rename) = member_rename(&param.name) {
+                let _ = writeln!(out, "            {rename}");
             }
             let _ = writeln!(out, "            pub {field_name}: {ty},");
         }
@@ -1815,7 +1841,7 @@ fn emit_transport_client_function(
     own_types: &OwnTypeMap,
     out: &mut String,
 ) {
-    let name = snake_case(&op.name);
+    let name = rust_member(&op.name);
     let endpoint_name = format!("{}Endpoint", pascal_case(&op.name));
     let params = op
         .params
@@ -1837,7 +1863,7 @@ fn emit_transport_client_function(
             "        /// Invoke `{}` as a request-scoped streaming operation.",
             op.name
         );
-        out.push_str("        ///\n        /// The provider may emit zero or more typed event frames before the final response; cancellation and bounded backpressure are carried by the invocation transport.\n\n");
+        out.push_str("        ///\n        /// The provider may emit zero or more typed event frames before the final response; cancellation and bounded backpressure are carried by the invocation transport.\n        ///\n");
     }
     let request_expr = if op.params.is_empty() {
         "()".to_string()
@@ -1893,7 +1919,7 @@ fn emit_scoped_client_function(
     own_types: &OwnTypeMap,
     out: &mut String,
 ) {
-    let name = snake_case(&op.name);
+    let name = rust_member(&op.name);
     let endpoint_name = format!("{}Endpoint", pascal_case(&op.name));
     let params = op.params.iter().fold(String::new(), |mut params, f| {
         let _ = write!(
@@ -1945,7 +1971,7 @@ fn emit_client_forwarder(
     own_types: &OwnTypeMap,
     out: &mut String,
 ) {
-    let name = snake_case(&op.name);
+    let name = rust_member(&op.name);
     let params = op
         .params
         .iter()
@@ -2001,7 +2027,7 @@ fn emit_operation_signature(
     own_types: &OwnTypeMap,
     out: &mut String,
 ) {
-    let name = snake_case(&op.name);
+    let name = rust_member(&op.name);
     let params = op
         .params
         .iter()
@@ -2050,7 +2076,7 @@ fn rust_type(ty: &TypeRef, imports: &ImportMap, own_types: &OwnTypeMap) -> Strin
             Primitive::Char => "char".to_string(),
             Primitive::Json => "::bmux_plugin_sdk::JsonValue".to_string(),
         },
-        TypeRef::Named(name) => pascal_case(name),
+        TypeRef::Named(name) => rust_type_name(name),
         TypeRef::Qualified { alias, name } => resolve_qualified(alias, name, imports, own_types),
         TypeRef::Option(inner) => format!("Option<{}>", rust_type(inner, imports, own_types)),
         TypeRef::List(inner) => format!("Vec<{}>", rust_type(inner, imports, own_types)),
@@ -2105,7 +2131,7 @@ fn unsupported_type(ty: &TypeRef) -> String {
 // Transport functions are nested one module below their interface types.
 fn client_rust_type(ty: &TypeRef, imports: &ImportMap, own_types: &OwnTypeMap) -> String {
     match ty {
-        TypeRef::Named(name) => format!("super::{}", pascal_case(name)),
+        TypeRef::Named(name) => format!("super::{}", rust_type_name(name)),
         TypeRef::Qualified { .. } => {
             let path = rust_type(ty, imports, own_types);
             path.strip_prefix("super::").map_or_else(
@@ -2170,12 +2196,12 @@ fn resolve_qualified(
             .get(alias)
             .is_some_and(|types| types.contains(name))
         {
-            return format!("super::{}::{}", snake_case(alias), pascal_case(name));
+            return format!("super::{}::{}", rust_member(alias), rust_type_name(name));
         }
         return format!(
             "::bmux_plugin_schema_unresolved::{}::{}",
             snake_case(alias),
-            pascal_case(name)
+            rust_type_name(name)
         );
     };
     // Locate the interface in the imported schema that defines `name`.
@@ -2188,8 +2214,8 @@ fn resolve_qualified(
                 return format!(
                     "{}::{}::{}",
                     info.crate_path.trim_end_matches("::"),
-                    snake_case(&iface.name),
-                    pascal_case(name)
+                    rust_member(&iface.name),
+                    rust_type_name(name)
                 );
             }
         }
@@ -2199,7 +2225,7 @@ fn resolve_qualified(
     format!(
         "{}::unresolved::{}",
         info.crate_path.trim_end_matches("::"),
-        pascal_case(name)
+        rust_type_name(name)
     )
 }
 
@@ -2209,13 +2235,17 @@ pub(crate) fn snake_case(s: &str) -> String {
     s.replace(['-', '.'], "_")
 }
 
-/// The Rust identifier of a field or parameter: its `snake_case` name,
-/// raw (`r#type`) when that is a Rust keyword. Serde writes raw identifiers
-/// without the `r#`, so the wire name stays the BPDL name.
-pub(crate) fn rust_member(name: &str) -> String {
-    let member = snake_case(name);
-    if matches!(
-        member.as_str(),
+/// Keywords a raw identifier cannot spell (`r#self` is invalid); generated
+/// identifiers append `_` to them instead.
+fn is_unraw_keyword(identifier: &str) -> bool {
+    matches!(identifier, "self" | "super" | "crate" | "Self")
+}
+
+/// Whether `identifier` is a Rust keyword (strict, reserved or edition 2024
+/// `gen`) other than those [`is_unraw_keyword`] covers.
+fn is_raw_keyword(identifier: &str) -> bool {
+    matches!(
+        identifier,
         "as" | "async"
             | "await"
             | "abstract"
@@ -2263,11 +2293,51 @@ pub(crate) fn rust_member(name: &str) -> String {
             | "where"
             | "while"
             | "yield"
-    ) {
+    )
+}
+
+/// The Rust identifier of a BPDL name in value position (a field, parameter,
+/// operation method or interface module): its `snake_case` spelling, raw
+/// (`r#type`) when that is a Rust keyword, or suffixed with `_` (`self_`)
+/// when it is a keyword no raw identifier can spell. Serde writes raw
+/// identifiers without the `r#`, so a raw field's wire name stays the BPDL
+/// name; a suffixed field carries [`member_rename`].
+pub(crate) fn rust_member(name: &str) -> String {
+    let member = snake_case(name);
+    if is_unraw_keyword(&member) {
+        format!("{member}_")
+    } else if is_raw_keyword(&member) {
         format!("r#{member}")
     } else {
         member
     }
+}
+
+/// The serde attribute that keeps a field's wire name its BPDL name when its
+/// Rust identifier is suffixed (see [`rust_member`]); none otherwise.
+pub(crate) fn member_rename(name: &str) -> Option<String> {
+    let member = snake_case(name);
+    is_unraw_keyword(&member).then(|| format!("#[serde(rename = {member:?})]"))
+}
+
+/// The Rust identifier of a BPDL name in type position (a type or a variant
+/// or enum case): its `PascalCase` spelling, suffixed with `_` when that is
+/// `Self`, the one keyword `PascalCase` can produce.
+pub(crate) fn rust_type_name(name: &str) -> String {
+    let pascal = pascal_case(name);
+    if is_unraw_keyword(&pascal) {
+        format!("{pascal}_")
+    } else {
+        pascal
+    }
+}
+
+/// The serde attribute that keeps a variant or enum case's wire name (serde's
+/// `snake_case` of its `PascalCase` spelling) when its Rust identifier is
+/// suffixed (see [`rust_type_name`]); none otherwise.
+pub(crate) fn case_rename(name: &str) -> Option<String> {
+    let pascal = pascal_case(name);
+    is_unraw_keyword(&pascal).then(|| format!("#[serde(rename = {:?})]", pascal.to_lowercase()))
 }
 
 fn operation_const_name(s: &str) -> String {
@@ -2629,6 +2699,57 @@ mod tests {
         assert!(rust.contains("Running,"));
         assert!(rust.contains("Exited {"));
         assert!(rust.contains("code: i32"));
+    }
+
+    #[test]
+    fn keyword_names_emit_valid_identifiers_with_bpdl_wire_names() {
+        let src = "plugin p version 1;\n\
+                   capability WRITE = p.write;\n\
+                   @capability(WRITE)\n\
+                   interface i {\n\
+                     variant step { continue { self: u32, type: string }, self(u32), break }\n\
+                     record self { super: step }\n\
+                     command continue(crate: u32) -> self;\n\
+                   }";
+        let schema = compile(src).expect("valid");
+        let rust = emit(&schema);
+        // An operation: a raw method name, the wire name unchanged.
+        assert!(
+            rust.contains("fn r#continue<'a>(&'a self, crate_: u32)"),
+            "{rust}"
+        );
+        assert!(
+            rust.contains("self.inner.r#continue(request.crate_)"),
+            "{rust}"
+        );
+        assert!(rust.contains("pub async fn continue_dispatch("), "{rust}");
+        assert!(rust.contains("\"continue\" => {"), "{rust}");
+        assert!(
+            rust.contains("OperationId::from_static(\"continue\")"),
+            "{rust}"
+        );
+        // A field: raw where Rust allows it, suffixed and renamed where not.
+        assert!(rust.contains("r#type: String,"), "{rust}");
+        assert!(
+            rust.contains("#[serde(rename = \"self\")]\n            self_: u32,"),
+            "{rust}"
+        );
+        assert!(
+            rust.contains("#[serde(rename = \"super\")]\n        pub super_: Step,"),
+            "{rust}"
+        );
+        assert!(
+            rust.contains("#[serde(rename = \"crate\")]\n            pub crate_: u32,"),
+            "{rust}"
+        );
+        // A variant case and a type: `Self` is suffixed and renamed.
+        assert!(rust.contains("        Continue {"), "{rust}");
+        assert!(
+            rust.contains("#[serde(rename = \"self\")]\n        Self_(u32),"),
+            "{rust}"
+        );
+        assert!(rust.contains("pub struct Self_ {"), "{rust}");
+        assert!(rust.contains("type Response = super::Self_;"), "{rust}");
     }
 
     #[test]

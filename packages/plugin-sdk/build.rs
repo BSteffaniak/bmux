@@ -10,6 +10,9 @@ fn main() {
         "identity_full.rs",
         bmux_plugin_schema::codegen_rust::emit,
     );
+    // Keyword names and a streaming-only interface, for
+    // `tests/generated_code_warnings.rs`.
+    generate("tests/fixtures/keywords.bpdl", "keywords.rs");
     generate_with(
         "tests/fixtures/identity.bpdl",
         "identity_types.rs",

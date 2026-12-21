@@ -109,8 +109,7 @@ pub mod i {
             :: bmux_plugin_sdk :: invoke_typed_service ::< C , GetEndpoint > (client , & request) . await
         }
         # [doc = " Dispatch an admitted operation through native typed or checked portable transport."] # [doc = ""] # [doc = " The caller must apply the same authorization, provenance and deadlines on either target."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns contract mismatch, unavailable provider, stream negotiation, cancellation, event delivery or codec failures."] pub async fn get_dispatch (target : :: bmux_plugin_sdk :: typed_dispatch :: ServiceDispatchTarget < '_ >, request : ()) -> :: bmux_plugin_sdk :: Result << GetEndpoint as :: bmux_plugin_sdk :: TypedServiceEndpoint >:: Response > {
-            :: bmux_plugin_sdk :: typed_dispatch :: dispatch_service ::< GetEndpoint , dyn super :: IService + Send + Sync , _ , _ > (target , request , None , | provider , request , stream | async move {
-                let _ = request ;
+            :: bmux_plugin_sdk :: typed_dispatch :: dispatch_service ::< GetEndpoint , dyn super :: IService + Send + Sync , _ , _ > (target , request , None , | provider , _request , stream | async move {
                 let _ = stream ;
                 Ok (provider . get () . await)
             }

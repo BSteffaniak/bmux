@@ -139,7 +139,7 @@ pub mod stream {
         impl :: bmux_plugin_sdk :: StreamingTypedServiceEndpoint for RunEndpoint {
             type Event = u32 ;
         }
-        # [doc = " Invoke `run` as a request-scoped streaming operation."] # [doc = ""] # [doc = " The provider may emit zero or more typed event frames before the final response; cancellation and bounded backpressure are carried by the invocation transport."] # [doc = " Invoke `run` through a typed dispatch client."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns encoding, transport, compatibility, or response-decoding failures."] pub async fn run < C : :: bmux_plugin_sdk :: TypedDispatchClient > (client : & mut C , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: TypedServiceClientResult < u32 > {
+        # [doc = " Invoke `run` as a request-scoped streaming operation."] # [doc = ""] # [doc = " The provider may emit zero or more typed event frames before the final response; cancellation and bounded backpressure are carried by the invocation transport."] # [doc = ""] # [doc = " Invoke `run` through a typed dispatch client."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns encoding, transport, compatibility, or response-decoding failures."] pub async fn run < C : :: bmux_plugin_sdk :: TypedDispatchClient > (client : & mut C , value : u32 , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: TypedServiceClientResult < u32 > {
             let request = RunRequest {
                 value
             }
@@ -172,18 +172,18 @@ pub mod stream {
         impl :: bmux_plugin_sdk :: StreamingTypedServiceEndpoint for EmptyEndpoint {
             type Event = u32 ;
         }
-        # [doc = " Invoke `empty` as a request-scoped streaming operation."] # [doc = ""] # [doc = " The provider may emit zero or more typed event frames before the final response; cancellation and bounded backpressure are carried by the invocation transport."] # [doc = " Invoke `empty` through a typed dispatch client."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns encoding, transport, compatibility, or response-decoding failures."] pub async fn empty < C : :: bmux_plugin_sdk :: TypedDispatchClient > (client : & mut C , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: TypedServiceClientResult < () > {
+        # [doc = " Invoke `empty` as a request-scoped streaming operation."] # [doc = ""] # [doc = " The provider may emit zero or more typed event frames before the final response; cancellation and bounded backpressure are carried by the invocation transport."] # [doc = ""] # [doc = " Invoke `empty` through a typed dispatch client."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns encoding, transport, compatibility, or response-decoding failures."] pub async fn empty < C : :: bmux_plugin_sdk :: TypedDispatchClient > (client : & mut C , events : :: bmux_plugin_sdk :: typed_dispatch :: TypedServiceEventSink < u32 >, cancellation : :: bmux_plugin_sdk :: ServiceCancellation) -> :: bmux_plugin_sdk :: TypedServiceClientResult < () > {
             let request = () ;
             :: bmux_plugin_sdk :: invoke_typed_streaming_service ::< C , EmptyEndpoint > (client , & request , events , cancellation) . await
         }
         # [doc = " Dispatch an admitted operation through native typed or checked portable transport."] # [doc = ""] # [doc = " The caller must apply the same authorization, provenance and deadlines on either target."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns contract mismatch, unavailable provider, stream negotiation, cancellation, event delivery or codec failures."] pub async fn empty_dispatch (target : :: bmux_plugin_sdk :: typed_dispatch :: ServiceDispatchTarget < '_ >, request : () , stream : :: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext) -> :: bmux_plugin_sdk :: Result << EmptyEndpoint as :: bmux_plugin_sdk :: TypedServiceEndpoint >:: Response > {
-            :: bmux_plugin_sdk :: typed_dispatch :: dispatch_service ::< EmptyEndpoint , dyn super :: StreamService + Send + Sync , _ , _ > (target , request , Some (stream) , | provider , request , stream | async move {
-                let _ = request ;
+            :: bmux_plugin_sdk :: typed_dispatch :: dispatch_service ::< EmptyEndpoint , dyn super :: StreamService + Send + Sync , _ , _ > (target , request , Some (stream) , | provider , _request , stream | async move {
                 let stream = stream . ok_or_else (|| :: bmux_plugin_sdk :: PluginError :: ServiceProtocol {
                     details : "streaming operation requires an event sink" . to_string ()
                 }
                 ) ?;
-                Ok (provider . empty (stream . typed_sink () , stream . cancellation . clone ()) . await)
+                provider . empty (stream . typed_sink () , stream . cancellation . clone ()) . await ;
+                Ok (())
             }
             ) . await
         }
@@ -264,13 +264,9 @@ pub mod stream {
                 return Ok (:: bmux_plugin_sdk :: ServiceResponse :: error ("unsupported_service_interface" , format ! ("interface '{}' is not '{}'" , context . request . service . interface_id , INTERFACE_ID . as_str ()))) ;
             }
             let checked = :: bmux_plugin_sdk :: service_contract :: is_checked (& context . request . payload) ;
-            let body = if checked {
-                :: bmux_plugin_sdk :: service_contract :: decode_for (INTERFACE_ID . as_str () , SERVICE_CONTRACT , & context . request . payload) . map_err (| error | :: bmux_plugin_sdk :: author :: Error :: failed (error . to_string ())) ?. to_vec ()
+            if checked {
+                :: bmux_plugin_sdk :: service_contract :: decode_for (INTERFACE_ID . as_str () , SERVICE_CONTRACT , & context . request . payload) . map_err (| error | :: bmux_plugin_sdk :: author :: Error :: failed (error . to_string ())) ?;
             }
-            else {
-                context . request . payload . clone ()
-            }
-            ;
             let _ = & provider ;
             let _ = & call ;
             let mut response = match context . request . operation . as_str () {
@@ -426,7 +422,7 @@ pub mod stream {
                             let cancellation = stream . cancellation . clone () ;
                             let request : () = :: bmux_plugin_sdk :: decode_service_message (payload) ?;
                             let _ = & request ;
-                            let response = self . provider . empty (& call , events , cancellation) . await . map_err (failed) ?;
+                            self . provider . empty (& call , events , cancellation) . await . map_err (failed) ?;
                             completion . finish () ?;
                             if stream . cancellation . is_cancelled () {
                                 return Err (:: bmux_plugin_sdk :: PluginError :: ServiceProtocol {
@@ -434,7 +430,7 @@ pub mod stream {
                                 }
                                 ) ;
                             }
-                            Ok (:: bmux_plugin_sdk :: service_contract :: encode_response (&:: bmux_plugin_sdk :: encode_service_message (& response) ?))
+                            Ok (:: bmux_plugin_sdk :: service_contract :: encode_response (&:: bmux_plugin_sdk :: encode_service_message (& ()) ?))
                         }
                         _ => {
                             let _ = (& call , failed , stream) ;

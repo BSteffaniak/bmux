@@ -29,7 +29,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use super::{ImportMap, OMIT_ABSENT, OwnTypeMap, pascal_case, resolve_qualified, snake_case};
+use super::{
+    ImportMap, OMIT_ABSENT, OwnTypeMap, case_rename, member_rename, pascal_case, resolve_qualified,
+    rust_member, rust_type_name, snake_case,
+};
 use crate::ast::Primitive;
 use crate::ir::{
     Delivery, ExtensionPoint, Field, Function, Interface, Item, Package, RefScope, Type,
@@ -107,10 +110,10 @@ impl<'a> Author<'a> {
             Type::Ref(reference) => match &reference.scope {
                 RefScope::Local => scope.interface.map_or_else(
                     || compile_error("a package-level declaration cannot name an interface-local type without its interface"),
-                    |module| format!("{root}{module}::{}", pascal_case(&reference.name)),
+                    |module| format!("{root}{module}::{}", rust_type_name(&reference.name)),
                 ),
                 RefScope::Interface(other) => {
-                    format!("{root}{}::{}", snake_case(other), pascal_case(&reference.name))
+                    format!("{root}{}::{}", rust_member(other), rust_type_name(&reference.name))
                 }
                 RefScope::Import(alias) => {
                     let path = resolve_qualified(alias, &reference.name, self.imports, self.own_types);
@@ -162,7 +165,7 @@ impl<'a> Author<'a> {
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Type(def) => Some(pascal_case(&def.name)),
+                Item::Type(def) => Some(rust_type_name(&def.name)),
                 Item::Function(_) | Item::Events(_) => None,
             })
             .filter(|name| !reserved.contains(&name.as_str()))
@@ -253,7 +256,7 @@ impl<'a> Author<'a> {
             let _ = writeln!(
                 out,
                 "            fn {}(&self, cx: &{SDK}::author::Call{}) -> impl ::std::future::Future<Output = {SDK}::author::Result<{}>> + Send where Self: Sized;",
-                snake_case(&function.name),
+                rust_member(&function.name),
                 self.params(function, scope),
                 self.ty(&function.result, scope)
             );
@@ -277,7 +280,7 @@ impl<'a> Author<'a> {
             let _ = writeln!(
                 out,
                 "            fn {}<'a>(&'a self, cx: &'a {SDK}::author::Call{}) -> {SDK}::author::BoxFuture<'a, {SDK}::author::Result<{}>>;",
-                snake_case(&function.name),
+                rust_member(&function.name),
                 self.params(function, scope),
                 self.ty(&function.result, scope)
             );
@@ -285,7 +288,7 @@ impl<'a> Author<'a> {
         out.push_str("        }\n\n");
         let _ = writeln!(out, "        impl<P: {trait_name}> Erased for P {{");
         for function in functions {
-            let name = snake_case(&function.name);
+            let name = rust_member(&function.name);
             let _ = writeln!(
                 out,
                 "            fn {name}<'a>(&'a self, cx: &'a {SDK}::author::Call{}) -> {SDK}::author::BoxFuture<'a, {SDK}::author::Result<{}>> {{ Box::pin(<P as {trait_name}>::{name}(self, cx{})) }}",
@@ -305,7 +308,7 @@ impl<'a> Author<'a> {
         );
         let _ = writeln!(out, "        impl<P: {trait_name}> Erased for Bound<P> {{");
         for function in functions {
-            let name = snake_case(&function.name);
+            let name = rust_member(&function.name);
             let _ = writeln!(
                 out,
                 "            fn {name}<'a>(&'a self, _cx: &'a {SDK}::author::Call{}) -> {SDK}::author::BoxFuture<'a, {SDK}::author::Result<{}>> {{ Box::pin(<P as {trait_name}>::{name}(&self.provider, &self.base{})) }}",
@@ -339,7 +342,7 @@ impl<'a> Author<'a> {
             "        impl<T: {SDK}::TypedDispatchClient + Clone + Sync> Client<T> {{"
         );
         for function in functions {
-            let name = snake_case(&function.name);
+            let name = rust_member(&function.name);
             docs(&function.docs, "            ", out);
             out.push_str("            /// # Errors\n            /// Returns the provider's failure or a transport failure.\n");
             out.push_str(&wide(function, 1, "            "));
@@ -388,7 +391,7 @@ impl<'a> Author<'a> {
             "        impl<T: {SDK}::TypedDispatchClient + Clone + Sync> Client<T> {{"
         );
         for function in functions {
-            let name = snake_case(&function.name);
+            let name = rust_member(&function.name);
             docs(&function.docs, "            ", out);
             out.push_str("            /// # Errors\n            /// Returns the provider's failure or a transport failure.\n");
             out.push_str(&wide(function, 1, "            "));
@@ -415,8 +418,24 @@ impl<'a> Author<'a> {
         );
         let _ = writeln!(
             out,
-            "            if context.request.service.interface_id != INTERFACE_ID.as_str() {{\n                return Ok({SDK}::ServiceResponse::error(\"unsupported_service_interface\", format!(\"interface '{{}}' is not '{{}}'\", context.request.service.interface_id, INTERFACE_ID.as_str())));\n            }}\n            let checked = {SDK}::service_contract::is_checked(&context.request.payload);\n            let body = if checked {{\n                {SDK}::service_contract::decode_for(INTERFACE_ID.as_str(), SERVICE_CONTRACT, &context.request.payload).map_err(|error| {SDK}::author::Error::failed(error.to_string()))?.to_vec()\n            }} else {{\n                context.request.payload.clone()\n            }};\n            let _ = &provider;\n            let _ = &call;\n            let mut response = match context.request.operation.as_str() {{"
+            "            if context.request.service.interface_id != INTERFACE_ID.as_str() {{\n                return Ok({SDK}::ServiceResponse::error(\"unsupported_service_interface\", format!(\"interface '{{}}' is not '{{}}'\", context.request.service.interface_id, INTERFACE_ID.as_str())));\n            }}\n            let checked = {SDK}::service_contract::is_checked(&context.request.payload);"
         );
+        // Only unary operations read the request body here; an interface
+        // whose every operation streams answers each with
+        // `streaming_required`, so it checks a checked frame without binding
+        // a body nothing reads.
+        if functions.iter().any(|function| function.emits.is_none()) {
+            let _ = writeln!(
+                out,
+                "            let body = if checked {{\n                {SDK}::service_contract::decode_for(INTERFACE_ID.as_str(), SERVICE_CONTRACT, &context.request.payload).map_err(|error| {SDK}::author::Error::failed(error.to_string()))?.to_vec()\n            }} else {{\n                context.request.payload.clone()\n            }};"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "            if checked {{\n                {SDK}::service_contract::decode_for(INTERFACE_ID.as_str(), SERVICE_CONTRACT, &context.request.payload).map_err(|error| {SDK}::author::Error::failed(error.to_string()))?;\n            }}"
+            );
+        }
+        out.push_str("            let _ = &provider;\n            let _ = &call;\n            let mut response = match context.request.operation.as_str() {\n");
         for function in functions {
             let _ = writeln!(out, "                {:?} => {{", function.name);
             if function.emits.is_some() {
@@ -430,7 +449,7 @@ impl<'a> Author<'a> {
                 let _ = writeln!(
                     out,
                     "                    match {SDK}::decode_service_message::<{request}>(&body) {{\n                        Err(error) => {SDK}::ServiceResponse::error(\"invalid_request\", error.to_string()),\n                        Ok(request) => {{\n                            let _ = &request;\n                            match provider.{}(&call{}).await {{\n                                Ok(value) => {SDK}::ServiceResponse::ok({SDK}::encode_service_message(&value).map_err(|error| {SDK}::author::Error::failed(error.to_string()))?),\n                                Err(error) => {SDK}::author::error_response(&error),\n                            }}\n                        }}\n                    }}",
-                    snake_case(&function.name),
+                    rust_member(&function.name),
                     Self::args(function, "request.")
                 );
             }
@@ -461,7 +480,7 @@ impl<'a> Author<'a> {
                 out,
                 "                {:?} => {{\n                    let (stream, completion) = stream.scoped();\n                    if stream.cancellation.is_cancelled() {{\n                        {SDK}::ServiceResponse::error(\"cancelled\", \"service stream cancelled\")\n                    }} else {{\n                        match {SDK}::decode_service_message::<{request}>(&body) {{\n                            Err(error) => {SDK}::ServiceResponse::error(\"invalid_request\", error.to_string()),\n                            Ok(request) => {{\n                                let _ = &request;\n                                let events = stream.typed_sink();\n                                let cancellation = stream.cancellation.clone();\n                                let result = provider.{}(&call{}).await;\n                                completion.finish().map_err(|error| {SDK}::author::Error::failed(error.to_string()))?;\n                                match result {{\n                                    Ok(value) => {SDK}::ServiceResponse::ok({SDK}::encode_service_message(&value).map_err(|error| {SDK}::author::Error::failed(error.to_string()))?),\n                                    Err(error) => {SDK}::author::error_response(&error),\n                                }}\n                            }}\n                        }}\n                    }}\n                }}",
                 function.name,
-                snake_case(&function.name),
+                rust_member(&function.name),
                 Self::args(function, "request.")
             );
         }
@@ -534,43 +553,7 @@ impl<'a> Author<'a> {
             out.push_str("                    match operation {\n");
         }
         for function in functions {
-            if single {
-                let _ = writeln!(
-                    out,
-                    "                        if operation == {:?} {{",
-                    function.name
-                );
-            } else {
-                let _ = writeln!(out, "                        {:?} => {{", function.name);
-            }
-            if function.emits.is_some() {
-                let _ = writeln!(
-                    out,
-                    "                            let stream = stream.ok_or_else(|| {SDK}::PluginError::ServiceProtocol {{ details: \"streaming operation requires an event sink\".to_string() }})?;\n                            let (stream, completion) = stream.scoped();\n                            if stream.cancellation.is_cancelled() {{ return Err({SDK}::PluginError::ServiceProtocol {{ details: \"service stream cancelled\".to_string() }}); }}\n                            let events = stream.typed_sink();\n                            let cancellation = stream.cancellation.clone();"
-                );
-            } else {
-                let _ = writeln!(
-                    out,
-                    "                            if stream.is_some() {{ return Err({SDK}::PluginError::ServiceProtocol {{ details: \"unary operation does not accept streaming\".to_string() }}); }}"
-                );
-            }
-            let request = request_type(function);
-            let _ = writeln!(
-                out,
-                "                            let request: {request} = {SDK}::decode_service_message(payload)?;\n                            let _ = &request;\n                            let response = self.provider.{}(&call{}).await.map_err(failed)?;",
-                snake_case(&function.name),
-                Self::args(function, "request.")
-            );
-            if function.emits.is_some() {
-                let _ = writeln!(
-                    out,
-                    "                            completion.finish()?;\n                            if stream.cancellation.is_cancelled() {{ return Err({SDK}::PluginError::ServiceProtocol {{ details: \"service stream cancelled\".to_string() }}); }}"
-                );
-            }
-            let _ = writeln!(
-                out,
-                "                            Ok({SDK}::service_contract::encode_response(&{SDK}::encode_service_message(&response)?))\n                        }}"
-            );
+            Self::portable_arm(function, single, out);
         }
         let (fallback, close) = if single {
             ("else", "")
@@ -582,6 +565,53 @@ impl<'a> Author<'a> {
             "                        {fallback} {{ let _ = (&call, failed, stream); Err({SDK}::PluginError::ServiceProtocol {{ details: format!(\"unknown service operation: {{operation}}\") }}) }}\n{close}                }})\n            }}\n        }}\n"
         );
         Self::register(trait_name, scoped, out);
+    }
+
+    /// One operation's arm of the portable adapter's `dispatch_checked`.
+    fn portable_arm(function: &Function, single: bool, out: &mut String) {
+        if single {
+            let _ = writeln!(
+                out,
+                "                        if operation == {:?} {{",
+                function.name
+            );
+        } else {
+            let _ = writeln!(out, "                        {:?} => {{", function.name);
+        }
+        if function.emits.is_some() {
+            let _ = writeln!(
+                out,
+                "                            let stream = stream.ok_or_else(|| {SDK}::PluginError::ServiceProtocol {{ details: \"streaming operation requires an event sink\".to_string() }})?;\n                            let (stream, completion) = stream.scoped();\n                            if stream.cancellation.is_cancelled() {{ return Err({SDK}::PluginError::ServiceProtocol {{ details: \"service stream cancelled\".to_string() }}); }}\n                            let events = stream.typed_sink();\n                            let cancellation = stream.cancellation.clone();"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "                            if stream.is_some() {{ return Err({SDK}::PluginError::ServiceProtocol {{ details: \"unary operation does not accept streaming\".to_string() }}); }}"
+            );
+        }
+        let request = request_type(function);
+        // A unit result is encoded as `()`, not bound.
+        let (binding, response) = if matches!(function.result, Type::Unit) {
+            ("", "()")
+        } else {
+            ("let response = ", "response")
+        };
+        let _ = writeln!(
+            out,
+            "                            let request: {request} = {SDK}::decode_service_message(payload)?;\n                            let _ = &request;\n                            {binding}self.provider.{}(&call{}).await.map_err(failed)?;",
+            rust_member(&function.name),
+            Self::args(function, "request.")
+        );
+        if function.emits.is_some() {
+            let _ = writeln!(
+                out,
+                "                            completion.finish()?;\n                            if stream.cancellation.is_cancelled() {{ return Err({SDK}::PluginError::ServiceProtocol {{ details: \"service stream cancelled\".to_string() }}); }}"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "                            Ok({SDK}::service_contract::encode_response(&{SDK}::encode_service_message(&{response})?))\n                        }}"
+        );
     }
 
     /// `register`: the direct handle and the portable adapter, under the
@@ -746,6 +776,33 @@ impl<'a> Author<'a> {
         out.push_str("}\n\n");
     }
 
+    /// One serde field of an extension point's data or of a request case,
+    /// with its attributes.
+    fn point_field(
+        &self,
+        field: &Field,
+        indent: &str,
+        visibility: &str,
+        scope: Scope<'_>,
+        out: &mut String,
+    ) {
+        if field.omits_absent() {
+            let _ = writeln!(out, "{indent}{OMIT_ABSENT}");
+        }
+        if let Some(adapter) = bytes_adapter(&field.ty) {
+            let _ = writeln!(out, "{indent}#[serde(with = \"{adapter}\")]");
+        }
+        if let Some(rename) = member_rename(&field.name) {
+            let _ = writeln!(out, "{indent}{rename}");
+        }
+        let _ = writeln!(
+            out,
+            "{indent}{visibility}{}: {},",
+            field_name(field),
+            self.ty(&field.ty, scope)
+        );
+    }
+
     fn extension_point(&self, point: &ExtensionPoint, out: &mut String) {
         let scope = Scope {
             to_root: 2,
@@ -764,18 +821,7 @@ impl<'a> Author<'a> {
         out.push_str("        #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]\n        pub struct Data {\n");
         for field in &point.data {
             docs(&field.docs, "            ", out);
-            if field.omits_absent() {
-                let _ = writeln!(out, "            {OMIT_ABSENT}");
-            }
-            if let Some(adapter) = bytes_adapter(&field.ty) {
-                let _ = writeln!(out, "            #[serde(with = \"{adapter}\")]");
-            }
-            let _ = writeln!(
-                out,
-                "            pub {}: {},",
-                field_name(field),
-                self.ty(&field.ty, scope)
-            );
+            self.point_field(field, "            ", "pub ", scope, out);
         }
         out.push_str("        }\n\n");
         out.push_str("        /// Behavior a contribution implements. Implement every method with `async fn`.\n        pub trait Behavior: Send + Sync + 'static {\n");
@@ -785,7 +831,7 @@ impl<'a> Author<'a> {
             let _ = writeln!(
                 out,
                 "            fn {}(&self, cx: &{SDK}::author::Call{}) -> impl ::std::future::Future<Output = {SDK}::author::Result<{}>> + Send where Self: Sized;",
-                snake_case(&function.name),
+                rust_member(&function.name),
                 self.params(function, scope),
                 self.ty(&function.result, scope)
             );
@@ -793,20 +839,12 @@ impl<'a> Author<'a> {
         out.push_str("        }\n\n");
         out.push_str("        /// One behavior call on the wire.\n        #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]\n        #[serde(rename_all = \"snake_case\")]\n        pub enum Request {\n");
         for function in &point.functions {
-            let _ = writeln!(out, "            {} {{", pascal_case(&function.name));
+            if let Some(rename) = case_rename(&function.name) {
+                let _ = writeln!(out, "            {rename}");
+            }
+            let _ = writeln!(out, "            {} {{", rust_type_name(&function.name));
             for field in &function.params {
-                if field.omits_absent() {
-                    let _ = writeln!(out, "                {OMIT_ABSENT}");
-                }
-                if let Some(adapter) = bytes_adapter(&field.ty) {
-                    let _ = writeln!(out, "                #[serde(with = \"{adapter}\")]");
-                }
-                let _ = writeln!(
-                    out,
-                    "                {}: {},",
-                    field_name(field),
-                    self.ty(&field.ty, scope)
-                );
+                self.point_field(field, "                ", "", scope, out);
             }
             out.push_str("            },\n");
         }
@@ -835,8 +873,8 @@ impl<'a> Author<'a> {
             let _ = writeln!(
                 out,
                 "                        Request::{} {{ {fields} }} => {{\n                            let value = behavior.{}(call{args}).await?;\n                            {SDK}::encode_service_message(&value).map_err(|error| {SDK}::author::Error::failed(error.to_string()))\n                        }}",
-                pascal_case(&function.name),
-                snake_case(&function.name)
+                rust_type_name(&function.name),
+                rust_member(&function.name)
             );
         }
         out.push_str(

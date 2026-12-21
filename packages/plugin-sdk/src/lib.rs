@@ -109,7 +109,6 @@ pub mod cli_bridge {
 // Generated code: extension points without services leave the generated
 // contract helpers trivial, and their unit-returning behaviors bind `()`.
 #[allow(
-    unused_variables,
     clippy::derive_partial_eq_without_eq,
     clippy::let_unit_value,
     clippy::missing_const_for_fn
