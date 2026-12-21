@@ -404,6 +404,97 @@ macro_rules! web_platform_suite {
                     ]
                 );
             }
+
+            /// Patterns, path objects, hit tests and encoding reach `bmux_canvas`.
+            #[cfg(feature = "canvas")]
+            #[test]
+            fn canvas_patterns_paths_hit_tests_and_encoding() {
+                let document = load(
+                    r#"<body><canvas id="c" width="20" height="10"></canvas><canvas id="tile" width="2" height="2"></canvas>
+                    <script>
+                        const out = [];
+                        const ctx = document.getElementById('c').getContext('2d');
+                        const px = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join(' ');
+                        // A two-by-two tile: red on the left column, blue on the right.
+                        const tile = document.getElementById('tile').getContext('2d');
+                        tile.fillStyle = 'red'; tile.fillRect(0, 0, 1, 2);
+                        tile.fillStyle = 'blue'; tile.fillRect(1, 0, 1, 2);
+                        const pattern = ctx.createPattern(tile.canvas, 'repeat');
+                        out.push('pattern:' + (pattern instanceof CanvasPattern));
+                        ctx.fillStyle = pattern;
+                        ctx.fillRect(0, 0, 4, 2);
+                        out.push('tiles:' + px(0, 0) + '|' + px(1, 0) + '|' + px(2, 1));
+                        // A pattern matrix shifts the tiles one pixel.
+                        pattern.setTransform(new DOMMatrix([1, 0, 0, 1, 1, 0]));
+                        ctx.fillStyle = pattern;
+                        ctx.fillRect(0, 2, 4, 2);
+                        out.push('shifted:' + px(0, 2) + '|' + px(1, 2));
+                        try { ctx.createPattern(tile.canvas, 'diagonal'); } catch (e) { out.push('bad:' + e.name); }
+                        // Path objects: from SVG data, copied, added with a matrix.
+                        const square = new Path2D('M 10 0 h 4 v 4 h -4 Z');
+                        const copy = new Path2D(square);
+                        const both = new Path2D();
+                        both.addPath(copy);
+                        both.addPath(square, new DOMMatrix([1, 0, 0, 1, 5, 5]));
+                        out.push('in:' + [ctx.isPointInPath(both, 12, 2), ctx.isPointInPath(both, 17, 7), ctx.isPointInPath(both, 17, 2)].join(','));
+                        const ring = new Path2D();
+                        ring.rect(0, 0, 10, 10); ring.rect(2, 2, 6, 6);
+                        out.push('rule:' + ctx.isPointInPath(ring, 5, 5) + ',' + ctx.isPointInPath(ring, 5, 5, 'evenodd'));
+                        ctx.lineWidth = 2;
+                        out.push('stroke:' + ctx.isPointInStroke(square, 10, 2) + ',' + ctx.isPointInStroke(square, 12, 2));
+                        // The current default path survives filling a path object.
+                        ctx.beginPath(); ctx.rect(0, 6, 2, 2);
+                        ctx.fillStyle = 'lime'; ctx.fill(both);
+                        out.push('current:' + ctx.isPointInPath(1, 7) + ',' + ctx.isPointInPath(12, 2));
+                        out.push('filled:' + px(12, 2));
+                        ctx.fill();
+                        out.push('default:' + px(1, 7));
+                        // isPointInPath follows the transform the path is drawn with.
+                        ctx.translate(100, 0);
+                        out.push('moved:' + ctx.isPointInPath(square, 112, 2) + ',' + ctx.isPointInPath(square, 12, 2));
+                        ctx.resetTransform();
+                        try { new Path2D().arc(0, 0, -1, 0, 1); } catch (e) { out.push('arc:' + e.name); }
+                        // toDataURL is a PNG of the bitmap; toBlob hands the same bytes over.
+                        const url = ctx.canvas.toDataURL();
+                        out.push('url:' + url.slice(0, 22) + ':' + (url.length > 40));
+                        out.push('empty:' + document.createElement('canvas').toDataURL().slice(0, 22));
+                        const zero = document.createElement('canvas'); zero.width = 0;
+                        out.push('zero:' + zero.toDataURL());
+                        window.blob = 'pending';
+                        ctx.canvas.toBlob((b) => {
+                            b.arrayBuffer().then((buf) => {
+                                const bytes = new Uint8Array(buf);
+                                window.blob = b.type + ':' + (b.size > 40) + ':' + (b.size === atob(url.slice(22)).length) + ':' + bytes[1] + bytes[2] + bytes[3];
+                            });
+                        });
+                        window.out = out;
+                    </script></body>"#,
+                );
+                let _ = document.layout(Viewport::new(40, 10));
+                settle(&document);
+                assert_eq!(
+                    eval(&document, "out.join('\\n')"),
+                    [
+                        "pattern:true",
+                        "tiles:255 0 0 255|0 0 255 255|255 0 0 255",
+                        "shifted:0 0 255 255|255 0 0 255",
+                        "bad:SyntaxError",
+                        "in:true,true,false",
+                        "rule:true,false",
+                        "stroke:true,false",
+                        "current:true,false",
+                        "filled:0 255 0 255",
+                        "default:0 255 0 255",
+                        "moved:true,false",
+                        "arc:IndexSizeError",
+                        "url:data:image/png;base64,:true",
+                        "empty:data:image/png;base64,",
+                        "zero:data:,",
+                    ]
+                    .join("\n")
+                );
+                assert_eq!(eval(&document, "blob"), "image/png:true:true:807871");
+            }
         }
     };
 }

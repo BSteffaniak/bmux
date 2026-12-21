@@ -10,8 +10,8 @@
 use std::sync::Arc;
 
 use bmux_canvas::{
-    CanvasGradient, Direction, FillRule, Image, ImageData, LineCap, LineJoin, MAX_CANVAS_SIDE,
-    Matrix, Radius, SmoothingQuality, Style, TextAlign, TextBaseline,
+    Direction, FillRule, Image, ImageData, LineCap, LineJoin, MAX_CANVAS_SIDE, Matrix, Path2D,
+    Radius, SmoothingQuality, Style, TextAlign, TextBaseline,
 };
 
 use crate::models::{ErrorKind, HtmlError, PixelSize, RasterImage};
@@ -21,18 +21,20 @@ use crate::models::{ErrorKind, HtmlError, PixelSize, RasterImage};
 pub enum StyleValue<'a> {
     /// A CSS value.
     Text(&'a str),
-    /// A gradient created by [`Canvas2d::create_gradient`].
-    Gradient(usize),
+    /// A gradient or pattern created by [`Canvas2d::create_gradient`] or
+    /// [`Canvas2d::create_pattern`].
+    Paint(usize),
 }
 
-/// A context keeps at most this many live gradients; older ones are dropped.
-const MAX_GRADIENTS: usize = 4096;
+/// A context keeps at most this many live gradients and patterns; older ones are dropped.
+const MAX_PAINTS: usize = 4096;
 
 /// One `<canvas>` bitmap and its 2D context state.
 pub struct Canvas2d {
     size: PixelSize,
     context: bmux_canvas::Canvas2d,
-    gradients: Vec<Arc<CanvasGradient>>,
+    /// Gradients and patterns scripts created, by index.
+    paints: Vec<Style>,
     /// The last image drawn, by pixel buffer, so repeated draws do not re-premultiply it.
     image_cache: Option<(Arc<[u8]>, Image)>,
 }
@@ -50,8 +52,152 @@ fn number(text: &str) -> Option<f64> {
     text.parse::<f64>().ok().filter(|value| value.is_finite())
 }
 
+/// A boolean answer for the bindings.
+const fn answer(value: bool) -> f64 {
+    if value { 1.0 } else { 0.0 }
+}
+
 fn finite(values: &[f64]) -> bool {
     values.iter().all(|value| value.is_finite())
+}
+
+/// `Path2D` objects arrive from the script bindings as numeric records `[code, argc,
+/// args...]` (the codes the prelude's `Path2D` uses), with SVG path data strings joined by
+/// NUL in the call's text.
+mod path_codes {
+    pub const CLOSE: u8 = 0;
+    pub const MOVE_TO: u8 = 1;
+    pub const LINE_TO: u8 = 2;
+    pub const QUADRATIC_CURVE_TO: u8 = 3;
+    pub const BEZIER_CURVE_TO: u8 = 4;
+    pub const ARC_TO: u8 = 5;
+    pub const ARC: u8 = 6;
+    pub const ELLIPSE: u8 = 7;
+    pub const RECT: u8 = 8;
+    /// `x y w h` then one `(rx, ry)` pair per radius.
+    pub const ROUND_RECT: u8 = 9;
+    /// The index of an SVG path data string.
+    pub const SVG: u8 = 10;
+    /// `addPath`: the records up to the matching `END_ADD` form a path added through
+    /// this matrix.
+    pub const BEGIN_ADD: u8 = 11;
+    pub const END_ADD: u8 = 12;
+}
+
+/// `roundRect` radii from `(rx, ry)` pairs (an empty list is one zero radius).
+fn radii_of(pairs: &[f64]) -> Vec<Radius> {
+    let radii: Vec<Radius> = pairs
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[rx, ry]| {
+            if (rx - ry).abs() < f64::EPSILON {
+                Radius::Circular(rx)
+            } else {
+                Radius::Elliptical(rx, ry)
+            }
+        })
+        .collect();
+    if radii.is_empty() {
+        vec![Radius::Circular(0.0)]
+    } else {
+        radii
+    }
+}
+
+/// How deeply `addPath` records may nest.
+const MAX_PATH_NESTING: usize = 64;
+
+/// Build a `Path2D` from its encoded records.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+// Codes and counts are small non-negative integers; anything else ends the path.
+fn build_path(records: &[f64], strings: &[&str]) -> Path2D {
+    use path_codes::{
+        ARC, ARC_TO, BEGIN_ADD, BEZIER_CURVE_TO, CLOSE, ELLIPSE, END_ADD, LINE_TO, MOVE_TO,
+        QUADRATIC_CURVE_TO, RECT, ROUND_RECT, SVG,
+    };
+    let mut stack: Vec<(Path2D, Matrix)> = vec![(Path2D::new(), Matrix::IDENTITY)];
+    let mut i = 0;
+    while i + 1 < records.len() {
+        let (code, count) = (records[i], records[i + 1]);
+        if !(0.0..=255.0).contains(&code) || !(0.0..=f64::from(u32::MAX)).contains(&count) {
+            break;
+        }
+        let end = (i + 2).saturating_add(count as usize).min(records.len());
+        let a = &records[i + 2..end];
+        i = end;
+        let arg = |k: usize| a.get(k).copied().unwrap_or(0.0);
+        match code as u8 {
+            BEGIN_ADD => {
+                if stack.len() < MAX_PATH_NESTING {
+                    stack.push((
+                        Path2D::new(),
+                        Matrix::new(arg(0), arg(1), arg(2), arg(3), arg(4), arg(5)),
+                    ));
+                }
+                continue;
+            }
+            END_ADD => {
+                if stack.len() > 1
+                    && let Some((inner, m)) = stack.pop()
+                    && let Some((outer, _)) = stack.last_mut()
+                {
+                    outer.add_path(&inner, Some(&m));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let Some((path, _)) = stack.last_mut() else {
+            break;
+        };
+        match code as u8 {
+            CLOSE => path.close(),
+            MOVE_TO => path.move_to(arg(0), arg(1)),
+            LINE_TO => path.line_to(arg(0), arg(1)),
+            QUADRATIC_CURVE_TO => path.quadratic_curve_to(arg(0), arg(1), arg(2), arg(3)),
+            BEZIER_CURVE_TO => {
+                path.bezier_curve_to(arg(0), arg(1), arg(2), arg(3), arg(4), arg(5));
+            }
+            ARC_TO => {
+                let _ = path.arc_to(arg(0), arg(1), arg(2), arg(3), arg(4));
+            }
+            ARC => {
+                let _ = path.arc(arg(0), arg(1), arg(2), arg(3), arg(4), arg(5) != 0.0);
+            }
+            ELLIPSE => {
+                let _ = path.ellipse(
+                    arg(0),
+                    arg(1),
+                    arg(2),
+                    arg(3),
+                    arg(4),
+                    arg(5),
+                    arg(6),
+                    arg(7) != 0.0,
+                );
+            }
+            RECT => path.rect(arg(0), arg(1), arg(2), arg(3)),
+            ROUND_RECT => {
+                let radii = radii_of(a.get(4..).unwrap_or_default());
+                let _ = path.round_rect(arg(0), arg(1), arg(2), arg(3), &radii);
+            }
+            SVG => {
+                if let Some(data) = strings.get(arg(0) as usize) {
+                    path.add_path(&Path2D::from_svg(data), None);
+                }
+            }
+            _ => break,
+        }
+    }
+    while stack.len() > 1 {
+        if let Some((inner, m)) = stack.pop()
+            && let Some((outer, _)) = stack.last_mut()
+        {
+            outer.add_path(&inner, Some(&m));
+        }
+    }
+    stack.pop().map(|(path, _)| path).unwrap_or_default()
 }
 
 impl Canvas2d {
@@ -70,7 +216,7 @@ impl Canvas2d {
         Self {
             size,
             context: bmux_canvas::Canvas2d::new(size.width, size.height),
-            gradients: Vec::new(),
+            paints: Vec::new(),
             image_cache: None,
         }
     }
@@ -102,11 +248,10 @@ impl Canvas2d {
     pub fn set(&mut self, property: &str, value: StyleValue<'_>) {
         let context = &mut self.context;
         let text = match value {
-            StyleValue::Gradient(index) => {
-                let Some(gradient) = self.gradients.get(index) else {
+            StyleValue::Paint(index) => {
+                let Some(style) = self.paints.get(index).cloned() else {
                     return;
                 };
-                let style = Style::Gradient(Arc::clone(gradient));
                 match property {
                     "fillStyle" => context.set_fill_style(style),
                     "strokeStyle" => context.set_stroke_style(style),
@@ -198,11 +343,38 @@ impl Canvas2d {
         for (offset, color) in stops {
             let _ = gradient.add_color_stop(offset.clamp(0.0, 1.0), color);
         }
-        if self.gradients.len() >= MAX_GRADIENTS {
-            self.gradients.clear();
+        self.add_paint(Style::Gradient(Arc::new(gradient)))
+    }
+
+    fn add_paint(&mut self, style: Style) -> usize {
+        if self.paints.len() >= MAX_PAINTS {
+            self.paints.clear();
         }
-        self.gradients.push(Arc::new(gradient));
-        self.gradients.len() - 1
+        self.paints.push(style);
+        self.paints.len() - 1
+    }
+
+    /// Register a pattern of `image` (straight-alpha pixels) repeated as `repetition`
+    /// says, with the pattern matrix `transform`, and return its id; `None` for an
+    /// empty image or an unknown repetition.
+    pub fn create_pattern(
+        &mut self,
+        image: &RasterImage,
+        repetition: &str,
+        transform: [f64; 6],
+    ) -> Option<usize> {
+        let source = Image::from_straight(image.size.width, image.size.height, &image.rgba).ok()?;
+        let mut pattern = self.context.create_pattern(&source, repetition).ok()?;
+        let [xx, yx, xy, yy, x0, y0] = transform;
+        pattern.set_transform(Matrix::new(xx, yx, xy, yy, x0, y0));
+        Some(self.add_paint(Style::Pattern(Arc::new(pattern))))
+    }
+
+    /// The bitmap encoded as a `data:` URL (PNG, the one format offered; `data:,` for an
+    /// empty canvas).
+    #[must_use]
+    pub fn data_url(&self) -> String {
+        self.context.to_data_url(None)
     }
 
     /// Draw `image` (straight-alpha pixels) from source rectangle `[sx, sy,
@@ -282,13 +454,9 @@ impl Canvas2d {
             }
             "rect" => context.rect(arg(0), arg(1), arg(2), arg(3)),
             "roundRect" => {
-                let _ = context.round_rect(
-                    arg(0),
-                    arg(1),
-                    arg(2),
-                    arg(3),
-                    &[Radius::Circular(arg(4).max(0.0))],
-                );
+                // `x y w h` then `(rx, ry)` pairs.
+                let radii = radii_of(args.get(4..).unwrap_or_default());
+                let _ = context.round_rect(arg(0), arg(1), arg(2), arg(3), &radii);
             }
             "arc" => {
                 let _ = context.arc(arg(0), arg(1), arg(2), arg(3), arg(4), arg(5) != 0.0);
@@ -311,6 +479,37 @@ impl Canvas2d {
             "fill" => context.fill(rule(0)),
             "stroke" => context.stroke(),
             "clip" => context.clip(rule(0)),
+            "fillPath" | "clipPath" | "strokePath" => {
+                // `[rule, records...]`: the path object, not the current default path.
+                let strings: Vec<&str> = text.map_or_else(Vec::new, |t| t.split('\0').collect());
+                let path = build_path(args.get(1..).unwrap_or_default(), &strings);
+                match method {
+                    "fillPath" => context.fill_path(&path, rule(0)),
+                    "clipPath" => context.clip_path(&path, rule(0)),
+                    _ => context.stroke_path(&path),
+                }
+            }
+            "isPointInPath" => {
+                return Some(vec![answer(context.is_point_in_path(
+                    arg(0),
+                    arg(1),
+                    rule(2),
+                ))]);
+            }
+            "isPointInStroke" => {
+                return Some(vec![answer(context.is_point_in_stroke(arg(0), arg(1)))]);
+            }
+            "isPointInPath2d" | "isPointInStroke2d" => {
+                // `[x, y, rule, records...]`.
+                let strings: Vec<&str> = text.map_or_else(Vec::new, |t| t.split('\0').collect());
+                let path = build_path(args.get(3..).unwrap_or_default(), &strings);
+                let inside = if method == "isPointInPath2d" {
+                    context.is_point_in_path2d(&path, arg(0), arg(1), rule(2))
+                } else {
+                    context.is_point_in_stroke_path(&path, arg(0), arg(1))
+                };
+                return Some(vec![answer(inside)]);
+            }
             "fillRect" => context.fill_rect(arg(0), arg(1), arg(2), arg(3)),
             "strokeRect" => context.stroke_rect(arg(0), arg(1), arg(2), arg(3)),
             "clearRect" => context.clear_rect(arg(0), arg(1), arg(2), arg(3)),
@@ -391,7 +590,7 @@ mod tests {
             &[0.0, 0.0, 4.0, 0.0],
             &[(0.0, "black"), (1.0, "white")],
         );
-        canvas.set("fillStyle", StyleValue::Gradient(id));
+        canvas.set("fillStyle", StyleValue::Paint(id));
         let _ = canvas.call("fillRect", &[0.0, 0.0, 4.0, 1.0], None);
         let row = canvas.read(0, 0, 4, 1);
         assert!(row[0] < row[12], "{row:?}");

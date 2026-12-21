@@ -67,7 +67,10 @@ backends all run the same bindings.
 - `customElements`: `define`, `get`, `getName`, `whenDefined`, `upgrade`, and
   the constructor, connected, disconnected and attribute-changed reactions.
 - `localStorage` / `sessionStorage`, the console (with format substitutions),
-  Canvas 2D (when the host draws canvases), and the host bridge objects.
+  Canvas 2D when the host draws canvases (gradients, `createPattern` with
+  pattern matrices, `Path2D` from SVG path data or another path with
+  `addPath` transforms, `isPointInPath` / `isPointInStroke`, `toDataURL` /
+  `toBlob` as PNG), `Blob`, and the host bridge objects.
 
 ## Framework gate
 

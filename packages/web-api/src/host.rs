@@ -380,6 +380,26 @@ pub trait WebHost {
         args: &[f64],
         stops: &[(f64, String)],
     ) -> f64;
+    /// Create a pattern of an image handle (or another canvas, when `from_canvas`) for a
+    /// canvas, repeated as `repetition` says with the pattern matrix `transform`; its index
+    /// (usable wherever a gradient index is), or `-1` (an empty image, or no canvas).
+    fn canvas_pattern(
+        &self,
+        node: NodeId,
+        source: f64,
+        from_canvas: bool,
+        repetition: &str,
+        transform: [f64; 6],
+    ) -> f64 {
+        let _ = (node, source, from_canvas, repetition, transform);
+        -1.0
+    }
+    /// A canvas bitmap as a `data:` URL in `mime` (hosts may answer PNG for any type;
+    /// `data:,` for an empty canvas).
+    fn canvas_data_url(&self, node: NodeId, mime: &str, quality: Option<f64>) -> String {
+        let _ = (node, mime, quality);
+        "data:,".to_owned()
+    }
     /// Draw an image handle (or another canvas) into a canvas.
     fn canvas_draw_image(&self, node: NodeId, source: f64, from_canvas: bool, rect: [f64; 8]);
     /// Read RGBA pixels from a canvas.

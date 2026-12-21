@@ -1609,6 +1609,7 @@
   G.HTMLUnknownElement = HTMLUnknownElement;
 
   // ---------- canvas ----------
+  const INTERNAL = Symbol("internal");
   class CanvasGradient {
     constructor(canvas, kind, args) { this._canvas = canvas; this._kind = kind; this._args = args; this._offsets = []; this._colors = []; this._id = -1; }
     addColorStop(offset, color) {
@@ -1623,7 +1624,46 @@
       return this._id;
     }
   }
-  class CanvasPattern { setTransform() {} }
+  // A pattern holds its source (an image handle or a canvas) and matrix; it registers
+  // with the drawing canvas when set as a style, as gradients do.
+  class CanvasPattern {
+    constructor(key, canvas, source, fromCanvas, repetition) {
+      if (key !== INTERNAL) throw new TypeError("Illegal constructor");
+      this._canvas = canvas; this._source = source; this._fromCanvas = fromCanvas;
+      this._repetition = repetition; this._matrix = [1, 0, 0, 1, 0, 0]; this._id = -1;
+    }
+    setTransform(m) {
+      const t = matrix2d(m);
+      if (!t.every(isFinite)) return;
+      this._matrix = t;
+      this._id = -1;
+    }
+    _register(canvas) {
+      if (this._id < 0 || this._on !== canvas) {
+        this._on = canvas;
+        this._id = H.canvasPattern(canvas[ID], this._source, this._fromCanvas, this._repetition, this._matrix);
+      }
+      return this._id;
+    }
+  }
+  // A DOMMatrix2DInit as [a, b, c, d, e, f] (identity for undefined).
+  function matrix2d(m) {
+    if (m === undefined || m === null) return [1, 0, 0, 1, 0, 0];
+    if (typeof m !== "object") throw new TypeError("the transform is not a DOMMatrix2DInit");
+    const pick = (short, long, fallback) => Number(m[short] !== undefined ? m[short] : m[long] !== undefined ? m[long] : fallback);
+    return [pick("a", "m11", 1), pick("b", "m12", 0), pick("c", "m21", 0), pick("d", "m22", 1), pick("e", "m41", 0), pick("f", "m42", 0)];
+  }
+  // The pixels of a CanvasImageSource for drawImage / createPattern: [handle, fromCanvas,
+  // width, height], or null when it has no pixels yet.
+  function imageSource(image) {
+    if (image instanceof HTMLCanvasElement) {
+      if (!image.getContext("2d")) return null;
+      return [image[ID], true, image.width, image.height];
+    }
+    if (image && typeof image._decoded === "function") { const d = image._decoded(); return d ? [d[0], false, d[1], d[2]] : null; }
+    if (image && image._bitmap) return [image._bitmap[0], false, image._bitmap[1], image._bitmap[2]];
+    throw new TypeError("the image argument is not a CanvasImageSource");
+  }
 
   const CTX_PROPS = {
     fillStyle: "#000000", strokeStyle: "#000000", lineWidth: 1, font: "10px sans-serif",
@@ -1659,7 +1699,20 @@
     createLinearGradient(x0, y0, x1, y1) { return new CanvasGradient(this.canvas, "linear", [x0, y0, x1, y1].map(Number)); }
     createRadialGradient(x0, y0, r0, x1, y1, r1) { return new CanvasGradient(this.canvas, "radial", [x0, y0, r0, x1, y1, r1].map(Number)); }
     createConicGradient(a, x, y) { return new CanvasGradient(this.canvas, "conic", [a, x, y].map(Number)); }
-    createPattern() { return new CanvasPattern(); }
+    createPattern(image, repetition) {
+      const source = imageSource(image);
+      repetition = repetition === null || repetition === undefined ? "" : String(repetition);
+      if (repetition === "") repetition = "repeat";
+      if (!["repeat", "repeat-x", "repeat-y", "no-repeat"].includes(repetition)) {
+        throw new DOMException("'" + repetition + "' is not a valid repetition", "SyntaxError");
+      }
+      if (!source) return null;
+      if (source[1] && (source[2] === 0 || source[3] === 0)) throw new DOMException("the canvas has no pixels", "InvalidStateError");
+      const pattern = new CanvasPattern(INTERNAL, this.canvas, source[0], source[1], repetition);
+      // The source's pixels as they are now.
+      pattern._register(this.canvas);
+      return pattern;
+    }
     measureText(text) {
       const m = H.measure(this._state.font, String(text));
       return {
@@ -1690,8 +1743,6 @@
     }
     putImageData(image, x, y) { H.putImageData(this.canvas[ID], Array.from(image.data), image.width, image.height, x, y); }
     createImageData(w, h) { if (typeof w === "object") { h = w.height; w = w.width; } return new ImageData(new Uint8ClampedArray(Math.max(0, w * h * 4)), w, h); }
-    isPointInPath() { return false; }
-    isPointInStroke() { return false; }
     getContextAttributes() { return { alpha: true, desynchronized: false, colorSpace: "srgb", willReadFrequently: false }; }
     getTransform() { const t = H.canvasCall(this.canvas[ID], "getTransform", []) || [1, 0, 0, 1, 0, 0]; return new DOMMatrix(t); }
     setTransform(a, b, c, d, e, f) {
@@ -1717,7 +1768,13 @@
             H.canvasSet(this.canvas[ID], name, "", v._register());
             return;
           }
-          if (v instanceof CanvasPattern) return;
+          if (v instanceof CanvasPattern) {
+            const id = v._register(this.canvas);
+            if (id < 0) return;
+            this._state[name] = v;
+            H.canvasSet(this.canvas[ID], name, "", id);
+            return;
+          }
           v = String(v);
         }
         this._state[name] = v;
@@ -1727,31 +1784,106 @@
   }
   for (const m of ["fillRect", "strokeRect", "clearRect", "beginPath", "closePath", "moveTo", "lineTo", "arc", "arcTo", "ellipse", "rect", "roundRect", "bezierCurveTo", "quadraticCurveTo", "translate", "rotate", "scale", "transform", "resetTransform"]) {
     CanvasRenderingContext2D.prototype[m] = function (...args) {
-      if (m === "roundRect" && args.length > 4) {
-        let r = args[4];
-        if (Array.isArray(r) || (r && typeof r === "object" && r.length !== undefined)) r = Array.from(r)[0] || 0;
-        if (typeof r === "object" && r !== null) r = r.x || 0;
-        args = [args[0], args[1], args[2], args[3], Number(r) || 0];
+      if (m === "roundRect") {
+        const r = roundRectRadii(args[4]);
+        if (!r) return;
+        args = [args[0], args[1], args[2], args[3]].concat(r);
       }
       H.canvasCall(this.canvas[ID], m, args.map(Number));
     };
   }
   for (const m of ["fill", "stroke", "clip"]) {
     CanvasRenderingContext2D.prototype[m] = function (a, b) {
-      if (a && typeof a === "object" && a._ops) {
-        H.canvasCall(this.canvas[ID], "beginPath", []);
-        for (const [op, args] of a._ops) H.canvasCall(this.canvas[ID], op, args);
-        a = b;
+      if (a instanceof Path2D) {
+        const rule = m === "stroke" ? 0 : fillRule(b);
+        H.canvasCall(this.canvas[ID], m + "Path", [rule].concat(a._ops), a._strings.join("\0"));
+        return;
       }
-      H.canvasCall(this.canvas[ID], m, [a === "evenodd" ? 1 : 0]);
+      H.canvasCall(this.canvas[ID], m, [m === "stroke" ? 0 : fillRule(a)]);
     };
   }
-  class Path2D {
-    constructor(p) { this._ops = p && p._ops ? p._ops.slice() : []; }
-    addPath(p) { this._ops.push(...p._ops); }
+  function fillRule(rule) {
+    if (rule === undefined) return 0;
+    rule = String(rule);
+    if (rule !== "nonzero" && rule !== "evenodd") throw new TypeError("'" + rule + "' is not a valid CanvasFillRule");
+    return rule === "evenodd" ? 1 : 0;
   }
-  for (const m of ["closePath", "moveTo", "lineTo", "arc", "arcTo", "ellipse", "rect", "roundRect", "bezierCurveTo", "quadraticCurveTo"]) {
-    Path2D.prototype[m] = function (...args) { this._ops.push([m, args.map(Number)]); };
+  CanvasRenderingContext2D.prototype.isPointInPath = function (...args) {
+    const path = args[0] instanceof Path2D ? args.shift() : null;
+    const x = Number(args[0]), y = Number(args[1]), rule = fillRule(args[2]);
+    if (!isFinite(x) || !isFinite(y)) return false;
+    const r = path
+      ? H.canvasCall(this.canvas[ID], "isPointInPath2d", [x, y, rule].concat(path._ops), path._strings.join("\0"))
+      : H.canvasCall(this.canvas[ID], "isPointInPath", [x, y, rule]);
+    return !!(r && r[0]);
+  };
+  CanvasRenderingContext2D.prototype.isPointInStroke = function (...args) {
+    const path = args[0] instanceof Path2D ? args.shift() : null;
+    const x = Number(args[0]), y = Number(args[1]);
+    if (!isFinite(x) || !isFinite(y)) return false;
+    const r = path
+      ? H.canvasCall(this.canvas[ID], "isPointInStroke2d", [x, y, 0].concat(path._ops), path._strings.join("\0"))
+      : H.canvasCall(this.canvas[ID], "isPointInStroke", [x, y]);
+    return !!(r && r[0]);
+  };
+  // Path2D records, [code, argc, args...] each (see bmux_html's canvas `path_codes`).
+  const PATH_CODE = { closePath: 0, moveTo: 1, lineTo: 2, quadraticCurveTo: 3, bezierCurveTo: 4, arcTo: 5, arc: 6, ellipse: 7, rect: 8, roundRect: 9 };
+  const PATH_ARITY = { closePath: 0, moveTo: 2, lineTo: 2, quadraticCurveTo: 4, bezierCurveTo: 6, arcTo: 5, arc: 6, ellipse: 8, rect: 4 };
+  const PATH_SVG = 10, PATH_BEGIN_ADD = 11, PATH_END_ADD = 12;
+  // roundRect radii as [rx, ry] pairs, validated as the HTML Standard says.
+  function roundRectRadii(radii) {
+    if (radii === undefined) radii = 0;
+    const list = typeof radii === "number" || (radii && typeof radii === "object" && radii.length === undefined) ? [radii] : Array.from(radii);
+    if (list.length < 1 || list.length > 4) throw new RangeError("roundRect takes 1 to 4 radii");
+    const out = [];
+    for (const r of list) {
+      const [x, y] = typeof r === "object" && r !== null ? [Number(r.x === undefined ? 0 : r.x), Number(r.y === undefined ? 0 : r.y)] : [Number(r), Number(r)];
+      if (!isFinite(x) || !isFinite(y)) return null;
+      if (x < 0 || y < 0) throw new RangeError("roundRect radii must not be negative");
+      out.push(x, y);
+    }
+    return out;
+  }
+  class Path2D {
+    constructor(path) {
+      this._ops = [];
+      this._strings = [];
+      if (path instanceof Path2D) this.addPath(path);
+      else if (path !== undefined) { this._ops.push(PATH_SVG, 1, 0); this._strings.push(String(path)); }
+    }
+    addPath(path, transform) {
+      if (!(path instanceof Path2D)) throw new TypeError("addPath requires a Path2D");
+      const m = matrix2d(transform);
+      if (!m.every(isFinite)) return;
+      const offset = this._strings.length;
+      const ops = path._ops;
+      this._ops.push(PATH_BEGIN_ADD, 6, ...m);
+      for (let i = 0; i < ops.length; i += 2 + ops[i + 1]) {
+        const record = ops.slice(i, i + 2 + ops[i + 1]);
+        if (record[0] === PATH_SVG) record[2] += offset;
+        this._ops.push(...record);
+      }
+      this._ops.push(PATH_END_ADD, 0);
+      this._strings.push(...path._strings);
+    }
+    roundRect(x, y, w, h, radii) {
+      const r = roundRectRadii(radii);
+      const box = [x, y, w, h].map(Number);
+      if (!r || !box.every(isFinite)) return;
+      this._ops.push(PATH_CODE.roundRect, 4 + r.length, ...box, ...r);
+    }
+  }
+  for (const m of Object.keys(PATH_ARITY)) {
+    Path2D.prototype[m] = function (...args) {
+      const values = args.slice(0, PATH_ARITY[m]).map(Number);
+      while (values.length < PATH_ARITY[m]) values.push(m === "arc" || m === "ellipse" ? 0 : NaN);
+      if ((m === "arc" && values[2] < 0) || (m === "ellipse" && (values[2] < 0 || values[3] < 0)) || (m === "arcTo" && values[4] < 0)) {
+        throw new DOMException("the radius is negative", "IndexSizeError");
+      }
+      if (m === "arc") values[5] = args[5] ? 1 : 0;
+      if (m === "ellipse") values[7] = args[7] ? 1 : 0;
+      this._ops.push(PATH_CODE[m], values.length, ...values);
+    };
   }
 
   class ImageData {
@@ -1782,8 +1914,24 @@
       }
       return this._ctx;
     }
-    toDataURL() { return "data:,"; }
-    toBlob(cb) { setTimeout(() => cb(null), 0); }
+    // The bitmap encoded (PNG, the one type offered; other types fall back to it).
+    toDataURL(type, quality) {
+      if (!this._ctx) H.canvasResize(this[ID], this.width, this.height, false);
+      return H.canvasDataUrl(this[ID], type === undefined ? "image/png" : String(type), typeof quality === "number" ? quality : NaN);
+    }
+    toBlob(callback, type, quality) {
+      if (typeof callback !== "function") throw new TypeError("toBlob requires a callback");
+      const url = this.toDataURL(type, quality);
+      let blob = null;
+      const comma = url.indexOf(",");
+      if (url !== "data:," && comma > 0) {
+        const binary = G.atob(url.slice(comma + 1));
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        blob = new Blob([bytes], { type: url.slice(5, url.indexOf(";")) });
+      }
+      setTimeout(() => callback(blob), 0);
+    }
     captureStream() { return null; }
   }
   htmlClass("canvas", HTMLCanvasElement);
@@ -2798,6 +2946,36 @@
       return { read, written };
     }
   }
+  // File API Blob: immutable bytes and a type (what canvas toBlob hands out).
+  class Blob {
+    constructor(parts, options) {
+      const chunks = [];
+      for (const part of parts === undefined ? [] : Array.from(parts)) {
+        if (part instanceof Blob) chunks.push(part._bytes);
+        else if (part instanceof ArrayBuffer) chunks.push(new Uint8Array(part.slice(0)));
+        else if (ArrayBuffer.isView(part)) chunks.push(new Uint8Array(part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength)));
+        else chunks.push(new Uint8Array(utf8Encode(String(part))));
+      }
+      const size = chunks.reduce((n, c) => n + c.length, 0);
+      this._bytes = new Uint8Array(size);
+      let at = 0;
+      for (const c of chunks) { this._bytes.set(c, at); at += c.length; }
+      const type = options && options.type !== undefined ? String(options.type) : "";
+      this._type = /^[\x20-\x7e]*$/.test(type) ? type.toLowerCase() : "";
+    }
+    get size() { return this._bytes.length; }
+    get type() { return this._type; }
+    slice(start, end, type) {
+      const n = this._bytes.length;
+      const at = (v, d) => { v = v === undefined ? d : Math.trunc(Number(v)) || 0; return v < 0 ? Math.max(n + v, 0) : Math.min(v, n); };
+      const from = at(start, 0), to = at(end, n);
+      return new Blob([this._bytes.subarray(from, Math.max(from, to))], { type: type === undefined ? "" : type });
+    }
+    arrayBuffer() { return Promise.resolve(this._bytes.slice().buffer); }
+    bytes() { return Promise.resolve(this._bytes.slice()); }
+    text() { return Promise.resolve(utf8Decode(this._bytes, false)); }
+    get [Symbol.toStringTag]() { return "Blob"; }
+  }
   class TextDecoder {
     constructor(label, options) {
       const encoding = encodingFor(label === undefined ? "utf-8" : label);
@@ -3592,6 +3770,7 @@
     ShadowRoot, CSSStyleSheet,
     CSSStyleDeclaration, DOMTokenList, DOMRect, DOMRectReadOnly, DOMPoint, DOMMatrix, SVGMatrix: DOMMatrix,
     WebKitCSSMatrix: DOMMatrix, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, ImageData,
+    Blob,
     MutationObserver, ResizeObserver, IntersectionObserver, TextEncoder, TextDecoder, URL, URLSearchParams,
     Headers, Request, Response, XMLHttpRequest, MessageChannel, MessagePort, Window: function Window() {},
   });

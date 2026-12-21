@@ -123,6 +123,24 @@ impl PageHost {
             .retain(|node, _| page.kind(*node).is_some());
     }
 
+    /// The pixels of an image handle, or of another canvas when `from_canvas`.
+    #[cfg(feature = "canvas")]
+    fn canvas_source(&self, source: f64, from_canvas: bool) -> Option<RasterImage> {
+        if from_canvas {
+            node_of(source).and_then(|source| {
+                self.canvases
+                    .borrow_mut()
+                    .get_mut(&source)
+                    .and_then(|canvas| canvas.image().ok())
+            })
+        } else {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // Image handles are small positive integers.
+            let handle = source.clamp(0.0, f64::from(u32::MAX)) as u32;
+            self.images.borrow().get(handle).cloned()
+        }
+    }
+
     fn store(&self, storage: &BTreeMap<String, String>) {
         if let Some(hook) = &self.hooks.storage {
             hook.store(self.assets.base(), storage);
@@ -621,7 +639,7 @@ impl WebHost for PageHost {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             // A gradient index returned by `canvasGradient`.
             let value = if gradient >= 0.0 {
-                StyleValue::Gradient(gradient as usize)
+                StyleValue::Paint(gradient as usize)
             } else {
                 StyleValue::Text(value)
             };
@@ -661,22 +679,57 @@ impl WebHost for PageHost {
         }
     }
 
+    fn canvas_pattern(
+        &self,
+        node: NodeId,
+        source: f64,
+        from_canvas: bool,
+        repetition: &str,
+        transform: [f64; 6],
+    ) -> f64 {
+        #[cfg(feature = "canvas")]
+        {
+            let image = self.canvas_source(source, from_canvas);
+            #[allow(clippy::cast_precision_loss)]
+            // Paint indexes are bounded (see `create_pattern`).
+            let index = image.and_then(|image| {
+                self.canvases
+                    .borrow_mut()
+                    .get_mut(&node)?
+                    .create_pattern(&image, repetition, transform)
+                    .map(|index| index as f64)
+            });
+            index.unwrap_or(-1.0)
+        }
+        #[cfg(not(feature = "canvas"))]
+        {
+            let _ = (node, source, from_canvas, repetition, transform);
+            -1.0
+        }
+    }
+
+    fn canvas_data_url(&self, node: NodeId, mime: &str, quality: Option<f64>) -> String {
+        // PNG is the one encoding offered; other types fall back to it, as the HTML
+        // Standard allows.
+        let _ = (mime, quality);
+        #[cfg(feature = "canvas")]
+        {
+            self.canvases
+                .borrow()
+                .get(&node)
+                .map_or_else(|| "data:,".to_owned(), crate::canvas::Canvas2d::data_url)
+        }
+        #[cfg(not(feature = "canvas"))]
+        {
+            let _ = node;
+            "data:,".to_owned()
+        }
+    }
+
     fn canvas_draw_image(&self, node: NodeId, source: f64, from_canvas: bool, rect: [f64; 8]) {
         #[cfg(feature = "canvas")]
         {
-            let image = if from_canvas {
-                node_of(source).and_then(|source| {
-                    self.canvases
-                        .borrow_mut()
-                        .get_mut(&source)
-                        .and_then(|canvas| canvas.image().ok())
-                })
-            } else {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                // Image handles are small positive integers.
-                let handle = source.clamp(0.0, f64::from(u32::MAX)) as u32;
-                self.images.borrow().get(handle).cloned()
-            };
+            let image = self.canvas_source(source, from_canvas);
             if let (Some(image), Some(canvas)) = (image, self.canvases.borrow_mut().get_mut(&node))
             {
                 canvas.draw_image(&image, rect);

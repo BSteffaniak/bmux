@@ -893,6 +893,22 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         let stops: Vec<(f64, String)> = a.numbers(3)?.into_iter().zip(a.strings(4)?).collect();
         JsResult::Ok(s.host.canvas_gradient(n, &kind, &args, &stops))
     });
+    native!("canvasPattern", |s, rt, a| {
+        let (Some(n), Ok(transform)) = (a.node(0)?, <[f64; 6]>::try_from(a.numbers(4)?)) else {
+            return Ok(-1.0);
+        };
+        JsResult::Ok(
+            s.host
+                .canvas_pattern(n, a.number(1)?, a.boolean(2), &a.string(3)?, transform),
+        )
+    });
+    native!("canvasDataUrl", |s, rt, a| {
+        let Some(n) = a.node(0)? else {
+            return Ok("data:,".to_owned());
+        };
+        let quality = a.number(2).ok().filter(|q| (0.0..=1.0).contains(q));
+        JsResult::Ok(s.host.canvas_data_url(n, &a.string(1)?, quality))
+    });
     native!("canvasDrawImage", |s, rt, a| {
         let (Some(n), Ok(rect)) = (a.node(0)?, <[f64; 8]>::try_from(a.numbers(3)?)) else {
             return Ok(());
