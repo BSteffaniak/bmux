@@ -350,11 +350,11 @@ pub struct SavedFrame {
     /// Number of pushed environments (for exception unwinding).
     pub env_depth: u32,
     /// `this`.
-    pub this: Value,
+    pub(crate) this: crate::value::Val,
     /// The callee function.
     pub callee: Option<Gc>,
     /// `new.target`.
-    pub new_target: Value,
+    pub(crate) new_target: crate::value::Val,
     /// Actual arguments.
     pub args: Vec<Value>,
     /// Register receiving the value sent on resume.

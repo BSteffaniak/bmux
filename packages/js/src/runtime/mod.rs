@@ -87,9 +87,9 @@ pub(crate) struct Frame {
     pub base: usize,
     pub env: Option<Gc>,
     pub env_depth: u32,
-    pub this: Value,
+    pub this: Val,
     pub callee: Option<Gc>,
-    pub new_target: Value,
+    pub new_target: Val,
     pub args: Vec<Value>,
     pub ret: Ret,
     /// The coroutine object for generator / async frames.
@@ -553,6 +553,13 @@ impl Runtime {
         (self.atoms.live_len(), self.shapes.live_len())
     }
 
+    /// Whether [`Runtime::maybe_gc`] would collect.
+    #[inline]
+    pub(crate) fn gc_due(&self) -> bool {
+        self.heap.allocated_since_gc > self.heap.gc_threshold
+            || self.max_heap.is_some_and(|max| self.heap.bytes > max)
+    }
+
     pub(crate) fn maybe_gc(&mut self) -> JsResult<()> {
         if self.heap.allocated_since_gc > self.heap.gc_threshold {
             self.gc();
@@ -577,11 +584,11 @@ impl Runtime {
             if let Some(e) = f.env {
                 heap.mark(e);
             }
-            heap.mark_value(&f.this);
+            heap.mark_val(&f.this);
             if let Some(c) = f.callee {
                 heap.mark(c);
             }
-            heap.mark_value(&f.new_target);
+            heap.mark_val(&f.new_target);
             for a in &f.args {
                 heap.mark_value(a);
             }

@@ -307,9 +307,9 @@ impl Runtime {
             base,
             env,
             env_depth: 0,
-            this,
+            this: Val::from(this),
             callee: Some(callee),
-            new_target,
+            new_target: Val::from(new_target),
             ret,
             coroutine: None,
             async_promise,
@@ -324,7 +324,7 @@ impl Runtime {
     pub(crate) fn push_closure_frame_from_stack(
         &mut self,
         callee: Gc,
-        this: Value,
+        this: Val,
         start: usize,
         argc: usize,
         ret: Ret,
@@ -333,7 +333,12 @@ impl Runtime {
         if self.frames.len() >= self.max_call_depth {
             return self.range_error("Maximum call stack size exceeded");
         }
-        let this = self.bind_this(&code, this);
+        let this = match code.this_mode {
+            ThisMode::Lexical => Val::UNDEFINED,
+            ThisMode::Strict => this,
+            ThisMode::Sloppy if this.as_object().is_some() => this,
+            ThisMode::Sloppy => Val::from(self.bind_this(&code, this.into_value())),
+        };
         let base = self.stack.len();
         let n = argc.min(code.param_regs as usize);
         self.stack.reserve(code.num_regs as usize);
@@ -360,15 +365,35 @@ impl Runtime {
             base,
             env,
             env_depth: 0,
-            this,
+            this: Val::from(this),
             callee: Some(callee),
-            new_target: Value::Undefined,
+            new_target: Val::UNDEFINED,
             ret,
             coroutine: None,
             async_promise,
             construct: false,
         });
         Ok(())
+    }
+
+    /// Calls `f` with the arguments in `start .. start + argc` of the value stack, without
+    /// allocating an argument vector for up to eight arguments.
+    pub(crate) fn call_with_stack_args(
+        &mut self,
+        f: &Value,
+        this: &Value,
+        start: usize,
+        argc: usize,
+    ) -> JsResult<Value> {
+        if argc <= 8 {
+            let mut buf: [Value; 8] = Default::default();
+            for (slot, v) in buf.iter_mut().zip(&self.stack[start..start + argc]) {
+                *slot = v.get();
+            }
+            return self.call(f, this, &buf[..argc]);
+        }
+        let argv: Vec<Value> = self.stack[start..start + argc].iter().map(Val::get).collect();
+        self.call(f, this, &argv)
     }
 
     pub(crate) fn bind_this(&mut self, code: &FunctionCode, this: Value) -> Value {

@@ -426,6 +426,26 @@ impl Val {
         }
     }
 
+    /// `IsLooselyEqual` when it needs no conversion: both nullish, one nullish, two
+    /// numbers, or two values of the same non-numeric type; `None` otherwise.
+    #[inline]
+    #[must_use]
+    pub fn loose_equals_fast(&self, other: &Self) -> Option<bool> {
+        if let (Some(a), Some(b)) = (self.as_number(), other.as_number()) {
+            #[allow(clippy::float_cmp)] // Exact IEEE comparisons are what the spec requires.
+            return Some(a == b);
+        }
+        let (an, bn) = (self.is_nullish(), other.is_nullish());
+        if an || bn {
+            return Some(an && bn);
+        }
+        let tag = self.0 & TAG_MASK;
+        if self.0 >= TAG_IMM && tag == other.0 & TAG_MASK {
+            return Some(self.strict_equals(other));
+        }
+        None
+    }
+
     /// The value (cloning a string or `BigInt` handle).
     #[inline]
     #[must_use]

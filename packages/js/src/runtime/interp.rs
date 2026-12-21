@@ -492,6 +492,11 @@ impl Runtime {
                         match op {
                             BinOp::StrictEq => Val::bool(r!(a).strict_equals(&r!(b))),
                             BinOp::StrictNotEq => Val::bool(!r!(a).strict_equals(&r!(b))),
+                            BinOp::Eq | BinOp::NotEq
+                                if let Some(eq) = r!(a).loose_equals_fast(&r!(b)) =>
+                            {
+                                Val::bool(eq == (op == BinOp::Eq))
+                            }
                             _ => {
                                 let (x, y) = (r!(a).get(), r!(b).get());
                                 if let (BinOp::Add, Value::String(x), Value::String(y)) = (op, &x, &y)
@@ -564,6 +569,11 @@ impl Runtime {
                         },
                         _ if matches!(op, BinOp::StrictEq | BinOp::StrictNotEq) => {
                             r!(a).strict_equals(&r!(b)) == (op == BinOp::StrictEq)
+                        }
+                        _ if matches!(op, BinOp::Eq | BinOp::NotEq)
+                            && let Some(eq) = r!(a).loose_equals_fast(&r!(b)) =>
+                        {
+                            eq == (op == BinOp::Eq)
                         }
                         _ => {
                             let (x, y) = (r!(a).get(), r!(b).get());
@@ -849,7 +859,7 @@ impl Runtime {
                     }
                 }
                 Instr::InitInstance => {
-                    let this = self.frames[fi].this.clone();
+                    let this = self.frames[fi].this.get();
                     let callee = self.frames[fi].callee;
                     if let (Value::Object(o), Some(c)) = (this, callee) {
                         self.init_instance(o, c)?;
@@ -909,12 +919,11 @@ impl Runtime {
                     args,
                     argc,
                 } => {
-                    let f = r!(callee).get();
-                    let t = r!(this).get();
-                    if let Value::Object(g) = f
+                    if let Some(g) = r!(callee).as_object()
                         && let ObjectKind::Function(c) = &self.heap.obj(g).kind
                         && !c.code.is_class_constructor
                     {
+                        let t = r!(this).clone();
                         self.push_closure_frame_from_stack(
                             g,
                             t,
@@ -925,9 +934,9 @@ impl Runtime {
                         reload!();
                         continue;
                     }
+                    let (f, t) = (r!(callee).get(), r!(this).get());
                     let start = base + args as usize;
-                    let argv: Vec<Value> = self.stack[start..start + argc as usize].iter().map(Val::get).collect();
-                    let v = self.call(&f, &t, &argv)?;
+                    let v = self.call_with_stack_args(&f, &t, start, argc as usize)?;
                     r!(dst) = Val::from(v);
                 }
                 Instr::CallSpread {
@@ -1020,14 +1029,14 @@ impl Runtime {
                     }
                 }
                 Instr::Return { src } => {
-                    let mut v = r!(src).get();
+                    let mut v = r!(src).clone();
                     let frame = self.frames.pop().expect("frame");
                     self.stack.truncate(frame.base);
                     if let Some(p) = frame.async_promise {
-                        self.resolve_promise_value(p, v);
-                        v = Value::Object(p);
+                        self.resolve_promise_value(p, v.into_value());
+                        v = Val::object(p);
                     }
-                    if frame.construct && !v.is_object() {
+                    if frame.construct && v.as_object().is_none() {
                         if frame.code.is_derived {
                             if frame.ret == Ret::Native {
                                 return self.type_error(
@@ -1040,11 +1049,23 @@ impl Runtime {
                         }
                         v = frame.this.clone();
                     }
-                    // The frame is gone: keep the result reachable while collecting.
-                    self.stack.push(Val::from(&v));
-                    self.maybe_gc()?;
-                    self.stack.pop();
-                    ret_or_reload!(frame.ret, v);
+                    if self.gc_due() {
+                        // The frame is gone: keep the result reachable while collecting.
+                        self.stack.push(v.clone());
+                        self.maybe_gc()?;
+                        self.stack.pop();
+                    }
+                    match frame.ret {
+                        Ret::Native => return Ok(v.into_value()),
+                        Ret::Reg(r) => {
+                            let base = self.frames.last().map_or(0, |f| f.base);
+                            self.stack[base + r as usize] = v;
+                        }
+                    }
+                    if self.frames.len() < entry {
+                        return Ok(Value::Undefined);
+                    }
+                    reload!();
                 }
                 Instr::Throw { src } => {
                     let v = r!(src).get();
@@ -2141,8 +2162,8 @@ impl Runtime {
         }
         let f = self.frames.last()?;
         Some(match s.to_rust_string().as_str() {
-            "%this" => f.this.clone(),
-            "%newtarget" => f.new_target.clone(),
+            "%this" => f.this.get(),
+            "%newtarget" => f.new_target.get(),
             "%callee" => f.callee.map_or(Value::Undefined, Value::Object),
             "%home" => f
                 .callee

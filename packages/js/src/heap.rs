@@ -368,9 +368,9 @@ impl Heap {
         if let Some(f) = &g.frame {
             refs.extend(f.regs.iter().filter_map(crate::value::Val::as_object));
             refs.extend(f.env.iter().copied());
-            Self::push_value(refs, &f.this);
+            refs.extend(f.this.as_object());
             refs.extend(f.callee.iter().copied());
-            Self::push_value(refs, &f.new_target);
+            refs.extend(f.new_target.as_object());
             for v in &f.args {
                 Self::push_value(refs, v);
             }
