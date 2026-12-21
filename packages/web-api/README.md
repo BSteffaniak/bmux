@@ -58,7 +58,36 @@ backends all run the same bindings.
   and `hashchange`. Same-document URL changes are reported with
   `WebHost::url_changed`; other documents with `WebHost::navigate`.
 - `fetch`, `Request`, `Response`, `Headers`, `AbortController` /
-  `AbortSignal`, and `XMLHttpRequest`, all through the host's network policy.
+  `AbortSignal`, and `XMLHttpRequest`, all through the host's network policy,
+  with string, `URLSearchParams`, buffer, `Blob` and `FormData`
+  (`multipart/form-data`) bodies and binary responses (`arrayBuffer`, `bytes`,
+  `blob`, `formData`; XHR `responseType` `arraybuffer` and `blob`).
+- `Blob` (parts, `size`, `type`, `slice`, `text`, `arrayBuffer`, `bytes`),
+  `File`, `FileReader` (text, array buffer, binary string and data URL reads
+  with their progress events) and `FormData` (from a form's controls, with
+  files). `URL.createObjectURL` / `revokeObjectURL` keep a per-document blob
+  URL store: `fetch` and XHR read it directly, and the host gets each entry
+  (`WebHost::register_blob`) for the document's own loads, which bmux_html
+  feeds to `bmux_web_fetch`'s blob hook.
+- `navigator.sendBeacon`: a keepalive `POST` with credentials queued through
+  fetch (and so the page policy, CORS and CSP), `true` when queued, with 64 KiB
+  of bodies in flight at most.
+- `performance`: `now`, `timeOrigin`, the legacy `timing` (navigation start and
+  the document's interactive, DOMContentLoaded, complete and load milestones)
+  and legacy `navigation` objects; `navigation`, `resource` (fetch, XHR,
+  beacons) and `paint` entries; `mark` / `measure` with User Timing's options, and
+  `PerformanceObserver` (`entryTypes`, `type` with `buffered`,
+  `supportedEntryTypes`).
+- Page visibility (`document.visibilityState`, `hidden`, `visibilitychange`
+  through `WebPlatform::set_visibility`) and `document.readyState` transitions.
+- Exception reporting as HTML does it: an exception escaping a listener, timer,
+  animation frame, observer callback, microtask or script is reported (a
+  cancelable `ErrorEvent` at the window, `onerror` with its five arguments,
+  then the console with the top of the stack unless canceled) and never reaches
+  the dispatcher or stops the remaining callbacks; `reportError()`. Promises
+  rejected without a handler get `unhandledrejection` (then the console) after
+  the microtask checkpoint, and `rejectionhandled` when one is added later, on
+  engines with a rejection tracker (`JsRuntime::take_rejections`: QuickJS).
 - `URL` and `URLSearchParams` on `switchy_url` (the WHATWG URL Standard),
   `TextEncoder` / `TextDecoder` (UTF-8, UTF-16, windows-1252),
   `structuredClone`, `MessageChannel`, `postMessage`, `atob` / `btoa`.
@@ -102,9 +131,12 @@ their node. Other hosts keep the prelude's own listener lists.
   without shadow DOM throw `NotSupportedError`. `cssRules` of constructed sheets
   are empty, and `delegatesFocus`, `slotAssignment: "manual"` and declarative
   `ShadowRoot.setHTMLUnsafe` are not exposed.
-- `fetch` and `XMLHttpRequest` send only `GET` and `HEAD` (the host's asset
-  loader fetches nothing else); bodies are text, without streams, `Blob` or
-  `FormData`.
+- Bodies have no streams: `Response.body` is `null`, and `Blob.stream()` exists
+  only once a `ReadableStream` does. Hosts without a transport answer only
+  `GET` and `HEAD` from their asset resolver.
+- `bmux_js` has no promise rejection tracker yet, so unhandled rejections are
+  not reported there, and its errors carry no `stack`.
+- `crypto.getRandomValues` and `randomUUID` use the engine's PRNG, not a CSPRNG.
 - History traversal past the document's own entries is left to the host and
   not reported.
 - `MutationObserver` sees mutations made through the bindings, not ones the
@@ -121,4 +153,7 @@ their node. Other hosts keep the prelude's own listener lists.
 `tests/quickjs_runtime.rs` and `tests/bmux_js_runtime.rs` run it on each engine. The
 web platform itself is tested through `bmux_html` against every DOM backend:
 `tests/scripts.rs`, `tests/libraries.rs` (Chart.js, D3, Mermaid),
-`tests/web_platform.rs` (the SPA essentials above) and `tests/frameworks.rs`.
+`tests/web_platform.rs` (the SPA essentials above), `tests/web_compat.rs`
+(exception reporting, blobs, beacons, performance, visibility and a
+fetch-and-swap router, including HyperChad's real runtime) and
+`tests/frameworks.rs`.
