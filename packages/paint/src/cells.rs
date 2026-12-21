@@ -125,11 +125,20 @@ fn placements(tree: &FragmentTree, cell: CellSize) -> Vec<Placement> {
 pub fn project(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
     let mut projector = Projector::new(list, tree, cell);
     let mut ops = Vec::new();
+    for &index in &list.meta_order {
+        for item in projector.items(index) {
+            if crate::build::adds_metadata(item) {
+                ops.clear();
+                projector.record(item, &mut ops);
+                projector.apply_phase(&ops, item.clip(), (0, 0), Phase::Metadata);
+            }
+        }
+    }
     for index in projector.selection() {
-        if let Some(item) = list.items.get(index as usize) {
+        for item in projector.items(index) {
             ops.clear();
             projector.record(item, &mut ops);
-            projector.apply_all(&ops, item.clip());
+            projector.apply_phase(&ops, item.clip(), (0, 0), Phase::Paint);
         }
     }
     projector.finish();
@@ -149,10 +158,21 @@ pub fn project_all(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> P
     let mut projector = Projector::new(list, tree, cell);
     projector.cull = false;
     let mut ops = Vec::new();
-    for item in &list.items {
-        ops.clear();
-        projector.record(item, &mut ops);
-        projector.apply_all(&ops, item.clip());
+    for &index in &list.meta_order {
+        for item in projector.items(index) {
+            if crate::build::adds_metadata(item) {
+                ops.clear();
+                projector.record(item, &mut ops);
+                projector.apply_phase(&ops, item.clip(), (0, 0), Phase::Metadata);
+            }
+        }
+    }
+    for index in tree.paint_order() {
+        for item in projector.items(index) {
+            ops.clear();
+            projector.record(item, &mut ops);
+            projector.apply_phase(&ops, item.clip(), (0, 0), Phase::Paint);
+        }
     }
     projector.finish();
     Projected {
@@ -172,7 +192,7 @@ pub fn node_rects(
     let projector = Projector::new(list, tree, cell);
     let mut rects = Vec::new();
     let mut ops = Vec::new();
-    for item in list.items.iter().filter(|item| item.node() == node) {
+    for (_, item) in list.items(tree).filter(|(_, item)| item.node() == node) {
         ops.clear();
         projector.record(item, &mut ops);
         rects.extend(ops.iter().filter_map(|op| match op {
@@ -183,32 +203,41 @@ pub fn node_rects(
     rects
 }
 
-/// A projected item's cached ops, and the placement they were recorded at.
+/// A projected item's cached ops, and the snapped positions they were recorded at.
 #[derive(Debug, Clone)]
 struct Entry {
-    col: i32,
-    row: i32,
-    residual: Point,
-    /// Whether the ops may be shifted to another whole-cell placement.
-    movable: bool,
+    anchors: Anchors,
     ops: Vec<Op>,
     /// The paint that last used them.
     used: u32,
+    /// The item's anchors less its layer's whole-cell shift, for the tree epoch and layer
+    /// residual they were taken at (positions in a layer do not move between relayouts,
+    /// so a scroll step shifts these instead of snapping again), when they all come from
+    /// fragments of the item's layer.
+    local: Option<(u32, Point, Anchors)>,
+}
+
+/// The cached items of one fragment, for one generation of its display items.
+#[derive(Debug, Clone, Default)]
+struct NodeCache {
+    generation: u32,
+    items: Vec<Option<Entry>>,
 }
 
 /// A cell projection that keeps what it projected.
 ///
-/// Each item's projection (its cells, text
-/// runs, rules, link and focus geometry) is recorded once and replayed, shifted by whole
-/// cells, while its layer scrolls. Only items newly exposed (or moved by a fraction of a
-/// cell, or touching the canvas's top or left edge, where projection clamps) are projected
-/// again, so a scroll step costs what it shows and not what it projects.
+/// Each item's projection (its cells, text runs, rules, link and focus geometry) is
+/// recorded once and replayed, shifted by whole cells, wherever the item moves (a scroll,
+/// or a relayout that moved it) as long as every position it was projected from snaps
+/// the same relative to the others. Only items newly exposed, rebuilt, moved by a
+/// fraction of a cell, or touching the canvas's top or left edge (where projection
+/// clamps) are projected again, so a scroll step or a small change costs what it shows.
 ///
 /// A painter belongs to one display list and cell size: [`Self::paint`] starts over when
-/// either changes, and [`Self::invalidate`] drops the items a relayout changed.
+/// the cell size changes; a fragment whose items were rebuilt is projected again.
 #[derive(Debug, Clone, Default)]
 pub struct CellPainter {
-    entries: Vec<Option<Entry>>,
+    nodes: Vec<NodeCache>,
     cell: Option<CellSize>,
     generation: u32,
     live: usize,
@@ -250,19 +279,8 @@ impl CellPainter {
 
     /// Forget everything projected.
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.nodes.clear();
         self.live = 0;
-    }
-
-    /// Forget the projections of the items `items` (indices into the display list).
-    pub fn invalidate(&mut self, items: impl IntoIterator<Item = u32>) {
-        for item in items {
-            if let Some(slot) = self.entries.get_mut(item as usize)
-                && slot.take().is_some()
-            {
-                self.live -= 1;
-            }
-        }
     }
 
     /// How many items have a cached projection.
@@ -273,48 +291,28 @@ impl CellPainter {
 
     /// Project `list` (built from `tree`) as [`project`] does.
     pub fn paint(&mut self, list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
-        if self.cell != Some(cell) || self.entries.len() != list.items.len() {
-            self.entries = vec![None; list.items.len()];
+        if self.cell != Some(cell) {
+            self.nodes.clear();
             self.cell = Some(cell);
             self.live = 0;
+        }
+        if self.nodes.len() < list.nodes.len() {
+            self.nodes.resize_with(list.nodes.len(), NodeCache::default);
         }
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let mut projector = Projector::new(list, tree, cell);
+        let mut visited = 0usize;
+        // The document's metadata, in tree order, then what the layers show, in paint order.
+        for &index in &list.meta_order {
+            visited += self.project_node(&mut projector, list, tree, index, Phase::Metadata);
+        }
         let selection = projector.selection();
         for &index in &selection {
-            let Some(item) = list.items.get(index as usize) else {
-                continue;
-            };
-            let placement = projector.placement(item.layer());
-            let movable = projector.movable(item);
-            let slot = &mut self.entries[index as usize];
-            match slot {
-                Some(entry) if entry.movable && movable && entry.residual == placement.residual => {
-                    entry.used = generation;
-                    let by = (placement.col - entry.col, placement.row - entry.row);
-                    projector.apply_shifted(&entry.ops, item.clip(), by);
-                }
-                _ => {
-                    let mut ops = Vec::new();
-                    projector.record(item, &mut ops);
-                    projector.apply_all(&ops, item.clip());
-                    if slot.is_none() {
-                        self.live += 1;
-                    }
-                    *slot = Some(Entry {
-                        col: placement.col,
-                        row: placement.row,
-                        residual: placement.residual,
-                        movable,
-                        ops,
-                        used: generation,
-                    });
-                }
-            }
+            visited += self.project_node(&mut projector, list, tree, index, Phase::Paint);
         }
         projector.finish();
-        if self.live > KEEP.max(4 * selection.len()) {
+        if self.live > KEEP.max(4 * visited) {
             self.evict(generation);
         }
         Projected {
@@ -322,16 +320,227 @@ impl CellPainter {
         }
     }
 
+    /// Project one fragment's items for one phase, from the cache where it applies.
+    /// Returns how many items it projected.
+    fn project_node(
+        &mut self,
+        projector: &mut Projector<'_>,
+        list: &DisplayList,
+        tree: &FragmentTree,
+        index: usize,
+        phase: Phase,
+    ) -> usize {
+        let generation = self.generation;
+        let Some(node) = list.nodes.get(index) else {
+            return 0;
+        };
+        let cache = &mut self.nodes[index];
+        if cache.generation != node.generation || cache.items.len() != node.items.len() {
+            self.live -= cache.items.iter().filter(|e| e.is_some()).count();
+            cache.generation = node.generation;
+            cache.items = vec![None; node.items.len()];
+        }
+        let mut visited = 0;
+        for (at, item) in node.items.iter().enumerate() {
+            if phase == Phase::Metadata && !crate::build::adds_metadata(item) {
+                continue;
+            }
+            visited += 1;
+            let slot = &mut cache.items[at];
+            let placement = projector.placement(item.layer());
+            let cached =
+                slot.as_ref()
+                    .and_then(|entry| entry.local)
+                    .filter(|&(epoch, residual, _)| {
+                        epoch == tree.epoch() && residual == placement.residual
+                    });
+            let (anchors, local) = if let Some((_, _, local)) = cached {
+                (
+                    Some(local.shifted(placement.col, placement.row)).filter(Anchors::clear),
+                    cached,
+                )
+            } else {
+                let anchors = projector.anchors(item);
+                let local = anchors.filter(|_| projector.single_layer(item)).map(|a| {
+                    (
+                        tree.epoch(),
+                        placement.residual,
+                        a.shifted(-placement.col, -placement.row),
+                    )
+                });
+                (anchors, local)
+            };
+            match (slot.as_mut(), anchors) {
+                (Some(entry), Some(anchors)) if entry.anchors.delta(&anchors).is_some() => {
+                    let by = entry.anchors.delta(&anchors).unwrap_or_default();
+                    entry.used = generation;
+                    entry.local = local;
+                    projector.apply_phase(&entry.ops, item.clip(), by, phase);
+                }
+                (_, anchors) => {
+                    let mut ops = Vec::new();
+                    projector.record(item, &mut ops);
+                    projector.apply_phase(&ops, item.clip(), (0, 0), phase);
+                    match anchors {
+                        Some(anchors) => {
+                            if slot.is_none() {
+                                self.live += 1;
+                            }
+                            *slot = Some(Entry {
+                                anchors,
+                                ops,
+                                used: generation,
+                                local,
+                            });
+                        }
+                        None => {
+                            if slot.take().is_some() {
+                                self.live -= 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        visited
+    }
+
     /// Drop the projections the latest paints did not use.
     fn evict(&mut self, generation: u32) {
-        for slot in &mut self.entries {
-            if slot
-                .as_ref()
-                .is_some_and(|entry| generation.wrapping_sub(entry.used) > 4)
-            {
-                *slot = None;
-                self.live -= 1;
+        for node in &mut self.nodes {
+            for slot in &mut node.items {
+                if slot
+                    .as_ref()
+                    .is_some_and(|entry| generation.wrapping_sub(entry.used) > 4)
+                {
+                    *slot = None;
+                    self.live -= 1;
+                }
             }
+        }
+    }
+}
+
+/// The snapped positions an item's projection reads, split into columns and rows: a
+/// recorded projection applies elsewhere, shifted by whole cells, when every column moved
+/// by the same amount and every row did (and both lie clear of the canvas's top and left
+/// edges, where projection clamps).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Anchors {
+    cols: [i32; 6],
+    rows: [i32; 6],
+    ncols: u8,
+    nrows: u8,
+}
+
+impl Anchors {
+    fn col(&mut self, value: i32) {
+        self.cols[usize::from(self.ncols)] = value;
+        self.ncols += 1;
+    }
+
+    fn row(&mut self, value: i32) {
+        self.rows[usize::from(self.nrows)] = value;
+        self.nrows += 1;
+    }
+
+    fn rect(&mut self, rect: Snapped) {
+        self.col(rect.col);
+        self.col(rect.col_end());
+        self.row(rect.row);
+        self.row(rect.row_end());
+    }
+
+    /// The positions moved by `cols` columns and `rows` rows.
+    fn shifted(mut self, cols: i32, rows: i32) -> Self {
+        for col in &mut self.cols[..usize::from(self.ncols)] {
+            *col = col.saturating_add(cols);
+        }
+        for row in &mut self.rows[..usize::from(self.nrows)] {
+            *row = row.saturating_add(rows);
+        }
+        self
+    }
+
+    /// Whether every position lies clear of the canvas's top and left edges.
+    fn clear(&self) -> bool {
+        self.cols[..usize::from(self.ncols)].iter().all(|&c| c >= 1)
+            && self.rows[..usize::from(self.nrows)].iter().all(|&r| r >= 1)
+    }
+
+    /// The shift from `self` to `other`, when one whole-cell shift maps every position.
+    fn delta(&self, other: &Self) -> Option<(i32, i32)> {
+        if self.ncols != other.ncols || self.nrows != other.nrows {
+            return None;
+        }
+        let cols = &self.cols[..usize::from(self.ncols)];
+        let rows = &self.rows[..usize::from(self.nrows)];
+        let dc = other
+            .cols
+            .first()
+            .zip(cols.first())
+            .map_or(0, |(a, b)| a - b);
+        let dr = other
+            .rows
+            .first()
+            .zip(rows.first())
+            .map_or(0, |(a, b)| a - b);
+        let same_cols = cols.iter().zip(&other.cols).all(|(a, b)| b - a == dc);
+        let same_rows = rows.iter().zip(&other.rows).all(|(a, b)| b - a == dr);
+        (same_cols && same_rows).then_some((dc, dr))
+    }
+}
+
+/// The filter of a paint walk: the subtrees the layers' clips may show.
+struct Select<'a> {
+    tree: &'a FragmentTree,
+    /// The document rows each layer's clip shows (with a margin).
+    shown: Vec<Option<(f32, f32)>>,
+    unprunable: bool,
+}
+
+impl bmux_layout::tree::PaintFilter for Select<'_> {
+    fn keep(&mut self, index: usize) -> bool {
+        let tree = self.tree;
+        (self.unprunable && tree.holds_fixed(index))
+            || tree.get(index).is_none_or(|flat| {
+                self.shown
+                    .get(flat.layer as usize)
+                    .copied()
+                    .flatten()
+                    .is_none_or(|(top, bottom)| {
+                        let bounds = tree
+                            .bounds(index)
+                            .translate(tree.layer_offset(flat.layer).total());
+                        bounds.y <= bottom && bounds.bottom() >= top
+                    })
+            })
+    }
+
+    fn region(&mut self, index: usize) -> Option<(f32, f32)> {
+        if self.unprunable {
+            return None;
+        }
+        let layer = self.tree.child_layer(index);
+        let (top, bottom) = self.shown.get(layer as usize).copied().flatten()?;
+        let y = self.tree.layer_offset(layer).total().y;
+        Some((top - y, bottom - y))
+    }
+}
+
+/// Which of an item's ops a pass applies: the document's metadata (focus targets,
+/// anchors, link geometry) or what is painted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Metadata,
+    Paint,
+}
+
+impl Op {
+    const fn phase(&self) -> Phase {
+        match self {
+            Self::Anchor { .. } | Self::Focus(..) | Self::LinkRect { .. } => Phase::Metadata,
+            _ => Phase::Paint,
         }
     }
 }
@@ -347,7 +556,7 @@ enum Op {
     Anchor {
         node: NodeId,
         slot: u32,
-        name: String,
+        name: std::sync::Arc<str>,
         rect: CellRect,
     },
     /// An element's focus target, with its node's slot.
@@ -355,6 +564,7 @@ enum Op {
     /// A table whose frame joins its cell grid.
     Table {
         node: NodeId,
+        fragment: usize,
         rect: CellRect,
         borders: Borders,
     },
@@ -480,8 +690,8 @@ struct Projector<'a> {
     focus_nodes: Marks,
     /// Tables whose cells drew grid lines.
     gridded: BTreeSet<NodeId>,
-    /// Tables in paint order with their border rect, clip and borders.
-    tables: Vec<(NodeId, CellRect, Option<CellRect>, Borders)>,
+    /// Tables in paint order with their fragment, border rect, clip and borders.
+    tables: Vec<(NodeId, usize, CellRect, Option<CellRect>, Borders)>,
     /// Clipping blocks that end clipped lines in an ellipsis: their clip and runs.
     ellipsized: BTreeMap<NodeId, (CellRect, Vec<usize>)>,
 }
@@ -510,33 +720,40 @@ impl<'a> Projector<'a> {
         }
     }
 
-    /// The items to project, in paint order: those the layers' clips may show, and every
-    /// item that adds metadata.
-    fn selection(&self) -> Vec<u32> {
-        let mut out = Vec::new();
+    /// The fragments whose items to project, in paint order: those in subtrees the layers'
+    /// clips may show, and those with items that add metadata (only those items then:
+    /// whether the fragment's subtree may show comes with it).
+    fn selection(&self) -> Vec<usize> {
         let margin = 2.0 * self.cell.height;
-        for (index, items) in self.list.layers.iter().enumerate() {
-            let layer = u32::try_from(index).unwrap_or(u32::MAX);
-            let shown = self
-                .tree
-                .layers()
-                .get(index)
-                .and_then(|layer| layer.clip)
-                .and_then(|clip| self.tree.clip_node_rect(clip));
-            match shown {
-                None => out.extend_from_slice(&items.items),
-                Some(shown) => {
-                    let y = self.tree.layer_offset(layer).total().y;
-                    items
-                        .index
-                        .query(shown.y - y - margin, shown.bottom() - y + margin, &mut out);
-                }
-            }
-        }
-        out.extend_from_slice(&self.list.meta);
-        out.sort_unstable();
-        out.dedup();
+        let tree = self.tree;
+        let unprunable = tree.scroll_state().viewport != Point::ZERO;
+        // The rows each layer's clip shows, in document px.
+        let shown: Vec<Option<(f32, f32)>> = tree
+            .layers()
+            .iter()
+            .map(|layer| {
+                layer
+                    .clip
+                    .and_then(|clip| tree.clip_node_rect(clip))
+                    .map(|rect| (rect.y - margin, rect.bottom() + margin))
+            })
+            .collect();
+        let mut out = Vec::new();
+        let mut filter = Select {
+            tree,
+            shown,
+            unprunable,
+        };
+        tree.visit_paint_filtered(&mut filter, &mut |index| out.push(index));
         out
+    }
+
+    /// A fragment's items.
+    fn items(&self, index: usize) -> &'a [DisplayItem] {
+        let list: &'a DisplayList = self.list;
+        list.nodes
+            .get(index)
+            .map_or(&[][..], |node| node.items.as_slice())
     }
 
     /// Whether a painted item spanning `rows` is left out under `clip`.
@@ -544,37 +761,95 @@ impl<'a> Projector<'a> {
         self.cull && hidden(rows, clip)
     }
 
-    /// Whether an item's projection here may be shifted by whole cells to wherever its
-    /// layer moves: it depends on no other layer, and it lies clear of the canvas's top and
-    /// left edges (where projection clamps and drops cells).
-    fn movable(&self, item: &DisplayItem) -> bool {
-        let clear = |snapped: Snapped| snapped.col >= 1 && snapped.row >= 1;
+    /// The snapped positions an item's projection reads here, when its projection may be
+    /// cached (they lie clear of the canvas's top and left edges).
+    fn anchors(&self, item: &DisplayItem) -> Option<Anchors> {
+        let mut anchors = Anchors::default();
         match item {
             DisplayItem::Box(item) => {
-                item.legend.is_none_or(|legend| {
-                    self.tree
-                        .get(legend)
-                        .is_some_and(|flat| flat.layer == item.layer)
-                }) && clear(self.snapped(item.layer, item.rect))
+                let px = self.abs(item.fragment, item.rect);
+                anchors.rect(self.snapped(item.layer, px));
+                let (col, row) = self.thin_cells(item.layer, px);
+                anchors.col(col);
+                anchors.row(row);
+                if let Some(legend) = item.legend {
+                    anchors.row(self.fragment_cells(legend)?.row);
+                }
             }
             DisplayItem::Text(item) => {
-                let same_parent = self
-                    .tree
-                    .get(item.fragment)
-                    .and_then(|flat| flat.parent)
-                    .and_then(|parent| self.tree.get(parent))
-                    .is_none_or(|parent| parent.layer == item.layer);
-                item.context_layer == item.layer
-                    && same_parent
-                    && clear(self.snapped(item.layer, item.rect))
-                    && self.text_row(item) >= 1
+                let px = self.abs(item.fragment, item.rect);
+                anchors.col(self.snapped(item.layer, px).col);
+                anchors.row(self.text_row(item));
+                let context = self.context_cells(item.context_fragment)?;
+                anchors.col(context.0.col);
+                anchors.col(context.0.col_end());
+                if item.ellipsis {
+                    anchors.rect(context.1);
+                }
             }
-            DisplayItem::Control(ControlItem { layer, rect, .. })
-            | DisplayItem::Island(IslandItem { layer, rect, .. }) => {
-                clear(self.snapped(*layer, *rect))
+            DisplayItem::Control(ControlItem {
+                fragment,
+                layer,
+                rect,
+                ..
+            })
+            | DisplayItem::Island(IslandItem {
+                fragment,
+                layer,
+                rect,
+                ..
+            }) => {
+                anchors.rect(self.snapped(*layer, self.abs(*fragment, *rect)));
             }
-            DisplayItem::Outline(_) => true,
+            DisplayItem::Outline(_) => {}
         }
+        anchors.clear().then_some(anchors)
+    }
+
+    /// Whether every position an item's anchors read comes from fragments of its own layer
+    /// (so the anchors move with that layer alone).
+    fn single_layer(&self, item: &DisplayItem) -> bool {
+        let layer_of = |fragment: usize| self.tree.get(fragment).map(|flat| flat.layer);
+        match item {
+            DisplayItem::Box(item) => item
+                .legend
+                .is_none_or(|legend| layer_of(legend) == Some(item.layer)),
+            DisplayItem::Text(item) => {
+                let parent = self.tree.get(item.fragment).and_then(|flat| flat.parent);
+                layer_of(item.context_fragment) == Some(item.layer)
+                    && parent.is_none_or(|parent| layer_of(parent) == Some(item.layer))
+            }
+            DisplayItem::Control(_) | DisplayItem::Island(_) | DisplayItem::Outline(_) => true,
+        }
+    }
+
+    /// A rectangle relative to a fragment's border box, in its layer's coordinates.
+    fn abs(&self, fragment: usize, rect: Rect) -> Rect {
+        rect.translate(self.tree.origin(fragment))
+    }
+
+    /// A text context's content box and padding box, snapped to document cells.
+    fn context_cells(&self, fragment: usize) -> Option<(Snapped, Snapped)> {
+        let flat = self.tree.get(fragment)?;
+        let padding = self.tree.local(fragment).deflate(&flat.fragment.border);
+        let content = padding.deflate(&flat.fragment.padding);
+        Some((
+            self.snapped(flat.layer, content),
+            self.snapped(flat.layer, padding),
+        ))
+    }
+
+    /// The column and row a thin box's line would take (see [`Self::thin_bar`]).
+    fn thin_cells(&self, layer: u32, px: Rect) -> (i32, i32) {
+        let placement = self.placement(layer);
+        let px = px.translate(placement.residual);
+        #[allow(clippy::cast_possible_truncation)]
+        // Bounded by document size / cell size.
+        let floor = |value: f32, shift: i32| (value.floor() as i32).saturating_add(shift);
+        (
+            floor((px.x + px.width / 2.0) / self.cell.width, placement.col),
+            floor((px.y + px.height / 2.0) / self.cell.height, placement.row),
+        )
     }
 
     /// Record an item's projection at the current placements.
@@ -590,14 +865,11 @@ impl<'a> Projector<'a> {
     }
 
     /// Apply an item's projection with the item's clip.
-    fn apply_all(&mut self, ops: &[Op], clip: Option<u32>) {
-        self.apply_shifted(ops, clip, (0, 0));
-    }
-
-    /// Apply an item's projection moved by `(columns, rows)`, with the item's clip.
-    fn apply_shifted(&mut self, ops: &[Op], clip: Option<u32>, (dc, dr): (i32, i32)) {
+    /// Apply the ops of one phase of an item's projection, moved by `(columns, rows)`, with
+    /// the item's clip.
+    fn apply_phase(&mut self, ops: &[Op], clip: Option<u32>, (dc, dr): (i32, i32), phase: Phase) {
         let clip = self.clip(clip);
-        for op in ops {
+        for op in ops.iter().filter(|op| op.phase() == phase) {
             self.apply(op, clip, dc, dr);
         }
     }
@@ -630,9 +902,12 @@ impl<'a> Projector<'a> {
             }
             Op::Table {
                 node,
+                fragment,
                 rect,
                 borders,
-            } => self.tables.push((*node, moved(*rect), clip, *borders)),
+            } => self
+                .tables
+                .push((*node, *fragment, moved(*rect), clip, *borders)),
             Op::Gridded(table) => {
                 self.gridded.insert(*table);
             }
@@ -762,14 +1037,16 @@ impl<'a> Projector<'a> {
     /// A fragment's border box snapped to document cells.
     fn fragment_cells(&self, fragment: usize) -> Option<Snapped> {
         let flat = self.tree.get(fragment)?;
-        Some(self.snapped(flat.layer, flat.local))
+        Some(self.snapped(flat.layer, self.tree.local(fragment)))
     }
 
     /// The row a text fragment's glyphs go on: its vertical centre, kept inside its
     /// parent's rows.
     fn text_row(&self, item: &TextItem) -> i32 {
         let placement = self.placement(item.layer);
-        let rect = item.rect.translate(placement.residual);
+        let rect = self
+            .abs(item.fragment, item.rect)
+            .translate(placement.residual);
         #[allow(clippy::cast_possible_truncation)]
         // Bounded by document size / cell size.
         let center = ((rect.y + rect.height / 2.0) / self.cell.height).floor() as i32;
@@ -809,7 +1086,8 @@ impl<'a> Projector<'a> {
 
     fn element(&self, item: &BoxItem, ops: &mut Vec<Op>) {
         // Boxes entirely off the canvas (left of or above it) are not painted.
-        let snapped = self.snapped(item.layer, item.rect);
+        let px = self.abs(item.fragment, item.rect);
+        let snapped = self.snapped(item.layer, px);
         if Self::off_canvas(snapped) {
             return;
         }
@@ -844,6 +1122,7 @@ impl<'a> Projector<'a> {
             BoxRole::Table { borders } if real && !hidden => {
                 ops.push(Op::Table {
                     node,
+                    fragment: item.fragment,
                     rect,
                     borders,
                 });
@@ -876,7 +1155,7 @@ impl<'a> Projector<'a> {
         let bar = item
             .bar
             .and_then(|heavy| bar_line(rect, &computed, heavy))
-            .or_else(|| self.thin_bar(item.layer, item.rect, &computed, rect));
+            .or_else(|| self.thin_bar(item.layer, px, &computed, rect));
         if let Some((line_rect, borders)) = bar {
             ops.push(Op::Box {
                 node,
@@ -968,14 +1247,18 @@ impl<'a> Projector<'a> {
         let Ok(row) = u32::try_from(row) else {
             return;
         };
-        let context = self.cells(item.context_layer, item.context_content);
+        let Some((context, padding)) = self.context_cells(item.context_fragment) else {
+            return;
+        };
+        let context = to_cells(context);
         let (content_right, context_left) = (context.right(), context.col);
         let cw = self.cell.width;
         let placement = self.placement(item.layer);
+        let px = self.abs(item.fragment, item.rect);
         #[allow(clippy::cast_possible_truncation)]
         // A document position in columns (negative left of the canvas).
         let start_col =
-            ((item.rect.x + placement.residual.x) / cw).round() as i64 + i64::from(placement.col);
+            ((px.x + placement.residual.x) / cw).round() as i64 + i64::from(placement.col);
         let slice = item.as_str();
         let mut clusters: Vec<(usize, &str)> = Vec::new();
         let mut offset = 0;
@@ -1027,9 +1310,7 @@ impl<'a> Projector<'a> {
             runs.push(run);
         }
         let link = if item.marker { None } else { item.link };
-        let ellipsis = item
-            .ellipsis
-            .map(|padding| (item.context, self.cells(item.context_layer, padding)));
+        let ellipsis = item.ellipsis.then(|| (item.context, to_cells(padding)));
         for run in runs {
             let text_run = TextRun {
                 node: item.node,
@@ -1088,10 +1369,11 @@ impl<'a> Projector<'a> {
 
     /// A form control's (or placeholder's) generated text, cut to its content box.
     fn control(&self, item: &ControlItem, ops: &mut Vec<Op>) {
-        if Self::off_canvas(self.snapped(item.layer, item.rect)) {
+        let px = self.abs(item.fragment, item.rect);
+        if Self::off_canvas(self.snapped(item.layer, px)) {
             return;
         }
-        let rect = self.cells(item.layer, item.rect);
+        let rect = self.cells(item.layer, px);
         let (text, content) = match &item.text {
             ControlText::Blank => (
                 " ".repeat(rect.width as usize),
@@ -1138,10 +1420,11 @@ impl<'a> Projector<'a> {
     }
 
     fn island(&self, item: &IslandItem, ops: &mut Vec<Op>) {
-        if Self::off_canvas(self.snapped(item.layer, item.rect)) {
+        let px = self.abs(item.fragment, item.rect);
+        if Self::off_canvas(self.snapped(item.layer, px)) {
             return;
         }
-        let rect = self.cells(item.layer, item.rect);
+        let rect = self.cells(item.layer, px);
         if let Some(link) = item.link {
             ops.push(Op::LinkRect {
                 link,
@@ -1167,26 +1450,36 @@ impl<'a> Projector<'a> {
         });
     }
 
-    /// Whether any grid cell of `table` draws a line where the projection would put it (on
-    /// the canvas, with cells).
-    fn grid_drawn(&self, table: NodeId) -> bool {
-        self.list.grids.get(&table).is_some_and(|cells| {
-            cells.iter().rev().any(|&index| {
-                let Some(DisplayItem::Box(cell)) = self.list.items.get(index as usize) else {
-                    return false;
-                };
-                let snapped = self.snapped(cell.layer, cell.rect);
-                !Self::off_canvas(snapped) && !to_cells(snapped).is_empty()
-            })
-        })
+    /// Whether any grid cell of the table at `fragment` draws a line where the projection
+    /// would put it (on the canvas, with cells).
+    fn grid_drawn(&self, fragment: usize) -> bool {
+        let mut stack = vec![fragment];
+        while let Some(index) = stack.pop() {
+            let Some(flat) = self.tree.get(index) else {
+                continue;
+            };
+            for item in self.items(index) {
+                if let DisplayItem::Box(cell) = item
+                    && matches!(cell.role, BoxRole::TableCell { .. })
+                    && crate::build::draws_grid(cell)
+                {
+                    let snapped = self.snapped(cell.layer, self.abs(cell.fragment, cell.rect));
+                    if !Self::off_canvas(snapped) && !to_cells(snapped).is_empty() {
+                        return true;
+                    }
+                }
+            }
+            stack.extend(flat.children.iter().copied());
+        }
+        false
     }
 
     fn finish(&mut self) {
         // A table's own border takes no space: it is drawn on the cell grid's outer edges,
         // where it joins the cells' lines, and only with a grid.
         let mut rules = Vec::new();
-        for (table, rect, clip, borders) in std::mem::take(&mut self.tables) {
-            if self.gridded.contains(&table) || self.grid_drawn(table) {
+        for (table, fragment, rect, clip, borders) in std::mem::take(&mut self.tables) {
+            if self.gridded.contains(&table) || self.grid_drawn(fragment) {
                 rules.clear();
                 rules_of(rect, &borders, [1.0; 4], &mut rules);
                 for rule in &rules {

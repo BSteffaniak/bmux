@@ -24,9 +24,9 @@ pub mod raster;
 mod source;
 pub mod style;
 
-pub use build::build;
+pub use build::{build, update};
 pub use list::{
-    BoxItem, BoxRole, ControlItem, ControlText, DisplayItem, DisplayList, IslandItem, LayerItems,
-    Link, OutlineItem, RowIndex, TextItem,
+    BoxItem, BoxRole, ControlItem, ControlText, DisplayItem, DisplayList, IslandItem, Link,
+    NodeItems, OutlineItem, TextItem,
 };
 pub use source::{ControlContent, IslandContent, PaintSource, Pseudo, Resolved, Semantics};

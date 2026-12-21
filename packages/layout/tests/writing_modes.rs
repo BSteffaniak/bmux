@@ -35,8 +35,8 @@ fn vertical_text_wraps_at_the_block_height() {
         400.0,
     );
     assert_xywh(doc.xywh(0), (0.0, 0.0, 20.0, 30.0));
-    let vertical = doc.tree.fragments().iter().any(
-        |f| matches!(&f.fragment.kind, bmux_layout::fragment::FragmentKind::Text(t) if t.vertical),
+    let vertical = doc.tree.fragments().any(
+        |(_, f)| matches!(&f.fragment.kind, bmux_layout::fragment::FragmentKind::Text(t) if t.vertical),
     );
     assert!(vertical);
 }

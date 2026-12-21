@@ -98,6 +98,9 @@ pub struct LayoutTree {
     config: LayoutConfig,
     stats: LayoutStats,
     needs_rebuild: bool,
+    /// Nodes whose style changed since the last layout (their fragments' style data is
+    /// read again by [`LayoutTree::layout_into`] even when layout keeps them).
+    restyled: Vec<NodeKey>,
 }
 
 impl LayoutTree {
@@ -118,6 +121,7 @@ impl LayoutTree {
             config,
             stats: LayoutStats::default(),
             needs_rebuild: false,
+            restyled: Vec::new(),
         }
     }
 
@@ -276,6 +280,7 @@ impl LayoutTree {
         let style = &*style;
         let old = self.boxes.get(ids[0]).style.clone();
         let change = classify_change(&old, style);
+        self.restyled.push(node);
         match change {
             StyleChange::Rebuild => {
                 self.needs_rebuild = true;
@@ -345,6 +350,31 @@ impl LayoutTree {
         measurer: &dyn TextMeasurer,
         scroll: &ScrollState,
     ) -> FragmentTree {
+        let document = self.layout_document(viewport, measurer);
+        self.restyled.clear();
+        FragmentTree::new(&document, &self.boxes, viewport, scroll)
+    }
+
+    /// Lays out the document again into `tree` (a tree from an earlier layout of this
+    /// document): fragments the layout kept keep their indices, so `tree` changes in
+    /// proportion to what the layout changed ([`FragmentTree::take_changes`] lists it).
+    pub fn layout_into(
+        &mut self,
+        viewport: Viewport,
+        measurer: &dyn TextMeasurer,
+        scroll: &ScrollState,
+        tree: &mut FragmentTree,
+    ) {
+        let document = self.layout_document(viewport, measurer);
+        let restyled = std::mem::take(&mut self.restyled);
+        tree.update(&document, &self.boxes, viewport, scroll, &restyled);
+    }
+
+    fn layout_document(
+        &mut self,
+        viewport: Viewport,
+        measurer: &dyn TextMeasurer,
+    ) -> Arc<Fragment> {
         if self.cache.len() != self.boxes.len() {
             self.cache = vec![BoxCache::default(); self.boxes.len()];
         }
@@ -365,12 +395,11 @@ impl LayoutTree {
             };
             layout_document(&mut engine, logical_viewport)
         };
-        let document = if mode.is_vertical() {
+        if mode.is_vertical() {
             Arc::new(writing::physical_fragment(&document, mode))
         } else {
             document
-        };
-        FragmentTree::new(&document, &self.boxes, viewport, scroll)
+        }
     }
 }
 

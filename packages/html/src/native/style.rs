@@ -259,6 +259,11 @@ pub struct StyleChanges {
     /// Elements (id bits) whose generated content appeared or disappeared: their
     /// children's boxes differ.
     pub generated: Vec<u64>,
+    /// Elements (id bits) whose prepared style was dropped (removed from the tree, or
+    /// inside a subtree that stopped rendering).
+    pub removed: Vec<u64>,
+    /// Every element was prepared again (the lists above may be incomplete).
+    pub full: bool,
 }
 
 impl std::fmt::Debug for Styles {
@@ -653,6 +658,7 @@ impl Styles {
             return false;
         };
         let mut changed = false;
+        self.changes.full = true;
         let mut seen: Vec<u64> = Vec::new();
         let mut cache = MetricsCache::new();
         let mut stack = vec![root];
@@ -885,6 +891,7 @@ impl Styles {
         }
         if had {
             self.changes.structural = true;
+            self.changes.removed.push(bits);
         }
         had
     }

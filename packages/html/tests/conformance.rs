@@ -129,7 +129,7 @@ macro_rules! conformance {
                     .iter()
                     .find(|link| link.href.ends_with("docs/intro.html"))
                     .expect("relative link");
-                assert_eq!(link.href, "https://pages.local/guide/docs/intro.html");
+                assert_eq!(&*link.href, "https://pages.local/guide/docs/intro.html");
                 let rect = link.rects[0];
                 let outcome = document
                     .dispatch(InputEvent::Click {
@@ -140,7 +140,7 @@ macro_rules! conformance {
                     outcome.activations,
                     vec![Activation::Link {
                         node: link.node,
-                        href: link.href.clone(),
+                        href: link.href.to_string(),
                     }]
                 );
                 assert_eq!(outcome.focus, Some(link.node));

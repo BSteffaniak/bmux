@@ -74,28 +74,28 @@ struct Laid {
     extent: (u32, u32),
     /// The focused element the list was painted with.
     focused: Option<Id>,
-    /// Every island the list paints.
-    islands: Vec<IslandId>,
     cell: CellSize,
 }
 
-/// What a relayout keeps from the latest layout when only scroll offsets changed.
+/// The tree and display list a relayout paints, with the document extent when nothing
+/// that could change it changed.
 struct Kept {
+    tree: FragmentTree,
     list: bmux_paint::DisplayList,
     painter: bmux_paint::cells::CellPainter,
-    extent: (u32, u32),
+    extent: Option<(u32, u32)>,
 }
 
-/// Facts about the document that change only with it: its flat-tree order (node id bits to
-/// position) and title, at a DOM version.
+/// The document's title at a DOM version.
 struct Facts {
     version: u64,
-    order: Arc<BTreeMap<u64, usize>>,
     title: Option<String>,
 }
 
-/// A focus order: DOM version, focus targets (node, tab index) as painted, and their
-/// sorted order.
+/// A focus order: the DOM order version it holds at, the focus targets (node, tab index)
+/// in the order the snapshot lists them, and their sorted order. Inserting and removing
+/// nodes keep the order of the others (see [`bmux_dom::Dom::order_version`]), so the same
+/// targets keep their sorted order while the order version holds.
 type FocusOrder = (u64, Vec<(NodeId, i32)>, Vec<usize>);
 
 /// A document in the native backend.
@@ -107,6 +107,14 @@ pub struct NativePage {
     styles: Styles,
     images: Images,
     replaced: BTreeMap<u64, ReplacedContent>,
+    /// The cell size and image loads `replaced` was prepared for.
+    replaced_cell: Option<CellSize>,
+    replaced_loads: u64,
+    /// Elements (id bits) whose painted items may have changed without new fragments since
+    /// the latest paint: restyled, attributes or generated content changed.
+    paint_dirty: Vec<u64>,
+    /// Every painted item may have changed (a full restyle).
+    paint_all: bool,
     hidden: ComputedValues,
     boxes: Option<LayoutTree>,
     /// The DOM version and style generation the box tree was built from.
@@ -169,6 +177,10 @@ impl NativePage {
             styles: Styles::new(),
             images: Images::default(),
             replaced: BTreeMap::new(),
+            replaced_cell: None,
+            replaced_loads: 0,
+            paint_dirty: Vec::new(),
+            paint_all: false,
             hidden: hidden_style(),
             boxes: None,
             built: None,
@@ -216,22 +228,20 @@ impl NativePage {
         self.native.id(node)
     }
 
-    /// The flat-tree order and title, computed once per DOM version.
-    fn facts(&mut self) -> (Arc<BTreeMap<u64, usize>>, Option<String>) {
+    /// The title, computed once per DOM version.
+    fn cached_title(&mut self) -> Option<String> {
         let version = self.version();
         if let Some(facts) = &self.facts
             && facts.version == version
         {
-            return (Arc::clone(&facts.order), facts.title.clone());
+            return facts.title.clone();
         }
-        let order = Arc::new(self.flat_tree_order());
         let title = self.title();
         self.facts = Some(Facts {
             version,
-            order: Arc::clone(&order),
             title: title.clone(),
         });
-        (order, title)
+        title
     }
 
     /// Each node's position in a preorder walk of the flat tree from the document
@@ -260,110 +270,145 @@ impl NativePage {
         );
     }
 
-    /// Natural sizes of replaced elements (loading images on first use).
-    fn prepare_replaced(&mut self, cell: CellSize) {
-        let mut replaced = BTreeMap::new();
-        let (cw, ch) = (cell.width, cell.height);
-        let ids: Vec<u64> = self.styles.nodes.keys().copied().collect();
+    /// Natural sizes of replaced elements (loading images on first use): of every styled
+    /// element when `changed` is `None`, else of the elements it lists (id bits; image
+    /// elements too when image loads completed since `loads`).
+    fn prepare_replaced(&mut self, cell: CellSize, changed: Option<&[u64]>) -> Vec<u64> {
+        let ids: Vec<u64> = match changed {
+            None => {
+                self.replaced.clear();
+                self.styles.nodes.keys().copied().collect()
+            }
+            Some(changed) => {
+                let mut ids = changed.to_vec();
+                if self.replaced_loads != self.images.completions {
+                    let dom = &self.native.dom;
+                    ids.extend(self.replaced.keys().copied().filter(|&bits| {
+                        Id::from_bits(bits)
+                            .is_some_and(|id| dom.is_alive(id) && dom.is_html_element(id, "img"))
+                    }));
+                }
+                ids.sort_unstable();
+                ids.dedup();
+                ids
+            }
+        };
+        self.replaced_loads = self.images.completions;
+        let mut moved = Vec::new();
         for bits in ids {
-            let Some(id) = Id::from_bits(bits) else {
-                continue;
+            let content = if self.styles.nodes.contains_key(&bits) {
+                self.replaced_content(bits, cell)
+            } else {
+                None
             };
-            let dom = &self.native.dom;
-            let Some(tag) = dom.local_name(id) else {
-                continue;
+            let changed = match content {
+                Some(content) => self.replaced.insert(bits, content).as_ref() != Some(&content),
+                None => self.replaced.remove(&bits).is_some(),
             };
-            let html = dom.is_html_namespace(id);
-            let attr = |name: &str| dom.get_attribute(id, name);
-            let number = |name: &str, default: f32| {
-                attr(name)
-                    .and_then(|v| v.trim().parse::<f32>().ok())
-                    .filter(|v| *v > 0.0)
-                    .unwrap_or(default)
-            };
-            let text_cells = |text: &str| {
-                #[allow(clippy::cast_precision_loss)]
-                // A short label's width in cells.
-                let cells = bmux_cell_geometry::display_width(text) as f32;
-                cells
-            };
-            let content = match (html, tag) {
-                (true, "img") => {
-                    let loaded = attr("src").filter(|src| !src.trim().is_empty()).map(|src| {
-                        let crossorigin = attr("crossorigin");
-                        self.images
-                            .get(&self.assets, &src, crossorigin.as_deref())
-                            .clone()
-                    });
-                    #[allow(clippy::cast_precision_loss)]
-                    // Image sizes are far below f32 precision limits.
-                    let natural = loaded
-                        .as_ref()
-                        .and_then(Loaded::size)
-                        .map(|size| ReplacedContent::sized(size.width as f32, size.height as f32));
-                    natural.unwrap_or_else(|| {
-                        let alt = self.native.dom.get_attribute(id, "alt").unwrap_or_default();
-                        if alt.trim().is_empty() {
-                            ReplacedContent::sized(0.0, 0.0)
-                        } else {
-                            ReplacedContent::sized(text_cells(alt.trim()) * cw, ch)
-                        }
-                    })
-                }
-                (false, "svg")
-                    if dom
-                        .parent(id)
-                        .is_none_or(|parent| dom.local_name(parent) != Some("svg")) =>
-                {
-                    let size = images::size_from_attributes(
-                        attr("width").as_deref(),
-                        attr("height").as_deref(),
-                        attr("viewBox").as_deref(),
-                    );
-                    #[allow(clippy::cast_precision_loss)]
-                    // SVG sizes are far below f32 precision limits.
-                    size.map_or_else(
-                        || ReplacedContent::sized(300.0, 150.0),
-                        |size| ReplacedContent::sized(size.width as f32, size.height as f32),
-                    )
-                }
-                (true, "canvas" | "video" | "iframe" | "embed" | "object") => {
-                    ReplacedContent::sized(number("width", 300.0), number("height", 150.0))
-                }
-                (true, "input") => {
-                    let kind = crate::controls::input_type(&self.native, ext(id));
-                    match kind.as_str() {
-                        "hidden" => continue,
-                        "checkbox" | "radio" => ReplacedContent::sized(3.0 * cw, ch),
-                        "range" => ReplacedContent::sized(12.0 * cw, ch),
-                        "submit" | "reset" | "button" => {
-                            let label = crate::controls::display_text(&self.native, ext(id))
-                                .map(|(text, _)| text)
-                                .unwrap_or_default();
-                            ReplacedContent::sized(text_cells(&label).max(1.0) * cw, ch)
-                                .with_text_baseline()
-                        }
-                        _ => ReplacedContent::sized(number("size", 20.0).round() * cw, ch)
-                            .with_text_baseline(),
-                    }
-                }
-                (true, "textarea") => ReplacedContent::sized(
-                    number("cols", 20.0).round() * cw,
-                    number("rows", 2.0).round() * ch,
-                ),
-                (true, "select") => {
-                    let label = crate::controls::display_text(&self.native, ext(id))
-                        .map(|(text, _)| text)
-                        .unwrap_or_default();
-                    ReplacedContent::sized(text_cells(&label).max(1.0) * cw, ch)
-                        .with_text_baseline()
-                }
-                (true, "meter" | "progress") => ReplacedContent::sized(10.0 * cw, ch),
-                _ => continue,
-            };
-            replaced.insert(bits, content);
+            if changed {
+                moved.push(bits);
+            }
         }
-        self.replaced = replaced;
+        moved
+    }
+
+    /// One element's replaced content, if it is a replaced element.
+    fn replaced_content(&mut self, bits: u64, cell: CellSize) -> Option<ReplacedContent> {
+        let id = Id::from_bits(bits)?;
+        let (cw, ch) = (cell.width, cell.height);
+        if !self.native.dom.is_alive(id) {
+            return None;
+        }
+        let dom = &self.native.dom;
+        let tag = dom.local_name(id)?;
+        let html = dom.is_html_namespace(id);
+        let attr = |name: &str| dom.get_attribute(id, name);
+        let number = |name: &str, default: f32| {
+            attr(name)
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| *v > 0.0)
+                .unwrap_or(default)
+        };
+        let text_cells = |text: &str| {
+            #[allow(clippy::cast_precision_loss)]
+            // A short label's width in cells.
+            let cells = bmux_cell_geometry::display_width(text) as f32;
+            cells
+        };
+        let content = match (html, tag) {
+            (true, "img") => {
+                let loaded = attr("src").filter(|src| !src.trim().is_empty()).map(|src| {
+                    let crossorigin = attr("crossorigin");
+                    self.images
+                        .get(&self.assets, &src, crossorigin.as_deref())
+                        .clone()
+                });
+                #[allow(clippy::cast_precision_loss)]
+                // Image sizes are far below f32 precision limits.
+                let natural = loaded
+                    .as_ref()
+                    .and_then(Loaded::size)
+                    .map(|size| ReplacedContent::sized(size.width as f32, size.height as f32));
+                natural.unwrap_or_else(|| {
+                    let alt = self.native.dom.get_attribute(id, "alt").unwrap_or_default();
+                    if alt.trim().is_empty() {
+                        ReplacedContent::sized(0.0, 0.0)
+                    } else {
+                        ReplacedContent::sized(text_cells(alt.trim()) * cw, ch)
+                    }
+                })
+            }
+            (false, "svg")
+                if dom
+                    .parent(id)
+                    .is_none_or(|parent| dom.local_name(parent) != Some("svg")) =>
+            {
+                let size = images::size_from_attributes(
+                    attr("width").as_deref(),
+                    attr("height").as_deref(),
+                    attr("viewBox").as_deref(),
+                );
+                #[allow(clippy::cast_precision_loss)]
+                // SVG sizes are far below f32 precision limits.
+                size.map_or_else(
+                    || ReplacedContent::sized(300.0, 150.0),
+                    |size| ReplacedContent::sized(size.width as f32, size.height as f32),
+                )
+            }
+            (true, "canvas" | "video" | "iframe" | "embed" | "object") => {
+                ReplacedContent::sized(number("width", 300.0), number("height", 150.0))
+            }
+            (true, "input") => {
+                let kind = crate::controls::input_type(&self.native, ext(id));
+                match kind.as_str() {
+                    "hidden" => return None,
+                    "checkbox" | "radio" => ReplacedContent::sized(3.0 * cw, ch),
+                    "range" => ReplacedContent::sized(12.0 * cw, ch),
+                    "submit" | "reset" | "button" => {
+                        let label = crate::controls::display_text(&self.native, ext(id))
+                            .map(|(text, _)| text)
+                            .unwrap_or_default();
+                        ReplacedContent::sized(text_cells(&label).max(1.0) * cw, ch)
+                            .with_text_baseline()
+                    }
+                    _ => ReplacedContent::sized(number("size", 20.0).round() * cw, ch)
+                        .with_text_baseline(),
+                }
+            }
+            (true, "textarea") => ReplacedContent::sized(
+                number("cols", 20.0).round() * cw,
+                number("rows", 2.0).round() * ch,
+            ),
+            (true, "select") => {
+                let label = crate::controls::display_text(&self.native, ext(id))
+                    .map(|(text, _)| text)
+                    .unwrap_or_default();
+                ReplacedContent::sized(text_cells(&label).max(1.0) * cw, ch).with_text_baseline()
+            }
+            (true, "meter" | "progress") => ReplacedContent::sized(10.0 * cw, ch),
+            _ => return None,
+        };
+        Some(content)
     }
 
     const fn version(&self) -> u64 {
@@ -377,8 +422,40 @@ impl NativePage {
     /// when a subtree cannot be rebuilt alone.
     fn update_boxes(&mut self, cell: CellSize) {
         let changes = self.styles.take_changes();
-        let previous = std::mem::take(&mut self.replaced);
-        self.prepare_replaced(cell);
+        // Elements whose replaced content or painted items may have changed without new
+        // boxes: restyled, attributes changed, generated content changed.
+        let dom = &self.native.dom;
+        let attributes: Vec<u64> = dom
+            .layout_dirty_nodes(dom.document())
+            .into_iter()
+            .filter(|&node| {
+                dom.dirty_flags(node)
+                    .contains(bmux_dom::NodeFlags::ATTRIBUTES_DIRTY)
+            })
+            .map(Id::to_bits)
+            .collect();
+        let mut touched: Vec<u64> = changes
+            .restyled
+            .iter()
+            .chain(&changes.styled)
+            .chain(&changes.removed)
+            .chain(&attributes)
+            .copied()
+            .collect();
+        touched.sort_unstable();
+        touched.dedup();
+        self.paint_dirty.extend(
+            changes
+                .restyled
+                .iter()
+                .chain(&changes.generated)
+                .chain(&attributes)
+                .copied(),
+        );
+        let full = changes.full || self.replaced_cell != Some(cell);
+        self.paint_all |= full;
+        self.replaced_cell = Some(cell);
+        let moved = self.prepare_replaced(cell, (!full).then_some(touched.as_slice()));
         let structure = (self.native.dom.structure_version(), cell);
         let reusable =
             self.boxes.is_some() && self.built_structure.is_some_and(|(_, built)| built == cell);
@@ -389,15 +466,8 @@ impl NativePage {
                 self.structural_starts(&changes, &mut reshaped);
             }
             // A replaced element's own box changes: rebuild it in its parent.
-            for (&bits, content) in &self.replaced {
-                if previous.get(&bits) != Some(content) {
-                    reshaped.extend([self.box_parent(bits), Some(NodeKey(bits))]);
-                }
-            }
-            for &bits in previous.keys() {
-                if !self.replaced.contains_key(&bits) {
-                    reshaped.extend([self.box_parent(bits), Some(NodeKey(bits))]);
-                }
+            for &bits in &moved {
+                reshaped.extend([self.box_parent(bits), Some(NodeKey(bits))]);
             }
             self.apply_changes(&changes, &mut reshaped) && self.rebuild_reshaped(&reshaped)
         };
@@ -593,53 +663,175 @@ impl NativePage {
         }
     }
 
-    /// The tree to paint for `viewport`: the latest layout moved to the current scroll
-    /// offsets when only they changed (with its display list and extent, when the focused
-    /// element did not change either), else a new layout.
+    /// The tree and display list to paint for `viewport`: the latest ones moved to the
+    /// current scroll offsets when only they changed, else the latest ones brought up to
+    /// date with a new layout (touching only what it changed), or new ones.
     fn place_tree(
         &mut self,
         viewport: Viewport,
         cell: CellSize,
         focused: Option<Id>,
-    ) -> Result<(FragmentTree, Option<Kept>), HtmlError> {
-        let previous = self.laid.take();
+    ) -> Result<Kept, HtmlError> {
+        let previous = self.laid.take().filter(|laid| laid.cell == cell);
+        let mut kept = if let Some(previous) = previous {
+            self.relaid(previous, viewport, cell, focused)?
+        } else {
+            self.laid_fresh(viewport, cell)?
+        };
+        // Content may have shrunk (or stopped scrolling): keep offsets in range.
+        if scroll::clamp(&mut self.scroll, &kept.tree) {
+            kept.tree.set_scroll(&scroll::painted(&self.scroll, cell));
+        }
+        Ok(kept)
+    }
+
+    /// The space a layout for `viewport` gets, with the shape cache for `cell` ready.
+    fn layout_space(&mut self, viewport: Viewport, cell: CellSize) -> Size<AvailableSpace> {
+        if self.cell_shapes.0 != cell {
+            self.cell_shapes = (cell, ShapeCache::new());
+        }
+        Size::new(
+            AvailableSpace::Definite(f32::from(viewport.cols) * cell.width),
+            AvailableSpace::Definite(f32::from(viewport.rows.max(1)) * cell.height),
+        )
+    }
+
+    /// The latest tree and display list brought up to date: moved to the current scroll
+    /// offsets when only they changed, else laid out again and repainted where the layout
+    /// or the paint changed.
+    fn relaid(
+        &mut self,
+        previous: Laid,
+        viewport: Viewport,
+        cell: CellSize,
+        focused: Option<Id>,
+    ) -> Result<Kept, HtmlError> {
         let unchanged = self.laid_key == Some(self.layout_key(viewport));
+        let loads_changed = self
+            .laid_key
+            .is_some_and(|(_, _, loads, _)| loads != self.images.completions);
+        let shown = scroll::painted(&self.scroll, cell);
+        let mut tree = previous.tree;
+        let mut changes = bmux_layout::tree::TreeChanges::default();
+        if unchanged {
+            tree.set_scroll(&shown);
+        } else {
+            let size = self.layout_space(viewport, cell);
+            let font = MonospaceFont::cells(cell.width, cell.height);
+            let measurer = Measurer {
+                inner: TextEngineMeasurer::with_cache(&font, &self.cell_shapes.1),
+            };
+            let Some(boxes) = self.boxes.as_mut() else {
+                return Err(HtmlError::new(ErrorKind::Layout, "no box tree"));
+            };
+            boxes.layout_into(size, &measurer, &shown, &mut tree);
+            changes = tree.take_changes();
+        }
+        let mut dirty: Vec<u64> = std::mem::take(&mut self.paint_dirty);
+        if previous.focused != focused {
+            dirty.extend(
+                previous
+                    .focused
+                    .iter()
+                    .chain(focused.iter())
+                    .map(|id| id.to_bits()),
+            );
+        }
+        let all = std::mem::take(&mut self.paint_all) || loads_changed;
+        let extent =
+            (changes.changed.is_empty() && changes.freed.is_empty() && dirty.is_empty() && !all)
+                .then_some(previous.extent);
+        let mut list = previous.list;
+        let mut painter = previous.painter;
+        if all {
+            list = bmux_paint::DisplayList::default();
+            painter = bmux_paint::cells::CellPainter::new();
+            changes.changed = tree.fragments().map(|(index, _)| index).collect();
+        }
+        let dirty = self.paint_fragments(&tree, &dirty);
+        bmux_paint::update(
+            &mut list,
+            &tree,
+            &paint::PageSource {
+                page: &self.native,
+                styles: &self.styles,
+                assets: &self.assets,
+                images: &self.images,
+            },
+            &changes,
+            &dirty,
+        );
+        Ok(Kept {
+            tree,
+            list,
+            painter,
+            extent,
+        })
+    }
+
+    /// A new tree and display list for `viewport`.
+    fn laid_fresh(&mut self, viewport: Viewport, cell: CellSize) -> Result<Kept, HtmlError> {
+        let shown = scroll::painted(&self.scroll, cell);
+        let size = self.layout_space(viewport, cell);
+        let font = MonospaceFont::cells(cell.width, cell.height);
+        let measurer = Measurer {
+            inner: TextEngineMeasurer::with_cache(&font, &self.cell_shapes.1),
+        };
         let Some(boxes) = self.boxes.as_mut() else {
             return Err(HtmlError::new(ErrorKind::Layout, "no box tree"));
         };
-        let shown = scroll::painted(&self.scroll, cell);
-        let (mut tree, kept) = match previous {
-            // Only scroll offsets (or nothing) changed: move the latest layout's layers.
-            Some(previous) if unchanged && previous.cell == cell => {
-                let mut tree = previous.tree;
-                tree.set_scroll(&shown);
-                let kept = (previous.focused == focused).then_some(Kept {
-                    list: previous.list,
-                    painter: previous.painter,
-                    extent: previous.extent,
-                });
-                (tree, kept)
-            }
-            _ => {
-                let font = MonospaceFont::cells(cell.width, cell.height);
-                if self.cell_shapes.0 != cell {
-                    self.cell_shapes = (cell, ShapeCache::new());
+        let mut tree = boxes.layout_with_scroll(size, &measurer, &shown);
+        let _ = tree.take_changes();
+        self.paint_dirty.clear();
+        self.paint_all = false;
+        let list = bmux_paint::build(
+            &tree,
+            &paint::PageSource {
+                page: &self.native,
+                styles: &self.styles,
+                assets: &self.assets,
+                images: &self.images,
+            },
+        );
+        Ok(Kept {
+            tree,
+            list,
+            painter: bmux_paint::cells::CellPainter::new(),
+            extent: None,
+        })
+    }
+
+    /// The fragments whose painted items may have changed with `elements` (id bits): their
+    /// own and their flat-tree descendants' (decorations, backgrounds, links and opacity
+    /// pass down), generated content included.
+    fn paint_fragments(&self, tree: &FragmentTree, elements: &[u64]) -> Vec<usize> {
+        let dom = &self.native.dom;
+        let mut out = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for &bits in elements {
+            let Some(root) = Id::from_bits(bits).filter(|&id| dom.is_alive(id)) else {
+                continue;
+            };
+            let mut stack = vec![root];
+            while let Some(node) = stack.pop() {
+                if !seen.insert(node.to_bits()) {
+                    continue;
                 }
-                let measurer = Measurer {
-                    inner: TextEngineMeasurer::with_cache(&font, &self.cell_shapes.1),
-                };
-                let size = Size::new(
-                    AvailableSpace::Definite(f32::from(viewport.cols) * cell.width),
-                    AvailableSpace::Definite(f32::from(viewport.rows.max(1)) * cell.height),
-                );
-                (boxes.layout_with_scroll(size, &measurer, &shown), None)
+                out.extend_from_slice(tree.fragments_of(NodeKey(node.to_bits())));
+                for kind in [
+                    Generated::Before,
+                    Generated::After,
+                    Generated::Marker,
+                    Generated::BeforeText,
+                    Generated::AfterText,
+                    Generated::MarkerText,
+                ] {
+                    out.extend_from_slice(tree.fragments_of(NodeKey(generated_key(node, kind))));
+                }
+                stack.extend(dom.flat_tree_children(node));
             }
-        };
-        // Content may have shrunk (or stopped scrolling): keep offsets in range.
-        if scroll::clamp(&mut self.scroll, &tree) {
-            tree.set_scroll(&scroll::painted(&self.scroll, cell));
         }
-        Ok((tree, kept))
+        out
     }
 
     /// What the latest layout showed: DOM version, style generation, image loads, viewport.
@@ -667,8 +859,7 @@ impl NativePage {
             height: f32::from(viewport.cell_px.height.max(1)),
         };
         snapshot.viewport = Some(viewport);
-        let (order, title) = self.facts();
-        snapshot.title = title;
+        snapshot.title = self.cached_title();
         let (clip_x, clip_y) = self.boxes.as_ref().map_or((false, false), |boxes| {
             boxes.box_tree().viewport_overflow().clips()
         });
@@ -686,8 +877,9 @@ impl NativePage {
         // Sequential focus order (HTML 6.6.3): positive `tabindex` ascending, then
         // `tabindex` 0 in shadow-including flat-tree order (slotted content where its
         // slot is), then negative (click-focusable only), never by geometry.
-        // Scroll steps paint the same focus targets in the same order: reuse the order.
-        let version = self.version();
+        // Scroll steps and most changes list the same focus targets in the same order:
+        // reuse the order.
+        let version = self.native.dom.order_version();
         let key: Vec<(NodeId, i32)> = snapshot
             .focusables
             .iter()
@@ -698,6 +890,7 @@ impl NativePage {
                 permutation.clone()
             }
             _ => {
+                let order = self.flat_tree_order();
                 let mut permutation: Vec<usize> = (0..key.len()).collect();
                 permutation.sort_by_cached_key(|&index| {
                     let (node, tab_index) = key[index];
@@ -753,22 +946,12 @@ impl NativePage {
         }
         let laid_key = self.layout_key(viewport);
         let focused = self.native.dom.focused_element(self.native.dom.document());
-        let (tree, kept) = self.place_tree(viewport, cell, focused)?;
-        let (list, mut painter, extent) = kept.map_or_else(
-            || {
-                let list = bmux_paint::build(
-                    &tree,
-                    &paint::PageSource {
-                        page: &self.native,
-                        styles: &self.styles,
-                        assets: &self.assets,
-                        images: &self.images,
-                    },
-                );
-                (list, bmux_paint::cells::CellPainter::new(), None)
-            },
-            |kept| (kept.list, kept.painter, Some(kept.extent)),
-        );
+        let Kept {
+            tree,
+            list,
+            mut painter,
+            extent,
+        } = self.place_tree(viewport, cell, focused)?;
         let mut snapshot = painter.paint(&list, &tree, cell).snapshot;
         // The root scroller's scrollable overflow: what scroll containers clip does not
         // extend the document, so scrolling them does not change it.
@@ -776,21 +959,12 @@ impl NativePage {
         self.dress(&mut snapshot, &tree, viewport, (cols, rows));
         let document = self.native.dom.document();
         self.native.dom.clear_layout_dirty(document);
-        let islands = list
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                bmux_paint::DisplayItem::Island(island) => Some(island.island),
-                _ => None,
-            })
-            .collect();
         self.laid = Some(Laid {
             tree,
             list,
             painter,
             extent: (cols, rows),
             focused,
-            islands,
             cell,
         });
         self.laid_key = Some(laid_key);
@@ -870,45 +1044,10 @@ impl NativePage {
 /// The document's extent in cells (columns, rows): every fragment and painted item, each
 /// cut to its clip, so content scroll containers clip does not extend it.
 fn document_extent(tree: &FragmentTree, snapshot: &LayoutSnapshot, cell: CellSize) -> (u32, u32) {
-    // An item a clip cuts away entirely does not count (an empty one counts where it
-    // shows).
-    let clipped = |rect: CellRect, clip: Option<CellRect>| {
-        clip.map_or(Some(rect), |clip| {
-            let cut = rect.intersection(&clip);
-            (!cut.is_empty()
-                || (rect.is_empty() && clip.contains(CellPoint::new(rect.col, rect.row))))
-            .then_some(cut)
-        })
-    };
-    let fragments = tree
-        .fragments()
+    let items = snapshot
+        .runs
         .iter()
-        .enumerate()
-        .skip(1)
-        .filter_map(|(index, flat)| {
-            if matches!(
-                flat.fragment.kind,
-                bmux_layout::fragment::FragmentKind::Line { .. }
-            ) {
-                return None;
-            }
-            let snapped = bmux_layout::snap::snap_rect(tree.rect(index), cell);
-            if snapped.col_end() <= 0 || snapped.row_end() <= 0 {
-                return None;
-            }
-            let rect = scroll::to_cells(snapped);
-            let clip = tree
-                .clip_rect(index)
-                .map(|clip| scroll::to_cells(bmux_layout::snap::snap_rect(clip, cell)));
-            clipped(rect, clip)
-        });
-    fragments
-        .chain(
-            snapshot
-                .runs
-                .iter()
-                .filter_map(|run| clipped(run.rect(), run.clip)),
-        )
+        .filter_map(|run| clipped(run.rect(), run.clip))
         .chain(
             snapshot
                 .islands
@@ -923,7 +1062,129 @@ fn document_extent(tree: &FragmentTree, snapshot: &LayoutSnapshot, cell: CellSiz
         )
         .fold((0, 0), |(cols, rows), rect| {
             (cols.max(rect.right()), rows.max(rect.bottom()))
-        })
+        });
+    (
+        items.0.max(fragments_extent(tree, cell, Edge::Right)),
+        items.1.max(fragments_extent(tree, cell, Edge::Bottom)),
+    )
+}
+
+/// An item a clip cuts away entirely does not count (an empty one counts where it shows).
+fn clipped(rect: CellRect, clip: Option<CellRect>) -> Option<CellRect> {
+    clip.map_or(Some(rect), |clip| {
+        let cut = rect.intersection(&clip);
+        (!cut.is_empty() || (rect.is_empty() && clip.contains(CellPoint::new(rect.col, rect.row))))
+            .then_some(cut)
+    })
+}
+
+/// Which extent of the document to find.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Right,
+    Bottom,
+}
+
+/// The largest right or bottom edge, in cells, of any fragment's box cut to its clip
+/// (except the document's own and line boxes; off-canvas boxes do not count), found by a
+/// best-first search over the subtrees' bounds instead of every fragment: the content of
+/// scroll containers (inside their boxes) is never visited, and a subtree whose bounds end
+/// before the best edge so far is skipped.
+fn fragments_extent(tree: &FragmentTree, cell: CellSize, edge: Edge) -> u32 {
+    use bmux_layout::snap::snap_rect;
+    let size = match edge {
+        Edge::Right => cell.width,
+        Edge::Bottom => cell.height,
+    };
+    let far = |rect: bmux_layout::snap::CellRect| match edge {
+        Edge::Right => rect.col_end(),
+        Edge::Bottom => rect.row_end(),
+    };
+    // An upper bound of the edge any fragment of a subtree reaches.
+    let bound = |index: usize| -> i64 {
+        let Some(flat) = tree.get(index) else {
+            return i64::MIN;
+        };
+        let bounds = tree
+            .bounds(index)
+            .translate(tree.layer_offset(flat.layer).total());
+        let mut reach = i64::from(far(snap_rect(bounds, cell)));
+        if let Some(clip) = tree.clip_rect(index) {
+            reach = reach.min(i64::from(far(snap_rect(clip, cell))).max(0));
+        }
+        reach
+    };
+    let mut best: i64 = 0;
+    let mut heap = std::collections::BinaryHeap::new();
+    heap.push((bound(0), 0usize));
+    while let Some((reach, index)) = heap.pop() {
+        if reach <= best {
+            break;
+        }
+        let Some(flat) = tree.get(index) else {
+            continue;
+        };
+        if index != 0
+            && !matches!(
+                flat.fragment.kind,
+                bmux_layout::fragment::FragmentKind::Line { .. }
+            )
+        {
+            let snapped = snap_rect(tree.rect(index), cell);
+            if snapped.col_end() > 0 && snapped.row_end() > 0 {
+                let rect = scroll::to_cells(snapped);
+                let clip = tree
+                    .clip_rect(index)
+                    .map(|clip| scroll::to_cells(snap_rect(clip, cell)));
+                if let Some(cut) = clipped(rect, clip) {
+                    let value = match edge {
+                        Edge::Right => cut.right(),
+                        Edge::Bottom => cut.bottom(),
+                    };
+                    best = best.max(i64::from(value));
+                }
+            }
+        }
+        // A scroll container's content lies inside its box.
+        if tree.child_layer(index) != flat.layer {
+            continue;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        // Cell counts are far below f32 precision limits.
+        let threshold = (best as f32 - 1.0) * size;
+        let offset = tree.layer_offset(flat.layer).total();
+        let positions: Option<Vec<usize>> = match edge {
+            Edge::Bottom => tree.children_reaching(index, threshold - offset.y, f32::INFINITY),
+            Edge::Right => tree.children_right(index).map(|right| {
+                if right + offset.x <= threshold {
+                    Vec::new()
+                } else {
+                    (0..flat.children.len()).collect()
+                }
+            }),
+        };
+        let mut push = |child: usize| {
+            let reach = bound(child);
+            if reach > best {
+                heap.push((reach, child));
+            }
+        };
+        match positions {
+            Some(positions) => {
+                for position in positions {
+                    if let Some(&child) = flat.children.get(position) {
+                        push(child);
+                    }
+                }
+            }
+            None => {
+                for &child in &flat.children {
+                    push(child);
+                }
+            }
+        }
+    }
+    u32::try_from(best.max(0)).unwrap_or(u32::MAX)
 }
 
 /// Whether an element sits in the rendered tree (no `display: none` ancestor, not
@@ -1233,9 +1494,11 @@ impl StyleEngine for NativePage {
                 Some(match property_lower.as_str() {
                     "width" | "height" => {
                         let rect = if border_box {
-                            flat.local
+                            tree.local(index)
                         } else {
-                            flat.local_content_rect()
+                            tree.local(index)
+                                .deflate(&flat.fragment.border)
+                                .deflate(&flat.fragment.padding)
                         };
                         if property_lower == "width" {
                             rect.width
@@ -1400,11 +1663,11 @@ impl Page for NativePage {
 
     fn island_content(&self, island: IslandId) -> Result<IslandContent, HtmlError> {
         let missing = || HtmlError::new(ErrorKind::NotFound, format!("no island {island}"));
-        if !self
-            .laid
-            .as_ref()
-            .is_some_and(|laid| laid.islands.contains(&island))
-        {
+        if !self.laid.as_ref().is_some_and(|laid| {
+            laid.list.nodes.iter().flat_map(|node| &node.items).any(|item| {
+                    matches!(item, bmux_paint::DisplayItem::Island(found) if found.island == island)
+                })
+        }) {
             return Err(missing());
         }
         let id = Id::from_bits(island.0)
@@ -1600,9 +1863,8 @@ impl Page for NativePage {
         // Clamped to a positive pixel count first.
         let pixels = |px: f32| (px * scale).round().clamp(1.0, 16_384.0) as u32;
         laid.list
-            .items
-            .iter()
-            .filter_map(|item| match item {
+            .items(&laid.tree)
+            .filter_map(|(_, item)| match item {
                 bmux_paint::DisplayItem::Island(island) => Some((
                     island.island,
                     PixelSize::new(pixels(island.rect.width), pixels(island.rect.height)),

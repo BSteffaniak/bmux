@@ -224,7 +224,7 @@ fn streaming_documents_never_run_scripts_and_report_links() {
         .hit_test(CellPoint::new(link.rects[0].col, link.rects[0].row))
         .unwrap();
     let index = usize::try_from(target.link.expect("the link is hit")).unwrap();
-    assert_eq!(snapshot.links[index].href, "https://example.com/");
+    assert_eq!(&*snapshot.links[index].href, "https://example.com/");
 }
 
 #[test]

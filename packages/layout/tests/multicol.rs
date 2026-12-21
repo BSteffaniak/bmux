@@ -63,8 +63,7 @@ fn column_rules_sit_in_the_gaps() {
     let rules: Vec<_> = doc
         .tree
         .fragments()
-        .iter()
-        .flat_map(|f| f.fragment.column_rules.clone())
+        .flat_map(|(_, f)| f.fragment.column_rules.clone())
         .collect();
     assert_eq!(rules.len(), 1);
     assert!(

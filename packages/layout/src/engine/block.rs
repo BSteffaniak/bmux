@@ -433,7 +433,7 @@ impl FlowKey {
 }
 
 /// Containing blocks whose flow records a container keeps.
-const FLOW_RECORDS: usize = 4;
+const FLOW_RECORDS: usize = 8;
 
 impl FlowRecords {
     fn get(&self, key: FlowKey) -> Option<&[Arc<ChildFlow>]> {

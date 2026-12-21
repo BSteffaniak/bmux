@@ -121,9 +121,8 @@ fn boxes_text_and_outlines_in_paint_order() {
     let tree = lay_out(&source);
     let list = build(&tree, &source);
     let boxes: Vec<_> = list
-        .items
-        .iter()
-        .filter_map(|item| match item {
+        .items(&tree)
+        .filter_map(|(_, item)| match item {
             DisplayItem::Box(item) => Some(item),
             _ => None,
         })
@@ -137,9 +136,8 @@ fn boxes_text_and_outlines_in_paint_order() {
     assert_eq!(div.border_widths, [8.0; 4]);
     assert!((div.opacity - 0.5).abs() < 1e-6);
     let texts: Vec<_> = list
-        .items
-        .iter()
-        .filter_map(|item| match item {
+        .items(&tree)
+        .filter_map(|(_, item)| match item {
             DisplayItem::Text(item) => Some(item),
             _ => None,
         })
@@ -150,11 +148,10 @@ fn boxes_text_and_outlines_in_paint_order() {
         .find(|text| text.as_str() == "link")
         .expect("link text");
     assert_eq!(link_text.link, Some(0));
-    assert_eq!(list.links[0].href, "https://example.test/");
+    assert_eq!(&*list.links[0].href, "https://example.test/");
     let outlines: Vec<_> = list
-        .items
-        .iter()
-        .filter_map(|item| match item {
+        .items(&tree)
+        .filter_map(|(_, item)| match item {
             DisplayItem::Outline(item) => Some(item),
             _ => None,
         })

@@ -380,6 +380,6 @@ pub fn anchor_rect(snapshot: &LayoutSnapshot, fragment: &str) -> Option<CellRect
     snapshot
         .anchors
         .iter()
-        .find(|anchor| anchor.name == name)
+        .find(|anchor| &*anchor.name == name)
         .map(|anchor| anchor.rect)
 }

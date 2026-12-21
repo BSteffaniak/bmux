@@ -24,7 +24,7 @@ fn unchanged_relayout_hits_the_cache() {
     layout.reset_stats();
     let second = layout.layout(viewport(), &measurer);
     assert_eq!(layout.stats().layouts, 0, "{:?}", layout.stats());
-    assert_eq!(first.fragments().len(), second.fragments().len());
+    assert_eq!(first.fragments().count(), second.fragments().count());
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn geometry(
         .iter()
         .map(|&node| format!("{node:?} {:?}", tree.bounding_client_rect(node)))
         .collect();
-    for (index, flat) in tree.fragments().iter().enumerate() {
+    for (index, flat) in tree.fragments() {
         if let bmux_layout::fragment::FragmentKind::Text(text) = &flat.fragment.kind {
             out.push(format!("{:?} {:?}", text.as_str(), tree.rect(index)));
         }
@@ -173,8 +173,7 @@ fn structural_changes_rebuild_only_their_subtree() {
     // The list item numbering follows the insertion.
     let markers: Vec<String> = incremental
         .fragments()
-        .iter()
-        .filter_map(|flat| match &flat.fragment.kind {
+        .filter_map(|(_, flat)| match &flat.fragment.kind {
             bmux_layout::fragment::FragmentKind::Text(text) if text.as_str().ends_with(". ") => {
                 Some(text.as_str().to_string())
             }

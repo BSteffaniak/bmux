@@ -1,23 +1,26 @@
 //! Building the display list from a fragment tree.
 //!
-//! Fragments are visited in CSS paint order (stacking contexts, CSS 2.1 Appendix E). Element
-//! fragments become [`BoxItem`]s (followed by their control text, island or outline), text
-//! fragments become [`TextItem`]s with their propagated decorations, inline backgrounds and
-//! links. Everything document-specific comes from the [`PaintSource`].
+//! Each fragment's items are built on their own (and rebuilt only when the fragment or its
+//! paint changes, [`update`]): element fragments become [`BoxItem`]s (followed by their
+//! control text, island or outline), text fragments become [`TextItem`]s with their
+//! propagated decorations, inline backgrounds and links. Everything document-specific comes
+//! from the [`PaintSource`].
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bmux_css::properties::ComputedValues;
 use bmux_css::properties::keywords::Visibility as CssVisibility;
 use bmux_css::properties::values::{Display, DisplayInside, DisplayInternal, TextDecorationLine};
 use bmux_html_models::{LineStyle, NodeId, Rgba, TextStyle};
 use bmux_layout::fragment::FragmentKind;
+use bmux_layout::geom::{Point, Rect};
 use bmux_layout::input::NodeKey;
-use bmux_layout::tree::{FlatFragment, FragmentTree};
+use bmux_layout::tree::{FlatFragment, FragmentTree, TreeChanges};
 
 use crate::list::{
     BoxItem, BoxRole, ControlItem, ControlText, DisplayItem, DisplayList, IslandItem, Link,
-    OutlineItem, TextItem,
+    NodeItems, OutlineItem, TextItem,
 };
 use crate::source::{ControlContent, PaintSource, Pseudo, Resolved};
 use crate::style::{self as conv};
@@ -25,95 +28,177 @@ use crate::style::{self as conv};
 /// Build the display list of a laid-out document.
 #[must_use]
 pub fn build(tree: &FragmentTree, source: &dyn PaintSource) -> DisplayList {
-    let size = tree.document_size();
-    let mut builder = Builder {
+    let mut list = DisplayList::default();
+    let all: Vec<usize> = tree.fragments().map(|(index, _)| index).collect();
+    update(
+        &mut list,
         tree,
         source,
-        list: DisplayList {
-            items: Vec::with_capacity(tree.fragments().len()),
-            links: Vec::new(),
-            width: size.width,
-            height: size.height,
-            ..DisplayList::default()
+        &TreeChanges {
+            changed: all,
+            freed: Vec::new(),
         },
-        links: BTreeMap::new(),
-        opacity: group_opacities(tree, source),
-    };
-    for &index in tree.paint_order() {
-        builder.fragment(index);
-    }
-    let mut list = builder.list;
-    index(&mut list, tree);
+        &[],
+    );
     list
 }
 
-/// Index a built list: items by layer and rows, metadata items and table grids.
-fn index(list: &mut DisplayList, tree: &FragmentTree) {
-    for (at, item) in list.items.iter().enumerate() {
-        let Ok(at) = u32::try_from(at) else {
-            break;
-        };
-        let meta = match item {
-            DisplayItem::Box(item) => {
-                if let BoxRole::TableCell { table: Some(table) } = item.role
-                    && draws_grid(item)
-                {
-                    list.grids.entry(table).or_default().push(at);
-                }
-                !item.generated && (item.anchor.is_some() || item.focus.is_some())
-            }
-            DisplayItem::Text(item) => item.link.is_some() || !item.anchors.is_empty(),
-            DisplayItem::Island(item) => item.link.is_some(),
-            DisplayItem::Control(_) | DisplayItem::Outline(_) => false,
-        };
-        if meta {
-            list.meta.push(at);
-        }
-        let mut slot = |node: NodeId| {
-            let next = u32::try_from(list.slots.len()).unwrap_or(u32::MAX);
-            list.slots.entry(node).or_insert(next);
-        };
-        match item {
-            DisplayItem::Box(item) if item.anchor.is_some() || item.focus.is_some() => {
-                slot(item.node);
-            }
-            DisplayItem::Text(item) => {
-                for (node, _) in &item.anchors {
-                    slot(*node);
-                }
-            }
-            _ => {}
+/// Bring `list` up to date with `tree` after [`FragmentTree::update`].
+///
+/// This rebuilds the items of the fragments `changes` lists as new or changed and of the
+/// fragments in `dirty` (whose paint changed without a new fragment: a restyle, an
+/// attribute, focus), and drops those of freed fragments. Everything else is kept,
+/// wherever layout moved it.
+pub fn update(
+    list: &mut DisplayList,
+    tree: &FragmentTree,
+    source: &dyn PaintSource,
+    changes: &TreeChanges,
+    dirty: &[usize],
+) {
+    let size = tree.document_size();
+    list.width = size.width;
+    list.height = size.height;
+    if list.nodes.len() < tree.capacity() {
+        list.nodes.resize_with(tree.capacity(), NodeItems::default);
+    }
+    // The tree-order list of metadata fragments changes only when a fragment with metadata
+    // is rebuilt, gains it or goes.
+    let mut meta_moved = false;
+    for &index in &changes.freed {
+        if let Some(node) = list.nodes.get_mut(index) {
+            meta_moved |= node.meta_below;
+            node.items.clear();
+            node.meta = false;
+            node.meta_below = false;
+            node.meta_children.clear();
+            node.generation = node.generation.wrapping_add(1);
         }
     }
-    for link in &list.links {
-        let next = u32::try_from(list.slots.len()).unwrap_or(u32::MAX);
-        list.slots.entry(link.node).or_insert(next);
-    }
-    list.index_layers(tree.layers().len(), |item| match item {
-        DisplayItem::Box(BoxItem { rect, .. })
-        | DisplayItem::Control(ControlItem { rect, .. })
-        | DisplayItem::Island(IslandItem { rect, .. }) => Some((rect.y, rect.bottom())),
-        DisplayItem::Text(text) => {
-            // A run takes a row inside its parent's rows: index it by both.
-            let parent = tree
-                .get(text.fragment)
-                .and_then(|flat| flat.parent)
-                .and_then(|parent| tree.get(parent));
-            match parent {
-                Some(parent) if parent.layer == text.layer => Some((
-                    text.rect.y.min(parent.local.y),
-                    text.rect.bottom().max(parent.local.bottom()),
-                )),
-                Some(_) => Some((f32::NEG_INFINITY, f32::INFINITY)),
-                None => Some((text.rect.y, text.rect.bottom())),
-            }
+    let mut rebuild: Vec<usize> = changes
+        .changed
+        .iter()
+        .chain(dirty)
+        .copied()
+        .filter(|&index| tree.get(index).is_some())
+        .collect();
+    rebuild.sort_unstable();
+    rebuild.dedup();
+    let mut builder = Builder {
+        tree,
+        source,
+        list,
+        out: Vec::new(),
+        links: BTreeMap::new(),
+        opacity: BTreeMap::new(),
+    };
+    for &index in &rebuild {
+        builder.out.clear();
+        builder.fragment(index);
+        let items = std::mem::take(&mut builder.out);
+        let meta = items.iter().any(adds_metadata);
+        for item in &items {
+            builder.slots_of(item);
         }
-        DisplayItem::Outline(_) => None,
-    });
+        let node = &mut builder.list.nodes[index];
+        meta_moved |= node.meta != meta;
+        node.items = items;
+        node.meta = meta;
+        node.generation = node.generation.wrapping_add(1);
+    }
+    meta_moved |= refresh_meta_below(list, tree, &rebuild, &changes.freed);
+    if meta_moved {
+        list.meta_order = meta_order(list, tree);
+    }
+}
+
+/// The fragments with metadata items in tree order, found through the fragments with
+/// metadata below them.
+fn meta_order(list: &DisplayList, tree: &FragmentTree) -> Vec<usize> {
+    let mut out = Vec::new();
+    if tree.get(0).is_none() {
+        return out;
+    }
+    let mut stack = vec![0];
+    while let Some(index) = stack.pop() {
+        let Some(node) = list.nodes.get(index) else {
+            continue;
+        };
+        if node.meta {
+            out.push(index);
+        }
+        let Some(flat) = tree.get(index) else {
+            continue;
+        };
+        let _ = flat;
+        stack.extend(node.meta_children.iter().rev().copied());
+    }
+    out
+}
+
+/// Whether an item adds snapshot metadata wherever it is.
+pub const fn adds_metadata(item: &DisplayItem) -> bool {
+    match item {
+        DisplayItem::Box(item) => {
+            !item.generated && (item.anchor.is_some() || item.focus.is_some())
+        }
+        DisplayItem::Text(item) => item.link.is_some() || !item.anchors.is_empty(),
+        DisplayItem::Island(item) => item.link.is_some(),
+        DisplayItem::Control(_) | DisplayItem::Outline(_) => false,
+    }
+}
+
+/// Recompute which fragments have metadata items below them: the rebuilt fragments and
+/// every ancestor of them and of the freed ones' parents, deepest first. Returns whether
+/// the fragments with metadata below any of them changed.
+fn refresh_meta_below(
+    list: &mut DisplayList,
+    tree: &FragmentTree,
+    rebuilt: &[usize],
+    freed: &[usize],
+) -> bool {
+    let mut moved = false;
+    let mut depth_of: BTreeMap<usize, usize> = BTreeMap::new();
+    for &start in rebuilt.iter().chain(freed) {
+        let mut at = tree.get(start).map(|_| start);
+        while let Some(index) = at {
+            if depth_of.contains_key(&index) {
+                break;
+            }
+            let mut depth = 0;
+            let mut up = tree.get(index).and_then(|flat| flat.parent);
+            while let Some(parent) = up {
+                depth += 1;
+                up = tree.get(parent).and_then(|flat| flat.parent);
+            }
+            depth_of.insert(index, depth);
+            at = tree.get(index).and_then(|flat| flat.parent);
+        }
+    }
+    let mut order: Vec<(usize, usize)> = depth_of.into_iter().map(|(i, d)| (d, i)).collect();
+    order.sort_unstable_by(|a, b| b.cmp(a));
+    for (_, index) in order {
+        let Some(flat) = tree.get(index) else {
+            continue;
+        };
+        let children: Vec<usize> = flat
+            .children
+            .iter()
+            .copied()
+            .filter(|&child| list.nodes.get(child).is_some_and(|n| n.meta_below))
+            .collect();
+        let node = &mut list.nodes[index];
+        node.meta_below = node.meta || !children.is_empty();
+        if node.meta_children != children {
+            moved = true;
+            node.meta_children = children;
+        }
+    }
+    moved
 }
 
 /// Whether a table cell draws any grid line (an edge that is visible and takes space).
-fn draws_grid(item: &BoxItem) -> bool {
+pub fn draws_grid(item: &BoxItem) -> bool {
     let borders = &item.style.borders;
     let [top, right, bottom, left] = item.border_widths;
     [
@@ -126,33 +211,16 @@ fn draws_grid(item: &BoxItem) -> bool {
     .any(|(edge, width)| edge.is_visible() && *width > 0.0)
 }
 
-/// The group opacity of every fragment: its own element's opacity times its ancestors'.
-fn group_opacities(tree: &FragmentTree, source: &dyn PaintSource) -> Vec<f32> {
-    let fragments = tree.fragments();
-    let mut out = vec![1.0; fragments.len()];
-    for (index, flat) in fragments.iter().enumerate() {
-        let inherited = flat
-            .parent
-            .filter(|&parent| parent < index)
-            .map_or(1.0, |parent| out[parent]);
-        let own = match (&flat.fragment.kind, flat.node()) {
-            (FragmentKind::Box | FragmentKind::InlineBox { .. }, Some(key)) => source
-                .resolve(key)
-                .map_or(1.0, |r| r.style.reset.opacity.clamp(0.0, 1.0)),
-            _ => 1.0,
-        };
-        out[index] = inherited * own;
-    }
-    out
-}
-
 struct Builder<'a> {
     tree: &'a FragmentTree,
     source: &'a dyn PaintSource,
-    list: DisplayList,
+    list: &'a mut DisplayList,
+    /// The items of the fragment being built.
+    out: Vec<DisplayItem>,
     /// The link each element belongs to (index into the list's links).
     links: BTreeMap<NodeKey, Option<u32>>,
-    opacity: Vec<f32>,
+    /// Group opacities by fragment, as they are needed.
+    opacity: BTreeMap<usize, f32>,
 }
 
 fn is_table(style: &ComputedValues) -> bool {
@@ -168,7 +236,50 @@ fn is_table(style: &ComputedValues) -> bool {
 impl<'a> Builder<'a> {
     fn flat(&self, index: usize) -> &'a FlatFragment {
         let tree: &'a FragmentTree = self.tree;
-        &tree.fragments()[index]
+        tree.get(index).expect("a live fragment")
+    }
+
+    /// The group opacity of a fragment: its own element's opacity times its ancestors'.
+    fn opacity(&mut self, index: usize) -> f32 {
+        if let Some(&cached) = self.opacity.get(&index) {
+            return cached;
+        }
+        let flat = self.flat(index);
+        let inherited = flat.parent.map_or(1.0, |parent| self.opacity(parent));
+        let own = match (&flat.fragment.kind, flat.node()) {
+            (FragmentKind::Box | FragmentKind::InlineBox { .. }, Some(key)) => self
+                .source
+                .resolve(key)
+                .map_or(1.0, |r| r.style.reset.opacity.clamp(0.0, 1.0)),
+            _ => 1.0,
+        };
+        let value = inherited * own;
+        self.opacity.insert(index, value);
+        value
+    }
+
+    /// Give the nodes an item may mark (anchors, focus targets, links) their slots.
+    fn slots_of(&mut self, item: &DisplayItem) {
+        let mut nodes: Vec<NodeId> = Vec::new();
+        match item {
+            DisplayItem::Box(item) if item.anchor.is_some() || item.focus.is_some() => {
+                nodes.push(item.node);
+            }
+            DisplayItem::Text(item) => nodes.extend(item.anchors.iter().map(|(node, _)| *node)),
+            _ => {}
+        }
+        let link = match item {
+            DisplayItem::Text(item) => item.link,
+            DisplayItem::Island(item) => item.link,
+            _ => None,
+        };
+        if let Some(link) = link.and_then(|link| self.list.link(link)) {
+            nodes.push(link.node);
+        }
+        for node in nodes {
+            let next = u32::try_from(self.list.slots.len()).unwrap_or(u32::MAX);
+            self.list.slots.entry(node).or_insert(next);
+        }
     }
 
     fn fragment(&mut self, index: usize) {
@@ -199,6 +310,8 @@ impl<'a> Builder<'a> {
         } = resolved;
         let flat = self.flat(index);
         let fragment = &flat.fragment;
+        let local = Rect::from_origin_size(Point::ZERO, fragment.size);
+        let local_content = local.deflate(&fragment.border).deflate(&fragment.padding);
         let real = pseudo.is_none();
         let visible = style.inherited.visibility == CssVisibility::Visible;
         let semantics = if real {
@@ -233,16 +346,16 @@ impl<'a> Builder<'a> {
         let legend = semantics
             .legend
             .and_then(|legend| self.tree.fragments_of(legend).first().copied());
-        let opacity = self.opacity[index];
+        let opacity = self.opacity(index);
         let clip = flat.clip;
         let layer = flat.layer;
-        self.list.items.push(DisplayItem::Box(BoxItem {
+        self.out.push(DisplayItem::Box(BoxItem {
             fragment: index,
             node,
             generated: !real,
             visible,
-            rect: flat.local,
-            content: flat.local_content_rect(),
+            rect: local,
+            content: local_content,
             clip,
             layer,
             border_widths: [
@@ -252,10 +365,10 @@ impl<'a> Builder<'a> {
                 fragment.border.left,
             ],
             style: computed,
-            radii: conv::radii(style, flat.local.width),
+            radii: conv::radii(style, local.width),
             role,
             bar: bar.filter(|_| real),
-            anchor: semantics.anchor,
+            anchor: semantics.anchor.map(Arc::from),
             focus: semantics.focus,
             legend,
             opacity,
@@ -265,10 +378,10 @@ impl<'a> Builder<'a> {
         }
         let r = &style.reset;
         if !r.outline_style.is_none_or_hidden() && r.outline_width > 0.0 {
-            self.list.items.push(DisplayItem::Outline(OutlineItem {
+            self.out.push(DisplayItem::Outline(OutlineItem {
                 fragment: index,
                 node,
-                rect: flat.local,
+                rect: local,
                 width: r.outline_width,
                 offset: r.outline_offset,
                 line: conv::line_style(r.outline_style),
@@ -280,10 +393,10 @@ impl<'a> Builder<'a> {
             }));
         }
         if semantics.focused {
-            self.list.items.push(DisplayItem::Outline(OutlineItem {
+            self.out.push(DisplayItem::Outline(OutlineItem {
                 fragment: index,
                 node,
-                rect: flat.local,
+                rect: local,
                 width: 2.0,
                 offset: 1.0,
                 line: LineStyle::Solid,
@@ -298,10 +411,10 @@ impl<'a> Builder<'a> {
         if semantics.is_legend {
             // The legend interrupts the fieldset's top edge: blank cells under it, with its
             // text painted over them.
-            self.list.items.push(DisplayItem::Control(ControlItem {
+            self.out.push(DisplayItem::Control(ControlItem {
                 fragment: index,
                 node,
-                rect: flat.local,
+                rect: local,
                 text: ControlText::Blank,
                 style: TextStyle::default(),
                 clip,
@@ -312,11 +425,11 @@ impl<'a> Builder<'a> {
         }
         if let Some(content) = self.source.island(element) {
             let link = self.link_of(element);
-            self.list.items.push(DisplayItem::Island(IslandItem {
+            self.out.push(DisplayItem::Island(IslandItem {
                 fragment: index,
                 node,
                 island: bmux_html_models::IslandId(node.0),
-                rect: flat.local_content_rect(),
+                rect: local_content,
                 kind: content.kind,
                 intrinsic: content.intrinsic,
                 source: content.source,
@@ -339,10 +452,10 @@ impl<'a> Builder<'a> {
                 }
                 ControlContent::Range(fraction) => ControlText::Range(fraction),
             };
-            self.list.items.push(DisplayItem::Control(ControlItem {
+            self.out.push(DisplayItem::Control(ControlItem {
                 fragment: index,
                 node,
-                rect: flat.local_content_rect(),
+                rect: local_content,
                 text,
                 style: text_style,
                 clip,
@@ -475,16 +588,24 @@ impl<'a> Builder<'a> {
         while let Some(node) = at {
             if let Some(href) = self.source.link_href(node) {
                 let id = self.source.node_id(node);
-                let index = self
-                    .list
-                    .links
-                    .iter()
-                    .position(|link| link.node == id)
-                    .unwrap_or_else(|| {
-                        self.list.links.push(Link { node: id, href });
-                        self.list.links.len() - 1
+                let index = if let Some(&index) = self.list.link_index.get(&id) {
+                    // The element's href may have changed.
+                    if let Some(link) = self.list.links.get_mut(index as usize)
+                        && *link.href != *href
+                    {
+                        link.href = Arc::from(href);
+                    }
+                    index
+                } else {
+                    self.list.links.push(Link {
+                        node: id,
+                        href: Arc::from(href),
                     });
-                found = u32::try_from(index).ok();
+                    let index = u32::try_from(self.list.links.len() - 1).unwrap_or(u32::MAX);
+                    self.list.link_index.insert(id, index);
+                    index
+                };
+                found = Some(index);
                 break;
             }
             at = self.source.parent(node);
@@ -552,28 +673,23 @@ impl<'a> Builder<'a> {
                     break;
                 }
                 if let Some(name) = self.source.id_attribute(node) {
-                    anchors.push((self.source.node_id(node), name));
+                    anchors.push((self.source.node_id(node), Arc::from(name)));
                 }
                 at = self.source.parent(node);
             }
         }
-        let context_flat = self.flat(context_index);
-        let ellipsis = self
-            .source
-            .style(context)
-            .filter(|style| {
-                style.reset.overflow_x != bmux_css::properties::keywords::Overflow::Visible
-                    && conv::ellipsis(style)
-            })
-            .map(|_| context_flat.local_padding_rect());
+        let ellipsis = self.source.style(context).is_some_and(|style| {
+            style.reset.overflow_x != bmux_css::properties::keywords::Overflow::Visible
+                && conv::ellipsis(style)
+        });
         let context_node = self.source.node_id(context);
-        self.list.items.push(DisplayItem::Text(TextItem {
+        let opacity = self.opacity(index);
+        self.out.push(DisplayItem::Text(TextItem {
             fragment: index,
             node: resolved.node,
             context: context_node,
-            context_content: context_flat.local_content_rect(),
-            context_layer: context_flat.layer,
-            rect: flat.local,
+            context_fragment: context_index,
+            rect: Rect::from_origin_size(Point::ZERO, flat.fragment.size),
             baseline: text.baseline,
             text: text.text.clone(),
             range: text.range.clone(),
@@ -587,7 +703,7 @@ impl<'a> Builder<'a> {
             clip: flat.clip,
             layer: flat.layer,
             font_size: resolved.style.inherited.font_size,
-            opacity: self.opacity[index],
+            opacity,
         }));
     }
 }

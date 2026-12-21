@@ -97,11 +97,18 @@ pub fn snap_rect(rect: Rect, cell: CellSize) -> CellRect {
     }
 }
 
-/// Snaps every fragment of a tree (in tree order, indices matching the tree).
+/// Snaps every fragment of a tree (indices matching the tree's; free slots stay empty).
 #[must_use]
 pub fn snap_to_cells(tree: &FragmentTree, cell: CellSize) -> Vec<SnappedFragment> {
-    let mut out: Vec<SnappedFragment> = Vec::with_capacity(tree.fragments().len());
-    for (index, f) in tree.fragments().iter().enumerate() {
+    let mut out: Vec<SnappedFragment> = (0..tree.capacity())
+        .map(|index| SnappedFragment {
+            index,
+            rect: CellRect::default(),
+            clip: None,
+            text_row: None,
+        })
+        .collect();
+    for (index, f) in tree.fragments() {
         let placed = tree.rect(index);
         let rect = snap_rect(placed, cell);
         let clip = tree.clip_rect(index).map(|c| snap_rect(c, cell));
@@ -109,7 +116,7 @@ pub fn snap_to_cells(tree: &FragmentTree, cell: CellSize) -> Vec<SnappedFragment
             #[allow(clippy::cast_possible_truncation)]
             // Bounded by document size / cell size.
             let center = ((placed.y + placed.height / 2.0) / cell.height).floor() as i32;
-            let parent_rows = f.parent.map(|p| out[p].rect);
+            let parent_rows = f.parent.map(|p| snap_rect(tree.rect(p), cell));
             Some(match parent_rows {
                 Some(p) if p.rows > 0 => center.clamp(p.row, p.row_end() - 1),
                 _ => center,
@@ -117,12 +124,12 @@ pub fn snap_to_cells(tree: &FragmentTree, cell: CellSize) -> Vec<SnappedFragment
         } else {
             None
         };
-        out.push(SnappedFragment {
+        out[index] = SnappedFragment {
             index,
             rect,
             clip,
             text_row,
-        });
+        };
     }
     out
 }

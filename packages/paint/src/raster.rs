@@ -104,8 +104,8 @@ pub fn rasterize(
         1.0,
         None,
     );
-    for item in &list.items {
-        let offset = tree.layer_offset(item.layer()).total();
+    for (index, item) in list.items(tree) {
+        let offset = tree.origin(index) + tree.layer_offset(item.layer()).total();
         let clip = item.clip().and_then(|clip| tree.clip_node_rect(clip));
         match item {
             DisplayItem::Box(item) => painter.boxed(

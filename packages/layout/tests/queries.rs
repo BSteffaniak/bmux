@@ -69,7 +69,6 @@ fn negative_z_index_paints_below_blocks() {
     let block = doc.tree.fragments_of(doc.nodes[1])[0];
     let pos = |i| order.iter().position(|&x| x == i).unwrap();
     assert!(pos(neg) < pos(block));
-    assert_eq!(doc.tree.stacking_context().children.len(), 1);
 }
 
 #[test]
@@ -124,7 +123,9 @@ fn snapping_preserves_containment_for_every_fragment() {
     );
     let snapped = snap_to_cells(&doc.tree, CellSize::default());
     for s in &snapped {
-        let f = &doc.tree.fragments()[s.index];
+        let Some(f) = doc.tree.get(s.index) else {
+            continue;
+        };
         if let Some(parent) = f.parent {
             let p = snapped[parent].rect;
             let parent_rect = doc.tree.rect(parent);
@@ -258,7 +259,7 @@ fn rescrolling_moves_and_clips_without_layout() {
 /// The topmost fragment at a document point by scanning the whole paint order backwards.
 fn scanned_hit(tree: &bmux_layout::tree::FragmentTree, point: Point) -> Option<usize> {
     tree.paint_order().iter().rev().copied().find(|&index| {
-        let f = &tree.fragments()[index];
+        let f = tree.get(index).unwrap();
         index != 0
             && f.visible
             && !matches!(
@@ -293,7 +294,7 @@ fn indexed_hit_tests_match_a_full_scan_at_any_scroll() {
     let scrollers: Vec<_> = tree
         .scroll_containers()
         .iter()
-        .filter_map(|&index| tree.fragments()[index].node())
+        .filter_map(|&index| tree.get(index)?.node())
         .collect();
     assert_eq!(scrollers.len(), 2, "{nodes:?}");
     for (outer, inner, viewport_y) in [

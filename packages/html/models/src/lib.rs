@@ -1225,8 +1225,9 @@ impl RasterIsland {
 pub struct LinkRegion {
     /// The link element.
     pub node: NodeId,
-    /// The `href`, resolved against the document base when possible.
-    pub href: String,
+    /// The `href`, resolved against the document base when possible (shared: snapshots of
+    /// the same document hand out the same string).
+    pub href: Arc<str>,
     /// The cells covered by the link's content.
     pub rects: Vec<CellRect>,
 }
@@ -1280,8 +1281,8 @@ pub const fn tab_order_class(tab_index: i32) -> (u8, i32) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Anchor {
-    /// The fragment name.
-    pub name: String,
+    /// The fragment name (shared across snapshots of the same document).
+    pub name: Arc<str>,
     /// The element.
     pub node: NodeId,
     /// Its border box.

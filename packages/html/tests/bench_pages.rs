@@ -307,15 +307,22 @@ fn bench_pages() {
 #[test]
 #[ignore = "benchmark"]
 fn bench_scroll() {
+    let steps: usize = std::env::var("BENCH_STEPS")
+        .ok()
+        .and_then(|steps| steps.parse().ok())
+        .unwrap_or(400);
     for (name, source) in [
         ("docs", DOCS.to_string()),
         ("synthetic-docs", synthetic_docs(1500)),
     ] {
+        if std::env::var("BENCH_PAGE").is_ok_and(|only| !name.contains(only.as_str())) {
+            continue;
+        }
         let document = load(&source);
         let _ = document.layout(VIEWPORT);
         let mut times = Vec::new();
         // Down and back up in steps of three rows, so every step moves the content.
-        for step in 0..400 {
+        for step in 0..steps {
             let rows = if (step / 50) % 2 == 0 { 3 } else { -3 };
             let start = Instant::now();
             wheel(&document, rows);
@@ -361,15 +368,40 @@ fn bench_insert() {
         let Some(content) = by_id(&document, "docs-body") else {
             continue;
         };
-        let mut times = Vec::new();
-        for _ in 0..40 {
-            let start = Instant::now();
-            insert_paragraph(&document, content);
-            let snapshot = document.layout(VIEWPORT);
-            times.push(start.elapsed());
-            assert!(snapshot.error.is_none());
+        let inserts = std::env::var("BENCH_INSERTS")
+            .ok()
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(40);
+        // Into the content column itself (a parent with every section's blocks as its
+        // children), and into one section's list in the middle of the page.
+        let nested = document
+            .with_page(move |hosted| {
+                let page = hosted.page.borrow();
+                let children = page.children(content);
+                let middle = children.len() / 8 * 4;
+                children
+                    .get(middle + 3)
+                    .copied()
+                    .filter(|&list| page.tag_name(list).as_deref() == Some("ul"))
+            })
+            .unwrap();
+        for (target, parent) in [("insert", Some(content)), ("nested insert", nested)] {
+            let Some(parent) = parent else {
+                continue;
+            };
+            let mut times = Vec::new();
+            for _ in 0..inserts {
+                let start = Instant::now();
+                insert_paragraph(&document, parent);
+                let snapshot = document.layout(VIEWPORT);
+                times.push(start.elapsed());
+                assert!(snapshot.error.is_none());
+            }
+            println!(
+                "{name:<18} {target:<13} median {:>10.2?}",
+                median(&mut times)
+            );
         }
-        println!("{name:<18} insert median {:>10.2?}", median(&mut times));
     }
 }
 

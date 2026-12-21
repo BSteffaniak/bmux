@@ -245,8 +245,7 @@ fn list_item_outside_marker() {
     let markers = doc
         .tree
         .fragments()
-        .iter()
-        .filter(|f| f.fragment.flags.marker)
+        .filter(|(_, f)| f.fragment.flags.marker)
         .count();
     assert_eq!(markers, 1);
     // The marker (`white-space: pre`) keeps its suffix space: it ends at the content edge
@@ -254,9 +253,8 @@ fn list_item_outside_marker() {
     let marker = doc
         .tree
         .fragments()
-        .iter()
-        .position(|f| f.fragment.flags.marker)
-        .map(|index| doc.tree.rect(index))
+        .find(|(_, f)| f.fragment.flags.marker)
+        .map(|(index, _)| doc.tree.rect(index))
         .unwrap();
     let width_of = |text: &str| {
         let doc = layout(

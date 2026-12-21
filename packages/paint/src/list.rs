@@ -1,9 +1,11 @@
 //! The display list: what a laid-out document paints, in CSS px and paint order.
 //!
-//! Items sit in the coordinates of their layer (see `bmux_layout::tree`): scrolling moves
-//! layers, not items, so a list stays valid across scroll offsets. Each layer keeps a
-//! [`RowIndex`] of its items, so painting a scrolled layer reads only the items its clip
-//! shows.
+//! The list is kept per fragment of the tree it was built from (the same indices): each
+//! fragment's items, in the order it paints them, with rectangles relative to the
+//! fragment's border box. A fragment keeps its index (and its items) for as long as layout
+//! keeps it, wherever it moves, so a relayout rebuilds the items of the fragments it
+//! changed ([`DisplayList::update`]) and nothing else; scrolling rebuilds nothing.
+//! Painting walks the tree's paint order and reads each fragment's items.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -15,38 +17,63 @@ use bmux_html_models::{
 };
 use bmux_layout::geom::Rect;
 
-pub use bmux_layout::index::RowIndex;
-
 /// A document's display list.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DisplayList {
-    /// Items in CSS paint order (stacking contexts flattened back to front).
-    pub items: Vec<DisplayItem>,
-    /// Link targets text and islands refer to, in the order they were first painted.
+    /// Items by fragment index.
+    pub nodes: Vec<NodeItems>,
+    /// Link targets text and islands refer to (by index).
     pub links: Vec<Link>,
     /// The document's scrollable size in CSS px.
     pub width: f32,
     /// The document's scrollable height in CSS px.
     pub height: f32,
-    /// The items of each layer of the fragment tree (by layer index), with their row index.
-    pub layers: Vec<LayerItems>,
-    /// Items whose projection adds snapshot metadata wherever they are (focus targets,
-    /// anchors, links), in paint order.
-    pub meta: Vec<u32>,
-    /// Table cells that draw grid lines, by table, in paint order.
-    pub grids: BTreeMap<NodeId, Vec<u32>>,
     /// A dense number for every node that may get an anchor or a focus target (anchors,
     /// focusable elements, links), so projections mark them without a set lookup.
     pub slots: BTreeMap<NodeId, u32>,
+    /// Link indices by link element.
+    pub(crate) link_index: BTreeMap<NodeId, u32>,
+    /// The fragments with metadata items (focus targets, anchors, links), in tree order:
+    /// projections add the document's metadata from these in this order.
+    pub meta_order: Vec<usize>,
 }
 
-/// One layer's items.
+/// One fragment's items.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct LayerItems {
-    /// Indices into [`DisplayList::items`], in paint order.
-    pub items: Vec<u32>,
-    /// The items that take cells, by the rows of the layer they span.
-    pub index: RowIndex,
+pub struct NodeItems {
+    /// The items, in paint order.
+    pub items: Vec<DisplayItem>,
+    /// Bumped whenever the items are rebuilt.
+    pub generation: u32,
+    /// Whether an item adds snapshot metadata wherever it is (focus targets, anchors,
+    /// links).
+    pub meta: bool,
+    /// Whether the fragment or a descendant has such an item.
+    pub meta_below: bool,
+    /// The children with such items below them, in tree order.
+    pub meta_children: Vec<usize>,
+}
+
+impl DisplayList {
+    /// Every item in paint order (built from `tree`), with its fragment index.
+    pub fn items<'a>(
+        &'a self,
+        tree: &bmux_layout::tree::FragmentTree,
+    ) -> impl Iterator<Item = (usize, &'a DisplayItem)> {
+        tree.paint_order().into_iter().flat_map(move |index| {
+            self.nodes
+                .get(index)
+                .map_or(&[][..], |node| node.items.as_slice())
+                .iter()
+                .map(move |item| (index, item))
+        })
+    }
+
+    /// The link at `index` (into [`Self::links`]).
+    #[must_use]
+    pub fn link(&self, index: u32) -> Option<&Link> {
+        self.links.get(index as usize)
+    }
 }
 
 /// A link target.
@@ -55,7 +82,7 @@ pub struct Link {
     /// The link element.
     pub node: NodeId,
     /// The resolved URL.
-    pub href: String,
+    pub href: Arc<str>,
 }
 
 /// One painted thing.
@@ -101,9 +128,9 @@ pub struct BoxItem {
     pub generated: bool,
     /// Whether the box is visible (`visibility`).
     pub visible: bool,
-    /// The border box.
+    /// The border box, relative to the fragment's border box (its origin is zero).
     pub rect: Rect,
-    /// The content box.
+    /// The content box, relative to the fragment's border box.
     pub content: Rect,
     /// The clip from ancestor scroll containers and clipping boxes (a clip node of the
     /// fragment tree).
@@ -122,7 +149,7 @@ pub struct BoxItem {
     /// A thin filled box the cell layout gave one row: whether its line is heavy.
     pub bar: Option<bool>,
     /// The fragment anchor name (`id`, or `name` on `<a>`).
-    pub anchor: Option<String>,
+    pub anchor: Option<Arc<str>>,
     /// Focus role and tab index when the element takes focus.
     pub focus: Option<(FocusRole, i32)>,
     /// For a `<fieldset>`: its legend's fragment index.
@@ -140,11 +167,9 @@ pub struct TextItem {
     pub node: NodeId,
     /// The block whose inline formatting context holds the text.
     pub context: NodeId,
-    /// The context's content box.
-    pub context_content: Rect,
-    /// The context's layer (its content box and padding box are in its coordinates).
-    pub context_layer: u32,
-    /// The fragment's border box.
+    /// The context's fragment (its content box bounds tab stops and hanging spaces).
+    pub context_fragment: usize,
+    /// The fragment's border box, relative to itself (its origin is zero).
     pub rect: Rect,
     /// The baseline offset from the top of `rect`.
     pub baseline: f32,
@@ -163,9 +188,9 @@ pub struct TextItem {
     /// Whether this is list marker text.
     pub marker: bool,
     /// Elements between the text and its context carrying an `id` (fragment targets).
-    pub anchors: Vec<(NodeId, String)>,
-    /// When the context clips overflowing lines with an ellipsis: its padding box.
-    pub ellipsis: Option<Rect>,
+    pub anchors: Vec<(NodeId, Arc<str>)>,
+    /// Whether the context clips overflowing lines with an ellipsis (at its padding box).
+    pub ellipsis: bool,
     /// The clip from ancestor scroll containers and clipping boxes (a clip node of the
     /// fragment tree).
     pub clip: Option<u32>,
@@ -203,7 +228,8 @@ pub struct ControlItem {
     pub fragment: usize,
     /// The element.
     pub node: NodeId,
-    /// Where the text goes: the content box (the border box for [`ControlText::Blank`]).
+    /// Where the text goes: the content box (the border box for [`ControlText::Blank`]),
+    /// relative to the fragment's border box.
     pub rect: Rect,
     /// The text.
     pub text: ControlText,
@@ -229,7 +255,7 @@ pub struct IslandItem {
     pub node: NodeId,
     /// The island's identity.
     pub island: IslandId,
-    /// The content box.
+    /// The content box, relative to the fragment's border box.
     pub rect: Rect,
     /// What produces its pixels.
     pub kind: IslandKind,
@@ -259,7 +285,7 @@ pub struct OutlineItem {
     pub fragment: usize,
     /// The element.
     pub node: NodeId,
-    /// The border box it surrounds.
+    /// The border box it surrounds, relative to the fragment's border box.
     pub rect: Rect,
     /// Line width in px.
     pub width: f32,
@@ -327,40 +353,5 @@ impl DisplayItem {
             Self::Island(item) => item.fragment,
             Self::Outline(item) => item.fragment,
         }
-    }
-}
-
-/// A layer's items and the extents of those taking cells, while indexing.
-type LayerGroup = (Vec<u32>, Vec<(u32, f32, f32)>);
-
-impl DisplayList {
-    /// Group the items by layer and index the rows each item's cells may span: `layers` is
-    /// the fragment tree's layer count, and `extent` gives an item's vertical extent in
-    /// layer px (`None` for items that take no cells).
-    pub fn index_layers(
-        &mut self,
-        layers: usize,
-        extent: impl Fn(&DisplayItem) -> Option<(f32, f32)>,
-    ) {
-        let mut grouped: Vec<LayerGroup> = vec![LayerGroup::default(); layers];
-        for (index, item) in self.items.iter().enumerate() {
-            let Ok(index) = u32::try_from(index) else {
-                break;
-            };
-            let Some(group) = grouped.get_mut(item.layer() as usize) else {
-                continue;
-            };
-            group.0.push(index);
-            if let Some((top, bottom)) = extent(item) {
-                group.1.push((index, top, bottom));
-            }
-        }
-        self.layers = grouped
-            .into_iter()
-            .map(|(items, extents)| LayerItems {
-                items,
-                index: RowIndex::new(&extents),
-            })
-            .collect();
     }
 }

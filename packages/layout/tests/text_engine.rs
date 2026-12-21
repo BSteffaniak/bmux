@@ -31,9 +31,11 @@ fn layout(markup_text: &str, width: f32) -> FragmentTree {
 /// `(text, x, y)` of every text fragment.
 fn texts(tree: &FragmentTree) -> Vec<(String, f32, f32)> {
     tree.fragments()
-        .iter()
-        .filter_map(|f| match &f.fragment.kind {
-            FragmentKind::Text(t) => Some((t.as_str().to_string(), f.rect.x, f.rect.y)),
+        .filter_map(|(index, f)| match &f.fragment.kind {
+            FragmentKind::Text(t) => {
+                let rect = tree.rect(index);
+                Some((t.as_str().to_string(), rect.x, rect.y))
+            }
             _ => None,
         })
         .collect()
@@ -94,9 +96,11 @@ fn rtl_paragraph_puts_first_word_on_the_right() {
 /// `(x, width)` of every inline box fragment.
 fn inline_boxes(tree: &FragmentTree) -> Vec<(f32, f32)> {
     tree.fragments()
-        .iter()
-        .filter(|f| matches!(f.fragment.kind, FragmentKind::InlineBox { .. }))
-        .map(|f| (f.rect.x, f.rect.width))
+        .filter(|(_, f)| matches!(f.fragment.kind, FragmentKind::InlineBox { .. }))
+        .map(|(index, _)| {
+            let rect = tree.rect(index);
+            (rect.x, rect.width)
+        })
         .collect()
 }
 

@@ -1263,7 +1263,7 @@ impl Flow<'_> {
         let index = u32::try_from(self.snapshot.links.len()).unwrap_or(u32::MAX);
         self.snapshot.links.push(LinkRegion {
             node: NodeId(id),
-            href: self.page.assets.resolve_href(href),
+            href: self.page.assets.resolve_href(href).into(),
             rects: Vec::new(),
         });
         self.links.insert(id, index);
@@ -1611,7 +1611,7 @@ impl Flow<'_> {
             .or_else(|| (node.tag == "a").then(|| node.attr("name")).flatten())
         {
             self.snapshot.anchors.push(Anchor {
-                name: name.to_string(),
+                name: name.into(),
                 node: NodeId(id),
                 rect,
             });
