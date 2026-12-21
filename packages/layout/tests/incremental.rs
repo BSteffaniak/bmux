@@ -98,3 +98,133 @@ fn text_change_relayouts() {
     let tree = layout.layout(viewport(), &MonospaceMeasurer::ahem());
     assert!((tree.bounding_client_rect(nodes[0]).unwrap().height - 30.0).abs() < 0.01);
 }
+
+/// Every element's border box and every text fragment, for comparing two layouts.
+fn geometry(
+    tree: &bmux_layout::tree::FragmentTree,
+    source: &bmux_layout::simple::SimpleTree,
+    nodes: &[bmux_layout::input::NodeKey],
+) -> Vec<String> {
+    let mut out: Vec<String> = nodes
+        .iter()
+        .map(|&node| format!("{node:?} {:?}", tree.bounding_client_rect(node)))
+        .collect();
+    for flat in tree.fragments() {
+        if let bmux_layout::fragment::FragmentKind::Text(text) = &flat.fragment.kind {
+            out.push(format!("{:?} {:?}", text.as_str(), flat.rect));
+        }
+    }
+    let _ = source;
+    out
+}
+
+#[test]
+fn structural_changes_rebuild_only_their_subtree() {
+    use bmux_layout::input::{LayoutSource, NodeKey};
+
+    let (mut source, nodes) = markup::parse(
+        r#"<div><div style="display:flow-root"><p>one</p><ol style="list-style-type:decimal"><li>a</li><li>b</li></ol></div><div style="display:flow-root"><div style="display:flex"><span>x</span><div>y</div></div></div><div style="display:flow-root">untouched</div></div>"#,
+    );
+    let measurer = MonospaceMeasurer::ahem();
+    let mut layout = LayoutTree::new(&source);
+    layout.layout(viewport(), &measurer);
+    let boxes = layout.box_tree().len();
+
+    // Insert a paragraph and a list item, remove the flex container's span, and hide its div.
+    let first = nodes[1];
+    let parent = source.style(first).cloned();
+    let p = source.element(None, style_from_css(parent.as_ref(), "display:block"));
+    source.text(p, "inserted paragraph");
+    source.insert(first, 1, p);
+    let list = source.child_keys(first)[2];
+    let list_style = source.style(list).cloned();
+    let li = source.element(
+        None,
+        style_from_css(list_style.as_ref(), "display:list-item"),
+    );
+    source.text(li, "c");
+    source.insert(list, 0, li);
+    let flex = source.child_keys(nodes[6])[0];
+    let span = source.child_keys(flex)[0];
+    source.detach(span);
+    let div = source.child_keys(flex)[0];
+    let hidden = style_from_css(source.style(flex), "display:none");
+    source.set_style(div, hidden);
+
+    let changed: Vec<NodeKey> = vec![first, list, flex, div];
+    assert!(layout.rebuild_subtrees(&source, &changed));
+    assert!(layout.box_tree().garbage() > 0);
+    assert!(
+        layout.box_tree().len() > boxes,
+        "rebuilt in place, not from scratch"
+    );
+    layout.reset_stats();
+    let incremental = layout.layout(viewport(), &measurer);
+    // The third flow root kept its cached layout.
+    assert!(layout.stats().cache_hits >= 1, "{:?}", layout.stats());
+
+    let mut all = nodes.clone();
+    all.extend([p, li]);
+    let fresh = LayoutTree::new(&source).layout(viewport(), &measurer);
+    assert_eq!(
+        geometry(&incremental, &source, &all),
+        geometry(&fresh, &source, &all)
+    );
+    // The list item numbering follows the insertion.
+    let markers: Vec<String> = incremental
+        .fragments()
+        .iter()
+        .filter_map(|flat| match &flat.fragment.kind {
+            bmux_layout::fragment::FragmentKind::Text(text) if text.as_str().ends_with(". ") => {
+                Some(text.as_str().to_string())
+            }
+            bmux_layout::fragment::FragmentKind::Text(text) if text.as_str() == "c" => {
+                Some("c".to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(markers, ["1. ", "c", "2. ", "3. "]);
+    assert!(source.parent(p) == Some(first));
+}
+
+#[test]
+fn changes_at_the_root_need_a_full_rebuild() {
+    use bmux_layout::input::NodeKey;
+
+    let (mut source, nodes) = markup::parse(r#"<div><p>a</p></div>"#);
+    let mut layout = LayoutTree::new(&source);
+    layout.layout(viewport(), &MonospaceMeasurer::ahem());
+    let p = source.element(
+        None,
+        style_from_css(source.style(nodes[0]), "display:block"),
+    );
+    source.insert(nodes[0], 0, p);
+    let changed: Vec<NodeKey> = vec![nodes[0]];
+    assert!(!layout.rebuild_subtrees(&source, &changed));
+    layout.rebuild(&source);
+    assert_eq!(layout.box_tree().garbage(), 0);
+}
+
+#[test]
+fn reused_lines_move_with_earlier_content() {
+    let markup_text = r#"<div style="width:100px;font-size:10px;line-height:10px"><p style="margin:5px 0">aa</p><div style="margin-top:7px"><p style="margin-top:3px">bb cc dd ee ff gg</p><p style="padding-top:2px">hh <span style="display:inline-block;width:20px;height:15px"></span> ii</p></div><div style="float:left;width:30px;height:30px"></div><p>jj kk ll mm nn oo pp</p></div>"#;
+    let (mut source, nodes) = markup::parse(markup_text);
+    let measurer = MonospaceMeasurer::ahem();
+    let mut layout = LayoutTree::new(&source);
+    layout.layout(viewport(), &measurer);
+    let text = source.child_keys(nodes[1])[0];
+    for replacement in ["aa bb cc dd ee ff gg hh ii jj kk", "a", ""] {
+        source.set_text(text, replacement);
+        layout.update_text(text, replacement);
+        layout.reset_stats();
+        let incremental = layout.layout(viewport(), &measurer);
+        assert!(layout.stats().cache_hits > 0, "{:?}", layout.stats());
+        let fresh = LayoutTree::new(&source).layout(viewport(), &measurer);
+        assert_eq!(
+            geometry(&incremental, &source, &nodes),
+            geometry(&fresh, &source, &nodes),
+            "{replacement:?}"
+        );
+    }
+}

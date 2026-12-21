@@ -11,7 +11,9 @@
 //! * `swap`: replacing `documentElement`'s children (`innerHTML`, as a single-page app's
 //!   navigation does) with the other page's and laying out again,
 //! * `relayout`: a layout at a new viewport width,
-//! * `scroll`: a wheel turn over the content column and the layout that shows it.
+//! * `scroll`: a wheel turn over the content column and the layout that shows it,
+//! * `geometry`: the first script geometry query (`getBoundingClientRect`) after a layout,
+//! * `insert`: appending a paragraph to the content column and laying out again.
 //!
 //! Without `--ignored` the same workloads run once each as smoke tests, with bounds generous
 //! enough for debug builds that catch accidental quadratic or exponential paths.
@@ -63,7 +65,9 @@ fn synthetic_docs(sections: usize) -> String {
             "<a href=\"/docs/{index}\" style=\"display:block;padding:4px\">Page {index}</a>"
         ));
     }
-    html.push_str(r#"</aside><div style="overflow-y:auto;min-height:0;flex-grow:1;padding:24px">"#);
+    html.push_str(
+        r#"</aside><div style="overflow-y:auto;min-height:0;flex-grow:1;padding:24px"><div id="docs-body">"#,
+    );
     for index in 0..sections {
         html.push_str(&format!(
             "<h2 id=\"s{index}\">Section {index}</h2>\
@@ -75,7 +79,7 @@ fn synthetic_docs(sections: usize) -> String {
              <ul><li>One</li><li>Two <em>three</em></li></ul>"
         ));
     }
-    html.push_str("</div></main></div></body></html>");
+    html.push_str("</div></div></main></div></body></html>");
     html
 }
 
@@ -181,6 +185,7 @@ struct Times {
     relayout: Vec<Duration>,
     scroll: Vec<Duration>,
     geometry: Vec<Duration>,
+    insert: Vec<Duration>,
 }
 
 fn median(times: &mut [Duration]) -> Duration {
@@ -221,6 +226,35 @@ fn run(source: &str, other: &str, times: &mut Times) {
         let _ = document.layout(VIEWPORT);
         times.scroll.push(start.elapsed());
     }
+
+    if let Some(content) = by_id(&document, "docs-body") {
+        for _ in 0..3 {
+            let start = Instant::now();
+            insert_paragraph(&document, content);
+            let snapshot = document.layout(VIEWPORT);
+            times.insert.push(start.elapsed());
+            assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+        }
+    }
+}
+
+fn by_id(document: &Document, id: &'static str) -> Option<NodeId> {
+    document
+        .with_page(move |hosted| hosted.page.borrow().element_by_id(id))
+        .unwrap()
+}
+
+/// Appends a paragraph to `parent` (a small structural change).
+fn insert_paragraph(document: &Document, parent: NodeId) {
+    document
+        .with_page(move |hosted| {
+            let mut page = hosted.page.borrow_mut();
+            let p = page.create_element("p");
+            let text = page.create_text("An inserted paragraph of text.");
+            page.insert_before(p, text, None).unwrap();
+            page.insert_before(parent, p, None).unwrap();
+        })
+        .unwrap();
 }
 
 fn pages() -> Vec<(&'static str, String, String)> {
@@ -239,8 +273,8 @@ fn bench_pages() {
     // Warm up (font registration, user-agent sheet).
     run(DOCS, INSTALL, &mut Times::default());
     println!(
-        "{:<18} {:>10} {:>10} {:>10} {:>10} {:>10}",
-        "page", "load", "swap", "relayout", "scroll", "geometry"
+        "{:<18} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}",
+        "page", "load", "swap", "relayout", "scroll", "geometry", "insert"
     );
     for (name, source, other) in pages() {
         if std::env::var("BENCH_PAGE").is_ok_and(|only| !name.contains(only.as_str())) {
@@ -252,12 +286,13 @@ fn bench_pages() {
             run(&source, &other, &mut times);
         }
         println!(
-            "{name:<18} {:>10.2?} {:>10.2?} {:>10.2?} {:>10.2?} {:>10.2?}",
+            "{name:<18} {:>10.2?} {:>10.2?} {:>10.2?} {:>10.2?} {:>10.2?} {:>10.2?}",
             median(&mut times.load),
             median(&mut times.swap),
             median(&mut times.relayout),
             median(&mut times.scroll),
             median(&mut times.geometry),
+            median(&mut times.insert),
         );
     }
 }

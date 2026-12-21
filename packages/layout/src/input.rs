@@ -159,4 +159,12 @@ pub trait LayoutSource {
     fn body(&self) -> Option<NodeKey> {
         None
     }
+
+    /// The parent of a node in the tree `children` describes (the flat tree; an element for
+    /// its generated content), or `None` for the root. Sources that answer it let
+    /// [`crate::LayoutTree::rebuild_subtrees`] rebuild only the boxes of changed subtrees;
+    /// the default, `None` for every node, rebuilds the whole tree instead.
+    fn parent(&self, _node: NodeKey) -> Option<NodeKey> {
+        None
+    }
 }

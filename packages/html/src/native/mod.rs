@@ -320,19 +320,37 @@ impl NativePage {
     }
 
     /// Bring the box tree up to date: style, text and attribute changes update the boxes in
-    /// place (relayout then redoes only the invalidated boxes and their ancestors); a change
-    /// to the tree's shape, generated content or replaced sizes rebuilds it.
+    /// place (relayout then redoes only the invalidated boxes and their ancestors); changes
+    /// to the tree's shape (inserted or removed nodes, `display` changes, generated content
+    /// or replaced sizes) rebuild the boxes of the subtrees they touch, or the whole tree
+    /// when a subtree cannot be rebuilt alone.
     fn update_boxes(&mut self, cell: CellSize) {
         let changes = self.styles.take_changes();
         let previous = std::mem::take(&mut self.replaced);
         self.prepare_replaced(cell);
         let structure = (self.native.dom.structure_version(), cell);
-        let incremental = self.boxes.is_some()
-            && self.built_structure == Some(structure)
-            && !changes.structural
-            && previous == self.replaced
-            && self.apply_changes(&changes);
-        if !incremental {
+        let reusable =
+            self.boxes.is_some() && self.built_structure.is_some_and(|(_, built)| built == cell);
+        let updated = reusable && {
+            let structural = self.built_structure != Some(structure) || changes.structural;
+            let mut reshaped = Vec::new();
+            if structural {
+                self.structural_starts(&changes, &mut reshaped);
+            }
+            // A replaced element's own box changes: rebuild it in its parent.
+            for (&bits, content) in &self.replaced {
+                if previous.get(&bits) != Some(content) {
+                    reshaped.extend([self.box_parent(bits), Some(NodeKey(bits))]);
+                }
+            }
+            for &bits in previous.keys() {
+                if !self.replaced.contains_key(&bits) {
+                    reshaped.extend([self.box_parent(bits), Some(NodeKey(bits))]);
+                }
+            }
+            self.apply_changes(&changes, &mut reshaped) && self.rebuild_reshaped(&reshaped)
+        };
+        if !updated {
             let source = source::Source {
                 dom: &self.native.dom,
                 styles: &self.styles,
@@ -349,13 +367,87 @@ impl NativePage {
         self.built_structure = Some(structure);
     }
 
+    /// The flat-tree parent element of a node (id bits), as a layout key; `None` (a full
+    /// rebuild) at the document.
+    fn box_parent(&self, bits: u64) -> Option<NodeKey> {
+        let dom = &self.native.dom;
+        let id = Id::from_bits(bits).filter(|&id| dom.is_alive(id))?;
+        let parent = dom.flat_tree_parent(id)?;
+        dom.node(parent)
+            .is_element()
+            .then_some(NodeKey(parent.to_bits()))
+    }
+
+    /// Where the box tree's shape may have changed after a structural change: elements
+    /// whose children changed, the parents of newly styled elements, and elements whose
+    /// generated content appeared or went.
+    fn structural_starts(&self, changes: &style::StyleChanges, out: &mut Vec<Option<NodeKey>>) {
+        let dom = &self.native.dom;
+        for node in dom.layout_dirty_nodes(dom.document()) {
+            if !dom
+                .dirty_flags(node)
+                .contains(bmux_dom::NodeFlags::CHILDREN_DIRTY)
+            {
+                continue;
+            }
+            if dom.node(node).is_element() {
+                out.push(Some(NodeKey(node.to_bits())));
+            } else {
+                // A document or shadow root: its element children (or its host) change.
+                out.push(
+                    dom.flat_tree_parent(node)
+                        .filter(|&host| dom.node(host).is_element())
+                        .map(|host| NodeKey(host.to_bits())),
+                );
+            }
+        }
+        out.extend(changes.styled.iter().map(|&bits| self.box_parent(bits)));
+        out.extend(changes.generated.iter().map(|&bits| Some(NodeKey(bits))));
+    }
+
+    /// Rebuild the subtrees holding `reshaped` nodes (`None` asks for a full rebuild).
+    /// Returns `false` when the whole tree must be rebuilt.
+    fn rebuild_reshaped(&mut self, reshaped: &[Option<NodeKey>]) -> bool {
+        let Some(boxes) = self.boxes.as_mut() else {
+            return false;
+        };
+        if reshaped.is_empty() {
+            return !boxes.needs_rebuild();
+        }
+        let Some(mut changed) = reshaped.iter().copied().collect::<Option<Vec<NodeKey>>>() else {
+            return false;
+        };
+        changed.sort_unstable();
+        changed.dedup();
+        let source = source::Source {
+            dom: &self.native.dom,
+            styles: &self.styles,
+            replaced: &self.replaced,
+            hidden: &self.hidden,
+            geometry: false,
+        };
+        boxes.rebuild_subtrees(&source, &changed)
+    }
+
     /// Apply style, generated text and DOM text / attribute changes to the box tree in
-    /// place. Returns `false` when a change needs a rebuild.
-    fn apply_changes(&mut self, changes: &style::StyleChanges) -> bool {
+    /// place, adding to `reshaped` the nodes whose subtrees need new boxes instead.
+    /// Returns `false` when the change needs a full rebuild.
+    fn apply_changes(
+        &mut self,
+        changes: &style::StyleChanges,
+        reshaped: &mut Vec<Option<NodeKey>>,
+    ) -> bool {
         let Some(boxes) = self.boxes.as_mut() else {
             return false;
         };
         let dom = &self.native.dom;
+        let parent = |bits: u64| {
+            let id = Id::from_bits(bits).filter(|&id| dom.is_alive(id))?;
+            let parent = dom.flat_tree_parent(id)?;
+            dom.node(parent)
+                .is_element()
+                .then_some(NodeKey(parent.to_bits()))
+        };
         let has_boxes =
             |boxes: &LayoutTree, key: u64| !boxes.box_tree().boxes_of(NodeKey(key)).is_empty();
         for &bits in &changes.restyled {
@@ -371,10 +463,13 @@ impl NativePage {
                 if entry.layout.is_display_none() || !renders(dom, &self.styles, id) {
                     continue;
                 }
-                return false;
+                reshaped.extend([parent(bits), Some(NodeKey(bits))]);
+                continue;
             }
             if boxes.update_style(NodeKey(bits), &entry.layout) == StyleChange::Rebuild {
-                return false;
+                // The element's own boxes change: rebuild it in its parent.
+                reshaped.extend([parent(bits), Some(NodeKey(bits))]);
+                continue;
             }
             for (kind, style) in [
                 (Generated::Before, entry.before.as_ref()),
@@ -383,15 +478,15 @@ impl NativePage {
             ] {
                 let generated = generated_key(id, kind);
                 let present = has_boxes(boxes, generated);
-                match style {
+                let reshape = match style {
                     Some(style) if present => {
-                        if boxes.update_style(NodeKey(generated), style) == StyleChange::Rebuild {
-                            return false;
-                        }
+                        boxes.update_style(NodeKey(generated), style) == StyleChange::Rebuild
                     }
-                    Some(style) if !style.is_display_none() => return false,
-                    None if present => return false,
-                    _ => {}
+                    Some(style) => !style.is_display_none(),
+                    None => present,
+                };
+                if reshape {
+                    reshaped.push(Some(NodeKey(bits)));
                 }
             }
         }
@@ -414,14 +509,16 @@ impl NativePage {
                         .dirty_flags(node)
                         .contains(bmux_dom::NodeFlags::ATTRIBUTES_DIRTY);
                     if attributes && box_shaping_element(dom, node) {
-                        return false;
+                        // The element's own boxes may change (a table cell's span, an
+                        // image's size, a closed `<details>`).
+                        reshaped.extend([parent(node.to_bits()), Some(NodeKey(node.to_bits()))]);
                     }
                     boxes.mark_dirty(NodeKey(node.to_bits()));
                 }
                 _ => {}
             }
         }
-        !boxes.needs_rebuild()
+        true
     }
 
     /// Layout counters (boxes laid out, cache hits) since the last reset, and how many
@@ -1528,10 +1625,43 @@ mod tests {
             .expect("run");
         assert_eq!(moved.origin.col, 4 * 2, "4em of 2-cell ems");
 
-        // Inserting an element rebuilds the box tree.
+        // Inserting an element rebuilds the boxes of its section only.
         let section = page.parent(p).unwrap();
         let extra = page.create_element("p");
+        let text = page.create_text("Inserted paragraph");
+        page.insert_before(extra, text, None).unwrap();
+        page.reset_layout_stats();
         page.insert_before(section, extra, None).unwrap();
+        let snapshot = page.layout(viewport).expect("layout");
+        let (stats, rebuilds) = page.layout_stats();
+        assert_eq!(rebuilds, 1, "an insertion keeps the rest of the box tree");
+        assert!(stats.layouts < full.layouts / 20, "{stats:?} of {full:?}");
+        assert!(
+            snapshot
+                .runs
+                .iter()
+                .any(|run| run.text.contains("Inserted"))
+        );
+
+        // Removing it, and inserting one at the document element, too (the latter rebuilds
+        // everything: nothing above the body can be rebuilt alone).
+        page.remove(extra).unwrap();
+        let snapshot = page.layout(viewport).expect("layout");
+        assert_eq!(page.layout_stats().1, 1);
+        assert!(
+            !snapshot
+                .runs
+                .iter()
+                .any(|run| run.text.contains("Inserted"))
+        );
+        let document = page.document();
+        let html = page
+            .children(document)
+            .into_iter()
+            .find(|&child| page.kind(child) == Some(NodeKind::Element))
+            .unwrap();
+        let comment = page.create_comment("x");
+        page.insert_before(html, comment, None).unwrap();
         let _ = page.layout(viewport).expect("layout");
         assert_eq!(page.layout_stats().1, 2);
         assert_eq!(first.cols, 80);
@@ -1565,6 +1695,71 @@ mod tests {
             page.styles.restyle_stats,
             bmux_css::stylist::RestyleStats::default()
         );
+    }
+
+    /// Structural changes, made after a first layout (rebuilding subtrees) and before one
+    /// (a fresh box tree), lay out the same.
+    #[test]
+    fn subtree_rebuilds_match_a_fresh_layout() {
+        let source = r#"<!DOCTYPE html><body>
+            <style>.hidden { display: none } li::before { content: "> " }</style>
+            <section id=a style="display:flow-root"><p id=a1>First paragraph</p></section>
+            <div id=flex style="display:flex;gap:1em"><div id=f1>one</div><span id=f2>two</span></div>
+            <ol id=list><li id=l1>a</li><li id=l2 class=hidden>b</li><li id=l3>c</li></ol>
+            <table><tr id=row><td id=c1>x</td><td id=c2>y</td></tr></table>
+            <div id=grid style="display:grid;grid-template-columns:auto 1fr"><b>k</b><i id=g2>v</i></div>
+            <details id=d><summary>More</summary><p>Hidden detail</p></details>
+            </body>"#;
+        let mutate = |page: &mut NativePage| {
+            let a = element(page, "a");
+            let p = page.create_element("p");
+            let text = page.create_text("Inserted into the section");
+            page.insert_before(p, text, None).unwrap();
+            page.insert_before(a, p, None).unwrap();
+            let f2 = element(page, "f2");
+            page.remove(f2).unwrap();
+            let flex = element(page, "flex");
+            let item = page.create_element("div");
+            let text = page.create_text("three");
+            page.insert_before(item, text, None).unwrap();
+            page.insert_before(flex, item, None).unwrap();
+            let l2 = element(page, "l2");
+            page.remove_attribute(l2, "class").unwrap();
+            let list = element(page, "list");
+            let l1 = element(page, "l1");
+            let li = page.create_element("li");
+            let text = page.create_text("first");
+            page.insert_before(li, text, None).unwrap();
+            page.insert_before(list, li, Some(l1)).unwrap();
+            let c2 = element(page, "c2");
+            page.set_attribute(c2, "colspan", "2").unwrap();
+            let g2 = element(page, "g2");
+            page.set_attribute(g2, "style", "display:block").unwrap();
+            let d = element(page, "d");
+            page.set_attribute(d, "open", "").unwrap();
+        };
+        let viewport = Viewport::new(60, 30);
+        let mut changed = page(source);
+        let _ = changed.layout(viewport).expect("layout");
+        mutate(&mut changed);
+        let incremental = changed.layout(viewport).expect("layout");
+        assert_eq!(
+            changed.layout_stats().1,
+            1,
+            "subtrees rebuilt, not the tree"
+        );
+        let mut fresh = page(source);
+        mutate(&mut fresh);
+        let expected = fresh.layout(viewport).expect("layout");
+        assert_eq!(incremental.runs, expected.runs);
+        assert_eq!(incremental.boxes, expected.boxes);
+        assert_eq!(incremental.rows, expected.rows);
+        for text in ["Inserted", "three", "> ", "Hidden detail", "first"] {
+            assert!(
+                incremental.runs.iter().any(|run| run.text.contains(text)),
+                "{text}"
+            );
+        }
     }
 
     #[test]

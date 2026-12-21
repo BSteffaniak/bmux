@@ -102,6 +102,26 @@ impl LayoutSource for Source<'_> {
             .map(|body| NodeKey(body.to_bits()))
     }
 
+    fn parent(&self, key: NodeKey) -> Option<NodeKey> {
+        let (id, generated) = split_key(key.0);
+        let id = id.filter(|&id| self.dom.is_alive(id))?;
+        if let Some(generated) = generated {
+            // Generated text belongs to its pseudo-element, which belongs to the element.
+            let parent = match generated {
+                Generated::BeforeText => generated_key(id, Generated::Before),
+                Generated::AfterText => generated_key(id, Generated::After),
+                Generated::MarkerText => generated_key(id, Generated::Marker),
+                _ => id.to_bits(),
+            };
+            return Some(NodeKey(parent));
+        }
+        let parent = self.dom.flat_tree_parent(id)?;
+        self.dom
+            .node(parent)
+            .is_element()
+            .then_some(NodeKey(parent.to_bits()))
+    }
+
     fn node(&self, key: NodeKey) -> NodeData<'_> {
         let (id, generated) = split_key(key.0);
         let Some(id) = id.filter(|&id| self.dom.is_alive(id)) else {

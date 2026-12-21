@@ -110,6 +110,11 @@ struct Piece {
 /// The prepared content of one inline formatting context.
 #[derive(Debug)]
 pub struct Prepared {
+    /// Whether any float is among the content.
+    has_floats: bool,
+    /// Whether an inline box's edges use percentages (the content was prepared for one
+    /// percentage basis).
+    basis_dependent: bool,
     /// Bidi levels per byte of `text`, when any text is right-to-left.
     levels: Option<Vec<u8>>,
     text: Arc<str>,
@@ -358,11 +363,12 @@ fn inline_edges(e: &Engine<'_>, id: BoxId, cb_width: Option<f32>) -> (f32, f32) 
 /// prepared for the same percentage basis since the box (or anything inside it) changed:
 /// collecting and measuring text does not depend on the line width.
 fn prepared(e: &mut Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Arc<Prepared> {
-    // Intrinsic sizing prepares without a basis, layout with one: a slot for each.
+    // Content without percentage inline margins or padding prepares the same for any
+    // basis (one entry); other content is kept for the latest basis.
     let key = cb_width.map(f32::to_bits);
-    let slot = usize::from(key.is_some());
-    if let Some((cached, prepared)) = &e.cache[container.index()].inline[slot]
-        && *cached == key
+    let cache = &e.cache[container.index()].inline;
+    if let Some((cached, prepared)) = cache
+        && (!prepared.basis_dependent || *cached == key)
     {
         return Arc::clone(prepared);
     }
@@ -372,8 +378,13 @@ fn prepared(e: &mut Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Arc<
         prepared.levels = e.measurer.bidi_levels(&prepared.text, rtl);
     }
     let prepared = Arc::new(prepared);
-    e.cache[container.index()].inline[slot] = Some((key, Arc::clone(&prepared)));
+    e.cache[container.index()].inline = Some((key, Arc::clone(&prepared)));
     prepared
+}
+
+/// Whether an inline box's margins, borders and padding depend on the percentage basis.
+fn edges_depend_on_basis(e: &Engine<'_>, id: BoxId) -> bool {
+    inline_edges(e, id, Some(0.0)) != inline_edges(e, id, Some(1000.0))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -494,6 +505,10 @@ fn prepare(e: &Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Prepared 
         }
     }
     Prepared {
+        has_floats: items.iter().any(|item| item.kind == ItemKind::Float),
+        basis_dependent: items
+            .iter()
+            .any(|item| item.kind == ItemKind::Open && edges_depend_on_basis(e, item.box_id)),
         levels: None,
         text: Arc::from(text),
         items,
@@ -688,13 +703,131 @@ pub fn layout_inline_content(
     cb: FlowCb,
     out: &mut FlowOut,
 ) {
-    let tree = e.tree;
-    let container_box = tree.get(container);
-    let style = &container_box.style;
     let prepared = prepared(e, container, Some(cb.width));
     if prepared.pieces.is_empty() {
         return;
     }
+    // Without floats, in the context or among the lines' content, the lines do not depend
+    // on where they start: reuse the box's lines from an earlier layout at the same width,
+    // moved to the current position.
+    let cacheable = bfc.floats.is_empty() && !prepared.has_floats;
+    let key = InlineKey {
+        width: cb.width.to_bits(),
+        height: cb.height.map(f32::to_bits),
+        layout: cb.mode == super::Mode::Layout,
+    };
+    let base = Point::new(cb.x, bfc.current());
+    // Lines laid out with fragments also answer size-only requests.
+    let cached = e.cache[container.index()]
+        .lines
+        .iter()
+        .flatten()
+        .find(|(cached_key, _)| {
+            cached_key.width == key.width
+                && cached_key.height == key.height
+                && (cached_key.layout || !key.layout)
+        })
+        .map(|(_, lines)| Arc::clone(lines));
+    if cacheable && let Some(lines) = cached {
+        e.stats.cache_hits += 1;
+        if let Some(last_top) = lines.last_visible_top {
+            bfc.commit();
+            bfc.pos = base.y + lines.end;
+            bfc.floats.raise_ceiling(base.y + last_top);
+        }
+        out.children.extend(
+            lines
+                .out
+                .children
+                .iter()
+                .map(|(point, fragment)| (*point + base, Arc::clone(fragment))),
+        );
+        out.hoisted
+            .extend(lines.out.hoisted.iter().map(|h| h.translated(base)));
+        if out.first_baseline.is_none() {
+            out.first_baseline = lines.out.first_baseline.map(|b| b + base.y);
+        }
+        if let Some(last) = lines.out.last_baseline {
+            out.last_baseline = Some(last + base.y);
+        }
+        return;
+    }
+    if !cacheable {
+        layout_lines(e, container, &prepared, bfc, cb, out);
+        return;
+    }
+    let mut own = FlowOut::default();
+    let last_visible_top = layout_lines(e, container, &prepared, bfc, cb, &mut own);
+    let back = Point::new(-base.x, -base.y);
+    let lines = CachedLines {
+        out: FlowOut {
+            children: own
+                .children
+                .iter()
+                .map(|(point, fragment)| (*point + back, Arc::clone(fragment)))
+                .collect(),
+            hoisted: own.hoisted.iter().map(|h| h.translated(back)).collect(),
+            first_baseline: own.first_baseline.map(|b| b - base.y),
+            last_baseline: own.last_baseline.map(|b| b - base.y),
+        },
+        last_visible_top: last_visible_top.map(|top| top - base.y),
+        end: bfc.pos - base.y,
+    };
+    // Two entries (a flex or grid container may size its items at another width than it
+    // lays them out at), the latest first; an entry for the same size is replaced.
+    let entries = &mut e.cache[container.index()].lines;
+    let same = entries[1]
+        .as_ref()
+        .is_some_and(|(k, _)| k.width == key.width && k.height == key.height);
+    if !same {
+        entries.swap(0, 1);
+    }
+    entries[0] = Some((key, Arc::new(lines)));
+    out.children.extend(own.children);
+    out.hoisted.extend(own.hoisted);
+    if out.first_baseline.is_none() {
+        out.first_baseline = own.first_baseline;
+    }
+    if own.last_baseline.is_some() {
+        out.last_baseline = own.last_baseline;
+    }
+}
+
+/// What lines were laid out for: the containing block's width and height and the mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlineKey {
+    width: u32,
+    height: Option<u32>,
+    layout: bool,
+}
+
+/// A context's lines laid out without floats, relative to where they started (the
+/// containing block's left edge and the position content would start at).
+#[derive(Debug)]
+pub struct CachedLines {
+    out: FlowOut,
+    /// The top of the last line that took space, when any did.
+    last_visible_top: Option<f32>,
+    /// The block position after the last line.
+    end: f32,
+}
+
+/// Lays out the lines of a context into `out`. Returns the top of the last line that took
+/// space, if any.
+#[allow(clippy::too_many_lines)]
+// The line breaking loop keeps its state in one place.
+fn layout_lines(
+    e: &mut Engine<'_>,
+    container: BoxId,
+    prepared: &Prepared,
+    bfc: &mut Bfc,
+    cb: FlowCb,
+    out: &mut FlowOut,
+) -> Option<f32> {
+    let tree = e.tree;
+    let container_box = tree.get(container);
+    let style = &container_box.style;
+    let mut last_visible_top = None;
     let root_metrics = e.measurer.metrics(style);
     let root_bounds = strut_bounds(style, &root_metrics);
     let strut_height = root_bounds.bottom - root_bounds.top;
@@ -787,7 +920,7 @@ pub fn layout_inline_content(
                     placed.push(Placed::Close { item, x: width });
                     state
                         .open
-                        .retain(|&i| i != prepared_open_of(&prepared, item));
+                        .retain(|&i| i != prepared_open_of(prepared, item));
                     width += w;
                     if w > 0.0 {
                         visible = true;
@@ -803,7 +936,7 @@ pub fn layout_inline_content(
                         && width + w > avail + EPSILON
                         && let Some(bp) = last_break
                     {
-                        rollback(&mut state, &mut placed, bp, &prepared);
+                        rollback(&mut state, &mut placed, bp, prepared);
                         width = bp.3;
                         break;
                     }
@@ -847,7 +980,7 @@ pub fn layout_inline_content(
                         && has_content
                         && let Some(bp) = last_break
                     {
-                        rollback(&mut state, &mut placed, bp, &prepared);
+                        rollback(&mut state, &mut placed, bp, prepared);
                         width = bp.3;
                         break;
                     }
@@ -953,7 +1086,7 @@ pub fn layout_inline_content(
         let content_width = width - trailing;
         if let Some(levels) = &prepared.levels {
             let base = u8::from(rtl);
-            let end = trailing_end(&placed, &prepared);
+            let end = trailing_end(&placed, prepared);
             let bidi = LineBidi {
                 levels,
                 base,
@@ -961,7 +1094,7 @@ pub fn layout_inline_content(
                 open_at_start: &open_at_start,
                 cb_width: cb.width,
             };
-            reorder_line(&mut placed, &bidi, &prepared, e, &state.atomics);
+            reorder_line(&mut placed, &bidi, prepared, e, &state.atomics);
         }
 
         // Vertical alignment.
@@ -1031,7 +1164,7 @@ pub fn layout_inline_content(
                     placed_box[pi] = index;
                 }
                 Placed::Close { item, x } => {
-                    let open_item = prepared_open_of(&prepared, *item);
+                    let open_item = prepared_open_of(prepared, *item);
                     if let Some(&(_, index)) =
                         box_of_item.iter().rev().find(|(i, _)| *i == open_item)
                     {
@@ -1145,6 +1278,7 @@ pub fn layout_inline_content(
         if visible {
             bfc.pos = line_top + line_height;
             bfc.floats.raise_ceiling(line_top);
+            last_visible_top = Some(line_top);
         }
 
         // Horizontal alignment.
@@ -1165,7 +1299,7 @@ pub fn layout_inline_content(
                 }
             }
             TextAlign::Justify => {
-                let opportunities = count_opportunities(&placed, &prepared);
+                let opportunities = count_opportunities(&placed, prepared);
                 if opportunities > 0 && free > 0.0 {
                     #[allow(clippy::cast_precision_loss)]
                     // Opportunity counts are small.
@@ -1213,7 +1347,7 @@ pub fn layout_inline_content(
                         .count()
                         + usize::from(
                             prepared.text[*start..*end].ends_with(' ')
-                                && *end < trailing_end(&placed, &prepared),
+                                && *end < trailing_end(&placed, prepared),
                         );
                     #[allow(clippy::cast_precision_loss)]
                     // Counts are small.
@@ -1419,6 +1553,7 @@ pub fn layout_inline_content(
             out.children.push((origin, fragment));
         }
     }
+    last_visible_top
 }
 
 /// Line inputs for [`reorder_line`].

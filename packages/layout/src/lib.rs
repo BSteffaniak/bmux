@@ -44,7 +44,7 @@ use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::engine::{BoxCache, Engine, Input, Mode, Sizing, positioned};
 use crate::fragment::{Child, Fragment, FragmentKind};
 use crate::geom::{AvailableSpace, Point, Rect, Size, clamp_opt};
-use crate::input::{LayoutSource, NodeKey};
+use crate::input::{LayoutSource, NodeKey, PseudoKind};
 use crate::style::StyleExt;
 use crate::text::TextMeasurer;
 use crate::tree::{FragmentTree, ScrollState};
@@ -127,6 +127,64 @@ impl LayoutTree {
         self.needs_rebuild = false;
     }
 
+    /// Rebuilds the boxes of the subtrees that hold `changed` nodes: nodes whose own boxes,
+    /// or whose children's, may no longer match the source (inserted or removed children,
+    /// a changed `display`, generated content appearing). Each is rebuilt from its nearest
+    /// ancestor whose box does not depend on its contents, keeping the rest of the tree
+    /// and its cached layout (the rebuilt boxes and their ancestors relay out). Within a
+    /// rebuilt subtree, the boxes of elements that are neither changed nor ancestors of a
+    /// changed node are kept with their subtrees: a node whose own box changed (a new
+    /// `display`, replaced content) must be in `changed` itself, besides its parent.
+    ///
+    /// Pass every node [`LayoutTree::update_style`] or [`LayoutTree::update_text`] reported
+    /// as needing a rebuild (for a style change, its parent): a successful call clears
+    /// [`LayoutTree::needs_rebuild`].
+    ///
+    /// Returns `false` without changing the layout when a subtree cannot be rebuilt alone
+    /// (the change reaches the root, the source has no parent links, a vertical root writing
+    /// mode): call [`LayoutTree::rebuild`] then. Unused boxes pile up until a full rebuild,
+    /// which this does itself once they outnumber the rest.
+    pub fn rebuild_subtrees<S: LayoutSource + ?Sized>(
+        &mut self,
+        source: &S,
+        changed: &[NodeKey],
+    ) -> bool {
+        if self.boxes.writing_mode().is_vertical() {
+            return false;
+        }
+        let Some(roots) = self.boxes.subtree_roots(source, changed) else {
+            return false;
+        };
+        // Elements outside the changed nodes' ancestry keep their boxes.
+        let mut blocked = std::collections::BTreeSet::new();
+        for &node in changed {
+            let mut current = Some(node);
+            while let Some(n) = current {
+                if !blocked.insert(n) {
+                    break;
+                }
+                current = source.parent(n);
+            }
+        }
+        for root in roots {
+            let Some(garbage) = self.boxes.rebuild_subtree(source, root, &blocked) else {
+                self.rebuild(source);
+                return true;
+            };
+            self.cache.resize_with(self.boxes.len(), BoxCache::default);
+            for id in garbage {
+                self.cache[id.index()] = BoxCache::default();
+            }
+            self.invalidate(root);
+        }
+        if self.boxes.garbage() * 2 > self.boxes.len() {
+            self.rebuild(source);
+        }
+        // The changed nodes cover what `update_style` / `update_text` flagged.
+        self.needs_rebuild = false;
+        true
+    }
+
     /// Whether a structural change requires [`LayoutTree::rebuild`].
     #[must_use]
     pub const fn needs_rebuild(&self) -> bool {
@@ -204,6 +262,15 @@ impl LayoutTree {
         let mut style = std::borrow::Cow::Borrowed(style);
         if propagated {
             boxtree::set_visible(style.to_mut());
+        }
+        let first = self.boxes.get(ids[0]);
+        if first.pseudo == Some(PseudoKind::Marker)
+            && first.kind == BoxKind::Block
+            && style.reset.display != first.style.reset.display
+        {
+            // An outside marker is laid out as a block next to the first line: compare
+            // (and keep) that used display.
+            Arc::make_mut(&mut style.to_mut().reset).display = first.style.reset.display;
         }
         let style = &*style;
         let old = self.boxes.get(ids[0]).style.clone();

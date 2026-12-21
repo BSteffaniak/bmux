@@ -254,6 +254,11 @@ pub struct StyleChanges {
     /// Elements gained or lost a prepared style, or generated content appeared or
     /// disappeared: the box tree's shape may differ.
     pub structural: bool,
+    /// Elements (id bits) that gained a prepared style: their own boxes may be new.
+    pub styled: Vec<u64>,
+    /// Elements (id bits) whose generated content appeared or disappeared: their
+    /// children's boxes differ.
+    pub generated: Vec<u64>,
 }
 
 impl std::fmt::Debug for Styles {
@@ -679,6 +684,7 @@ impl Styles {
                     self.changes.restyled.push(bits);
                 } else {
                     self.changes.structural = true;
+                    self.changes.styled.push(bits);
                 }
                 self.nodes.insert(
                     bits,
@@ -758,6 +764,7 @@ impl Styles {
                         // structural.
                         if old.is_none_or(String::is_empty) || text.is_empty() {
                             self.changes.structural = true;
+                            self.changes.generated.push(element.to_bits());
                         } else {
                             self.changes.texts.push(key);
                         }
@@ -768,6 +775,7 @@ impl Styles {
                 None => {
                     if self.generated.remove(&key).is_some() {
                         self.changes.structural = true;
+                        self.changes.generated.push(element.to_bits());
                         changed = true;
                     }
                 }

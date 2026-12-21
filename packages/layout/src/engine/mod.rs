@@ -200,9 +200,12 @@ const CACHE_ENTRIES: usize = 8;
 pub struct BoxCache {
     entries: Vec<(CacheKey, Output)>,
     intrinsic: [Option<f32>; 2],
-    /// The box's inline formatting context, prepared without and with a percentage basis
-    /// (bits).
-    inline: [Option<(Option<u32>, Arc<inline::Prepared>)>; 2],
+    /// The box's inline formatting context, with the percentage basis (bits) it was
+    /// prepared for.
+    inline: Option<(Option<u32>, Arc<inline::Prepared>)>,
+    /// The box's lines, laid out without floats (relative to where they start), most
+    /// recent first.
+    lines: [Option<(inline::InlineKey, Arc<inline::CachedLines>)>; 2],
 }
 
 impl BoxCache {
@@ -230,7 +233,8 @@ impl BoxCache {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.intrinsic = [None; 2];
-        self.inline = [None, None];
+        self.inline = None;
+        self.lines = [None, None];
     }
 }
 

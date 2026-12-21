@@ -83,6 +83,7 @@ enum SimpleData {
 #[derive(Debug, Clone)]
 struct SimpleNode {
     data: SimpleData,
+    parent: Option<NodeKey>,
     children: Vec<NodeKey>,
 }
 
@@ -119,6 +120,7 @@ impl SimpleTree {
         let key = NodeKey(self.nodes.len() as u64);
         self.nodes.push(SimpleNode {
             data,
+            parent,
             children: Vec::new(),
         });
         match parent {
@@ -221,6 +223,32 @@ impl SimpleTree {
         }
     }
 
+    /// Detaches a node from its parent (it and its subtree stay in the arena, unrendered).
+    pub fn detach(&mut self, node: NodeKey) {
+        let Some(parent) = self
+            .nodes
+            .get_mut(index(node))
+            .and_then(|n| n.parent.take())
+        else {
+            return;
+        };
+        if let Some(parent) = self.nodes.get_mut(index(parent)) {
+            parent.children.retain(|&child| child != node);
+        }
+    }
+
+    /// Inserts a detached node as the child of `parent` at `position` (clamped).
+    pub fn insert(&mut self, parent: NodeKey, position: usize, node: NodeKey) {
+        self.detach(node);
+        if let Some(n) = self.nodes.get_mut(index(node)) {
+            n.parent = Some(parent);
+        }
+        if let Some(parent) = self.nodes.get_mut(index(parent)) {
+            let position = position.min(parent.children.len());
+            parent.children.insert(position, node);
+        }
+    }
+
     /// The children of a node.
     #[must_use]
     pub fn child_keys(&self, node: NodeKey) -> &[NodeKey] {
@@ -269,5 +297,9 @@ impl LayoutSource for SimpleTree {
 
     fn body(&self) -> Option<NodeKey> {
         self.body
+    }
+
+    fn parent(&self, node: NodeKey) -> Option<NodeKey> {
+        self.nodes.get(index(node))?.parent
     }
 }

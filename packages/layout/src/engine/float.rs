@@ -69,6 +69,11 @@ impl Default for FloatContext {
 const EPSILON: f32 = 0.01;
 
 impl FloatContext {
+    /// Whether no float has been placed.
+    pub const fn is_empty(&self) -> bool {
+        self.floats.is_empty()
+    }
+
     /// The bottom of the lowest float margin box.
     pub fn bottom(&self) -> Option<f32> {
         self.floats.iter().map(|f| f.rect.bottom()).reduce(f32::max)

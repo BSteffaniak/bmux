@@ -192,6 +192,8 @@ pub struct BoxTree {
     node_boxes: BTreeMap<NodeKey, Vec<BoxId>>,
     writing_mode: WritingMode,
     viewport: ViewportOverflow,
+    /// Boxes left unused by subtree rebuilds (still in `boxes`, reachable from nothing).
+    garbage: usize,
 }
 
 /// The `overflow` the viewport takes from the root element or the HTML `body` (CSS Overflow 3
@@ -263,6 +265,23 @@ fn propagate_viewport_overflow<S: LayoutSource + ?Sized>(
     out
 }
 
+/// An unused box (left behind by a subtree rebuild).
+fn dead_box(style: &ComputedValues) -> LayoutBox {
+    LayoutBox {
+        kind: BoxKind::LineBreak,
+        node: None,
+        pseudo: None,
+        style: style.clone(),
+        parent: None,
+        children: Vec::new(),
+        inline_content: false,
+        inline_level: false,
+        split: InlineSplit::default(),
+        spans: TableSpans::default(),
+        outside_marker: None,
+    }
+}
+
 /// Gives a style `overflow: visible`.
 pub(crate) fn set_visible(style: &mut ComputedValues) {
     if overflows(style) != (Overflow::Visible, Overflow::Visible) {
@@ -280,6 +299,8 @@ impl BoxTree {
             source,
             boxes: Vec::new(),
             node_boxes: BTreeMap::new(),
+            blocked: None,
+            reused: std::collections::BTreeSet::new(),
         };
         let root = source.root().and_then(|node| builder.build_root(node));
         if let Some(root) = root {
@@ -301,7 +322,177 @@ impl BoxTree {
             node_boxes: builder.node_boxes,
             writing_mode,
             viewport,
+            garbage: 0,
         }
+    }
+
+    /// Boxes left unused by subtree rebuilds.
+    #[must_use]
+    pub const fn garbage(&self) -> usize {
+        self.garbage
+    }
+
+    /// Whether `id` can be rebuilt with its subtree alone: the single box of an element, not
+    /// the root, whose own box does not depend on its contents or siblings (a block
+    /// container, flex, grid or table box, a table cell or caption; not an inline box, which
+    /// block-level contents split, nor a table row or group, which table fixup regroups).
+    fn is_rebuild_root(&self, id: BoxId) -> bool {
+        let b = self.get(id);
+        let Some(node) = b.node else {
+            return false;
+        };
+        b.parent.is_some()
+            && b.pseudo.is_none()
+            && self.boxes_of(node).len() == 1
+            && matches!(
+                b.kind,
+                BoxKind::Block
+                    | BoxKind::Flex
+                    | BoxKind::Grid
+                    | BoxKind::Table
+                    | BoxKind::Cell
+                    | BoxKind::Caption
+            )
+    }
+
+    /// The elements whose subtrees to rebuild so that every node of `changed` (whose box
+    /// structure, or whose children's, may differ from the boxes) gets new boxes: for each,
+    /// the nearest inclusive ancestor that is a rebuild root, without roots inside others.
+    /// `None` when one has no such ancestor (rebuild the whole tree).
+    pub(crate) fn subtree_roots<S: LayoutSource + ?Sized>(
+        &self,
+        source: &S,
+        changed: &[NodeKey],
+    ) -> Option<Vec<BoxId>> {
+        let mut roots = std::collections::BTreeSet::new();
+        for &start in changed {
+            let mut node = start;
+            loop {
+                if let [id] = self.boxes_of(node)
+                    && self.is_rebuild_root(*id)
+                {
+                    roots.insert(*id);
+                    break;
+                }
+                node = source.parent(node)?;
+            }
+        }
+        Some(
+            roots
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    let mut ancestor = self.get(id).parent;
+                    while let Some(a) = ancestor {
+                        if roots.contains(&a) {
+                            return false;
+                        }
+                        ancestor = self.get(a).parent;
+                    }
+                    true
+                })
+                .collect(),
+        )
+    }
+
+    /// Rebuilds the boxes under the rebuild root `id` from `source`, keeping `id` itself (so
+    /// its parent and the rest of the tree stay as they are). Returns the boxes it left
+    /// unused, or `None` when the element no longer generates the same kind of box there (the
+    /// tree must be rebuilt; it may hold extra boxes until then).
+    pub(crate) fn rebuild_subtree<S: LayoutSource + ?Sized>(
+        &mut self,
+        source: &S,
+        id: BoxId,
+        blocked: &std::collections::BTreeSet<NodeKey>,
+    ) -> Option<Vec<BoxId>> {
+        let old = self.get(id);
+        let node = old.node?;
+        let parent = old.parent?;
+        let context = match self.get(parent).kind {
+            BoxKind::Flex | BoxKind::Grid => ParentContext::FlexOrGrid,
+            BoxKind::Table | BoxKind::RowGroup(_) | BoxKind::Row | BoxKind::ColumnGroup => {
+                ParentContext::Table
+            }
+            _ => ParentContext::Flow,
+        };
+        let NodeData::Element(data) = source.node(node) else {
+            return None;
+        };
+        let data = own(data);
+        let mut builder = Builder {
+            source,
+            boxes: std::mem::take(&mut self.boxes),
+            node_boxes: std::mem::take(&mut self.node_boxes),
+            blocked: Some(blocked),
+            reused: std::collections::BTreeSet::new(),
+        };
+        let built = builder.build_element(node, data, context);
+        let reused = std::mem::take(&mut builder.reused);
+        self.boxes = builder.boxes;
+        self.node_boxes = builder.node_boxes;
+        let new = built?;
+        let (old, fresh) = (self.get(id), self.get(new));
+        if std::mem::discriminant(&old.kind) != std::mem::discriminant(&fresh.kind)
+            || old.inline_level != fresh.inline_level
+            || old.is_out_of_flow() != fresh.is_out_of_flow()
+            || old.style.reset.display != fresh.style.reset.display
+        {
+            return None;
+        }
+        // The old contents become garbage, except the boxes kept with their subtrees.
+        let mut garbage = Vec::new();
+        let mut stack: Vec<BoxId> = old.children.clone();
+        stack.extend(old.outside_marker);
+        while let Some(g) = stack.pop() {
+            if reused.contains(&g) {
+                continue;
+            }
+            let b = self.get(g);
+            stack.extend(b.children.iter().copied());
+            stack.extend(b.outside_marker);
+            garbage.push(g);
+        }
+        for &g in &garbage {
+            if let Some(key) = self.boxes[g.index()].node
+                && let Some(ids) = self.node_boxes.get_mut(&key)
+            {
+                ids.retain(|&b| b != g);
+                if ids.is_empty() {
+                    self.node_boxes.remove(&key);
+                }
+            }
+        }
+        // The element keeps its box id: move the new box's contents there.
+        if let Some(ids) = self.node_boxes.get_mut(&node) {
+            ids.retain(|&b| b != new);
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let placeholder = dead_box(&self.boxes[id.index()].style);
+        let mut fresh = std::mem::replace(&mut self.boxes[new.index()], placeholder);
+        fresh.parent = Some(parent);
+        if self.viewport.source == Some(node) {
+            // Its `overflow` went to the viewport (the body's, for an HTML document).
+            set_visible(&mut fresh.style);
+        }
+        self.boxes[id.index()] = fresh;
+        garbage.push(new);
+        let mut builder = Builder {
+            source,
+            boxes: std::mem::take(&mut self.boxes),
+            node_boxes: BTreeMap::new(),
+            blocked: None,
+            reused,
+        };
+        builder.set_parents(id, Some(parent));
+        self.boxes = builder.boxes;
+        for &g in &garbage {
+            let style = self.boxes[g.index()].style.clone();
+            self.boxes[g.index()] = dead_box(&style);
+        }
+        self.garbage += garbage.len();
+        Some(garbage)
     }
 
     /// The `overflow` propagated to the viewport.
@@ -411,6 +602,11 @@ struct Builder<'s, S: LayoutSource + ?Sized> {
     source: &'s S,
     boxes: Vec<LayoutBox>,
     node_boxes: BTreeMap<NodeKey, Vec<BoxId>>,
+    /// When rebuilding a subtree: the nodes whose boxes must be built afresh (the changed
+    /// nodes and their ancestors). Other elements keep their existing box and subtree.
+    blocked: Option<&'s std::collections::BTreeSet<NodeKey>>,
+    /// Existing boxes kept with their subtrees.
+    reused: std::collections::BTreeSet<BoxId>,
 }
 
 /// A child of an element in box generation terms (after `display: contents` flattening).
@@ -496,12 +692,51 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
         &self.boxes[id.index()]
     }
 
+    /// The existing box of an unchanged element whose box and subtree a subtree rebuild
+    /// keeps: its single box, one whose generation depends on nothing but the element and
+    /// its own subtree (not an inline box, split around block-level descendants, nor table
+    /// internals regrouped by their parent).
+    fn reusable(&self, node: NodeKey) -> Option<BoxId> {
+        let blocked = self.blocked?;
+        if blocked.contains(&node) {
+            return None;
+        }
+        let &[id] = self.node_boxes.get(&node)?.as_slice() else {
+            return None;
+        };
+        let b = self.b(id);
+        // A marker the engine numbered counts the item's siblings.
+        let numbered = b
+            .outside_marker
+            .iter()
+            .chain(b.children.first())
+            .any(|&m| self.b(m).pseudo == Some(PseudoKind::Marker) && self.b(m).node.is_none());
+        (b.pseudo.is_none()
+            && !numbered
+            && b.parent.is_some()
+            && matches!(
+                b.kind,
+                BoxKind::Block
+                    | BoxKind::Flex
+                    | BoxKind::Grid
+                    | BoxKind::Table
+                    | BoxKind::Cell
+                    | BoxKind::Caption
+                    | BoxKind::Replaced(_)
+                    | BoxKind::LineBreak
+            ))
+        .then_some(id)
+    }
+
     fn bm(&mut self, id: BoxId) -> &mut LayoutBox {
         &mut self.boxes[id.index()]
     }
 
     fn set_parents(&mut self, id: BoxId, parent: Option<BoxId>) {
         self.bm(id).parent = parent;
+        if self.reused.contains(&id) {
+            return;
+        }
         let children = self.b(id).children.clone();
         for child in children {
             self.set_parents(child, Some(id));
@@ -583,7 +818,10 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                     ));
                 }
                 Item::Element(key, data) => {
-                    if let Some(id) = self.build_element(key, data, context) {
+                    if let Some(id) = self.reusable(key) {
+                        self.reused.insert(id);
+                        boxes.push(id);
+                    } else if let Some(id) = self.build_element(key, data, context) {
                         boxes.push(id);
                     }
                 }
@@ -1206,11 +1444,13 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
 
     /// The 1-based position of a list item among its parent's list-item children.
     fn list_ordinal(&self, node: NodeKey) -> i64 {
-        // The source tree has no parent links, so search from the root.
+        /// The position of `target` among the list items of `current`'s children, searching
+        /// `current`'s subtree when it is not a child.
         fn find<S: LayoutSource + ?Sized>(
             source: &S,
             current: NodeKey,
             target: NodeKey,
+            deep: bool,
         ) -> Option<i64> {
             let mut children = Vec::new();
             source.children(current, &mut children);
@@ -1225,13 +1465,24 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                     return Some(ordinal.max(1));
                 }
             }
+            if !deep {
+                return None;
+            }
             children
                 .iter()
-                .find_map(|&child| find(source, child, target))
+                .find_map(|&child| find(source, child, target, true))
         }
+        // Sources without parent links are searched from the root.
         self.source
-            .root()
-            .and_then(|root| find(self.source, root, node))
+            .parent(node)
+            .map_or_else(
+                || {
+                    self.source
+                        .root()
+                        .and_then(|root| find(self.source, root, node, true))
+                },
+                |parent| find(self.source, parent, node, false),
+            )
             .unwrap_or(1)
     }
 }
