@@ -338,6 +338,17 @@ pub trait LayoutEngine {
         Vec::new()
     }
 
+    /// The whole document as the latest layout paints it, with the painted items that
+    /// [`Self::layout`]'s snapshot leaves out because a clip hides them entirely (text a
+    /// scroll container has scrolled away, say), each cut by its clip, and the scroll
+    /// containers at `offsets`. Whole-document queries use it: find in page, list markers,
+    /// extraction. `None` when the backend's layout snapshots leave nothing out (use
+    /// those).
+    fn full_snapshot(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
+        let _ = offsets;
+        None
+    }
+
     /// Whether scrolling changed what the latest layout painted without changing geometry:
     /// the next [`Self::layout`] repaints (cheaply) rather than lays out.
     fn needs_paint(&self) -> bool {
@@ -357,6 +368,20 @@ pub trait LayoutEngine {
         let _ = node;
         None
     }
+}
+
+/// Where a [`LayoutEngine::full_snapshot`] puts the scroll containers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SnapshotOffsets {
+    /// Scrolled as they are: the snapshot matches [`LayoutEngine::layout`]'s, hidden items
+    /// included.
+    #[default]
+    Current,
+    /// Every scroll container at offset zero: nothing is scrolled above or left of the
+    /// canvas, so every item the document paints is there. Positions are those of the
+    /// unscrolled document (subtract the containers' offsets to place them); the
+    /// snapshot's `scroll_containers` still report the current offsets.
+    Origin,
 }
 
 /// A scroll container as [`LayoutEngine`] reports it, in CSS px of the painted layout.

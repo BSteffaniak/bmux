@@ -99,9 +99,9 @@ pub use script::{BridgeConfig, ConsoleSink, HostBridge, ScriptHooks, StorageHook
 pub use seams::{
     Dom, DomEvent, EventDetail, HTML_NAMESPACE, IslandContent, LayoutEngine, MATHML_NAMESPACE,
     NodeKind, Page, Rasterizer, SVG_NAMESPACE, ScriptEngine, ScriptRequest, ScrollAlign,
-    ScrollPort, SharedPage, StyleEngine, script_stopped,
+    ScrollPort, SharedPage, SnapshotOffsets, StyleEngine, script_stopped,
 };
-pub use snapshot::{FindMatch, HitTarget};
+pub use snapshot::{DocumentMatch, FindMatch, HitTarget, ScrollTarget};
 pub use streaming::StreamingDocument;
 
 use models::{HtmlError, PagePolicy};

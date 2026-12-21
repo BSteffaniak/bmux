@@ -22,9 +22,9 @@ use crate::models::{
 use crate::script::ScriptHooks;
 use crate::seams::{
     DomEvent, EventDetail, IslandContent, Rasterizer, ScriptEngine, ScriptRequest, ScrollAlign,
-    ScrollPort, SharedPage,
+    ScrollPort, SharedPage, SnapshotOffsets,
 };
-use crate::snapshot::{self, FindMatch, HitTarget};
+use crate::snapshot::{self, DocumentMatch, FindMatch, HitTarget};
 
 /// Console messages a document keeps between [`Document::take_console`] calls.
 const CONSOLE_KEEP: usize = 1000;
@@ -532,6 +532,85 @@ impl Document {
         })
     }
 
+    /// The whole document as the latest layout paints it, hidden items included (see
+    /// [`crate::LayoutEngine::full_snapshot`]): for queries over all of it, where the
+    /// layout snapshot holds only what clips show. Backends whose snapshots leave nothing
+    /// out give their latest layout snapshot (with the containers as they are).
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn full_snapshot(
+        &self,
+        offsets: SnapshotOffsets,
+    ) -> Result<Option<Arc<LayoutSnapshot>>, HtmlError> {
+        self.with_page(move |hosted| whole(hosted, offsets).map(|(snapshot, _)| snapshot))
+    }
+
+    /// Find `query` (ASCII case-insensitive) anywhere in the document's text, including
+    /// text scroll containers have scrolled away or clip, each match with the scroll
+    /// container offsets that bring it into view ([`Self::reveal_match`] applies them).
+    /// Matches come in block order, as [`snapshot::find`] gives them.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn find_all(&self, query: &str) -> Result<Vec<DocumentMatch>, HtmlError> {
+        let query = query.to_string();
+        self.with_page(move |hosted| {
+            let Some(current) = fresh_snapshot(hosted) else {
+                return Vec::new();
+            };
+            let Some((full, unscrolled)) = whole(hosted, SnapshotOffsets::Origin) else {
+                return Vec::new();
+            };
+            let page = hosted.page.borrow();
+            snapshot::find(&full, &query)
+                .into_iter()
+                .map(|found| {
+                    if !unscrolled {
+                        return DocumentMatch {
+                            found,
+                            scrolls: Vec::new(),
+                        };
+                    }
+                    let chain = page.scroll_ancestors(found.context).unwrap_or_default();
+                    snapshot::reveal_match(&current, &chain, found)
+                })
+                .collect()
+        })
+    }
+
+    /// Scroll the containers around a match from [`Self::find_all`] so it shows, and give
+    /// its bounds in document cells for the host to show (the root scroller's part). Lay
+    /// the document out again afterwards when containers scrolled.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn reveal_match(&self, found: &DocumentMatch) -> Result<Option<CellRect>, HtmlError> {
+        let found = found.clone();
+        self.with_page(move |hosted| {
+            let (cw, ch) = cell_px(hosted);
+            for target in &found.scrolls {
+                hosted.page.borrow_mut().set_scroll_offset(
+                    target.node,
+                    f64::from(target.offset.col) * cw,
+                    f64::from(target.offset.row) * ch,
+                );
+            }
+            found.found.rects.iter().copied().reduce(|a, b| {
+                let (col, row) = (a.col.min(b.col), a.row.min(b.row));
+                CellRect::new(
+                    col,
+                    row,
+                    a.right().max(b.right()) - col,
+                    a.bottom().max(b.bottom()) - row,
+                )
+            })
+        })
+    }
+
     /// Scroll the element a fragment (`#name` or `name`) names into view: its scroll
     /// containers scroll so it shows at their start (fragment navigation), and its border
     /// box in document cells after that comes back for the host to show (the root
@@ -694,6 +773,17 @@ fn script_dirty(hosted: &mut Hosted) -> Dirty {
         (false, true) => Dirty::PAINT,
         (false, false) => Dirty::CLEAN,
     }
+}
+
+/// The whole document painted at `offsets` and whether its positions are unscrolled, or
+/// the latest snapshot (as scrolled) from backends whose snapshots leave nothing out.
+fn whole(hosted: &mut Hosted, offsets: SnapshotOffsets) -> Option<(Arc<LayoutSnapshot>, bool)> {
+    let current = fresh_snapshot(hosted)?;
+    let full = hosted.page.borrow_mut().full_snapshot(offsets);
+    Some(full.map_or((current, false), |mut full| {
+        annotate_islands(hosted, &mut full);
+        (Arc::new(full), offsets == SnapshotOffsets::Origin)
+    }))
 }
 
 /// The latest snapshot, painted again first when scroll containers scrolled since it was

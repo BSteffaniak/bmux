@@ -196,6 +196,14 @@ The host scrolls the document; the document scrolls its scroll containers
   its display list again, then projects what the scrolled containers show:
   painted items a clip hides entirely are left out of the snapshot (focus
   targets, anchors and links still cover the whole document).
+* **Whole-document queries.** `Document::full_snapshot` paints the latest
+  layout whole, hidden items included, with the containers as they are or all
+  at offset zero (`SnapshotOffsets::Origin`, where nothing is scrolled off the
+  canvas): list markers and extraction read it. `Document::find_all` searches
+  all of the document's text, including text containers scrolled away or clip,
+  and gives each match the container offsets that reveal it;
+  `Document::reveal_match` applies them. `snapshot::find` (and
+  `Document::find`) search only what a snapshot shows.
 * **Wheel.** `InputEvent::Wheel` fires `wheel` at the element under the
   pointer; unless a listener cancels it, the nearest scroll container around
   that element that can move that way scrolls (per axis, chaining outwards at

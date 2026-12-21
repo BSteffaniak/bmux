@@ -783,3 +783,64 @@ mod scripts {
         assert_eq!(run(&snapshot, "Section 12").origin.row, port.row);
     }
 }
+
+#[test]
+fn find_all_reveals_text_scroll_containers_hide() {
+    let document = load(&docs_page(40, 20, ""));
+    let snapshot = document.layout(VIEWPORT);
+    let content = element(&document, "content");
+    // The layout snapshot holds only what shows; the whole document holds the rest.
+    assert!(bmux_html::snapshot::find(&snapshot, "Deep link").is_empty());
+    let found = document.find_all("deep link").unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let deep = &found[0];
+    assert!(!deep.shown());
+    assert_eq!(deep.scrolls.len(), 1, "{deep:?}");
+    assert_eq!(deep.scrolls[0].node, content);
+    let rect = document.reveal_match(deep).unwrap().expect("bounds");
+    let snapshot = document.layout(VIEWPORT);
+    assert_eq!(container(&snapshot, content).offset, deep.scrolls[0].offset);
+    let shown = run(&snapshot, "Deep link");
+    assert!(shows(shown), "{shown:?}");
+    assert_eq!(shown.origin.row, rect.row);
+    // Text scrolled above the scrollport (and the canvas) is found and scrolled back.
+    let back = document.find_all("Paragraph 0a").unwrap();
+    assert_eq!(back.len(), 1);
+    assert!(!back[0].shown());
+    document.reveal_match(&back[0]).unwrap();
+    let snapshot = document.layout(VIEWPORT);
+    assert!(shows(run(&snapshot, "Paragraph 0a")));
+    // What shows needs no scrolling.
+    let header = document.find_all("bmux").unwrap();
+    assert!(header.iter().any(bmux_html::DocumentMatch::shown));
+}
+
+#[test]
+fn full_snapshots_hold_hidden_list_markers() {
+    let mut items = String::new();
+    for index in 0..40 {
+        items.push_str(&format!("<li>Item {index}</li>"));
+    }
+    let document = load(&format!(
+        r#"<div id="pane" style="height:64px;overflow:auto"><ul>{items}</ul></div>"#
+    ));
+    let snapshot = document.layout(VIEWPORT);
+    let markers = |snapshot: &LayoutSnapshot| {
+        snapshot
+            .runs
+            .iter()
+            .filter(|run| run.kind == bmux_html::models::TextRunKind::Marker)
+            .count()
+    };
+    assert!(markers(&snapshot) < 40, "{}", markers(&snapshot));
+    let full = document
+        .full_snapshot(bmux_html::SnapshotOffsets::Origin)
+        .unwrap()
+        .expect("full snapshot");
+    assert_eq!(markers(&full), 40);
+    let current = document
+        .full_snapshot(bmux_html::SnapshotOffsets::Current)
+        .unwrap()
+        .expect("full snapshot");
+    assert_eq!(markers(&current), 40);
+}

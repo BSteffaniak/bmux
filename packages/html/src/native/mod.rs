@@ -50,7 +50,9 @@ use crate::models::{
     ErrorKind, EventTargetId, HtmlError, IslandId, LayoutSnapshot, ListenOptions, NodeId,
     PixelSize, RasterImage, Rgba, Viewport,
 };
-use crate::seams::{Dom, IslandContent, LayoutEngine, NodeKind, Page, StyleEngine};
+use crate::seams::{
+    Dom, IslandContent, LayoutEngine, NodeKind, Page, SnapshotOffsets, StyleEngine,
+};
 use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
 
 /// The page laid out with its own (not cell-normalized) values and proportional font
@@ -638,6 +640,65 @@ impl NativePage {
         )
     }
 
+    /// Fill in what a projected snapshot of `tree` lacks: viewport, title, extent (the
+    /// document's `cols` and `rows` before the viewport's overflow), scroll containers,
+    /// focus order and row bands.
+    fn dress(
+        &mut self,
+        snapshot: &mut LayoutSnapshot,
+        tree: &FragmentTree,
+        viewport: Viewport,
+        (cols, rows): (u32, u32),
+    ) {
+        let cell = CellSize {
+            width: f32::from(viewport.cell_px.width.max(1)),
+            height: f32::from(viewport.cell_px.height.max(1)),
+        };
+        snapshot.viewport = Some(viewport);
+        let (order, title) = self.facts();
+        snapshot.title = title;
+        let (clip_x, clip_y) = self.boxes.as_ref().map_or((false, false), |boxes| {
+            boxes.box_tree().viewport_overflow().clips()
+        });
+        snapshot.cols = if clip_x {
+            u32::from(viewport.cols)
+        } else {
+            cols.max(u32::from(viewport.cols))
+        };
+        snapshot.rows = if clip_y {
+            rows.min(u32::from(viewport.rows))
+        } else {
+            rows
+        };
+        snapshot.scroll_containers = self.scroll_containers(tree, cell);
+        // Sequential focus order (HTML 6.6.3): positive `tabindex` ascending, then
+        // `tabindex` 0 in shadow-including flat-tree order (slotted content where its
+        // slot is), then negative (click-focusable only), never by geometry.
+        snapshot.focusables.sort_by_key(|focusable| {
+            (
+                crate::models::tab_order_class(focusable.tab_index),
+                order.get(&focusable.node.0).copied().unwrap_or(usize::MAX),
+            )
+        });
+        index_bands(snapshot, DEFAULT_BAND_ROWS);
+    }
+
+    /// The latest layout painted whole, hidden items included (see
+    /// [`LayoutEngine::full_snapshot`]).
+    fn whole_snapshot(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
+        let mut laid = self.laid.take()?;
+        if offsets == SnapshotOffsets::Origin {
+            laid.tree.set_scroll(&ScrollState::default());
+        }
+        let mut snapshot =
+            bmux_paint::cells::project_all(&laid.list, &laid.tree, laid.cell).snapshot;
+        laid.tree
+            .set_scroll(&scroll::painted(&self.scroll, laid.cell));
+        self.dress(&mut snapshot, &laid.tree, self.viewport, laid.extent);
+        self.laid = Some(laid);
+        Some(snapshot)
+    }
+
     /// Lay out (when anything changed) for `viewport`.
     fn relayout(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
         self.viewport = viewport;
@@ -654,9 +715,6 @@ impl NativePage {
         let laid_key = self.layout_key(viewport);
         let focused = self.native.dom.focused_element(self.native.dom.document());
         let (tree, kept) = self.place_tree(viewport, cell, focused)?;
-        let viewport_clips = self.boxes.as_ref().map_or((false, false), |boxes| {
-            boxes.box_tree().viewport_overflow().clips()
-        });
         let (list, extent) = kept.map_or_else(
             || {
                 let list = bmux_paint::build(
@@ -672,36 +730,11 @@ impl NativePage {
             },
             |kept| (kept.list, Some(kept.extent)),
         );
-        let painted = bmux_paint::cells::project(&list, &tree, cell);
-        let mut snapshot = painted.snapshot;
-        snapshot.viewport = Some(viewport);
-        let (order, title) = self.facts();
-        snapshot.title = title;
+        let mut snapshot = bmux_paint::cells::project(&list, &tree, cell).snapshot;
         // The root scroller's scrollable overflow: what scroll containers clip does not
         // extend the document, so scrolling them does not change it.
         let (cols, rows) = extent.unwrap_or_else(|| document_extent(&tree, &snapshot, cell));
-        let (clip_x, clip_y) = viewport_clips;
-        snapshot.cols = if clip_x {
-            u32::from(viewport.cols)
-        } else {
-            cols.max(u32::from(viewport.cols))
-        };
-        snapshot.rows = if clip_y {
-            rows.min(u32::from(viewport.rows))
-        } else {
-            rows
-        };
-        snapshot.scroll_containers = self.scroll_containers(&tree, cell);
-        // Sequential focus order (HTML 6.6.3): positive `tabindex` ascending, then
-        // `tabindex` 0 in shadow-including flat-tree order (slotted content where its
-        // slot is), then negative (click-focusable only), never by geometry.
-        snapshot.focusables.sort_by_key(|focusable| {
-            (
-                crate::models::tab_order_class(focusable.tab_index),
-                order.get(&focusable.node.0).copied().unwrap_or(usize::MAX),
-            )
-        });
-        index_bands(&mut snapshot, DEFAULT_BAND_ROWS);
+        self.dress(&mut snapshot, &tree, viewport, (cols, rows));
         let document = self.native.dom.document();
         self.native.dom.clear_layout_dirty(document);
         let islands = list
@@ -1266,6 +1299,11 @@ impl LayoutEngine for NativePage {
 
     fn take_scrolled(&mut self) -> Vec<NodeId> {
         self.take_scrolled_nodes()
+    }
+
+    fn full_snapshot(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
+        self.ensure_layout();
+        self.whole_snapshot(offsets)
     }
 
     fn needs_paint(&self) -> bool {

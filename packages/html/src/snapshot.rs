@@ -159,6 +159,11 @@ pub struct FindMatch {
 /// Find `query` in the laid-out text, ignoring ASCII case. Matches may span
 /// runs and wrapped lines within one block. Generated text (list markers) is
 /// not searched.
+///
+/// Only the text in `snapshot` is searched. A layout snapshot leaves out what clips hide
+/// entirely (text a scroll container has scrolled away), so on one this finds what can be
+/// shown without scrolling a container; [`crate::Document::find_all`] searches the whole
+/// document and says how to reveal each match.
 #[must_use]
 pub fn find(snapshot: &LayoutSnapshot, query: &str) -> Vec<FindMatch> {
     if query.is_empty() {
@@ -244,6 +249,128 @@ fn match_rects(snapshot: &LayoutSnapshot, bytes: &[(usize, u32, u32)]) -> Vec<Ce
         ));
     }
     rects
+}
+
+/// A scroll container offset to apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollTarget {
+    /// The scroll container.
+    pub node: NodeId,
+    /// Its new offset in cells (columns, rows).
+    pub offset: CellPoint,
+}
+
+/// A match anywhere in the document, with how to bring it into view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentMatch {
+    /// The match, its rectangles where they are once `scrolls` are applied (document
+    /// cells; the host scrolls the root to them).
+    pub found: FindMatch,
+    /// The scroll containers to move, innermost first, so the match shows in all of them
+    /// (empty when it shows already).
+    pub scrolls: Vec<ScrollTarget>,
+}
+
+impl DocumentMatch {
+    /// Whether the match shows without scrolling a container.
+    #[must_use]
+    pub const fn shown(&self) -> bool {
+        self.scrolls.is_empty()
+    }
+}
+
+/// How to reveal a match found in the unscrolled document.
+///
+/// `found.rects` are the match's rectangles with every scroll container at offset zero;
+/// `chain` lists the scroll containers around it, innermost first, as `current` reports
+/// them (scrollports and offsets as shown now). Each container scrolls the least that
+/// brings the match's bounds inside its scrollport (its start when it does not fit).
+#[must_use]
+pub fn reveal_match(
+    current: &LayoutSnapshot,
+    chain: &[NodeId],
+    mut found: FindMatch,
+) -> DocumentMatch {
+    let containers: Vec<&crate::models::ScrollContainer> = chain
+        .iter()
+        .filter_map(|node| current.scroll_containers.iter().find(|c| c.node == *node))
+        .collect();
+    let Some(bounds) = found.rects.iter().copied().reduce(|a, b| {
+        let (col, row) = (a.col.min(b.col), a.row.min(b.row));
+        CellRect::new(
+            col,
+            row,
+            a.right().max(b.right()) - col,
+            a.bottom().max(b.bottom()) - row,
+        )
+    }) else {
+        return DocumentMatch {
+            found,
+            scrolls: Vec::new(),
+        };
+    };
+    // Offsets per container, as shown now; the bounds sit at their unscrolled position
+    // less every container's offset.
+    let mut offsets: Vec<(i64, i64)> = containers
+        .iter()
+        .map(|c| (i64::from(c.offset.col), i64::from(c.offset.row)))
+        .collect();
+    let place = |offsets: &[(i64, i64)]| {
+        let (dx, dy) = offsets
+            .iter()
+            .fold((0, 0), |(x, y), (ox, oy)| (x + ox, y + oy));
+        (i64::from(bounds.col) - dx, i64::from(bounds.row) - dy)
+    };
+    let mut scrolls = Vec::new();
+    for (index, container) in containers.iter().enumerate() {
+        let (col, row) = place(&offsets);
+        let port = container.rect;
+        let fit = |start: i64, len: i64, port_start: i64, port_len: i64| -> i64 {
+            if start < port_start || len > port_len {
+                start - port_start
+            } else if start + len > port_start + port_len {
+                start + len - (port_start + port_len)
+            } else {
+                0
+            }
+        };
+        let max = container.max_offset();
+        let (ox, oy) = offsets[index];
+        let nx = (ox
+            + fit(
+                col,
+                i64::from(bounds.width),
+                i64::from(port.col),
+                i64::from(port.width),
+            ))
+        .clamp(0, i64::from(max.col));
+        let ny = (oy
+            + fit(
+                row,
+                i64::from(bounds.height),
+                i64::from(port.row),
+                i64::from(port.height),
+            ))
+        .clamp(0, i64::from(max.row));
+        if (nx, ny) != (ox, oy) {
+            offsets[index] = (nx, ny);
+            scrolls.push(ScrollTarget {
+                node: container.node,
+                offset: CellPoint::new(
+                    u32::try_from(nx).unwrap_or(0),
+                    u32::try_from(ny).unwrap_or(0),
+                ),
+            });
+        }
+    }
+    let (dx, dy) = offsets
+        .iter()
+        .fold((0, 0), |(x, y), (ox, oy)| (x + ox, y + oy));
+    for rect in &mut found.rects {
+        rect.col = u32::try_from((i64::from(rect.col) - dx).max(0)).unwrap_or(0);
+        rect.row = u32::try_from((i64::from(rect.row) - dy).max(0)).unwrap_or(0);
+    }
+    DocumentMatch { found, scrolls }
 }
 
 /// The border box of the element a fragment (`#name`) names.

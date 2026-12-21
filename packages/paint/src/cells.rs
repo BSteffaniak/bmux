@@ -134,6 +134,25 @@ pub fn project(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Proje
     }
 }
 
+/// Project every item of `list` (built from `tree`), hidden or not.
+///
+/// This is the whole document at `tree`'s scroll offsets as a full repaint draws it, text a
+/// scroll container hides included (cut by its clip), for whole-document queries (find in
+/// page, list markers). Painting uses [`project`], which reads and keeps only what clips
+/// show.
+#[must_use]
+pub fn project_all(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
+    let mut projector = Projector::new(list, tree, cell);
+    projector.cull = false;
+    for item in &list.items {
+        projector.item(item);
+    }
+    projector.finish();
+    Projected {
+        snapshot: projector.snapshot,
+    }
+}
+
 /// The cell rectangles `node` paints, in paint order: its element boxes and its text runs
 /// (what hit tests and node rectangles use).
 #[must_use]
@@ -163,6 +182,8 @@ struct Projector<'a> {
     snapshot: LayoutSnapshot,
     /// Node rectangles, when collected.
     rects: Option<Vec<CellRect>>,
+    /// Whether painted items their clips hide entirely are left out.
+    cull: bool,
     anchored: BTreeSet<NodeId>,
     /// Nodes with a focus target.
     focus_nodes: BTreeSet<NodeId>,
@@ -190,6 +211,7 @@ impl<'a> Projector<'a> {
             cell,
             snapshot: LayoutSnapshot::default(),
             rects: None,
+            cull: true,
             anchored: BTreeSet::new(),
             focus_nodes: BTreeSet::new(),
             gridded: BTreeSet::new(),
@@ -225,6 +247,11 @@ impl<'a> Projector<'a> {
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// Whether a painted item spanning `rows` is left out under `clip`.
+    fn hides(&self, rows: Range<u32>, clip: Option<CellRect>) -> bool {
+        self.cull && hidden(rows, clip)
     }
 
     fn item(&mut self, item: &DisplayItem) {
@@ -413,7 +440,7 @@ impl<'a> Projector<'a> {
         style: ComputedStyle,
         clip: Option<CellRect>,
     ) {
-        if hidden(rect.rows(), clip) {
+        if self.hides(rect.rows(), clip) {
             return;
         }
         self.snapshot.boxes.push(LayoutBox {
@@ -482,7 +509,7 @@ impl<'a> Projector<'a> {
                     edge,
                     clip,
                 };
-                if !hidden(rule_rows(&rule), clip) {
+                if !self.hides(rule_rows(&rule), clip) {
                     self.snapshot.rules.push(rule);
                 }
             }
@@ -646,7 +673,7 @@ impl<'a> Projector<'a> {
                 clip,
             };
             let rect = text_run.rect();
-            let shown = !hidden(row..row + 1, clip);
+            let shown = !self.hides(row..row + 1, clip);
             if item.marker {
                 if shown {
                     self.snapshot.runs.push(text_run);
@@ -711,7 +738,7 @@ impl<'a> Projector<'a> {
             ControlText::Range(fraction) => (slider(*fraction, rect.width), rect),
             ControlText::Text(text) => (text.clone(), rect),
         };
-        if hidden(content.row..content.row + 1, clip) {
+        if self.hides(content.row..content.row + 1, clip) {
             return;
         }
         let style = if matches!(item.text, ControlText::Blank) {
@@ -759,7 +786,7 @@ impl<'a> Projector<'a> {
         {
             push_clipped(&mut region.rects, rect, clip);
         }
-        if hidden(rect.rows(), clip) {
+        if self.hides(rect.rows(), clip) {
             return;
         }
         self.snapshot.islands.push(RasterIsland {
