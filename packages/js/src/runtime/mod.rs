@@ -66,6 +66,8 @@ pub(crate) struct LazyBuiltin {
     pub(crate) f: crate::object::NativeFnPtr,
     pub(crate) name: &'static str,
     pub(crate) length: u32,
+    /// The realm whose object holds the slot: the function is made in that realm.
+    pub(crate) realm: u32,
 }
 
 /// Runtime ids (0 is never used).

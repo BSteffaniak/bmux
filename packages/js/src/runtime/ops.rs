@@ -129,8 +129,12 @@ impl Runtime {
         }
         // The function object is made on first observable access (see `materialize_slot`).
         let index = u32::try_from(self.lazy_builtins.len()).expect("fewer than 2^32 builtins");
-        self.lazy_builtins
-            .push(crate::runtime::LazyBuiltin { f, name, length });
+        self.lazy_builtins.push(crate::runtime::LazyBuiltin {
+            f,
+            name,
+            length,
+            realm: self.realm,
+        });
         let key = self.atoms.intern_str(name);
         let shapes = &mut self.shapes;
         self.heap.obj_mut(g).put_named(

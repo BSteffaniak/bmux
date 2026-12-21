@@ -128,3 +128,20 @@ fn each_realm_consults_its_own_compile_hook() {
         .unwrap();
     assert_eq!(rt.display_value(&v), "EvalError,EvalError,2,3");
 }
+
+#[test]
+fn lazy_builtin_methods_materialize_in_their_own_realm() {
+    // Touch another realm's not-yet-created builtin methods first, from this realm.
+    check(
+        "var other = $262.createRealm().global;
+         var f = other.Array.prototype.flatMap, g = other.String.prototype.padEnd;
+         var d = Object.getOwnPropertyDescriptor(other.Object.prototype, 'propertyIsEnumerable');
+         [Object.getPrototypeOf(f) === other.Function.prototype,
+          Object.getPrototypeOf(g) === other.Function.prototype,
+          Object.getPrototypeOf(d.value) === other.Function.prototype,
+          f !== Array.prototype.flatMap,
+          f.call([1], (x) => [x, x]) instanceof other.Array,
+          Object.getPrototypeOf(Array.prototype.flatMap) === Function.prototype].join()",
+        "true,true,true,true,true,true",
+    );
+}

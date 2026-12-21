@@ -3277,7 +3277,10 @@ impl Runtime {
         match slot {
             Some(Slot::LazyBuiltin(index)) => {
                 let entry = self.lazy_builtins[index as usize];
-                let fun = self.native_fn(entry.name, entry.length, entry.f, false);
+                // Made in the realm that owns the holder, whichever realm touches it.
+                let fun = self.with_realm(Realm(entry.realm), |rt| {
+                    rt.native_fn(entry.name, entry.length, entry.f, false)
+                });
                 let o = self.heap.obj_mut(holder);
                 o.replace_named(&self.shapes, atom, Slot::Data(Val::object(fun)));
                 Value::Object(fun)
