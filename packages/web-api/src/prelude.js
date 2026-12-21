@@ -4548,22 +4548,26 @@
   }
 
   // ---------- engine entry points ----------
+  // offsetX / offsetY need the target's box: computed when read, so a pointer event does not
+  // lay the document out unless a listener asks.
+  function lazyOffsets(ev, target, x, y) {
+    let rect = null;
+    const box = () => rect || (rect = clientRect(target));
+    Object.defineProperty(ev, "offsetX", { get: () => x - box().left, set(v) { Object.defineProperty(ev, "offsetX", { value: v, writable: true, configurable: true }); }, configurable: true });
+    Object.defineProperty(ev, "offsetY", { get: () => y - box().top, set(v) { Object.defineProperty(ev, "offsetY", { value: v, writable: true, configurable: true }); }, configurable: true });
+  }
   function hostEvent(type, target, bubbles, cancelable, detail) {
     let ev;
     const d = detail || {};
     const mods = { ctrlKey: !!d.ctrl, shiftKey: !!d.shift, altKey: !!d.alt, metaKey: !!d.meta };
     if (d.kind === "mouse") {
       const init = Object.assign({ bubbles, cancelable, clientX: d.x, clientY: d.y, button: d.button, buttons: d.buttons, view: G, detail: 1 }, mods);
-      const r = clientRect(target);
-      init.offsetX = d.x - r.left;
-      init.offsetY = d.y - r.top;
       ev = type.startsWith("pointer") ? new PointerEvent(type, init) : new MouseEvent(type, init);
+      lazyOffsets(ev, target, d.x, d.y);
     } else if (d.kind === "wheel") {
       const init = Object.assign({ bubbles, cancelable, clientX: d.x, clientY: d.y, deltaX: d.dx, deltaY: d.dy, view: G }, mods);
-      const r = clientRect(target);
-      init.offsetX = d.x - r.left;
-      init.offsetY = d.y - r.top;
       ev = new WheelEvent(type, init);
+      lazyOffsets(ev, target, d.x, d.y);
     } else if (d.kind === "key") {
       ev = new KeyboardEvent(type, Object.assign({ bubbles, cancelable, key: d.key, code: d.code, view: G }, mods));
     } else if (d.kind === "input") {
