@@ -438,3 +438,20 @@ fn lazy_builtin_methods_behave_like_eager_ones() {
         "true,true,false,true,padEnd,1,true,true,false,5,true,0"
     );
 }
+
+#[test]
+fn pow_and_to_precision_round_correctly() {
+    check(
+        "String(0.3 ** 10) + ' ' + String(364.13 ** -5)",
+        "0.0000059048999999999975 1.5621318756005536e-13",
+    );
+    check("Math.pow(0.3, 10) === 0.3 ** 10", "true");
+    check(
+        "(9.999999999999999e-22).toPrecision(16)",
+        "9.999999999999999e-22",
+    );
+    check(
+        "(1e-21).toPrecision(16) + ' ' + (99.99).toPrecision(2) + ' ' + (0.000001).toPrecision(1)",
+        "9.999999999999999e-22 1.0e+2 0.000001",
+    );
+}

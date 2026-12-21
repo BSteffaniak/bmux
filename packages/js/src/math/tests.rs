@@ -132,7 +132,8 @@ fn two_argument_functions() {
         assert!(ulps(hypot(x, y), x.hypot(y)) <= 1, "hypot({x:e}, {y:e})");
         let b = rng.log_uniform(1e-3, 1e3, false);
         let e = rng.log_uniform(1e-3, 300.0, true);
-        assert!(ulps(pow(b, e), b.powf(e)) <= 2, "pow({b:e}, {e:e})");
+        // The platform pow is not always correctly rounded; ours is, so they differ by an ulp at most.
+        assert!(ulps(pow(b, e), b.powf(e)) <= 1, "pow({b:e}, {e:e})");
     }
 }
 
@@ -248,4 +249,27 @@ fn reduction_tables() {
             0x3569_F31D_0000_0000,
         ]
     );
+}
+
+#[test]
+#[allow(clippy::float_cmp)] // Correctly rounded results.
+fn pow_is_correctly_rounded() {
+    // Found by the differential fuzzer: fdlibm's pow was an ulp off here.
+    assert_eq!(pow(0.3, 10.0), 5.904_899_999_999_997_5e-6);
+    assert_eq!(pow(364.13, -5.0), 1.562_131_875_600_553_6e-13);
+    // Exact results and halfway cases of integer powers.
+    assert_eq!(pow(3.0, 33.0), 5_559_060_566_555_523.0);
+    assert_eq!(pow(10.0, 22.0), 1e22);
+    assert_eq!(pow(10.0, -5.0), 1e-5);
+    assert_eq!(
+        pow(f64::from(0x0800_0001_u32), 2.0),
+        18_014_398_777_917_440.0
+    );
+    assert_eq!(pow(0.5, 1074.0), f64::from_bits(1));
+    assert_eq!(pow(0.5, 1075.0), 0.0);
+    assert_eq!(pow(1.5, -1900.0), 0.0);
+    assert_eq!(pow(2.0, 0.5), std::f64::consts::SQRT_2);
+    assert_eq!(pow(10.0, 308.0), 1e308);
+    assert_eq!(pow(10.0, 309.0), f64::INFINITY);
+    assert_eq!(pow(10.0, -323.0), 1e-323);
 }

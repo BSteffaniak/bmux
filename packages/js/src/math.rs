@@ -17,6 +17,7 @@ mod explog;
 mod hyperbolic;
 mod inverse;
 mod pow;
+mod pow_core;
 mod roots;
 // Generated data, kept as the generator writes it.
 #[allow(clippy::unreadable_literal)]
@@ -57,11 +58,6 @@ const fn low(x: f64) -> u32 {
 /// `x` with its low 32 bits replaced.
 const fn with_low(x: f64, low: u32) -> f64 {
     f64::from_bits((x.to_bits() & 0xffff_ffff_0000_0000) | low as u64)
-}
-
-/// `x` with its high 32 bits replaced.
-const fn with_high(x: f64, high: u32) -> f64 {
-    f64::from_bits((x.to_bits() & 0xffff_ffff) | ((high as u64) << 32))
 }
 
 /// `floor(x)` (exact).

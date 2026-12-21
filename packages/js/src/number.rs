@@ -433,9 +433,21 @@ fn precision_digits(x: f64, p: u32) -> (String, i32) {
         n = round_scaled(x, p - 1 - e);
     }
     let lower = BigInt::from_i64(10).pow(u64::from((p - 1).unsigned_abs()));
-    if n.cmp_big(&lower) == std::cmp::Ordering::Less {
-        e -= 1;
-        n = round_scaled(x, p - 1 - e);
+    match n.cmp_big(&lower) {
+        std::cmp::Ordering::Less => {
+            e -= 1;
+            n = round_scaled(x, p - 1 - e);
+        }
+        std::cmp::Ordering::Equal => {
+            // `x` rounded up to the power of ten `10^e`: when `x` is below it, the grid one
+            // decade finer may hold a closer `p`-digit value (`9.99..9e(e-1)`).
+            let finer = round_scaled(x, p - e);
+            if finer.cmp_big(&limit) == std::cmp::Ordering::Less {
+                e -= 1;
+                n = finer;
+            }
+        }
+        std::cmp::Ordering::Greater => {}
     }
     (n.to_string_radix(10), e)
 }

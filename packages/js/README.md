@@ -670,6 +670,11 @@ regexp + json                10.2 ms
   hard cases (halfway points, subnormal boundaries, 767-digit inputs).
 - `Math` functions are an owned port of fdlibm (`src/math`), bit-identical on every platform
   (only IEEE 754 basic operations, no fused multiply-add); `sqrt` is the IEEE square root.
+  `pow` (and `**`) is correctly rounded (outside extreme halfway cases): fdlibm's special
+  cases, then double-double arithmetic (binary powering for integer exponents up to 1100,
+  table-driven `exp(y log x)` otherwise, tables computed at compile time) to about 2^-92, with
+  integer exponents settled exactly by big integers when that is too close to a rounding
+  boundary. It costs about 1 000 instructions a call, against fdlibm's 150.
   Tests compare every function with the platform's math library over 200 000 inputs (within 2
   ulps, `tanh` and `atanh` within 3 as fdlibm documents) plus exact special values, and the
   large-argument reduction (Payne–Hanek) uses 2/π and π/2 tables computed by
