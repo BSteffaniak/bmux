@@ -301,7 +301,7 @@ mod gates {
         }
         let _ = std::fs::remove_file(&data);
         let mut samples: Vec<(String, u64)> = samples.into_iter().collect();
-        samples.sort_by(|a, b| b.1.cmp(&a.1));
+        samples.sort_by_key(|a| std::cmp::Reverse(a.1));
         let total: u64 = samples.iter().map(|(_, n)| n).sum();
         if !samples.iter().any(|(s, _)| s.contains("bmux_")) {
             println!(

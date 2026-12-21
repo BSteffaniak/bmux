@@ -24,6 +24,15 @@ pub(crate) fn libraries(request: &AssetRequest) -> Option<Vec<u8>> {
     std::fs::read(format!("{LIBRARIES}/{file}")).ok()
 }
 
+/// The page policy for the library suites: these check what the libraries draw, not how fast, so
+/// a turn may run far longer than the default (a debug build evaluating mermaid on a loaded
+/// machine can exceed the default 10 s budget, which would cut the render short).
+pub(crate) fn library_policy() -> PagePolicy {
+    let mut policy = PagePolicy::default();
+    policy.limits.script_turn_ms = 300_000;
+    policy
+}
+
 pub(crate) fn run_frames(document: &bmux_html::Document, frames: u64) {
     for frame in 1..=frames {
         document.tick(Duration::from_millis(frame * 16)).unwrap();
@@ -87,7 +96,7 @@ macro_rules! library_suite {
             fn load(source: &str) -> bmux_html::Document {
                 $engine
                     .with_resolver(Arc::new(libraries))
-                    .load(source, Some("https://pages.local/"), PagePolicy::default())
+                    .load(source, Some("https://pages.local/"), library_policy())
                     .expect("load")
             }
 
