@@ -1,33 +1,25 @@
 //! The SVG rasterizer: SVG islands and SVG images drawn with `bmux_svg`, and decoded images
 //! scaled to the requested size.
 //!
-//! Every SVG document shares one font database, created on first use, that holds only
-//! BMUX's bundled diagram font for every family: SVG text is drawn in the face that
-//! script measurement (`getBBox`, `getComputedTextLength`, canvas `measureText`) uses, so
-//! labels that libraries such as D3 or Mermaid lay out fit the space they reserved, and
-//! drawing never scans system fonts.
+//! SVG text is set in the page fonts (`crate::fonts`: system fonts by CSS font matching,
+//! the bundled diagram face as the fallback), the faces script measurement (`getBBox`,
+//! `getComputedTextLength`, canvas `measureText`) selects, so labels that libraries such as
+//! D3 or Mermaid lay out fit the space they reserved.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use bmux_svg::{FontDb, FontResolver, Options, Pixmap, Transform, Tree};
+use bmux_svg::{FontResolver, Options, Pixmap, Transform, Tree};
 
 use crate::models::{ErrorKind, HtmlError, PixelSize, RasterImage};
 use crate::raster::{fit_within, scale_pixels};
 use crate::seams::{IslandContent, PreparedSvg, Rasterizer};
 
-/// The font database every SVG document shares.
-fn fonts() -> Arc<dyn FontResolver> {
-    static FONTS: OnceLock<Arc<FontDb>> = OnceLock::new();
-    let fonts: Arc<FontDb> = Arc::clone(FONTS.get_or_init(|| Arc::new(FontDb::diagram())));
-    fonts
-}
-
-/// Parsing options for page SVG: the shared font database with the diagram face as the
-/// default family.
+/// Parsing options for page SVG: text set in the page fonts, `serif` (the browser default)
+/// when no family is given.
 pub fn options() -> Options {
     Options {
-        fonts: Some(fonts()),
-        font_family: bmux_fonts::DIAGRAM_FONT_FAMILY.to_string(),
+        fonts: Some(Arc::new(crate::fonts::SvgFonts) as Arc<dyn FontResolver>),
+        font_family: "serif".to_string(),
         ..Options::default()
     }
 }
@@ -147,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn draws_text_in_the_diagram_face() {
+    fn draws_text_in_the_page_fonts() {
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text x="2" y="15" font-family="Arial" font-size="14">Hi</text></svg>"#;
         let image = SvgRasterizer
             .rasterize(
@@ -159,6 +151,36 @@ mod tests {
             image.rgba.chunks(4).any(|pixel| pixel[3] > 128),
             "text is drawn"
         );
+    }
+
+    /// Text is painted as wide as script measurement says, whatever face this machine
+    /// matches: the ink of a run of letters spans its measured advance (less side
+    /// bearings).
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn painted_text_spans_its_measured_width() {
+        for family in ["serif", "sans-serif", "monospace"] {
+            let text = "Measured label text";
+            let measured = crate::text_metrics::measure(&format!("20px {family}"), text).width;
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="40"><text x="10" y="28" font-family="{family}" font-size="20">{text}</text></svg>"#
+            );
+            let image = SvgRasterizer
+                .rasterize(
+                    &IslandContent::Svg { source: svg.into() },
+                    PixelSize::new(400, 40),
+                )
+                .unwrap();
+            let columns: Vec<usize> = (0..400)
+                .filter(|&x| (0..40).any(|y| image.rgba[(y * 400 + x) * 4 + 3] > 64))
+                .collect();
+            let ink =
+                f32::from(u16::try_from(columns[columns.len() - 1] - columns[0] + 1).unwrap());
+            assert!(
+                ink <= measured + 2.0 && ink >= measured * 0.9,
+                "{family}: ink {ink} measured {measured}"
+            );
+        }
     }
 
     #[test]

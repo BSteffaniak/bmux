@@ -585,8 +585,7 @@ impl WebHost for PageHost {
     }
 
     fn measure_text(&self, font: &str, text: &str) -> TextMetrics {
-        let size = crate::text_metrics::font_size(font);
-        let metrics = crate::text_metrics::measure(text, size);
+        let metrics = crate::text_metrics::measure(font, text);
         TextMetrics {
             width: f64::from(metrics.width),
             ascent: f64::from(metrics.ascent),

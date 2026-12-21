@@ -405,6 +405,36 @@ macro_rules! web_platform_suite {
                 );
             }
 
+
+            /// SVG text is measured in the face the renderer selects: families from
+            /// attributes, inline styles and the SVG's own style rules, and canvas text in
+            /// the same page fonts.
+            #[cfg(feature = "canvas")]
+            #[test]
+            fn svg_and_canvas_text_measure_in_the_page_fonts() {
+                let document = load(
+                    r#"<body><svg width="200" height="60"><style>.ruled { font-family: monospace; font-size: 16px }</style>
+                    <text id="attr" font-family="monospace" font-size="16" y="20">iiiiWWWW</text>
+                    <text id="ruled" class="ruled" y="40">iiiiWWWW</text>
+                    <text id="inline" style="font-family: monospace; font-size: 16px" y="60">iiiiWWWW</text>
+                    <text id="serif" font-size="16" y="60">iiiiWWWW</text>
+                    </svg><canvas id="c"></canvas>
+                    <script>
+                        const len = (id) => document.getElementById(id).getComputedTextLength();
+                        const ctx = document.getElementById('c').getContext('2d');
+                        ctx.font = '16px monospace';
+                        window.report = [
+                            Math.abs(len('attr') - len('ruled')) < 0.01,
+                            Math.abs(len('attr') - len('inline')) < 0.01,
+                            Math.abs(len('attr') - ctx.measureText('iiiiWWWW').width) < 0.5,
+                            len('serif') > 0,
+                        ].join(',');
+                    </script></body>"#,
+                );
+                let _ = document.layout(Viewport::new(40, 10));
+                assert_eq!(eval(&document, "report"), "true,true,true,true");
+            }
+
             /// Patterns, path objects, hit tests and encoding reach `bmux_canvas`.
             #[cfg(feature = "canvas")]
             #[test]

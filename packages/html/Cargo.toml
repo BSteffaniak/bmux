@@ -66,7 +66,7 @@ fail-on-warnings = [
 ]
 
 # SVG islands and SVG images drawn by bmux_svg, for any backend.
-svg-raster = ["dep:bmux_fonts", "dep:bmux_svg"]
+svg-raster = ["dep:bmux_fonts", "bmux_fonts/system", "dep:bmux_svg"]
 # The owned engine: bmux_html_parser, bmux_dom, bmux_css, bmux_text and
 # bmux_layout, laid out in CSS px and snapped to cells.
 native = [
@@ -86,7 +86,7 @@ native = [
 # Page scripts on the owned bmux_js engine instead of QuickJS (same web platform).
 bmux_js = ["bmux_web_api?/bmux_js", "quickjs"]
 # Page scripts on QuickJS, bound to the seam traits (any backend).
-quickjs = ["dep:bmux_fonts", "dep:bmux_raster", "dep:bmux_web_api"]
+quickjs = ["dep:bmux_fonts", "bmux_fonts/system", "dep:bmux_raster", "dep:bmux_web_api"]
 serde   = ["bmux_html_models/serde"]
 # The deterministic in-memory backend consumers test against.
 simulator = []

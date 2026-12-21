@@ -185,6 +185,7 @@ fn meta_csp_after_the_first_parser_blocking_script_applies_from_there_on() {
     }
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn style_src_governs_inline_styles_and_style_attributes_but_not_the_cssom() {
     let engine = HtmlEngine::native();

@@ -71,6 +71,8 @@ mod svg_markup;
 
 #[cfg(feature = "canvas")]
 mod canvas;
+#[cfg(any(feature = "native", feature = "svg-raster", feature = "quickjs"))]
+mod fonts;
 #[cfg(feature = "native")]
 mod native;
 #[cfg(feature = "quickjs")]

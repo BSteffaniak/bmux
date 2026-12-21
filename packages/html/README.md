@@ -138,7 +138,10 @@ engine crates, with no third-party engine code (`src/native/`):
   style's font is matched in the system font database (`bmux_fonts`, CSS font
   matching, the bundled diagram face without system fonts) and text is shaped
   with it, so widths and `line-height: normal` follow the fonts a browser here
-  uses (`src/native/fonts.rs`),
+  uses (`src/native/fonts.rs`). SVG text, canvas text and script measurement
+  (`measureText`, `getBBox`, `getComputedTextLength`) select faces from the same
+  page fonts (`src/fonts.rs`) and shape with them, so measured text is the text
+  painted;
   built lazily when scripts ask: unsnapped CSS px as a browser reports them,
   not the cell grid that is painted. Cell hit tests use fragment hit testing.
 * **Shadow DOM.** Scripts attach shadow roots (`Dom::attach_shadow`) and adopt
@@ -222,5 +225,5 @@ rule sets `content`; rule-hash and bloom lookups no longer allocate.
   (native checks them); style attribute violations are not reported to the
   host (they are enforced). `<base href>` is read when parsing pauses, after
   parsing and before each script, not on every DOM change.
-* SVG text is drawn in the bundled diagram face (the face script text
-  measurement uses), not the system fonts the layout's script geometry uses.
+* SVG text measurement reads font longhands (attributes, inline styles and the
+  SVG's own `<style>` rules), not the `font` shorthand.

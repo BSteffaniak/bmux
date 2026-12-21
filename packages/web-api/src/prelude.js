@@ -1745,6 +1745,16 @@
       return pattern;
     }
     measureText(text) {
+      // The canvas measures with the faces and settings it paints with.
+      const c = H.canvasCall(this.canvas[ID], "measureText", [], String(text));
+      if (c && c.length >= 12) {
+        return {
+          width: c[0], actualBoundingBoxLeft: c[1], actualBoundingBoxRight: c[2],
+          actualBoundingBoxAscent: c[3], actualBoundingBoxDescent: c[4],
+          fontBoundingBoxAscent: c[5], fontBoundingBoxDescent: c[6],
+          emHeightAscent: c[7], emHeightDescent: c[8], hangingBaseline: c[9], alphabeticBaseline: c[10], ideographicBaseline: c[11],
+        };
+      }
       const m = H.measure(this._state.font, String(text));
       return {
         width: m[0], actualBoundingBoxLeft: 0, actualBoundingBoxRight: m[0],
@@ -2042,8 +2052,57 @@
     const v = cssNumber(el, "font-size");
     return isFinite(v) && v > 0 ? v : 16;
   }
+  // The rules of an SVG's own <style> elements, as [selector, declarations] pairs (cached by
+  // their text), so script measurement sees the fonts the SVG renderer applies.
+  const svgRuleCache = new Map();
+  function svgRules(root) {
+    if (!root) return [];
+    const text = Array.from(root.querySelectorAll("style"), (s) => s.textContent).join("\n");
+    if (!text) return [];
+    let rules = svgRuleCache.get(text);
+    if (!rules) {
+      rules = [];
+      const body = text.replace(/\/\*[\s\S]*?\*\//g, "");
+      const re = /([^{}@]+)\{([^{}]*)\}/g;
+      let match;
+      while ((match = re.exec(body))) rules.push([match[1].trim(), splitDeclarations(match[2])]);
+      if (svgRuleCache.size > 64) svgRuleCache.clear();
+      svgRuleCache.set(text, rules);
+    }
+    return rules;
+  }
+  // A font property of an SVG element as the renderer cascades it: inline style, then the
+  // SVG's own style rules, then the presentation attribute, inherited up the tree.
+  function svgFontProp(el, name) {
+    let root = el;
+    while (root.parentElement instanceof SVGElement) root = root.parentElement;
+    const rules = svgRules(root);
+    for (let e = el; e && e instanceof SVGElement; e = e.parentElement) {
+      const inline = styleOf(e).getPropertyValue(name);
+      if (inline && inline !== "inherit") return inline.trim();
+      let ruled = "";
+      for (const [selector, decls] of rules) {
+        let hit = false;
+        try { hit = e.matches(selector); } catch (err) { hit = false; }
+        if (!hit) continue;
+        for (const [n, v] of decls) if (n === name) ruled = v;
+      }
+      if (ruled && ruled !== "inherit") return ruled.trim();
+      const attr = e.getAttribute(name);
+      if (attr && attr !== "inherit") return attr.trim();
+    }
+    return "";
+  }
+  // The CSS font an SVG text element is set in (`serif`, the renderer's default family,
+  // when none is given).
+  function svgFont(el, size) {
+    const style = svgFontProp(el, "font-style");
+    const weight = svgFontProp(el, "font-weight");
+    const family = svgFontProp(el, "font-family") || "serif";
+    return [style === "normal" ? "" : style, weight === "normal" ? "" : weight, size + "px", family].filter(Boolean).join(" ");
+  }
   function measureSvgText(el, text) {
-    return H.measure(fontSizeOf(el) + "px sans-serif", String(text))[0];
+    return H.measure(svgFont(el, fontSizeOf(el)), String(text))[0];
   }
   function textWidth(el) { return measureSvgText(el, el.textContent); }
 
@@ -2157,7 +2216,7 @@
       case "path": box = fromPoints(pathPoints(el.getAttribute("d"))); break;
       case "text": case "tspan": case "textPath": {
         const size = fontSizeOf(el);
-        const m = H.measure(size + "px sans-serif", el.textContent);
+        const m = H.measure(svgFont(el, size), el.textContent);
         let x = num(el, "x"), y = num(el, "y");
         const anchor = cssAttr(el, "text-anchor");
         if (anchor === "middle") x -= m[0] / 2;
@@ -2241,7 +2300,10 @@
       }
     };
     walk(el);
-    const font = size + "px sans-serif";
+    let host = el;
+    while (host && !(host instanceof SVGElement)) host = host.parentElement;
+    // HTML in a foreignObject: the font the surrounding SVG gives it.
+    const font = host ? svgFont(host, size) : size + "px serif";
     const out = [];
     for (const raw of text.join("").split("\n")) {
       const words = raw.replace(/\s+/g, " ").trim();

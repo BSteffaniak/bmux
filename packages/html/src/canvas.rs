@@ -3,9 +3,8 @@
 //! A thin string-dispatched facade over `bmux_canvas::Canvas2d` for the script bindings:
 //! property names and method names arrive as the bindings send them and map one to one
 //! onto the owned context (see `bmux_canvas`'s README). Drawing is immediate, so nothing
-//! is ever pending. Text is set in the bundled diagram face (`bmux_canvas`'s default font
-//! provider), the face [`crate::text_metrics`] measures with, so `measureText` agrees with
-//! what is painted.
+//! is ever pending. Text is set in the page fonts (`crate::fonts`), the faces
+//! [`crate::text_metrics`] measures with, so `measureText` agrees with what is painted.
 
 use std::sync::Arc;
 
@@ -215,7 +214,11 @@ impl Canvas2d {
         };
         Self {
             size,
-            context: bmux_canvas::Canvas2d::new(size.width, size.height),
+            context: {
+                let mut context = bmux_canvas::Canvas2d::new(size.width, size.height);
+                context.set_font_provider(Arc::new(crate::fonts::CanvasFonts));
+                context
+            },
             paints: Vec::new(),
             image_cache: None,
         }
@@ -488,6 +491,23 @@ impl Canvas2d {
                     "clipPath" => context.clip_path(&path, rule(0)),
                     _ => context.stroke_path(&path),
                 }
+            }
+            "measureText" => {
+                let m = context.measure_text(text.unwrap_or_default());
+                return Some(vec![
+                    m.width,
+                    m.actual_bounding_box_left,
+                    m.actual_bounding_box_right,
+                    m.actual_bounding_box_ascent,
+                    m.actual_bounding_box_descent,
+                    m.font_bounding_box_ascent,
+                    m.font_bounding_box_descent,
+                    m.em_height_ascent,
+                    m.em_height_descent,
+                    m.hanging_baseline,
+                    m.alphabetic_baseline,
+                    m.ideographic_baseline,
+                ]);
             }
             "isPointInPath" => {
                 return Some(vec![answer(context.is_point_in_path(
