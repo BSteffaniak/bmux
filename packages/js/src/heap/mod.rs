@@ -653,11 +653,11 @@ impl Heap {
 
     /// Processes the mark worklist.
     pub fn trace(&mut self) {
-        let mut refs = Vec::new();
+        let mut refs = Vec::with_capacity(64);
         while let Some(g) = self.worklist.pop() {
             refs.clear();
             self.children(g, &mut refs);
-            for r in std::mem::take(&mut refs) {
+            for &r in &refs {
                 self.mark(r);
             }
         }
