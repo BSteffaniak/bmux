@@ -229,6 +229,11 @@ impl Runtime {
                 Instr::LoadInt { dst, value } => {
                     r!(dst) = Val::number(f64::from(value));
                 }
+                Instr::LoadEmpty { dst } => {
+                    r!(dst) = Val::EMPTY;
+                }
+                Instr::CheckTdz { src, .. } if !r!(src).is_empty() => {}
+                Instr::CheckThis { src } if !r!(src).is_empty() => {}
                 Instr::LoadThis { dst } => {
                     let v = self.frames[fi].this.clone();
                     r!(dst) = v;
@@ -350,13 +355,22 @@ impl Runtime {
                     if let Some(g) = r!(obj).as_object() {
                         let o = self.heap.obj(g);
                         let e = code.ics[ic as usize].get();
-                        if e.kind == IcKind::Own
-                            && o.shape().map(|s| s + 1) == Some(e.shape)
-                            && let Some(Slot::Data(v)) = o.slot_at(e.slot)
-                        {
-                            let v = v.clone();
-                            r!(dst) = v;
-                            continue;
+                        if o.shape().map(|s| s + 1) == Some(e.shape) {
+                            let holder = match e.kind {
+                                IcKind::Own => Some(o),
+                                IcKind::Proto
+                                    if e.epoch == self.shapes.epoch()
+                                        && proto_key(o.proto) == e.proto =>
+                                {
+                                    Some(self.heap.obj(Gc::new(e.holder - 1)))
+                                }
+                                _ => None,
+                            };
+                            if let Some(Slot::Data(v)) = holder.and_then(|h| h.slot_at(e.slot)) {
+                                let v = v.clone();
+                                r!(dst) = v;
+                                continue;
+                            }
                         }
                     }
                     slow!();
