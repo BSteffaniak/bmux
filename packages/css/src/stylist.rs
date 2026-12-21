@@ -2,7 +2,7 @@
 //! trees, invalidates on DOM changes, and shares styles between elements with identical
 //! inputs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::cascade::{
@@ -34,6 +34,14 @@ pub trait StyledElement: Element {
     /// Presentational hints from HTML attributes (`bgcolor`, `width`, ...), if any.
     fn presentational_hints(&self) -> Option<Arc<PropertyDeclarationBlock>> {
         None
+    }
+
+    /// Whether the element or anything in its subtree may need restyling beyond what the
+    /// [`StyleMap`]'s pending invalidations say (an element this returns `false` for, with
+    /// no pending invalidation and a style, is skipped with its subtree). The default,
+    /// `true`, visits every element.
+    fn subtree_needs_restyle(&self) -> bool {
+        true
     }
 
     /// The elements that inherit from this one, styled after it: its children in the flat
@@ -208,6 +216,9 @@ impl RestyleHint {
     pub const LATER_SIBLINGS: Self = Self(4);
     /// Everything (used for `:has()` dependencies).
     pub const DOCUMENT: Self = Self(8);
+    /// The element's children (each child itself; their descendants only where what they
+    /// inherit changes).
+    pub const CHILDREN: Self = Self(16);
 
     /// The union.
     #[must_use]
@@ -235,8 +246,15 @@ struct InvalidationMap {
     classes: BTreeMap<Arc<str>, RestyleHint>,
     attributes: BTreeMap<Arc<str>, RestyleHint>,
     states: Vec<(ElementState, RestyleHint)>,
-    /// Hint for child list changes (structural pseudo-classes, sibling combinators, `:empty`).
+    /// Hint for child list changes (structural pseudo-classes, sibling combinators, `:empty`)
+    /// that stop at the parent's children.
     structural: RestyleHint,
+    /// Child list changes reach the descendants of the parent's children named here (the
+    /// ASCII-lowercase type of the compound a sibling combinator or structural pseudo-class
+    /// applies to, when the subject lies below it).
+    deep_structural: BTreeSet<Arc<str>>,
+    /// Like `deep_structural`, for any children (a compound without a type selector).
+    deep_structural_any: bool,
 }
 
 impl InvalidationMap {
@@ -253,6 +271,46 @@ impl InvalidationMap {
         }
         self.states.extend(other.states.iter().copied());
         self.structural = self.structural.union(other.structural);
+        self.deep_structural
+            .extend(other.deep_structural.iter().cloned());
+        self.deep_structural_any |= other.deep_structural_any;
+    }
+
+    /// Records a child list dependency of `compound` (whose dependency hint is `hint`): the
+    /// changed parent's children restyle, and when the subject lies below the compound (or
+    /// inside a nested selector), the descendants of children the compound may match.
+    fn add_structural(&mut self, hint: RestyleHint, compound: &[SimpleSelector], nested: bool) {
+        if !hint.intersects(RestyleHint::DESCENDANTS) && !nested {
+            self.structural = self.structural.union(RestyleHint::CHILDREN);
+            return;
+        }
+        let name = compound.iter().find_map(|simple| match simple {
+            SimpleSelector::Type { lower_name, .. } => Some(lower_name.clone()),
+            _ => None,
+        });
+        match name {
+            Some(name) if !nested => {
+                self.structural = self.structural.union(RestyleHint::CHILDREN);
+                self.deep_structural.insert(name);
+            }
+            _ => self.deep_structural_any = true,
+        }
+    }
+
+    /// The hint for a child list change of a parent whose element children have these
+    /// ASCII-lowercase local names (`None`: unknown).
+    fn children_changed(&self, children: Option<&[&str]>) -> RestyleHint {
+        let deep = self.deep_structural_any
+            || children.map_or(!self.deep_structural.is_empty(), |names| {
+                names
+                    .iter()
+                    .any(|name| self.deep_structural.contains(*name))
+            });
+        if deep {
+            self.structural.union(RestyleHint::DESCENDANTS)
+        } else {
+            self.structural
+        }
     }
 
     fn add_selector(&mut self, selector: &Selector, outer: RestyleHint) {
@@ -264,7 +322,7 @@ impl InvalidationMap {
                 outer.union(position)
             };
             for simple in &compound.simple {
-                self.add_simple(simple, hint);
+                self.add_simple(simple, hint, &compound.simple, !outer.is_empty());
             }
             if let Some(combinator) = compound.combinator {
                 let next = if combinator.is_sibling() {
@@ -278,13 +336,21 @@ impl InvalidationMap {
                     position.union(next)
                 };
                 if combinator.is_sibling() {
-                    self.structural = self.structural.union(RestyleHint::DESCENDANTS);
+                    // A child list change moves the parent's children past each other: they
+                    // restyle, and their descendants when the subject is below them.
+                    self.add_structural(position, &compound.simple, !outer.is_empty());
                 }
             }
         }
     }
 
-    fn add_simple(&mut self, simple: &SimpleSelector, hint: RestyleHint) {
+    fn add_simple(
+        &mut self,
+        simple: &SimpleSelector,
+        hint: RestyleHint,
+        compound: &[SimpleSelector],
+        nested: bool,
+    ) {
         let merge = |map: &mut BTreeMap<Arc<str>, RestyleHint>, key: Arc<str>| {
             let entry = map.entry(key).or_default();
             *entry = entry.union(hint);
@@ -308,15 +374,24 @@ impl InvalidationMap {
                     self.structural = self.structural.union(RestyleHint::DOCUMENT);
                 }
                 PseudoClass::Nth(nth) => {
-                    self.structural = self.structural.union(RestyleHint::DESCENDANTS);
+                    self.add_structural(hint, compound, nested);
                     if let Some(of) = &nth.of {
                         for selector in of.selectors() {
                             self.add_selector(selector, hint.union(RestyleHint::LATER_SIBLINGS));
                         }
                     }
                 }
-                PseudoClass::OnlyChild | PseudoClass::OnlyOfType | PseudoClass::Empty => {
-                    self.structural = self.structural.union(RestyleHint::DESCENDANTS);
+                PseudoClass::OnlyChild | PseudoClass::OnlyOfType => {
+                    self.add_structural(hint, compound, nested);
+                }
+                PseudoClass::Empty => {
+                    // The parent itself (or, for a subject below it, its descendants).
+                    let reach = if hint.intersects(RestyleHint::DESCENDANTS) || nested {
+                        RestyleHint::DESCENDANTS
+                    } else {
+                        RestyleHint::SELF
+                    };
+                    self.structural = self.structural.union(reach);
                 }
                 PseudoClass::State(state) => self.states.push((*state, hint)),
                 PseudoClass::Link | PseudoClass::AnyLink => {
@@ -961,8 +1036,17 @@ impl Stylist {
 
     /// The restyle hint for the parent of a child list change (insertion or removal).
     #[must_use]
-    pub const fn hint_for_children_changed(&self) -> RestyleHint {
-        self.data.invalidation.structural
+    pub fn hint_for_children_changed(&self) -> RestyleHint {
+        self.data.invalidation.children_changed(None)
+    }
+
+    /// The hint for the parent of a child list change whose element children (after the
+    /// change) have these ASCII-lowercase local names: narrower than
+    /// [`Stylist::hint_for_children_changed`] when sibling-dependent rules reach the
+    /// descendants of children of other types only.
+    #[must_use]
+    pub fn hint_for_children_changed_among(&self, children: &[&str]) -> RestyleHint {
+        self.data.invalidation.children_changed(Some(children))
     }
 
     fn matched_entries<E: StyledElement>(
@@ -1242,6 +1326,15 @@ impl Stylist {
             };
             let id = element.opaque_id();
             let hint = map.pending.remove(&id).unwrap_or_default();
+            if !forced
+                && hint.is_empty()
+                && map.styles.contains_key(&id)
+                && !element.subtree_needs_restyle()
+            {
+                // Nothing changed here or below.
+                stats.skipped += 1;
+                continue;
+            }
             if hint.intersects(RestyleHint::LATER_SIBLINGS) {
                 let mut sibling = element.next_sibling_element();
                 while let Some(next) = sibling {
@@ -1312,6 +1405,10 @@ impl Stylist {
                     let mut children = Vec::new();
                     element.style_children(&mut children);
                     for child in children.into_iter().rev() {
+                        if hint.intersects(RestyleHint::CHILDREN) {
+                            let entry = map.pending.entry(child.opaque_id()).or_default();
+                            *entry = entry.union(RestyleHint::SELF);
+                        }
                         stack.push(Frame::Enter(child, children_forced, Some(id)));
                     }
                     continue;
@@ -1424,6 +1521,10 @@ impl Stylist {
             let mut children = Vec::new();
             element.style_children(&mut children);
             for child in children.into_iter().rev() {
+                if hint.intersects(RestyleHint::CHILDREN) {
+                    let entry = map.pending.entry(child.opaque_id()).or_default();
+                    *entry = entry.union(RestyleHint::SELF);
+                }
                 stack.push(Frame::Enter(child, children_forced, Some(id)));
             }
         }

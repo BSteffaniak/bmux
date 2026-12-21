@@ -125,7 +125,7 @@ impl Dom {
         if connected {
             self.invalidations
                 .push(crate::style::Invalidation::Inserted(host));
-            self.mark_layout_dirty(host);
+            self.mark_children_dirty(host);
         }
         self.bump_version();
         self.bump_structure();
@@ -318,7 +318,7 @@ impl Dom {
                 }
             }
             if self.is_connected(slot) {
-                self.mark_layout_dirty(slot);
+                self.mark_children_dirty(slot);
                 self.invalidations
                     .push(crate::style::Invalidation::Inserted(slot));
             }

@@ -580,3 +580,46 @@ fn table_header_cells_centre_unless_the_row_aligns() {
     let div = map.primary(tree.by_id("author").index as u64).unwrap();
     assert_eq!(*div.text_align(), TextAlign::Center);
 }
+
+#[test]
+fn child_list_changes_reach_children_or_named_subtrees() {
+    let none = stylist("p { color: red }");
+    assert_eq!(none.hint_for_children_changed(), RestyleHint::NONE);
+    // Structural pseudo-classes and sibling combinators on the subject: the children.
+    for css in [
+        "li:first-child { color: red }",
+        "p + p { color: red }",
+        "a:only-child { color: red }",
+    ] {
+        assert_eq!(
+            stylist(css).hint_for_children_changed(),
+            RestyleHint::CHILDREN,
+            "{css}"
+        );
+    }
+    assert_eq!(
+        stylist("div:empty { color: red }").hint_for_children_changed(),
+        RestyleHint::SELF
+    );
+    // A subject below the sibling compound: the descendants of children of that type.
+    let table = stylist("tr + tr > td { color: red }");
+    let deep = RestyleHint::CHILDREN.union(RestyleHint::DESCENDANTS);
+    assert_eq!(table.hint_for_children_changed(), deep);
+    assert_eq!(
+        table.hint_for_children_changed_among(&["p", "div"]),
+        RestyleHint::CHILDREN
+    );
+    assert_eq!(table.hint_for_children_changed_among(&["p", "tr"]), deep);
+    // Without a type, or nested in `:is()`: any children's descendants.
+    for css in [
+        ".a + .b span { color: red }",
+        ":is(li:first-child) a { color: red }",
+    ] {
+        let s = stylist(css);
+        assert!(
+            s.hint_for_children_changed_among(&["p"])
+                .intersects(RestyleHint::DESCENDANTS),
+            "{css}"
+        );
+    }
+}

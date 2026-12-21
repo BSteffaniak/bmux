@@ -65,6 +65,12 @@ pub trait InvalidationHints {
     fn hint_for_state(&self, changed: ElementState) -> RestyleHint;
     /// The hint for the parent of a child list change.
     fn hint_for_children_changed(&self) -> RestyleHint;
+    /// The hint for the parent of a child list change whose element children (after the
+    /// change) have these ASCII-lowercase local names. The default ignores them.
+    fn hint_for_children_changed_among(&self, children: &[&str]) -> RestyleHint {
+        let _ = children;
+        self.hint_for_children_changed()
+    }
 }
 
 impl InvalidationHints for Stylist {
@@ -86,6 +92,10 @@ impl InvalidationHints for Stylist {
 
     fn hint_for_children_changed(&self) -> RestyleHint {
         Self::hint_for_children_changed(self)
+    }
+
+    fn hint_for_children_changed_among(&self, children: &[&str]) -> RestyleHint {
+        Self::hint_for_children_changed_among(self, children)
     }
 }
 
@@ -254,6 +264,10 @@ impl Element for ElementRef<'_> {
 impl StyledElement for ElementRef<'_> {
     fn opaque_id(&self) -> u64 {
         self.id.to_bits()
+    }
+
+    fn subtree_needs_restyle(&self) -> bool {
+        self.dom.subtree_needs_restyle(self.id)
     }
 
     fn style_attribute(&self) -> Option<Arc<PropertyDeclarationBlock>> {
@@ -460,6 +474,14 @@ impl Dom {
         }
     }
 
+    /// Mark a node whose (flat tree) children changed as needing layout.
+    pub(crate) fn mark_children_dirty(&mut self, node: NodeId) {
+        self.node_mut(node)
+            .flags
+            .set(NodeFlags::CHILDREN_DIRTY, true);
+        self.mark_layout_dirty(node);
+    }
+
     /// Mark an element whose attributes changed as needing layout.
     pub(crate) fn mark_attributes_dirty(&mut self, element: NodeId) {
         self.node_mut(element)
@@ -468,6 +490,8 @@ impl Dom {
         self.mark_layout_dirty(element);
     }
 
+    /// Mark `node` (and with `subtree` its descendants) for restyling. Layout learns of
+    /// style changes from the restyle itself, so this leaves the layout bits alone.
     pub(crate) fn mark_style_dirty(&mut self, node: NodeId, subtree: bool) {
         let flags = &mut self.node_mut(node).flags;
         flags.set(NodeFlags::STYLE_DIRTY, true);
@@ -483,7 +507,21 @@ impl Dom {
             flags.set(NodeFlags::DESCENDANT_STYLE_DIRTY, true);
             current = self.shadow_including_parent(n);
         }
-        self.mark_layout_dirty(node);
+    }
+
+    /// Whether `node` or a shadow-including descendant is marked for restyling (its own
+    /// dirty bits; a slot always counts, as its assigned nodes are marked through their
+    /// host).
+    #[must_use]
+    pub fn subtree_needs_restyle(&self, node: NodeId) -> bool {
+        let flags = self.node(node).flags;
+        flags.0
+            & (NodeFlags::STYLE_DIRTY.0
+                | NodeFlags::SUBTREE_STYLE_DIRTY.0
+                | NodeFlags::DESCENDANT_STYLE_DIRTY.0
+                | NodeFlags::LATER_SIBLINGS_DIRTY.0)
+            != 0
+            || self.is_slot(node)
     }
 
     /// A node's dirty flags.
@@ -564,7 +602,8 @@ impl Dom {
             root,
             NodeFlags::LAYOUT_DIRTY.0
                 | NodeFlags::DESCENDANT_LAYOUT_DIRTY.0
-                | NodeFlags::ATTRIBUTES_DIRTY.0,
+                | NodeFlags::ATTRIBUTES_DIRTY.0
+                | NodeFlags::CHILDREN_DIRTY.0,
             NodeFlags::DESCENDANT_LAYOUT_DIRTY.0,
         );
     }
@@ -609,7 +648,6 @@ impl Dom {
         let pending = std::mem::take(&mut self.invalidations);
         let mut out: Vec<(NodeId, RestyleHint)> = Vec::new();
         let mut result = Vec::new();
-        let children_hint = hints.hint_for_children_changed();
         for invalidation in pending {
             match invalidation {
                 Invalidation::Inserted(node) => {
@@ -629,7 +667,20 @@ impl Dom {
                         self.node_mut(node)
                             .flags
                             .set(NodeFlags::CHILDREN_CHANGED_PENDING, false);
-                        out.push((node, children_hint));
+                        let names: Vec<std::borrow::Cow<'_, str>> = self
+                            .children(node)
+                            .filter_map(|child| self.local_name(child))
+                            .map(|name| {
+                                if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                                    std::borrow::Cow::Owned(name.to_ascii_lowercase())
+                                } else {
+                                    std::borrow::Cow::Borrowed(name)
+                                }
+                            })
+                            .collect();
+                        let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+                        let hint = hints.hint_for_children_changed_among(&names);
+                        out.push((node, hint));
                     }
                 }
                 Invalidation::Attribute(node, local) => {
@@ -671,12 +722,16 @@ impl Dom {
             }
             return;
         }
+        let descendants = hint.intersects(RestyleHint::DESCENDANTS);
         if self.node(node).is_element() {
-            self.mark_style_dirty(node, hint.intersects(RestyleHint::DESCENDANTS));
-        } else if hint.intersects(RestyleHint::DESCENDANTS) {
+            self.mark_style_dirty(node, descendants);
+        }
+        if descendants && !self.node(node).is_element()
+            || hint.intersects(RestyleHint::CHILDREN) && !descendants
+        {
             let mut child = self.first_element_child(node);
             while let Some(c) = child {
-                self.mark_style_dirty(c, true);
+                self.mark_style_dirty(c, descendants);
                 child = self.next_element_sibling(c);
             }
         }
@@ -767,6 +822,61 @@ mod tests {
         assert!(!dom.element_state(custom).contains(ElementState::DEFINED));
         dom.set_defined(custom, true);
         assert!(dom.element_state(custom).contains(ElementState::DEFINED));
+    }
+
+    /// A child list change under `:first-child` rules restyles the parent's children, not
+    /// their subtrees, and a restyle skips subtrees nothing marked.
+    #[test]
+    fn child_list_changes_restyle_children_only() {
+        let (mut dom, html, div) = styled();
+        let doc = dom.document();
+        let sheet = Stylesheet::parse(
+            "p:first-child { color: red } p { color: blue }",
+            Origin::Author,
+            &mut ParseOptions::default(),
+        );
+        let mut stylist = Stylist::without_user_agent_sheet(Device::default());
+        stylist.add_stylesheet(Arc::new(sheet));
+        assert_eq!(stylist.hint_for_children_changed(), RestyleHint::CHILDREN);
+        let mut paragraphs = Vec::new();
+        for _ in 0..3 {
+            let p = dom.create_element(doc, "p").unwrap();
+            for _ in 0..5 {
+                let span = dom.create_element(doc, "span").unwrap();
+                dom.append_child(p, span).unwrap();
+            }
+            dom.append_child(div, p).unwrap();
+            paragraphs.push(p);
+        }
+        let other = dom.create_element(doc, "section").unwrap();
+        for _ in 0..20 {
+            let span = dom.create_element(doc, "span").unwrap();
+            dom.append_child(other, span).unwrap();
+        }
+        dom.append_child(html, other).unwrap();
+        let mut map = StyleMap::new();
+        let root = dom.element_ref(html).unwrap();
+        let full = stylist.restyle(&root, &mut map, &NoContainers);
+        let _ = dom.flush_invalidations(&stylist);
+        dom.clear_style_dirty(doc);
+        let red = |map: &StyleMap, p: NodeId| map.primary(p.to_bits()).unwrap().inherited.color;
+        let first_color = red(&map, paragraphs[0]);
+        assert_ne!(first_color, red(&map, paragraphs[1]));
+
+        // Insert a new first paragraph: the old first one loses `:first-child`.
+        let p = dom.create_element(doc, "p").unwrap();
+        dom.insert_before(div, p, Some(paragraphs[0])).unwrap();
+        dom.flush_invalidations_into(&stylist, &mut map);
+        let root = dom.element_ref(html).unwrap();
+        let stats = stylist.restyle(&root, &mut map, &NoContainers);
+        assert_eq!(red(&map, p), first_color);
+        assert_ne!(red(&map, paragraphs[0]), first_color);
+        // The paragraphs restyle and the old first one's spans inherit a new colour; the
+        // section's subtree is skipped.
+        assert!(
+            stats.cascaded + stats.shared < full.cascaded + full.shared - 20,
+            "{stats:?} of {full:?}"
+        );
     }
 
     #[test]

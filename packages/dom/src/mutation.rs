@@ -623,7 +623,7 @@ impl Dom {
             }
             self.note_inserted(node, parent);
         }
-        self.mark_layout_dirty(parent);
+        self.mark_children_dirty(parent);
     }
 
     /// Set the connected flag and run the post-connection steps: a connected script the
@@ -701,7 +701,7 @@ impl Dom {
             self.queue_tree_mutation_record(parent, Vec::new(), vec![node], old_previous, old_next);
         }
         self.children_changed_steps(parent);
-        self.mark_layout_dirty(parent);
+        self.mark_children_dirty(parent);
         if was_connected {
             self.note_children_changed(parent);
         }

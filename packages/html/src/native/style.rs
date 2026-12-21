@@ -148,10 +148,17 @@ fn element_invalidations(dom: &Arena, id: u64, hint: RestyleHint) -> Vec<(u64, R
             Vec::new()
         };
     }
-    if !hint.intersects(RestyleHint::DESCENDANTS.union(RestyleHint::DOCUMENT)) {
+    if !hint.intersects(
+        RestyleHint::DESCENDANTS
+            .union(RestyleHint::DOCUMENT)
+            .union(RestyleHint::CHILDREN),
+    ) {
         return Vec::new();
     }
-    let children = hint.union(RestyleHint::SELF);
+    // Each element child restyles (with its subtree for `DESCENDANTS`).
+    let children = RestyleHint(
+        (hint.0 & (RestyleHint::DESCENDANTS.0 | RestyleHint::DOCUMENT.0)) | RestyleHint::SELF.0,
+    );
     dom.children(node)
         .filter(|&child| dom.node(child).is_element())
         .map(|child| (child.to_bits(), children))
@@ -1532,6 +1539,10 @@ impl Element for Hinted<'_> {
 impl StyledElement for Hinted<'_> {
     fn opaque_id(&self) -> u64 {
         self.el.opaque_id()
+    }
+
+    fn subtree_needs_restyle(&self) -> bool {
+        self.dom.subtree_needs_restyle(self.id)
     }
 
     fn style_children(&self, out: &mut Vec<Self>) {

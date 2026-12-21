@@ -404,6 +404,10 @@ impl NodeFlags {
     /// An attribute of this (connected) element changed since the last layout (set with
     /// `LAYOUT_DIRTY`, so layout can tell attribute changes from child changes).
     pub const ATTRIBUTES_DIRTY: Self = Self(1 << 8);
+    /// The node's (flat tree) children changed since the last layout: nodes were inserted or
+    /// removed, a shadow root attached or a slot's assignment changed (set with
+    /// `LAYOUT_DIRTY`, so layout can tell child list changes from style changes).
+    pub const CHILDREN_DIRTY: Self = Self(1 << 9);
 
     /// Whether every bit of `other` is set.
     #[must_use]
