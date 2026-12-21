@@ -1,6 +1,14 @@
 //! The `switchy-http` transport against a scripted HTTP/1.1 server on a real loopback
 //! socket: fetch's own redirect handling and cookie jar run over `switchy_http`.
-#![cfg(feature = "switchy-http")]
+//!
+//! ```sh
+//! cargo test -p bmux_web_fetch --features switchy-http --test switchy_loopback
+//! ```
+//!
+//! `switchy-http-simulator` selects the switchy simulator as the async backend for the
+//! whole build, where a real socket cannot run (its sockets need the native runtime), so
+//! with it (as with `--all-features`) this test is compiled out.
+#![cfg(all(feature = "switchy-http", not(feature = "switchy-http-simulator")))]
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

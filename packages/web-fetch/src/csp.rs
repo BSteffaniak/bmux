@@ -407,6 +407,77 @@ impl CspList {
         decision
     }
 
+    /// Whether the policies require Trusted Types for script sinks
+    /// (`require-trusted-types-for 'script'`), enforced and report-only.
+    #[must_use]
+    pub fn trusted_types_requirement(&self) -> TrustedTypesRequirement {
+        let mut requirement = TrustedTypesRequirement::default();
+        for policy in &self.policies {
+            if policy
+                .directive("require-trusted-types-for")
+                .is_some_and(|d| has_keyword(&d.value, "'script'"))
+            {
+                match policy.disposition {
+                    Disposition::Enforce => requirement.enforce = true,
+                    Disposition::Report => requirement.report = true,
+                }
+            }
+        }
+        requirement
+    }
+
+    /// "Should Trusted Type policy creation be blocked by Content Security Policy?": a
+    /// policy named `name`, after the policies `created` (`trusted-types`: the allowed
+    /// names, `*`, `'allow-duplicates'`, `'none'`).
+    #[must_use]
+    pub fn check_trusted_types_policy(&self, name: &str, created: &[String]) -> CspDecision {
+        let mut decision = CspDecision::default();
+        for policy in &self.policies {
+            let Some(directive) = policy.directive("trusted-types") else {
+                continue;
+            };
+            let names = &directive.value;
+            let duplicate =
+                created.iter().any(|c| c == name) && !has_keyword(names, "'allow-duplicates'");
+            let listed = names.iter().any(|n| n == name || n == "*");
+            if duplicate || !listed {
+                decision.record(policy, directive, "trusted-types", "trusted-types-policy");
+                if let Some(last) = decision.violations.last_mut() {
+                    last.sample = name.chars().take(40).collect();
+                }
+            }
+        }
+        decision
+    }
+
+    /// "Should sink type mismatch violation be blocked by Content Security Policy?": a
+    /// plain string reached the Trusted Types sink `sink` (`Element innerHTML`, `eval`,
+    /// ...) while `require-trusted-types-for 'script'` applies. The sample is the sink
+    /// and the start of `source`.
+    #[must_use]
+    pub fn check_trusted_types_sink(&self, sink: &str, source: &str) -> CspDecision {
+        let mut decision = CspDecision::default();
+        for policy in &self.policies {
+            let Some(directive) = policy.directive("require-trusted-types-for") else {
+                continue;
+            };
+            if !has_keyword(&directive.value, "'script'") {
+                continue;
+            }
+            decision.record(
+                policy,
+                directive,
+                "require-trusted-types-for",
+                "trusted-types-sink",
+            );
+            if let Some(last) = decision.violations.last_mut() {
+                let trimmed: String = source.chars().take(40).collect();
+                last.sample = format!("{sink}|{trimmed}");
+            }
+        }
+        decision
+    }
+
     /// The sandboxing flags the enforced policies' `sandbox` directives set (HTML "parse a
     /// sandboxing directive"; CSP 3 "sandbox" initialization). Report-only policies and
     /// `<meta>` policies never sandbox.
@@ -432,6 +503,23 @@ impl CspList {
             }
         }
         decision
+    }
+}
+
+/// Whether Trusted Types are required for script sinks, by disposition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TrustedTypesRequirement {
+    /// An enforced policy requires them: a plain string at a sink is refused.
+    pub enforce: bool,
+    /// A report-only policy requires them: a plain string at a sink is reported.
+    pub report: bool,
+}
+
+impl TrustedTypesRequirement {
+    /// Whether either policy requires them (sinks run the default policy then).
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.enforce || self.report
     }
 }
 
@@ -1141,6 +1229,65 @@ mod tests {
         // Two policies: the union of their restrictions.
         let both = header_list("sandbox allow-scripts, sandbox allow-forms", "").sandbox_flags();
         assert!(both.contains(SandboxFlags::SCRIPTS) && both.contains(SandboxFlags::FORMS));
+    }
+
+    #[test]
+    fn trusted_types_requirements_policies_and_sinks() {
+        let csp = header_list(
+            "require-trusted-types-for 'script'; trusted-types one two",
+            "require-trusted-types-for 'script'",
+        );
+        let requirement = csp.trusted_types_requirement();
+        assert!(requirement.enforce && requirement.report);
+        assert!(
+            !header_list("script-src 'self'", "")
+                .trusted_types_requirement()
+                .any()
+        );
+
+        assert!(!csp.check_trusted_types_policy("one", &[]).blocked);
+        let refused = csp.check_trusted_types_policy("three", &[]);
+        assert!(refused.blocked);
+        assert_eq!(refused.violations[0].effective_directive, "trusted-types");
+        assert_eq!(refused.violations[0].blocked_url, "trusted-types-policy");
+        assert_eq!(refused.violations[0].sample, "three");
+        // Duplicates need 'allow-duplicates'; '*' allows any name.
+        assert!(
+            csp.check_trusted_types_policy("one", &["one".to_string()])
+                .blocked
+        );
+        let lax = header_list("trusted-types * 'allow-duplicates'", "");
+        assert!(
+            !lax.check_trusted_types_policy("x", &["x".to_string()])
+                .blocked
+        );
+        assert!(
+            header_list("trusted-types 'none'", "")
+                .check_trusted_types_policy("x", &[])
+                .blocked
+        );
+        // No trusted-types directive: any policy.
+        assert!(
+            !header_list("script-src *", "")
+                .check_trusted_types_policy("x", &[])
+                .blocked
+        );
+
+        let sink =
+            csp.check_trusted_types_sink("Element innerHTML", "<img src=x onerror=alert(1)>");
+        assert!(sink.blocked);
+        assert_eq!(sink.violations.len(), 2);
+        assert_eq!(
+            sink.violations[0].effective_directive,
+            "require-trusted-types-for"
+        );
+        assert_eq!(sink.violations[0].blocked_url, "trusted-types-sink");
+        assert_eq!(
+            sink.violations[0].sample,
+            "Element innerHTML|<img src=x onerror=alert(1)>"
+        );
+        let report_only = header_list("", "require-trusted-types-for 'script'");
+        assert!(!report_only.check_trusted_types_sink("eval", "1").blocked);
     }
 
     #[test]
