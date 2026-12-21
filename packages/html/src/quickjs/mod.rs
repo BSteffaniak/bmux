@@ -1095,8 +1095,15 @@ impl QuickJs {
                     }
                 } else {
                     let text = page.text_content(node);
-                    if !self.host.allows_inline_script(node, &text) {
-                        // The document script pass reports the refusal.
+                    let nonce = page.attribute(node, "nonce").unwrap_or_default();
+                    // A refused script is left to the document script pass, which reports
+                    // the refusal; one that runs here reports here (report-only violations).
+                    if !self.host.assets.permits_inline(
+                        bmux_web_fetch::csp::InlineType::Script,
+                        &nonce,
+                        &text,
+                    ) || !self.host.allows_inline_script(node, &text)
+                    {
                         continue;
                     }
                     (text, format!("{}#inline-{}", self.platform.url(), node.0))

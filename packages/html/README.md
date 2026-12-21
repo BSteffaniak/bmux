@@ -81,6 +81,16 @@ Every subresource and script request goes through `bmux_web_fetch` (`assets.rs`)
   event handler attributes (`script-src-attr`, hashes with `'unsafe-hashes'`),
   `eval` / the function constructors / string timers (`'unsafe-eval'`; refused
   ones throw `EvalError`) and form submission (`form-action`).
+* CSP violations (enforced and report-only, from fetches and from those checks) fire
+  `securitypolicyviolation` (`SecurityPolicyViolationEvent`, at the document) and are
+  reported to the policy's `report-to` endpoint (from the response's
+  `Reporting-Endpoints`) or `report-uri` URLs through the document's fetch, at most 100
+  per document and each distinct report once per endpoint. Hosts still see every
+  violation through `FetchHost::report_violation`. A response's CSP `sandbox` without
+  `allow-scripts` stops scripts, and without `allow-forms` form submission. Known gaps:
+  report-only `'unsafe-eval'` violations are not reported (`eval` is only guarded once a
+  policy blocks it), violations carry no element (the document is the event target) and no
+  source location, and `statusCode` is 0 (the host's `DocumentResponse` has no status).
 
 ## The native backend
 

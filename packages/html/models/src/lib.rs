@@ -451,6 +451,37 @@ pub enum EventDetail {
         /// The element losing or gaining focus in exchange.
         related: Option<NodeId>,
     },
+    /// A `securitypolicyviolation` event (CSP 3): a `SecurityPolicyViolationEvent`.
+    SecurityPolicyViolation(Box<ViolationDetail>),
+}
+
+/// The fields of a `SecurityPolicyViolationEvent` (CSP 3 section 5.1), as its report carries
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ViolationDetail {
+    /// `documentURI`.
+    pub document_uri: String,
+    /// `referrer`.
+    pub referrer: String,
+    /// `blockedURI`.
+    pub blocked_uri: String,
+    /// `effectiveDirective` (also `violatedDirective`).
+    pub effective_directive: String,
+    /// `originalPolicy`.
+    pub original_policy: String,
+    /// `sourceFile`.
+    pub source_file: String,
+    /// `sample`.
+    pub sample: String,
+    /// `disposition`: `enforce` or `report`.
+    pub disposition: String,
+    /// `statusCode`.
+    pub status_code: u16,
+    /// `lineNumber`.
+    pub line_number: u32,
+    /// `columnNumber`.
+    pub column_number: u32,
 }
 
 /// A DOM event the document dispatches to scripts.

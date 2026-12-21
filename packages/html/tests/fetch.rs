@@ -388,3 +388,193 @@ fn crossorigin_attributes_fetch_scripts_in_cors_mode() {
         assert_eq!(origin("c.js").as_deref(), Some(&b"https://page.test"[..]));
     }
 }
+
+fn run_response(
+    engine: &HtmlEngine,
+    source: &str,
+    headers: &[(&str, &str)],
+) -> bmux_html::Document {
+    let response = bmux_html::DocumentResponse {
+        headers: headers
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+            .collect(),
+    };
+    let document = engine
+        .load_response(
+            source,
+            Some("https://page.test/doc#frag"),
+            PagePolicy {
+                script: ScriptPolicy::On,
+                network: NetworkPolicy::Allow {
+                    hosts: std::collections::BTreeSet::new(),
+                },
+                ..PagePolicy::default()
+            },
+            &response,
+        )
+        .unwrap();
+    let _ = document.layout(Viewport::new(40, 10));
+    for frame in 1..=10 {
+        document.tick(Duration::from_millis(frame * 16)).unwrap();
+    }
+    document
+}
+
+const VIOLATION_LISTENER: &str = r#"<script nonce="n">
+window.events = [];
+document.addEventListener("securitypolicyviolation", (e) => {
+  events.push([e.type, e.constructor.name, e.isTrusted, e.bubbles, e.composed, e.target === document,
+    e.documentURI, e.blockedURI, e.violatedDirective, e.effectiveDirective, e.originalPolicy,
+    e.disposition, e.sample, e.statusCode].map(String).join("|"));
+});
+</script>"#;
+
+#[test]
+fn csp_violations_fire_events_and_send_csp_reports() {
+    for engine in engines() {
+        let seen: Arc<Mutex<Vec<HttpRequest>>> = Arc::default();
+        let engine = engine.with_network(NetworkHooks {
+            transport: Some(Arc::new(Api(Arc::clone(&seen)))),
+            ..NetworkHooks::default()
+        });
+        let policy = "script-src 'nonce-n' 'report-sample'; report-uri https://api.test/csp";
+        let document = run_response(
+            &engine,
+            &format!("<body>{VIOLATION_LISTENER}<script>window.blocked = true;</script></body>"),
+            &[("Content-Security-Policy", policy)],
+        );
+        assert_eq!(
+            document.evaluate("events.join('\\n')").unwrap(),
+            format!(
+                "securitypolicyviolation|SecurityPolicyViolationEvent|true|true|true|true|\
+                 https://page.test/doc|inline|script-src-elem|script-src-elem|{policy}|enforce|\
+                 window.blocked = true;|0"
+            ),
+            "{engine:?} {:?}",
+            document.take_console()
+        );
+        assert_eq!(
+            document.evaluate("String(window.blocked)").unwrap(),
+            "undefined"
+        );
+        let requests = seen.lock().unwrap();
+        let reports: Vec<_> = requests
+            .iter()
+            .filter(|r| r.url.as_str() == "https://api.test/csp")
+            .collect();
+        assert_eq!(reports.len(), 1, "{requests:?}");
+        assert_eq!(reports[0].method, "POST");
+        assert_eq!(
+            reports[0].headers.get("content-type").as_deref(),
+            Some(&b"application/csp-report"[..])
+        );
+        let body = String::from_utf8_lossy(reports[0].body.as_deref().unwrap()).into_owned();
+        for field in [
+            r#"{"csp-report":{"document-uri":"https://page.test/doc""#,
+            r#""blocked-uri":"inline""#,
+            r#""script-sample":"window.blocked = true;""#,
+        ] {
+            assert!(body.contains(field), "{body}");
+        }
+    }
+}
+
+#[test]
+fn report_to_sends_reports_json_to_the_declared_endpoint() {
+    for engine in engines() {
+        let seen: Arc<Mutex<Vec<HttpRequest>>> = Arc::default();
+        let engine = engine.with_network(NetworkHooks {
+            transport: Some(Arc::new(Api(Arc::clone(&seen)))),
+            ..NetworkHooks::default()
+        });
+        let document = run_response(
+            &engine,
+            &format!(
+                "<body>{VIOLATION_LISTENER}<script>window.ran = 1;</script>\
+                 <script>window.ran += 1;</script></body>"
+            ),
+            &[
+                (
+                    "Content-Security-Policy-Report-Only",
+                    "script-src 'nonce-n'; report-uri https://api.test/old; report-to main",
+                ),
+                ("Reporting-Endpoints", "main=\"https://api.test/reports\""),
+            ],
+        );
+        // Report-only: both scripts run, and both are reported.
+        assert_eq!(document.evaluate("String(window.ran)").unwrap(), "2");
+        let events = document.evaluate("events.join('\\n')").unwrap();
+        assert_eq!(events.lines().count(), 2, "{events}");
+        assert!(
+            events
+                .lines()
+                .all(|e| e.contains("|inline|") && e.contains("|report|")),
+            "{events}"
+        );
+        let requests = seen.lock().unwrap();
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.url.as_str() != "https://api.test/old")
+        );
+        let reports: Vec<_> = requests
+            .iter()
+            .filter(|r| r.url.as_str() == "https://api.test/reports")
+            .collect();
+        // Identical reports (no sample tells the two apart) go to an endpoint once.
+        assert_eq!(reports.len(), 1, "{requests:?}");
+        assert_eq!(
+            reports[0].headers.get("content-type").as_deref(),
+            Some(&b"application/reports+json"[..])
+        );
+        let body = String::from_utf8_lossy(reports[0].body.as_deref().unwrap()).into_owned();
+        assert!(body.starts_with(r#"[{"type":"csp-violation""#), "{body}");
+        assert!(body.contains(r#""disposition":"report""#), "{body}");
+    }
+}
+
+#[test]
+fn csp_sandbox_without_allow_scripts_stops_scripts() {
+    for engine in engines() {
+        let page = "<body><script>document.body.setAttribute('data-ran', '1');</script></body>";
+        let sandboxed = run_response(&engine, page, &[("Content-Security-Policy", "sandbox")]);
+        assert!(sandboxed.evaluate("1").is_err(), "scripts do not run");
+        let allowed = run_response(
+            &engine,
+            page,
+            &[("Content-Security-Policy", "sandbox allow-scripts")],
+        );
+        assert_eq!(
+            allowed
+                .evaluate("document.body.getAttribute('data-ran')")
+                .unwrap(),
+            "1"
+        );
+    }
+}
+
+#[test]
+fn security_policy_violation_events_construct_from_scripts() {
+    for engine in engines() {
+        let document = run(&engine, "<body></body>");
+        assert_eq!(
+            document
+                .evaluate(
+                    r#"(() => {
+  const e = new SecurityPolicyViolationEvent("securitypolicyviolation", {
+    documentURI: "https://a.test/", violatedDirective: "img-src", effectiveDirective: "img-src",
+    originalPolicy: "img-src 'none'", disposition: "report", statusCode: 200, lineNumber: 3 });
+  let missing;
+  try { new SecurityPolicyViolationEvent("x", { documentURI: "" }); } catch (err) { missing = err.name; }
+  const handler = typeof document.body.onsecuritypolicyviolation;
+  const same = window.SecurityPolicyViolationEvent === e.constructor;
+  return [same && e instanceof Event, e.isTrusted, e.disposition, e.statusCode, e.lineNumber,
+    e.columnNumber, e.blockedURI, e.sample, missing, handler].join(" ");
+})()"#
+                )
+                .unwrap(),
+            "true false report 200 3 0   TypeError object"
+        );
+    }
+}

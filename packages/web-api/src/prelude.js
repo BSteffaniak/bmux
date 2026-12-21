@@ -383,6 +383,23 @@
       this.error = init.error;
     }
   }
+  // SecurityPolicyViolationEvent (CSP 3). Compiled from this text on first use (with the
+  // engine's own eval, which CSP never guards), so a document that never sees a violation
+  // pays neither to compile nor to create it.
+  const SPVE_SOURCE = `(class SecurityPolicyViolationEvent extends Event {
+    constructor(type, init) {
+      for (const m of ["documentURI", "violatedDirective", "effectiveDirective", "originalPolicy", "disposition", "statusCode"]) {
+        if (!init || init[m] === undefined) throw new TypeError("Failed to construct 'SecurityPolicyViolationEvent': required member " + m + " is undefined.");
+      }
+      if (init.disposition !== "enforce" && init.disposition !== "report") throw new TypeError("Failed to construct 'SecurityPolicyViolationEvent': invalid disposition.");
+      super(type, init);
+      for (const m of ["documentURI", "referrer", "blockedURI", "violatedDirective", "effectiveDirective", "originalPolicy", "sourceFile", "sample"]) this[m] = init[m] === undefined ? "" : String(init[m]);
+      this.disposition = init.disposition;
+      for (const m of ["statusCode", "lineNumber", "columnNumber"]) this[m] = init[m] >>> 0;
+    }
+  })`;
+  let SecurityPolicyViolationEvent;
+  const securityPolicyViolationEvent = () => SecurityPolicyViolationEvent || (SecurityPolicyViolationEvent = nativeEval(SPVE_SOURCE));
   class PromiseRejectionEvent extends Event {
     constructor(type, init) {
       if (!init || !("promise" in init)) throw new TypeError("Failed to construct 'PromiseRejectionEvent': required member promise is undefined.");
@@ -1112,8 +1129,8 @@
     "focus", "focusin", "focusout", "input", "invalid", "keydown", "keypress", "keyup", "load",
     "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup",
     "paste", "pointercancel", "pointerdown", "pointerenter", "pointerleave", "pointermove",
-    "pointerout", "pointerover", "pointerup", "reset", "resize", "scroll", "select", "submit",
-    "toggle", "transitionend", "wheel",
+    "pointerout", "pointerover", "pointerup", "reset", "resize", "scroll", "securitypolicyviolation",
+    "select", "submit", "toggle", "transitionend", "wheel",
   ];
   for (const type of HANDLER_EVENTS) {
     Object.defineProperty(Node.prototype, "on" + type, {
@@ -4527,6 +4544,8 @@
     PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, PerformancePaintTiming,
     PerformanceTiming, PerformanceNavigation, PerformanceObserver, PerformanceObserverEntryList,
   });
+  const settle = (value) => Object.defineProperty(G, "SecurityPolicyViolationEvent", { value, writable: true, configurable: true });
+  Object.defineProperty(G, "SecurityPolicyViolationEvent", { configurable: true, get() { const C = securityPolicyViolationEvent(); settle(C); return C; }, set: settle });
 
   G.document = wrap(H.document());
   Object.defineProperty(G, "event", { value: undefined, writable: true });
@@ -4595,6 +4614,8 @@
       ev = new InputEvent(type, { bubbles, cancelable, data: d.data, inputType: d.inputType });
     } else if (d.kind === "focus") {
       ev = new FocusEvent(type, { bubbles, cancelable, relatedTarget: wrap(d.related) });
+    } else if (d.kind === "csp") {
+      ev = new (securityPolicyViolationEvent())(type, Object.assign({ bubbles, cancelable, violatedDirective: d.effectiveDirective }, d));
     } else if (type === "submit") {
       ev = new SubmitEvent(type, { bubbles, cancelable, submitter: wrap(d.submitter) });
     } else {
@@ -4603,7 +4624,7 @@
     // User-agent UI events cross shadow boundaries (UI Events: mouse, wheel, keyboard,
     // input, focus events are composed); form, load and lifecycle events do not.
     ev.composed = d.kind === "mouse" || d.kind === "wheel" || d.kind === "key" || d.kind === "input"
-      || d.kind === "focus" || type === "click" || type === "input" || type === "beforeinput";
+      || d.kind === "focus" || d.kind === "csp" || type === "click" || type === "input" || type === "beforeinput";
     ev.isTrusted = true;
     return ev;
   }

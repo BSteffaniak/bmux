@@ -11,10 +11,14 @@
 //!   ([`NetworkHooks::transport`]) or, without one, to the [`AssetResolver`] as before.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use bmux_web_fetch::csp::{CspDecision, CspList, InlineType};
+use bmux_web_fetch::csp::{CspDecision, CspList, InlineType, SandboxFlags, Violation};
+use bmux_web_fetch::csp_report::{
+    ReportContext, ReportDelivery, ReportingEndpoints, ViolationEvent, report_requests,
+};
 use bmux_web_fetch::headers::HeaderList;
 use bmux_web_fetch::page::{PageFetcher, ScriptRequest};
 use bmux_web_fetch::{
@@ -23,7 +27,7 @@ use bmux_web_fetch::{
     ResourcePolicy, Response, StaticHost, Url,
 };
 
-use crate::models::{ErrorKind, HtmlError, PagePolicy};
+use crate::models::{ErrorKind, HtmlError, PagePolicy, ViolationDetail};
 
 /// The base URL used when the host does not supply one.
 pub const DEFAULT_BASE: &str = "bmux-page://page/";
@@ -175,6 +179,80 @@ struct PageHost {
     resolver: Arc<dyn AssetResolver>,
     inner: Option<Arc<dyn FetchHost>>,
     blobs: BlobStore,
+    violations: Arc<Violations>,
+}
+
+/// The most CSP violations a document reports (events and reports); browsers rate-limit
+/// reports similarly.
+const MAX_VIOLATIONS: usize = 100;
+
+/// CSP violations not yet delivered: `securitypolicyviolation` events for the document to
+/// fire, and reports for it to send (both bounded; repeats of a report are dropped).
+#[derive(Default)]
+struct ViolationQueue {
+    /// Where violations happen (the document URL, the user agent, report endpoints).
+    context: Option<(ReportContext, ReportingEndpoints)>,
+    events: Vec<ViolationDetail>,
+    reports: Vec<ReportDelivery>,
+    sent: BTreeSet<(String, String)>,
+    recorded: usize,
+}
+
+/// The queue, and whether it holds anything (read without locking after every dispatch
+/// and tick).
+#[derive(Default)]
+struct Violations {
+    queue: Mutex<ViolationQueue>,
+    pending: AtomicBool,
+}
+
+impl Violations {
+    fn record(&self, violation: &Violation) {
+        self.queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(violation);
+        self.pending.store(true, Ordering::Release);
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, ViolationQueue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl ViolationQueue {
+    fn record(&mut self, violation: &Violation) {
+        if self.recorded >= MAX_VIOLATIONS {
+            return;
+        }
+        self.recorded += 1;
+        let Some((context, endpoints)) = &self.context else {
+            return;
+        };
+        let event = ViolationEvent::new(violation, context);
+        for delivery in report_requests(violation, context, endpoints) {
+            // The same report to the same endpoint once per document.
+            if self
+                .sent
+                .insert((delivery.url.as_str().to_string(), delivery.body.clone()))
+            {
+                self.reports.push(delivery);
+            }
+        }
+        self.events.push(ViolationDetail {
+            document_uri: event.document_uri,
+            referrer: event.referrer,
+            blocked_uri: event.blocked_uri,
+            effective_directive: event.effective_directive,
+            original_policy: event.original_policy,
+            source_file: event.source_file,
+            sample: event.sample,
+            disposition: event.disposition.to_string(),
+            status_code: event.status_code,
+            line_number: event.line_number,
+            column_number: event.column_number,
+        });
+    }
 }
 
 /// The document's blob URL store (`URL.createObjectURL`), by URL without its fragment.
@@ -238,6 +316,7 @@ impl FetchHost for PageHost {
     }
 
     fn report_violation(&self, violation: &bmux_web_fetch::csp::Violation) {
+        self.violations.record(violation);
         if let Some(inner) = &self.inner {
             inner.report_violation(violation);
         }
@@ -328,6 +407,8 @@ pub struct AssetLoader {
     reports: Option<Arc<dyn FetchHost>>,
     /// The document's blob URL store (`URL.createObjectURL`).
     blobs: BlobStore,
+    /// CSP violations not yet delivered as events and reports.
+    violations: Arc<Violations>,
 }
 
 /// Document state the CSP checks share: `<meta>` policies already applied, the frozen base
@@ -476,11 +557,13 @@ impl AssetLoader {
             ..config.policy
         };
         let blobs = BlobStore::default();
+        let violations = Arc::new(Violations::default());
         let host: Arc<dyn FetchHost> = Arc::new(PageHost {
             directory: directory.clone(),
             resolver: Arc::clone(&resolver),
             inner: hooks.host.clone(),
             blobs: Arc::clone(&blobs),
+            violations: Arc::clone(&violations),
         });
         let transport = hooks.transport.clone().unwrap_or_else(|| {
             Arc::new(ResolverTransport {
@@ -495,6 +578,12 @@ impl AssetLoader {
             .map(|(name, value)| (name.as_str(), value.as_bytes().to_vec()))
             .collect();
         client.policy_container.csp_list = CspList::from_headers(&headers);
+        {
+            let mut context = ReportContext::new(base.clone());
+            context.user_agent = config.user_agent.clone().unwrap_or_default();
+            let endpoints = ReportingEndpoints::from_headers(&headers, &base);
+            violations.queue().context = Some((context, endpoints));
+        }
         if let Some(policy) = headers.get("referrer-policy").and_then(|value| {
             String::from_utf8_lossy(&value)
                 .split(',')
@@ -523,6 +612,7 @@ impl AssetLoader {
             document: Arc::new(Mutex::new(DocumentState::default())),
             reports: hooks.host.clone(),
             blobs,
+            violations,
         })
     }
 
@@ -589,12 +679,39 @@ impl AssetLoader {
 
     /// Report a decision's violations to the host and answer whether it allowed the thing.
     fn allowed(&self, decision: &CspDecision) -> bool {
+        for violation in &decision.violations {
+            self.violations.record(violation);
+        }
         if let Some(reports) = &self.reports {
             for violation in &decision.violations {
                 reports.report_violation(violation);
             }
         }
         !decision.blocked
+    }
+
+    /// The CSP violations since the last call, as `securitypolicyviolation` events to fire
+    /// (at most [`MAX_VIOLATIONS`] per document).
+    #[must_use]
+    pub fn take_csp_violations(&self) -> Vec<ViolationDetail> {
+        if !self.violations.pending.swap(false, Ordering::AcqRel) {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.violations.queue().events)
+    }
+
+    /// Send the violation reports queued since the last call to their `report-uri` /
+    /// `report-to` endpoints, through the document's fetch (so the page policy applies).
+    /// Failures are ignored, as browsers ignore them.
+    pub fn send_csp_reports(&self) {
+        let reports = std::mem::take(&mut self.violations.queue().reports);
+        if reports.is_empty() {
+            return;
+        }
+        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+        for report in &reports {
+            let _ = fetchers.network.send_report(report);
+        }
     }
 
     /// Apply the first `<base href>` of the document (HTML "set the frozen base URL"):
@@ -636,6 +753,14 @@ impl AssetLoader {
         list.is_empty() || self.allowed(&list.check_inline(inline, nonce, source))
     }
 
+    /// [`Self::allows_inline`] without reporting violations, for a pass that only decides
+    /// whether to run something another pass checks (and reports) again.
+    #[must_use]
+    pub fn permits_inline(&self, inline: InlineType, nonce: &str, source: &str) -> bool {
+        let list = self.csp_list();
+        list.is_empty() || !list.check_inline(inline, nonce, source).blocked
+    }
+
     /// Whether the CSP lets scripts compile strings (`eval`, `new Function`, string timers).
     #[must_use]
     pub fn allows_eval(&self) -> bool {
@@ -648,6 +773,10 @@ impl AssetLoader {
     #[must_use]
     pub fn allows_form_action(&self, action: &str) -> bool {
         let list = self.csp_list();
+        if list.sandbox_flags().contains(SandboxFlags::FORMS) {
+            // A sandboxed document submits no forms (HTML "form submission algorithm").
+            return false;
+        }
         if list.is_empty() {
             return true;
         }
@@ -687,6 +816,23 @@ impl AssetLoader {
         }
         drop(fetchers);
         self.state().csp_generation += 1;
+    }
+
+    /// Whether this document runs scripts: the page policy allows them and no CSP
+    /// `sandbox` directive (without `allow-scripts`) forbids them.
+    #[must_use]
+    pub fn runs_scripts(&self) -> bool {
+        self.policy.script == crate::models::ScriptPolicy::On
+            && !self
+                .fetchers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .network
+                .client()
+                .policy_container
+                .csp_list
+                .sandbox_flags()
+                .contains(SandboxFlags::SCRIPTS)
     }
 
     /// The document's CSP list (response headers and `<meta>` policies so far).

@@ -889,6 +889,7 @@ fn island_content(hosted: &mut Hosted, island: IslandId) -> Result<IslandContent
 /// Carry out focus changes, activations and reveals scripts requested, then fire `scroll`
 /// at scroll containers that moved.
 fn process_requests(hosted: &mut Hosted) {
+    deliver_csp_violations(hosted);
     // Scroll listeners may request more (and scroll again): a bounded number of rounds.
     for _ in 0..SCROLL_EVENT_ROUNDS {
         carry_out_requests(hosted);
@@ -898,6 +899,29 @@ fn process_requests(hosted: &mut Hosted) {
     }
     hosted.requests.clear();
     let _ = hosted.page.borrow_mut().take_scrolled();
+}
+
+/// Fire `securitypolicyviolation` at the document for the CSP violations since the last
+/// delivery (CSP 3 "report a violation": the violation's element is not tracked, so the
+/// document is the target), then send their reports.
+fn deliver_csp_violations(hosted: &mut Hosted) {
+    let violations = hosted.assets.take_csp_violations();
+    if violations.is_empty() {
+        return;
+    }
+    if hosted.script.is_some() {
+        let document = hosted.page.borrow().document();
+        for violation in violations {
+            hosted.fire(&DomEvent {
+                kind: "securitypolicyviolation".to_string(),
+                target: document,
+                bubbles: true,
+                cancelable: false,
+                detail: EventDetail::SecurityPolicyViolation(Box::new(violation)),
+            });
+        }
+    }
+    hosted.assets.send_csp_reports();
 }
 
 fn carry_out_requests(hosted: &mut Hosted) {

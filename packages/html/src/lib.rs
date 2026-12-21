@@ -273,8 +273,7 @@ impl HtmlEngine {
             }
             #[cfg(feature = "native")]
             Backend::Native => Document::host("native", move || {
-                let scripting =
-                    cfg!(feature = "quickjs") && assets.policy().script == models::ScriptPolicy::On;
+                let scripting = cfg!(feature = "quickjs") && assets.runs_scripts();
                 let page = native::NativePage::load(&source, assets.clone(), scripting);
                 let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
                 let mut hosted =
@@ -343,7 +342,7 @@ fn start_scripts(hosted: &mut document::Hosted, hooks: ScriptHooks) {
     );
     hosted.hooks = hooks;
     #[cfg(feature = "quickjs")]
-    if hosted.assets.policy().script == models::ScriptPolicy::On {
+    if hosted.assets.runs_scripts() {
         match quickjs::QuickJs::new(
             std::rc::Rc::clone(&hosted.page),
             hosted.assets.clone(),

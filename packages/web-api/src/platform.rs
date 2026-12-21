@@ -446,6 +446,36 @@ fn detail_object<'js, R: JsRuntime<'js>>(rt: &R, detail: &EventDetail) -> JsResu
             rt.set(&object, "kind", rt.string("focus")?)?;
             rt.set(&object, "related", rt.number(related.map_or(-1.0, number)))?;
         }
+        EventDetail::SecurityPolicyViolation(violation) => {
+            rt.set(&object, "kind", rt.string("csp")?)?;
+            for (name, value) in [
+                ("documentURI", &violation.document_uri),
+                ("referrer", &violation.referrer),
+                ("blockedURI", &violation.blocked_uri),
+                ("effectiveDirective", &violation.effective_directive),
+                ("originalPolicy", &violation.original_policy),
+                ("sourceFile", &violation.source_file),
+                ("sample", &violation.sample),
+                ("disposition", &violation.disposition),
+            ] {
+                rt.set(&object, name, rt.string(value)?)?;
+            }
+            rt.set(
+                &object,
+                "statusCode",
+                rt.number(f64::from(violation.status_code)),
+            )?;
+            rt.set(
+                &object,
+                "lineNumber",
+                rt.number(f64::from(violation.line_number)),
+            )?;
+            rt.set(
+                &object,
+                "columnNumber",
+                rt.number(f64::from(violation.column_number)),
+            )?;
+        }
     }
     Ok(object)
 }
