@@ -634,17 +634,24 @@ impl<E: JsEngine> WebPlatform<E> {
                 .unwrap_or_default()
         };
         // Every parser-inserted script is started by this pass alone, so a
-        // script moving another does not run it twice.
+        // script moving another does not run it twice. Scripts already started
+        // (inserted by earlier scripts, or from `innerHTML`, which never run) are
+        // skipped.
         let ids: Vec<f64> = scripts.iter().copied().map(number).collect();
-        self.turn(|rt, _| {
+        let started = self.turn(|rt, _| {
+            let mut started = Vec::new();
             for id in ids {
-                engine_call(rt, "markRun", vec![rt.number(id)])?;
+                let was = engine_call(rt, "markRun", vec![rt.number(id)])?;
+                started.push(rt.to_bool(&was));
             }
-            Ok(())
+            Ok(started)
         })?;
         let mut asynchronous = Vec::new();
         let mut deferred = Vec::new();
-        for node in scripts {
+        for (index, node) in scripts.into_iter().enumerate() {
+            if started.get(index).copied().unwrap_or(false) {
+                continue;
+            }
             let host = &self.state.host;
             let kind = script_kind(&**host, node);
             let external = host.attribute(node, "src").is_some();

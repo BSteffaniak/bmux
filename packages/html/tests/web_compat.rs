@@ -37,7 +37,7 @@ fn assets(request: &AssetRequest) -> Option<Vec<u8>> {
     let body: &str = match request.url.as_str() {
         "https://site.test/docs/next" => {
             "<head><title>Next</title></head><body><nav><a id=\"back\" href=\"/docs\">Back</a></nav>\
-             <main id=\"main\">next page</main></body>"
+             <main id=\"main\">next page</main><script>window.swappedScriptRan = true;</script></body>"
         }
         "https://site.test/docs" => {
             "<head><title>Docs</title></head><body><nav><a id=\"go\" href=\"/docs/next\">Next page</a></nav>\
@@ -145,6 +145,53 @@ fn listener_exceptions_are_reported_and_never_reach_the_dispatcher() {
                 "the report carries the stack: {errors:?}"
             );
         }
+    }
+}
+
+#[test]
+fn fragment_parsed_scripts_never_run_but_written_and_created_ones_do() {
+    for engine in engines() {
+        let document = load(
+            engine,
+            r#"<body><div id="host"></div><script>
+            window.out = [];
+            const host = document.getElementById('host');
+            host.innerHTML = '<script>out.push("innerHTML")<\/script>';
+            host.insertAdjacentHTML('beforeend', '<script>out.push("adjacent")<\/script>');
+            const holder = document.createElement('div');
+            holder.innerHTML = '<script>out.push("moved")<\/script>';
+            host.appendChild(holder.firstChild);
+            const created = document.createElement('script');
+            created.textContent = 'out.push("created")';
+            host.appendChild(created);
+            window.addEventListener('load', () => document.write('<script>out.push("written")<\/script>'));
+            </script></body>"#,
+        );
+        assert_eq!(eval(&document, "out.join('|')"), "created|written");
+    }
+}
+
+#[test]
+fn pointer_event_offsets_are_relative_to_the_target_box() {
+    for engine in engines() {
+        let document = load(
+            engine,
+            r#"<body><p>first line</p><button id="b">press here</button><script>
+            window.out = [];
+            document.getElementById('b').addEventListener('click', (e) => {
+              const r = e.target.getBoundingClientRect();
+              out.push(e.offsetX === e.clientX - r.left, e.offsetY === e.clientY - r.top);
+              e.offsetX = 7;
+              out.push(e.offsetX);
+            });
+            </script></body>"#,
+        );
+        document
+            .dispatch(InputEvent::Click {
+                point: cell_of(&document, "b"),
+            })
+            .unwrap();
+        assert_eq!(eval(&document, "out.join('|')"), "true|true|7");
     }
 }
 
@@ -548,6 +595,11 @@ fn a_fetch_and_swap_router_survives_a_throwing_listener() {
             "next page"
         );
         assert_eq!(eval(&document, "document.title"), "Next");
+        assert_eq!(
+            eval(&document, "typeof window.swappedScriptRan"),
+            "undefined",
+            "scripts from innerHTML never run"
+        );
         assert_eq!(
             eval(&document, "location.href"),
             "https://site.test/docs/next"

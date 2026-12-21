@@ -1200,9 +1200,11 @@
     set innerHTML(v) {
       const removed = this.childNodes;
       htmlFragmentInto(this, v === null || v === undefined ? "" : String(v));
+      // Scripts the fragment parser creates are "already started": they never run, not
+      // even when moved into the document later (HTML, innerHTML / insertAdjacentHTML).
+      markScriptsStarted(this[ID]);
       mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
       repin();
-      if (H.connected(this[ID])) runInsertedScripts(this[ID]);
     }
     get outerHTML() { return serializeNode(this); }
     set outerHTML(v) {
@@ -1664,6 +1666,9 @@
   reflectBool(HTMLScriptElement, ["async", "defer", "noModule"]);
   htmlClass("script", HTMLScriptElement);
   const ran = new Set();
+  function markScriptsStarted(rootId) {
+    for (const id of H.qsa(rootId, "script")) ran.add(id);
+  }
   function runInsertedScripts(rootId) {
     const ids = H.kind(rootId) === 1 && H.tag(rootId) === "script" ? [rootId] : H.qsa(rootId, "script");
     for (const id of ids) {
@@ -2481,6 +2486,7 @@
     set innerHTML(v) {
       const removed = this.childNodes;
       htmlFragmentInto(this, v === null || v === undefined ? "" : String(v));
+      markScriptsStarted(this[ID]);
       mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
       repin();
     }
@@ -2582,7 +2588,14 @@
     replaceChildren(...nodes) { for (const c of this.childNodes) removeNode(c); this.append(...nodes); }
     open() { return this; }
     close() {}
-    write(html) { const b = this.body; if (b) b.insertAdjacentHTML("beforeend", html); }
+    // Scripts written after parsing run, unlike those of innerHTML.
+    write(html) {
+      const b = this.body;
+      if (!b) return;
+      const holder = this.createElement("div");
+      htmlFragmentInto(holder, String(html));
+      for (const c of holder.childNodes) b.appendChild(c);
+    }
     writeln(html) { this.write(html + "\n"); }
   }
   const FONTS = {
@@ -4664,7 +4677,8 @@
       return next;
     },
     setCurrentScript(id) { currentScript = id < 0 ? null : wrap(id); },
-    markRun(id) { ran.add(id); },
+    // Marks a script started; whether it already was.
+    markRun(id) { const was = ran.has(id); ran.add(id); return was; },
     scriptDone(id, ok, external) {
       const script = wrap(id);
       if (script && external) setTimeout(() => fire(script, new Event(ok ? "load" : "error")), 0);
