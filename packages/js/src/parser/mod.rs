@@ -136,7 +136,7 @@ pub fn reparse_function(
             let TokenKind::Identifier { name, .. } = &p.tok.kind else {
                 return p.unexpected();
             };
-            let name: Name = Rc::from(name.as_str());
+            let name: Name = name.clone();
             let span = p.tok.span;
             p.advance()?;
             vec![Param {
@@ -419,7 +419,7 @@ impl<'a> Parser<'a> {
     /// Identifier token with this name, escaped or not (for contextual keywords that must not
     /// be escaped, use [`Self::is_kw`]).
     pub fn is_name(&self, name: &str) -> bool {
-        matches!(&self.tok.kind, TokenKind::Identifier { name: n, .. } if n == name)
+        matches!(&self.tok.kind, TokenKind::Identifier { name: n, .. } if &**n == name)
     }
 
     pub fn eat_kw(&mut self, kw: &str) -> Result<bool, SyntaxError> {
@@ -686,7 +686,7 @@ impl<'a> Parser<'a> {
         let TokenKind::Identifier { name, .. } = &self.tok.kind else {
             return self.unexpected();
         };
-        let name: Name = Rc::from(name.as_str());
+        let name: Name = name.clone();
         let span = self.tok.span;
         self.check_identifier(&name, span.start, true)?;
         self.advance()?;
@@ -811,7 +811,7 @@ fn starts_expression_continuation(t: &Token) -> bool {
             Punct::LBrace | Punct::Bang | Punct::Tilde | Punct::PlusPlus | Punct::MinusMinus
         ),
         TokenKind::Template(_) => true,
-        TokenKind::Identifier { name, .. } => name == "in" || name == "instanceof",
+        TokenKind::Identifier { name, .. } => &**name == "in" || &**name == "instanceof",
         _ => false,
     }
 }

@@ -94,7 +94,7 @@ impl Parser<'_> {
         self.expect_kw("function")?;
         let is_generator = self.eat(Punct::Star)?;
         let name = if let TokenKind::Identifier { name, .. } = &self.tok.kind {
-            let name: Name = Rc::from(name.as_str());
+            let name: Name = name.clone();
             let span = self.tok.span;
             // The name is checked in the function's own yield/await context.
             let saved = self.ctx;

@@ -137,8 +137,8 @@ pub struct TemplatePart {
 pub enum TokenKind {
     /// An identifier name, including reserved words.
     Identifier {
-        /// The name with escapes decoded.
-        name: String,
+        /// The name with escapes decoded (interned: equal names share one allocation).
+        name: crate::ast::Name,
         /// Whether the source spelled it with a `\u` escape.
         escaped: bool,
     },
@@ -201,9 +201,15 @@ impl Token {
     /// The identifier name if this is an unescaped identifier with that name.
     #[must_use]
     pub fn is_keyword(&self, kw: &str) -> bool {
-        matches!(&self.kind, TokenKind::Identifier { name, escaped: false } if name == kw)
+        matches!(&self.kind, TokenKind::Identifier { name, escaped: false } if &**name == kw)
     }
 }
+
+/// Identifier names seen so far, by their source text: a name repeated in the source (most are)
+/// costs a hash lookup instead of an allocation. A hash map with the in-crate FNV hasher, as for
+/// atoms: an ordered map would compare strings at every level.
+type NameTable<'a> =
+    std::collections::HashMap<&'a str, crate::ast::Name, crate::atoms::UnitsHashBuilder>;
 
 /// Lexer state. Cloning it is cheap, which the parser uses for backtracking.
 #[derive(Debug, Clone)]
@@ -211,6 +217,7 @@ pub struct Lexer<'a> {
     src: &'a str,
     pos: usize,
     module: bool,
+    names: std::rc::Rc<std::cell::RefCell<NameTable<'a>>>,
 }
 
 /// Pushes a code point as UTF-16.
@@ -231,11 +238,12 @@ fn offset(pos: usize) -> u32 {
 impl<'a> Lexer<'a> {
     /// Creates a lexer. `module` disables HTML-like comments (Annex B).
     #[must_use]
-    pub const fn new(src: &'a str, module: bool) -> Self {
+    pub fn new(src: &'a str, module: bool) -> Self {
         Self {
             src,
             pos: 0,
             module,
+            names: std::rc::Rc::default(),
         }
     }
 
@@ -256,14 +264,26 @@ impl<'a> Lexer<'a> {
         self.pos
     }
 
+    #[inline]
     fn peek(&self) -> Option<char> {
-        self.src[self.pos..].chars().next()
+        match self.src.as_bytes().get(self.pos) {
+            Some(&b) if b < 0x80 => Some(char::from(b)),
+            Some(_) => self.src[self.pos..].chars().next(),
+            None => None,
+        }
     }
 
+    #[inline]
     fn peek_at(&self, n: usize) -> Option<char> {
+        let bytes = self.src.as_bytes();
+        // ASCII from here on: the n-th character is the n-th byte.
+        if bytes[self.pos..].iter().take(n + 1).all(u8::is_ascii) {
+            return bytes.get(self.pos + n).map(|&b| char::from(b));
+        }
         self.src[self.pos..].chars().nth(n)
     }
 
+    #[inline]
     fn bump(&mut self) -> Option<char> {
         let c = self.peek()?;
         self.pos += c.len_utf8();
@@ -302,6 +322,23 @@ impl<'a> Lexer<'a> {
         // An HTML close comment is only allowed at the start of a line.
         let mut line_start = at_start;
         loop {
+            // ASCII fast path: spaces, tabs and newlines, or the start of a token.
+            match self.src.as_bytes().get(self.pos) {
+                None => return Ok(newline),
+                Some(b' ' | b'\t' | 0x0B | 0x0C) => {
+                    self.pos += 1;
+                    continue;
+                }
+                Some(b'\n' | b'\r') => {
+                    self.pos += 1;
+                    newline = true;
+                    line_start = true;
+                    continue;
+                }
+                Some(b'/' | b'<' | b'-') => {}
+                Some(&b) if b < 0x80 => return Ok(newline),
+                Some(_) => {}
+            }
             let Some(c) = self.peek() else {
                 return Ok(newline);
             };
@@ -316,23 +353,34 @@ impl<'a> Lexer<'a> {
                 self.skip_line_comment();
             } else if c == '/' && self.peek_at(1) == Some('*') {
                 let start = self.pos;
-                self.pos += 2;
+                let bytes = self.src.as_bytes();
+                let mut i = self.pos + 2;
                 loop {
-                    match self.bump() {
+                    match bytes.get(i) {
                         None => {
                             return Err(SyntaxError::new("unterminated comment", offset(start)));
                         }
-                        Some('*') if self.peek() == Some('/') => {
-                            self.pos += 1;
+                        Some(b'*') if bytes.get(i + 1) == Some(&b'/') => {
+                            i += 2;
                             break;
                         }
-                        Some(c) if is_line_terminator(u32::from(c)) => {
+                        Some(b'\n' | b'\r') => {
+                            newline = true;
+                            line_start = true;
+                        }
+                        // U+2028 and U+2029 in UTF-8.
+                        Some(0xE2)
+                            if bytes.get(i + 1) == Some(&0x80)
+                                && matches!(bytes.get(i + 2), Some(0xA8 | 0xA9)) =>
+                        {
                             newline = true;
                             line_start = true;
                         }
                         Some(_) => {}
                     }
+                    i += 1;
                 }
+                self.pos = i;
             } else if !self.module
                 && ((c == '<' && self.src[self.pos..].starts_with("<!--"))
                     || (line_start
@@ -348,12 +396,20 @@ impl<'a> Lexer<'a> {
     }
 
     fn skip_line_comment(&mut self) {
-        while let Some(c) = self.peek() {
-            if is_line_terminator(u32::from(c)) {
+        let bytes = self.src.as_bytes();
+        let mut i = self.pos;
+        while let Some(&b) = bytes.get(i) {
+            if b == b'\n'
+                || b == b'\r'
+                || (b == 0xE2
+                    && bytes.get(i + 1) == Some(&0x80)
+                    && matches!(bytes.get(i + 2), Some(0xA8 | 0xA9)))
+            {
                 break;
             }
-            self.bump();
+            i += 1;
         }
+        self.pos = i;
     }
 
     /// Scans the next token in the `InputElementDiv` goal (a `/` is division).
@@ -388,7 +444,7 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 let name = self.scan_identifier_name()?;
                 match name {
-                    Some((name, _)) => Ok(TokenKind::PrivateName(name)),
+                    Some((name, _)) => Ok(TokenKind::PrivateName(name.to_string())),
                     None => self.err("invalid private name"),
                 }
             }
@@ -434,7 +490,37 @@ impl<'a> Lexer<'a> {
     }
 
     /// Scans an `IdentifierName` if one starts here.
-    fn scan_identifier_name(&mut self) -> Result<Option<(String, bool)>, SyntaxError> {
+    fn scan_identifier_name(&mut self) -> Result<Option<(crate::ast::Name, bool)>, SyntaxError> {
+        // ASCII without escapes, the common case: one slice of the source.
+        let bytes = self.src.as_bytes();
+        let start = self.pos;
+        let mut end = start;
+        while let Some(&b) = bytes.get(end) {
+            let ok = if end == start {
+                b.is_ascii_alphabetic() || b == b'$' || b == b'_'
+            } else {
+                b.is_ascii_alphanumeric() || b == b'$' || b == b'_'
+            };
+            if !ok {
+                break;
+            }
+            end += 1;
+        }
+        match bytes.get(end) {
+            Some(&b) if b == b'\\' || b >= 0x80 => {}
+            _ if end == start => return Ok(None),
+            _ => {
+                self.pos = end;
+                let text = &self.src[start..end];
+                let name = self
+                    .names
+                    .borrow_mut()
+                    .entry(text)
+                    .or_insert_with(|| crate::ast::Name::from(text))
+                    .clone();
+                return Ok(Some((name, false)));
+            }
+        }
         let mut name = String::new();
         let mut escaped = false;
         let mut first = true;
@@ -480,83 +566,101 @@ impl<'a> Lexer<'a> {
         if first {
             Ok(None)
         } else {
-            Ok(Some((name, escaped)))
+            Ok(Some((crate::ast::Name::from(name), escaped)))
         }
     }
 
     fn scan_punct(&mut self) -> Result<Punct, SyntaxError> {
         use Punct as P;
-        let rest = &self.src[self.pos..];
-        let table: &[(&str, Punct)] = &[
-            (">>>=", P::UShrEq),
-            ("...", P::Ellipsis),
-            ("===", P::EqEqEq),
-            ("!==", P::NotEqEq),
-            ("**=", P::StarStarEq),
-            ("<<=", P::ShlEq),
-            (">>=", P::ShrEq),
-            (">>>", P::UShr),
-            ("&&=", P::AmpAmpEq),
-            ("||=", P::PipePipeEq),
-            ("??=", P::QuestionQuestionEq),
-            ("=>", P::Arrow),
-            ("==", P::EqEq),
-            ("!=", P::NotEq),
-            ("<=", P::LtEq),
-            (">=", P::GtEq),
-            ("**", P::StarStar),
-            ("++", P::PlusPlus),
-            ("--", P::MinusMinus),
-            ("<<", P::Shl),
-            (">>", P::Shr),
-            ("&&", P::AmpAmp),
-            ("||", P::PipePipe),
-            ("??", P::QuestionQuestion),
-            ("+=", P::PlusEq),
-            ("-=", P::MinusEq),
-            ("*=", P::StarEq),
-            ("/=", P::SlashEq),
-            ("%=", P::PercentEq),
-            ("&=", P::AmpEq),
-            ("|=", P::PipeEq),
-            ("^=", P::CaretEq),
-            ("{", P::LBrace),
-            ("}", P::RBrace),
-            ("(", P::LParen),
-            (")", P::RParen),
-            ("[", P::LBracket),
-            ("]", P::RBracket),
-            (".", P::Dot),
-            (";", P::Semicolon),
-            (",", P::Comma),
-            ("<", P::Lt),
-            (">", P::Gt),
-            ("+", P::Plus),
-            ("-", P::Minus),
-            ("*", P::Star),
-            ("/", P::Slash),
-            ("%", P::Percent),
-            ("&", P::Amp),
-            ("|", P::Pipe),
-            ("^", P::Caret),
-            ("!", P::Bang),
-            ("~", P::Tilde),
-            ("?", P::Question),
-            (":", P::Colon),
-            ("=", P::Eq),
-        ];
-        if rest.starts_with("?.") && !rest[2..].starts_with(|c: char| c.is_ascii_digit()) {
-            self.pos += 2;
-            return Ok(P::QuestionDot);
-        }
-        for (text, p) in table {
-            if rest.starts_with(text) {
-                self.pos += text.len();
-                return Ok(*p);
+        let bytes = &self.src.as_bytes()[self.pos..];
+        let at = |i: usize| bytes.get(i).copied().unwrap_or(0);
+        // Longest match first, decided byte by byte.
+        let (p, len) = match at(0) {
+            b'{' => (P::LBrace, 1),
+            b'}' => (P::RBrace, 1),
+            b'(' => (P::LParen, 1),
+            b')' => (P::RParen, 1),
+            b'[' => (P::LBracket, 1),
+            b']' => (P::RBracket, 1),
+            b';' => (P::Semicolon, 1),
+            b',' => (P::Comma, 1),
+            b'~' => (P::Tilde, 1),
+            b':' => (P::Colon, 1),
+            b'.' if at(1) == b'.' && at(2) == b'.' => (P::Ellipsis, 3),
+            b'.' => (P::Dot, 1),
+            b'?' => match at(1) {
+                b'?' if at(2) == b'=' => (P::QuestionQuestionEq, 3),
+                b'?' => (P::QuestionQuestion, 2),
+                // `?.` but not `?.5` (a conditional with a number).
+                b'.' if !at(2).is_ascii_digit() => (P::QuestionDot, 2),
+                _ => (P::Question, 1),
+            },
+            b'=' => match at(1) {
+                b'=' if at(2) == b'=' => (P::EqEqEq, 3),
+                b'=' => (P::EqEq, 2),
+                b'>' => (P::Arrow, 2),
+                _ => (P::Eq, 1),
+            },
+            b'!' => match at(1) {
+                b'=' if at(2) == b'=' => (P::NotEqEq, 3),
+                b'=' => (P::NotEq, 2),
+                _ => (P::Bang, 1),
+            },
+            b'<' => match at(1) {
+                b'<' if at(2) == b'=' => (P::ShlEq, 3),
+                b'<' => (P::Shl, 2),
+                b'=' => (P::LtEq, 2),
+                _ => (P::Lt, 1),
+            },
+            b'>' => match (at(1), at(2), at(3)) {
+                (b'>', b'>', b'=') => (P::UShrEq, 4),
+                (b'>', b'>', _) => (P::UShr, 3),
+                (b'>', b'=', _) => (P::ShrEq, 3),
+                (b'>', _, _) => (P::Shr, 2),
+                (b'=', _, _) => (P::GtEq, 2),
+                _ => (P::Gt, 1),
+            },
+            b'*' => match at(1) {
+                b'*' if at(2) == b'=' => (P::StarStarEq, 3),
+                b'*' => (P::StarStar, 2),
+                b'=' => (P::StarEq, 2),
+                _ => (P::Star, 1),
+            },
+            b'&' => match at(1) {
+                b'&' if at(2) == b'=' => (P::AmpAmpEq, 3),
+                b'&' => (P::AmpAmp, 2),
+                b'=' => (P::AmpEq, 2),
+                _ => (P::Amp, 1),
+            },
+            b'|' => match at(1) {
+                b'|' if at(2) == b'=' => (P::PipePipeEq, 3),
+                b'|' => (P::PipePipe, 2),
+                b'=' => (P::PipeEq, 2),
+                _ => (P::Pipe, 1),
+            },
+            b'+' => match at(1) {
+                b'+' => (P::PlusPlus, 2),
+                b'=' => (P::PlusEq, 2),
+                _ => (P::Plus, 1),
+            },
+            b'-' => match at(1) {
+                b'-' => (P::MinusMinus, 2),
+                b'=' => (P::MinusEq, 2),
+                _ => (P::Minus, 1),
+            },
+            b'/' if at(1) == b'=' => (P::SlashEq, 2),
+            b'/' => (P::Slash, 1),
+            b'%' if at(1) == b'=' => (P::PercentEq, 2),
+            b'%' => (P::Percent, 1),
+            b'^' if at(1) == b'=' => (P::CaretEq, 2),
+            b'^' => (P::Caret, 1),
+            _ => {
+                let c = self.peek().unwrap_or('\0');
+                return self.err(format!("unexpected character {c:?}"));
             }
-        }
-        let c = self.peek().unwrap_or('\0');
-        self.err(format!("unexpected character {c:?}"))
+        };
+        self.pos += len;
+        Ok(p)
     }
 
     fn scan_digits(
@@ -602,6 +706,31 @@ impl<'a> Lexer<'a> {
     }
 
     fn scan_number(&mut self) -> Result<TokenKind, SyntaxError> {
+        // Fast path: a plain decimal integer of up to fifteen digits (exact in a double) that
+        // nothing (fraction, exponent, separator, `n`, identifier) continues.
+        let bytes = self.src.as_bytes();
+        let mut end = self.pos;
+        let mut value: u64 = 0;
+        while let Some(&b) = bytes.get(end).filter(|b| b.is_ascii_digit()) {
+            value = value * 10 + u64::from(b - b'0');
+            end += 1;
+            if end - self.pos > 15 {
+                break;
+            }
+        }
+        let digits = end - self.pos;
+        let leading_zero = bytes.get(self.pos) == Some(&b'0') && digits > 1;
+        let continues = bytes.get(end).is_some_and(|&b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$' | b'\\') || b >= 0x80
+        });
+        if (1..=15).contains(&digits) && !leading_zero && !continues {
+            self.pos = end;
+            #[allow(clippy::cast_precision_loss)] // At most fifteen digits: exact.
+            return Ok(TokenKind::Number {
+                value: value as f64,
+                legacy_octal: false,
+            });
+        }
         let start = self.pos;
         if self.peek() == Some('0') {
             let radix = match self.peek_at(1) {

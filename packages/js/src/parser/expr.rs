@@ -134,7 +134,7 @@ impl Parser<'_> {
             if next.is(Punct::Arrow) && !next.newline_before {
                 return Ok(true);
             }
-            if name == "async"
+            if &**name == "async"
                 && !next.newline_before
                 && let TokenKind::Identifier { .. } = next.kind
             {
@@ -163,7 +163,7 @@ impl Parser<'_> {
                 if next.newline_before {
                     return self.error("line break before `=>`", next.span.start);
                 }
-                let name: Name = Rc::from(name.as_str());
+                let name: Name = name.clone();
                 let span = self.tok.span;
                 if *escaped
                     && self.is_reserved_word(&name)
@@ -180,7 +180,7 @@ impl Parser<'_> {
                 }];
                 return self.parse_arrow_function(start, params, false, true);
             }
-            if name == "async"
+            if &**name == "async"
                 && !*escaped
                 && !next.newline_before
                 && matches!(next.kind, TokenKind::Identifier { .. })
@@ -196,7 +196,7 @@ impl Parser<'_> {
                     let TokenKind::Identifier { name, .. } = &self.tok.kind else {
                         return self.unexpected();
                     };
-                    let name: Name = Rc::from(name.as_str());
+                    let name: Name = name.clone();
                     if &*name == "await" {
                         return self.error("`await` as async arrow parameter", ident.span.start);
                     }
@@ -619,11 +619,11 @@ impl Parser<'_> {
             TokenKind::Identifier {
                 name,
                 escaped: false,
-            } if name == "in" => binary_op(Punct::Comma, self.ctx.no_in, true, false),
+            } if &**name == "in" => binary_op(Punct::Comma, self.ctx.no_in, true, false),
             TokenKind::Identifier {
                 name,
                 escaped: false,
-            } if name == "instanceof" => binary_op(Punct::Comma, self.ctx.no_in, false, true),
+            } if &**name == "instanceof" => binary_op(Punct::Comma, self.ctx.no_in, false, true),
             _ => None,
         }
     }
@@ -692,7 +692,7 @@ impl Parser<'_> {
             TokenKind::Identifier {
                 name,
                 escaped: false,
-            } => match name.as_str() {
+            } => match name.as_ref() {
                 "typeof" => Some(UnaryOp::Typeof),
                 "void" => Some(UnaryOp::Void),
                 "delete" => Some(UnaryOp::Delete),
@@ -916,7 +916,7 @@ impl Parser<'_> {
     fn parse_member_name(&mut self) -> Result<MemberProp, SyntaxError> {
         match &self.tok.kind {
             TokenKind::Identifier { name, .. } => {
-                let n: Name = Rc::from(name.as_str());
+                let n: Name = name.clone();
                 self.advance()?;
                 Ok(MemberProp::Name(n))
             }
@@ -1052,7 +1052,7 @@ impl Parser<'_> {
             let TokenKind::Identifier { name, .. } = &self.tok.kind else {
                 return self.unexpected();
             };
-            let n: Name = Rc::from(name.as_str());
+            let n: Name = name.clone();
             self.advance()?;
             return Ok(Expr::SuperMember(
                 MemberProp::Name(n),
@@ -1175,7 +1175,7 @@ impl Parser<'_> {
                 let name_s = name.clone();
                 let escaped = *escaped;
                 if !escaped {
-                    match name_s.as_str() {
+                    match name_s.as_ref() {
                         "this" => {
                             self.advance()?;
                             return Ok(Expr::This(span));
@@ -1186,7 +1186,7 @@ impl Parser<'_> {
                         }
                         "true" | "false" => {
                             self.advance()?;
-                            return Ok(Expr::Bool(name_s == "true", span));
+                            return Ok(Expr::Bool(&*name_s == "true", span));
                         }
                         "function" => return self.parse_function_expression(false),
                         "class" => return self.parse_class_expression(),
@@ -1202,23 +1202,23 @@ impl Parser<'_> {
                         _ => {}
                     }
                 } else if matches!(
-                    name_s.as_str(),
+                    name_s.as_ref(),
                     "this" | "null" | "true" | "false" | "function" | "class"
                 ) || (self.is_reserved_word(&name_s)
-                    && name_s != "yield"
-                    && name_s != "await")
+                    && &*name_s != "yield"
+                    && &*name_s != "await")
                 {
                     return self.error("keyword must not contain escapes", start);
                 }
                 self.check_identifier(&name_s, start, false)?;
                 self.advance()?;
-                if name_s == "eval"
+                if &*name_s == "eval"
                     && self.is(Punct::LParen)
                     && let Some(f) = self.fn_flags.last_mut()
                 {
                     f.has_direct_eval = true;
                 }
-                Ok(Expr::Ident(Rc::from(name_s.as_str()), span))
+                Ok(Expr::Ident(name_s.clone(), span))
             }
             _ => self.unexpected(),
         }
@@ -1335,7 +1335,7 @@ impl Parser<'_> {
         let start = self.start();
         Ok(match &self.tok.kind {
             TokenKind::Identifier { name, escaped } => {
-                let n: Name = Rc::from(name.as_str());
+                let n: Name = name.clone();
                 let escaped = *escaped;
                 self.advance()?;
                 (PropKey::Name(str16(&n)), Some((n, escaped)))

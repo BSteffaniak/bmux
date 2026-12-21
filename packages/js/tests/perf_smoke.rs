@@ -54,6 +54,8 @@ fn perf_smoke() {
 }
 
 /// Runs the script named by `BMUX_JS_RUN_FILE` (for profiling), `BMUX_JS_RUN_REPEAT` times.
+/// With `BMUX_JS_COMPILE_ONLY` set, compiles the file as a function body (`new Function`, as the
+/// compile workloads do) instead of running it.
 #[test]
 #[ignore = "profiling helper"]
 fn run_file() {
@@ -67,8 +69,18 @@ fn run_file() {
         .unwrap_or(1);
     for _ in 0..repeat {
         let mut rt = Runtime::new(RuntimeOptions::default());
+        let compile_only = std::env::var_os("BMUX_JS_COMPILE_ONLY").is_some();
+        if compile_only {
+            let source = rt.string_value(&src);
+            rt.set_global("__source", source);
+        }
         let t0 = Instant::now();
-        let v = rt.eval_script(&src, &path).expect("script");
+        let v = if compile_only {
+            rt.eval_script("typeof new Function(__source)", "compile.js")
+        } else {
+            rt.eval_script(&src, &path)
+        }
+        .expect("script");
         let dt = t0.elapsed();
         println!(
             "{} {:>8.1} ms",

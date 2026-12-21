@@ -39,7 +39,7 @@ impl Parser<'_> {
         let next = self.peek()?;
         Ok(match &next.kind {
             TokenKind::Punct(Punct::LBracket | Punct::LBrace) => true,
-            TokenKind::Identifier { name, .. } => name != "in" && name != "instanceof",
+            TokenKind::Identifier { name, .. } => &**name != "in" && &**name != "instanceof",
             _ => false,
         })
     }
@@ -124,7 +124,7 @@ impl Parser<'_> {
             escaped: false,
         } = &self.tok.kind
         {
-            match name.as_str() {
+            match name.as_ref() {
                 "var" => {
                     self.advance()?;
                     let decls = self.parse_var_declarations(VarKind::Var, true)?;
@@ -164,7 +164,7 @@ impl Parser<'_> {
                         span: self.span_from(start),
                     });
                 }
-                "continue" | "break" => return self.parse_break_continue(name == "continue"),
+                "continue" | "break" => return self.parse_break_continue(&**name == "continue"),
                 "return" => {
                     if !self.ctx.return_ok {
                         return self.error("`return` outside of a function", start);
@@ -247,10 +247,10 @@ impl Parser<'_> {
         }
         // Labelled statement?
         if let TokenKind::Identifier { name, .. } = &self.tok.kind
-            && (!self.is_reserved_word(name) || name == "yield" || name == "await")
+            && (!self.is_reserved_word(name) || &**name == "yield" || &**name == "await")
             && self.peek()?.is(Punct::Colon)
         {
-            let name: Name = Rc::from(name.as_str());
+            let name: Name = name.clone();
             return self.parse_labelled(name, start);
         }
         let expr = self.parse_expression()?;
@@ -322,9 +322,9 @@ impl Parser<'_> {
         self.advance()?;
         let label = if let TokenKind::Identifier { name, .. } = &self.tok.kind
             && !self.tok.newline_before
-            && (!self.is_reserved_word(name) || name == "yield" || name == "await")
+            && (!self.is_reserved_word(name) || &**name == "yield" || &**name == "await")
         {
-            let name: Name = Rc::from(name.as_str());
+            let name: Name = name.clone();
             self.check_label(&name, self.start())?;
             let Some(l) = self.labels.iter().find(|l| l.name == name) else {
                 return self.error(format!("undefined label `{name}`"), self.start());
@@ -576,8 +576,8 @@ impl Parser<'_> {
         } else if self.is_kw("let") {
             let next = self.peek()?;
             match &next.kind {
-                TokenKind::Identifier { name, .. } if name == "in" => None,
-                TokenKind::Identifier { name, .. } if name == "of" => {
+                TokenKind::Identifier { name, .. } if &**name == "in" => None,
+                TokenKind::Identifier { name, .. } if &**name == "of" => {
                     // `for (let of x)` is an error; `for (let of = 1; ...)` declares `of`.
                     let mut lx = self.lx.clone();
                     lx.next_token()?;
@@ -856,7 +856,7 @@ impl Parser<'_> {
     fn module_export_name(&mut self) -> Result<(Name, bool), SyntaxError> {
         match &self.tok.kind {
             TokenKind::Identifier { name, .. } => {
-                let n: Name = Rc::from(name.as_str());
+                let n: Name = name.clone();
                 self.advance()?;
                 Ok((n, false))
             }
