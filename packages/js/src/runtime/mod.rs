@@ -21,7 +21,7 @@ use crate::heap::Heap;
 use crate::object::{NativeFunction, NativeImpl, Object, ObjectKind, ReactionHandler};
 use crate::shape::Shapes;
 use crate::string::JsStr;
-use crate::value::{Atom, Gc, JsResult, Termination, Throw, Val, Value};
+use crate::value::{Atom, Gc, JsResult, PropertyKey, Termination, Throw, Val, Value};
 
 pub use realm::Intrinsics;
 
@@ -59,6 +59,9 @@ impl Default for RuntimeOptions {
         }
     }
 }
+
+/// Runtime ids (0 is never used).
+static NEXT_RUNTIME_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// A queued job.
 #[derive(Debug, Clone)]
@@ -294,6 +297,13 @@ pub struct Runtime {
     /// Temporary roots for values held by native code.
     pub(crate) scratch: Vec<Value>,
     pub(crate) in_native: bool,
+    /// The heap's pin count when the innermost interpreter activation started (see
+    /// `Heap::pins`).
+    pub(crate) pin_base: usize,
+    /// This runtime's process-unique id (keys `ConstStr`'s atom cache).
+    pub(crate) id: u64,
+    /// The interned `typeof` results (see `ops::TYPEOF_NAMES`).
+    pub(crate) typeof_atoms: [Atom; 8],
     pub(crate) native_depth: u32,
     pub(crate) steps_left: u64,
     pub(crate) step_limited: bool,
@@ -329,8 +339,8 @@ pub struct Runtime {
     /// What the `RegExp` fast paths check (see `builtins::regexp::RegExpFast`).
     pub(crate) regexp_fast: crate::builtins::regexp::RegExpFast,
     /// Recently converted numbers' strings, direct-mapped by the number's bits (allocated on
-    /// first use).
-    pub(crate) number_strings: Vec<(u64, crate::string::JsStr)>,
+    /// first use; the strings are collection roots).
+    pub(crate) number_strings: Vec<(u64, Option<crate::string::JsStr>)>,
     pub(crate) job_errors: Vec<Value>,
     pub(crate) join_stack: std::collections::BTreeSet<u32>,
     pub(crate) random_state: u64,
@@ -351,12 +361,14 @@ impl Runtime {
     #[must_use]
     pub fn new(options: RuntimeOptions) -> Self {
         let clock = options.clock.unwrap_or_else(|| Box::new(|| 0.0));
+        let mut atoms = Atoms::new();
+        let typeof_atoms = ops::TYPEOF_NAMES.map(|name| atoms.intern_str(name));
         let mut rt = Self {
             heap: Heap::new(crate::heap::SpaceOptions {
                 protect_uncommitted: options.protect_uncommitted_heap,
                 ..crate::heap::SpaceOptions::default()
             }),
-            atoms: Atoms::new(),
+            atoms,
             shapes: Shapes::new(),
             intrinsics: Intrinsics::default(),
             global_lex: GlobalLexTable::default(),
@@ -366,6 +378,9 @@ impl Runtime {
             jobs: VecDeque::new(),
             scratch: Vec::new(),
             in_native: true,
+            pin_base: 0,
+            typeof_atoms,
+            id: NEXT_RUNTIME_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             native_depth: 0,
             steps_left: options.max_steps.unwrap_or(u64::MAX),
             step_limited: options.max_steps.is_some(),
@@ -492,7 +507,7 @@ impl Runtime {
             Value::from(length),
             crate::shape::CONFIGURABLE,
         );
-        let n = Value::String(JsStr::from(name));
+        let n = Value::String(JsStr::from_text(name, &mut self.heap));
         self.define_value(g, name_atom.into(), n, crate::shape::CONFIGURABLE);
         g
     }
@@ -623,7 +638,7 @@ impl Runtime {
 
     /// Statistics: (live heap cells, estimated heap bytes, collections).
     #[must_use]
-    pub const fn heap_stats(&self) -> (usize, usize, u64) {
+    pub fn heap_stats(&self) -> (usize, usize, u64) {
         (
             self.heap.live_cells(),
             self.heap.bytes,
@@ -652,6 +667,13 @@ impl Runtime {
         self.heap.allocated_since_gc > self.heap.gc_threshold
             || self.heap.near_capacity()
             || self.max_heap.is_some_and(|max| self.heap.bytes > max)
+    }
+
+    /// A collection check at an interpreter safe point: every live value of the current
+    /// activation is in a register, so its pins can go first.
+    pub(crate) fn safepoint_gc(&mut self) -> JsResult<()> {
+        self.heap.pins.truncate(self.pin_base);
+        self.maybe_gc()
     }
 
     pub(crate) fn maybe_gc(&mut self) -> JsResult<()> {
@@ -784,6 +806,14 @@ impl Runtime {
         self.rejections.mark(heap);
         self.intrinsics.mark(heap);
         self.modules.mark(heap);
+        for g in self.atoms.cells() {
+            heap.mark(g);
+        }
+        for (_, s) in &self.number_strings {
+            if let Some(s) = s {
+                heap.mark(s.0);
+            }
+        }
     }
 
     /// Frees hidden-class shapes no live object uses and runtime-interned property names no
@@ -834,7 +864,7 @@ impl Runtime {
     pub(crate) fn make_error(&mut self, proto: Gc, msg: &str) -> Value {
         let stack = Some(Box::new(self.capture_stack(None)));
         let o = self.new_object_with(Some(proto), ObjectKind::Error(stack));
-        let m = Value::String(JsStr::from(msg));
+        let m = Value::String(JsStr::from_text(msg, &mut self.heap));
         self.define_value(
             o,
             crate::atoms::names::MESSAGE.into(),
@@ -905,7 +935,7 @@ impl Runtime {
                     && let crate::object::Slot::Data(ref s) = n.slot
                     && let Some(s) = s.as_str()
                 {
-                    return s.to_rust_string();
+                    return s.to_rust_string(&self.heap);
                 }
                 return String::new();
             }
@@ -917,7 +947,7 @@ impl Runtime {
     /// A best-effort display string (`String(v)`, falling back on errors).
     pub fn display_value(&mut self, v: &Value) -> String {
         match self.to_string(v) {
-            Ok(s) => s.to_rust_string(),
+            Ok(s) => s.to_rust_string(&self.heap),
             Err(_) => match v {
                 Value::Object(_) => "[object]".into(),
                 Value::Symbol(s) => self.atoms.debug_name(*s),
@@ -926,10 +956,82 @@ impl Runtime {
         }
     }
 
+    /// A string value holding Rust text (rooted until the next top-level entry point, like
+    /// every value the host gets back; root it with a `host::RootTable` to keep it longer).
+    pub fn string_value(&mut self, text: &str) -> Value {
+        Value::String(self.heap.alloc_str_text(text))
+    }
+
+    /// A string value holding UTF-16 code units (rooted as for [`Runtime::string_value`]).
+    pub fn string_from_units(&mut self, units: &[u16]) -> Value {
+        Value::String(self.heap.alloc_str(units))
+    }
+
+    /// `ToBoolean`.
+    #[must_use]
+    pub fn truthy(&self, v: &Value) -> bool {
+        self.heap.truthy(v)
+    }
+
+    /// The text of a string (lone surrogates become U+FFFD).
+    #[must_use]
+    pub fn string_text(&self, s: JsStr) -> String {
+        self.heap.to_rust_string(s)
+    }
+
+    /// The code units of a string.
+    #[must_use]
+    pub fn string_units(&self, s: JsStr) -> &[u16] {
+        self.heap.units(s)
+    }
+
+    /// The string cell of a string atom (made on first use; it lives as long as the atom).
+    pub(crate) fn atom_string(&mut self, a: Atom) -> JsStr {
+        if let Some(g) = self.atoms.cell(a) {
+            return JsStr(g);
+        }
+        let s = match self.atoms.string(a) {
+            Some(text) => self.heap.alloc_str(text.units()),
+            None => self.heap.empty_str(),
+        };
+        self.atoms.set_cell(a, s.0);
+        s
+    }
+
+    /// The string value of a compile-time string (interned once per runtime, see
+    /// `ConstStr::cached_atom`).
+    pub(crate) fn const_string(&mut self, c: &crate::string::ConstStr) -> JsStr {
+        let a = if let Some(a) = c.cached_atom(self.id) {
+            a
+        } else {
+            let a = self.atoms.intern(c.units());
+            c.cache_atom(self.id, a);
+            a
+        };
+        self.atom_string(a)
+    }
+
+    /// Interns a string's text as a (collectable) atom, adopting the string as the atom's cell.
+    pub(crate) fn intern_js(&mut self, s: JsStr) -> Atom {
+        let a = self.atoms.intern_collectable(self.heap.units(s));
+        if self.atoms.cell(a).is_none() {
+            self.atoms.set_cell(a, s.0);
+        }
+        a
+    }
+
+    /// The property key for a string.
+    pub(crate) fn key_js(&mut self, s: JsStr) -> PropertyKey {
+        crate::atoms::array_index(self.heap.units(s))
+            .map_or_else(|| PropertyKey::Atom(self.intern_js(s)), PropertyKey::Index)
+    }
+
     /// Clears host temporaries (called at each top-level entry point).
     pub(crate) fn enter_host_call(&mut self) {
         if self.frames.is_empty() && self.native_depth == 0 {
             self.scratch.clear();
+            self.heap.pins.clear();
+            self.pin_base = 0;
         }
     }
 }

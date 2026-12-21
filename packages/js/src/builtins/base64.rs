@@ -59,8 +59,8 @@ fn option(rt: &mut Runtime, opts: Option<&Value>, name: &str) -> JsResult<Value>
 fn alphabet(rt: &mut Runtime, opts: Option<&Value>) -> JsResult<bool> {
     match option(rt, opts, "alphabet")? {
         Value::Undefined => Ok(false),
-        Value::String(s) if s.eq_str("base64") => Ok(false),
-        Value::String(s) if s.eq_str("base64url") => Ok(true),
+        Value::String(s) if s.eq_str("base64", &rt.heap) => Ok(false),
+        Value::String(s) if s.eq_str("base64url", &rt.heap) => Ok(true),
         _ => rt.type_error("alphabet must be \"base64\" or \"base64url\""),
     }
 }
@@ -68,9 +68,11 @@ fn alphabet(rt: &mut Runtime, opts: Option<&Value>) -> JsResult<bool> {
 fn last_chunk(rt: &mut Runtime, opts: Option<&Value>) -> JsResult<LastChunk> {
     match option(rt, opts, "lastChunkHandling")? {
         Value::Undefined => Ok(LastChunk::Loose),
-        Value::String(s) if s.eq_str("loose") => Ok(LastChunk::Loose),
-        Value::String(s) if s.eq_str("strict") => Ok(LastChunk::Strict),
-        Value::String(s) if s.eq_str("stop-before-partial") => Ok(LastChunk::StopBeforePartial),
+        Value::String(s) if s.eq_str("loose", &rt.heap) => Ok(LastChunk::Loose),
+        Value::String(s) if s.eq_str("strict", &rt.heap) => Ok(LastChunk::Strict),
+        Value::String(s) if s.eq_str("stop-before-partial", &rt.heap) => {
+            Ok(LastChunk::StopBeforePartial)
+        }
         _ => rt.type_error(
             "lastChunkHandling must be \"loose\", \"strict\" or \"stop-before-partial\"",
         ),
@@ -79,7 +81,7 @@ fn last_chunk(rt: &mut Runtime, opts: Option<&Value>) -> JsResult<LastChunk> {
 
 fn string_arg(rt: &mut Runtime, args: &[Value]) -> JsResult<JsStr> {
     match args.first() {
-        Some(Value::String(s)) => Ok(s.clone()),
+        Some(Value::String(s)) => Ok(*s),
         _ => rt.type_error("the argument must be a string"),
     }
 }
@@ -282,7 +284,7 @@ fn from_base64(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -
     let opts = options(rt, &arg(args, 1))?;
     let url = alphabet(rt, opts.as_ref())?;
     let last = last_chunk(rt, opts.as_ref())?;
-    let d = decode_base64(s.units(), url, last, usize::MAX);
+    let d = decode_base64(s.units(&rt.heap), url, last, usize::MAX);
     if d.error {
         return syntax_error(rt, "base64");
     }
@@ -291,7 +293,7 @@ fn from_base64(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -
 
 fn from_hex(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = string_arg(rt, args)?;
-    let d = decode_hex(s.units(), usize::MAX);
+    let d = decode_hex(s.units(&rt.heap), usize::MAX);
     if d.error {
         return syntax_error(rt, "hex");
     }
@@ -302,7 +304,7 @@ fn to_base64(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
     let g = uint8_array(rt, this, "toBase64")?;
     let opts = options(rt, &arg(args, 0))?;
     let url = alphabet(rt, opts.as_ref())?;
-    let omit = option(rt, opts.as_ref(), "omitPadding")?.truthy();
+    let omit = option(rt, opts.as_ref(), "omitPadding")?.truthy(&rt.heap);
     let bytes = array_bytes(rt, g)?;
     let table = if url { URL } else { STANDARD };
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -319,7 +321,7 @@ fn to_base64(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
             }
         }
     }
-    Ok(Value::String(JsStr::from(out)))
+    Ok(Value::String(JsStr::from_text(out, &mut rt.heap)))
 }
 
 fn to_hex(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -330,7 +332,7 @@ fn to_hex(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsR
         out.push(char::from(HEX[usize::from(b >> 4)]));
         out.push(char::from(HEX[usize::from(b & 15)]));
     }
-    Ok(Value::String(JsStr::from(out)))
+    Ok(Value::String(JsStr::from_text(out, &mut rt.heap)))
 }
 
 /// Writes what was decoded, then throws on a syntax error or returns `{ read, written }`.
@@ -363,7 +365,7 @@ fn set_from_base64(
     let Some(len) = rt.ta_length(g) else {
         return rt.type_error("the typed array is detached or out of bounds");
     };
-    let d = decode_base64(s.units(), url, last, len);
+    let d = decode_base64(s.units(&rt.heap), url, last, len);
     finish_set(rt, g, &d, "base64")
 }
 
@@ -378,7 +380,7 @@ fn set_from_hex(
     let Some(len) = rt.ta_length(g) else {
         return rt.type_error("the typed array is detached or out of bounds");
     };
-    let d = decode_hex(s.units(), len);
+    let d = decode_hex(s.units(&rt.heap), len);
     finish_set(rt, g, &d, "hex")
 }
 

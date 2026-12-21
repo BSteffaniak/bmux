@@ -103,7 +103,7 @@ impl Compiler<'_> {
                 let key = self.reg();
                 match prop {
                     MemberProp::Name(n) => {
-                        let c = self.str_const(crate::string::JsStr::from(&**n));
+                        let c = self.str_const(crate::string::ConstStr::from(&**n));
                         self.emit(Instr::LoadConst { dst: key, idx: c });
                     }
                     MemberProp::Computed(k) => {
@@ -144,17 +144,17 @@ impl Compiler<'_> {
     fn prop_key(&mut self, key: &PropKey, dst: Reg) -> CResult<()> {
         match key {
             PropKey::Name(s) => {
-                let c = self.str_const(crate::string::JsStr::from_units(s.to_vec()));
+                let c = self.str_const(crate::string::ConstStr::from_units(s.to_vec()));
                 self.emit(Instr::LoadConst { dst, idx: c });
             }
             PropKey::Number(n) => {
-                let c = self.str_const(crate::string::JsStr::from(
+                let c = self.str_const(crate::string::ConstStr::from(
                     crate::number::number_to_string(*n),
                 ));
                 self.emit(Instr::LoadConst { dst, idx: c });
             }
             PropKey::BigInt(d) => {
-                let c = self.str_const(crate::string::JsStr::from(&**d));
+                let c = self.str_const(crate::string::ConstStr::from(&**d));
                 self.emit(Instr::LoadConst { dst, idx: c });
             }
             PropKey::Computed(e) => {

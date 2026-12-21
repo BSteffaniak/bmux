@@ -9,6 +9,7 @@
 //! could be segregated by age).
 
 mod space;
+mod strings;
 
 use std::rc::Rc;
 
@@ -46,6 +47,13 @@ pub struct Env {
 pub struct Heap {
     space: Space,
     worklist: Vec<Gc>,
+    /// The empty string (one shared cell, always live).
+    empty: crate::string::JsStr,
+    /// Every string and `BigInt` allocated since the current interpreter activation's last
+    /// safe point, rooted: Rust code may hold them in locals while it runs more script. The
+    /// interpreter truncates the list to its activation's base at each safe point (where every
+    /// live value is in a register), and a top-level host call clears it.
+    pub(crate) pins: Vec<Gc>,
     /// Estimated live bytes after the last collection plus allocations since.
     pub bytes: usize,
     /// Allocations since the last collection (bytes).
@@ -138,8 +146,12 @@ impl Heap {
     /// Creates an empty heap.
     #[must_use]
     pub fn new(options: SpaceOptions) -> Self {
+        let space = Space::new(options);
+        let empty = crate::string::JsStr(space.alloc_str16(&[]));
         Self {
-            space: Space::new(options),
+            space,
+            empty,
+            pins: Vec::new(),
             worklist: Vec::new(),
             finalized: Vec::new(),
             gc_interval: None,
@@ -150,7 +162,13 @@ impl Heap {
         }
     }
 
-    const fn account(&mut self, size: usize) {
+    /// Roots a new string or `BigInt` until the next safe point (see `pins`).
+    #[inline]
+    pub(crate) fn pin(&mut self, g: Gc) {
+        self.pins.push(g);
+    }
+
+    pub(crate) const fn account(&mut self, size: usize) {
         self.bytes += size;
         self.allocated_since_gc += size;
     }
@@ -263,20 +281,20 @@ impl Heap {
 
     /// Bytes of cell memory held from the system (regions).
     #[must_use]
-    pub const fn committed_bytes(&self) -> usize {
+    pub fn committed_bytes(&self) -> usize {
         self.space.committed_bytes()
     }
 
     /// Whether the cell space is close to its address-space limit (a collection is due, and
     /// a heap that stays this full must stop the script).
     #[must_use]
-    pub const fn near_capacity(&self) -> bool {
+    pub fn near_capacity(&self) -> bool {
         self.space.committed_bytes() > self.space.capacity() / 8 * 7
     }
 
     /// Number of live cells.
     #[must_use]
-    pub const fn live_cells(&self) -> usize {
+    pub fn live_cells(&self) -> usize {
         self.space.live_cells()
     }
 
@@ -291,15 +309,15 @@ impl Heap {
 
     /// Marks a value's referent.
     pub(crate) fn mark_val(&mut self, v: &crate::value::Val) {
-        if let Some(g) = v.as_object() {
+        if let Some(g) = v.as_cell() {
             self.mark(g);
         }
     }
 
     /// Marks a value's cell, if it has one.
     pub fn mark_value(&mut self, v: &Value) {
-        if let Value::Object(g) = v {
-            self.mark(*g);
+        if let Some(g) = v.as_cell() {
+            self.mark(g);
         }
     }
 
@@ -309,7 +327,7 @@ impl Heap {
 
     fn trace_slot(refs: &mut Vec<Gc>, s: &Slot) {
         match s {
-            Slot::Data(v) => refs.extend(v.as_object()),
+            Slot::Data(v) => refs.extend(v.as_cell()),
             Slot::LazyPrototype => {}
             Slot::Accessor { get, set } => {
                 refs.extend(get.iter().copied());
@@ -319,18 +337,16 @@ impl Heap {
     }
 
     fn push_value(refs: &mut Vec<Gc>, v: &Value) {
-        if let Value::Object(g) = v {
-            refs.push(*g);
-        }
+        refs.extend(v.as_cell());
     }
 
     fn trace_generator(refs: &mut Vec<Gc>, g: &GeneratorData) {
         if let Some(f) = &g.frame {
-            refs.extend(f.regs.iter().filter_map(crate::value::Val::as_object));
+            refs.extend(f.regs.iter().filter_map(crate::value::Val::as_cell));
             refs.extend(f.env.iter().copied());
-            refs.extend(f.this.as_object());
+            refs.extend(f.this.as_cell());
             refs.extend(f.callee.iter().copied());
-            refs.extend(f.new_target.as_object());
+            refs.extend(f.new_target.as_cell());
             for v in &f.args {
                 Self::push_value(refs, v);
             }
@@ -352,13 +368,14 @@ impl Heap {
     #[allow(clippy::too_many_lines)] // One arm per object kind.
     fn children(&self, g: Gc, refs: &mut Vec<Gc>) {
         if let Some(e) = self.space.env(g) {
-            refs.extend(e.slots.iter().filter_map(crate::value::Val::as_object));
+            refs.extend(e.slots.iter().filter_map(crate::value::Val::as_cell));
             refs.extend(e.parent.iter().copied());
             refs.extend(e.with_object.iter().copied());
             refs.extend(e.extra_vars.iter().copied());
             return;
         }
         let Some(o) = self.space.object(g) else {
+            self.rope_children(g, refs);
             return;
         };
         {
@@ -378,7 +395,7 @@ impl Heap {
             }
             match &o.elements {
                 Elements::Dense(v) => {
-                    refs.extend(v.iter().filter_map(crate::value::Val::as_object));
+                    refs.extend(v.iter().filter_map(crate::value::Val::as_cell));
                 }
                 Elements::Sparse(m) => {
                     for (s, _) in m.values() {
@@ -459,7 +476,10 @@ impl Heap {
                 | ObjectKind::MapIterator { target, .. } => {
                     refs.extend(target.iter().copied());
                 }
-                ObjectKind::RegExpStringIterator(r) => Self::push_value(refs, &r.regexp),
+                ObjectKind::RegExpStringIterator(r) => {
+                    Self::push_value(refs, &r.regexp);
+                    refs.push(r.string.0);
+                }
                 ObjectKind::AsyncFromSyncIterator(p) => {
                     Self::push_value(refs, &p.0);
                     Self::push_value(refs, &p.1);
@@ -504,13 +524,16 @@ impl Heap {
                 | ObjectKind::Error(_)
                 | ObjectKind::Boolean(_)
                 | ObjectKind::Number(_)
-                | ObjectKind::String(_)
                 | ObjectKind::Symbol(_)
-                | ObjectKind::BigInt(_)
                 | ObjectKind::Date(_)
-                | ObjectKind::RegExp(_)
-                | ObjectKind::StringIterator(_)
                 | ObjectKind::ArrayBuffer(_) => {}
+                ObjectKind::String(s) => refs.push(s.0),
+                ObjectKind::BigInt(b) => refs.push(b.0),
+                ObjectKind::StringIterator(it) => refs.extend(it.0.map(|s| s.0)),
+                ObjectKind::RegExp(r) => {
+                    refs.push(r.source.0);
+                    refs.push(r.flags.0);
+                }
                 ObjectKind::TypedArray(t) => refs.push(t.buffer),
                 ObjectKind::DataView(v) => refs.push(v.buffer),
             }
@@ -584,12 +607,12 @@ impl Heap {
                     self.finalized.extend(finalized);
                 }
                 ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m) => {
-                    let dead_keys: Vec<Value> = m
+                    let dead_keys: Vec<crate::object::MapKey> = m
                         .entries
                         .iter()
                         .flatten()
                         .filter(|(k, _)| dead(self, k))
-                        .map(|(k, _)| k.clone())
+                        .map(|(k, _)| crate::object::MapKey::from_value(k, self))
                         .collect();
                     if let ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m) =
                         &mut self.obj_mut(g).kind
@@ -607,6 +630,10 @@ impl Heap {
     /// Finishes a collection after all roots were marked: ephemerons, weak clearing and sweep.
     /// Returns the number of freed cells.
     pub fn finish_collection(&mut self) -> usize {
+        self.mark(self.empty.0);
+        for i in 0..self.pins.len() {
+            self.mark(self.pins[i]);
+        }
         self.trace();
         // Ephemeron fixpoint for WeakMap: a value is live if its map and key are live.
         loop {
@@ -641,6 +668,7 @@ impl Heap {
                 object_size(o)
             }
             CellMut::Env(e) => ENV_BASE + e.slots.len() * 16,
+            CellMut::Other(bytes) => bytes,
         });
         // Keep a quarter of the live size (at least 4 MiB) of empty regions committed for
         // reuse; return the rest. Stress runs return everything, so a stale handle into a freed

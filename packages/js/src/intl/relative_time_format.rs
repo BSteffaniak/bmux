@@ -128,7 +128,8 @@ fn ctor(rt: &mut Runtime, _: &Value, args: &[Value], nt: Option<&Value>) -> JsRe
     let empty = rt.new_object_with(None, crate::object::ObjectKind::Ordinary);
     let nk = rt.atoms.key_str("numberingSystem");
     let nu_value = r.key("nu").unwrap_or("latn").to_string();
-    rt.create_data_property_or_throw(empty, nk, sv(&nu_value))?;
+    let value = sv(rt, &nu_value);
+    rt.create_data_property_or_throw(empty, nk, value)?;
     let nf = NumberFormat::with_options(rt, std::slice::from_ref(&r.data_locale), empty, None)?;
     let f = RelativeTimeFormat {
         locale: r.locale.clone(),
@@ -165,7 +166,7 @@ fn this_rtf(rt: &mut Runtime, this: &Value, what: &str) -> JsResult<RelativeTime
 
 fn args_of(rt: &mut Runtime, args: &[Value]) -> JsResult<(f64, String)> {
     let v = rt.to_number(&arg(args, 0))?;
-    let u = rt.to_string(&arg(args, 1))?.to_rust_string();
+    let u = rt.to_string(&arg(args, 1))?.to_rust_string(&rt.heap);
     Ok((v, u))
 }
 
@@ -173,7 +174,7 @@ fn format(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     let f = this_rtf(rt, this, "Intl.RelativeTimeFormat.prototype.format")?;
     let (v, u) = args_of(rt, args)?;
     let parts = f.partition(rt, v, &u)?;
-    Ok(sv(&parts.into_iter().map(|p| p.1).collect::<String>()))
+    Ok(sv(rt, &parts.into_iter().map(|p| p.1).collect::<String>()))
 }
 
 fn format_to_parts(
@@ -201,13 +202,11 @@ fn resolved_options(
         this,
         "Intl.RelativeTimeFormat.prototype.resolvedOptions",
     )?;
-    plain_object(
-        rt,
-        vec![
-            ("locale", sv(&f.locale)),
-            ("style", sv(f.style)),
-            ("numeric", sv(f.numeric)),
-            ("numberingSystem", sv(&f.numbering_system)),
-        ],
-    )
+    let fields = vec![
+        ("locale", sv(rt, &f.locale)),
+        ("style", sv(rt, f.style)),
+        ("numeric", sv(rt, f.numeric)),
+        ("numberingSystem", sv(rt, &f.numbering_system)),
+    ];
+    plain_object(rt, fields)
 }

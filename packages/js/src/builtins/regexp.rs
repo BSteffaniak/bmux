@@ -196,10 +196,11 @@ pub(super) fn install(rt: &mut Runtime) {
     let rsip = rt.new_object_with(Some(ip), ObjectKind::Ordinary);
     rt.intrinsics.regexp_string_iterator_prototype = rsip;
     rt.define_method(rsip, "next", 0, string_iterator_next);
+    let string_value = Value::string_in("RegExp String Iterator", &mut rt.heap);
     rt.define_value(
         rsip,
         symbols::TO_STRING_TAG.into(),
-        Value::str("RegExp String Iterator"),
+        string_value,
         CONFIGURABLE,
     );
     record_fast_paths(rt, &getter_keys);
@@ -223,16 +224,16 @@ fn regexp_data(rt: &Runtime, v: &Value) -> Option<RegExpObject> {
 impl Runtime {
     fn regexp_initialize(&mut self, obj: Gc, p: &Value, f: &Value) -> JsResult<Value> {
         let source = if p.is_undefined() {
-            JsStr::empty()
+            JsStr::empty(&self.heap)
         } else {
             self.to_string(p)?
         };
         let flags = if f.is_undefined() {
-            JsStr::empty()
+            JsStr::empty(&self.heap)
         } else {
             self.to_string(f)?
         };
-        let fs = match parse_flags(&flags.to_rust_string()) {
+        let fs = match parse_flags(&flags.to_rust_string(&self.heap)) {
             Ok(fs) => fs,
             Err(m) => return self.syntax_error(&format!("Invalid regular expression flags: {m}")),
         };
@@ -240,15 +241,16 @@ impl Runtime {
         let cached = self
             .regexp_fast
             .compiled
-            .get(source.units())
+            .get(source.units(&self.heap))
             .and_then(|v| v.iter().find(|(b, _)| *b == bits))
             .map(|(_, p)| p.clone());
         let pattern = if let Some(p) = cached {
             p
         } else {
-            let p = match compile_pattern(source.units(), &fs) {
+            let p = match compile_pattern(source.units(&self.heap), &fs) {
                 Ok(p) => Rc::new(p),
                 Err(m) => {
+                    let source = source.to_rust_string(&self.heap);
                     return self
                         .syntax_error(&format!("Invalid regular expression: /{source}/: {m}"));
                 }
@@ -256,9 +258,10 @@ impl Runtime {
             if self.regexp_fast.compiled.len() >= COMPILED_CACHE {
                 self.regexp_fast.compiled.clear();
             }
+            let key = source.units(&self.heap).to_vec();
             self.regexp_fast
                 .compiled
-                .entry(source.units().to_vec())
+                .entry(key)
                 .or_default()
                 .push((bits, p.clone()));
             p
@@ -293,15 +296,13 @@ impl Runtime {
     /// Creates a regular expression object for a literal.
     pub(crate) fn regexp_create_literal(
         &mut self,
-        pattern: &JsStr,
-        flags: &JsStr,
+        pattern: &crate::string::ConstStr,
+        flags: &crate::string::ConstStr,
     ) -> JsResult<Value> {
         let g = self.regexp_alloc(None)?;
-        self.regexp_initialize(
-            g,
-            &Value::String(pattern.clone()),
-            &Value::String(flags.clone()),
-        )
+        let pattern = Value::String(self.heap.alloc_str(pattern.units()));
+        let flags = Value::String(self.heap.alloc_str(flags.units()));
+        self.regexp_initialize(g, &pattern, &flags)
     }
 
     /// `RegExpCreate(P, F)`.
@@ -317,7 +318,7 @@ fn is_regexp(rt: &mut Runtime, v: &Value) -> JsResult<bool> {
     };
     let m = rt.get(*g, symbols::MATCH.into())?;
     if !m.is_undefined() {
-        return Ok(m.truthy());
+        return Ok(m.truthy(&rt.heap));
     }
     Ok(matches!(rt.heap.obj(*g).kind, ObjectKind::RegExp(_)))
 }
@@ -335,7 +336,7 @@ fn regexp_ctor(rt: &mut Runtime, _: &Value, args: &[Value], nt: Option<&Value>) 
                 unreachable!()
             };
             let c = rt.get(*pg, names::CONSTRUCTOR.into())?;
-            if c.strict_equals(&me) {
+            if c.strict_equals(&me, &rt.heap) {
                 return Ok(pattern);
             }
         }
@@ -387,12 +388,12 @@ fn compile(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) ->
 }
 
 /// `AdvanceStringIndex`.
-fn advance(s: &JsStr, i: u64, unicode: bool) -> u64 {
+fn advance(s: JsStr, i: u64, unicode: bool, heap: &crate::heap::Heap) -> u64 {
     if !unicode {
         return i + 1;
     }
     let iu = usize::try_from(i).unwrap_or(usize::MAX);
-    match s.code_point_at(iu) {
+    match s.code_point_at(iu, heap) {
         Some((_, n)) => i + n as u64,
         None => i + 1,
     }
@@ -409,14 +410,14 @@ fn exec_raw(
     r: Gc,
     re: &Regex,
     fs: FlagSet,
-    s: &JsStr,
+    s: JsStr,
 ) -> JsResult<Option<Captures>> {
     let mut last_index = last_index(rt, r)?;
     let global_or_sticky = fs.global || fs.sticky;
     if !global_or_sticky {
         last_index = 0;
     }
-    let units = s.units();
+    let units = s.units(&rt.heap);
     // The search moves on from `lastIndex` by itself (by code points in Unicode mode, starting
     // at the pair when `lastIndex` is inside one); a sticky search stays there.
     let found = if last_index > units.len() as u64 {
@@ -454,7 +455,7 @@ fn named_groups<'a>(
 }
 
 /// The `groups` object of a match (undefined when the pattern has no named groups).
-fn groups_object(rt: &mut Runtime, re: &Regex, s: &JsStr, caps: &Captures) -> JsResult<Value> {
+fn groups_object(rt: &mut Runtime, re: &Regex, s: JsStr, caps: &Captures) -> JsResult<Value> {
     let names = re.group_names();
     if !names.iter().any(Option::is_some) {
         return Ok(Value::Undefined);
@@ -462,7 +463,7 @@ fn groups_object(rt: &mut Runtime, re: &Regex, s: &JsStr, caps: &Captures) -> Js
     let g = rt.new_object_with(None, ObjectKind::Ordinary);
     for (n, group) in named_groups(names, caps) {
         let v = match group.and_then(|i| caps[i]) {
-            Some((x, y)) => Value::String(s.slice(x, y)),
+            Some((x, y)) => Value::String(s.slice(x, y, &mut rt.heap)),
             None => Value::Undefined,
         };
         let k = rt.atoms.key_str(n);
@@ -472,10 +473,10 @@ fn groups_object(rt: &mut Runtime, re: &Regex, s: &JsStr, caps: &Captures) -> Js
 }
 
 /// A match's captures as strings (undefined for groups that did not take part), group 0 first.
-fn capture_values(s: &JsStr, caps: &Captures) -> Vec<Value> {
+fn capture_values(s: JsStr, caps: &Captures, heap: &mut crate::heap::Heap) -> Vec<Value> {
     caps.iter()
         .map(|c| match c {
-            Some((a, b)) => Value::String(s.slice(*a, *b)),
+            Some((a, b)) => Value::String(s.slice(*a, *b, heap)),
             None => Value::Undefined,
         })
         .collect()
@@ -483,10 +484,11 @@ fn capture_values(s: &JsStr, caps: &Captures) -> Vec<Value> {
 
 /// The result array of a match: the captures, then `index`, `input` and `groups` as data
 /// properties (built in one step with their shape, which is what defining them in order gives).
-fn match_array(rt: &mut Runtime, re: &Regex, s: &JsStr, caps: &Captures) -> JsResult<Gc> {
+fn match_array(rt: &mut Runtime, re: &Regex, s: JsStr, caps: &Captures) -> JsResult<Gc> {
     let (ms, _) = caps[0].unwrap_or((0, 0));
     let groups = groups_object(rt, re, s, caps)?;
-    let a = rt.new_array(capture_values(s, caps));
+    let values = capture_values(s, caps, &mut rt.heap);
+    let a = rt.new_array(values);
     let mut shape = rt.heap.obj(a).shape_id();
     for key in [names::INDEX, names::INPUT, names::GROUPS] {
         shape = rt.shapes.add(shape, key, WEC);
@@ -494,7 +496,7 @@ fn match_array(rt: &mut Runtime, re: &Regex, s: &JsStr, caps: &Captures) -> JsRe
     let o = rt.heap.obj_mut(a);
     o.props = Props::Shaped(vec![
         Slot::Data(Val::from(num(ms))),
-        Slot::Data(Val::from(Value::String(s.clone()))),
+        Slot::Data(Val::from(Value::String(s))),
         Slot::Data(Val::from(groups)),
     ]);
     o.set_shape_id(shape);
@@ -503,7 +505,7 @@ fn match_array(rt: &mut Runtime, re: &Regex, s: &JsStr, caps: &Captures) -> JsRe
 
 /// `RegExpBuiltinExec`.
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
-fn builtin_exec(rt: &mut Runtime, r: Gc, s: &JsStr) -> JsResult<Value> {
+fn builtin_exec(rt: &mut Runtime, r: Gc, s: JsStr) -> JsResult<Value> {
     let Some((re, fs)) = regexp_parts(rt, r) else {
         return rt.type_error("RegExp exec called on incompatible receiver");
     };
@@ -547,10 +549,10 @@ fn regexp_parts(rt: &Runtime, r: Gc) -> Option<(Rc<Regex>, FlagSet)> {
 }
 
 /// `RegExpExec`.
-fn regexp_exec(rt: &mut Runtime, r: Gc, s: &JsStr) -> JsResult<Value> {
+fn regexp_exec(rt: &mut Runtime, r: Gc, s: JsStr) -> JsResult<Value> {
     let exec = rt.get(r, names::EXEC.into())?;
     if rt.is_callable(&exec) {
-        let res = rt.call(&exec, &Value::Object(r), &[Value::String(s.clone())])?;
+        let res = rt.call(&exec, &Value::Object(r), &[Value::String(s)])?;
         if !res.is_object() && !matches!(res, Value::Null) {
             return rt.type_error("exec result must be an object or null");
         }
@@ -576,16 +578,16 @@ fn exec(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     let Value::Object(g) = this else {
         unreachable!()
     };
-    builtin_exec(rt, *g, &s)
+    builtin_exec(rt, *g, s)
 }
 
 fn test(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let r = this_regexp_object(rt, this, "test")?;
     let s = rt.to_string(&arg(args, 0))?;
     if let Some((re, fs)) = pristine(rt, r) {
-        return Ok(Value::Bool(exec_raw(rt, r, &re, fs, &s)?.is_some()));
+        return Ok(Value::Bool(exec_raw(rt, r, &re, fs, s)?.is_some()));
     }
-    Ok(Value::Bool(!matches!(regexp_exec(rt, r, &s)?, Value::Null)))
+    Ok(Value::Bool(!matches!(regexp_exec(rt, r, s)?, Value::Null)))
 }
 
 fn to_string(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -595,10 +597,10 @@ fn to_string(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> 
     let f = rt.get(r, names::FLAGS.into())?;
     let f = rt.to_string(&f)?;
     Ok(Value::String(
-        JsStr::from("/")
-            .concat(&p)
-            .concat(&JsStr::from("/"))
-            .concat(&f),
+        JsStr::from_text("/", &mut rt.heap)
+            .concat(p, &mut rt.heap)
+            .concat(JsStr::from_text("/", &mut rt.heap), &mut rt.heap)
+            .concat(f, &mut rt.heap),
     ))
 }
 
@@ -650,20 +652,20 @@ fn get_flags(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> 
         ("sticky", 'y'),
     ] {
         let k = rt.atoms.key_str(name);
-        if rt.get(r, k)?.truthy() {
+        if rt.get(r, k)?.truthy(&rt.heap) {
             out.push(c);
         }
     }
-    Ok(Value::str(&out))
+    Ok(Value::string_in(&out, &mut rt.heap))
 }
 
-fn escape_source(s: &JsStr) -> JsStr {
-    if s.is_empty() {
-        return JsStr::from("(?:)");
+fn escape_source(s: JsStr, heap: &mut crate::heap::Heap) -> JsStr {
+    if s.is_empty(heap) {
+        return JsStr::from_text("(?:)", heap);
     }
     let mut out = Vec::new();
     let mut in_class = false;
-    let u = s.units();
+    let u = s.units(heap);
     let mut i = 0;
     while i < u.len() {
         let c = u[i];
@@ -692,15 +694,15 @@ fn escape_source(s: &JsStr) -> JsStr {
         }
         i += 1;
     }
-    JsStr::from_units(out)
+    JsStr::from_units(out, heap)
 }
 
 fn get_source(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
     if let Some(d) = regexp_data(rt, this) {
-        return Ok(Value::String(escape_source(&d.source)));
+        return Ok(Value::String(escape_source(d.source, &mut rt.heap)));
     }
     if this.as_object() == Some(rt.intrinsics.regexp_prototype) {
-        return Ok(Value::str("(?:)"));
+        return Ok(Value::string_in("(?:)", &mut rt.heap));
     }
     rt.type_error("RegExp.prototype.source getter called on incompatible receiver")
 }
@@ -710,15 +712,15 @@ fn flags_of(rt: &mut Runtime, r: Gc) -> JsResult<JsStr> {
     rt.to_string(&f)
 }
 
-fn has_flag(f: &JsStr, c: u8) -> bool {
-    f.units().contains(&u16::from(c))
+fn has_flag(f: JsStr, c: u8, heap: &crate::heap::Heap) -> bool {
+    f.units(heap).contains(&u16::from(c))
 }
 
-fn bump_last_index(rt: &mut Runtime, r: Gc, s: &JsStr, unicode: bool) -> JsResult<()> {
+fn bump_last_index(rt: &mut Runtime, r: Gc, s: JsStr, unicode: bool) -> JsResult<()> {
     let li = rt.get(r, names::LAST_INDEX.into())?;
     let li = rt.to_length(&li)?;
     #[allow(clippy::cast_precision_loss)]
-    let next = Value::Number(advance(s, li, unicode) as f64);
+    let next = Value::Number(advance(s, li, unicode, &rt.heap) as f64);
     rt.put_v(&Value::Object(r), names::LAST_INDEX.into(), next, true)
 }
 
@@ -735,14 +737,14 @@ fn symbol_match(
     {
         set_last_index(rt, r, 0)?;
         let mut matches = Vec::new();
-        while let Some(caps) = exec_raw(rt, r, &re, fs, &s)? {
+        while let Some(caps) = exec_raw(rt, r, &re, fs, s)? {
             let (a, b) = caps[0].unwrap_or((0, 0));
             if a == b {
                 let li = last_index(rt, r)?;
-                let next = advance(&s, li, fs.unicode_mode());
+                let next = advance(s, li, fs.unicode_mode(), &rt.heap);
                 set_last_index(rt, r, usize::try_from(next).unwrap_or(usize::MAX))?;
             }
-            matches.push(Value::String(s.slice(a, b)));
+            matches.push(Value::String(s.slice(a, b, &mut rt.heap)));
         }
         return Ok(if matches.is_empty() {
             Value::Null
@@ -751,10 +753,10 @@ fn symbol_match(
         });
     }
     let flags = flags_of(rt, r)?;
-    if !has_flag(&flags, b'g') {
-        return regexp_exec(rt, r, &s);
+    if !has_flag(flags, b'g', &rt.heap) {
+        return regexp_exec(rt, r, s);
     }
-    let full_unicode = has_flag(&flags, b'u') || has_flag(&flags, b'v');
+    let full_unicode = has_flag(flags, b'u', &rt.heap) || has_flag(flags, b'v', &rt.heap);
     rt.put_v(
         &Value::Object(r),
         names::LAST_INDEX.into(),
@@ -763,7 +765,7 @@ fn symbol_match(
     )?;
     let mut matches = Vec::new();
     loop {
-        let res = regexp_exec(rt, r, &s)?;
+        let res = regexp_exec(rt, r, s)?;
         let Value::Object(rg) = res else {
             return Ok(if matches.is_empty() {
                 Value::Null
@@ -773,8 +775,8 @@ fn symbol_match(
         };
         let m = rt.get(rg, PropertyKey::Index(0))?;
         let ms = rt.to_string(&m)?;
-        if ms.is_empty() {
-            bump_last_index(rt, r, &s, full_unicode)?;
+        if ms.is_empty(&rt.heap) {
+            bump_last_index(rt, r, s, full_unicode)?;
         }
         matches.push(Value::String(ms));
     }
@@ -791,7 +793,7 @@ fn symbol_match_all(
     let default = rt.intrinsics.regexp;
     let c = rt.species_constructor(r, default)?;
     let flags = flags_of(rt, r)?;
-    let matcher = rt.construct(&c, &[Value::Object(r), Value::String(flags.clone())], None)?;
+    let matcher = rt.construct(&c, &[Value::Object(r), Value::String(flags)], None)?;
     let li = rt.get(r, names::LAST_INDEX.into())?;
     let li = rt.to_length(&li)?;
     #[allow(clippy::cast_precision_loss)]
@@ -801,8 +803,8 @@ fn symbol_match_all(
         Value::Number(li as f64),
         true,
     )?;
-    let global = has_flag(&flags, b'g');
-    let unicode = has_flag(&flags, b'u') || has_flag(&flags, b'v');
+    let global = has_flag(flags, b'g', &rt.heap);
+    let unicode = has_flag(flags, b'u', &rt.heap) || has_flag(flags, b'v', &rt.heap);
     let p = rt.intrinsics.regexp_string_iterator_prototype;
     Ok(Value::Object(rt.new_object_with(
         Some(p),
@@ -827,13 +829,9 @@ fn string_iterator_next(
     };
     let it = *it;
     let (r, s, global, unicode, done) = match &rt.heap.obj(it).kind {
-        ObjectKind::RegExpStringIterator(d) => (
-            d.regexp.clone(),
-            d.string.clone(),
-            d.global,
-            d.unicode,
-            d.done,
-        ),
+        ObjectKind::RegExpStringIterator(d) => {
+            (d.regexp.clone(), d.string, d.global, d.unicode, d.done)
+        }
         _ => return rt.type_error("not a RegExp String Iterator"),
     };
     if done {
@@ -847,7 +845,7 @@ fn string_iterator_next(
             d.done = true;
         }
     };
-    let res = regexp_exec(rt, rg, &s)?;
+    let res = regexp_exec(rt, rg, s)?;
     let Value::Object(m) = res else {
         set_done(rt);
         return Ok(rt.iter_result(Value::Undefined, true));
@@ -858,8 +856,8 @@ fn string_iterator_next(
     }
     let first = rt.get(m, PropertyKey::Index(0))?;
     let ms = rt.to_string(&first)?;
-    if ms.is_empty() {
-        bump_last_index(rt, rg, &s, unicode)?;
+    if ms.is_empty(&rt.heap) {
+        bump_last_index(rt, rg, s, unicode)?;
     }
     Ok(rt.iter_result(res, false))
 }
@@ -879,11 +877,11 @@ fn symbol_replace(
         replace_value = Value::String(rt.to_string(&replace_value)?);
     }
     if let Some((re, fs)) = pristine(rt, r) {
-        return replace_fast(rt, r, &re, fs, &s, &replace_value, functional);
+        return replace_fast(rt, r, &re, fs, s, &replace_value, functional);
     }
     let flags = flags_of(rt, r)?;
-    let global = has_flag(&flags, b'g');
-    let full_unicode = has_flag(&flags, b'u') || has_flag(&flags, b'v');
+    let global = has_flag(flags, b'g', &rt.heap);
+    let full_unicode = has_flag(flags, b'u', &rt.heap) || has_flag(flags, b'v', &rt.heap);
     if global {
         rt.put_v(
             &Value::Object(r),
@@ -894,7 +892,7 @@ fn symbol_replace(
     }
     let mut results = Vec::new();
     loop {
-        let res = regexp_exec(rt, r, &s)?;
+        let res = regexp_exec(rt, r, s)?;
         let Value::Object(rg) = res else { break };
         results.push(rg);
         if !global {
@@ -902,8 +900,8 @@ fn symbol_replace(
         }
         let m = rt.get(rg, PropertyKey::Index(0))?;
         let ms = rt.to_string(&m)?;
-        if ms.is_empty() {
-            bump_last_index(rt, r, &s, full_unicode)?;
+        if ms.is_empty(&rt.heap) {
+            bump_last_index(rt, r, s, full_unicode)?;
         }
     }
     let mut acc: Vec<u16> = Vec::new();
@@ -919,7 +917,7 @@ fn symbol_replace(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss
         )]
-        let position = pos.max(0.0).min(s.len() as f64) as usize;
+        let position = pos.max(0.0).min(s.len(&rt.heap) as f64) as usize;
         let mut captures = Vec::new();
         for n in 1..=ncap {
             let k = crate::runtime::ops::index_key(n, &mut rt.atoms);
@@ -932,10 +930,10 @@ fn symbol_replace(
         }
         let named = rt.get(res, names::GROUPS.into())?;
         let replacement = if functional {
-            let mut call_args = vec![Value::String(matched.clone())];
+            let mut call_args = vec![Value::String(matched)];
             call_args.extend(captures.iter().cloned());
             call_args.push(num(position));
-            call_args.push(Value::String(s.clone()));
+            call_args.push(Value::String(s));
             if !named.is_undefined() {
                 call_args.push(named);
             }
@@ -950,21 +948,19 @@ fn symbol_replace(
             let Value::String(template) = &replace_value else {
                 unreachable!()
             };
-            let template = template.clone();
-            super::string::get_substitution(
-                rt, &matched, &s, position, &captures, &named, &template,
-            )?
+            let template = *template;
+            super::string::get_substitution(rt, matched, s, position, &captures, &named, template)?
         };
         if position >= next_pos {
-            acc.extend_from_slice(&s.units()[next_pos..position]);
-            acc.extend_from_slice(replacement.units());
-            next_pos = position + matched.len();
+            acc.extend_from_slice(&s.units(&rt.heap)[next_pos..position]);
+            acc.extend_from_slice(replacement.units(&rt.heap));
+            next_pos = position + matched.len(&rt.heap);
         }
     }
-    if next_pos < s.len() {
-        acc.extend_from_slice(&s.units()[next_pos..]);
+    if next_pos < s.len(&rt.heap) {
+        acc.extend_from_slice(&s.units(&rt.heap)[next_pos..]);
     }
-    Ok(Value::String(JsStr::from_units(acc)))
+    Ok(Value::String(JsStr::from_units(acc, &mut rt.heap)))
 }
 
 /// `RegExp.prototype[@@replace]` on a pristine `RegExp`: the same matches, replacements and
@@ -975,7 +971,7 @@ fn replace_fast(
     r: Gc,
     re: &Regex,
     fs: FlagSet,
-    s: &JsStr,
+    s: JsStr,
     replace_value: &Value,
     functional: bool,
 ) -> JsResult<Value> {
@@ -991,7 +987,7 @@ fn replace_fast(
         }
         if a == b {
             let li = last_index(rt, r)?;
-            let next = advance(s, li, fs.unicode_mode());
+            let next = advance(s, li, fs.unicode_mode(), &rt.heap);
             set_last_index(rt, r, usize::try_from(next).unwrap_or(usize::MAX))?;
         }
     }
@@ -999,18 +995,18 @@ fn replace_fast(
     let mut next_pos = 0usize;
     for caps in results {
         let (position, end) = caps[0].unwrap_or((0, 0));
-        let mut values = capture_values(s, &caps);
+        let mut values = capture_values(s, &caps, &mut rt.heap);
         let matched = match values.remove(0) {
             Value::String(m) => m,
-            _ => JsStr::empty(),
+            _ => JsStr::empty(&rt.heap),
         };
         let named = groups_object(rt, re, s, &caps)?;
         let replacement = if functional {
             let mut call_args = Vec::with_capacity(values.len() + 4);
-            call_args.push(Value::String(matched.clone()));
+            call_args.push(Value::String(matched));
             call_args.extend(values);
             call_args.push(num(position));
-            call_args.push(Value::String(s.clone()));
+            call_args.push(Value::String(s));
             if !named.is_undefined() {
                 call_args.push(named);
             }
@@ -1020,24 +1016,24 @@ fn replace_fast(
             let Value::String(template) = replace_value else {
                 unreachable!()
             };
-            if template.units().contains(&u16::from(b'$')) {
+            if template.units(&rt.heap).contains(&u16::from(b'$')) {
                 super::string::get_substitution(
-                    rt, &matched, s, position, &values, &named, template,
+                    rt, matched, s, position, &values, &named, *template,
                 )?
             } else {
-                template.clone()
+                *template
             }
         };
         if position >= next_pos {
-            acc.extend_from_slice(&s.units()[next_pos..position]);
-            acc.extend_from_slice(replacement.units());
+            acc.extend_from_slice(&s.units(&rt.heap)[next_pos..position]);
+            acc.extend_from_slice(replacement.units(&rt.heap));
             next_pos = end;
         }
     }
-    if next_pos < s.len() {
-        acc.extend_from_slice(&s.units()[next_pos..]);
+    if next_pos < s.len(&rt.heap) {
+        acc.extend_from_slice(&s.units(&rt.heap)[next_pos..]);
     }
-    Ok(Value::String(JsStr::from_units(acc)))
+    Ok(Value::String(JsStr::from_units(acc, &mut rt.heap)))
 }
 
 fn symbol_search(
@@ -1049,7 +1045,7 @@ fn symbol_search(
     let r = this_regexp_object(rt, this, "[Symbol.search]")?;
     let s = rt.to_string(&arg(args, 0))?;
     let prev = rt.get(r, names::LAST_INDEX.into())?;
-    if !prev.same_value(&Value::from(0)) {
+    if !prev.same_value(&Value::from(0), &rt.heap) {
         rt.put_v(
             &Value::Object(r),
             names::LAST_INDEX.into(),
@@ -1057,9 +1053,9 @@ fn symbol_search(
             true,
         )?;
     }
-    let res = regexp_exec(rt, r, &s)?;
+    let res = regexp_exec(rt, r, s)?;
     let cur = rt.get(r, names::LAST_INDEX.into())?;
-    if !cur.same_value(&prev) {
+    if !cur.same_value(&prev, &rt.heap) {
         rt.put_v(&Value::Object(r), names::LAST_INDEX.into(), prev, true)?;
     }
     match res {
@@ -1076,7 +1072,7 @@ fn split_fast(
     rt: &mut Runtime,
     re: &Regex,
     fs: FlagSet,
-    s: &JsStr,
+    s: JsStr,
     limit: &Value,
 ) -> JsResult<Value> {
     let lim = if limit.is_undefined() {
@@ -1088,15 +1084,15 @@ fn split_fast(
     if lim == 0 {
         return Ok(Value::Object(rt.new_array(out)));
     }
-    let units = s.units();
+    let units = s.units(&rt.heap).to_vec();
     let size = units.len();
     let exec = |rt: &mut Runtime, at: usize, sticky: bool| -> JsResult<Option<Captures>> {
-        re.exec_utf16(units, at, sticky)
+        re.exec_utf16(&units, at, sticky)
             .or_else(|_| rt.range_error("regular expression is too complex"))
     };
     if size == 0 {
         if exec(rt, 0, true)?.is_none() {
-            out.push(Value::String(s.clone()));
+            out.push(Value::String(s));
         }
         return Ok(Value::Object(rt.new_array(out)));
     }
@@ -1114,17 +1110,17 @@ fn split_fast(
         q = start;
         let e = end.min(size);
         if e == p {
-            q = usize::try_from(advance(s, q as u64, unicode)).unwrap_or(usize::MAX);
+            q = usize::try_from(advance(s, q as u64, unicode, &rt.heap)).unwrap_or(usize::MAX);
             continue;
         }
-        out.push(Value::String(s.slice(p, q)));
+        out.push(Value::String(s.slice(p, q, &mut rt.heap)));
         if out.len() as u64 == u64::from(lim) {
             return Ok(Value::Object(rt.new_array(out)));
         }
         p = e;
         for c in &caps[1..] {
             out.push(match c {
-                Some((a, b)) => Value::String(s.slice(*a, *b)),
+                Some((a, b)) => Value::String(s.slice(*a, *b, &mut rt.heap)),
                 None => Value::Undefined,
             });
             if out.len() as u64 == u64::from(lim) {
@@ -1133,7 +1129,7 @@ fn split_fast(
         }
         q = p;
     }
-    out.push(Value::String(s.slice(p, size)));
+    out.push(Value::String(s.slice(p, size, &mut rt.heap)));
     Ok(Value::Object(rt.new_array(out)))
 }
 
@@ -1147,16 +1143,16 @@ fn symbol_split(
     let r = this_regexp_object(rt, this, "[Symbol.split]")?;
     let s = rt.to_string(&arg(args, 0))?;
     if let Some((re, fs)) = pristine(rt, r) {
-        return split_fast(rt, &re, fs, &s, &arg(args, 1));
+        return split_fast(rt, &re, fs, s, &arg(args, 1));
     }
     let default = rt.intrinsics.regexp;
     let c = rt.species_constructor(r, default)?;
     let flags = flags_of(rt, r)?;
-    let unicode = has_flag(&flags, b'u') || has_flag(&flags, b'v');
-    let new_flags = if has_flag(&flags, b'y') {
+    let unicode = has_flag(flags, b'u', &rt.heap) || has_flag(flags, b'v', &rt.heap);
+    let new_flags = if has_flag(flags, b'y', &rt.heap) {
         flags
     } else {
-        flags.concat(&JsStr::from("y"))
+        flags.concat(JsStr::from_text("y", &mut rt.heap), &mut rt.heap)
     };
     let splitter = rt.construct(&c, &[Value::Object(r), Value::String(new_flags)], None)?;
     let Value::Object(sp) = splitter else {
@@ -1172,9 +1168,9 @@ fn symbol_split(
     if lim == 0 {
         return Ok(Value::Object(rt.new_array(out)));
     }
-    let size = s.len() as u64;
+    let size = s.len(&rt.heap) as u64;
     if size == 0 {
-        let z = regexp_exec(rt, sp, &s)?;
+        let z = regexp_exec(rt, sp, s)?;
         if matches!(z, Value::Null) {
             out.push(Value::String(s));
         }
@@ -1190,22 +1186,22 @@ fn symbol_split(
             Value::Number(q as f64),
             true,
         )?;
-        let z = regexp_exec(rt, sp, &s)?;
+        let z = regexp_exec(rt, sp, s)?;
         let Value::Object(zg) = z else {
-            q = advance(&s, q, unicode);
+            q = advance(s, q, unicode, &rt.heap);
             continue;
         };
         let e_v = rt.get(sp, names::LAST_INDEX.into())?;
         let e = rt.to_length(&e_v)?.min(size);
         if e == p {
-            q = advance(&s, q, unicode);
+            q = advance(s, q, unicode, &rt.heap);
             continue;
         }
         let (pu, qu) = (
             usize::try_from(p).unwrap_or(0),
             usize::try_from(q).unwrap_or(0),
         );
-        out.push(Value::String(s.slice(pu, qu)));
+        out.push(Value::String(s.slice(pu, qu, &mut rt.heap)));
         if out.len() as u64 == u64::from(lim) {
             return Ok(Value::Object(rt.new_array(out)));
         }
@@ -1220,9 +1216,11 @@ fn symbol_split(
         }
         q = p;
     }
-    out.push(Value::String(
-        s.slice(usize::try_from(p).unwrap_or(0), s.len()),
-    ));
+    out.push(Value::String(s.slice(
+        usize::try_from(p).unwrap_or(0),
+        s.len(&rt.heap),
+        &mut rt.heap,
+    )));
     Ok(Value::Object(rt.new_array(out)))
 }
 

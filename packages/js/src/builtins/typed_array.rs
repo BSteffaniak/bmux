@@ -1,7 +1,5 @@
 //! `%TypedArray%`, the eleven typed array constructors, and the integer-indexed element model.
 
-use std::rc::Rc;
-
 use super::iterator::create_array_iterator;
 use super::{arg, getter, incompatible};
 use crate::atoms::{names, symbols};
@@ -17,9 +15,8 @@ const fn num(n: usize) -> Value {
     Value::Number(n as f64)
 }
 
-/// Decodes little-endian element bytes.
-#[must_use]
-pub fn decode(kind: TaKind, b: &[u8]) -> Value {
+/// Decodes little-endian element bytes (`BigInt` elements are allocated in `heap`).
+pub fn decode(kind: TaKind, b: &[u8], heap: &mut crate::heap::Heap) -> Value {
     let arr = |n: usize| -> [u8; 8] {
         let mut a = [0u8; 8];
         a[..n].copy_from_slice(&b[..n]);
@@ -38,14 +35,14 @@ pub fn decode(kind: TaKind, b: &[u8]) -> Value {
             a[0], a[1],
         ]))),
         TaKind::Float64 => Value::Number(f64::from_le_bytes(a)),
-        TaKind::BigInt64 => Value::BigInt(Rc::new(BigInt::from_i64(i64::from_le_bytes(a)))),
-        TaKind::BigUint64 => Value::BigInt(Rc::new(BigInt::from_u64(u64::from_le_bytes(a)))),
+        TaKind::BigInt64 => Value::bigint_in(BigInt::from_i64(i64::from_le_bytes(a)), heap),
+        TaKind::BigUint64 => Value::bigint_in(BigInt::from_u64(u64::from_le_bytes(a)), heap),
     }
 }
 
 /// Encodes an already-converted element value (a number or `BigInt`) as little-endian bytes.
 #[must_use]
-pub fn encode(kind: TaKind, v: &Value) -> Vec<u8> {
+pub fn encode(kind: TaKind, v: &Value, heap: &crate::heap::Heap) -> Vec<u8> {
     let n = match v {
         Value::Number(n) => *n,
         _ => 0.0,
@@ -83,7 +80,7 @@ pub fn encode(kind: TaKind, v: &Value) -> Vec<u8> {
         TaKind::Float64 => n.to_le_bytes().to_vec(),
         TaKind::BigInt64 | TaKind::BigUint64 => {
             let bits = match v {
-                Value::BigInt(b) => b.to_i64_wrapping().cast_unsigned(),
+                Value::BigInt(b) => b.get(heap).to_i64_wrapping().cast_unsigned(),
                 _ => int(n),
             };
             bits.to_le_bytes().to_vec()
@@ -92,9 +89,9 @@ pub fn encode(kind: TaKind, v: &Value) -> Vec<u8> {
 }
 
 /// Normalizes a numeric value to what the element type stores (for comparisons).
-#[must_use]
-pub fn coerce_int(kind: TaKind, v: &Value) -> Value {
-    decode(kind, &encode(kind, v))
+pub fn coerce_int(kind: TaKind, v: &Value, heap: &mut crate::heap::Heap) -> Value {
+    let bytes = encode(kind, v, heap);
+    decode(kind, &bytes, heap)
 }
 
 /// Converts a JavaScript value to an element value (`ToNumber` or `ToBigInt`).
@@ -134,20 +131,22 @@ impl Runtime {
     }
 
     /// Reads element `i` (the caller checked the index).
-    pub(crate) fn ta_get(&self, g: Gc, i: usize) -> Value {
+    pub(crate) fn ta_get(&mut self, g: Gc, i: usize) -> Value {
         let Some(t) = self.typed_array(g) else {
             return Value::Undefined;
         };
         if self.ta_length(g).is_none_or(|l| i >= l) {
             return Value::Undefined;
         }
-        let at = t.offset + i * t.kind.size();
+        let (kind, at) = (t.kind, t.offset + i * t.kind.size());
+        let mut bytes = [0_u8; 8];
         match self.buffer(t.buffer) {
-            Some(b) if at + t.kind.size() <= b.bytes.len() => {
-                decode(t.kind, &b.bytes[at..at + t.kind.size()])
+            Some(b) if at + kind.size() <= b.bytes.len() => {
+                bytes[..kind.size()].copy_from_slice(&b.bytes[at..at + kind.size()]);
             }
-            _ => Value::Undefined,
+            _ => return Value::Undefined,
         }
+        decode(kind, &bytes[..kind.size()], &mut self.heap)
     }
 
     /// Writes an already-converted element value at `i` if the index is still valid.
@@ -157,7 +156,7 @@ impl Runtime {
             return;
         }
         let at = t.offset + i * t.kind.size();
-        let raw = encode(t.kind, v);
+        let raw = encode(t.kind, v, &self.heap);
         if let Some(b) = self.buffer_mut(t.buffer) {
             b.bytes[at..at + raw.len()].copy_from_slice(&raw);
         }
@@ -683,9 +682,9 @@ fn to_string_tag(
     let Value::Object(g) = this else {
         return Ok(Value::Undefined);
     };
-    Ok(rt
-        .typed_array(*g)
-        .map_or(Value::Undefined, |t| Value::str(t.kind.name())))
+    Ok(rt.typed_array(*g).map_or(Value::Undefined, |t| {
+        Value::string_in(t.kind.name(), &mut rt.heap)
+    }))
 }
 
 fn iter(rt: &mut Runtime, this: &Value, kind: IterKind) -> JsResult<Value> {
@@ -780,7 +779,7 @@ fn predicate(rt: &mut Runtime, this: &Value, args: &[Value], pred: Pred) -> JsRe
         let v = rt.ta_get(g, k);
         let r = rt
             .call(&callback, &this_arg, &[v.clone(), num(k), Value::Object(g)])?
-            .truthy();
+            .truthy(&rt.heap);
         match pred {
             Pred::Every if !r => return Ok(Value::Bool(false)),
             Pred::Some if r => return Ok(Value::Bool(true)),
@@ -823,7 +822,7 @@ fn filter(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
         let v = rt.ta_get(g, k);
         if rt
             .call(&f, &t, &[v.clone(), num(k), Value::Object(g)])?
-            .truthy()
+            .truthy(&rt.heap)
         {
             kept.push(v);
         }
@@ -875,7 +874,7 @@ fn search(rt: &mut Runtime, this: &Value, args: &[Value], s: Search) -> JsResult
         for k in (0..=from).rev() {
             #[allow(clippy::cast_precision_loss)]
             let valid = rt.ta_valid_index(g, k as f64).is_some();
-            if valid && rt.ta_get(g, k).strict_equals(&target) {
+            if valid && rt.ta_get(g, k).strict_equals(&target, &rt.heap) {
                 return Ok(num(k));
             }
         }
@@ -886,9 +885,9 @@ fn search(rt: &mut Runtime, this: &Value, args: &[Value], s: Search) -> JsResult
         let v = rt.ta_get(g, k);
         #[allow(clippy::cast_precision_loss)]
         let hit = if matches!(s, Search::Includes) {
-            v.same_value_zero(&target)
+            v.same_value_zero(&target, &rt.heap)
         } else {
-            rt.ta_valid_index(g, k as f64).is_some() && v.strict_equals(&target)
+            rt.ta_valid_index(g, k as f64).is_some() && v.strict_equals(&target, &rt.heap)
         };
         if hit {
             return Ok(if matches!(s, Search::Includes) {
@@ -905,21 +904,21 @@ fn join(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     let (g, _, len) = validate(rt, this, "TypedArray.prototype.join")?;
     let sep = arg(args, 0);
     let sep = if sep.is_undefined() {
-        JsStr::from(",")
+        JsStr::from_text(",", &mut rt.heap)
     } else {
         rt.to_string(&sep)?
     };
     let mut out: Vec<u16> = Vec::new();
     for k in 0..len {
         if k > 0 {
-            out.extend_from_slice(sep.units());
+            out.extend_from_slice(sep.units(&rt.heap));
         }
         let v = rt.ta_get(g, k);
         if !v.is_undefined() {
-            out.extend_from_slice(rt.to_string(&v)?.units());
+            out.extend_from_slice(rt.to_string(&v)?.units(&rt.heap));
         }
     }
-    Ok(Value::String(JsStr::from_units(out)))
+    Ok(Value::String(JsStr::from_units(out, &mut rt.heap)))
 }
 
 fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -1065,10 +1064,10 @@ fn slice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
 }
 
 /// Default numeric ordering: `-0 < +0`, `NaN` last.
-fn compare_default(a: &Value, b: &Value) -> std::cmp::Ordering {
+fn compare_default(a: &Value, b: &Value, heap: &crate::heap::Heap) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (a, b) {
-        (Value::BigInt(x), Value::BigInt(y)) => x.cmp_big(y),
+        (Value::BigInt(x), Value::BigInt(y)) => x.get(heap).cmp_big(y.get(heap)),
         (Value::Number(x), Value::Number(y)) => {
             if x.is_nan() {
                 return if y.is_nan() {
@@ -1096,7 +1095,7 @@ fn compare_default(a: &Value, b: &Value) -> std::cmp::Ordering {
 
 fn sorted_values(rt: &mut Runtime, mut values: Vec<Value>, cmp: &Value) -> JsResult<Vec<Value>> {
     if cmp.is_undefined() {
-        values.sort_by(compare_default);
+        values.sort_by(|a, b| compare_default(a, b, &rt.heap));
         return Ok(values);
     }
     // Stable merge sort; the comparator may throw.
@@ -1179,16 +1178,16 @@ fn to_locale_string(
     let (g, _, len) = validate(rt, this, "TypedArray.prototype.toLocaleString")?;
     // ECMA-402: the locales and options are passed on to each element.
     let pass = [super::arg(args, 0), super::arg(args, 1)];
-    let mut out = JsStr::empty();
+    let mut out = JsStr::empty(&rt.heap);
     let key = rt.atoms.key_str("toLocaleString");
     for k in 0..len {
         if k > 0 {
-            out = out.concat(&JsStr::from(","));
+            out = out.concat(JsStr::from_text(",", &mut rt.heap), &mut rt.heap);
         }
         let v = rt.ta_get(g, k);
         if !v.is_nullish() {
             let s = rt.invoke(&v, key, &pass)?;
-            out = out.concat(&rt.to_string(&s)?);
+            out = out.concat(rt.to_string(&s)?, &mut rt.heap);
         }
     }
     Ok(Value::String(out))

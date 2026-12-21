@@ -1,7 +1,5 @@
 //! `ArrayBuffer`, `SharedArrayBuffer`, `DataView` and `Atomics`.
 
-use std::rc::Rc;
-
 use super::{arg, getter, make_ctor};
 use crate::atoms::symbols;
 use crate::bigint::BigInt;
@@ -36,10 +34,11 @@ pub fn install(rt: &mut Runtime) {
     rt.define_method(abp, "slice", 2, ab_slice);
     rt.define_method(abp, "transfer", 0, ab_transfer);
     rt.define_method(abp, "transferToFixedLength", 0, ab_transfer_fixed);
+    let string_value = Value::string_in("ArrayBuffer", &mut rt.heap);
     rt.define_value(
         abp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("ArrayBuffer"),
+        string_value,
         CONFIGURABLE,
     );
 
@@ -65,10 +64,11 @@ pub fn install(rt: &mut Runtime) {
     }
     rt.define_method(sabp, "grow", 1, sab_grow);
     rt.define_method(sabp, "slice", 2, sab_slice);
+    let string_value = Value::string_in("SharedArrayBuffer", &mut rt.heap);
     rt.define_value(
         sabp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("SharedArrayBuffer"),
+        string_value,
         CONFIGURABLE,
     );
 
@@ -106,10 +106,11 @@ pub fn install(rt: &mut Runtime) {
         "getBigInt64", "setBigInt64", TaKind::BigInt64;
         "getBigUint64", "setBigUint64", TaKind::BigUint64;
     }
+    let string_value = Value::string_in("DataView", &mut rt.heap);
     rt.define_value(
         dvp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("DataView"),
+        string_value,
         CONFIGURABLE,
     );
 
@@ -122,10 +123,11 @@ pub fn install(rt: &mut Runtime) {
         Value::Object(atomics),
         crate::shape::WRITABLE | CONFIGURABLE,
     );
+    let string_value = Value::string_in("Atomics", &mut rt.heap);
     rt.define_value(
         atomics,
         symbols::TO_STRING_TAG.into(),
-        Value::str("Atomics"),
+        string_value,
         CONFIGURABLE,
     );
     let ops: &[(&str, u32, crate::object::NativeFnPtr)] = &[
@@ -638,7 +640,7 @@ fn dv_byte_offset(
 fn view_get(rt: &mut Runtime, this: &Value, args: &[Value], kind: TaKind) -> JsResult<Value> {
     let v = this_view(rt, this)?;
     let idx = rt.to_index(&arg(args, 0))?;
-    let little = arg(args, 1).truthy();
+    let little = arg(args, 1).truthy(&rt.heap);
     let Some(len) = view_len(rt, &v) else {
         return rt.type_error("DataView is out of bounds");
     };
@@ -653,14 +655,14 @@ fn view_get(rt: &mut Runtime, this: &Value, args: &[Value], kind: TaKind) -> JsR
     if !little {
         raw.reverse();
     }
-    Ok(super::typed_array::decode(kind, &raw))
+    Ok(super::typed_array::decode(kind, &raw, &mut rt.heap))
 }
 
 fn view_set(rt: &mut Runtime, this: &Value, args: &[Value], kind: TaKind) -> JsResult<Value> {
     let v = this_view(rt, this)?;
     let idx = rt.to_index(&arg(args, 0))?;
     let value = super::typed_array::to_element(rt, kind, &arg(args, 1))?;
-    let little = arg(args, 2).truthy();
+    let little = arg(args, 2).truthy(&rt.heap);
     let Some(len) = view_len(rt, &v) else {
         return rt.type_error("DataView is out of bounds");
     };
@@ -668,7 +670,7 @@ fn view_set(rt: &mut Runtime, this: &Value, args: &[Value], kind: TaKind) -> JsR
         return rt.range_error("offset is outside the bounds of the DataView");
     }
     let at = v.offset + usize::try_from(idx).unwrap_or(0);
-    let mut raw = super::typed_array::encode(kind, &value);
+    let mut raw = super::typed_array::encode(kind, &value, &rt.heap);
     if !little {
         raw.reverse();
     }
@@ -750,7 +752,7 @@ fn atomic_rmw(rt: &mut Runtime, args: &[Value], op: Rmw) -> JsResult<Value> {
         Rmw::Xor => old_v.xor(&v),
         Rmw::Exchange => v,
     };
-    let nv = from_int(kind, &new);
+    let nv = from_int(kind, &new, &mut rt.heap);
     rt.ta_put(g, idx, &nv);
     Ok(old)
 }
@@ -758,7 +760,8 @@ fn atomic_rmw(rt: &mut Runtime, args: &[Value], op: Rmw) -> JsResult<Value> {
 /// Converts to the element's integer value (as a `BigInt`) for read-modify-write.
 fn to_element_int(rt: &mut Runtime, kind: TaKind, v: &Value) -> JsResult<BigInt> {
     if kind.is_bigint() {
-        return Ok((*rt.to_bigint(v)?).clone());
+        let b = rt.to_bigint(v)?;
+        return Ok(rt.heap.bigint(b).clone());
     }
     let n = rt.to_integer(v)?;
     Ok(if n.is_finite() {
@@ -768,9 +771,9 @@ fn to_element_int(rt: &mut Runtime, kind: TaKind, v: &Value) -> JsResult<BigInt>
     })
 }
 
-fn from_int(kind: TaKind, b: &BigInt) -> Value {
+fn from_int(kind: TaKind, b: &BigInt, heap: &mut crate::heap::Heap) -> Value {
     if kind.is_bigint() {
-        return Value::BigInt(Rc::new(b.clone()));
+        return Value::bigint_in(b.clone(), heap);
     }
     #[allow(clippy::cast_precision_loss)]
     Value::Number(b.as_int_n(64).to_i64_wrapping() as f64)
@@ -810,13 +813,19 @@ fn atomics_compare_exchange(
     let replacement = to_element_int(rt, kind, &arg(args, 3))?;
     revalidate(rt, g, idx)?;
     let old = rt.ta_get(g, idx);
-    let old_raw = super::typed_array::encode(kind, &old);
+    let old_raw = super::typed_array::encode(kind, &old, &rt.heap);
     let exp_raw = super::typed_array::encode(
         kind,
-        &super::typed_array::coerce_int(kind, &from_int(kind, &expected)),
+        &super::typed_array::coerce_int(
+            kind,
+            &from_int(kind, &expected, &mut rt.heap),
+            &mut rt.heap,
+        ),
+        &rt.heap,
     );
     if old_raw == exp_raw {
-        rt.ta_put(g, idx, &from_int(kind, &replacement));
+        let replacement = from_int(kind, &replacement, &mut rt.heap);
+        rt.ta_put(g, idx, &replacement);
     }
     Ok(old)
 }
@@ -835,15 +844,16 @@ fn atomics_wait(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) 
     let (g, kind, idx) = atomic_target(rt, args, true, true)?;
     let v = to_element_int(rt, kind, &arg(args, 2))?;
     let t = rt.to_number(&arg(args, 3))?;
-    let cur = to_element_int(rt, kind, &rt.ta_get(g, idx))?;
+    let current = rt.ta_get(g, idx);
+    let cur = to_element_int(rt, kind, &current)?;
     if cur != v.as_int_n(if kind.is_bigint() { 64 } else { 32 }) {
-        return Ok(Value::str("not-equal"));
+        return Ok(Value::string_in("not-equal", &mut rt.heap));
     }
     // A single agent cannot be woken by anyone else: only a finite timeout can end the wait.
     if t.is_nan() || t == f64::INFINITY {
         return rt.type_error("Atomics.wait would block forever");
     }
-    Ok(Value::str("timed-out"))
+    Ok(Value::string_in("timed-out", &mut rt.heap))
 }
 
 fn atomics_notify(

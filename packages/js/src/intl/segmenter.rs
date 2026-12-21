@@ -480,12 +480,8 @@ pub(super) fn install(rt: &mut Runtime, intl: Gc) {
     let it = rt.new_object_with(Some(ip), ObjectKind::Ordinary);
     rt.intrinsics.intl_segment_iterator_prototype = it;
     rt.define_method(it, "next", 0, iterator_next);
-    rt.define_value(
-        it,
-        symbols::TO_STRING_TAG.into(),
-        Value::str("Segmenter String Iterator"),
-        CONFIGURABLE,
-    );
+    let tag_value = Value::string_in("Segmenter String Iterator", &mut rt.heap);
+    rt.define_value(it, symbols::TO_STRING_TAG.into(), tag_value, CONFIGURABLE);
 }
 
 fn ctor(rt: &mut Runtime, _: &Value, args: &[Value], nt: Option<&Value>) -> JsResult<Value> {
@@ -543,13 +539,11 @@ fn resolved_options(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let s = this_segmenter(rt, this, "Intl.Segmenter.prototype.resolvedOptions")?;
-    plain_object(
-        rt,
-        vec![
-            ("locale", sv(&s.locale)),
-            ("granularity", sv(granularity_name(s.granularity))),
-        ],
-    )
+    let fields = vec![
+        ("locale", sv(rt, &s.locale)),
+        ("granularity", sv(rt, granularity_name(s.granularity))),
+    ];
+    plain_object(rt, fields)
 }
 
 fn segment(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -570,23 +564,23 @@ fn segment(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) ->
 fn segment_data(
     rt: &mut Runtime,
     s: &Segmenter,
-    string: &JsStr,
+    string: JsStr,
     start: usize,
     end: usize,
 ) -> JsResult<Value> {
-    let piece = string.slice(start, end);
+    let piece = string.slice(start, end, &mut rt.heap);
     let mut f = vec![
-        ("segment", Value::String(piece.clone())),
+        ("segment", Value::String(piece)),
         (
             "index",
             Value::from(u32::try_from(start).unwrap_or(u32::MAX)),
         ),
-        ("input", Value::String(string.clone())),
+        ("input", Value::String(string)),
     ];
     if s.granularity == Granularity::Word {
         f.push((
             "isWordLike",
-            Value::Bool(Segmenter::word_like(piece.units())),
+            Value::Bool(Segmenter::word_like(piece.units(&rt.heap))),
         ));
     }
     plain_object(rt, f)
@@ -608,14 +602,14 @@ fn containing(
     };
     let n = rt.to_integer(&arg(args, 0))?;
     #[allow(clippy::cast_precision_loss)] // String lengths are far below 2^52.
-    let len = string.len() as f64;
+    let len = string.len(&rt.heap) as f64;
     if n < 0.0 || n >= len {
         return Ok(Value::Undefined);
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Range-checked.
     let index = n as usize;
-    match s.segment_at(string.units(), index) {
-        Some((a, b)) => segment_data(rt, &s, &string, a, b),
+    match s.segment_at(string.units(&rt.heap), index) {
+        Some((a, b)) => segment_data(rt, &s, string, a, b),
         None => Ok(Value::Undefined),
     }
 }
@@ -658,10 +652,10 @@ fn iterator_next(
     let Value::String(text) = &string else {
         return Ok(rt.iter_result(Value::Undefined, true));
     };
-    if pos >= text.len() {
+    if pos >= text.len(&rt.heap) {
         return Ok(rt.iter_result(Value::Undefined, true));
     }
-    let Some((a, b)) = s.segment_at(text.units(), pos) else {
+    let Some((a, b)) = s.segment_at(text.units(&rt.heap), pos) else {
         return Ok(rt.iter_result(Value::Undefined, true));
     };
     super::set_slots(
@@ -669,6 +663,6 @@ fn iterator_next(
         g,
         IntlKind::SegmentIterator(s.clone(), string.clone(), b),
     );
-    let d = segment_data(rt, &s, text, a, b)?;
+    let d = segment_data(rt, &s, *text, a, b)?;
     Ok(rt.iter_result(d, false))
 }

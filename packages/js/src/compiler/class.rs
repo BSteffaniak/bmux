@@ -8,7 +8,7 @@ use crate::ast::{
     PropKey, Span, Stmt,
 };
 use crate::bytecode::{ClassDesc, Const, Instr, Reg};
-use crate::string::JsStr;
+use crate::string::ConstStr;
 
 /// Class context passed to constructor compilation.
 pub struct ClassInfo {
@@ -91,7 +91,7 @@ impl Compiler<'_> {
         self.open_scope(ScopeKind::Block, &names, false);
         for p in &private {
             let r = self.reg();
-            let desc = self.str_const(JsStr::from(&**p));
+            let desc = self.str_const(ConstStr::from(&**p));
             self.emit(Instr::NewPrivateName { dst: r, desc });
             self.init_name(p, r);
             self.free_to(r);
@@ -108,7 +108,7 @@ impl Compiler<'_> {
             .name
             .as_deref()
             .or_else(|| name.map(|n| &**n))
-            .map_or_else(JsStr::empty, JsStr::from);
+            .map_or_else(ConstStr::empty, ConstStr::from);
         let derived = c.super_class.is_some();
         let ctor_fn = default_constructor(derived, c.span);
         let ctor_ref = c.constructor.as_deref().unwrap_or(&ctor_fn);
@@ -147,7 +147,7 @@ impl Compiler<'_> {
                     let Some(f) = &mem.value else { continue };
                     if let PropKey::Private(n) = &mem.key {
                         let pn = format!("#{n}");
-                        let code = self.compile_function(f, Some(JsStr::from(pn.as_str())))?;
+                        let code = self.compile_function(f, Some(ConstStr::from(pn.as_str())))?;
                         let ci = self.konst(Const::Function(code));
                         let fr = self.reg();
                         self.emit(Instr::NewClosure { dst: fr, idx: ci });
@@ -169,7 +169,7 @@ impl Compiler<'_> {
                         let k = self.reg();
                         self.property_key(&mem.key, k)?;
                         let code =
-                            self.compile_function(f, mem.key.static_name().map(JsStr::from))?;
+                            self.compile_function(f, mem.key.static_name().map(ConstStr::from))?;
                         let ci = self.konst(Const::Function(code));
                         let fr = self.reg();
                         self.emit(Instr::NewClosure { dst: fr, idx: ci });

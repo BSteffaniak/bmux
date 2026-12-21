@@ -221,8 +221,8 @@ impl Runtime {
     }
 
     /// `PerformEval` for indirect eval.
-    pub(crate) fn indirect_eval(&mut self, s: &JsStr) -> JsResult<Value> {
-        let src = s.to_rust_string();
+    pub(crate) fn indirect_eval(&mut self, s: JsStr) -> JsResult<Value> {
+        let src = s.to_rust_string(&self.heap);
         let program = match parse(
             &src,
             ParseOptions {
@@ -248,11 +248,11 @@ impl Runtime {
     #[allow(clippy::similar_names)] // Names mirror the intrinsics they hold.
     pub(crate) fn push_direct_eval(
         &mut self,
-        s: &JsStr,
+        s: JsStr,
         desc: &ScopeDesc,
         dst: u16,
     ) -> JsResult<bool> {
-        let src = s.to_rust_string();
+        let src = s.to_rust_string(&self.heap);
         let caller = self.frames.last().expect("frame");
         let options = ParseOptions {
             strict: desc.strict,
@@ -367,15 +367,15 @@ impl Runtime {
         };
         let mut params = Vec::new();
         let body = if args.is_empty() {
-            JsStr::empty()
+            JsStr::empty(&self.heap)
         } else {
             for a in &args[..args.len() - 1] {
-                params.push(self.to_string(a)?.to_rust_string());
+                params.push(self.to_string(a)?.to_rust_string(&self.heap));
             }
             self.to_string(&args[args.len() - 1])?
         };
         let p = params.join(",");
-        let body = body.to_rust_string();
+        let body = body.to_rust_string(&self.heap);
         let source = format!("{prefix} anonymous({p}\n) {{\n{body}\n}}");
         // Parameters and body must each parse on their own.
         let generator = matches!(kind, DynamicKind::Generator | DynamicKind::AsyncGenerator);
@@ -423,7 +423,8 @@ impl Runtime {
             Rc::from(wrapped.as_str()),
             Rc::from("anonymous"),
         );
-        let code = match c.compile_function(&func, Some(JsStr::from("anonymous"))) {
+        let code = match c.compile_function(&func, Some(crate::string::ConstStr::from("anonymous")))
+        {
             Ok(c) => c,
             Err(e) => return self.syntax_error(&e.message),
         };
@@ -458,7 +459,7 @@ impl Runtime {
         let host = self.new_object();
         self.define_function(host, "evalScript", 1, |rt, _, args| {
             let s = rt.to_string(&args.first().cloned().unwrap_or_default())?;
-            let src = s.to_rust_string();
+            let src = s.to_rust_string(&rt.heap);
             let code = match rt.compile_script(&src, "evalScript") {
                 Ok(c) => c,
                 Err(e) => return rt.syntax_error(&e.message),

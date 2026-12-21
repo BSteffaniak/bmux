@@ -12,7 +12,8 @@ use crate::value::{JsResult, Value};
 pub(super) fn install(rt: &mut Runtime) {
     let fp = rt.intrinsics.function_prototype;
     rt.define_value(fp, names::LENGTH.into(), Value::from(0), CONFIGURABLE);
-    rt.define_value(fp, names::NAME.into(), Value::str(""), CONFIGURABLE);
+    let string_value = Value::string_in("", &mut rt.heap);
+    rt.define_value(fp, names::NAME.into(), string_value, CONFIGURABLE);
     let f = make_ctor(rt, "Function", 1, function_ctor, fp);
     rt.intrinsics.function = f;
     rt.define_method(fp, "call", 1, call);
@@ -24,6 +25,7 @@ pub(super) fn install(rt: &mut Runtime) {
     // %ThrowTypeError% and the poisoned `caller` / `arguments` accessors.
     let tte = rt.native_fn("", 0, throw_type_error, false);
     rt.heap.obj_mut(tte).set_extensible(false);
+    let empty_name = Value::String(rt.heap.empty_str());
     let shapes = &mut rt.shapes;
     let o = rt.heap.obj_mut(tte);
     o.put_named(
@@ -35,7 +37,7 @@ pub(super) fn install(rt: &mut Runtime) {
     o.put_named(
         shapes,
         names::NAME,
-        crate::object::Slot::Data(Val::from(Value::str(""))),
+        crate::object::Slot::Data(Val::from(empty_name)),
         0,
     );
     rt.intrinsics.throw_type_error = tte;
@@ -138,9 +140,9 @@ fn bind(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     let n = rt.get(target, names::NAME.into())?;
     let n = match n {
         Value::String(s) => s,
-        _ => JsStr::empty(),
+        _ => JsStr::empty(&rt.heap),
     };
-    let name = JsStr::from("bound ").concat(&n);
+    let name = JsStr::from_text("bound ", &mut rt.heap).concat(n, &mut rt.heap);
     rt.define_value(g, names::NAME.into(), Value::String(name), CONFIGURABLE);
     Ok(Value::Object(g))
 }
@@ -155,21 +157,34 @@ fn to_string(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> 
             if let Some(src) = &c.code.source {
                 let (a, b) = c.code.span;
                 if let Some(text) = src.get(a as usize..b as usize) {
-                    return Ok(Value::str(text));
+                    let text = text.to_string();
+                    return Ok(Value::string_in(text, &mut rt.heap));
                 }
             }
-            Ok(Value::str("function () { [native code] }"))
+            Ok(Value::string_in(
+                "function () { [native code] }",
+                &mut rt.heap,
+            ))
         }
-        ObjectKind::Bound(_) => Ok(Value::str("function () { [native code] }")),
+        ObjectKind::Bound(_) => Ok(Value::string_in(
+            "function () { [native code] }",
+            &mut rt.heap,
+        )),
         ObjectKind::Native(_) => {
             let n = rt.get(g, names::NAME.into())?;
             let n = match n {
-                Value::String(s) => s.to_rust_string(),
+                Value::String(s) => s.to_rust_string(&rt.heap),
                 _ => String::new(),
             };
-            Ok(Value::str(&format!("function {n}() {{ [native code] }}")))
+            Ok(Value::string_in(
+                format!("function {n}() {{ [native code] }}"),
+                &mut rt.heap,
+            ))
         }
-        ObjectKind::Proxy(p) if p.callable => Ok(Value::str("function () { [native code] }")),
+        ObjectKind::Proxy(p) if p.callable => Ok(Value::string_in(
+            "function () { [native code] }",
+            &mut rt.heap,
+        )),
         _ => rt.type_error("Function.prototype.toString requires that 'this' be a Function"),
     }
 }

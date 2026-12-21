@@ -25,10 +25,11 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.define_method(pp, "then", 2, then);
     rt.define_method(pp, "catch", 1, catch);
     rt.define_method(pp, "finally", 1, finally);
+    let string_value = Value::string_in("Promise", &mut rt.heap);
     rt.define_value(
         pp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("Promise"),
+        string_value,
         CONFIGURABLE,
     );
 }
@@ -322,7 +323,7 @@ impl Runtime {
             && let Value::Object(xg) = &x
         {
             let ctor = self.get(*xg, names::CONSTRUCTOR.into())?;
-            if ctor.same_value(c) {
+            if ctor.same_value(c, &self.heap) {
                 return Ok(x);
             }
         }
@@ -344,7 +345,7 @@ fn resolve_fn(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) ->
     let (Value::Object(p), Value::Object(flag)) = (p, flag) else {
         return Ok(Value::Undefined);
     };
-    if cell_get(rt, flag).truthy() {
+    if cell_get(rt, flag).truthy(&rt.heap) {
         return Ok(Value::Undefined);
     }
     cell_set(rt, flag, Value::Bool(true));
@@ -359,7 +360,7 @@ fn reject_fn(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> 
     let (Value::Object(p), Value::Object(flag)) = (p, flag) else {
         return Ok(Value::Undefined);
     };
-    if cell_get(rt, flag).truthy() {
+    if cell_get(rt, flag).truthy(&rt.heap) {
         return Ok(Value::Undefined);
     }
     cell_set(rt, flag, Value::Bool(true));
@@ -726,7 +727,7 @@ fn element_common(rt: &mut Runtime, v: Value, kind: Combinator) -> JsResult<Valu
     else {
         return Ok(Value::Undefined);
     };
-    if cell_get(rt, called).truthy() {
+    if cell_get(rt, called).truthy(&rt.heap) {
         return Ok(Value::Undefined);
     }
     cell_set(rt, called, Value::Bool(true));
@@ -757,7 +758,8 @@ fn all_resolve_element(
 
 fn settled_record(rt: &mut Runtime, status: &str, key: crate::value::Atom, v: Value) -> Value {
     let o = rt.new_object();
-    rt.define_value(o, names::STATUS.into(), Value::str(status), WEC);
+    let string_value = Value::string_in(status, &mut rt.heap);
+    rt.define_value(o, names::STATUS.into(), string_value, WEC);
     rt.define_value(o, key.into(), v, WEC);
     Value::Object(o)
 }

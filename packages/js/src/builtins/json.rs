@@ -17,12 +17,8 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.define_value(g, k, Value::Object(j), WRITABLE | CONFIGURABLE);
     rt.define_method(j, "parse", 2, parse);
     rt.define_method(j, "stringify", 3, stringify);
-    rt.define_value(
-        j,
-        symbols::TO_STRING_TAG.into(),
-        Value::str("JSON"),
-        CONFIGURABLE,
-    );
+    let string_value = Value::string_in("JSON", &mut rt.heap);
+    rt.define_value(j, symbols::TO_STRING_TAG.into(), string_value, CONFIGURABLE);
 }
 
 struct Parser<'a> {
@@ -64,7 +60,7 @@ impl Parser<'_> {
         }
     }
 
-    fn string(&mut self) -> Result<JsStr, String> {
+    fn string(&mut self) -> Result<Vec<u16>, String> {
         let mut out = Vec::new();
         loop {
             let Some(c) = self.peek() else {
@@ -72,7 +68,7 @@ impl Parser<'_> {
             };
             self.i += 1;
             match c {
-                0x22 => return Ok(JsStr::from_units(out)),
+                0x22 => return Ok(out),
                 0x5C => {
                     let Some(e) = self.peek() else {
                         return Err("bad escape".into());
@@ -178,7 +174,7 @@ impl Parser<'_> {
                         return Err("expected ':'".into());
                     }
                     let v = self.value(rt, depth + 1)?;
-                    let key = rt.atoms.key_js(&k);
+                    let key = rt.atoms.key_units(&k);
                     rt.define_value(o, key, v, crate::shape::WEC);
                     self.ws();
                     if self.eat(b',') {
@@ -211,7 +207,8 @@ impl Parser<'_> {
             }
             b'"' => {
                 self.i += 1;
-                Ok(Value::String(self.string()?))
+                let units = self.string()?;
+                Ok(Value::String(JsStr::from_units(units, &mut rt.heap)))
             }
             b't' if self.lit("true") => Ok(Value::Bool(true)),
             b'f' if self.lit("false") => Ok(Value::Bool(false)),
@@ -224,10 +221,8 @@ impl Parser<'_> {
 
 fn parse(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let text = rt.to_string(&arg(args, 0))?;
-    let mut p = Parser {
-        s: text.units(),
-        i: 0,
-    };
+    let units = text.units(&rt.heap).to_vec();
+    let mut p = Parser { s: &units, i: 0 };
     let v = match p.value(rt, 0) {
         Ok(v) => v,
         Err(m) => return rt.syntax_error(&format!("JSON.parse: {m}")),
@@ -294,9 +289,9 @@ struct Stringifier {
 }
 
 /// `QuoteJSONString`.
-pub fn quote(s: &JsStr, out: &mut Vec<u16>) {
+pub fn quote(s: JsStr, out: &mut Vec<u16>, heap: &crate::heap::Heap) {
     out.push(0x22);
-    let u = s.units();
+    let u = s.units(heap);
     let mut i = 0;
     while i < u.len() {
         let c = u[i];
@@ -347,14 +342,14 @@ impl Stringifier {
                 ObjectKind::Number(_) => v = Value::Number(rt.to_number(&v)?),
                 ObjectKind::String(_) => v = Value::String(rt.to_string(&v)?),
                 ObjectKind::Boolean(b) => v = Value::Bool(*b),
-                ObjectKind::BigInt(b) => v = Value::BigInt(b.clone()),
+                ObjectKind::BigInt(b) => v = Value::BigInt(*b),
                 _ => {}
             }
         }
         match &v {
             Value::Null => out.extend("null".encode_utf16()),
             Value::Bool(b) => out.extend(if *b { "true" } else { "false" }.encode_utf16()),
-            Value::String(s) => quote(s, out),
+            Value::String(s) => quote(*s, out, &rt.heap),
             Value::Number(n) => {
                 if n.is_finite() {
                     out.extend(crate::number::number_to_string(*n).encode_utf16());
@@ -413,7 +408,7 @@ impl Stringifier {
             let mut item = Vec::new();
             let kv = rt.key_to_value(k);
             let Value::String(ks) = kv else { continue };
-            quote(&ks, &mut item);
+            quote(ks, &mut item, &rt.heap);
             item.push(u16::from(b':'));
             if !self.gap.is_empty() {
                 item.push(u16::from(b' '));
@@ -506,7 +501,7 @@ fn stringify(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> 
                 _ => None,
             };
             if let Some(s) = item {
-                let k = rt.atoms.key_js(&s);
+                let k = rt.key_js(s);
                 if !list.contains(&k) {
                     list.push(k);
                 }
@@ -529,14 +524,14 @@ fn stringify(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> 
                 st.gap = vec![u16::from(b' '); n as usize];
             }
         }
-        Value::String(s) => st.gap = s.units()[..s.len().min(10)].to_vec(),
+        Value::String(s) => st.gap = s.units(&rt.heap)[..s.len(&rt.heap).min(10)].to_vec(),
         _ => {}
     }
     let wrapper = rt.new_object();
     rt.create_data_property_or_throw(wrapper, names::EMPTY.into(), value)?;
     let mut out = Vec::new();
     if st.property(rt, wrapper, names::EMPTY.into(), &mut out)? {
-        Ok(Value::String(JsStr::from_units(out)))
+        Ok(Value::String(JsStr::from_units(out, &mut rt.heap)))
     } else {
         Ok(Value::Undefined)
     }

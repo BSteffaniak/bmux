@@ -3,7 +3,7 @@
 
 use super::arg;
 use crate::atoms::names;
-use crate::object::{MapData, ObjectKind};
+use crate::object::{MapData, MapKey, ObjectKind};
 use crate::runtime::Runtime;
 use crate::value::{Gc, JsResult, Throw, Value};
 
@@ -92,7 +92,9 @@ fn size_of(rt: &Runtime, g: Gc) -> f64 {
 }
 
 fn contains(rt: &Runtime, g: Gc, v: &Value) -> bool {
-    set_data(rt, g).find(v).is_some()
+    set_data(rt, g)
+        .find(&MapKey::from_value(v, &rt.heap))
+        .is_some()
 }
 
 /// `GetSetRecord`.
@@ -139,7 +141,7 @@ fn keys_iterator(rt: &mut Runtime, rec: &SetRecord) -> JsResult<(Value, Value)> 
 }
 
 fn other_has(rt: &mut Runtime, rec: &SetRecord, v: Value) -> JsResult<bool> {
-    Ok(rt.call(&rec.has, &rec.set, &[v])?.truthy())
+    Ok(rt.call(&rec.has, &rec.set, &[v])?.truthy(&rt.heap))
 }
 
 /// -0 becomes +0, as set elements are canonicalized.
@@ -160,7 +162,7 @@ fn new_set(rt: &mut Runtime, data: MapData) -> Value {
 fn copy_data(rt: &Runtime, g: Gc) -> MapData {
     let mut d = MapData::default();
     for (k, v) in set_data(rt, g).entries.iter().flatten() {
-        d.set(k.clone(), v.clone());
+        d.set(MapKey::from_value(k, &rt.heap), k.clone(), v.clone());
     }
     d
 }
@@ -172,8 +174,9 @@ fn union(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
     let mut result = copy_data(rt, o);
     while let Some(v) = rt.iterator_step_value(&it, &next)? {
         let v = canonical(v);
-        if result.find(&v).is_none() {
-            result.set(v, Value::Undefined);
+        let key = MapKey::from_value(&v, &rt.heap);
+        if result.find(&key).is_none() {
+            result.set(key, v, Value::Undefined);
         }
     }
     Ok(new_set(rt, result))
@@ -190,8 +193,11 @@ fn intersection(
     let mut result = MapData::default();
     if size_of(rt, o) <= rec.size {
         each_element(rt, o, |rt, e| {
-            if other_has(rt, &rec, e.clone())? && result.find(&e).is_none() {
-                result.set(e, Value::Undefined);
+            if other_has(rt, &rec, e.clone())? {
+                let key = MapKey::from_value(&e, &rt.heap);
+                if result.find(&key).is_none() {
+                    result.set(key, e, Value::Undefined);
+                }
             }
             Ok(None::<()>)
         })?;
@@ -199,8 +205,9 @@ fn intersection(
         let (it, next) = keys_iterator(rt, &rec)?;
         while let Some(v) = rt.iterator_step_value(&it, &next)? {
             let v = canonical(v);
-            if contains(rt, o, &v) && result.find(&v).is_none() {
-                result.set(v, Value::Undefined);
+            let key = MapKey::from_value(&v, &rt.heap);
+            if contains(rt, o, &v) && result.find(&key).is_none() {
+                result.set(key, v, Value::Undefined);
             }
         }
     }
@@ -224,14 +231,16 @@ fn difference(
             .map(|e| e.0.clone())
             .collect();
         for e in elements {
-            if result.find(&e).is_some() && other_has(rt, &rec, e.clone())? {
-                result.delete(&e);
+            let key = MapKey::from_value(&e, &rt.heap);
+            if result.find(&key).is_some() && other_has(rt, &rec, e.clone())? {
+                result.delete(&key);
             }
         }
     } else {
         let (it, next) = keys_iterator(rt, &rec)?;
         while let Some(v) = rt.iterator_step_value(&it, &next)? {
-            result.delete(&canonical(v));
+            let key = MapKey::from_value(&canonical(v), &rt.heap);
+            result.delete(&key);
         }
     }
     Ok(new_set(rt, result))
@@ -249,13 +258,14 @@ fn symmetric_difference(
     let mut result = copy_data(rt, o);
     while let Some(v) = rt.iterator_step_value(&it, &next)? {
         let v = canonical(v);
-        let in_result = result.find(&v).is_some();
+        let key = MapKey::from_value(&v, &rt.heap);
+        let in_result = result.find(&key).is_some();
         if contains(rt, o, &v) {
             if in_result {
-                result.delete(&v);
+                result.delete(&key);
             }
         } else if !in_result {
-            result.set(v, Value::Undefined);
+            result.set(key, v, Value::Undefined);
         }
     }
     Ok(new_set(rt, result))

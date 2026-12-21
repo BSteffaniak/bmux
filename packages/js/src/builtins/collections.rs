@@ -2,7 +2,7 @@
 
 use super::{arg, getter, incompatible, make_ctor};
 use crate::atoms::{names, symbols};
-use crate::object::{IterKind, MapData, ObjectKind};
+use crate::object::{IterKind, MapData, MapKey, ObjectKind};
 use crate::runtime::Runtime;
 use crate::shape::{CONFIGURABLE, WRITABLE};
 use crate::value::{Gc, JsResult, Value};
@@ -34,19 +34,21 @@ pub(super) fn install(rt: &mut Runtime) {
         Value::Object(entries),
         WRITABLE | CONFIGURABLE,
     );
+    let string_value = Value::string_in("Map", &mut rt.heap);
     rt.define_value(
         mp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("Map"),
+        string_value,
         CONFIGURABLE,
     );
     let mip = rt.new_object_with(Some(ip), ObjectKind::Ordinary);
     rt.intrinsics.map_iterator_prototype = mip;
     rt.define_method(mip, "next", 0, map_iterator_next);
+    let string_value = Value::string_in("Map Iterator", &mut rt.heap);
     rt.define_value(
         mip,
         symbols::TO_STRING_TAG.into(),
-        Value::str("Map Iterator"),
+        string_value,
         CONFIGURABLE,
     );
 
@@ -75,19 +77,21 @@ pub(super) fn install(rt: &mut Runtime) {
         Value::Object(values),
         WRITABLE | CONFIGURABLE,
     );
+    let string_value = Value::string_in("Set", &mut rt.heap);
     rt.define_value(
         sp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("Set"),
+        string_value,
         CONFIGURABLE,
     );
     let sip = rt.new_object_with(Some(ip), ObjectKind::Ordinary);
     rt.intrinsics.set_iterator_prototype = sip;
     rt.define_method(sip, "next", 0, set_iterator_next);
+    let string_value = Value::string_in("Set Iterator", &mut rt.heap);
     rt.define_value(
         sip,
         symbols::TO_STRING_TAG.into(),
-        Value::str("Set Iterator"),
+        string_value,
         CONFIGURABLE,
     );
 
@@ -99,10 +103,11 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.define_method(wmp, "get", 1, weakmap_get);
     rt.define_method(wmp, "has", 1, weakmap_has);
     rt.define_method(wmp, "set", 2, weakmap_set);
+    let string_value = Value::string_in("WeakMap", &mut rt.heap);
     rt.define_value(
         wmp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("WeakMap"),
+        string_value,
         CONFIGURABLE,
     );
 
@@ -113,10 +118,11 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.define_method(wsp, "add", 1, weakset_add);
     rt.define_method(wsp, "delete", 1, weakset_delete);
     rt.define_method(wsp, "has", 1, weakset_has);
+    let string_value = Value::string_in("WeakSet", &mut rt.heap);
     rt.define_value(
         wsp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("WeakSet"),
+        string_value,
         CONFIGURABLE,
     );
 }
@@ -246,8 +252,9 @@ fn map_group_by(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) 
     let m = rt.new_object_with(Some(mp), ObjectKind::Map(Box::default()));
     for (k, vs) in groups {
         let arr = rt.new_array(vs);
+        let key = MapKey::from_value(&k, &rt.heap);
         if let Some(d) = data(rt, &Value::Object(m), Coll::Map) {
-            d.set(k, Value::Object(arr));
+            d.set(key, k, Value::Object(arr));
         }
     }
     Ok(Value::Object(m))
@@ -268,30 +275,34 @@ fn map_delete(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     check(rt, this, Coll::Map, "Map.prototype.delete")?;
-    Ok(Value::Bool(
-        data(rt, this, Coll::Map).is_some_and(|d| d.delete(&arg(args, 0))),
-    ))
+    Ok(Value::Bool({
+        let key = MapKey::from_value(&arg(args, 0), &rt.heap);
+        data(rt, this, Coll::Map).is_some_and(|d| d.delete(&key))
+    }))
 }
 
 fn map_get(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     check(rt, this, Coll::Map, "Map.prototype.get")?;
+    let key = MapKey::from_value(&arg(args, 0), &rt.heap);
     let d = data(rt, this, Coll::Map).expect("checked");
-    Ok(d.find(&arg(args, 0))
+    Ok(d.find(&key)
         .and_then(|i| d.entries[i].as_ref().map(|e| e.1.clone()))
         .unwrap_or_default())
 }
 
 fn map_has(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     check(rt, this, Coll::Map, "Map.prototype.has")?;
-    Ok(Value::Bool(
-        data(rt, this, Coll::Map).is_some_and(|d| d.find(&arg(args, 0)).is_some()),
-    ))
+    Ok(Value::Bool({
+        let key = MapKey::from_value(&arg(args, 0), &rt.heap);
+        data(rt, this, Coll::Map).is_some_and(|d| d.find(&key).is_some())
+    }))
 }
 
 fn map_set(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     check(rt, this, Coll::Map, "Map.prototype.set")?;
+    let key = MapKey::from_value(&arg(args, 0), &rt.heap);
     if let Some(d) = data(rt, this, Coll::Map) {
-        d.set(arg(args, 0), arg(args, 1));
+        d.set(key, arg(args, 0), arg(args, 1));
     }
     rt.heap.note_growth(64);
     Ok(this.clone())
@@ -462,10 +473,11 @@ fn set_iterator_next(
 fn set_add(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     check(rt, this, Coll::Set, "Set.prototype.add")?;
     let k = arg(args, 0);
+    let key = MapKey::from_value(&k, &rt.heap);
     if let Some(d) = data(rt, this, Coll::Set)
-        && d.find(&k).is_none()
+        && d.find(&key).is_none()
     {
-        d.set(k, Value::Undefined);
+        d.set(key, k, Value::Undefined);
     }
     rt.heap.note_growth(48);
     Ok(this.clone())
@@ -486,16 +498,18 @@ fn set_delete(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     check(rt, this, Coll::Set, "Set.prototype.delete")?;
-    Ok(Value::Bool(
-        data(rt, this, Coll::Set).is_some_and(|d| d.delete(&arg(args, 0))),
-    ))
+    Ok(Value::Bool({
+        let key = MapKey::from_value(&arg(args, 0), &rt.heap);
+        data(rt, this, Coll::Set).is_some_and(|d| d.delete(&key))
+    }))
 }
 
 fn set_has(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     check(rt, this, Coll::Set, "Set.prototype.has")?;
-    Ok(Value::Bool(
-        data(rt, this, Coll::Set).is_some_and(|d| d.find(&arg(args, 0)).is_some()),
-    ))
+    Ok(Value::Bool({
+        let key = MapKey::from_value(&arg(args, 0), &rt.heap);
+        data(rt, this, Coll::Set).is_some_and(|d| d.find(&key).is_some())
+    }))
 }
 
 fn set_size(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -540,9 +554,10 @@ fn weakmap_delete(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     check(rt, this, Coll::WeakMap, "WeakMap.prototype.delete")?;
-    Ok(Value::Bool(
-        data(rt, this, Coll::WeakMap).is_some_and(|d| d.delete(&arg(args, 0))),
-    ))
+    Ok(Value::Bool({
+        let key = MapKey::from_value(&arg(args, 0), &rt.heap);
+        data(rt, this, Coll::WeakMap).is_some_and(|d| d.delete(&key))
+    }))
 }
 
 fn weakmap_get(
@@ -552,8 +567,9 @@ fn weakmap_get(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     check(rt, this, Coll::WeakMap, "WeakMap.prototype.get")?;
+    let key = MapKey::from_value(&arg(args, 0), &rt.heap);
     let d = data(rt, this, Coll::WeakMap).expect("checked");
-    Ok(d.find(&arg(args, 0))
+    Ok(d.find(&key)
         .and_then(|i| d.entries[i].as_ref().map(|e| e.1.clone()))
         .unwrap_or_default())
 }
@@ -565,9 +581,10 @@ fn weakmap_has(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     check(rt, this, Coll::WeakMap, "WeakMap.prototype.has")?;
-    Ok(Value::Bool(
-        data(rt, this, Coll::WeakMap).is_some_and(|d| d.find(&arg(args, 0)).is_some()),
-    ))
+    Ok(Value::Bool({
+        let key = MapKey::from_value(&arg(args, 0), &rt.heap);
+        data(rt, this, Coll::WeakMap).is_some_and(|d| d.find(&key).is_some())
+    }))
 }
 
 fn weakmap_set(
@@ -581,8 +598,9 @@ fn weakmap_set(
     if !can_be_held_weakly(rt, &k) {
         return rt.type_error("Invalid value used as weak map key");
     }
+    let key = MapKey::from_value(&k, &rt.heap);
     if let Some(d) = data(rt, this, Coll::WeakMap) {
-        d.set(k, arg(args, 1));
+        d.set(key, k, arg(args, 1));
     }
     Ok(this.clone())
 }
@@ -598,8 +616,9 @@ fn weakset_add(
     if !can_be_held_weakly(rt, &k) {
         return rt.type_error("Invalid value used in weak set");
     }
+    let key = MapKey::from_value(&k, &rt.heap);
     if let Some(d) = data(rt, this, Coll::WeakSet) {
-        d.set(k, Value::Undefined);
+        d.set(key, k, Value::Undefined);
     }
     Ok(this.clone())
 }
@@ -611,9 +630,10 @@ fn weakset_delete(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     check(rt, this, Coll::WeakSet, "WeakSet.prototype.delete")?;
-    Ok(Value::Bool(
-        data(rt, this, Coll::WeakSet).is_some_and(|d| d.delete(&arg(args, 0))),
-    ))
+    Ok(Value::Bool({
+        let key = MapKey::from_value(&arg(args, 0), &rt.heap);
+        data(rt, this, Coll::WeakSet).is_some_and(|d| d.delete(&key))
+    }))
 }
 
 fn weakset_has(
@@ -623,9 +643,10 @@ fn weakset_has(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     check(rt, this, Coll::WeakSet, "WeakSet.prototype.has")?;
-    Ok(Value::Bool(
-        data(rt, this, Coll::WeakSet).is_some_and(|d| d.find(&arg(args, 0)).is_some()),
-    ))
+    Ok(Value::Bool({
+        let key = MapKey::from_value(&arg(args, 0), &rt.heap);
+        data(rt, this, Coll::WeakSet).is_some_and(|d| d.find(&key).is_some())
+    }))
 }
 
 #[allow(dead_code)]

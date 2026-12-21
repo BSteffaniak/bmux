@@ -768,7 +768,7 @@ impl DateTimeFormat {
         let (time_zone, zone) = if tzv.is_undefined() {
             rt.default_time_zone()
         } else {
-            let s = rt.to_string(&tzv)?.to_rust_string();
+            let s = rt.to_string(&tzv)?.to_rust_string(&rt.heap);
             if let Some(m) = parse_offset(&s) {
                 (format_offset(m), super::tz::Zone::Fixed(m * 60))
             } else if let Some(z) = super::tz::lookup(&s) {
@@ -986,7 +986,8 @@ fn bound_format(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) 
     let target = crate::runtime::native_data(rt, 0);
     let (_, dtf) = this_dtf(rt, &target, "format")?;
     let t = date_value(rt, &arg(args, 0))?;
-    Ok(sv(&dtf.format(rt, t)?))
+    let text = dtf.format(rt, t)?;
+    Ok(sv(rt, &text))
 }
 
 fn format_to_parts(
@@ -1270,7 +1271,7 @@ fn format_range(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let parts = range_parts(rt, this, args, "Intl.DateTimeFormat.prototype.formatRange")?;
-    Ok(sv(&parts.into_iter().map(|p| p.1).collect::<String>()))
+    Ok(sv(rt, &parts.into_iter().map(|p| p.1).collect::<String>()))
 }
 
 fn format_range_to_parts(
@@ -1298,13 +1299,13 @@ fn resolved_options(
 ) -> JsResult<Value> {
     let (_, dtf) = this_dtf(rt, this, "Intl.DateTimeFormat.prototype.resolvedOptions")?;
     let mut f: Vec<(&str, Value)> = vec![
-        ("locale", sv(&dtf.locale)),
-        ("calendar", sv(&dtf.calendar)),
-        ("numberingSystem", sv(&dtf.numbering_system)),
-        ("timeZone", sv(&dtf.time_zone)),
+        ("locale", sv(rt, &dtf.locale)),
+        ("calendar", sv(rt, &dtf.calendar)),
+        ("numberingSystem", sv(rt, &dtf.numbering_system)),
+        ("timeZone", sv(rt, &dtf.time_zone)),
     ];
     if let Some(hc) = dtf.hour_cycle {
-        f.push(("hourCycle", sv(hc)));
+        f.push(("hourCycle", sv(rt, hc)));
         f.push(("hour12", Value::Bool(matches!(hc, "h11" | "h12"))));
     }
     if dtf.date_style.is_none() && dtf.time_style.is_none() {
@@ -1312,16 +1313,16 @@ fn resolved_options(
             let val = if *k == "fractionalSecondDigits" {
                 Value::Number(v.parse().unwrap_or(1.0))
             } else {
-                sv(v)
+                sv(rt, v)
             };
             f.push((k, val));
         }
     }
     if let Some(s) = &dtf.date_style {
-        f.push(("dateStyle", sv(s)));
+        f.push(("dateStyle", sv(rt, s)));
     }
     if let Some(s) = &dtf.time_style {
-        f.push(("timeStyle", sv(s)));
+        f.push(("timeStyle", sv(rt, s)));
     }
     plain_object(rt, f)
 }

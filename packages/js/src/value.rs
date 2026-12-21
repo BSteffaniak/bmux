@@ -1,9 +1,6 @@
 //! Values, handles and completion types.
 
-use std::rc::Rc;
-
-use crate::bigint::BigInt;
-use crate::string::JsStr;
+use crate::string::{JsBigInt, JsStr};
 
 /// A handle to a garbage-collected heap cell (object or environment).
 ///
@@ -73,7 +70,7 @@ pub enum Value {
     /// A symbol.
     Symbol(Sym),
     /// A `BigInt`.
-    BigInt(Rc<BigInt>),
+    BigInt(JsBigInt),
     /// An object.
     Object(Gc),
     /// Internal marker for uninitialized bindings (TDZ) and array holes. Never observable.
@@ -114,64 +111,12 @@ impl Value {
         matches!(self, Self::Object(_))
     }
 
-    /// Creates a string value.
+    /// The heap cell this value refers to (objects, strings and `BigInt`s), if any.
     #[must_use]
-    pub fn str(s: &str) -> Self {
-        Self::String(JsStr::from(s))
-    }
-
-    /// `ToBoolean`.
-    #[must_use]
-    pub fn truthy(&self) -> bool {
+    pub const fn as_cell(&self) -> Option<Gc> {
         match self {
-            Self::Undefined | Self::Null | Self::Empty => false,
-            Self::Bool(b) => *b,
-            Self::Number(n) => !(*n == 0.0 || n.is_nan()),
-            Self::String(s) => !s.is_empty(),
-            Self::Symbol(_) | Self::Object(_) => true,
-            Self::BigInt(b) => !b.is_zero(),
-        }
-    }
-
-    /// `SameValue`.
-    #[must_use]
-    pub fn same_value(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Number(a), Self::Number(b)) => {
-                if a.is_nan() && b.is_nan() {
-                    return true;
-                }
-                a.to_bits() == b.to_bits()
-            }
-            _ => self.strict_equals(other),
-        }
-    }
-
-    /// `SameValueZero`.
-    #[allow(clippy::float_cmp)] // Exact IEEE comparisons are what the spec requires.
-    #[must_use]
-    pub fn same_value_zero(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Number(a), Self::Number(b)) => (a.is_nan() && b.is_nan()) || a == b,
-            _ => self.strict_equals(other),
-        }
-    }
-
-    /// `IsStrictlyEqual`.
-    #[must_use]
-    pub fn strict_equals(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Undefined, Self::Undefined)
-            | (Self::Null, Self::Null)
-            | (Self::Empty, Self::Empty) => true,
-            (Self::Bool(a), Self::Bool(b)) => a == b,
-            #[allow(clippy::float_cmp)]
-            (Self::Number(a), Self::Number(b)) => a == b,
-            (Self::String(a), Self::String(b)) => a == b,
-            (Self::Symbol(a), Self::Symbol(b)) => a == b,
-            (Self::BigInt(a), Self::BigInt(b)) => a == b,
-            (Self::Object(a), Self::Object(b)) => a == b,
-            _ => false,
+            Self::Object(g) | Self::String(JsStr(g)) | Self::BigInt(JsBigInt(g)) => Some(*g),
+            _ => None,
         }
     }
 }
@@ -203,6 +148,12 @@ impl From<bool> for Value {
 impl From<JsStr> for Value {
     fn from(s: JsStr) -> Self {
         Self::String(s)
+    }
+}
+
+impl From<JsBigInt> for Value {
+    fn from(b: JsBigInt) -> Self {
+        Self::BigInt(b)
     }
 }
 
@@ -261,11 +212,12 @@ pub type JsResult<T> = Result<T, Throw>;
 /// | `0xFFF9` | `undefined` 0, `null` 1, `false` 2, `true` 3, empty (TDZ / hole) 4 |
 /// | `0xFFFA` | object: the cell handle |
 /// | `0xFFFB` | symbol: the atom |
-/// | `0xFFFC` | string: an `Rc` pointer owning one strong count |
-/// | `0xFFFD` | `BigInt`: an `Rc` pointer owning one strong count |
+/// | `0xFFFC` | string: the cell handle |
+/// | `0xFFFD` | `BigInt`: the cell handle |
 ///
-/// Invariant: a value with a pointer tag owns exactly one strong count of its `Rc`, given
-/// back by `Drop` and duplicated by `Clone`; pointers fit in 48 bits (checked when boxing).
+/// Every payload is plain data (strings and `BigInt`s are heap cells like objects), so copying
+/// a value is copying eight bytes.
+#[derive(Clone, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Val(u64);
 
@@ -317,9 +269,10 @@ impl Val {
     }
 
     /// A string.
+    #[inline]
     #[must_use]
-    pub fn string(s: JsStr) -> Self {
-        Self(TAG_STRING | pointer_bits(s.into_raw()))
+    pub const fn string(s: JsStr) -> Self {
+        Self(TAG_STRING | s.0.0.get() as u64)
     }
 
     /// The raw bits (identity comparisons for objects, symbols and immediates).
@@ -369,21 +322,38 @@ impl Val {
         self.0 & TAG_MASK == TAG_STRING
     }
 
-    /// Borrows the string, if this is one.
+    /// The string, if this is one.
     #[inline]
     #[must_use]
-    pub fn as_str(&self) -> Option<StrRef<'_>> {
+    pub const fn as_str(&self) -> Option<JsStr> {
         if self.is_string() {
-            // SAFETY: a string-tagged value owns a strong count of the pointer it carries (type
-            // invariant); the borrowed handle is never dropped (`ManuallyDrop`) and cannot outlive
-            // `self`, so that count keeps the string alive for the borrow.
-            let s = unsafe { JsStr::from_raw(self.ptr()) };
-            Some(StrRef(
-                std::mem::ManuallyDrop::new(s),
-                std::marker::PhantomData,
-            ))
+            match self.cell() {
+                Some(g) => Some(JsStr(g)),
+                None => None,
+            }
         } else {
             None
+        }
+    }
+
+    /// The heap cell this value refers to (objects, strings and `BigInt`s), if any.
+    #[inline]
+    #[must_use]
+    pub const fn as_cell(&self) -> Option<Gc> {
+        let tag = self.0 & TAG_MASK;
+        if tag == TAG_OBJECT || tag == TAG_STRING || tag == TAG_BIGINT {
+            self.cell()
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    const fn cell(&self) -> Option<Gc> {
+        #[allow(clippy::cast_possible_truncation)] // Cell payloads are 32-bit handles.
+        match std::num::NonZeroU32::new(self.0 as u32) {
+            Some(n) => Some(Gc(n)),
+            None => None,
         }
     }
 
@@ -408,44 +378,45 @@ impl Val {
         self.0 == TAG_IMM | 4
     }
 
-    /// `ToBoolean`.
+    /// `ToBoolean` when it needs no heap access (everything but strings and `BigInt`s).
     #[inline]
     #[must_use]
-    pub fn truthy(&self) -> bool {
+    pub fn truthy_fast(&self) -> Option<bool> {
         if let Some(n) = self.as_number() {
-            return !(n == 0.0 || n.is_nan());
+            return Some(!(n == 0.0 || n.is_nan()));
         }
         match self.0 & TAG_MASK {
-            TAG_IMM => self.0 == TAG_IMM | 3,
-            TAG_STRING => self.as_str().is_some_and(|s| !s.is_empty()),
-            TAG_BIGINT => self.get().truthy(),
-            _ => true,
+            TAG_IMM => Some(self.0 == TAG_IMM | 3),
+            TAG_STRING | TAG_BIGINT => None,
+            _ => Some(true),
         }
     }
 
-    /// `IsStrictlyEqual`.
+    /// `IsStrictlyEqual` when it needs no heap access: `None` for two strings or two
+    /// `BigInt`s with different handles.
     #[inline]
     #[must_use]
-    pub fn strict_equals(&self, other: &Self) -> bool {
+    pub fn strict_equals_fast(&self, other: &Self) -> Option<bool> {
         if let (Some(a), Some(b)) = (self.as_number(), other.as_number()) {
             #[allow(clippy::float_cmp)] // Exact IEEE comparisons are what the spec requires.
-            return a == b;
+            return Some(a == b);
         }
         if self.0 == other.0 {
-            return true;
+            return Some(true);
         }
         let tag = self.0 & TAG_MASK;
         if tag != other.0 & TAG_MASK {
-            return false;
+            return Some(false);
         }
         match tag {
-            TAG_STRING | TAG_BIGINT => self.get().strict_equals(&other.get()),
-            _ => false,
+            TAG_STRING | TAG_BIGINT => None,
+            _ => Some(false),
         }
     }
 
-    /// `IsLooselyEqual` when it needs no conversion: both nullish, one nullish, two
-    /// numbers, or two values of the same non-numeric type; `None` otherwise.
+    /// `IsLooselyEqual` when it needs neither conversion nor heap access: both nullish, one
+    /// nullish, two numbers, or two values of the same non-numeric type that compare by
+    /// identity; `None` otherwise.
     #[inline]
     #[must_use]
     pub fn loose_equals_fast(&self, other: &Self) -> Option<bool> {
@@ -459,29 +430,26 @@ impl Val {
         }
         let tag = self.0 & TAG_MASK;
         if self.0 >= TAG_IMM && tag == other.0 & TAG_MASK {
-            return Some(self.strict_equals(other));
+            return self.strict_equals_fast(other);
         }
         None
     }
 
-    /// The value (cloning a string or `BigInt` handle).
+    /// The value.
     #[inline]
     #[must_use]
     pub fn get(&self) -> Value {
-        if self.0 < TAG_IMM {
-            return Value::Number(f64::from_bits(self.0));
-        }
         self.clone().into_value()
     }
 
-    /// Converts into the value, moving a string or `BigInt` handle.
+    /// Converts into the value.
     #[must_use]
     pub fn into_value(self) -> Value {
         let bits = self.0;
         if bits < TAG_IMM {
             return Value::Number(f64::from_bits(bits));
         }
-        let this = std::mem::ManuallyDrop::new(self);
+        let this = self;
         match bits & TAG_MASK {
             TAG_IMM => match bits & PAYLOAD {
                 0 => Value::Undefined,
@@ -493,56 +461,12 @@ impl Val {
             TAG_OBJECT => this.as_object().map_or(Value::Undefined, Value::Object),
             #[allow(clippy::cast_possible_truncation)] // Symbol payloads are 32-bit atoms.
             TAG_SYMBOL => Value::Symbol(Atom(bits as u32)),
-            // SAFETY: the value owned one strong count (type invariant) and is not dropped
-            // (`ManuallyDrop`), so the count moves into the returned handle.
-            TAG_STRING => Value::String(unsafe { JsStr::from_raw(this.ptr()) }),
-            // SAFETY: as above, for an `Rc<BigInt>` pointer.
-            _ => Value::BigInt(unsafe { Rc::from_raw(this.ptr().cast::<BigInt>()) }),
-        }
-    }
-
-    #[inline]
-    const fn ptr(&self) -> *const () {
-        (self.0 & PAYLOAD) as usize as *const ()
-    }
-
-    const fn has_pointer(&self) -> bool {
-        self.0 >= TAG_STRING
-    }
-}
-
-/// The address bits of a heap pointer, which must fit in the 48-bit payload.
-fn pointer_bits(p: *const ()) -> u64 {
-    let bits = p as usize as u64;
-    assert!(
-        bits & !PAYLOAD == 0,
-        "heap pointer outside the 48-bit range"
-    );
-    bits
-}
-
-impl Clone for Val {
-    #[inline]
-    fn clone(&self) -> Self {
-        if self.has_pointer() {
-            if self.is_string() {
-                // SAFETY: `self` owns a count of this string (type invariant); the copy owns
-                // the count added here.
-                unsafe { JsStr::increment_raw(self.ptr()) };
-            } else {
-                // SAFETY: as above, for an `Rc<BigInt>` pointer.
-                unsafe { Rc::increment_strong_count(self.ptr().cast::<BigInt>()) };
-            }
-        }
-        Self(self.0)
-    }
-}
-
-impl Drop for Val {
-    #[inline]
-    fn drop(&mut self) {
-        if self.has_pointer() {
-            drop(std::mem::replace(self, Self::UNDEFINED).into_value());
+            TAG_STRING => this
+                .cell()
+                .map_or(Value::Undefined, |g| Value::String(JsStr(g))),
+            _ => this
+                .cell()
+                .map_or(Value::Undefined, |g| Value::BigInt(JsBigInt(g))),
         }
     }
 }
@@ -570,7 +494,7 @@ impl From<Value> for Val {
             Value::Object(g) => Self::object(g),
             Value::Symbol(a) => Self(TAG_SYMBOL | u64::from(a.0)),
             Value::String(s) => Self::string(s),
-            Value::BigInt(b) => Self(TAG_BIGINT | pointer_bits(Rc::into_raw(b).cast())),
+            Value::BigInt(b) => Self(TAG_BIGINT | u64::from(b.0.0.get())),
             Value::Empty => Self::EMPTY,
         }
     }
@@ -579,11 +503,7 @@ impl From<Value> for Val {
 impl From<&Value> for Val {
     #[inline]
     fn from(v: &Value) -> Self {
-        match v {
-            Value::Number(n) => Self::number(*n),
-            Value::Object(g) => Self::object(*g),
-            _ => Self::from(v.clone()),
-        }
+        Self::from(v.clone())
     }
 }
 
@@ -594,23 +514,10 @@ impl From<Val> for Value {
     }
 }
 
-/// A borrowed string inside a [`Val`].
-pub struct StrRef<'a>(
-    std::mem::ManuallyDrop<JsStr>,
-    std::marker::PhantomData<&'a Val>,
-);
-
-impl std::ops::Deref for StrRef<'_> {
-    type Target = JsStr;
-    fn deref(&self) -> &JsStr {
-        &self.0
-    }
-}
-
 #[cfg(test)]
 mod val_tests {
     use super::{Gc, Val, Value};
-    use crate::string::JsStr;
+    use crate::string::{JsBigInt, JsStr};
 
     #[test]
     fn round_trips() {
@@ -625,21 +532,19 @@ mod val_tests {
             Value::Number(1.5),
             Value::Object(Gc::new(7)),
             Value::Symbol(super::Atom(9)),
-            Value::str("hello"),
+            Value::String(JsStr(Gc::new(11))),
+            Value::BigInt(JsBigInt(Gc::new(13))),
         ] {
             let back = Val::from(v.clone()).into_value();
-            assert!(back.same_value(&v), "{v:?} -> {back:?}");
+            assert_eq!(format!("{back:?}"), format!("{v:?}"));
+            assert_eq!(Val::from(back).as_cell(), Val::from(v).as_cell());
         }
         let nan = Val::number(f64::from_bits(0xFFFF_0000_0000_0001));
         assert!(matches!(nan.get(), Value::Number(n) if n.is_nan()));
-        let v = Val::string(JsStr::from("abc"));
-        let w = v.clone();
-        drop(v);
         assert_eq!(
-            w.as_str().map(|s| s.to_rust_string()),
-            Some("abc".to_string())
+            Val::string(JsStr(Gc::new(3))).as_str().map(|s| s.0),
+            Some(Gc::new(3))
         );
-        assert!(w.strict_equals(&Val::string(JsStr::from("abc"))));
         assert_eq!(std::mem::size_of::<Val>(), 8);
     }
 }

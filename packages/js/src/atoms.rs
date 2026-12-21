@@ -2,15 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use crate::string::JsStr;
+use crate::string::ConstStr;
 use crate::value::{Atom, PropertyKey};
 
 enum Entry {
-    Str(JsStr),
+    Str(ConstStr),
     /// A collected runtime atom (ids are never reused).
     Free,
     Sym {
-        description: Option<JsStr>,
+        description: Option<ConstStr>,
         registered: bool,
     },
 }
@@ -154,6 +154,9 @@ pub struct Atoms {
     /// comparison per tree level (a tenth of some page profiles).
     map: std::collections::HashMap<Box<[u16]>, Atom, UnitsHashBuilder>,
     registry: BTreeMap<Box<[u16]>, Atom>,
+    /// The string cell of each string atom that has been used as a value (raw handles, 0 for
+    /// none): an atom's cell is its interned string in the heap, a root while the atom lives.
+    cells: Vec<u32>,
 }
 
 /// A fast, deterministic hasher for UTF-16 keys (FNV-1a over the code units, then a final
@@ -241,12 +244,13 @@ impl Atoms {
             collectable: Vec::new(),
             map: std::collections::HashMap::default(),
             registry: BTreeMap::new(),
+            cells: Vec::new(),
         };
         for s in PREINTERNED {
             a.intern_str(s);
         }
         for (_, name) in symbols::ALL {
-            a.new_symbol(Some(JsStr::from(format!("Symbol.{name}"))));
+            a.new_symbol(Some(ConstStr::from(format!("Symbol.{name}"))));
         }
         a
     }
@@ -259,7 +263,7 @@ impl Atoms {
         }
         let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
         self.entries
-            .push(Entry::Str(JsStr::from_units(units.to_vec())));
+            .push(Entry::Str(ConstStr::from_units(units.to_vec())));
         self.collectable.push(false);
         self.map.insert(units.into(), atom);
         atom
@@ -271,18 +275,45 @@ impl Atoms {
         }
     }
 
-    /// Interns a JavaScript string.
+    /// Interns the text of a runtime string.
     /// New atoms made here are collectable (see [`Atoms::sweep`]) until compiled code or the
     /// host interns the same text with [`Atoms::intern`].
-    pub fn intern_js(&mut self, s: &JsStr) -> Atom {
-        if let Some(a) = self.map.get(s.units()) {
+    pub fn intern_collectable(&mut self, units: &[u16]) -> Atom {
+        if let Some(a) = self.map.get(units) {
             return *a;
         }
         let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
-        self.entries.push(Entry::Str(s.clone()));
+        self.entries
+            .push(Entry::Str(ConstStr::from_units(units.to_vec())));
         self.collectable.push(true);
-        self.map.insert(s.units().into(), atom);
+        self.map.insert(units.into(), atom);
         atom
+    }
+
+    /// The string cell of an atom, if one was made.
+    #[must_use]
+    pub fn cell(&self, a: Atom) -> Option<crate::value::Gc> {
+        self.cells
+            .get(a.0 as usize)
+            .filter(|raw| **raw != 0)
+            .map(|raw| crate::value::Gc::from_raw(*raw))
+    }
+
+    /// Records the string cell of an atom.
+    pub fn set_cell(&mut self, a: Atom, cell: crate::value::Gc) {
+        let i = a.0 as usize;
+        if self.cells.len() <= i {
+            self.cells.resize(i + 1, 0);
+        }
+        self.cells[i] = cell.raw();
+    }
+
+    /// Every atom string cell (collection roots).
+    pub fn cells(&self) -> impl Iterator<Item = crate::value::Gc> + '_ {
+        self.cells
+            .iter()
+            .filter(|raw| **raw != 0)
+            .map(|raw| crate::value::Gc::from_raw(*raw))
     }
 
     /// Frees collectable string atoms whose `marks` entry is false (indexed by atom id).
@@ -294,6 +325,9 @@ impl Atoms {
             if *c && !marks.get(i).copied().unwrap_or(true) {
                 if let Entry::Str(s) = std::mem::replace(&mut self.entries[i], Entry::Free) {
                     self.map.remove(s.units());
+                }
+                if let Some(cell) = self.cells.get_mut(i) {
+                    *cell = 0;
                 }
                 *c = false;
                 freed += 1;
@@ -323,10 +357,13 @@ impl Atoms {
         self.intern(&units)
     }
 
-    /// A property key for a string: an index when canonical, otherwise an atom.
-    pub fn key_js(&mut self, s: &JsStr) -> PropertyKey {
-        array_index(s.units())
-            .map_or_else(|| PropertyKey::Atom(self.intern_js(s)), PropertyKey::Index)
+    /// A property key for the text of a runtime string: an index when canonical, otherwise a
+    /// (collectable) atom.
+    pub fn key_units(&mut self, units: &[u16]) -> PropertyKey {
+        array_index(units).map_or_else(
+            || PropertyKey::Atom(self.intern_collectable(units)),
+            PropertyKey::Index,
+        )
     }
 
     /// A property key for Rust text.
@@ -339,7 +376,7 @@ impl Atoms {
     }
 
     /// Creates a new unique symbol.
-    pub fn new_symbol(&mut self, description: Option<JsStr>) -> Atom {
+    pub fn new_symbol(&mut self, description: Option<ConstStr>) -> Atom {
         let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
         self.entries.push(Entry::Sym {
             description,
@@ -350,7 +387,7 @@ impl Atoms {
     }
 
     /// `Symbol.for(key)`.
-    pub fn symbol_for(&mut self, key: &JsStr) -> Atom {
+    pub fn symbol_for(&mut self, key: &ConstStr) -> Atom {
         if let Some(a) = self.registry.get(key.units()) {
             return *a;
         }
@@ -366,7 +403,7 @@ impl Atoms {
 
     /// `Symbol.keyFor(sym)`.
     #[must_use]
-    pub fn key_for(&self, sym: Atom) -> Option<JsStr> {
+    pub fn key_for(&self, sym: Atom) -> Option<ConstStr> {
         match self.entries.get(sym.0 as usize) {
             Some(Entry::Sym {
                 description,
@@ -396,7 +433,7 @@ impl Atoms {
 
     /// The string of a string atom.
     #[must_use]
-    pub fn string(&self, a: Atom) -> Option<&JsStr> {
+    pub fn string(&self, a: Atom) -> Option<&ConstStr> {
         match self.entries.get(a.0 as usize) {
             Some(Entry::Str(s)) => Some(s),
             _ => None,
@@ -405,7 +442,7 @@ impl Atoms {
 
     /// The description of a symbol atom.
     #[must_use]
-    pub fn description(&self, a: Atom) -> Option<&JsStr> {
+    pub fn description(&self, a: Atom) -> Option<&ConstStr> {
         match self.entries.get(a.0 as usize) {
             Some(Entry::Sym { description, .. }) => description.as_ref(),
             _ => None,
@@ -421,7 +458,7 @@ impl Atoms {
                 "Symbol({})",
                 description
                     .as_ref()
-                    .map(JsStr::to_rust_string)
+                    .map(ConstStr::to_rust_string)
                     .unwrap_or_default()
             ),
             Some(Entry::Free) | None => String::new(),
@@ -458,8 +495,8 @@ mod tests {
         assert_eq!(a.key_str("42"), PropertyKey::Index(42));
         assert!(matches!(a.key_str("042"), PropertyKey::Atom(_)));
         assert!(matches!(a.key_str("4294967295"), PropertyKey::Atom(_)));
-        let s = a.symbol_for(&JsStr::from("k"));
-        assert_eq!(a.symbol_for(&JsStr::from("k")), s);
+        let s = a.symbol_for(&ConstStr::from("k"));
+        assert_eq!(a.symbol_for(&ConstStr::from("k")), s);
         assert_eq!(a.key_for(s).unwrap().to_rust_string(), "k");
     }
 }

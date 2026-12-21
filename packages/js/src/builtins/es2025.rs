@@ -86,7 +86,7 @@ fn regexp_escape(
     let Some(Value::String(s)) = args.first() else {
         return rt.type_error("RegExp.escape requires a string");
     };
-    let units = s.units();
+    let units = s.units(&rt.heap);
     let mut out: Vec<u16> = Vec::with_capacity(units.len() + 8);
     let mut i = 0;
     while i < units.len() {
@@ -101,7 +101,7 @@ fn regexp_escape(
         }
         i += n;
     }
-    Ok(Value::String(JsStr::from_units(out)))
+    Ok(Value::String(JsStr::from_units(out, &mut rt.heap)))
 }
 
 fn push_ascii(out: &mut Vec<u16>, s: &str) {

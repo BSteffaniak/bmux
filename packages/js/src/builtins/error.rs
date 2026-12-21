@@ -14,16 +14,18 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.intrinsics.error_prototype = ep;
     let e = make_ctor(rt, "Error", 1, error_ctor, ep);
     rt.intrinsics.error = e;
+    let string_value = Value::string_in("Error", &mut rt.heap);
     rt.define_value(
         ep,
         names::NAME.into(),
-        Value::str("Error"),
+        string_value,
         WRITABLE | CONFIGURABLE,
     );
+    let string_value = Value::string_in("", &mut rt.heap);
     rt.define_value(
         ep,
         names::MESSAGE.into(),
-        Value::str(""),
+        string_value,
         WRITABLE | CONFIGURABLE,
     );
     rt.define_method(ep, "toString", 0, error_to_string);
@@ -52,16 +54,13 @@ pub(super) fn install(rt: &mut Runtime) {
         let p = rt.new_object_with(Some(ep), ObjectKind::Ordinary);
         let c = make_ctor(rt, name, 1, f, p);
         rt.heap.set_proto(c, Some(e), &rt.shapes);
-        rt.define_value(
-            p,
-            names::NAME.into(),
-            Value::str(name),
-            WRITABLE | CONFIGURABLE,
-        );
+        let string_value = Value::string_in(name, &mut rt.heap);
+        rt.define_value(p, names::NAME.into(), string_value, WRITABLE | CONFIGURABLE);
+        let string_value = Value::string_in("", &mut rt.heap);
         rt.define_value(
             p,
             names::MESSAGE.into(),
-            Value::str(""),
+            string_value,
             WRITABLE | CONFIGURABLE,
         );
         let i = &mut rt.intrinsics;
@@ -77,16 +76,18 @@ pub(super) fn install(rt: &mut Runtime) {
     let ap = rt.new_object_with(Some(ep), ObjectKind::Ordinary);
     let a = make_ctor(rt, "AggregateError", 2, aggregate_error_ctor, ap);
     rt.heap.set_proto(a, Some(e), &rt.shapes);
+    let string_value = Value::string_in("AggregateError", &mut rt.heap);
     rt.define_value(
         ap,
         names::NAME.into(),
-        Value::str("AggregateError"),
+        string_value,
         WRITABLE | CONFIGURABLE,
     );
+    let string_value = Value::string_in("", &mut rt.heap);
     rt.define_value(
         ap,
         names::MESSAGE.into(),
-        Value::str(""),
+        string_value,
         WRITABLE | CONFIGURABLE,
     );
     rt.intrinsics.aggregate_error = a;
@@ -188,32 +189,35 @@ fn error_to_string(
     let o = *o;
     let name = rt.get(o, names::NAME.into())?;
     let name = if name.is_undefined() {
-        JsStr::from("Error")
+        JsStr::from_text("Error", &mut rt.heap)
     } else {
         rt.to_string(&name)?
     };
     let msg = rt.get(o, names::MESSAGE.into())?;
     let msg = if msg.is_undefined() {
-        JsStr::empty()
+        JsStr::empty(&rt.heap)
     } else {
         rt.to_string(&msg)?
     };
-    if name.is_empty() {
+    if name.is_empty(&rt.heap) {
         return Ok(Value::String(msg));
     }
-    if msg.is_empty() {
+    if msg.is_empty(&rt.heap) {
         return Ok(Value::String(name));
     }
-    Ok(Value::String(name.concat(&JsStr::from(": ")).concat(&msg)))
+    Ok(Value::String(
+        name.concat(JsStr::from_text(": ", &mut rt.heap), &mut rt.heap)
+            .concat(msg, &mut rt.heap),
+    ))
 }
 
 fn stack_getter(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let Value::Object(o) = this else {
         return rt.type_error("Error.prototype.stack getter called on non-object");
     };
-    Ok(rt
-        .error_stack_text(*o)?
-        .map_or(Value::Undefined, |t| Value::String(JsStr::from(&*t))))
+    Ok(rt.error_stack_text(*o)?.map_or(Value::Undefined, |t| {
+        Value::String(JsStr::from_text(&*t, &mut rt.heap))
+    }))
 }
 
 fn stack_setter(

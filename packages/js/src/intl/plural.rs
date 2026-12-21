@@ -226,7 +226,7 @@ fn this_pr(rt: &mut Runtime, this: &Value, what: &str) -> JsResult<PluralRules> 
 fn select(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let pr = this_pr(rt, this, "Intl.PluralRules.prototype.select")?;
     let n = to_intl_value(rt, &arg(args, 0))?;
-    Ok(sv(pr.select(&n)))
+    Ok(sv(rt, pr.select(&n)))
 }
 
 fn select_range(
@@ -246,7 +246,7 @@ fn select_range(
         return rt.range_error("invalid range: NaN");
     }
     // CLDR plural ranges: the end's category for the locales built in.
-    Ok(sv(pr.select(&y)))
+    Ok(sv(rt, pr.select(&y)))
 }
 
 fn resolved_options(
@@ -259,29 +259,35 @@ fn resolved_options(
     let cats: Vec<Value> = ["zero", "one", "two", "few", "many", "other"]
         .iter()
         .filter(|c| pr.rules().iter().any(|(k, _)| k == *c))
-        .map(|c| sv(c))
+        .map(|c| sv(rt, c))
         .collect();
     let cats = Value::Object(rt.new_array(cats));
     let mut f: Vec<(&str, Value)> = vec![
-        ("locale", sv(&pr.locale)),
-        ("type", sv(if pr.ordinal { "ordinal" } else { "cardinal" })),
-        ("notation", sv(pr.notation)),
+        ("locale", sv(rt, &pr.locale)),
+        (
+            "type",
+            sv(rt, if pr.ordinal { "ordinal" } else { "cardinal" }),
+        ),
+        ("notation", sv(rt, pr.notation)),
     ];
     if pr.notation == "compact" {
-        f.push(("compactDisplay", sv(pr.compact_display)));
+        f.push(("compactDisplay", sv(rt, pr.compact_display)));
     }
     f.extend(digit_fields(&pr.digits));
     f.push(("pluralCategories", cats));
     f.push(("roundingIncrement", Value::from(pr.digits.increment)));
-    f.push(("roundingMode", sv(pr.digits.mode.name())));
-    f.push(("roundingPriority", sv(pr.digits.priority)));
+    f.push(("roundingMode", sv(rt, pr.digits.mode.name())));
+    f.push(("roundingPriority", sv(rt, pr.digits.priority)));
     f.push((
         "trailingZeroDisplay",
-        sv(if pr.digits.strip_if_integer {
-            "stripIfInteger"
-        } else {
-            "auto"
-        }),
+        sv(
+            rt,
+            if pr.digits.strip_if_integer {
+                "stripIfInteger"
+            } else {
+                "auto"
+            },
+        ),
     ));
     plain_object(rt, f)
 }

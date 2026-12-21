@@ -169,14 +169,14 @@ impl Runtime {
     }
 
     /// A key's value form (string or symbol).
-    pub(crate) fn key_to_value(&self, key: PropertyKey) -> Value {
+    pub(crate) fn key_to_value(&mut self, key: PropertyKey) -> Value {
         match key {
-            PropertyKey::Index(i) => Value::String(JsStr::from(i.to_string())),
+            PropertyKey::Index(i) => Value::String(JsStr::from_text(i.to_string(), &mut self.heap)),
             PropertyKey::Atom(a) => {
                 if self.atoms.is_symbol(a) {
                     Value::Symbol(a)
                 } else {
-                    Value::String(self.atoms.string(a).cloned().unwrap_or_else(JsStr::empty))
+                    Value::String(self.atom_string(a))
                 }
             }
         }
@@ -299,7 +299,7 @@ impl Runtime {
             let pv = proto.map_or(Value::Null, Value::Object);
             let r = self
                 .call(&trap, &Value::Object(h), &[Value::Object(t), pv])?
-                .truthy();
+                .truthy(&self.heap);
             if !r {
                 return Ok(false);
             }
@@ -348,7 +348,7 @@ impl Runtime {
             };
             let r = self
                 .call(&trap, &Value::Object(h), &[Value::Object(t)])?
-                .truthy();
+                .truthy(&self.heap);
             if r != self.is_extensible(t)? {
                 return self.type_error("isExtensible trap violated invariant");
             }
@@ -369,7 +369,7 @@ impl Runtime {
             };
             let r = self
                 .call(&trap, &Value::Object(h), &[Value::Object(t)])?
-                .truthy();
+                .truthy(&self.heap);
             if r && self.is_extensible(t)? {
                 return self.type_error("preventExtensions trap violated invariant");
             }
@@ -427,14 +427,15 @@ impl Runtime {
             ObjectKind::String(s) => {
                 if key == PropertyKey::Atom(names::LENGTH) {
                     return Some(PropDesc::data(
-                        Value::from(u32::try_from(s.len()).unwrap_or(0)),
+                        Value::from(u32::try_from(s.len(&self.heap)).unwrap_or(0)),
                         0,
                     ));
                 }
                 if let PropertyKey::Index(i) = key
-                    && (i as usize) < s.len()
+                    && (i as usize) < s.len(&self.heap)
                 {
-                    let c = JsStr::from_units(vec![s.units()[i as usize]]);
+                    let c =
+                        JsStr::from_units(vec![s.units(&self.heap)[i as usize]], &mut self.heap);
                     return Some(PropDesc::data(Value::String(c), ENUMERABLE));
                 }
             }
@@ -491,7 +492,7 @@ impl Runtime {
         let ext = self.is_extensible(t)?;
         let mut desc = self.to_property_descriptor(&r)?;
         complete_descriptor(&mut desc);
-        if !is_compatible_descriptor(ext, &desc, target_desc.as_ref()) {
+        if !is_compatible_descriptor(ext, &desc, target_desc.as_ref(), &self.heap) {
             return self
                 .type_error("getOwnPropertyDescriptor trap returned an incompatible descriptor");
         }
@@ -535,12 +536,12 @@ impl Runtime {
         match &self.heap.obj(g).kind {
             ObjectKind::Array { .. } => self.array_define(g, key, desc),
             ObjectKind::String(s) => {
-                let len = s.len();
+                let len = s.len(&self.heap);
                 if key == PropertyKey::Atom(names::LENGTH)
                     || matches!(key, PropertyKey::Index(i) if (i as usize) < len)
                 {
                     let current = self.ordinary_get_own_property(g, key);
-                    return Ok(validate_only(false, &desc, current.as_ref()));
+                    return Ok(validate_only(false, &desc, current.as_ref(), &self.heap));
                 }
                 Ok(self.ordinary_define(g, key, desc))
             }
@@ -573,7 +574,7 @@ impl Runtime {
             }
             return true;
         };
-        if !validate_only(extensible, &desc, Some(&current)) {
+        if !validate_only(extensible, &desc, Some(&current), &self.heap) {
             return false;
         }
         // Apply.
@@ -631,7 +632,7 @@ impl Runtime {
                     if desc.is_accessor() {
                         return Ok(false);
                     }
-                    if !validate_only(false, &desc, current.as_ref()) {
+                    if !validate_only(false, &desc, current.as_ref(), &self.heap) {
                         return Ok(false);
                     }
                     if desc.writable == Some(false)
@@ -657,7 +658,7 @@ impl Runtime {
                     value: Some(Value::from(new_len)),
                     ..desc.clone()
                 };
-                if !validate_only(false, &check, Some(&current)) {
+                if !validate_only(false, &check, Some(&current), &self.heap) {
                     return Ok(false);
                 }
                 if new_len >= length {
@@ -781,7 +782,7 @@ impl Runtime {
         let kv = self.key_to_value(key);
         let r = self
             .call(&trap, &Value::Object(h), &[Value::Object(t), kv, desc_obj])?
-            .truthy();
+            .truthy(&self.heap);
         if !r {
             return Ok(false);
         }
@@ -802,7 +803,7 @@ impl Runtime {
                 }
             }
             Some(td) => {
-                if !is_compatible_descriptor(ext, &desc, Some(&td)) {
+                if !is_compatible_descriptor(ext, &desc, Some(&td), &self.heap) {
                     return self.type_error("defineProperty trap: incompatible descriptor");
                 }
                 if setting_nc && td.configurable == Some(true) {
@@ -837,7 +838,7 @@ impl Runtime {
                 let kv = self.key_to_value(key);
                 let r = self
                     .call(&trap, &Value::Object(h), &[Value::Object(t), kv])?
-                    .truthy();
+                    .truthy(&self.heap);
                 if !r
                     && !self.trap_unconstrained(t, key, true)
                     && let Some(td) = self.get_own_property(t, key)?
@@ -980,7 +981,7 @@ impl Runtime {
         {
             if td.is_data()
                 && td.writable == Some(false)
-                && !r.same_value(td.value.as_ref().unwrap_or(&Value::Undefined))
+                && !r.same_value(td.value.as_ref().unwrap_or(&Value::Undefined), &self.heap)
             {
                 return self.type_error("get trap result differs from non-writable property");
             }
@@ -1004,12 +1005,14 @@ impl Runtime {
             Value::Object(g) => self.get_with_receiver(*g, key, v),
             Value::String(s) => {
                 if key == PropertyKey::Atom(names::LENGTH) {
-                    return Ok(Value::from(u32::try_from(s.len()).unwrap_or(u32::MAX)));
+                    return Ok(Value::from(
+                        u32::try_from(s.len(&self.heap)).unwrap_or(u32::MAX),
+                    ));
                 }
                 if let PropertyKey::Index(i) = key
-                    && let Some(u) = s.at(i as usize)
+                    && let Some(u) = s.at(i as usize, &self.heap)
                 {
-                    return Ok(Value::String(JsStr::from_units(vec![u])));
+                    return Ok(Value::String(JsStr::from_units(vec![u], &mut self.heap)));
                 }
                 let p = self.intrinsics.string_prototype;
                 self.get_with_receiver(p, key, v)
@@ -1210,7 +1213,7 @@ impl Runtime {
                 &Value::Object(h),
                 &[Value::Object(t), kv, v.clone(), receiver.clone()],
             )?
-            .truthy();
+            .truthy(&self.heap);
         if !r {
             return Ok(false);
         }
@@ -1222,7 +1225,7 @@ impl Runtime {
         {
             if td.is_data()
                 && td.writable == Some(false)
-                && !v.same_value(td.value.as_ref().unwrap_or(&Value::Undefined))
+                && !v.same_value(td.value.as_ref().unwrap_or(&Value::Undefined), &self.heap)
             {
                 return self.type_error("set trap changed a non-writable property");
             }
@@ -1285,7 +1288,7 @@ impl Runtime {
             let kv = self.key_to_value(key);
             let r = self
                 .call(&trap, &Value::Object(h), &[Value::Object(t), kv])?
-                .truthy();
+                .truthy(&self.heap);
             if !r {
                 return Ok(false);
             }
@@ -1364,7 +1367,7 @@ impl Runtime {
             }
         }
         if let ObjectKind::String(s) = &o.kind {
-            for i in 0..s.len() {
+            for i in 0..s.len(&self.heap) {
                 out.push(PropertyKey::Index(u32::try_from(i).unwrap_or(u32::MAX)));
             }
         }
@@ -1373,7 +1376,7 @@ impl Runtime {
             out.extend(
                 elems
                     .into_iter()
-                    .filter(|&i| i as usize >= s.len())
+                    .filter(|&i| i as usize >= s.len(&self.heap))
                     .map(PropertyKey::Index),
             );
         } else {
@@ -1487,10 +1490,10 @@ impl Runtime {
             if self.has_property(g, (*f).into())? {
                 let val = self.get(g, (*f).into())?;
                 match i {
-                    0 => d.enumerable = Some(val.truthy()),
-                    1 => d.configurable = Some(val.truthy()),
+                    0 => d.enumerable = Some(val.truthy(&self.heap)),
+                    1 => d.configurable = Some(val.truthy(&self.heap)),
                     2 => d.value = Some(val),
-                    3 => d.writable = Some(val.truthy()),
+                    3 => d.writable = Some(val.truthy(&self.heap)),
                     4 => {
                         if !val.is_undefined() && !self.is_callable(&val) {
                             return self.type_error("getter must be a function");
@@ -1596,9 +1599,9 @@ impl Runtime {
             }
             Value::Bool(b) => ObjectKind::Boolean(*b),
             Value::Number(n) => ObjectKind::Number(*n),
-            Value::String(s) => ObjectKind::String(s.clone()),
+            Value::String(s) => ObjectKind::String(*s),
             Value::Symbol(s) => ObjectKind::Symbol(*s),
-            Value::BigInt(b) => ObjectKind::BigInt(b.clone()),
+            Value::BigInt(b) => ObjectKind::BigInt(*b),
         };
         let p = self.proto_of_primitive(v);
         Ok(self.new_object_with(Some(p), kind))
@@ -1619,7 +1622,7 @@ impl Runtime {
             if !self.is_callable(&exotic) {
                 return self.type_error("Symbol.toPrimitive is not a function");
             }
-            let h = Value::str(hint.unwrap_or("default"));
+            let h = Value::string_in(hint.unwrap_or("default"), &mut self.heap);
             let r = self.call(&exotic, v, &[h])?;
             if r.is_object() {
                 return self.type_error("cannot convert object to primitive value");
@@ -1654,7 +1657,7 @@ impl Runtime {
             Value::Undefined | Value::Empty => f64::NAN,
             Value::Null => 0.0,
             Value::Bool(b) => f64::from(u8::from(*b)),
-            Value::String(s) => crate::number::string_to_number(s.units()),
+            Value::String(s) => crate::number::string_to_number(s.units(&self.heap)),
             Value::Symbol(_) => {
                 return self.type_error("cannot convert a Symbol value to a number");
             }
@@ -1748,17 +1751,16 @@ impl Runtime {
         // Fibonacci hashing of the bits picks the slot.
         #[allow(clippy::cast_possible_truncation)]
         let slot = (bits.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 55) as usize % SLOTS;
-        if let Some((key, s)) = self.number_strings.get(slot)
+        if let Some((key, Some(s))) = self.number_strings.get(slot)
             && *key == bits
-            && !s.is_empty()
         {
-            return s.clone();
+            return *s;
         }
-        let s = JsStr::from(crate::number::number_to_string(n));
+        let s = JsStr::from_text(crate::number::number_to_string(n), &mut self.heap);
         if self.number_strings.is_empty() {
-            self.number_strings = vec![(0, JsStr::empty()); SLOTS];
+            self.number_strings = vec![(0, None); SLOTS];
         }
-        self.number_strings[slot] = (bits, s.clone());
+        self.number_strings[slot] = (bits, Some(s));
         s
     }
 
@@ -1769,12 +1771,14 @@ impl Runtime {
     /// * Symbols cannot be converted; conversion methods may throw.
     pub fn to_string(&mut self, v: &Value) -> JsResult<JsStr> {
         Ok(match v {
-            Value::String(s) => s.clone(),
-            Value::Undefined | Value::Empty => JsStr::from("undefined"),
-            Value::Null => JsStr::from("null"),
-            Value::Bool(b) => JsStr::from(if *b { "true" } else { "false" }),
+            Value::String(s) => *s,
+            Value::Undefined | Value::Empty => JsStr::from_text("undefined", &mut self.heap),
+            Value::Null => JsStr::from_text("null", &mut self.heap),
+            Value::Bool(b) => JsStr::from_text(if *b { "true" } else { "false" }, &mut self.heap),
             Value::Number(n) => self.number_string(*n),
-            Value::BigInt(b) => JsStr::from(b.to_string_radix(10)),
+            Value::BigInt(b) => {
+                JsStr::from_text(b.get(&self.heap).to_string_radix(10), &mut self.heap)
+            }
             Value::Symbol(_) => {
                 return self.type_error("cannot convert a Symbol value to a string");
             }
@@ -1792,7 +1796,7 @@ impl Runtime {
     /// * Conversion may throw.
     pub fn to_property_key(&mut self, v: &Value) -> JsResult<PropertyKey> {
         match v {
-            Value::String(s) => Ok(self.atoms.key_js(s)),
+            Value::String(s) => Ok(self.key_js(*s)),
             Value::Symbol(s) => Ok(PropertyKey::Atom(*s)),
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             Value::Number(n)
@@ -1809,13 +1813,21 @@ impl Runtime {
             }
             _ => {
                 let s = self.to_string(v)?;
-                Ok(self.atoms.key_js(&s))
+                Ok(self.key_js(s))
             }
         }
     }
 
     /// `typeof`.
     #[must_use]
+    /// `typeof` as a string value (the eight results are interned once).
+    pub(crate) fn type_of_string(&mut self, v: &Value) -> JsStr {
+        let name = self.type_of(v);
+        let i = TYPEOF_NAMES.iter().position(|n| *n == name).unwrap_or(0);
+        let atom = self.typeof_atoms[i];
+        self.atom_string(atom)
+    }
+
     pub fn type_of(&self, v: &Value) -> &'static str {
         match v {
             Value::Undefined | Value::Empty => "undefined",
@@ -1846,15 +1858,15 @@ impl Runtime {
             (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => true,
             (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => false,
             (Value::Number(_), Value::String(s)) => {
-                let n = crate::number::string_to_number(s.units());
+                let n = crate::number::string_to_number(s.units(&self.heap));
                 return self.loose_equals(a, &Value::Number(n));
             }
             (Value::String(s), Value::Number(_)) => {
-                let n = crate::number::string_to_number(s.units());
+                let n = crate::number::string_to_number(s.units(&self.heap));
                 return self.loose_equals(&Value::Number(n), b);
             }
             (Value::BigInt(x), Value::String(s)) | (Value::String(s), Value::BigInt(x)) => {
-                string_to_bigint(s).is_some_and(|y| **x == y)
+                string_to_bigint(*s, &self.heap).is_some_and(|y| *x.get(&self.heap) == y)
             }
             (Value::Bool(x), _) => {
                 return self.loose_equals(&Value::Number(f64::from(u8::from(*x))), b);
@@ -1877,9 +1889,9 @@ impl Runtime {
                 return self.loose_equals(a, &p);
             }
             (Value::BigInt(x), Value::Number(n)) | (Value::Number(n), Value::BigInt(x)) => {
-                bigint_equals_number(x, *n)
+                bigint_equals_number(x.get(&self.heap), *n)
             }
-            _ => a.strict_equals(b),
+            _ => a.strict_equals(b, &self.heap),
         })
     }
 
@@ -1988,7 +2000,7 @@ impl Runtime {
         }
         if let Some(h) = self.get_method(c, symbols::HAS_INSTANCE.into())? {
             let r = self.call(&h, c, std::slice::from_ref(o))?;
-            return Ok(r.truthy());
+            return Ok(r.truthy(&self.heap));
         }
         if !self.is_callable(c) {
             return self.type_error("right-hand side of 'instanceof' is not callable");
@@ -2071,15 +2083,15 @@ impl Runtime {
     /// # Errors
     ///
     /// * The value cannot be converted.
-    pub fn to_bigint(&mut self, v: &Value) -> JsResult<std::rc::Rc<BigInt>> {
+    pub fn to_bigint(&mut self, v: &Value) -> JsResult<crate::string::JsBigInt> {
         let p = self.to_primitive(v, Some("number"))?;
         match &p {
-            Value::BigInt(b) => Ok(b.clone()),
-            Value::Bool(b) => Ok(std::rc::Rc::new(BigInt::from_i64(i64::from(*b)))),
-            Value::String(s) => string_to_bigint(s).map_or_else(
-                || self.syntax_error("cannot convert string to BigInt"),
-                |b| Ok(std::rc::Rc::new(b)),
-            ),
+            Value::BigInt(b) => Ok(*b),
+            Value::Bool(b) => Ok(self.heap.alloc_bigint(BigInt::from_i64(i64::from(*b)))),
+            Value::String(s) => match string_to_bigint(*s, &self.heap) {
+                Some(b) => Ok(self.heap.alloc_bigint(b)),
+                None => self.syntax_error("cannot convert string to BigInt"),
+            },
             Value::Number(_) => self.type_error("cannot convert number to BigInt"),
             Value::Symbol(_) => self.type_error("cannot convert symbol to BigInt"),
             _ => self.type_error("cannot convert to BigInt"),
@@ -2105,10 +2117,22 @@ pub fn index_key(i: u64, atoms: &mut crate::atoms::Atoms) -> PropertyKey {
     }
 }
 
+/// Every `typeof` result, in the order of `Runtime::typeof_atoms`.
+pub const TYPEOF_NAMES: [&str; 8] = [
+    "undefined",
+    "object",
+    "boolean",
+    "number",
+    "string",
+    "symbol",
+    "bigint",
+    "function",
+];
+
 /// `StringToBigInt`.
 #[must_use]
-pub fn string_to_bigint(s: &JsStr) -> Option<BigInt> {
-    let t = crate::number::trim_whitespace(s.units());
+pub fn string_to_bigint(s: JsStr, heap: &crate::heap::Heap) -> Option<BigInt> {
+    let t = crate::number::trim_whitespace(s.units(heap));
     let text = String::from_utf16(t).ok()?;
     if text.is_empty() {
         return Some(BigInt::zero());
@@ -2145,7 +2169,7 @@ fn bigint_equals_number(x: &BigInt, n: f64) -> bool {
     *x == BigInt::from_f64(n)
 }
 
-fn complete_descriptor(d: &mut PropDesc) {
+const fn complete_descriptor(d: &mut PropDesc) {
     if d.is_accessor() {
         if d.get.is_none() {
             d.get = Some(Value::Undefined);
@@ -2169,12 +2193,22 @@ fn complete_descriptor(d: &mut PropDesc) {
     }
 }
 
-fn is_compatible_descriptor(extensible: bool, desc: &PropDesc, current: Option<&PropDesc>) -> bool {
-    validate_only(extensible, desc, current)
+fn is_compatible_descriptor(
+    extensible: bool,
+    desc: &PropDesc,
+    current: Option<&PropDesc>,
+    heap: &crate::heap::Heap,
+) -> bool {
+    validate_only(extensible, desc, current, heap)
 }
 
 /// The validation half of `ValidateAndApplyPropertyDescriptor`.
-fn validate_only(extensible: bool, desc: &PropDesc, current: Option<&PropDesc>) -> bool {
+fn validate_only(
+    extensible: bool,
+    desc: &PropDesc,
+    current: Option<&PropDesc>,
+    heap: &crate::heap::Heap,
+) -> bool {
     let Some(cur) = current else {
         return extensible;
     };
@@ -2193,12 +2227,12 @@ fn validate_only(extensible: bool, desc: &PropDesc, current: Option<&PropDesc>) 
             }
             if cur.is_accessor() {
                 if let Some(g) = &desc.get
-                    && !g.same_value(cur.get.as_ref().unwrap_or(&Value::Undefined))
+                    && !g.same_value(cur.get.as_ref().unwrap_or(&Value::Undefined), heap)
                 {
                     return false;
                 }
                 if let Some(s) = &desc.set
-                    && !s.same_value(cur.set.as_ref().unwrap_or(&Value::Undefined))
+                    && !s.same_value(cur.set.as_ref().unwrap_or(&Value::Undefined), heap)
                 {
                     return false;
                 }
@@ -2207,7 +2241,7 @@ fn validate_only(extensible: bool, desc: &PropDesc, current: Option<&PropDesc>) 
                     return false;
                 }
                 if let Some(v) = &desc.value
-                    && !v.same_value(cur.value.as_ref().unwrap_or(&Value::Undefined))
+                    && !v.same_value(cur.value.as_ref().unwrap_or(&Value::Undefined), heap)
                 {
                     return false;
                 }

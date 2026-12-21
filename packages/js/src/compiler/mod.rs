@@ -23,7 +23,7 @@ use crate::bytecode::{
     Const, ErrorKind, FunctionCode, Handler, Instr, LazyCode, OuterNames, OuterRef, Reg, ThisMode,
 };
 use crate::lexer::SyntaxError;
-use crate::string::JsStr;
+use crate::string::ConstStr;
 use crate::value::Atom;
 
 /// What a binding is.
@@ -231,8 +231,8 @@ pub fn var_declared_names(body: &[Stmt]) -> Vec<Name> {
     names
 }
 
-fn name_str(n: &str) -> JsStr {
-    JsStr::from(n)
+fn name_str(n: &str) -> ConstStr {
+    ConstStr::from(n)
 }
 
 impl<'a> Compiler<'a> {
@@ -292,7 +292,7 @@ impl<'a> Compiler<'a> {
     #[allow(clippy::too_many_arguments)]
     fn finish_fn(
         &mut self,
-        name: JsStr,
+        name: ConstStr,
         length: u32,
         param_regs: u16,
         span: (u32, u32),
@@ -423,7 +423,7 @@ impl<'a> Compiler<'a> {
         u32::try_from(f.consts.len() - 1).unwrap_or(u32::MAX)
     }
 
-    fn str_const(&mut self, s: JsStr) -> u32 {
+    fn str_const(&mut self, s: ConstStr) -> u32 {
         // Reuse identical string constants.
         let f = self.fr();
         for (i, c) in f.consts.iter().enumerate() {
@@ -447,7 +447,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn throw_error(&mut self, kind: ErrorKind, msg: &str) {
-        let msg = self.str_const(JsStr::from(msg));
+        let msg = self.str_const(ConstStr::from(msg));
         self.emit(Instr::ThrowError { kind, msg });
     }
 
@@ -638,7 +638,7 @@ impl<'a> Compiler<'a> {
         &self,
         func: &Function,
         lazy: &crate::ast::LazyFunction,
-        name: Option<JsStr>,
+        name: Option<ConstStr>,
         self_binding: bool,
     ) -> Rc<FunctionCode> {
         // A name no binding can have shows how unbound names resolve.
@@ -666,7 +666,7 @@ impl<'a> Compiler<'a> {
         Rc::new(FunctionCode {
             name: name
                 .or_else(|| func.name.as_deref().map(name_str))
-                .unwrap_or_else(JsStr::empty),
+                .unwrap_or_else(ConstStr::empty),
             instrs: Vec::new(),
             consts: Vec::new(),
             num_regs: 0,
@@ -947,7 +947,7 @@ impl<'a> Compiler<'a> {
         self.f().all_captured = dynamic;
         self.compile_script_body(&program.body, false)?;
         let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
-        Ok(self.finish_fn(JsStr::empty(), 0, 0, (0, len), false, false))
+        Ok(self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false))
     }
 
     fn compile_script_body(&mut self, body: &[Stmt], is_eval: bool) -> CResult<()> {
@@ -1077,7 +1077,7 @@ impl<'a> Compiler<'a> {
             self.compile_eval_body(&program.body)?;
         }
         let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
-        let code = self.finish_fn(JsStr::empty(), 0, 0, (0, len), false, false);
+        let code = self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false);
         self.fns.pop();
         Ok(code)
     }
@@ -1115,7 +1115,7 @@ impl<'a> Compiler<'a> {
     pub fn compile_function(
         &mut self,
         func: &Function,
-        name: Option<JsStr>,
+        name: Option<ConstStr>,
     ) -> CResult<Rc<FunctionCode>> {
         self.compile_function_with(func, name, None)
     }
@@ -1127,7 +1127,7 @@ impl Compiler<'_> {
     fn compile_function_with(
         &mut self,
         func: &Function,
-        name: Option<JsStr>,
+        name: Option<ConstStr>,
         class: Option<&class::ClassInfo>,
     ) -> CResult<Rc<FunctionCode>> {
         let self_name = self.self_name.take();
@@ -1425,7 +1425,7 @@ impl Compiler<'_> {
         .unwrap_or(0);
         let name = name
             .or_else(|| func.name.as_deref().map(name_str))
-            .unwrap_or_else(JsStr::empty);
+            .unwrap_or_else(ConstStr::empty);
         let needs_args = needs_arguments || func.params.iter().any(|p| p.rest);
         let is_ctor = matches!(
             func.kind,

@@ -6,7 +6,7 @@ use super::{BindKind, Binding, CResult, Compiler, Loc, Scope, ScopeKind, stmt};
 use crate::ast::{ExportDecl, FunctionKind, ImportSpec, Name, Program, Stmt};
 use crate::bytecode::{FunctionCode, Instr};
 use crate::module::ModuleInfo;
-use crate::string::JsStr;
+use crate::string::ConstStr;
 use crate::value::Atom;
 
 fn request_index(requests: &mut Vec<Rc<str>>, s: &Name) -> usize {
@@ -197,7 +197,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
         for f in fns {
             let local: Name = f.name.clone().unwrap_or_else(|| Rc::from("*default*"));
             let name = if f.name.is_none() {
-                Some(JsStr::from("default"))
+                Some(ConstStr::from("default"))
             } else {
                 None
             };
@@ -221,7 +221,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
         self.emit(Instr::Return { src: r });
         self.f().scopes.pop();
         let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
-        let code = self.finish_fn(JsStr::empty(), 0, 0, (0, len), false, false);
+        let code = self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false);
         let _: Option<Atom> = None;
         Ok((code, info))
     }

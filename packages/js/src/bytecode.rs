@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::ast::{FunctionKind, TemplateStrings};
 use crate::bigint::BigInt;
-use crate::string::JsStr;
+use crate::string::ConstStr;
 use crate::value::Atom;
 
 /// A register index within a frame.
@@ -883,7 +883,7 @@ pub enum Const {
     /// A number.
     Number(f64),
     /// A string.
-    String(JsStr),
+    String(ConstStr),
     /// A `BigInt`.
     BigInt(Rc<BigInt>),
     /// A nested function.
@@ -891,7 +891,7 @@ pub enum Const {
     /// Template strings (cached per site).
     Template(Rc<TemplateStrings>),
     /// A regular expression literal (pattern, flags).
-    RegExp(JsStr, JsStr),
+    RegExp(ConstStr, ConstStr),
     /// Environment slot names and flags (bit 0 const, bit 1 lexical / TDZ).
     Names(Rc<[Atom]>, Rc<[u8]>),
     /// Script declarations for `DeclareGlobals`.
@@ -949,7 +949,7 @@ pub struct ClassDesc {
     /// The constructor code.
     pub constructor: Rc<FunctionCode>,
     /// The class name.
-    pub name: JsStr,
+    pub name: ConstStr,
     /// Whether it extends something.
     pub derived: bool,
 }
@@ -983,7 +983,7 @@ pub enum ThisMode {
 #[derive(Debug)]
 pub struct FunctionCode {
     /// The function's name (may be empty).
-    pub name: JsStr,
+    pub name: ConstStr,
     /// Instructions.
     pub instrs: Vec<Instr>,
     /// Constants.

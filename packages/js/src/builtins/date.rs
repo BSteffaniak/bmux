@@ -260,7 +260,7 @@ fn set_this_time(rt: &mut Runtime, this: &Value, t: f64) {
 fn date_ctor(rt: &mut Runtime, _: &Value, args: &[Value], nt: Option<&Value>) -> JsResult<Value> {
     let Some(nt) = nt else {
         let t = (rt.clock)();
-        return Ok(Value::str(&format_full(rt, t)));
+        return Ok(Value::string_in(format_full(rt, t), &mut rt.heap));
     };
     let tv = match args.len() {
         0 => time_clip((rt.clock)()),
@@ -273,7 +273,7 @@ fn date_ctor(rt: &mut Runtime, _: &Value, args: &[Value], nt: Option<&Value>) ->
             } else {
                 let p = rt.to_primitive(v, None)?;
                 if let Value::String(s) = &p {
-                    parse_date(&s.to_rust_string(), rt)
+                    parse_date(&s.to_rust_string(&rt.heap), rt)
                 } else {
                     rt.to_number(&p)?
                 }
@@ -322,7 +322,7 @@ fn utc(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResu
 
 fn parse(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = rt.to_string(&arg(args, 0))?;
-    Ok(Value::Number(parse_date(&s.to_rust_string(), rt)))
+    Ok(Value::Number(parse_date(&s.to_rust_string(&rt.heap), rt)))
 }
 
 fn parse_date(s: &str, rt: &Runtime) -> f64 {
@@ -665,7 +665,7 @@ fn format_full(rt: &Runtime, tv: f64) -> String {
 
 fn to_string(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let tv = this_time(rt, this)?;
-    Ok(Value::str(&format_full(rt, tv)))
+    Ok(Value::string_in(format_full(rt, tv), &mut rt.heap))
 }
 
 fn to_date_string(
@@ -676,9 +676,9 @@ fn to_date_string(
 ) -> JsResult<Value> {
     let tv = this_time(rt, this)?;
     if tv.is_nan() {
-        return Ok(Value::str("Invalid Date"));
+        return Ok(Value::string_in("Invalid Date", &mut rt.heap));
     }
-    Ok(Value::str(&date_part(local(rt, tv))))
+    Ok(Value::string_in(date_part(local(rt, tv)), &mut rt.heap))
 }
 
 fn to_time_string(
@@ -689,9 +689,9 @@ fn to_time_string(
 ) -> JsResult<Value> {
     let tv = this_time(rt, this)?;
     if tv.is_nan() {
-        return Ok(Value::str("Invalid Date"));
+        return Ok(Value::string_in("Invalid Date", &mut rt.heap));
     }
-    Ok(Value::str(&time_part(rt, local(rt, tv))))
+    Ok(Value::string_in(time_part(rt, local(rt, tv)), &mut rt.heap))
 }
 
 fn to_utc_string(
@@ -702,23 +702,26 @@ fn to_utc_string(
 ) -> JsResult<Value> {
     let t = this_time(rt, this)?;
     if t.is_nan() {
-        return Ok(Value::str("Invalid Date"));
+        return Ok(Value::string_in("Invalid Date", &mut rt.heap));
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (dow, mon) = (
         field_of(t, Field::Day) as usize,
         field_of(t, Field::Month) as usize,
     );
-    Ok(Value::str(&format!(
-        "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
-        DAYS[dow],
-        field_of(t, Field::Date),
-        MONTHS[mon],
-        year_string(field_of(t, Field::Year)),
-        field_of(t, Field::Hours),
-        field_of(t, Field::Minutes),
-        field_of(t, Field::Seconds)
-    )))
+    Ok(Value::string_in(
+        format!(
+            "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
+            DAYS[dow],
+            field_of(t, Field::Date),
+            MONTHS[mon],
+            year_string(field_of(t, Field::Year)),
+            field_of(t, Field::Hours),
+            field_of(t, Field::Minutes),
+            field_of(t, Field::Seconds)
+        ),
+        &mut rt.heap,
+    ))
 }
 
 fn to_iso_string(
@@ -740,15 +743,18 @@ fn to_iso_string(
     } else {
         format!("+{:06}", y as i64)
     };
-    Ok(Value::str(&format!(
-        "{ys}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        field_of(t, Field::Month) + 1.0,
-        field_of(t, Field::Date),
-        field_of(t, Field::Hours),
-        field_of(t, Field::Minutes),
-        field_of(t, Field::Seconds),
-        field_of(t, Field::Ms)
-    )))
+    Ok(Value::string_in(
+        format!(
+            "{ys}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+            field_of(t, Field::Month) + 1.0,
+            field_of(t, Field::Date),
+            field_of(t, Field::Hours),
+            field_of(t, Field::Minutes),
+            field_of(t, Field::Seconds),
+            field_of(t, Field::Ms)
+        ),
+        &mut rt.heap,
+    ))
 }
 
 fn to_json(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -774,10 +780,10 @@ fn to_primitive(
     };
     let hint = arg(args, 0);
     let order = match &hint {
-        Value::String(s) if s.eq_str("string") || s.eq_str("default") => {
+        Value::String(s) if s.eq_str("string", &rt.heap) || s.eq_str("default", &rt.heap) => {
             [names::TO_STRING, names::VALUE_OF]
         }
-        Value::String(s) if s.eq_str("number") => [names::VALUE_OF, names::TO_STRING],
+        Value::String(s) if s.eq_str("number", &rt.heap) => [names::VALUE_OF, names::TO_STRING],
         _ => return rt.type_error("Invalid hint"),
     };
     for m in order {

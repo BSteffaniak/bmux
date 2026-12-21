@@ -285,11 +285,13 @@ fn bound_compare(
     let (_, c) = this_collator(rt, &target, "compare")?;
     let a = rt.to_string(&arg(args, 0))?;
     let b = rt.to_string(&arg(args, 1))?;
-    Ok(Value::Number(match c.compare(a.units(), b.units()) {
-        Ordering::Less => -1.0,
-        Ordering::Equal => 0.0,
-        Ordering::Greater => 1.0,
-    }))
+    Ok(Value::Number(
+        match c.compare(a.units(&rt.heap), b.units(&rt.heap)) {
+            Ordering::Less => -1.0,
+            Ordering::Equal => 0.0,
+            Ordering::Greater => 1.0,
+        },
+    ))
 }
 
 fn resolved_options(
@@ -299,16 +301,14 @@ fn resolved_options(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let (_, c) = this_collator(rt, this, "Intl.Collator.prototype.resolvedOptions")?;
-    plain_object(
-        rt,
-        vec![
-            ("locale", sv(&c.locale)),
-            ("usage", sv(c.usage)),
-            ("sensitivity", sv(c.sensitivity)),
-            ("ignorePunctuation", Value::Bool(c.ignore_punctuation)),
-            ("collation", sv(&c.collation)),
-            ("numeric", Value::Bool(c.numeric)),
-            ("caseFirst", sv(&c.case_first)),
-        ],
-    )
+    let fields = vec![
+        ("locale", sv(rt, &c.locale)),
+        ("usage", sv(rt, c.usage)),
+        ("sensitivity", sv(rt, c.sensitivity)),
+        ("ignorePunctuation", Value::Bool(c.ignore_punctuation)),
+        ("collation", sv(rt, &c.collation)),
+        ("numeric", Value::Bool(c.numeric)),
+        ("caseFirst", sv(rt, &c.case_first)),
+    ];
+    plain_object(rt, fields)
 }

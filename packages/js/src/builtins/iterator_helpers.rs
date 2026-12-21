@@ -54,12 +54,8 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.intrinsics.iterator_helper_prototype = hp;
     rt.define_method(hp, "next", 0, helper_next);
     rt.define_method(hp, "return", 0, helper_return);
-    rt.define_value(
-        hp,
-        symbols::TO_STRING_TAG.into(),
-        Value::str("Iterator Helper"),
-        CONFIGURABLE,
-    );
+    let tag = Value::string_in("Iterator Helper", &mut rt.heap);
+    rt.define_value(hp, symbols::TO_STRING_TAG.into(), tag, CONFIGURABLE);
     let wp = rt.new_object_with(Some(ip), ObjectKind::Ordinary);
     rt.intrinsics.wrap_for_valid_iterator_prototype = wp;
     rt.define_method(wp, "next", 0, wrap_next);
@@ -102,8 +98,8 @@ fn set_constructor(
 }
 
 #[allow(clippy::unnecessary_wraps)] // Native functions share one signature.
-fn get_tag(_: &mut Runtime, _: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
-    Ok(Value::str("Iterator"))
+fn get_tag(rt: &mut Runtime, _: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
+    Ok(rt.string_value("Iterator"))
 }
 
 fn set_tag(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -164,7 +160,7 @@ fn step(rt: &mut Runtime, it: &(Value, Value)) -> JsResult<bool> {
     if !r.is_object() {
         return rt.type_error("the iterator result is not an object");
     }
-    Ok(!rt.get_v(&r, names::DONE.into())?.truthy())
+    Ok(!rt.get_v(&r, names::DONE.into())?.truthy(&rt.heap))
 }
 
 fn step_value(rt: &mut Runtime, it: &(Value, Value)) -> JsResult<Option<Value>> {
@@ -314,7 +310,7 @@ fn run_step(rt: &mut Runtime, g: Gc, mut h: IteratorHelperData) -> JsResult<Opti
                 call_closing(rt, &it.0, &h.func, &[v.clone(), Value::Number(h.counter)])?;
             h.counter += 1.0;
             store(rt, g, |d| d.counter = h.counter);
-            if selected.truthy() {
+            if selected.truthy(&rt.heap) {
                 return Ok(Some(v));
             }
         },
@@ -528,9 +524,9 @@ fn eager(rt: &mut Runtime, this: &Value, args: &[Value], kind: Eager) -> JsResul
         let r = call_closing(rt, &o, &f, &[v.clone(), Value::Number(counter)])?;
         counter += 1.0;
         let stop = match kind {
-            Eager::Some if r.truthy() => Some(Value::Bool(true)),
-            Eager::Every if !r.truthy() => Some(Value::Bool(false)),
-            Eager::Find if r.truthy() => Some(v),
+            Eager::Some if r.truthy(&rt.heap) => Some(Value::Bool(true)),
+            Eager::Every if !r.truthy(&rt.heap) => Some(Value::Bool(false)),
+            Eager::Find if r.truthy(&rt.heap) => Some(v),
             Eager::ForEach | Eager::Some | Eager::Every | Eager::Find => None,
         };
         if let Some(result) = stop {

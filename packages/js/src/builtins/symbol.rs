@@ -31,10 +31,11 @@ pub(super) fn install(rt: &mut Runtime) {
         Value::Object(tp),
         CONFIGURABLE,
     );
+    let string_value = Value::string_in("Symbol", &mut rt.heap);
     rt.define_value(
         sp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("Symbol"),
+        string_value,
         CONFIGURABLE,
     );
 
@@ -54,13 +55,15 @@ fn symbol_ctor(rt: &mut Runtime, _: &Value, args: &[Value], nt: Option<&Value>) 
     let desc = if d.is_undefined() {
         None
     } else {
-        Some(rt.to_string(&d)?)
+        let s = rt.to_string(&d)?;
+        Some(crate::string::ConstStr::from_slice(s.units(&rt.heap)))
     };
     Ok(Value::Symbol(rt.atoms.new_symbol(desc)))
 }
 
 fn symbol_for(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let k = rt.to_string(&arg(args, 0))?;
+    let k = crate::string::ConstStr::from_slice(k.units(&rt.heap));
     Ok(Value::Symbol(rt.atoms.symbol_for(&k)))
 }
 
@@ -68,7 +71,10 @@ fn key_for(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> Js
     let Value::Symbol(s) = arg(args, 0) else {
         return rt.type_error("Symbol.keyFor requires a symbol");
     };
-    Ok(rt.atoms.key_for(s).map_or(Value::Undefined, Value::String))
+    Ok(match rt.atoms.key_for(s) {
+        Some(k) => Value::String(rt.heap.alloc_str(k.units())),
+        None => Value::Undefined,
+    })
 }
 
 fn this_symbol(rt: &mut Runtime, this: &Value) -> JsResult<crate::value::Atom> {
@@ -83,13 +89,13 @@ fn this_symbol(rt: &mut Runtime, this: &Value) -> JsResult<crate::value::Atom> {
 }
 
 /// `SymbolDescriptiveString`.
-pub fn descriptive_string(rt: &Runtime, s: crate::value::Atom) -> JsStr {
-    let d = rt
-        .atoms
-        .description(s)
-        .cloned()
-        .unwrap_or_else(JsStr::empty);
-    JsStr::from("Symbol(").concat(&d).concat(&JsStr::from(")"))
+pub fn descriptive_string(rt: &mut Runtime, s: crate::value::Atom) -> JsStr {
+    let mut units: Vec<u16> = "Symbol(".encode_utf16().collect();
+    if let Some(d) = rt.atoms.description(s) {
+        units.extend_from_slice(d.units());
+    }
+    units.push(u16::from(b')'));
+    JsStr::from_units(units, &mut rt.heap)
 }
 
 fn symbol_to_string(
@@ -113,11 +119,10 @@ fn symbol_value_of(
 
 fn description(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = this_symbol(rt, this)?;
-    Ok(rt
-        .atoms
-        .description(s)
-        .cloned()
-        .map_or(Value::Undefined, Value::String))
+    Ok(match rt.atoms.description(s).cloned() {
+        Some(d) => Value::String(rt.heap.alloc_str(d.units())),
+        None => Value::Undefined,
+    })
 }
 
 fn boolean_ctor(
@@ -126,7 +131,7 @@ fn boolean_ctor(
     args: &[Value],
     nt: Option<&Value>,
 ) -> JsResult<Value> {
-    let b = arg(args, 0).truthy();
+    let b = arg(args, 0).truthy(&rt.heap);
     match nt {
         None => Ok(Value::Bool(b)),
         Some(nt) => {
@@ -157,7 +162,10 @@ fn boolean_to_string(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let b = this_boolean(rt, this)?;
-    Ok(Value::str(if b { "true" } else { "false" }))
+    Ok(Value::string_in(
+        if b { "true" } else { "false" },
+        &mut rt.heap,
+    ))
 }
 
 fn boolean_value_of(

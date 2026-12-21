@@ -60,7 +60,8 @@ struct Shared {
 
 impl Shared {
     fn root(&self, value: Value) -> BmuxJsValue {
-        let root = matches!(value, Value::Object(_)).then(|| self.roots.root(value.clone()));
+        // Strings and `BigInt`s are heap cells too.
+        let root = value.as_cell().map(|_| self.roots.root(value.clone()));
         BmuxJsValue { value, root }
     }
 }
@@ -301,7 +302,8 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
     }
 
     fn string(&self, value: &str) -> JsResult<BmuxJsValue> {
-        Ok(self.wrap(Value::str(value)))
+        let v = self.with(|rt| rt.string_value(value));
+        Ok(self.wrap(v))
     }
 
     fn kind(&self, value: &BmuxJsValue) -> ValueKind {
@@ -326,7 +328,7 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
     }
 
     fn to_bool(&self, value: &BmuxJsValue) -> bool {
-        value.value().truthy()
+        self.with(|rt| rt.truthy(&value.value()))
     }
 
     fn to_number(&self, value: &BmuxJsValue) -> JsResult<f64> {
@@ -335,7 +337,7 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
     }
 
     fn to_string(&self, value: &BmuxJsValue) -> JsResult<String> {
-        let r = self.with(|rt| rt.to_string(&value.value()).map(|s| s.to_rust_string()));
+        let r = self.with(|rt| rt.to_string(&value.value()).map(|s| rt.string_text(s)));
         self.lift(r)
     }
 

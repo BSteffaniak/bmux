@@ -1126,10 +1126,10 @@ fn grouping_option(rt: &mut Runtime, options: Gc, default: &'static str) -> JsRe
     if matches!(v, Value::Bool(true)) {
         return Ok("always");
     }
-    if !v.truthy() {
+    if !v.truthy(&rt.heap) {
         return Ok("");
     }
-    let s = rt.to_string(&v)?.to_rust_string();
+    let s = rt.to_string(&v)?.to_rust_string(&rt.heap);
     Ok(match s.as_str() {
         "true" | "false" => default,
         "min2" => "min2",
@@ -1150,9 +1150,9 @@ const DOUBLE_OVERFLOW: &str = "1797693134862315807937289714053034150799341327100
 pub(crate) fn to_intl_value(rt: &mut Runtime, v: &Value) -> JsResult<Num> {
     let p = rt.to_primitive(v, Some("number"))?;
     match &p {
-        Value::BigInt(b) => Ok(Num::from_bigint(b)),
+        Value::BigInt(b) => Ok(Num::from_bigint(b.get(&rt.heap))),
         Value::String(s) => {
-            let text = s.to_rust_string();
+            let text = s.to_rust_string(&rt.heap);
             let n = Num::parse(&text).unwrap_or(Num::NaN);
             // Values that would round to ±Infinity as doubles are infinite (halfway between
             // Number.MAX_VALUE and 2^1024 and beyond).
@@ -1235,7 +1235,7 @@ fn bound_format(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) 
     let target = crate::runtime::native_data(rt, 0);
     let (_, nf) = this_nf(rt, &target, "format")?;
     let x = to_intl_value(rt, &arg(args, 0))?;
-    Ok(sv(&nf.format(&x)))
+    Ok(sv(rt, &nf.format(&x)))
 }
 
 fn format_to_parts(
@@ -1281,7 +1281,7 @@ fn format_range(
         .into_iter()
         .map(|p| p.1)
         .collect();
-    Ok(sv(&s))
+    Ok(sv(rt, &s))
 }
 
 fn format_range_to_parts(
@@ -1328,18 +1328,18 @@ fn resolved_options(
 ) -> JsResult<Value> {
     let (_, nf) = this_nf(rt, this, "Intl.NumberFormat.prototype.resolvedOptions")?;
     let mut f: Vec<(&str, Value)> = vec![
-        ("locale", sv(&nf.locale)),
-        ("numberingSystem", sv(&nf.numbering_system)),
-        ("style", sv(nf.style)),
+        ("locale", sv(rt, &nf.locale)),
+        ("numberingSystem", sv(rt, &nf.numbering_system)),
+        ("style", sv(rt, nf.style)),
     ];
     if let Some(c) = &nf.currency {
-        f.push(("currency", sv(c)));
-        f.push(("currencyDisplay", sv(nf.currency_display)));
-        f.push(("currencySign", sv(nf.currency_sign)));
+        f.push(("currency", sv(rt, c)));
+        f.push(("currencyDisplay", sv(rt, nf.currency_display)));
+        f.push(("currencySign", sv(rt, nf.currency_sign)));
     }
     if let Some(u) = &nf.unit {
-        f.push(("unit", sv(u)));
-        f.push(("unitDisplay", sv(nf.unit_display)));
+        f.push(("unit", sv(rt, u)));
+        f.push(("unitDisplay", sv(rt, nf.unit_display)));
     }
     f.extend(digit_fields(&nf.digits));
     f.push((
@@ -1347,24 +1347,27 @@ fn resolved_options(
         if nf.use_grouping.is_empty() {
             Value::Bool(false)
         } else {
-            sv(nf.use_grouping)
+            sv(rt, nf.use_grouping)
         },
     ));
-    f.push(("notation", sv(nf.notation)));
+    f.push(("notation", sv(rt, nf.notation)));
     if nf.notation == "compact" {
-        f.push(("compactDisplay", sv(nf.compact_display)));
+        f.push(("compactDisplay", sv(rt, nf.compact_display)));
     }
-    f.push(("signDisplay", sv(nf.sign_display)));
+    f.push(("signDisplay", sv(rt, nf.sign_display)));
     f.push(("roundingIncrement", Value::from(nf.digits.increment)));
-    f.push(("roundingMode", sv(nf.digits.mode.name())));
-    f.push(("roundingPriority", sv(nf.digits.priority)));
+    f.push(("roundingMode", sv(rt, nf.digits.mode.name())));
+    f.push(("roundingPriority", sv(rt, nf.digits.priority)));
     f.push((
         "trailingZeroDisplay",
-        sv(if nf.digits.strip_if_integer {
-            "stripIfInteger"
-        } else {
-            "auto"
-        }),
+        sv(
+            rt,
+            if nf.digits.strip_if_integer {
+                "stripIfInteger"
+            } else {
+                "auto"
+            },
+        ),
     ));
     plain_object(rt, f)
 }

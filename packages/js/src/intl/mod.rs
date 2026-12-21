@@ -104,19 +104,14 @@ pub(crate) fn materialize(rt: &mut Runtime) -> Value {
 fn create(rt: &mut Runtime) -> Gc {
     let op = rt.intrinsics.object_prototype;
     let intl = rt.new_object_with(Some(op), ObjectKind::Ordinary);
-    rt.define_value(
-        intl,
-        symbols::TO_STRING_TAG.into(),
-        Value::str("Intl"),
-        CONFIGURABLE,
-    );
+    let tag_value = Value::string_in("Intl", &mut rt.heap);
+    rt.define_value(intl, symbols::TO_STRING_TAG.into(), tag_value, CONFIGURABLE);
     rt.define_method(intl, "getCanonicalLocales", 1, get_canonical_locales);
     rt.define_method(intl, "supportedValuesOf", 1, supported_values_of);
     let holder = rt.new_object_with(None, ObjectKind::Ordinary);
-    let sym = Value::Symbol(
-        rt.atoms
-            .new_symbol(Some(JsStr::from("IntlLegacyConstructedSymbol"))),
-    );
+    let sym = Value::Symbol(rt.atoms.new_symbol(Some(crate::string::ConstStr::from(
+        "IntlLegacyConstructedSymbol",
+    ))));
     rt.heap.obj_mut(holder).put_element(
         0,
         crate::object::Slot::Data(crate::value::Val::from(sym)),
@@ -155,12 +150,8 @@ pub(crate) fn make_service(
     rt.define_value(intl, k, Value::Object(c), WRITABLE | CONFIGURABLE);
     rt.define_method(c, "supportedLocalesOf", 1, supported_locales_of);
     let tag = format!("Intl.{name}");
-    rt.define_value(
-        proto,
-        symbols::TO_STRING_TAG.into(),
-        Value::String(JsStr::from(tag)),
-        CONFIGURABLE,
-    );
+    let tag = Value::String(JsStr::from_text(tag, &mut rt.heap));
+    rt.define_value(proto, symbols::TO_STRING_TAG.into(), tag, CONFIGURABLE);
     (c, proto)
 }
 
@@ -242,7 +233,7 @@ pub(crate) fn string_option(
     if v.is_undefined() {
         return Ok(None);
     }
-    let s = rt.to_string(&v)?.to_rust_string();
+    let s = rt.to_string(&v)?.to_rust_string(&rt.heap);
     if !values.is_empty() && !values.contains(&s.as_str()) {
         return rt.range_error(&format!("invalid value {s:?} for option {name}"));
     }
@@ -253,7 +244,7 @@ pub(crate) fn string_option(
 pub(crate) fn bool_option(rt: &mut Runtime, options: Gc, name: &str) -> JsResult<Option<bool>> {
     let k = rt.atoms.key_str(name);
     let v = rt.get(options, k)?;
-    Ok((!v.is_undefined()).then(|| v.truthy()))
+    Ok((!v.is_undefined()).then(|| v.truthy(&rt.heap)))
 }
 
 /// `DefaultNumberOption`.
@@ -312,7 +303,7 @@ pub(crate) fn canonicalize_locale_list(rt: &mut Runtime, locales: &Value) -> JsR
         if !matches!(v, Value::String(_) | Value::Object(_)) {
             return rt.type_error("locale must be a string or object");
         }
-        let tag = rt.to_string(&v)?.to_rust_string();
+        let tag = rt.to_string(&v)?.to_rust_string(&rt.heap);
         let Some(c) = locale::canonicalize_tag(&tag) else {
             return rt.range_error(&format!("Incorrect locale information provided: {tag}"));
         };
@@ -517,7 +508,7 @@ pub fn numbering_digits(nu: &str) -> Option<&'static str> {
 fn array_of(rt: &mut Runtime, items: Vec<String>) -> Value {
     let vals = items
         .into_iter()
-        .map(|s| Value::String(JsStr::from(s)))
+        .map(|s| Value::String(JsStr::from_text(s, &mut rt.heap)))
         .collect();
     Value::Object(rt.new_array(vals))
 }
@@ -580,7 +571,7 @@ fn supported_values_of(
 ) -> JsResult<Value> {
     let key = rt
         .to_string(&crate::builtins::arg(args, 0))?
-        .to_rust_string();
+        .to_rust_string(&rt.heap);
     let mut list: Vec<String> = match key.as_str() {
         "calendar" => CALENDARS.iter().map(|s| (*s).to_string()).collect(),
         "collation" => COLLATIONS.iter().map(|s| (*s).to_string()).collect(),
@@ -697,8 +688,8 @@ pub(crate) fn plain_object(rt: &mut Runtime, fields: Vec<(&str, Value)>) -> JsRe
 }
 
 /// A string value.
-pub(crate) fn sv(s: &str) -> Value {
-    Value::String(JsStr::from(s))
+pub(crate) fn sv(rt: &mut Runtime, s: &str) -> Value {
+    rt.string_value(s)
 }
 
 /// An array of `{ type, value }` parts (with an optional extra field per part).
@@ -709,11 +700,11 @@ pub(crate) fn parts_array(
 ) -> JsResult<Value> {
     let mut items = Vec::with_capacity(parts.len());
     for (i, (t, v)) in parts.iter().enumerate() {
-        let mut fields = vec![("type", sv(t)), ("value", sv(v))];
+        let mut fields = vec![("type", sv(rt, t)), ("value", sv(rt, v))];
         if let Some((name, vals)) = extra
             && let Some(Some(x)) = vals.get(i)
         {
-            fields.push((name, sv(x)));
+            fields.push((name, sv(rt, x)));
         }
         items.push(plain_object(rt, fields)?);
     }

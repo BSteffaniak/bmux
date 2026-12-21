@@ -92,10 +92,10 @@ fn format_number(rt: &mut Runtime, x: &Num, locales: &Value, options: &Value) ->
                 nf
             }
         };
-        return Ok(sv(&nf.format(x)));
+        return Ok(sv(rt, &nf.format(x)));
     }
     let nf = NumberFormat::new(rt, locales, options)?;
-    Ok(sv(&nf.format(x)))
+    Ok(sv(rt, &nf.format(x)))
 }
 
 fn number_to_locale_string(
@@ -115,14 +115,15 @@ fn bigint_to_locale_string(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let b = match this {
-        Value::BigInt(b) => b.clone(),
+        Value::BigInt(b) => *b,
         Value::Object(g) => match &rt.heap.obj(*g).kind {
-            ObjectKind::BigInt(b) => b.clone(),
+            ObjectKind::BigInt(b) => *b,
             _ => return rt.type_error("BigInt.prototype.toLocaleString requires a BigInt"),
         },
         _ => return rt.type_error("BigInt.prototype.toLocaleString requires a BigInt"),
     };
-    format_number(rt, &Num::from_bigint(&b), &arg(args, 0), &arg(args, 1))
+    let n = Num::from_bigint(b.get(&rt.heap));
+    format_number(rt, &n, &arg(args, 0), &arg(args, 1))
 }
 
 fn date_string(rt: &mut Runtime, this: &Value, args: &[Value], kind: usize) -> JsResult<Value> {
@@ -133,7 +134,7 @@ fn date_string(rt: &mut Runtime, this: &Value, args: &[Value], kind: usize) -> J
         return rt.type_error("this is not a Date object.");
     };
     if t.is_nan() {
-        return Ok(sv("Invalid Date"));
+        return Ok(sv(rt, "Invalid Date"));
     }
     let (required, defaults) = [("any", "all"), ("date", "date"), ("time", "time")][kind];
     let (locales, options) = (arg(args, 0), arg(args, 1));
@@ -155,7 +156,7 @@ fn date_string(rt: &mut Runtime, this: &Value, args: &[Value], kind: usize) -> J
         )?)
     };
     let s: String = dtf.partition_pattern(t).into_iter().map(|p| p.1).collect();
-    Ok(sv(&s))
+    Ok(sv(rt, &s))
 }
 
 fn date_to_locale_string(
@@ -216,11 +217,13 @@ fn locale_compare(
     } else {
         Rc::new(Collator::new(rt, &locales, &options)?)
     };
-    Ok(Value::Number(match c.compare(s.units(), t.units()) {
-        std::cmp::Ordering::Less => -1.0,
-        std::cmp::Ordering::Equal => 0.0,
-        std::cmp::Ordering::Greater => 1.0,
-    }))
+    Ok(Value::Number(
+        match c.compare(s.units(&rt.heap), t.units(&rt.heap)) {
+            std::cmp::Ordering::Less => -1.0,
+            std::cmp::Ordering::Equal => 0.0,
+            std::cmp::Ordering::Greater => 1.0,
+        },
+    ))
 }
 
 /// The language of the case mapping locale (`TransformCase`).
@@ -292,9 +295,13 @@ fn transform_case(rt: &mut Runtime, this: &Value, args: &[Value], upper: bool) -
     )?;
     let lang = case_language(rt, &arg(args, 0))?;
     if !matches!(lang.as_str(), "tr" | "az" | "lt") {
-        return Ok(Value::String(crate::builtins::string::case_map(&s, upper)));
+        return Ok(Value::String(crate::builtins::string::case_map(
+            s,
+            upper,
+            &mut rt.heap,
+        )));
     }
-    let units = s.units();
+    let units = s.units(&rt.heap);
     let mut cps: Vec<u32> = Vec::with_capacity(units.len());
     let mut i = 0;
     while i < units.len() {
@@ -308,11 +315,9 @@ fn transform_case(rt: &mut Runtime, this: &Value, args: &[Value], upper: bool) -
     let mut pending: Vec<u16> = Vec::new();
     let flush = |out: &mut Vec<u16>, pending: &mut Vec<u16>| {
         if !pending.is_empty() {
-            let mapped = crate::builtins::string::case_map(
-                &JsStr::from_units(std::mem::take(pending)),
-                upper,
-            );
-            out.extend_from_slice(mapped.units());
+            let mapped = crate::builtins::string::case_map_units(pending, upper);
+            pending.clear();
+            out.extend_from_slice(&mapped);
         }
     };
     let mut skip_dot: Option<usize> = None;
@@ -377,7 +382,7 @@ fn transform_case(rt: &mut Runtime, this: &Value, args: &[Value], upper: bool) -
         }
     }
     flush(&mut out, &mut pending);
-    Ok(Value::String(JsStr::from_units(out)))
+    Ok(Value::String(JsStr::from_units(out, &mut rt.heap)))
 }
 
 fn to_locale_upper_case(

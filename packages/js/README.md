@@ -14,9 +14,9 @@ default until the switch gate below passes.
 | Parser | `parser`, `ast` | Recursive descent with precedence climbing and a cover grammar for arrow parameters and destructuring; scripts and modules; early errors and strict mode. |
 | Compiler | `compiler` | AST to register bytecode. Nested functions are compiled lazily: the first parse checks a function and keeps only its offset, parser context and outward references, its placeholder code records how those names resolve outside, and the first call parses it again (skipping its own nested functions) and compiles it. Capture analysis puts bindings that closures (or `eval` / `with`) can see into heap environments and everything else into registers. TDZ checks are elided where a binding is provably initialized. |
 | VM | `runtime::interp` | Register machine with an explicit frame stack (JS-to-JS calls and `new` on bytecode constructors do not recurse on the Rust stack), exception tables with `finally` routing, generators and async functions as suspended frames, a microtask job queue. The dispatch loop (`exec`) holds only fast paths: moves and loads, numeric arithmetic, comparisons and jumps, inline-cache hits for named gets (own and prototype data slots) and sets, dense element reads and writes (including appends and hole reads when no prototype has elements), array and string `length`, global inline caches, closure calls and plain returns; everything else, and every fast path's miss, goes to the out-of-line `exec_slow`, which keeps the complete instruction set. The frame's `pc` is stored only before work that can call, throw or suspend. Inline caches are keyed on hidden-class shapes, with a direct-mapped (shape, name) lookup cache shared by all get sites for polymorphic sites; script-level `let` / `const` bindings sit at stable indexes so global caches can name them. |
-| Values | `value` | `Value` is the API enum (a word-sized discriminant). Registers, environment slots, property slots and dense elements store `Val`, an 8-byte NaN-boxed form: numbers as IEEE bits (NaNs canonical), immediates, objects and symbols in the negative quiet-NaN space, strings and `BigInt`s as `Rc` pointers owning one count (the only `unsafe` in the crate, confined to `value.rs` and `string.rs` with the invariant documented). Holes and TDZ bindings are the empty tag. |
-| Heap | `heap`, `heap::space`, `object`, `shape` | Precise mark-sweep over variable-size cells: an 8-byte header (kind word, mark / free-list word) and the payload, in segregated size classes over 256 KiB regions of a 32 GiB virtual-memory cage; `Gc` is the cell's 32-bit offset from the cage base in 8-byte units. Explicit roots; collection once as many bytes were allocated as survived (at least 1 MiB), trimming survivors' spare capacity; collection only at interpreter safe points so native code may hold handles; ephemeron handling for `WeakMap`. Function `prototype` objects are created on first access. Objects use shared shapes (hidden classes; a shape's single transition is stored inline, lookup tables only for shapes looked up often) and switch to dictionary mode after deletes or many properties; dense / sparse element storage. |
-| Strings | `string`, `atoms` | Immutable UTF-16: up to 11 code units inline in the reference-counted cell, flat strings in one buffer, lazy rope concatenation (flattened on first read; iterative flatten and drop). Interned names are found through a hash map (an in-crate FNV hasher; a `BTreeMap` cost a string comparison per level on every computed key). |
+| Values | `value` | `Value` is the API enum (a word-sized discriminant). Registers, environment slots, property slots and dense elements store `Val`, an 8-byte NaN-boxed form: numbers as IEEE bits (NaNs canonical), immediates, objects, strings, symbols and `BigInt`s in the negative quiet-NaN space with a 32-bit payload (a cell handle or an atom). Every payload is plain data, so copying a value copies eight bytes: there is no reference counting anywhere in the value representation. Holes and TDZ bindings are the empty tag. |
+| Heap | `heap`, `heap::space`, `object`, `shape` | Precise mark-sweep over variable-size cells: an 8-byte header (kind word, mark / free-list word) and the payload, in segregated size classes over 256 KiB regions of a 32 GiB virtual-memory cage; `Gc` is the cell's 32-bit offset from the cage base in 8-byte units. Explicit roots; collection once as many bytes were allocated as survived (at least 1 MiB), trimming survivors' spare capacity; collection only at interpreter safe points; strings and `BigInt`s allocated since the current activation's last safe point are pinned (Rust code may hold them in locals while it runs more script), objects allocated by native code are rooted until it returns; ephemeron handling for `WeakMap`. Function `prototype` objects are created on first access. Objects use shared shapes (hidden classes; a shape's single transition is stored inline, lookup tables only for shapes looked up often) and switch to dictionary mode after deletes or many properties; dense / sparse element storage. |
+| Strings | `string`, `heap::strings`, `atoms` | String and `BigInt` values are heap cells (`JsStr` / `JsBigInt` are 4-byte handles, read through the heap). A flat string cell holds its UTF-16 code units inline after an 8-byte head (length, cached hash); concatenations of 256 units or more build a rope cell, flattened on first read (iteratively, through the space's `&self` allocation, so readers need only `&Heap`). Compile-time strings (`ConstStr`, reference-counted, outside any heap) remember the atom they were interned as per runtime, so a literal costs one field read; an atom's string cell is made on first use and lives as long as the atom, and a runtime string interned as a property name becomes its atom's cell. Array-index keys never reach the atom table, and JSON keys are interned straight from the parsed text. Interned names are found through a hash map (an in-crate FNV hasher). |
 | Builtins | `builtins` | Object, Function, Array, String, Number, Boolean, Symbol, BigInt (owned arbitrary precision), Error types, Math, JSON, Map / Set (with the ES2025 set methods) / WeakMap / WeakSet, Promise (all combinators, `try`), iterators and the ES2025 iterator helpers (`Iterator`, `Iterator.from`, `map` / `filter` / `take` / `drop` / `flatMap` and the eager methods), generators, `Array.fromAsync`, `Error.isError`, `Math.sumPrecise` (exact) and `Math.f16round`, `RegExp.escape`, Reflect, Proxy, Date (injectable clock, and a time zone offset or IANA zone), RegExp, `eval`, URI functions, `ArrayBuffer` (resizable, `transfer`), `SharedArrayBuffer` (growable, single-threaded), the twelve typed arrays (with `Float16Array`) as integer-indexed exotic objects, `Uint8Array` base64 / hex, `DataView` (float16 access), `Atomics` (with `pause`), `WeakRef` and `FinalizationRegistry` (weakly traced; cleanup callbacks run as jobs after a collection). |
 | RegExp | `regexp`, `builtins::regexp` | `switchy_regex`'s ECMAScript front end (owned, in MoosicBox): flags `dgimsuyv`, modifiers (`(?ims-ims:...)`), named groups (duplicates in different alternatives), lookbehind, back references, Unicode property escapes (general categories, scripts, script extensions, binary properties, properties of strings), `v`-mode set operations and `\q{}` strings, Annex B syntax in non-Unicode mode. Patterns without back references or lookaround run on its automata (lazy DFA, one-pass DFA, bounded backtracker, Pike VM) over the UTF-16 string in linear time, so no such pattern can backtrack catastrophically; the rest run on its matcher that follows the specification's continuation semantics. `regexp::data` hands it this crate's Unicode tables. Compiled patterns are shared by source and flags (a literal in a function makes a new object per call but compiles once), and a pattern's first cheap matches run on the specification matcher before its automata are built (see `switchy_regex`). `exec`, `test`, `@@match`, `@@replace` and `@@split` skip the observable protocol steps (`exec` / `flags` lookups, species, `lastIndex` conversions) on a RegExp whose only own property is `lastIndex` and whose prototype and constructor are untouched, and build match arrays in their final shape. |
 | Intl | `intl` | An owned ECMA-402 subset: `Collator`, `DateTimeFormat`, `ListFormat`, `NumberFormat`, `PluralRules`, `RelativeTimeFormat`, `Segmenter`, `getCanonicalLocales`, `supportedValuesOf`, and the `toLocaleString` family (see below). |
@@ -42,6 +42,10 @@ rt.define_function(g, "add", 2, |rt, _this, args| {
 let v = rt.eval_script("add(1, 2)", "main.js")?;
 rt.run_jobs()?;                            // drain promise jobs
 ```
+
+Strings are heap cells: create them with `Runtime::string_value` / `string_from_units`, read
+them with `string_text` / `string_units`, and root them like objects (`host::RootTable`) to keep
+them past the next top-level entry point.
 
 `Runtime::call_function`, `construct`, `get` / `set` / `define_own_property`, `persist`,
 `set_module_loader` + `eval_module`, `enqueue_callback` (host jobs) and `collect_garbage` are
@@ -321,8 +325,9 @@ reads as free rather than into the middle of a cell.
 
 The sweep drops and frees unmarked cells and rebuilds the free lists; regions it leaves empty
 join their class's pool, and only the pooled memory beyond a retention budget (a quarter of the
-live size, at least 4 MiB) is decommitted, lazily (`MADV_FREE`: pages reused soon come back
-without faults; the kernel reclaims the rest under pressure). Dropping a runtime unmaps its
+live size, at least 4 MiB) is decommitted and returned to the system at once (a lazy
+`MADV_FREE` decommit was measured first: its pages stay in the resident set until the kernel
+needs them, so freed garbage counted against the peak). Dropping a runtime unmaps its
 whole cage. Debug builds and GC-stress runs (`RuntimeOptions::protect_uncommitted_heap`, which
 the test262 runner sets under `BMUX_JS_GC_STRESS`) keep uncommitted memory inaccessible and
 return every empty region at each collection, so a stale handle into a freed region faults.
@@ -477,6 +482,7 @@ Each step's J0 numbers (one cold run; the page row is react-todomvc, pauses are 
 | baseline | 834.4 | 642 301 | 14 744 | 2 083 / 96 608 (2.7x / 2.4x) | 1.6–2.7 / 8.8–10.8 |
 | 1. variable-size cells | 842.5 | 642 769 | 14 256 | 2 450 / 100 216 (2.8x / 2.5x) | 2.8–3.5 / 10.5–11.7 |
 | 1b. cage (master moved: react 869.7 M before this step) | 856.4 | 642 369 | 14 908 | 2 238 / 97 144 (2.5x / 2.5x) | 2.9 / 13.4 |
+| 2. strings and `BigInt`s as cells (master moved: react 826.1 M before this step) | 795.3 | 642 841 | 15 188 | 1 847 / 95 228 (2.3x / 2.4x) | 3.0–4.2 / 10.1–13.6 |
 
 Step 1 replaces the arena of 88-byte enum cells with the cell space described under "Memory:
 lazy compilation and layout". It is the foundation, not a win by itself: objects and
@@ -490,6 +496,22 @@ against master at the same revision, instructions dropped 5–10% on the JavaScr
 `--metrics` (private memory still held after the runtime is dropped) shows what is left for
 steps 3–5: the cage is unmapped on drop, but property, element and slot vectors freed to the
 system allocator stay in its arenas (splay retains 58 MB of its 98 MB).
+
+Step 2 makes strings and `BigInt`s heap cells and removes reference counting from the value
+representation: instructions fell 6–15% on the JavaScript workloads (deltablue -14.7%,
+closures -13.5%, richards -12.9%, raytrace -12.5%, array-functional -11.2%) and 2–9% on the pages
+(mermaid -9.3%, virtual-list -7.8%, chart.js -5.7%, react -3.6%), and allocator calls fell where
+strings dominate (string-ops -31%, json -23%, splay -11%, array-functional -11%). Three costs
+come with it. Realm creation makes its few hundred names as cells (startup +7.5% instructions,
++3% allocator calls). Garbage strings now wait for a collection instead of being freed when the
+last reference goes, so string-heavy workloads hold more garbage at their peak (json 20.9 →
+31.6 MB, array-functional 7.8 → 12.6 MB, arrays 6.4 → 10.3 MB, react 14.7 → 15.3 MB); the young
+generation of step 6 is the designed fix. And strings now count toward the collection pace, so
+closures collects once more, and that collection's trimming of growing vectors shows as +26%
+allocator calls (18 K in all). Not yet done from the plan's step 2: one-byte (Latin-1) string
+cells (every string is UTF-16; reading through `&[u16]` needs a two-form view first), substring
+slices (substrings copy), hashing from the cell's cached hash (the head reserves it; the atom
+table still hashes the units and keeps its own copy as the map key).
 
 ## Switch gate status
 

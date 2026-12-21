@@ -180,7 +180,7 @@ impl Runtime {
                 let target = Value::Object(b.target);
                 let mut all = b.args.clone();
                 all.extend_from_slice(args);
-                let nt = if nt.strict_equals(f) {
+                let nt = if nt.strict_equals(f, &self.heap) {
                     target.clone()
                 } else {
                     nt

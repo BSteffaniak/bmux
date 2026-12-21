@@ -234,13 +234,13 @@ impl Runtime {
         let name = if name.is_undefined() {
             "Error".to_string()
         } else {
-            self.to_string(&name)?.to_rust_string()
+            self.to_string(&name)?.to_rust_string(&self.heap)
         };
         let msg = self.get(o, names::MESSAGE.into())?;
         let msg = if msg.is_undefined() {
             String::new()
         } else {
-            self.to_string(&msg)?.to_rust_string()
+            self.to_string(&msg)?.to_rust_string(&self.heap)
         };
         Ok(match (name.is_empty(), msg.is_empty()) {
             (true, _) => msg,
@@ -333,7 +333,7 @@ impl Runtime {
         let header = self.error_header(o)?;
         let text = self.format_stack(&header, &stack.frames);
         let desc = crate::runtime::ops::PropDesc {
-            value: Some(Value::String(JsStr::from(text))),
+            value: Some(Value::String(JsStr::from_text(text, &mut self.heap))),
             writable: Some(true),
             enumerable: Some(false),
             configurable: Some(true),

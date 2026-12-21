@@ -10,7 +10,7 @@ use crate::ast::{
     UnaryOp,
 };
 use crate::bytecode::{BinOp, Const, Instr, Reg, UnOp};
-use crate::string::JsStr;
+use crate::string::ConstStr;
 
 const fn bin_op(op: BinaryOp) -> BinOp {
     match op {
@@ -307,14 +307,14 @@ impl Compiler<'_> {
                 self.emit(Instr::LoadConst { dst, idx: c });
             }
             Expr::String(s, _) => {
-                let c = self.str_const(JsStr::from_units(s.to_vec()));
+                let c = self.str_const(ConstStr::from_units(s.to_vec()));
                 self.emit(Instr::LoadConst { dst, idx: c });
             }
             Expr::Template { strings, exprs, .. } => {
                 let first = strings.cooked[0]
                     .clone()
                     .unwrap_or_else(|| Rc::from(Vec::new()));
-                let c = self.str_const(JsStr::from_units(first.to_vec()));
+                let c = self.str_const(ConstStr::from_units(first.to_vec()));
                 let acc = self.reg();
                 self.emit(Instr::LoadConst { dst: acc, idx: c });
                 for (i, x) in exprs.iter().enumerate() {
@@ -335,7 +335,7 @@ impl Compiler<'_> {
                         .clone()
                         .unwrap_or_else(|| Rc::from(Vec::new()));
                     if !s.is_empty() {
-                        let c = self.str_const(JsStr::from_units(s.to_vec()));
+                        let c = self.str_const(ConstStr::from_units(s.to_vec()));
                         self.emit(Instr::LoadConst { dst: t, idx: c });
                         self.emit(Instr::Bin {
                             op: BinOp::Add,
@@ -371,8 +371,8 @@ impl Compiler<'_> {
             }
             Expr::RegExp { pattern, flags, .. } => {
                 let c = self.konst(Const::RegExp(
-                    JsStr::from(&**pattern),
-                    JsStr::from(&**flags),
+                    ConstStr::from(&**pattern),
+                    ConstStr::from(&**flags),
                 ));
                 self.emit(Instr::NewRegExp { dst, idx: c });
             }
@@ -398,7 +398,9 @@ impl Compiler<'_> {
             }
             Expr::Object(props, _) => self.object_literal(props, dst)?,
             Expr::Function(f) => {
-                let n = name.filter(|_| f.name.is_none()).map(|n| JsStr::from(&**n));
+                let n = name
+                    .filter(|_| f.name.is_none())
+                    .map(|n| ConstStr::from(&**n));
                 if f.name.is_some() {
                     self.self_name.clone_from(&f.name);
                 }
@@ -407,7 +409,7 @@ impl Compiler<'_> {
                 self.emit(Instr::NewClosure { dst, idx: c });
             }
             Expr::Arrow(f) => {
-                let n = name.map(|n| JsStr::from(&**n));
+                let n = name.map(|n| ConstStr::from(&**n));
                 let code = self.compile_function(f, n)?;
                 let c = self.konst(Const::Function(code));
                 self.emit(Instr::NewClosure { dst, idx: c });
@@ -613,7 +615,7 @@ impl Compiler<'_> {
     fn super_key(&mut self, prop: &MemberProp, key: Reg) -> CResult<()> {
         match prop {
             MemberProp::Name(n) => {
-                let c = self.str_const(JsStr::from(&**n));
+                let c = self.str_const(ConstStr::from(&**n));
                 self.emit(Instr::LoadConst { dst: key, idx: c });
             }
             // Converted to a property key by the access, after the super base is read.
@@ -941,7 +943,7 @@ impl Compiler<'_> {
                         crate::ast::FunctionKind::Setter => 2,
                         _ => 0,
                     };
-                    let name = key.static_name().map(JsStr::from);
+                    let name = key.static_name().map(ConstStr::from);
                     let code = self.compile_function(f, name.clone())?;
                     let c = self.konst(Const::Function(code));
                     let v = self.reg();
@@ -1059,7 +1061,7 @@ impl Compiler<'_> {
                 let k = self.reg();
                 match prop {
                     MemberProp::Name(n) => {
-                        let c = self.str_const(JsStr::from(&**n));
+                        let c = self.str_const(ConstStr::from(&**n));
                         self.emit(Instr::LoadConst { dst: k, idx: c });
                     }
                     MemberProp::Computed(e) => self.expr(e, k)?,

@@ -17,20 +17,22 @@ pub(super) fn install(rt: &mut Runtime) {
     let wrp = rt.new_object_with(Some(op), ObjectKind::Ordinary);
     make_ctor(rt, "WeakRef", 1, weak_ref_ctor, wrp);
     rt.define_method(wrp, "deref", 0, weak_ref_deref);
+    let string_value = Value::string_in("WeakRef", &mut rt.heap);
     rt.define_value(
         wrp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("WeakRef"),
+        string_value,
         CONFIGURABLE,
     );
     let frp = rt.new_object_with(Some(op), ObjectKind::Ordinary);
     make_ctor(rt, "FinalizationRegistry", 1, registry_ctor, frp);
     rt.define_method(frp, "register", 2, registry_register);
     rt.define_method(frp, "unregister", 1, registry_unregister);
+    let string_value = Value::string_in("FinalizationRegistry", &mut rt.heap);
     rt.define_value(
         frp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("FinalizationRegistry"),
+        string_value,
         CONFIGURABLE,
     );
 }
@@ -114,7 +116,7 @@ fn registry_register(
     if !can_be_held_weakly(rt, &target) {
         return rt.type_error("FinalizationRegistry.prototype.register: invalid target");
     }
-    if target.same_value(&held) {
+    if target.same_value(&held, &rt.heap) {
         return rt.type_error(
             "FinalizationRegistry.prototype.register: target and held value are the same",
         );
@@ -140,9 +142,18 @@ fn registry_unregister(
         return rt
             .type_error("FinalizationRegistry.prototype.unregister: invalid unregister token");
     }
+    let keep: Vec<bool> = match &rt.heap.obj(g).kind {
+        ObjectKind::FinalizationRegistry(r) => r
+            .cells
+            .iter()
+            .map(|(_, _, t)| !t.same_value(&token, &rt.heap))
+            .collect(),
+        _ => Vec::new(),
+    };
     let removed = if let ObjectKind::FinalizationRegistry(r) = &mut rt.heap.obj_mut(g).kind {
         let before = r.cells.len();
-        r.cells.retain(|(_, _, t)| !t.same_value(&token));
+        let mut keep = keep.into_iter();
+        r.cells.retain(|_| keep.next().unwrap_or(true));
         r.cells.len() != before
     } else {
         false

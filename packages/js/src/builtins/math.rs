@@ -27,12 +27,8 @@ pub(super) fn install(rt: &mut Runtime) {
         let k = rt.atoms.key_str(name);
         rt.define_value(m, k, Value::Number(v), 0);
     }
-    rt.define_value(
-        m,
-        symbols::TO_STRING_TAG.into(),
-        Value::str("Math"),
-        CONFIGURABLE,
-    );
+    let string_value = Value::string_in("Math", &mut rt.heap);
+    rt.define_value(m, symbols::TO_STRING_TAG.into(), string_value, CONFIGURABLE);
     macro_rules! unary {
         ($($js:expr => $f:expr),* $(,)?) => {
             $(

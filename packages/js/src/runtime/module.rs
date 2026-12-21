@@ -265,13 +265,14 @@ impl Runtime {
             sa.cmp(&sb)
         });
         let env = self.modules.records[m].env;
+        let tag = self.heap.alloc_str_text("Module");
         let shapes = &mut self.shapes;
         let o = self.heap.obj_mut(g);
         o.kind = ObjectKind::Namespace(Box::new(NamespaceData { env, bindings }));
         o.put_named(
             shapes,
             symbols::TO_STRING_TAG,
-            crate::object::Slot::Data(Val::from(Value::str("Module"))),
+            crate::object::Slot::Data(Val::string(tag)),
             0,
         );
         o.set_extensible(false);
@@ -488,7 +489,7 @@ impl Runtime {
         let g = self.heap.alloc(Object::new(None, ObjectKind::Ordinary));
         self.modules.records[m].meta = Some(g);
         // The host-defined `import.meta.url`: the module's resolved name.
-        let url = Value::str(&self.modules.records[m].name);
+        let url = Value::string_in(&self.modules.records[m].name, &mut self.heap);
         let k = self.atoms.key_str("url");
         self.define_value(g, k, url, crate::shape::WEC);
         Ok(Value::Object(g))
@@ -526,12 +527,13 @@ impl Runtime {
             Some(m) => self.modules.records[m].name.clone(),
             None => code.script_name.clone(),
         };
+        let string_value = Value::string_in(&referrer, &mut self.heap);
         let job = self.native_fn_with(
             "",
             0,
             NativeImpl::Builtin(dynamic_import_job),
             false,
-            vec![Value::Object(p), Value::String(spec), Value::str(&referrer)],
+            vec![Value::Object(p), Value::String(spec), string_value],
         );
         self.enqueue_job(super::Job::Callback(Value::Object(job), Vec::new()));
         Value::Object(p)
@@ -592,7 +594,7 @@ impl Runtime {
             return false;
         }
         match &desc.value {
-            Some(v) => v.same_value(cur.value.as_ref().unwrap_or(&Value::Undefined)),
+            Some(v) => v.same_value(cur.value.as_ref().unwrap_or(&Value::Undefined), &self.heap),
             None => true,
         }
     }

@@ -20,7 +20,7 @@ use crate::bytecode::{
 };
 use crate::compiler::BindKind;
 use crate::module::ModuleInfo;
-use crate::string::JsStr;
+use crate::string::ConstStr;
 use crate::value::Atom;
 
 /// The format version written first; bytes with another version are rejected.
@@ -426,7 +426,7 @@ impl Loader<'_, '_> {
     }
 
     fn function(&mut self) -> Option<Rc<FunctionCode>> {
-        let name = JsStr::from_units(self.units()?);
+        let name = ConstStr::from_units(self.units()?);
         let n = self.len()?;
         let mut instrs = Vec::with_capacity(n.min(1 << 20));
         for _ in 0..n {
@@ -584,7 +584,7 @@ impl Loader<'_, '_> {
     fn konst(&mut self) -> Option<Const> {
         Some(match self.r.u8()? {
             0 => Const::Number(f64::from_bits(self.r.u64()?)),
-            1 => Const::String(JsStr::from_units(self.units()?)),
+            1 => Const::String(ConstStr::from_units(self.units()?)),
             2 => Const::BigInt(Rc::new(BigInt::parse_digits(&self.text()?, 16)?)),
             3 => Const::Function(self.function()?),
             4 => {
@@ -605,8 +605,8 @@ impl Loader<'_, '_> {
                 Const::Template(Rc::new(TemplateStrings { cooked, raw }))
             }
             5 => Const::RegExp(
-                JsStr::from_units(self.units()?),
-                JsStr::from_units(self.units()?),
+                ConstStr::from_units(self.units()?),
+                ConstStr::from_units(self.units()?),
             ),
             6 => {
                 let names = self.atoms()?;
@@ -654,7 +654,7 @@ impl Loader<'_, '_> {
             }
             9 => {
                 let constructor = self.function()?;
-                let name = JsStr::from_units(self.units()?);
+                let name = ConstStr::from_units(self.units()?);
                 let derived = self.bool()?;
                 Const::Class(Rc::new(ClassDesc {
                     constructor,

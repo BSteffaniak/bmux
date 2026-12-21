@@ -30,20 +30,22 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.intrinsics.array_iterator_prototype = aitp;
     let next = rt.define_method(aitp, "next", 0, array_iterator_next);
     rt.intrinsics.array_iterator_next = next;
+    let string_value = Value::string_in("Array Iterator", &mut rt.heap);
     rt.define_value(
         aitp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("Array Iterator"),
+        string_value,
         CONFIGURABLE,
     );
 
     let sitp = rt.new_object_with(Some(ip), ObjectKind::Ordinary);
     rt.intrinsics.string_iterator_prototype = sitp;
     rt.define_method(sitp, "next", 0, string_iterator_next);
+    let string_value = Value::string_in("String Iterator", &mut rt.heap);
     rt.define_value(
         sitp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("String Iterator"),
+        string_value,
         CONFIGURABLE,
     );
 
@@ -64,16 +66,18 @@ pub(super) fn install(rt: &mut Runtime) {
         Value::Object(gfp),
         CONFIGURABLE,
     );
+    let string_value = Value::string_in("GeneratorFunction", &mut rt.heap);
     rt.define_value(
         gfp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("GeneratorFunction"),
+        string_value,
         CONFIGURABLE,
     );
+    let string_value = Value::string_in("Generator", &mut rt.heap);
     rt.define_value(
         gp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("Generator"),
+        string_value,
         CONFIGURABLE,
     );
     rt.define_method(gp, "next", 1, generator_next);
@@ -99,16 +103,18 @@ pub(super) fn install(rt: &mut Runtime) {
         Value::Object(agfp),
         CONFIGURABLE,
     );
+    let string_value = Value::string_in("AsyncGeneratorFunction", &mut rt.heap);
     rt.define_value(
         agfp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("AsyncGeneratorFunction"),
+        string_value,
         CONFIGURABLE,
     );
+    let string_value = Value::string_in("AsyncGenerator", &mut rt.heap);
     rt.define_value(
         agp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("AsyncGenerator"),
+        string_value,
         CONFIGURABLE,
     );
     rt.define_method(agp, "next", 1, async_generator_next);
@@ -125,10 +131,11 @@ pub(super) fn install(rt: &mut Runtime) {
     // Async functions.
     let afp = rt.new_object_with(Some(fp), ObjectKind::Ordinary);
     rt.intrinsics.async_function_prototype = afp;
+    let string_value = Value::string_in("AsyncFunction", &mut rt.heap);
     rt.define_value(
         afp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("AsyncFunction"),
+        string_value,
         CONFIGURABLE,
     );
     let af = dynamic_ctor(rt, "AsyncFunction", async_function_ctor, afp);
@@ -262,13 +269,13 @@ fn string_iterator_next(
     };
     let g = *g;
     let (s, i) = match &rt.heap.obj(g).kind {
-        ObjectKind::StringIterator(it) => (it.0.clone(), it.1),
+        ObjectKind::StringIterator(it) => (it.0, it.1),
         _ => return incompatible(rt, "String Iterator.prototype.next"),
     };
     let Some(s) = s else {
         return Ok(rt.iter_result(Value::Undefined, true));
     };
-    match s.code_point_at(i) {
+    match s.code_point_at(i, &rt.heap) {
         None => {
             if let ObjectKind::StringIterator(it) = &mut rt.heap.obj_mut(g).kind {
                 it.0 = None;
@@ -279,7 +286,7 @@ fn string_iterator_next(
             if let ObjectKind::StringIterator(it) = &mut rt.heap.obj_mut(g).kind {
                 it.1 += n;
             }
-            let piece = s.slice(i, i + n);
+            let piece = s.slice(i, i + n, &mut rt.heap);
             Ok(rt.iter_result(Value::String(piece), false))
         }
     }
@@ -422,7 +429,7 @@ fn afs_continuation(
     };
     let r = *r;
     let done = match rt.get(r, names::DONE.into()) {
-        Ok(d) => d.truthy(),
+        Ok(d) => d.truthy(&rt.heap),
         Err(e) => return rejected(rt, p, e),
     };
     let value = match rt.get(r, names::VALUE.into()) {
@@ -473,7 +480,7 @@ fn afs_continuation(
 
 #[allow(clippy::unnecessary_wraps)] // Native functions share one signature.
 fn afs_unwrap(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
-    let done = crate::runtime::native_data(rt, 0).truthy();
+    let done = crate::runtime::native_data(rt, 0).truthy(&rt.heap);
     Ok(rt.iter_result(arg(args, 0), done))
 }
 

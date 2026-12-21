@@ -149,7 +149,7 @@ fn string_list(rt: &mut Runtime, v: &Value) -> JsResult<Vec<String>> {
             }
             return Err(e);
         };
-        out.push(s.to_rust_string());
+        out.push(s.to_rust_string(&rt.heap));
     }
     Ok(out)
 }
@@ -157,11 +157,13 @@ fn string_list(rt: &mut Runtime, v: &Value) -> JsResult<Vec<String>> {
 fn format(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let f = this_lf(rt, this, "Intl.ListFormat.prototype.format")?;
     let items = string_list(rt, &arg(args, 0))?;
-    Ok(sv(&f
-        .partition(&items)
-        .into_iter()
-        .map(|p| p.1)
-        .collect::<String>()))
+    Ok(sv(
+        rt,
+        &f.partition(&items)
+            .into_iter()
+            .map(|p| p.1)
+            .collect::<String>(),
+    ))
 }
 
 fn format_to_parts(
@@ -183,12 +185,10 @@ fn resolved_options(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let f = this_lf(rt, this, "Intl.ListFormat.prototype.resolvedOptions")?;
-    plain_object(
-        rt,
-        vec![
-            ("locale", sv(&f.locale)),
-            ("type", sv(f.ty)),
-            ("style", sv(f.style)),
-        ],
-    )
+    let fields = vec![
+        ("locale", sv(rt, &f.locale)),
+        ("type", sv(rt, f.ty)),
+        ("style", sv(rt, f.style)),
+    ];
+    plain_object(rt, fields)
 }

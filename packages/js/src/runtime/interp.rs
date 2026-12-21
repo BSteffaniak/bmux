@@ -13,7 +13,7 @@ use crate::object::{
     Closure, FieldRecord, ForInData, IterKind, Object, ObjectKind, PrivateElement, Slot,
 };
 use crate::shape::{CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
-use crate::string::JsStr;
+use crate::string::{ConstStr, JsStr};
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Termination, Throw, Val, Value};
 
 /// What [`Runtime::exec`] does after [`Runtime::exec_slow`].
@@ -40,6 +40,8 @@ impl Runtime {
         let entry = self.frames.len();
         let saved = self.in_native;
         self.in_native = false;
+        let saved_pin_base = self.pin_base;
+        self.pin_base = self.heap.pins.len();
         let mut pending = initial_throw;
         let result = loop {
             if let Some(exc) = pending.take() {
@@ -63,6 +65,7 @@ impl Runtime {
             }
         };
         self.in_native = saved;
+        self.pin_base = saved_pin_base;
         result
     }
 
@@ -195,7 +198,7 @@ impl Runtime {
                     {
                         return Err(Throw::Terminate(Termination::Interrupted));
                     }
-                    self.maybe_gc()?;
+                    self.safepoint_gc()?;
                 }
             }
             macro_rules! slow {
@@ -290,7 +293,7 @@ impl Runtime {
                         continue;
                     }
                     if op == UnOp::Not {
-                        let v = Val::bool(!r!(src).truthy());
+                        let v = Val::bool(!r!(src).truthy(&self.heap));
                         r!(dst) = v;
                         continue;
                     }
@@ -306,18 +309,18 @@ impl Runtime {
                 Instr::LoadConst { dst, idx } => {
                     let v = match &code.consts[idx as usize] {
                         Const::Number(n) => Val::number(*n),
-                        Const::String(s) => Val::string(s.clone()),
+                        Const::String(s) => Val::string(self.const_string(s)),
                         _ => slow!(),
                     };
                     r!(dst) = v;
                 }
                 Instr::JmpTrue { cond, target } => {
-                    if r!(cond).truthy() {
+                    if r!(cond).truthy(&self.heap) {
                         next = target as usize;
                     }
                 }
                 Instr::JmpFalse { cond, target } => {
-                    if !r!(cond).truthy() {
+                    if !r!(cond).truthy(&self.heap) {
                         next = target as usize;
                     }
                 }
@@ -377,7 +380,7 @@ impl Runtime {
                         && let Some(s) = r!(obj).as_str()
                     {
                         #[allow(clippy::cast_precision_loss)] // String lengths are far below 2^53.
-                        let n = s.len() as f64;
+                        let n = s.len(&self.heap) as f64;
                         r!(dst) = Val::number(n);
                         continue;
                     }
@@ -456,7 +459,7 @@ impl Runtime {
                     }
                 }
                 Instr::JmpStrictEq { a, b, target } => {
-                    if r!(a).strict_equals(&r!(b)) {
+                    if r!(a).strict_equals(&r!(b), &self.heap) {
                         next = target as usize;
                     }
                 }
@@ -573,8 +576,10 @@ impl Runtime {
                 Instr::LoadConst { dst, idx } => {
                     let v = match &code.consts[idx as usize] {
                         Const::Number(n) => Val::number(*n),
-                        Const::String(s) => Val::string(s.clone()),
-                        Const::BigInt(b) => Val::from(Value::BigInt(b.clone())),
+                        Const::String(s) => Val::string(self.const_string(s)),
+                        Const::BigInt(b) => {
+                            Val::from(Value::bigint_in((**b).clone(), &mut self.heap))
+                        }
                         _ => Val::UNDEFINED,
                     };
                     r!(dst) = v;
@@ -877,8 +882,10 @@ impl Runtime {
                         }
                     } else {
                         match op {
-                            BinOp::StrictEq => Val::bool(r!(a).strict_equals(&r!(b))),
-                            BinOp::StrictNotEq => Val::bool(!r!(a).strict_equals(&r!(b))),
+                            BinOp::StrictEq => Val::bool(r!(a).strict_equals(&r!(b), &self.heap)),
+                            BinOp::StrictNotEq => {
+                                Val::bool(!r!(a).strict_equals(&r!(b), &self.heap))
+                            }
                             BinOp::Eq | BinOp::NotEq
                                 if let Some(eq) = r!(a).loose_equals_fast(&r!(b)) =>
                             {
@@ -889,7 +896,7 @@ impl Runtime {
                                 if let (BinOp::Add, Value::String(x), Value::String(y)) =
                                     (op, &x, &y)
                                 {
-                                    Val::string(x.concat(y))
+                                    Val::string(x.concat(y, &mut self.heap))
                                 } else {
                                     Val::from(self.binary(op, &x, &y)?)
                                 }
@@ -916,7 +923,7 @@ impl Runtime {
                             break 'body;
                         }
                     } else if op == UnOp::Not {
-                        let v = Val::bool(!r!(src).truthy());
+                        let v = Val::bool(!r!(src).truthy(&self.heap));
                         r!(dst) = v;
                         break 'body;
                     }
@@ -926,17 +933,17 @@ impl Runtime {
                 }
                 Instr::Jmp { target } => {
                     if (target as usize) <= pc {
-                        self.maybe_gc()?;
+                        self.safepoint_gc()?;
                     }
                     next = target as usize;
                 }
                 Instr::JmpTrue { cond, target } => {
-                    if r!(cond).truthy() {
+                    if r!(cond).truthy(&self.heap) {
                         next = target as usize;
                     }
                 }
                 Instr::JmpFalse { cond, target } => {
-                    if !r!(cond).truthy() {
+                    if !r!(cond).truthy(&self.heap) {
                         next = target as usize;
                     }
                 }
@@ -977,7 +984,7 @@ impl Runtime {
                             _ => x != y,
                         },
                         _ if matches!(op, BinOp::StrictEq | BinOp::StrictNotEq) => {
-                            r!(a).strict_equals(&r!(b)) == (op == BinOp::StrictEq)
+                            r!(a).strict_equals(&r!(b), &self.heap) == (op == BinOp::StrictEq)
                         }
                         _ if matches!(op, BinOp::Eq | BinOp::NotEq)
                             && let Some(eq) = r!(a).loose_equals_fast(&r!(b)) =>
@@ -986,18 +993,18 @@ impl Runtime {
                         }
                         _ => {
                             let (x, y) = (r!(a).get(), r!(b).get());
-                            self.binary(op, &x, &y)?.truthy()
+                            self.binary(op, &x, &y)?.truthy(&self.heap)
                         }
                     };
                     if taken == jump_if {
                         if (target as usize) <= pc {
-                            self.maybe_gc()?;
+                            self.safepoint_gc()?;
                         }
                         next = target as usize;
                     }
                 }
                 Instr::JmpStrictEq { a, b, target } => {
-                    if r!(a).strict_equals(&r!(b)) {
+                    if r!(a).strict_equals(&r!(b), &self.heap) {
                         next = target as usize;
                     }
                 }
@@ -1282,7 +1289,7 @@ impl Runtime {
                 Instr::NewRegExp { dst, idx } => {
                     let (p, f) = match &code.consts[idx as usize] {
                         Const::RegExp(p, f) => (p.clone(), f.clone()),
-                        _ => (JsStr::empty(), JsStr::empty()),
+                        _ => (ConstStr::empty(), ConstStr::empty()),
                     };
                     let v = self.regexp_create_literal(&p, &f)?;
                     r!(dst) = Val::from(v);
@@ -1497,7 +1504,7 @@ impl Runtime {
                     if self.gc_due() {
                         // The frame is gone: keep the result reachable while collecting.
                         self.stack.push(v.clone());
-                        self.maybe_gc()?;
+                        self.safepoint_gc()?;
                         self.stack.pop();
                     }
                     match ret {
@@ -1547,7 +1554,7 @@ impl Runtime {
                     let Value::Object(g) = res else {
                         return self.type_error("iterator result is not an object");
                     };
-                    let d = self.get(g, names::DONE.into())?.truthy();
+                    let d = self.get(g, names::DONE.into())?.truthy(&self.heap);
                     r!(done) = Val::from(Value::Bool(d));
                     if !d || value != done {
                         let v = self.get(g, names::VALUE.into())?;
@@ -1558,7 +1565,7 @@ impl Runtime {
                     let Value::Object(g) = r!(result).get() else {
                         return self.type_error("iterator result is not an object");
                     };
-                    let d = self.get(g, names::DONE.into())?.truthy();
+                    let d = self.get(g, names::DONE.into())?.truthy(&self.heap);
                     r!(done) = Val::from(Value::Bool(d));
                 }
                 Instr::IterValue { dst, result } => {
@@ -1732,8 +1739,8 @@ impl Runtime {
             let desc = desc.clone();
             match argv.first() {
                 Some(Value::String(s)) => {
-                    let s = s.clone();
-                    return self.push_direct_eval(&s, &desc, dst);
+                    let s = *s;
+                    return self.push_direct_eval(s, &desc, dst);
                 }
                 Some(v) => self.stack[base + dst as usize] = Val::from(v),
                 None => self.stack[base + dst as usize] = Val::UNDEFINED,
@@ -1808,7 +1815,7 @@ impl Runtime {
             && let Value::String(s) = obj
         {
             #[allow(clippy::cast_precision_loss)] // String lengths are far below 2^53.
-            return Ok(Value::Number(s.len() as f64));
+            return Ok(Value::Number(s.len(&self.heap) as f64));
         }
         self.get_v(obj, PropertyKey::Atom(name))
     }
@@ -2178,7 +2185,7 @@ impl Runtime {
                 if matches!(pa, Value::String(_)) || matches!(pb, Value::String(_)) {
                     let sa = self.to_string(&pa)?;
                     let sb = self.to_string(&pb)?;
-                    return Ok(Value::String(sa.concat(&sb)));
+                    return Ok(Value::String(sa.concat(sb, &mut self.heap)));
                 }
                 return self.numeric_op(op, &pa, &pb);
             }
@@ -2199,8 +2206,8 @@ impl Runtime {
             }
             BinOp::Eq => Value::Bool(self.loose_equals(a, b)?),
             BinOp::NotEq => Value::Bool(!self.loose_equals(a, b)?),
-            BinOp::StrictEq => Value::Bool(a.strict_equals(b)),
-            BinOp::StrictNotEq => Value::Bool(!a.strict_equals(b)),
+            BinOp::StrictEq => Value::Bool(a.strict_equals(b, &self.heap)),
+            BinOp::StrictNotEq => Value::Bool(!a.strict_equals(b, &self.heap)),
             BinOp::Lt => Value::Bool(self.less_than(a, b, true)? == Some(true)),
             BinOp::Gt => Value::Bool(self.less_than(b, a, false)? == Some(true)),
             BinOp::LtEq => Value::Bool(self.less_than(b, a, false)? == Some(false)),
@@ -2221,7 +2228,10 @@ impl Runtime {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(crate) fn numeric_op(&mut self, op: BinOp, a: &Value, b: &Value) -> JsResult<Value> {
         match (a, b) {
-            (Value::BigInt(x), Value::BigInt(y)) => self.bigint_op(op, x, y),
+            (Value::BigInt(x), Value::BigInt(y)) => {
+                let (x, y) = (x.get(&self.heap).clone(), y.get(&self.heap).clone());
+                self.bigint_op(op, &x, &y)
+            }
             (Value::BigInt(_), _) | (_, Value::BigInt(_)) => {
                 self.type_error("Cannot mix BigInt and other types, use explicit conversions")
             }
@@ -2293,11 +2303,14 @@ impl Runtime {
                     if left != neg {
                         return self.range_error("Maximum BigInt size exceeded");
                     }
-                    return Ok(Value::BigInt(Rc::new(if x.is_negative() {
-                        BigInt::from_i64(-1)
-                    } else {
-                        BigInt::zero()
-                    })));
+                    return Ok(Value::bigint_in(
+                        if x.is_negative() {
+                            BigInt::from_i64(-1)
+                        } else {
+                            BigInt::zero()
+                        },
+                        &mut self.heap,
+                    ));
                 }
                 let n = usize::try_from(amount.to_i64_wrapping()).unwrap_or(0);
                 if left == neg {
@@ -2317,7 +2330,7 @@ impl Runtime {
             BinOp::BitXor => x.xor(y),
             _ => return self.type_error("invalid BigInt operation"),
         };
-        Ok(Value::BigInt(Rc::new(r)))
+        Ok(Value::bigint_in(r, &mut self.heap))
     }
 
     /// `IsLessThan`: `None` means undefined (NaN involved).
@@ -2337,17 +2350,15 @@ impl Runtime {
             (pa, pb)
         };
         if let (Value::String(x), Value::String(y)) = (&pa, &pb) {
-            return Ok(Some(x.units() < y.units()));
+            return Ok(Some(x.units(&self.heap) < y.units(&self.heap)));
         }
         if let (Value::BigInt(x), Value::String(y)) = (&pa, &pb) {
-            return Ok(
-                super::ops::string_to_bigint(y).map(|y| x.cmp_big(&y) == std::cmp::Ordering::Less)
-            );
+            return Ok(super::ops::string_to_bigint(*y, &self.heap)
+                .map(|y| x.get(&self.heap).cmp_big(&y) == std::cmp::Ordering::Less));
         }
         if let (Value::String(x), Value::BigInt(y)) = (&pa, &pb) {
-            return Ok(
-                super::ops::string_to_bigint(x).map(|x| x.cmp_big(y) == std::cmp::Ordering::Less)
-            );
+            return Ok(super::ops::string_to_bigint(*x, &self.heap)
+                .map(|x| x.cmp_big(y.get(&self.heap)) == std::cmp::Ordering::Less));
         }
         let na = self.to_numeric(&pa)?;
         let nb = self.to_numeric(&pb)?;
@@ -2359,25 +2370,33 @@ impl Runtime {
                     Some(x < y)
                 }
             }
-            (Value::BigInt(x), Value::BigInt(y)) => Some(x.cmp_big(y) == std::cmp::Ordering::Less),
-            (Value::BigInt(x), Value::Number(y)) => bigint_lt_number(x, *y, false),
-            (Value::Number(x), Value::BigInt(y)) => bigint_lt_number(y, *x, true),
+            (Value::BigInt(x), Value::BigInt(y)) => {
+                Some(x.get(&self.heap).cmp_big(y.get(&self.heap)) == std::cmp::Ordering::Less)
+            }
+            (Value::BigInt(x), Value::Number(y)) => bigint_lt_number(x.get(&self.heap), *y, false),
+            (Value::Number(x), Value::BigInt(y)) => bigint_lt_number(y.get(&self.heap), *x, true),
             _ => None,
         })
     }
 
     fn unary(&mut self, op: UnOp, x: &Value) -> JsResult<Value> {
         Ok(match op {
-            UnOp::Not => Value::Bool(!x.truthy()),
-            UnOp::Typeof => Value::str(self.type_of(x)),
+            UnOp::Not => Value::Bool(!x.truthy(&self.heap)),
+            UnOp::Typeof => Value::String(self.type_of_string(x)),
             UnOp::Plus => Value::Number(self.to_number(x)?),
             UnOp::Neg => match self.to_numeric(x)? {
-                Value::BigInt(b) => Value::BigInt(Rc::new(b.neg())),
+                Value::BigInt(b) => {
+                    let r = b.get(&self.heap).neg();
+                    Value::bigint_in(r, &mut self.heap)
+                }
                 Value::Number(n) => Value::Number(-n),
                 _ => Value::Number(f64::NAN),
             },
             UnOp::BitNot => match self.to_numeric(x)? {
-                Value::BigInt(b) => Value::BigInt(Rc::new(b.not())),
+                Value::BigInt(b) => {
+                    let r = b.get(&self.heap).not();
+                    Value::bigint_in(r, &mut self.heap)
+                }
                 Value::Number(n) => Value::Number(f64::from(!crate::number::to_int32(n))),
                 _ => Value::Number(-1.0),
             },
@@ -2386,17 +2405,21 @@ impl Runtime {
                 match x {
                     Value::Number(n) => Value::Number(n + d),
                     Value::BigInt(b) => {
-                        Value::BigInt(Rc::new(b.add(&BigInt::from_i64(if op == UnOp::Inc {
+                        let r = b.get(&self.heap).add(&BigInt::from_i64(if op == UnOp::Inc {
                             1
                         } else {
                             -1
-                        }))))
+                        }));
+                        Value::bigint_in(r, &mut self.heap)
                     }
                     _ => {
                         match self.to_numeric(x)? {
-                            Value::BigInt(b) => Value::BigInt(Rc::new(
-                                b.add(&BigInt::from_i64(if op == UnOp::Inc { 1 } else { -1 })),
-                            )),
+                            Value::BigInt(b) => {
+                                let r = b
+                                    .get(&self.heap)
+                                    .add(&BigInt::from_i64(if op == UnOp::Inc { 1 } else { -1 }));
+                                Value::bigint_in(r, &mut self.heap)
+                            }
                             Value::Number(n) => Value::Number(n + d),
                             _ => Value::Number(f64::NAN),
                         }
@@ -2697,7 +2720,7 @@ impl Runtime {
                 if self.has_property(w, name.into())? {
                     let unscopables = self.get(w, symbols::UNSCOPABLES.into())?;
                     let blocked = match unscopables {
-                        Value::Object(u) => self.get(u, name.into())?.truthy(),
+                        Value::Object(u) => self.get(u, name.into())?.truthy(&self.heap),
                         _ => false,
                     };
                     if !blocked {
@@ -2728,7 +2751,7 @@ impl Runtime {
 
     fn hidden_fallback(&self, name: Atom) -> Option<Value> {
         let s = self.atoms.string(name)?;
-        if s.at(0) != Some(u16::from(b'%')) {
+        if s.units().first() != Some(&u16::from(b'%')) {
             return None;
         }
         let f = self.frames.last()?;
@@ -3017,6 +3040,7 @@ impl Runtime {
             self.scratch.push(Value::Object(g));
         }
         self.define_value(g, names::LENGTH.into(), Value::from(length), CONFIGURABLE);
+        let name = self.const_string(&name);
         self.define_value(g, names::NAME.into(), Value::String(name), CONFIGURABLE);
         if needs_prototype {
             // The prototype object is made on first access (most functions are never
@@ -3112,7 +3136,8 @@ impl Runtime {
         } else {
             format!("{prefix} {base}")
         };
-        self.define_value(f, names::NAME.into(), Value::str(&name), CONFIGURABLE);
+        let string_value = Value::string_in(&name, &mut self.heap);
+        self.define_value(f, names::NAME.into(), string_value, CONFIGURABLE);
     }
 
     fn define_method_op(
@@ -3290,14 +3315,15 @@ impl Runtime {
             .atoms
             .description(*a)
             .cloned()
-            .unwrap_or_else(JsStr::empty);
+            .unwrap_or_else(ConstStr::empty);
         let prefix = match kind {
             1 => "get ",
             2 => "set ",
             _ => "",
         };
         let name = format!("{prefix}{d}");
-        self.define_value(*fg, names::NAME.into(), Value::str(&name), CONFIGURABLE);
+        let name = Value::string_in(&name, &mut self.heap);
+        self.define_value(*fg, names::NAME.into(), name, CONFIGURABLE);
         let list: &mut Vec<(Atom, PrivateElement)> = if is_static {
             self.heap.obj_mut(*cg).private.vec_mut()
         } else {
@@ -3417,12 +3443,8 @@ impl Runtime {
             Value::from(length),
             CONFIGURABLE,
         );
-        self.define_value(
-            ctor,
-            names::NAME.into(),
-            Value::String(desc.name.clone()),
-            CONFIGURABLE,
-        );
+        let name = self.const_string(&desc.name);
+        self.define_value(ctor, names::NAME.into(), Value::String(name), CONFIGURABLE);
         self.define_value(ctor, names::PROTOTYPE.into(), Value::Object(proto), 0);
         self.define_value(
             proto,
@@ -3453,14 +3475,14 @@ impl Runtime {
             .iter()
             .map(|c| {
                 c.as_ref().map_or(Value::Undefined, |s| {
-                    Value::String(JsStr::from_units(s.to_vec()))
+                    Value::String(JsStr::from_units(s, &mut self.heap))
                 })
             })
             .collect();
         let raw: Vec<Value> = t
             .raw
             .iter()
-            .map(|s| Value::String(JsStr::from_units(s.to_vec())))
+            .map(|s| Value::String(JsStr::from_units(s, &mut self.heap)))
             .collect();
         let raw_arr = self.new_array_internal(raw);
         let arr = self.new_array_internal(cooked);
@@ -3703,7 +3725,7 @@ impl Runtime {
         let Value::Object(g) = r else {
             return self.type_error("iterator result is not an object");
         };
-        if self.get(g, names::DONE.into())?.truthy() {
+        if self.get(g, names::DONE.into())?.truthy(&self.heap) {
             return Ok(None);
         }
         Ok(Some(self.get(g, names::VALUE.into())?))

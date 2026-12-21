@@ -13,12 +13,8 @@ pub(super) fn install(rt: &mut Runtime) {
     let g = rt.intrinsics.global;
     let k = rt.atoms.key_str("Reflect");
     rt.define_value(g, k, Value::Object(r), WRITABLE | CONFIGURABLE);
-    rt.define_value(
-        r,
-        symbols::TO_STRING_TAG.into(),
-        Value::str("Reflect"),
-        CONFIGURABLE,
-    );
+    let string_value = Value::string_in("Reflect", &mut rt.heap);
+    rt.define_value(r, symbols::TO_STRING_TAG.into(), string_value, CONFIGURABLE);
     let methods: &[(&str, u32, crate::object::NativeFnPtr)] = &[
         ("apply", 3, apply),
         ("construct", 2, construct),

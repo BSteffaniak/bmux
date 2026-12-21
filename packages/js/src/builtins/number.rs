@@ -1,7 +1,5 @@
 //! `Number`, `BigInt`, `parseInt` and `parseFloat`.
 
-use std::rc::Rc;
-
 use super::{arg, make_ctor};
 use crate::atoms::symbols;
 use crate::bigint::BigInt;
@@ -57,10 +55,11 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.define_method(bp, "toLocaleString", 0, bigint_to_locale_string);
     rt.define_method(bp, "toString", 0, bigint_to_string);
     rt.define_method(bp, "valueOf", 0, bigint_value_of);
+    let string_value = Value::string_in("BigInt", &mut rt.heap);
     rt.define_value(
         bp,
         symbols::TO_STRING_TAG.into(),
-        Value::str("BigInt"),
+        string_value,
         CONFIGURABLE,
     );
 }
@@ -70,7 +69,7 @@ fn number_ctor(rt: &mut Runtime, _: &Value, args: &[Value], nt: Option<&Value>) 
         0.0
     } else {
         match rt.to_numeric(&args[0])? {
-            Value::BigInt(b) => b.to_f64(),
+            Value::BigInt(b) => b.get(&rt.heap).to_f64(),
             Value::Number(n) => n,
             _ => f64::NAN,
         }
@@ -125,7 +124,7 @@ fn is_safe_integer(
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
 fn parse_float(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = rt.to_string(&arg(args, 0))?;
-    let t = crate::number::trim_start_whitespace(s.units());
+    let t = crate::number::trim_start_whitespace(s.units(&rt.heap));
     let text: String = t
         .iter()
         .take_while(|&&c| c < 0x80)
@@ -181,7 +180,7 @@ fn parse_float(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -
 fn parse_int(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = rt.to_string(&arg(args, 0))?;
     let mut radix = rt.to_int32(&arg(args, 1))?;
-    let t = crate::number::trim_start_whitespace(s.units());
+    let t = crate::number::trim_start_whitespace(s.units(&rt.heap));
     let mut i = 0;
     let mut sign = 1.0;
     if let Some(&c) = t.first()
@@ -255,7 +254,10 @@ fn to_exponential(
     let fd = arg(args, 0);
     let f = rt.to_integer(&fd)?;
     if !x.is_finite() {
-        return Ok(Value::str(&crate::number::number_to_string(x)));
+        return Ok(Value::string_in(
+            crate::number::number_to_string(x),
+            &mut rt.heap,
+        ));
     }
     if !(0.0..=100.0).contains(&f) {
         return rt.range_error("toExponential() argument must be between 0 and 100");
@@ -266,7 +268,10 @@ fn to_exponential(
     } else {
         Some(f as u32)
     };
-    Ok(Value::str(&crate::number::to_exponential(x, digits)))
+    Ok(Value::string_in(
+        crate::number::to_exponential(x, digits),
+        &mut rt.heap,
+    ))
 }
 
 fn to_fixed(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -276,10 +281,16 @@ fn to_fixed(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
         return rt.range_error("toFixed() digits argument must be between 0 and 100");
     }
     if !x.is_finite() || x.abs() >= 1e21 {
-        return Ok(Value::str(&crate::number::number_to_string(x)));
+        return Ok(Value::string_in(
+            crate::number::number_to_string(x),
+            &mut rt.heap,
+        ));
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Ok(Value::str(&crate::number::to_fixed(x, f as u32)))
+    Ok(Value::string_in(
+        crate::number::to_fixed(x, f as u32),
+        &mut rt.heap,
+    ))
 }
 
 fn to_precision(
@@ -291,17 +302,26 @@ fn to_precision(
     let x = this_number(rt, this, "toPrecision")?;
     let pv = arg(args, 0);
     if pv.is_undefined() {
-        return Ok(Value::str(&crate::number::number_to_string(x)));
+        return Ok(Value::string_in(
+            crate::number::number_to_string(x),
+            &mut rt.heap,
+        ));
     }
     let p = rt.to_integer(&pv)?;
     if !x.is_finite() {
-        return Ok(Value::str(&crate::number::number_to_string(x)));
+        return Ok(Value::string_in(
+            crate::number::number_to_string(x),
+            &mut rt.heap,
+        ));
     }
     if !(1.0..=100.0).contains(&p) {
         return rt.range_error("toPrecision() argument must be between 1 and 100");
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Ok(Value::str(&crate::number::to_precision(x, p as u32)))
+    Ok(Value::string_in(
+        crate::number::to_precision(x, p as u32),
+        &mut rt.heap,
+    ))
 }
 
 fn to_string(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -316,10 +336,10 @@ fn to_string(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
         return rt.range_error("toString() radix must be between 2 and 36");
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Ok(Value::str(&crate::number::number_to_string_radix(
-        x,
-        radix as u32,
-    )))
+    Ok(Value::string_in(
+        crate::number::number_to_string_radix(x, radix as u32),
+        &mut rt.heap,
+    ))
 }
 
 fn to_locale_string(
@@ -329,7 +349,10 @@ fn to_locale_string(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let x = this_number(rt, this, "toLocaleString")?;
-    Ok(Value::str(&crate::number::number_to_string(x)))
+    Ok(Value::string_in(
+        crate::number::number_to_string(x),
+        &mut rt.heap,
+    ))
 }
 
 fn value_of(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -348,7 +371,7 @@ fn bigint_ctor(rt: &mut Runtime, _: &Value, args: &[Value], nt: Option<&Value>) 
                 "The number cannot be converted to a BigInt because it is not an integer",
             );
         }
-        return Ok(Value::BigInt(Rc::new(BigInt::from_f64(n))));
+        return Ok(Value::bigint_in(BigInt::from_f64(n), &mut rt.heap));
     }
     Ok(Value::BigInt(rt.to_bigint(&prim)?))
 }
@@ -356,20 +379,26 @@ fn bigint_ctor(rt: &mut Runtime, _: &Value, args: &[Value], nt: Option<&Value>) 
 fn as_int_n(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let bits = rt.to_index(&arg(args, 0))?;
     let b = rt.to_bigint(&arg(args, 1))?;
-    Ok(Value::BigInt(Rc::new(b.as_int_n(bits))))
+    Ok(Value::bigint_in(
+        b.get(&rt.heap).as_int_n(bits),
+        &mut rt.heap,
+    ))
 }
 
 fn as_uint_n(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let bits = rt.to_index(&arg(args, 0))?;
     let b = rt.to_bigint(&arg(args, 1))?;
-    Ok(Value::BigInt(Rc::new(b.as_uint_n(bits))))
+    Ok(Value::bigint_in(
+        b.get(&rt.heap).as_uint_n(bits),
+        &mut rt.heap,
+    ))
 }
 
-fn this_bigint(rt: &mut Runtime, this: &Value) -> JsResult<Rc<BigInt>> {
+fn this_bigint(rt: &mut Runtime, this: &Value) -> JsResult<crate::string::JsBigInt> {
     match this {
-        Value::BigInt(b) => Ok(b.clone()),
+        Value::BigInt(b) => Ok(*b),
         Value::Object(g) => match &rt.heap.obj(*g).kind {
-            ObjectKind::BigInt(b) => Ok(b.clone()),
+            ObjectKind::BigInt(b) => Ok(*b),
             _ => rt.type_error("not a BigInt"),
         },
         _ => rt.type_error("not a BigInt"),
@@ -393,7 +422,10 @@ fn bigint_to_string(
         return rt.range_error("toString() radix must be between 2 and 36");
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Ok(Value::String(JsStr::from(b.to_string_radix(radix as u32))))
+    Ok(Value::String(JsStr::from_text(
+        b.get(&rt.heap).to_string_radix(radix as u32),
+        &mut rt.heap,
+    )))
 }
 
 fn bigint_to_locale_string(
@@ -403,7 +435,10 @@ fn bigint_to_locale_string(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let b = this_bigint(rt, this)?;
-    Ok(Value::String(JsStr::from(b.to_string_radix(10))))
+    Ok(Value::String(JsStr::from_text(
+        b.get(&rt.heap).to_string_radix(10),
+        &mut rt.heap,
+    )))
 }
 
 fn bigint_value_of(

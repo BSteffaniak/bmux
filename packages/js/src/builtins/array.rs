@@ -423,7 +423,7 @@ fn is_concat_spreadable(rt: &mut Runtime, v: &Value) -> JsResult<bool> {
     };
     let s = rt.get(*g, symbols::IS_CONCAT_SPREADABLE.into())?;
     if !s.is_undefined() {
-        return Ok(s.truthy());
+        return Ok(s.truthy(&rt.heap));
     }
     is_array_value(rt, v)
 }
@@ -523,7 +523,10 @@ fn every(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
     for k in 0..len {
         if has_i(rt, o, k)? {
             let v = get_i(rt, o, k)?;
-            if !rt.call(&f, &t, &[v, num(k), Value::Object(o)])?.truthy() {
+            if !rt
+                .call(&f, &t, &[v, num(k), Value::Object(o)])?
+                .truthy(&rt.heap)
+            {
                 return Ok(Value::Bool(false));
             }
         }
@@ -537,7 +540,10 @@ fn some(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     for k in 0..len {
         if has_i(rt, o, k)? {
             let v = get_i(rt, o, k)?;
-            if rt.call(&f, &t, &[v, num(k), Value::Object(o)])?.truthy() {
+            if rt
+                .call(&f, &t, &[v, num(k), Value::Object(o)])?
+                .truthy(&rt.heap)
+            {
                 return Ok(Value::Bool(true));
             }
         }
@@ -583,7 +589,7 @@ fn filter(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
             let v = get_i(rt, o, k)?;
             if rt
                 .call(&f, &t, &[v.clone(), num(k), Value::Object(o)])?
-                .truthy()
+                .truthy(&rt.heap)
             {
                 create_i(rt, a, to, v)?;
                 to += 1;
@@ -620,7 +626,7 @@ fn find_generic(
         let v = get_i(rt, o, ku)?;
         if rt
             .call(&f, &t, &[v.clone(), num(ku), Value::Object(o)])?
-            .truthy()
+            .truthy(&rt.heap)
         {
             return Ok(if want_index { num(ku) } else { v });
         }
@@ -722,7 +728,7 @@ fn includes(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
     let target = arg(args, 0);
     for k in start..len {
         let v = get_i(rt, o, k)?;
-        if v.same_value_zero(&target) {
+        if v.same_value_zero(&target, &rt.heap) {
             return Ok(Value::Bool(true));
         }
     }
@@ -739,7 +745,7 @@ fn index_of(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
     for k in start..len {
         if has_i(rt, o, k)? {
             let v = get_i(rt, o, k)?;
-            if v.strict_equals(&target) {
+            if v.strict_equals(&target, &rt.heap) {
                 return Ok(num(k));
             }
         }
@@ -776,7 +782,7 @@ fn last_index_of(
         let ku = u64::try_from(k).unwrap_or(0);
         if has_i(rt, o, ku)? {
             let v = get_i(rt, o, ku)?;
-            if v.strict_equals(&target) {
+            if v.strict_equals(&target, &rt.heap) {
                 return Ok(num(ku));
             }
         }
@@ -785,26 +791,26 @@ fn last_index_of(
     Ok(Value::Number(-1.0))
 }
 
-fn join_impl(rt: &mut Runtime, o: Gc, len: u64, sep: &JsStr) -> JsResult<JsStr> {
+fn join_impl(rt: &mut Runtime, o: Gc, len: u64, sep: JsStr) -> JsResult<JsStr> {
     if !rt.join_stack.insert(o.index()) {
-        return Ok(JsStr::empty());
+        return Ok(JsStr::empty(&rt.heap));
     }
     let r = (|| {
         let mut out: Vec<u16> = Vec::new();
         for k in 0..len {
             if k > 0 {
-                out.extend_from_slice(sep.units());
+                out.extend_from_slice(sep.units(&rt.heap));
             }
             let v = get_i(rt, o, k)?;
             if !v.is_nullish() {
                 let s = rt.to_string(&v)?;
-                out.extend_from_slice(s.units());
+                out.extend_from_slice(s.units(&rt.heap));
             }
             if out.len() > (1 << 30) {
                 return rt.range_error("Invalid string length");
             }
         }
-        Ok(JsStr::from_units(out))
+        Ok(JsStr::from_units(out, &mut rt.heap))
     })();
     rt.join_stack.remove(&o.index());
     r
@@ -814,11 +820,11 @@ fn join(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     let (o, len) = this_obj(rt, this)?;
     let s = arg(args, 0);
     let sep = if s.is_undefined() {
-        JsStr::from(",")
+        JsStr::from_text(",", &mut rt.heap)
     } else {
         rt.to_string(&s)?
     };
-    Ok(Value::String(join_impl(rt, o, len, &sep)?))
+    Ok(Value::String(join_impl(rt, o, len, sep)?))
 }
 
 fn to_string(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -840,19 +846,19 @@ fn to_locale_string(
     // ECMA-402: the locales and options are passed on to each element.
     let pass = [arg(args, 0), arg(args, 1)];
     if !rt.join_stack.insert(o.index()) {
-        return Ok(Value::str(""));
+        return Ok(Value::string_in("", &mut rt.heap));
     }
     let r = (|| {
-        let mut out = JsStr::empty();
+        let mut out = JsStr::empty(&rt.heap);
         for k in 0..len {
             if k > 0 {
-                out = out.concat(&JsStr::from(","));
+                out = out.concat(JsStr::from_text(",", &mut rt.heap), &mut rt.heap);
             }
             let v = get_i(rt, o, k)?;
             if !v.is_nullish() {
                 let k = rt_atom_tls(rt);
                 let s = rt.invoke(&v, k, &pass)?;
-                out = out.concat(&rt.to_string(&s)?);
+                out = out.concat(rt.to_string(&s)?, &mut rt.heap);
             }
         }
         Ok(Value::String(out))
@@ -1128,7 +1134,7 @@ fn sort_values(rt: &mut Runtime, items: Vec<Value>, cmp: &Value) -> JsResult<Vec
         }
         let sa = rt.to_string(a)?;
         let sb = rt.to_string(b)?;
-        Ok(sa.units().cmp(sb.units()))
+        Ok(sa.units(&rt.heap).cmp(sb.units(&rt.heap)))
     }
     // Bottom-up merge sort: comparisons may call user code and throw.
     let n = items.len();

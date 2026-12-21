@@ -35,7 +35,7 @@ fn eval(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsRes
     let Value::String(s) = x else {
         return Ok(x);
     };
-    rt.indirect_eval(&s)
+    rt.indirect_eval(s)
 }
 
 fn is_nan(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -50,8 +50,8 @@ const URI_RESERVED: &str = ";/?:@&=+$,";
 const URI_UNESCAPED_EXTRA: &str = "-_.!~*'()";
 
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
-fn encode(rt: &mut Runtime, s: &JsStr, keep: &str) -> JsResult<Value> {
-    let u = s.units();
+fn encode(rt: &mut Runtime, s: JsStr, keep: &str) -> JsResult<Value> {
+    let u = s.units(&rt.heap);
     let mut out = String::new();
     let mut i = 0;
     while i < u.len() {
@@ -75,12 +75,12 @@ fn encode(rt: &mut Runtime, s: &JsStr, keep: &str) -> JsResult<Value> {
         }
         i += n;
     }
-    Ok(Value::str(&out))
+    Ok(Value::string_in(&out, &mut rt.heap))
 }
 
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
-fn decode(rt: &mut Runtime, s: &JsStr, reserved: &str) -> JsResult<Value> {
-    let u = s.units();
+fn decode(rt: &mut Runtime, s: JsStr, reserved: &str) -> JsResult<Value> {
+    let u = s.units(&rt.heap);
     let mut out: Vec<u16> = Vec::new();
     let mut i = 0;
     let hex = |c: u16| char::from_u32(u32::from(c)).and_then(|c| c.to_digit(16));
@@ -136,12 +136,12 @@ fn decode(rt: &mut Runtime, s: &JsStr, reserved: &str) -> JsResult<Value> {
         };
         out.extend(text.encode_utf16());
     }
-    Ok(Value::String(JsStr::from_units(out)))
+    Ok(Value::String(JsStr::from_units(out, &mut rt.heap)))
 }
 
 fn encode_uri(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = rt.to_string(&arg(args, 0))?;
-    encode(rt, &s, &format!("{URI_RESERVED}#"))
+    encode(rt, s, &format!("{URI_RESERVED}#"))
 }
 
 fn encode_uri_component(
@@ -151,12 +151,12 @@ fn encode_uri_component(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let s = rt.to_string(&arg(args, 0))?;
-    encode(rt, &s, "")
+    encode(rt, s, "")
 }
 
 fn decode_uri(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = rt.to_string(&arg(args, 0))?;
-    decode(rt, &s, &format!("{URI_RESERVED}#"))
+    decode(rt, s, &format!("{URI_RESERVED}#"))
 }
 
 fn decode_uri_component(
@@ -166,13 +166,13 @@ fn decode_uri_component(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let s = rt.to_string(&arg(args, 0))?;
-    decode(rt, &s, "")
+    decode(rt, s, "")
 }
 
 fn escape(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = rt.to_string(&arg(args, 0))?;
     let mut out = String::new();
-    for &c in s.units() {
+    for &c in s.units(&rt.heap) {
         if c < 0x80 {
             let ch = char::from(u8::try_from(c).unwrap_or(0));
             if ch.is_ascii_alphanumeric() || "@*_+-./".contains(ch) {
@@ -186,12 +186,12 @@ fn escape(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsR
             let _ = write!(out, "%u{c:04X}");
         }
     }
-    Ok(Value::str(&out))
+    Ok(Value::string_in(&out, &mut rt.heap))
 }
 
 fn unescape(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = rt.to_string(&arg(args, 0))?;
-    let u = s.units();
+    let u = s.units(&rt.heap);
     let hexv = |c: u16| char::from_u32(u32::from(c)).and_then(|c| c.to_digit(16));
     let mut out = Vec::with_capacity(u.len());
     let mut i = 0;
@@ -217,5 +217,5 @@ fn unescape(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> J
         out.push(c);
         i += 1;
     }
-    Ok(Value::String(JsStr::from_units(out)))
+    Ok(Value::String(JsStr::from_units(out, &mut rt.heap)))
 }

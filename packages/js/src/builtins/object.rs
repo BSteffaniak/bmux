@@ -350,11 +350,11 @@ fn get_own_property_descriptors(
 fn own_keys_filtered(rt: &mut Runtime, v: &Value, symbols: bool) -> JsResult<Value> {
     let o = rt.to_object(v)?;
     let keys = rt.own_property_keys(o)?;
-    let vals: Vec<Value> = keys
+    let keys: Vec<PropertyKey> = keys
         .into_iter()
         .filter(|k| rt.key_is_symbol(*k) == symbols)
-        .map(|k| rt.key_to_value(k))
         .collect();
+    let vals: Vec<Value> = keys.into_iter().map(|k| rt.key_to_value(k)).collect();
     Ok(Value::Object(rt.new_array(vals)))
 }
 
@@ -461,7 +461,10 @@ pub fn group_by_generic(
         } else {
             key
         };
-        match groups.iter_mut().find(|(g, _)| g.same_value_zero(&key)) {
+        match groups
+            .iter_mut()
+            .find(|(g, _)| g.same_value_zero(&key, &rt.heap))
+        {
             Some((_, vs)) => vs.push(v),
             None => groups.push((key, vec![v])),
         }
@@ -477,8 +480,10 @@ fn has_own(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> Js
 }
 
 #[allow(clippy::unnecessary_wraps)] // Native functions share one signature.
-fn is(_: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
-    Ok(Value::Bool(arg(args, 0).same_value(&arg(args, 1))))
+fn is(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
+    Ok(Value::Bool(
+        arg(args, 0).same_value(&arg(args, 1), &rt.heap),
+    ))
 }
 
 fn is_extensible(
@@ -569,8 +574,8 @@ pub fn to_string(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let builtin = match this {
-        Value::Undefined => return Ok(Value::str("[object Undefined]")),
-        Value::Null => return Ok(Value::str("[object Null]")),
+        Value::Undefined => return Ok(Value::string_in("[object Undefined]", &mut rt.heap)),
+        Value::Null => return Ok(Value::string_in("[object Null]", &mut rt.heap)),
         _ => {
             let o = rt.to_object(this)?;
             let tag_base = match &rt.heap.obj(o).kind {
@@ -601,14 +606,18 @@ pub fn to_string(
             };
             let tag = rt.get(o, symbols::TO_STRING_TAG.into())?;
             if let Value::String(s) = tag {
-                return Ok(Value::String(
-                    JsStr::from("[object ").concat(&s).concat(&JsStr::from("]")),
-                ));
+                let mut units: Vec<u16> = "[object ".encode_utf16().collect();
+                units.extend_from_slice(s.units(&rt.heap));
+                units.push(u16::from(b']'));
+                return Ok(Value::String(JsStr::from_units(units, &mut rt.heap)));
             }
             tag_base
         }
     };
-    Ok(Value::str(&format!("[object {builtin}]")))
+    Ok(Value::string_in(
+        format!("[object {builtin}]"),
+        &mut rt.heap,
+    ))
 }
 
 /// `IsArray` (sees through proxies).

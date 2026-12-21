@@ -306,6 +306,8 @@ fn modules() {
 #[test]
 fn runtime_names_and_shapes_are_collected() {
     let mut rt = Runtime::new(RuntimeOptions::default());
+    // No collection while the names are made (strings count toward the collection pace).
+    rt.set_gc_interval(Some(1 << 40));
     let before = rt.name_counts();
     rt.eval_script(
         "var keep = { stays: 1 }; keep['dyn' + 1] = 2; \

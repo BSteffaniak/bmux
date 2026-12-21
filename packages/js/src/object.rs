@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use crate::bigint::BigInt;
 use crate::bytecode::FunctionCode;
 use crate::shape::{self, Attrs, ShapeId, Shapes, WEC};
 use crate::string::JsStr;
@@ -220,7 +219,7 @@ pub enum MapKey {
 impl MapKey {
     /// Normalizes a value.
     #[must_use]
-    pub fn from_value(v: &Value) -> Self {
+    pub fn from_value(v: &Value, heap: &crate::heap::Heap) -> Self {
         match v {
             Value::Undefined | Value::Empty => Self::Undefined,
             Value::Null => Self::Null,
@@ -233,28 +232,27 @@ impl MapKey {
                     n.to_bits()
                 })
             }
-            Value::String(s) => Self::String(s.units().to_vec()),
+            Value::String(s) => Self::String(s.units(heap).to_vec()),
             Value::Symbol(s) => Self::Symbol(s.0),
-            Value::BigInt(b) => Self::BigInt(b.to_string_radix(16)),
+            Value::BigInt(b) => Self::BigInt(b.get(heap).to_string_radix(16)),
             Value::Object(g) => Self::Object(g.index()),
         }
     }
 }
 
 impl MapData {
-    /// Finds an entry position.
+    /// Finds an entry position by its normalized key ([`MapKey::from_value`]).
     #[must_use]
-    pub fn find(&self, key: &Value) -> Option<usize> {
-        self.index.get(&MapKey::from_value(key)).copied()
+    pub fn find(&self, key: &MapKey) -> Option<usize> {
+        self.index.get(key).copied()
     }
 
-    /// Inserts or updates.
-    pub fn set(&mut self, key: Value, value: Value) {
+    /// Inserts or updates; `mk` is `key`'s normalized form.
+    pub fn set(&mut self, mk: MapKey, key: Value, value: Value) {
         let key = match key {
             Value::Number(n) if n.abs() < f64::MIN_POSITIVE && n == 0.0 => Value::Number(0.0),
             k => k,
         };
-        let mk = MapKey::from_value(&key);
         if let Some(&i) = self.index.get(&mk) {
             if let Some(e) = self.entries[i].as_mut() {
                 e.1 = value;
@@ -267,8 +265,8 @@ impl MapData {
     }
 
     /// Deletes; returns whether an entry existed.
-    pub fn delete(&mut self, key: &Value) -> bool {
-        if let Some(i) = self.index.remove(&MapKey::from_value(key)) {
+    pub fn delete(&mut self, key: &MapKey) -> bool {
+        if let Some(i) = self.index.remove(key) {
             self.entries[i] = None;
             self.live -= 1;
             return true;
@@ -278,9 +276,7 @@ impl MapData {
 
     /// Removes all entries (iterators observe the end).
     pub fn clear(&mut self) {
-        for e in &mut self.entries {
-            *e = None;
-        }
+        self.entries.fill(None);
         self.index.clear();
         self.live = 0;
     }
@@ -663,7 +659,7 @@ pub enum ObjectKind {
     /// A Symbol wrapper.
     Symbol(Atom),
     /// A `BigInt` wrapper.
-    BigInt(Rc<BigInt>),
+    BigInt(crate::string::JsBigInt),
     /// A Date.
     Date(f64),
     /// A regular expression.
