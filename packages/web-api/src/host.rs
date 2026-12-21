@@ -311,6 +311,39 @@ pub trait WebHost {
         let _ = (node, source);
         true
     }
+    /// The document script pass is about to run the script element `node`: the host applies
+    /// what the document declared before it (`<meta>` CSP, `<base>`). The default does
+    /// nothing.
+    fn script_starting(&self, node: NodeId) {
+        let _ = node;
+    }
+    /// Whether the CSP lets the event handler attribute `source` on `node` compile
+    /// (`script-src-attr`, hashes only with `'unsafe-hashes'`). The default allows it.
+    fn allows_inline_handler(&self, node: NodeId, source: &str) -> bool {
+        let _ = (node, source);
+        true
+    }
+    /// Whether the CSP lets scripts compile strings (`eval`, `new Function`, string timers),
+    /// reporting the violation when `report`. The default allows it.
+    fn allows_eval(&self, report: bool) -> bool {
+        let _ = report;
+        true
+    }
+    /// A script wrote `node`'s style attribute through the CSSOM (`element.style`), as
+    /// `text`: CSP `style-src` does not govern it.
+    fn cssom_style(&self, node: NodeId, text: &str) {
+        let _ = (node, text);
+    }
+    /// Fetch the script of the `<script src>` element `node` (with its `crossorigin`
+    /// attribute's CORS mode). The default is [`Self::fetch`].
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::fetch`].
+    fn fetch_script_element(&self, node: NodeId, url: &str) -> Result<Vec<u8>, String> {
+        let _ = node;
+        self.fetch(url)
+    }
     /// Run a script's `fetch()` / `XMLHttpRequest` request (Fetch Standard semantics: the
     /// request header guard, CORS, CSP `connect-src`, mixed content and the page policy).
     ///

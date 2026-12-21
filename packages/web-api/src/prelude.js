@@ -17,6 +17,33 @@
   // registered with it, and events at them go through its dispatch (shadow retargeting,
   // passive defaults), sharing one path with the host's own events.
   const HOSTED = H.hostsEvents();
+  // CSP "can compile strings" (`'unsafe-eval'`): the engine's own compilers, kept for
+  // event handler attributes and allowed string timers; once a policy refuses string
+  // compilation, `eval` and the function constructors throw EvalError instead.
+  const nativeEval = G.eval;
+  const NativeFunction = Function;
+  let evalGuarded = false;
+  function refreshEvalGuard() {
+    if (evalGuarded || H.allowsEval(false)) return;
+    evalGuarded = true;
+    const refuse = () => {
+      H.allowsEval(true);
+      throw new EvalError("Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the Content Security Policy.");
+    };
+    const blocked = (name, original) => {
+      const fn = { [name]: function () { refuse(); } }[name];
+      Object.defineProperty(fn, "prototype", { value: original.prototype });
+      Object.defineProperty(original.prototype, "constructor", { value: fn, writable: true, configurable: true });
+      return fn;
+    };
+    G.eval = { eval() { refuse(); } }.eval;
+    G.Function = blocked("Function", NativeFunction);
+    for (const sample of [async function () {}, function* () {}, async function* () {}]) {
+      const ctor = Object.getPrototypeOf(sample).constructor;
+      if (ctor && ctor !== NativeFunction) blocked(ctor.name, ctor);
+    }
+  }
+  refreshEvalGuard();
 
   const XHTML = "http://www.w3.org/1999/xhtml";
   const SVGNS = "http://www.w3.org/2000/svg";
@@ -350,10 +377,12 @@
     if (node[ID] === undefined || H.kind(node[ID]) !== 1) return null;
     const source = H.getAttr(node[ID], "on" + type);
     if (source === undefined || source === null) return null;
+    // CSP `script-src-attr`: a refused handler is never compiled.
+    if (!H.allowsInlineHandler(node[ID], source)) return null;
     let fn = inlineHandlers.get(source);
     if (!fn) {
       try {
-        fn = new Function("event", source);
+        fn = new NativeFunction("event", source);
       } catch (e) {
         reportError(e);
         return null;
@@ -851,6 +880,8 @@
       // Serialized as browsers do: `name: value;` declarations separated by spaces.
       const text = decls.map(([n, v, p]) => n + ": " + v + (p ? " !important" : "") + ";").join(" ");
       const old = H.getAttr(this._owner[ID], "style");
+      // Not governed by CSP `style-src`, unlike a style attribute in markup.
+      H.cssomStyle(this._owner[ID], text);
       if (text) H.setAttr(this._owner[ID], "style", text);
       else if (old !== undefined && old !== null) H.setAttr(this._owner[ID], "style", "");
       mutated(this._owner, "attributes", { attributeName: "style", oldValue: old === undefined ? null : old });
@@ -2474,14 +2505,19 @@
   let now = 0;
   let frames = [];
   let nextFrame = 1;
+  // A string handler compiles only where the CSP allows strings (HTML timer
+  // initialization steps: otherwise the timer is not set).
+  const stringTimerRefused = (fn) => typeof fn !== "function" && !H.allowsEval(true);
   G.setTimeout = function (fn, ms, ...args) {
     const id = nextTimer++;
+    if (stringTimerRefused(fn)) return id;
     const delay = Math.max(0, Number(ms) || 0);
     timers.set(id, { fn, args, at: now + delay, interval: null, seq: id });
     return id;
   };
   G.setInterval = function (fn, ms, ...args) {
     const id = nextTimer++;
+    if (stringTimerRefused(fn)) return id;
     const delay = Math.max(1, Number(ms) || 0);
     timers.set(id, { fn, args, at: now + delay, interval: delay, seq: id });
     return id;
@@ -2517,7 +2553,7 @@
       if (t.interval) { t.at = Math.max(t.at + t.interval, now); t.seq = nextTimer++; } else timers.delete(id);
       try {
         if (typeof t.fn === "function") callback(t.fn, G, t.args);
-        else callback(() => (0, eval)(String(t.fn)), G, []);
+        else callback(() => nativeEval(String(t.fn)), G, []);
       } catch (e) {
         reportError(e);
       }
@@ -3899,6 +3935,7 @@
       if (script && external) setTimeout(() => fire(script, new Event(ok ? "load" : "error")), 0);
     },
     nodeId(node) { return node && node[ID] !== undefined ? node[ID] : -1; },
+    refreshEvalGuard,
     wrapperCount() { return cache.size; },
   };
   Object.defineProperty(G, "__bmux", { value: Object.freeze(engine), enumerable: false, configurable: false, writable: false });

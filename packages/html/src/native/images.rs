@@ -51,11 +51,12 @@ const MAX_SIDE: u32 = 16_384;
 const MAX_DECODED_BYTES: u64 = 256 * 1024 * 1024;
 
 impl Images {
-    /// The image at `src` (relative to the page), loading it on first use.
-    pub fn get(&mut self, assets: &AssetLoader, src: &str) -> &Loaded {
+    /// The image at `src` (relative to the page), loading it on first use with the
+    /// element's `crossorigin` attribute.
+    pub fn get(&mut self, assets: &AssetLoader, src: &str, crossorigin: Option<&str>) -> &Loaded {
         let url = assets.resolve_href(src);
         if !self.loaded.contains_key(&url) {
-            let loaded = load(assets, &url);
+            let loaded = load(assets, &url, crossorigin);
             self.completions += 1;
             self.loaded.insert(url.clone(), loaded);
         }
@@ -68,8 +69,9 @@ impl Images {
     }
 }
 
-fn load(assets: &AssetLoader, url: &str) -> Loaded {
-    let Ok(bytes) = assets.fetch_for(url, bmux_web_fetch::Destination::Image) else {
+fn load(assets: &AssetLoader, url: &str, crossorigin: Option<&str>) -> Loaded {
+    let Ok(bytes) = assets.fetch_element(url, bmux_web_fetch::Destination::Image, crossorigin)
+    else {
         return Loaded::Failed;
     };
     if SIGNATURES

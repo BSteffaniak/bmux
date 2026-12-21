@@ -439,9 +439,15 @@ impl WebHost for PageHost {
     }
 
     fn submit(&self, form: NodeId, submitter: Option<NodeId>) {
-        let activation =
-            crate::controls::submission(&*self.page.borrow(), &self.assets, form, submitter);
-        self.activations.borrow_mut().push(activation);
+        match crate::controls::submission(&*self.page.borrow(), &self.assets, form, submitter) {
+            Some(activation) => self.activations.borrow_mut().push(activation),
+            None => self.log(
+                ConsoleLevel::Error,
+                "refused to submit a form: its action violates the page's Content Security \
+                 Policy (form-action)"
+                    .to_string(),
+            ),
+        }
     }
 
     fn bridges(&self) -> Vec<(String, Vec<String>)> {
@@ -477,11 +483,44 @@ impl WebHost for PageHost {
             .borrow()
             .attribute(node, "nonce")
             .unwrap_or_default();
-        !self
-            .assets
-            .csp_list()
-            .check_inline(bmux_web_fetch::csp::InlineType::Script, &nonce, source)
-            .blocked
+        self.assets
+            .allows_inline(bmux_web_fetch::csp::InlineType::Script, &nonce, source)
+    }
+
+    fn allows_inline_handler(&self, _node: NodeId, source: &str) -> bool {
+        self.assets
+            .allows_inline(bmux_web_fetch::csp::InlineType::ScriptAttribute, "", source)
+    }
+
+    fn allows_eval(&self, report: bool) -> bool {
+        if report {
+            self.assets.allows_eval()
+        } else {
+            !self.assets.csp_list().check_eval().blocked
+        }
+    }
+
+    fn cssom_style(&self, node: NodeId, text: &str) {
+        self.assets.allow_cssom_style(node.0, text);
+    }
+
+    fn script_starting(&self, node: NodeId) {
+        crate::apply_document_metadata(
+            &*self.page.borrow(),
+            &self.assets,
+            crate::MetadataUntil::Node(node),
+        );
+    }
+
+    fn fetch_script_element(&self, node: NodeId, url: &str) -> Result<Vec<u8>, String> {
+        let crossorigin = self.page.borrow().attribute(node, "crossorigin");
+        self.assets
+            .fetch_element(
+                url,
+                bmux_web_fetch::Destination::Script,
+                crossorigin.as_deref(),
+            )
+            .map_err(|error| error.message)
     }
 
     fn fetch_request(
@@ -947,11 +986,24 @@ impl QuickJs {
     /// parser reaches it, sending its `document.write` output to the parser.
     fn run_parser_scripts(&mut self) -> Result<(), HtmlError> {
         let mut shimmed = false;
+        let mut stepped = false;
         loop {
             let next = self.host.page.borrow_mut().next_parser_script();
+            // Elements the parser inserted up to here: `<meta>` policies apply from now on.
+            // (A page parsed up front, which never pauses, applies them script by script in
+            // the document script pass instead.)
+            if next.is_some() || stepped {
+                crate::apply_document_metadata(
+                    &*self.host.page.borrow(),
+                    &self.host.assets,
+                    crate::MetadataUntil::End,
+                );
+            }
+            stepped = true;
             let Some(node) = next else {
                 return Ok(());
             };
+            self.evaluate_quietly("__bmux.refreshEvalGuard()")?;
             let source = {
                 let page = self.host.page.borrow();
                 let import_map = page
@@ -969,11 +1021,12 @@ impl QuickJs {
                 }
                 if let Some(src) = page.attribute(node, "src") {
                     let url = self.host.assets.resolve_href(&src);
-                    match self
-                        .host
-                        .assets
-                        .fetch_for(&url, bmux_web_fetch::Destination::Script)
-                    {
+                    let crossorigin = page.attribute(node, "crossorigin");
+                    match self.host.assets.fetch_element(
+                        &url,
+                        bmux_web_fetch::Destination::Script,
+                        crossorigin.as_deref(),
+                    ) {
                         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                         // The document script pass reports the failure.
                         Err(_) => continue,
@@ -1044,7 +1097,13 @@ impl ScriptEngine for QuickJs {
             .set(!self.host.parser_ran.borrow().is_empty());
         let result = self.platform.run_document_scripts();
         self.host.hide_parser_ran.set(false);
+        crate::apply_document_metadata(
+            &*self.host.page.borrow(),
+            &self.host.assets,
+            crate::MetadataUntil::End,
+        );
         result.map_err(|error| stopped(&error))?;
+        self.evaluate_quietly("__bmux.refreshEvalGuard()")?;
         Ok(Dirty::LAYOUT)
     }
 

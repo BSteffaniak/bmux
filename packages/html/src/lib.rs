@@ -281,6 +281,11 @@ impl HtmlEngine {
                 if hosted.script.is_none() {
                     // No engine drives the paused parse: finish it now.
                     while hosted.page.borrow_mut().next_parser_script().is_some() {}
+                    apply_document_metadata(
+                        &*hosted.page.borrow(),
+                        &hosted.assets,
+                        MetadataUntil::End,
+                    );
                 }
                 Ok(hosted)
             }),
@@ -329,7 +334,11 @@ impl HtmlEngine {
 /// the page then renders without scripts.
 #[cfg_attr(not(any(feature = "simulator", feature = "native")), allow(dead_code))]
 fn start_scripts(hosted: &mut document::Hosted, hooks: ScriptHooks) {
-    apply_meta_csp(hosted);
+    apply_document_metadata(
+        &*hosted.page.borrow(),
+        &hosted.assets,
+        MetadataUntil::FirstScript,
+    );
     hosted.hooks = hooks;
     #[cfg(feature = "quickjs")]
     if hosted.assets.policy().script == models::ScriptPolicy::On {
@@ -347,37 +356,83 @@ fn start_scripts(hosted: &mut document::Hosted, hooks: ScriptHooks) {
     }
 }
 
-/// Add the `<meta http-equiv="Content-Security-Policy">` policies of the document's `<head>`
-/// (as parsed so far) to its fetches; browsers ignore such elements elsewhere.
+/// How far [`apply_document_metadata`] reads the document, in tree order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(all(feature = "native", feature = "quickjs")), allow(dead_code))]
+pub(crate) enum MetadataUntil {
+    /// Everything parsed (or inserted) so far.
+    End,
+    /// Up to the first `<script>` element: what precedes the first script that runs.
+    FirstScript,
+    /// Up to this element (a script about to run).
+    Node(models::NodeId),
+}
+
+/// Apply what the document's elements say about it: each
+/// `<meta http-equiv="Content-Security-Policy">` in `<head>` from the moment it is there
+/// (browsers ignore such elements elsewhere), and the first `<base href>` in tree order as
+/// the frozen base URL (subject to `base-uri`). Only elements before `until` count, so a
+/// policy applies to what comes after it. Safe to call repeatedly: each policy is added
+/// once.
 #[cfg_attr(not(any(feature = "simulator", feature = "native")), allow(dead_code))]
-fn apply_meta_csp(hosted: &document::Hosted) {
-    let page = hosted.page.borrow();
+pub(crate) fn apply_document_metadata(
+    page: &dyn seams::Page,
+    assets: &AssetLoader,
+    until: MetadataUntil,
+) {
     let is = |node, tag: &str| {
         page.tag_name(node)
             .is_some_and(|name| name.eq_ignore_ascii_case(tag))
     };
-    let Some(head) = page
-        .children(page.document())
-        .into_iter()
-        .filter(|&node| is(node, "html"))
-        .flat_map(|html| page.children(html))
-        .find(|&node| is(node, "head"))
-    else {
-        return;
-    };
-    let mut stack = page.children(head);
+    let mut base = None;
+    let mut stack = page.children(page.document());
     stack.reverse();
+    let mut ended = false;
     while let Some(node) = stack.pop() {
+        if match until {
+            MetadataUntil::End => false,
+            MetadataUntil::FirstScript => is(node, "script"),
+            MetadataUntil::Node(stop) => node == stop,
+        } {
+            ended = true;
+            break;
+        }
+        if base.is_none() && is(node, "base") {
+            base = page.attribute(node, "href");
+        }
         if is(node, "meta")
             && page
                 .attribute(node, "http-equiv")
                 .is_some_and(|value| value.trim().eq_ignore_ascii_case("content-security-policy"))
+            && in_head(page, node)
             && let Some(content) = page.attribute(node, "content")
         {
-            hosted.assets.add_meta_csp(&content);
+            assets.add_meta_csp_element(node.0, &content);
         }
         let mut children = page.children(node);
         children.reverse();
         stack.extend(children);
     }
+    // After the policies before it, so a `<meta>` `base-uri` ahead of `<base>` governs it.
+    if base.is_some() || !ended {
+        assets.set_base_href(base.as_deref());
+    }
+}
+
+/// Whether `node` is inside the document's `<head>` (the `head` child of the `html` root).
+fn in_head(page: &dyn seams::Page, node: models::NodeId) -> bool {
+    let is = |node, tag: &str| {
+        page.tag_name(node)
+            .is_some_and(|name| name.eq_ignore_ascii_case(tag))
+    };
+    let mut at = page.parent(node);
+    while let Some(parent) = at {
+        if is(parent, "head") {
+            return page.parent(parent).is_some_and(|html| {
+                is(html, "html") && page.parent(html) == Some(page.document())
+            });
+        }
+        at = page.parent(parent);
+    }
+    false
 }

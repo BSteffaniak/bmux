@@ -252,7 +252,7 @@ fn script_source(state: &State, node: NodeId) -> Option<(String, String)> {
         return Some((text, format!("{}#inline-{}", state.url(), node.0)));
     };
     let url = state.resolve(&src);
-    match host.fetch(&url) {
+    match host.fetch_script_element(node, &url) {
         Ok(bytes) => Some((String::from_utf8_lossy(&bytes).into_owned(), url)),
         Err(message) => {
             host.log(
@@ -613,6 +613,9 @@ impl<E: JsEngine> WebPlatform<E> {
     fn run_script(&mut self, node: NodeId, classic: bool) -> Result<(), Stopped> {
         self.turn(|rt, state| {
             let id = rt.number(number(node));
+            // Policies the document declared before this script now govern it (and `eval`).
+            state.host.script_starting(node);
+            engine_call(rt, "refreshEvalGuard", Vec::new())?;
             if classic {
                 engine_call(rt, "setCurrentScript", vec![id])?;
             }

@@ -384,14 +384,14 @@ pub fn form_fields<D: Dom + ?Sized>(
     fields
 }
 
-/// The activation submitting `form` (with `submitter`) produces.
-#[must_use]
+/// The activation submitting `form` (with `submitter`) produces; `None` when the document's
+/// CSP `form-action` refuses the action URL (the document URL when there is none).
 pub fn submission<D: Dom + ?Sized>(
     dom: &D,
     assets: &crate::assets::AssetLoader,
     form: NodeId,
     submitter: Option<NodeId>,
-) -> crate::models::Activation {
+) -> Option<crate::models::Activation> {
     let attribute = |name: &str| {
         submitter
             .and_then(|button| dom.attribute(button, &format!("form{name}")))
@@ -401,12 +401,18 @@ pub fn submission<D: Dom + ?Sized>(
         .map(|method| method.trim().to_ascii_lowercase())
         .filter(|method| matches!(method.as_str(), "get" | "post" | "dialog"))
         .unwrap_or_else(|| "get".to_string());
-    crate::models::Activation::Submit {
+    let action = attribute("action")
+        .filter(|action| !action.trim().is_empty())
+        .map(|action| assets.resolve_href(action.trim()));
+    if method != "dialog"
+        && !assets.allows_form_action(action.as_deref().unwrap_or_else(|| assets.base()))
+    {
+        return None;
+    }
+    Some(crate::models::Activation::Submit {
         form,
-        action: attribute("action")
-            .filter(|action| !action.trim().is_empty())
-            .map(|action| assets.resolve_href(action.trim())),
+        action,
         method,
         fields: form_fields(dom, form, submitter),
-    }
+    })
 }

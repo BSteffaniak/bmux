@@ -10,10 +10,11 @@
 //! * `http(s)` requests the page policy permits go to the host's transport
 //!   ([`NetworkHooks::transport`]) or, without one, to the [`AssetResolver`] as before.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use bmux_web_fetch::csp::CspList;
+use bmux_web_fetch::csp::{CspDecision, CspList, InlineType};
 use bmux_web_fetch::headers::HeaderList;
 use bmux_web_fetch::page::{PageFetcher, ScriptRequest};
 use bmux_web_fetch::{
@@ -306,6 +307,22 @@ pub struct AssetLoader {
     policy: PagePolicy,
     resolver: Arc<dyn AssetResolver>,
     fetchers: Arc<Mutex<Fetchers>>,
+    /// What the document has said about itself so far (shared by every clone).
+    document: Arc<Mutex<DocumentState>>,
+    /// Where CSP violations of inline content, `eval`, `<base>` and form actions go.
+    reports: Option<Arc<dyn FetchHost>>,
+}
+
+/// Document state the CSP checks share: `<meta>` policies already applied, the frozen base
+/// URL a `<base href>` set, and style attribute values scripts wrote through the CSSOM
+/// (which `style-src` does not govern).
+#[derive(Debug, Default)]
+struct DocumentState {
+    meta_seen: BTreeSet<u64>,
+    base: Option<Url>,
+    cssom_styles: BTreeMap<u64, String>,
+    /// Increases whenever a policy is added.
+    csp_generation: u64,
 }
 
 /// One document's fetchers: page assets on the host's own schemes (`file:`, `bmux-page:`),
@@ -484,13 +501,133 @@ impl AssetLoader {
             policy,
             resolver,
             fetchers: Arc::new(Mutex::new(Fetchers { network, local })),
+            document: Arc::new(Mutex::new(DocumentState::default())),
+            reports: hooks.host.clone(),
         })
     }
 
-    /// The document base URL.
+    /// The document URL (the base URL before any `<base href>`): the origin, storage and
+    /// history key.
     #[must_use]
     pub fn base(&self) -> &str {
         self.base.as_str()
+    }
+
+    /// The document base URL relative references resolve against: the frozen base URL of
+    /// the first `<base href>` the document's CSP allowed, else the document URL.
+    #[must_use]
+    pub fn document_base(&self) -> String {
+        self.state().base.as_ref().map_or_else(
+            || self.base.as_str().to_string(),
+            |url| url.as_str().to_string(),
+        )
+    }
+
+    fn effective_base(&self) -> Url {
+        self.state()
+            .base
+            .clone()
+            .unwrap_or_else(|| self.base.clone())
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, DocumentState> {
+        self.document.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn origin(&self) -> bmux_web_fetch::Origin {
+        self.fetchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .network
+            .client()
+            .origin
+            .clone()
+    }
+
+    /// Report a decision's violations to the host and answer whether it allowed the thing.
+    fn allowed(&self, decision: &CspDecision) -> bool {
+        if let Some(reports) = &self.reports {
+            for violation in &decision.violations {
+                reports.report_violation(violation);
+            }
+        }
+        !decision.blocked
+    }
+
+    /// Apply the first `<base href>` of the document (HTML "set the frozen base URL"):
+    /// `href` resolved against the document URL, unless it does not parse, is a `data:` or
+    /// `javascript:` URL, or the CSP's `base-uri` refuses it (then the document URL stays).
+    /// `None` when the document has no such element.
+    pub fn set_base_href(&self, href: Option<&str>) {
+        let frozen = href.and_then(|href| {
+            let url = Url::parse_with_base(href.trim(), Some(&self.base)).ok()?;
+            if matches!(url.scheme(), "data" | "javascript") {
+                return None;
+            }
+            let decision = self.csp_list().check_base_uri(&url, &self.origin());
+            self.allowed(&decision).then_some(url)
+        });
+        self.state().base = frozen;
+    }
+
+    /// Add the policy of a `<meta http-equiv="Content-Security-Policy">` element `node`
+    /// once, from the time it is inserted on.
+    pub fn add_meta_csp_element(&self, node: u64, content: &str) {
+        if self.state().meta_seen.insert(node) {
+            self.add_meta_csp(content);
+        }
+    }
+
+    /// Increases whenever a policy is added to the document's CSP list.
+    #[must_use]
+    pub fn csp_generation(&self) -> u64 {
+        self.state().csp_generation
+    }
+
+    /// "Should element's inline type behavior be blocked?" answered for the document:
+    /// whether inline content of `inline` type with `nonce` and `source` may apply.
+    /// Violations are reported.
+    #[must_use]
+    pub fn allows_inline(&self, inline: InlineType, nonce: &str, source: &str) -> bool {
+        let list = self.csp_list();
+        list.is_empty() || self.allowed(&list.check_inline(inline, nonce, source))
+    }
+
+    /// Whether the CSP lets scripts compile strings (`eval`, `new Function`, string timers).
+    #[must_use]
+    pub fn allows_eval(&self) -> bool {
+        let list = self.csp_list();
+        list.is_empty() || self.allowed(&list.check_eval())
+    }
+
+    /// Whether the CSP's `form-action` lets a form submit to `action` (resolved against the
+    /// document base).
+    #[must_use]
+    pub fn allows_form_action(&self, action: &str) -> bool {
+        let list = self.csp_list();
+        if list.is_empty() {
+            return true;
+        }
+        let Ok(url) = Url::parse_with_base(action, Some(&self.effective_base())) else {
+            return true;
+        };
+        self.allowed(&list.check_form_action(&url, &self.origin()))
+    }
+
+    /// Record a style attribute value a script wrote through the CSSOM
+    /// (`element.style`), which `style-src` does not govern.
+    pub fn allow_cssom_style(&self, node: u64, text: &str) {
+        self.state().cssom_styles.insert(node, text.to_string());
+    }
+
+    /// Whether `text` is the style attribute value a script last wrote through the CSSOM
+    /// on `node`.
+    #[must_use]
+    pub fn is_cssom_style(&self, node: u64, text: &str) -> bool {
+        self.state()
+            .cssom_styles
+            .get(&node)
+            .is_some_and(|written| written == text)
     }
 
     /// The page policy.
@@ -505,6 +642,8 @@ impl AssetLoader {
         for client in fetchers.clients_mut() {
             client.policy_container.csp_list.add_meta(content);
         }
+        drop(fetchers);
+        self.state().csp_generation += 1;
     }
 
     /// The document's CSP list (response headers and `<meta>` policies so far).
@@ -527,7 +666,7 @@ impl AssetLoader {
         if href.starts_with('#') {
             return href.to_string();
         }
-        Url::parse_with_base(href, Some(&self.base))
+        Url::parse_with_base(href, Some(&self.effective_base()))
             .map_or_else(|_| href.to_string(), Url::into_string)
     }
 
@@ -552,12 +691,38 @@ impl AssetLoader {
     /// * The resource exceeds the policy's size bound.
     /// * A `data:` URL is malformed.
     pub fn fetch_for(&self, url: &str, destination: Destination) -> Result<Vec<u8>, HtmlError> {
+        self.fetch_element(url, destination, None)
+    }
+
+    /// Fetch a URL as an element's subresource with the element's `crossorigin` attribute
+    /// (HTML 2.5.4 CORS settings): absent is `no-cors`; present is `cors`, with credentials
+    /// for `use-credentials` and same-origin credentials for `anonymous` or any other value.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::fetch_for`], and for a cross-origin response without CORS permission.
+    pub fn fetch_element(
+        &self,
+        url: &str,
+        destination: Destination,
+        crossorigin: Option<&str>,
+    ) -> Result<Vec<u8>, HtmlError> {
+        let url = self.resolve_href(url);
         let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
-        fetchers
-            .for_url(url, &self.base)
-            .fetch_asset(url, destination)
-            .map(|asset| asset.bytes)
-            .map_err(|e| error(url, &e))
+        let fetcher = fetchers.for_url(&url, &self.base);
+        let result = crossorigin.map_or_else(
+            || fetcher.fetch_asset(&url, destination),
+            |value| {
+                let credentials = if value.trim().eq_ignore_ascii_case("use-credentials") {
+                    bmux_web_fetch::CredentialsMode::Include
+                } else {
+                    bmux_web_fetch::CredentialsMode::SameOrigin
+                };
+                fetcher.fetch_cors_asset(&url, destination, credentials)
+            },
+        );
+        drop(fetchers);
+        result.map(|asset| asset.bytes).map_err(|e| error(&url, &e))
     }
 
     /// Run a script's `fetch()` / XHR request.
@@ -571,15 +736,19 @@ impl AssetLoader {
     ///
     /// * The network error, as a message (scripts see `TypeError: Failed to fetch`).
     pub fn fetch_script(&self, request: &ScriptRequest) -> Result<ScriptResponse, String> {
-        let url = Url::parse_with_base(&request.url, Some(&self.base))
+        let url = Url::parse_with_base(&request.url, Some(&self.effective_base()))
             .map_err(|e| format!("{}: {e:?}", request.url))?;
         if is_local_scheme(&url) {
             return self.fetch_local_script(request, &url);
         }
+        let request = ScriptRequest {
+            url: url.as_str().to_string(),
+            ..request.clone()
+        };
         let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
         fetchers
             .network
-            .fetch_script(request)
+            .fetch_script(&request)
             .map_err(|e| format!("{}: {}", request.url, e.message))
     }
 

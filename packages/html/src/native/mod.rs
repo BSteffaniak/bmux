@@ -214,9 +214,12 @@ impl NativePage {
             };
             let content = match (html, tag) {
                 (true, "img") => {
-                    let loaded = attr("src")
-                        .filter(|src| !src.trim().is_empty())
-                        .map(|src| self.images.get(&self.assets, &src).clone());
+                    let loaded = attr("src").filter(|src| !src.trim().is_empty()).map(|src| {
+                        let crossorigin = attr("crossorigin");
+                        self.images
+                            .get(&self.assets, &src, crossorigin.as_deref())
+                            .clone()
+                    });
                     #[allow(clippy::cast_precision_loss)]
                     // Image sizes are far below f32 precision limits.
                     let natural = loaded

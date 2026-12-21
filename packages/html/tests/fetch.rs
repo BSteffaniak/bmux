@@ -155,3 +155,235 @@ fn meta_csp_script_src_blocks_inline_scripts_without_the_nonce() {
         );
     }
 }
+
+/// A `'sha256-...'` source for `text`.
+fn sha256_source(text: &str) -> String {
+    let digest = bmux_html::fetch::sri::Algorithm::Sha256.digest(text.as_bytes());
+    format!("'sha256-{}'", bmux_html::fetch::base64::encode(&digest))
+}
+
+#[test]
+fn meta_csp_after_the_first_parser_blocking_script_applies_from_there_on() {
+    for engine in engines() {
+        let document = run(
+            &engine,
+            r#"<html><head>
+<script>window.before = true;</script>
+<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-n'">
+<script>window.after = true;</script>
+<script nonce="n">window.nonced = true;</script>
+</head><body></body></html>"#,
+        );
+        assert_eq!(
+            document
+                .evaluate("[window.before, window.after, window.nonced].map(String).join(' ')")
+                .unwrap(),
+            "true undefined true",
+            "{engine:?} {:?}",
+            document.take_console()
+        );
+    }
+}
+
+#[test]
+fn style_src_governs_inline_styles_and_style_attributes_but_not_the_cssom() {
+    let engine = HtmlEngine::native();
+    let hashed = "#h { color: rgb(0, 0, 255) }";
+    let document = run(
+        &engine,
+        &format!(
+            r#"<html><head><meta http-equiv="Content-Security-Policy" content="style-src 'self' 'nonce-ok' {}">
+<style>#blocked {{ color: rgb(255, 0, 0) }}</style>
+<style nonce="ok">#nonced {{ color: rgb(0, 128, 0) }}</style>
+<style>{hashed}</style>
+</head><body>
+<p id="blocked">a</p><p id="nonced">b</p><p id="h">c</p>
+<p id="attr" style="color: rgb(255, 0, 0)">d</p><p id="cssom">e</p>
+<script nonce="ok">document.getElementById("cssom").style.color = "rgb(10, 20, 30)";</script>
+</body></html>"#,
+            sha256_source(hashed)
+        ),
+    );
+    let color = |id: &str| {
+        document
+            .evaluate(&format!(
+                "getComputedStyle(document.getElementById('{id}')).color"
+            ))
+            .unwrap()
+    };
+    assert_eq!(color("blocked"), "rgb(0, 0, 0)");
+    assert_eq!(color("nonced"), "rgb(0, 128, 0)");
+    assert_eq!(color("h"), "rgb(0, 0, 255)");
+    assert_eq!(color("attr"), "rgb(0, 0, 0)");
+    assert_eq!(color("cssom"), "rgb(10, 20, 30)");
+}
+
+#[test]
+fn script_src_attr_and_unsafe_hashes_govern_event_handler_attributes() {
+    for engine in engines() {
+        let handler = "window.hashed = true";
+        let document = run(
+            &engine,
+            &format!(
+                r#"<html><head><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-n' 'unsafe-hashes' {}"></head><body>
+<button id="a" onclick="window.plain = true">a</button>
+<button id="b" onclick="{handler}">b</button>
+<script nonce="n">document.getElementById("a").click(); document.getElementById("b").click();</script>
+</body></html>"#,
+                sha256_source(handler)
+            ),
+        );
+        assert_eq!(
+            document
+                .evaluate("[window.plain, window.hashed].map(String).join(' ')")
+                .unwrap(),
+            "undefined true"
+        );
+    }
+}
+
+#[test]
+fn unsafe_eval_governs_eval_function_constructors_and_string_timers() {
+    for engine in engines() {
+        let probe = r#"<script nonce="n">
+window.out = [];
+const attempt = (name, f) => { try { f(); out.push(name + ":ok"); } catch (e) { out.push(name + ":" + e.name); } };
+attempt("eval", () => eval("1"));
+attempt("function", () => new Function("return 1")());
+attempt("constructor", () => (function () {}).constructor("return 1")());
+attempt("async", () => Object.getPrototypeOf(async function () {}).constructor("return 1"));
+attempt("closure", () => [1].map((x) => x + 1));
+setTimeout("window.timer = true", 0);
+</script>"#;
+        let blocked = run(
+            &engine,
+            &format!(
+                r#"<html><head><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-n'"></head><body>{probe}</body></html>"#
+            ),
+        );
+        assert_eq!(
+            blocked
+                .evaluate("out.join(' ') + ' ' + String(window.timer)")
+                .unwrap(),
+            "eval:EvalError function:EvalError constructor:EvalError async:EvalError closure:ok undefined"
+        );
+        let allowed = run(
+            &engine,
+            &format!(
+                r#"<html><head><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-n' 'unsafe-eval'"></head><body>{probe}</body></html>"#
+            ),
+        );
+        assert_eq!(
+            allowed
+                .evaluate("out.join(' ') + ' ' + String(window.timer)")
+                .unwrap(),
+            "eval:ok function:ok constructor:ok async:ok closure:ok true"
+        );
+    }
+}
+
+#[test]
+fn base_uri_governs_the_frozen_base_url() {
+    for engine in engines() {
+        let free = run(
+            &engine,
+            r#"<html><head><base href="https://cdn.test/assets/"></head><body><a id="l" href="x.html">x</a></body></html>"#,
+        );
+        assert_eq!(
+            free.evaluate("document.baseURI + ' ' + document.getElementById('l').href")
+                .unwrap(),
+            "https://cdn.test/assets/ https://cdn.test/assets/x.html"
+        );
+        let refused = run(
+            &engine,
+            r#"<html><head><meta http-equiv="Content-Security-Policy" content="base-uri 'self'"><base href="https://cdn.test/assets/"></head><body><a id="l" href="x.html">x</a></body></html>"#,
+        );
+        assert_eq!(
+            refused
+                .evaluate("document.baseURI + ' ' + document.getElementById('l').href")
+                .unwrap(),
+            "https://page.test/ https://page.test/x.html"
+        );
+    }
+}
+
+#[test]
+fn form_action_governs_form_submission() {
+    for engine in engines() {
+        let page = |policy: &str| {
+            format!(
+                r#"<html><head><meta http-equiv="Content-Security-Policy" content="{policy}"></head><body>
+<form id="f" action="https://elsewhere.test/post"><input name="q" value="1"></form>
+<script>document.getElementById("f").submit();</script></body></html>"#
+            )
+        };
+        let refused = run(&engine, &page("form-action 'self'"));
+        assert!(
+            refused
+                .take_activations()
+                .unwrap()
+                .iter()
+                .all(|a| !matches!(a, bmux_html::models::Activation::Submit { .. }))
+        );
+        let allowed = run(&engine, &page("form-action https://elsewhere.test"));
+        assert!(
+            allowed
+                .take_activations()
+                .unwrap()
+                .iter()
+                .any(|a| matches!(a, bmux_html::models::Activation::Submit { .. }))
+        );
+    }
+}
+
+/// Answers every request; cross-origin CORS permission only from `https://cors.test`.
+struct Origins(Arc<Mutex<Vec<HttpRequest>>>);
+
+impl BlockingTransport for Origins {
+    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, NetworkError> {
+        self.0.lock().unwrap().push(request.clone());
+        let mut headers = HeaderList::new();
+        if request.url.as_str().contains("cors.test") {
+            headers.append("Access-Control-Allow-Origin", "https://page.test");
+        }
+        headers.append("Content-Type", "text/javascript");
+        let body = if request.url.as_str().ends_with(".js") {
+            format!("window.loaded.push({:?});", request.url.as_str())
+        } else {
+            String::new()
+        };
+        Ok(HttpResponse::new(200, headers, body))
+    }
+}
+
+#[test]
+fn crossorigin_attributes_fetch_scripts_in_cors_mode() {
+    for engine in engines() {
+        let seen: Arc<Mutex<Vec<HttpRequest>>> = Arc::default();
+        let engine = engine.with_network(NetworkHooks {
+            transport: Some(Arc::new(Origins(Arc::clone(&seen)))),
+            ..NetworkHooks::default()
+        });
+        let document = run(
+            &engine,
+            r#"<html><head><script>window.loaded = [];</script>
+<script src="https://plain.test/a.js"></script>
+<script src="https://plain.test/b.js" crossorigin></script>
+<script src="https://cors.test/c.js" crossorigin="anonymous"></script>
+</head><body></body></html>"#,
+        );
+        assert_eq!(
+            document.evaluate("loaded.join(' ')").unwrap(),
+            "https://plain.test/a.js https://cors.test/c.js"
+        );
+        let requests = seen.lock().unwrap();
+        let origin = |needle: &str| {
+            requests
+                .iter()
+                .find(|r| r.url.as_str().contains(needle))
+                .and_then(|r| r.headers.get("origin"))
+        };
+        assert_eq!(origin("a.js"), None);
+        assert_eq!(origin("c.js").as_deref(), Some(&b"https://page.test"[..]));
+    }
+}

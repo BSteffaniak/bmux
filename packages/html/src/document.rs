@@ -982,7 +982,15 @@ fn submit(hosted: &mut Hosted, form: NodeId, submitter: Option<NodeId>) {
     if fire_plain(hosted, "submit", form, true, true) {
         let activation =
             controls::submission(&*hosted.page.borrow(), &hosted.assets, form, submitter);
-        hosted.activations.push(activation);
+        match activation {
+            Some(activation) => hosted.activations.push(activation),
+            None => hosted.log(
+                ConsoleLevel::Error,
+                "refused to submit a form: its action violates the page's Content Security \
+                 Policy (form-action)"
+                    .to_string(),
+            ),
+        }
     }
 }
 

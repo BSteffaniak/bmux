@@ -2,6 +2,7 @@
 //! cascade into a [`StyleMap`] driven by `bmux_dom` invalidations, presentational hints, the
 //! cell-grid normalization of box lengths, and computed values serialized for scripts.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use bmux_css::stylist::{NoContainers, StyleMap, StyledElement, Stylist};
 use bmux_css::values::color::AbsoluteColor;
 use bmux_css::values::length::ComputedLengthPercentage;
 use bmux_dom::{Dom as Arena, ElementRef, NodeId as Id};
+use bmux_web_fetch::csp::{CspList, InlineType};
 
 use crate::assets::AssetLoader;
 use crate::models::{CellPixels, ColorScheme};
@@ -163,6 +165,48 @@ pub struct Styles {
     changes: StyleChanges,
     /// Counters of the latest restyle.
     pub restyle_stats: bmux_css::stylist::RestyleStats,
+    /// CSP `style-src-attr` for style attributes.
+    style_gate: StyleAttributeGate,
+    /// CSP decisions on inline `<style>` text (by text and nonce) under
+    /// `inline_generation`'s policies.
+    inline_decisions: BTreeMap<(u64, String), bool>,
+    inline_generation: u64,
+}
+
+/// Whether style attributes apply under the document's CSP (`style-src-attr`): values a
+/// script wrote through the CSSOM always do.
+#[derive(Debug, Default)]
+pub struct StyleAttributeGate {
+    /// The CSP list, `None` without policies.
+    list: Option<CspList>,
+    generation: u64,
+    /// The document's loader, which records CSSOM writes as scripts make them.
+    assets: Option<AssetLoader>,
+    decisions: RefCell<BTreeMap<String, bool>>,
+}
+
+impl StyleAttributeGate {
+    fn allows(&self, element: u64, text: &str) -> bool {
+        let Some(list) = &self.list else {
+            return true;
+        };
+        if self
+            .assets
+            .as_ref()
+            .is_some_and(|assets| assets.is_cssom_style(element, text))
+        {
+            return true;
+        }
+        *self
+            .decisions
+            .borrow_mut()
+            .entry(text.to_string())
+            .or_insert_with(|| {
+                !list
+                    .check_inline(InlineType::StyleAttribute, "", text)
+                    .blocked
+            })
+    }
 }
 
 /// Prepared-style changes for incremental relayout.
@@ -251,6 +295,9 @@ impl Styles {
             generation: 0,
             changes: StyleChanges::default(),
             restyle_stats: bmux_css::stylist::RestyleStats::default(),
+            style_gate: StyleAttributeGate::default(),
+            inline_decisions: BTreeMap::new(),
+            inline_generation: 0,
         }
     }
 
@@ -283,7 +330,7 @@ impl Styles {
         }
         let root = dom.document_element(dom.document())?;
         if (self.page_map.has_pending() || self.page_map.primary(root.to_bits()).is_none())
-            && let Some(root) = Hinted::new(dom, root)
+            && let Some(root) = Hinted::new(dom, root, &self.style_gate)
         {
             self.page_stylist
                 .restyle(&root, &mut self.page_map, &NoContainers);
@@ -319,10 +366,11 @@ impl Styles {
             )));
             sheets_changed = true;
         }
+        self.refresh_style_gate(assets);
         if self.version != Some((dom.version(), adopted.1)) {
             self.version = Some((dom.version(), adopted.1));
             sheets_changed |= self.collect_sheets(dom, assets);
-            let scoped = self.collect_scoped(dom, adopted.0);
+            let scoped = self.collect_scoped(dom, adopted.0, assets);
             if self.stylist.set_scoped_stylesheets(scoped) {
                 self.map.invalidate_all();
                 self.page_sheets_stale = true;
@@ -350,7 +398,7 @@ impl Styles {
             return changed;
         };
         let restyle = self.map.has_pending() || self.map.primary(root.to_bits()).is_none();
-        if restyle && let Some(element) = Hinted::new(dom, root) {
+        if restyle && let Some(element) = Hinted::new(dom, root, &self.style_gate) {
             self.restyle_stats = self.stylist.restyle(&element, &mut self.map, &NoContainers);
         }
         dom.clear_style_dirty(document);
@@ -368,6 +416,7 @@ impl Styles {
         &mut self,
         dom: &Arena,
         adopted: &BTreeMap<u64, Vec<String>>,
+        assets: &AssetLoader,
     ) -> BTreeMap<u64, Vec<Arc<Stylesheet>>> {
         let mut out = BTreeMap::new();
         let mut parsed = BTreeMap::new();
@@ -391,6 +440,10 @@ impl Styles {
             for child in dom.descendants(shadow) {
                 if dom.is_html_element(child, "style") {
                     let text = dom.descendant_text_content(child);
+                    let nonce = dom.get_attribute(child, "nonce").unwrap_or_default();
+                    if !self.allows_inline_style(assets, &nonce, &text) {
+                        continue;
+                    }
                     sheets.push(parse(&text, &self.scoped_parsed));
                 }
             }
@@ -405,13 +458,50 @@ impl Styles {
         out
     }
 
+    /// Bring the style attribute gate up to date with the document's CSP and the CSSOM's
+    /// writes; a changed policy restyles everything.
+    fn refresh_style_gate(&mut self, assets: &AssetLoader) {
+        let generation = assets.csp_generation();
+        if generation != self.style_gate.generation {
+            let list = assets.csp_list();
+            self.style_gate.list = (!list.is_empty()).then_some(list);
+            self.style_gate.generation = generation;
+            self.style_gate.decisions.borrow_mut().clear();
+            self.map.invalidate_all();
+            self.page_map.invalidate_all();
+            // Inline `<style>` decisions too: collect the sheets again.
+            self.version = None;
+        }
+        if self.style_gate.assets.is_none() {
+            self.style_gate.assets = Some(assets.clone());
+        }
+    }
+
+    /// Whether the document's CSP lets the inline `<style>` text `text` with `nonce` apply
+    /// (`style-src-elem`; decided once per text and policy set, so a violation is reported
+    /// once).
+    fn allows_inline_style(&mut self, assets: &AssetLoader, nonce: &str, text: &str) -> bool {
+        let generation = assets.csp_generation();
+        if generation != self.inline_generation {
+            self.inline_generation = generation;
+            self.inline_decisions.clear();
+        }
+        if self.style_gate.list.is_none() {
+            return true;
+        }
+        *self
+            .inline_decisions
+            .entry((fingerprint(text), nonce.to_string()))
+            .or_insert_with(|| assets.allows_inline(InlineType::Style, nonce, text))
+    }
+
     /// Collect `<style>` and `<link rel=stylesheet>` sheets in document order. Returns whether
     /// they changed.
     fn collect_sheets(&mut self, dom: &Arena, assets: &AssetLoader) -> bool {
         let document = dom.document();
         let mut found: Vec<(u64, Arc<Stylesheet>)> = Vec::new();
         let mut dependent = false;
-        let base = assets.base().to_string();
+        let base = assets.document_base();
         for node in dom.descendants(document) {
             if !dom.node(node).is_element() || !dom.is_html_namespace(node) {
                 continue;
@@ -423,6 +513,10 @@ impl Styles {
                         continue;
                     }
                     let text = dom.descendant_text_content(node);
+                    let nonce = dom.get_attribute(node, "nonce").unwrap_or_default();
+                    if !self.allows_inline_style(assets, &nonce, &text) {
+                        continue;
+                    }
                     dependent |= viewport_dependent(&text);
                     // Identical text shares one parsed sheet (the stylist then keeps only the
                     // last copy's rules).
@@ -467,27 +561,11 @@ impl Styles {
                         continue;
                     };
                     let url = assets.resolve_href(&href);
+                    let crossorigin = dom.get_attribute(node, "crossorigin");
                     let sheet = self
                         .linked
                         .entry(url.clone())
-                        .or_insert_with(|| {
-                            let bytes = assets
-                                .fetch_for(&url, bmux_web_fetch::Destination::Style)
-                                .ok()?;
-                            let text = String::from_utf8_lossy(&bytes);
-                            let mut imports = Imports {
-                                assets,
-                                base: url.clone(),
-                            };
-                            let sheet = Arc::new(Stylesheet::parse(
-                                &text,
-                                Origin::Author,
-                                &mut ParseOptions {
-                                    import_resolver: Some(&mut imports),
-                                },
-                            ));
-                            Some((sheet, viewport_dependent(&text)))
-                        })
+                        .or_insert_with(|| linked_sheet(assets, &url, crossorigin.as_deref()))
                         .clone();
                     if let Some((sheet, depends)) = sheet {
                         dependent |= depends;
@@ -1071,6 +1149,7 @@ pub struct Hinted<'a> {
     el: ElementRef<'a>,
     dom: &'a Arena,
     id: Id,
+    gate: &'a StyleAttributeGate,
     /// A shadow host seen from inside its shadow tree.
     featureless: bool,
 }
@@ -1083,11 +1162,12 @@ impl PartialEq for Hinted<'_> {
 
 impl<'a> Hinted<'a> {
     /// The element `id`, if it is one.
-    pub fn new(dom: &'a Arena, id: Id) -> Option<Self> {
+    pub fn new(dom: &'a Arena, id: Id, gate: &'a StyleAttributeGate) -> Option<Self> {
         dom.element_ref(id).map(|el| Self {
             el,
             dom,
             id,
+            gate,
             featureless: false,
         })
     }
@@ -1098,12 +1178,13 @@ impl<'a> Hinted<'a> {
             el,
             dom: self.dom,
             id: el.id(),
+            gate: self.gate,
             featureless: false,
         })
     }
 
     fn element(&self, id: Option<Id>) -> Option<Self> {
-        Self::new(self.dom, id?)
+        Self::new(self.dom, id?, self.gate)
     }
 
     /// The shadow root this element's tree is rooted at, if any.
@@ -1435,7 +1516,9 @@ impl StyledElement for Hinted<'_> {
     }
 
     fn style_attribute(&self) -> Option<Arc<PropertyDeclarationBlock>> {
-        self.el.style_attribute()
+        let block = self.el.style_attribute()?;
+        let text = self.dom.get_attribute(self.id, "style").unwrap_or_default();
+        self.gate.allows(self.id.to_bits(), &text).then_some(block)
     }
 
     fn presentational_hints(&self) -> Option<Arc<PropertyDeclarationBlock>> {
@@ -1512,4 +1595,29 @@ fn without_host_foreground(text: String) -> String {
     }
     text.replace(&opaque, "rgb(0, 0, 0)")
         .replace(&translucent, "rgba(0, 0, 0, ")
+}
+
+/// Fetch and parse the stylesheet a `<link rel=stylesheet>` names (in its `crossorigin`
+/// mode), with whether it depends on the viewport.
+fn linked_sheet(
+    assets: &AssetLoader,
+    url: &str,
+    crossorigin: Option<&str>,
+) -> Option<(Arc<Stylesheet>, bool)> {
+    let bytes = assets
+        .fetch_element(url, bmux_web_fetch::Destination::Style, crossorigin)
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut imports = Imports {
+        assets,
+        base: url.to_string(),
+    };
+    let sheet = Arc::new(Stylesheet::parse(
+        &text,
+        Origin::Author,
+        &mut ParseOptions {
+            import_resolver: Some(&mut imports),
+        },
+    ));
+    Some((sheet, viewport_dependent(&text)))
 }

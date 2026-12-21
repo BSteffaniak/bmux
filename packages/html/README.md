@@ -67,14 +67,20 @@ Every subresource and script request goes through `bmux_web_fetch` (`assets.rs`)
   (`HtmlEngine::with_network(NetworkHooks { transport, host, config })`, for
   example `bmux_web_fetch`'s `SwitchyTransport`), or without one to the
   `AssetResolver`, whose responses are treated as CORS-permitted.
-* Elements fetch with their destination (images, stylesheets, scripts), so CSP
-  (response headers and `<meta http-equiv>` in `<head>`), mixed content, MIME
-  sniffing and opaque response blocking apply; `max_asset_bytes` bounds bodies.
+* Elements fetch with their destination (images, stylesheets, scripts) and
+  their `crossorigin` attribute (`cors` mode, with credentials only for
+  `use-credentials`), so CSP (response headers, and `<meta http-equiv>` in
+  `<head>` from the point the parser inserts it), mixed content, MIME sniffing
+  and opaque response blocking apply; `max_asset_bytes` bounds bodies. The first
+  `<base href>` sets the base URL unless `base-uri` refuses it.
 * Scripts' `fetch()` and `XMLHttpRequest` send any method, headers and body
   through `PageFetcher::fetch_script`: the request header guard, CORS preflights
   and filtered headers, CSP `connect-src`. Page assets on the host's own schemes
-  are same-origin to the page. Inline `<script>` elements run only when the CSP
-  allows them (nonces, hashes, `'unsafe-inline'`).
+  are same-origin to the page. CSP governs inline `<script>` and `<style>`
+  (nonces, hashes, `'unsafe-inline'`), `style=""` (but not CSSOM writes),
+  event handler attributes (`script-src-attr`, hashes with `'unsafe-hashes'`),
+  `eval` / the function constructors / string timers (`'unsafe-eval'`; refused
+  ones throw `EvalError`) and form submission (`form-action`).
 
 ## The native backend
 
@@ -212,9 +218,9 @@ rule sets `content`; rule-hash and bloom lookups no longer allocate.
   stacking context tree to `bmux_paint` yet).
 * Parse-time scripts report errors without stack traces.
 * Video and frames are placeholders.
-* CSP governs fetches and inline `<script>` elements; inline `<style>`,
-  `style=""`, event handler attributes and `eval` are not checked yet, nor
-  `base-uri` / `form-action`; a `<meta>` policy after the first
-  parser-blocking script is not seen.
+* CSP: on the simulator, inline `<style>` and `style=""` are not checked
+  (native checks them); style attribute violations are not reported to the
+  host (they are enforced). `<base href>` is read when parsing pauses, after
+  parsing and before each script, not on every DOM change.
 * SVG text is drawn in the bundled diagram face (the face script text
   measurement uses), not the system fonts the layout's script geometry uses.

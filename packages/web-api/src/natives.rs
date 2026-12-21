@@ -473,6 +473,23 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     });
 
     // ---- attributes and text ----
+    native!("allowsInlineHandler", |s, rt, a| {
+        let source = a.string(1)?;
+        JsResult::Ok(
+            a.node(0)?
+                .is_none_or(|n| s.host.allows_inline_handler(n, &source)),
+        )
+    });
+    native!("allowsEval", |s, rt, a| JsResult::Ok(
+        s.host.allows_eval(a.boolean(0))
+    ));
+    native!("cssomStyle", |s, rt, a| {
+        let text = a.string(1)?;
+        if let Some(n) = a.node(0)? {
+            s.host.cssom_style(n, &text);
+        }
+        JsResult::Ok(())
+    });
     native!("getAttr", |s, rt, a| {
         let name = a.string(1)?;
         JsResult::Ok(a.node(0)?.and_then(|n| s.host.attribute(n, &name)))
