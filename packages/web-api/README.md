@@ -30,7 +30,10 @@ scripts; the host keeps rendering.
 - `bmux_js` (feature): `BmuxJsEngine` on the owned `bmux_js` engine. Value
   handles that hold objects are rooted in the runtime's host root table while
   Rust keeps them, pending exceptions stay in the engine until `catch`, and the
-  turn deadline and heap bound map onto `bmux_js`'s deadline and heap limit.
+  turn deadline and heap bound map onto `bmux_js`'s deadline and heap limit. Large classic
+  scripts and modules go through the runtime's code cache hooks onto the process-wide cache;
+  the runtime offers them again when it is dropped if functions in them were compiled lazily
+  since, so a page loaded again starts with what ran compiled.
 
 ## Hosts
 
