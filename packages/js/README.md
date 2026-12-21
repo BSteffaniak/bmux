@@ -15,7 +15,7 @@ default until the switch gate below passes.
 | Compiler | `compiler` | AST to register bytecode. Nested functions are compiled lazily: the first parse checks a function and keeps only its offset, parser context and outward references, its placeholder code records how those names resolve outside, and the first call parses it again (skipping its own nested functions) and compiles it. Capture analysis puts bindings that closures (or `eval` / `with`) can see into heap environments and everything else into registers. TDZ checks are elided where a binding is provably initialized. |
 | VM | `runtime::interp` | Register machine with an explicit frame stack (JS-to-JS calls and `new` on bytecode constructors do not recurse on the Rust stack), exception tables with `finally` routing, generators and async functions as suspended frames, a microtask job queue. The dispatch loop (`exec`) holds only fast paths: moves and loads, numeric arithmetic, comparisons and jumps, inline-cache hits for named gets (own and prototype data slots) and sets, dense element reads and writes (including appends and hole reads when no prototype has elements), array and string `length`, global inline caches, closure calls and plain returns; everything else, and every fast path's miss, goes to the out-of-line `exec_slow`, which keeps the complete instruction set. The frame's `pc` is stored only before work that can call, throw or suspend. Inline caches are keyed on hidden-class shapes, with a direct-mapped (shape, name) lookup cache shared by all get sites for polymorphic sites; script-level `let` / `const` bindings sit at stable indexes so global caches can name them. |
 | Values | `value` | `Value` is the API enum (a word-sized discriminant). Registers, environment slots, property slots and dense elements store `Val`, an 8-byte NaN-boxed form: numbers as IEEE bits (NaNs canonical), immediates, objects and symbols in the negative quiet-NaN space, strings and `BigInt`s as `Rc` pointers owning one count (the only `unsafe` in the crate, confined to `value.rs` and `string.rs` with the invariant documented). Holes and TDZ bindings are the empty tag. |
-| Heap | `heap`, `heap::space`, `object`, `shape` | Precise mark-sweep over variable-size cells: an 8-byte header (kind word, mark / free-list word) and the payload, in segregated size classes over 256 KiB regions; `Gc` is a 32-bit cell address (region and 8-byte granule). Explicit roots; collection once as many bytes were allocated as survived (at least 1 MiB), trimming survivors' spare capacity; collection only at interpreter safe points so native code may hold handles; ephemeron handling for `WeakMap`. Function `prototype` objects are created on first access. Objects use shared shapes (hidden classes; a shape's single transition is stored inline, lookup tables only for shapes looked up often) and switch to dictionary mode after deletes or many properties; dense / sparse element storage. |
+| Heap | `heap`, `heap::space`, `object`, `shape` | Precise mark-sweep over variable-size cells: an 8-byte header (kind word, mark / free-list word) and the payload, in segregated size classes over 256 KiB regions of a 32 GiB virtual-memory cage; `Gc` is the cell's 32-bit offset from the cage base in 8-byte units. Explicit roots; collection once as many bytes were allocated as survived (at least 1 MiB), trimming survivors' spare capacity; collection only at interpreter safe points so native code may hold handles; ephemeron handling for `WeakMap`. Function `prototype` objects are created on first access. Objects use shared shapes (hidden classes; a shape's single transition is stored inline, lookup tables only for shapes looked up often) and switch to dictionary mode after deletes or many properties; dense / sparse element storage. |
 | Strings | `string`, `atoms` | Immutable UTF-16: up to 11 code units inline in the reference-counted cell, flat strings in one buffer, lazy rope concatenation (flattened on first read; iterative flatten and drop). Interned names are found through a hash map (an in-crate FNV hasher; a `BTreeMap` cost a string comparison per level on every computed key). |
 | Builtins | `builtins` | Object, Function, Array, String, Number, Boolean, Symbol, BigInt (owned arbitrary precision), Error types, Math, JSON, Map / Set / WeakMap / WeakSet, Promise (all combinators), iterators, generators, Reflect, Proxy, Date (injectable clock and time zone offset), RegExp, `eval`, URI functions, `ArrayBuffer` (resizable, `transfer`), `SharedArrayBuffer` (growable, single-threaded), the eleven typed arrays as integer-indexed exotic objects, `DataView`, `Atomics`, `WeakRef` and `FinalizationRegistry` (weakly traced; cleanup callbacks run as jobs after a collection). |
 | RegExp | `regexp`, `builtins::regexp` | `switchy_regex`'s ECMAScript front end (owned, in MoosicBox): flags `dgimsuyv`, named groups (duplicates in different alternatives), lookbehind, back references, Unicode property escapes (general categories, scripts, script extensions, binary properties, properties of strings), `v`-mode set operations and `\q{}` strings, Annex B syntax in non-Unicode mode. Patterns without back references or lookaround run on its automata (lazy DFA, one-pass DFA, bounded backtracker, Pike VM) over the UTF-16 string in linear time, so no such pattern can backtrack catastrophically; the rest run on its matcher that follows the specification's continuation semantics. `regexp::data` hands it this crate's Unicode tables. `exec`, `test`, `@@match`, `@@replace` and `@@split` skip the observable protocol steps (`exec` / `flags` lookups, species, `lastIndex` conversions) on a RegExp whose only own property is `lastIndex` and whose prototype and constructor are untouched, and build match arrays in their final shape. |
@@ -217,21 +217,35 @@ for every closure of the same code. Mermaid's 2.9 MB bundle used to peak at abou
 syntax tree; checking it now peaks at 46 MB of resident memory in all.
 
 Cells live in the cell space (`heap::space`, the only code that touches cell memory, with its
-safety invariants documented there). Each cell is an 8-byte header (a kind word, which later
-becomes the shape, and a flags word with the mark bit, or the next free cell while the cell is
-free) followed by its payload, rounded to 8 bytes: an object cell is 88 bytes (the hidden
-class and the extensible / prototype flags share one word, sparse elements and rare object kinds
-are boxed) and an environment cell 88. Size classes run in steps of 8 bytes to 64 and four
-steps per doubling to 2 KiB; each 256 KiB region holds one class back to back, and larger cells
-get a region of their own. Allocation pops the class's free list (threaded through the free
-cells' headers) or bumps through the class's current region. A `Gc` is the cell's 32-bit
-address, region index in the top 17 bits and granule in the low 15, so 2^17 regions (32 GiB)
-are addressable through one table lookup without reserving address space. A region index keeps
-its size class for the life of the heap, so even a stale handle lands on a cell boundary and
-reads as free rather than into the middle of a cell. The sweep drops and frees unmarked cells,
-rebuilds the free lists and releases regions it leaves empty (keeping one per class). A
-collection runs once as many bytes were allocated as survived the previous one (at least
-1 MiB). Survivors' slot and element vectors are shrunk to fit during the sweep.
+safety invariants documented there). The space reserves one 32 GiB range of address space per
+runtime (a `bmux_vmem` cage; no memory is charged until committed) and commits 256 KiB regions
+of it as the heap grows. A `Gc` is the cell's offset from the cage base in 8-byte units, so a
+dereference is `base + gc * 8`, with no table lookup and no bounds check. Each cell is an 8-byte
+header (a kind word, which later becomes the shape, and a flags word with the mark bit, or the
+next free cell while the cell is free) followed by its payload, rounded to 8 bytes: an object
+cell is 88 bytes (the hidden class and the extensible / prototype flags share one word, sparse
+elements and rare object kinds are boxed) and an environment cell 88. Size classes run in steps
+of 8 bytes to 64 and four steps per doubling to 2 KiB; each region holds one class back to back,
+and larger cells get a span of whole regions. Allocation pops the class's free list (threaded
+through free cells' headers) or bumps through the class's current region; a new region comes
+from the class's pool of empty committed regions, then from its decommitted regions, then from
+the never-used frontier. A region keeps its size class for the life of the heap (and a large
+span's first region stays a span start), so even a stale handle lands on a cell boundary and
+reads as free rather than into the middle of a cell.
+
+The sweep drops and frees unmarked cells and rebuilds the free lists; regions it leaves empty
+join their class's pool, and only the pooled memory beyond a retention budget (a quarter of the
+live size, at least 4 MiB) is decommitted, lazily (`MADV_FREE`: pages reused soon come back
+without faults; the kernel reclaims the rest under pressure). Dropping a runtime unmaps its
+whole cage. Debug builds and GC-stress runs (`RuntimeOptions::protect_uncommitted_heap`, which
+the test262 runner sets under `BMUX_JS_GC_STRESS`) keep uncommitted memory inaccessible and
+return every empty region at each collection, so a stale handle into a freed region faults.
+When the system refuses 32 GiB of address space (32-bit targets, address-space limits) the cage
+shrinks by fourths to as little as 64 MiB; without virtual memory (WebAssembly) it is 256 MiB
+allocated up front. A heap that comes within an eighth of its cage collects and, if still that
+full, stops the script with the heap-limit termination. A collection runs once as many bytes
+were allocated as survived the previous one (at least 1 MiB). Survivors' slot and element
+vectors are shrunk to fit during the sweep.
 
 ## Code cache
 
@@ -376,16 +390,20 @@ Each step's J0 numbers (one cold run; the page row is react-todomvc, pauses are 
 | --- | ---: | ---: | ---: | --- | --- |
 | baseline | 834.4 | 642 301 | 14 744 | 2 083 / 96 608 (2.7x / 2.4x) | 1.6–2.7 / 8.8–10.8 |
 | 1. variable-size cells | 842.5 | 642 769 | 14 256 | 2 450 / 100 216 (2.8x / 2.5x) | 2.8–3.5 / 10.5–11.7 |
+| 1b. cage (master moved: react 869.7 M before this step) | 856.4 | 642 369 | 14 908 | 2 238 / 97 144 (2.5x / 2.5x) | 2.9 / 13.4 |
 
 Step 1 replaces the arena of 88-byte enum cells with the cell space described under "Memory:
 lazy compilation and layout". It is the foundation, not a win by itself: objects and
 environments are still fixed-size Rust structs that own their property, element and slot
-vectors, so allocator calls do not move; instructions rise about 1% (a region-table lookup and a
-kind check per cell access; master moved by a similar amount in the same interval, so the two
-are not separated here), and pause times are within this loaded machine's noise. The plan's
-"reserved heap range" became a region table: reserving 32 GiB of address space needs `mmap`,
-which the engine cannot call without a third-party dependency, and the table costs one cached
-load per access.
+vectors, so allocator calls do not move. Its first form addressed cells through a region table
+(about 1% more instructions); step 1b moved the space onto a `bmux_vmem` cage, where a handle is
+an offset from one cached base, which removed that load and bounds check from every cell access:
+against master at the same revision, instructions dropped 5–10% on the JavaScript workloads
+(richards -7.5%, crypto -9.3%, arrays -7.8%, closures -9.1%, splay -5.3%) and 1–6% on the pages
+(react -1.5%, virtual-list -5.8%, chart.js -3.9%, mermaid -0.7%). The "retained" column of
+`--metrics` (private memory still held after the runtime is dropped) shows what is left for
+steps 3–5: the cage is unmapped on drop, but property, element and slot vectors freed to the
+system allocator stay in its arenas (splay retains 58 MB of its 98 MB).
 
 ## Switch gate status
 

@@ -37,6 +37,9 @@ pub struct RuntimeOptions {
     pub clock: Option<Box<dyn Fn() -> f64>>,
     /// The local time zone offset in minutes (`Date` local time); UTC by default.
     pub tz_offset_minutes: i32,
+    /// Make the heap's uncommitted address space inaccessible, so a stale cell handle faults
+    /// instead of reading freed memory (debug builds by default; GC-stress runs turn it on).
+    pub protect_uncommitted_heap: bool,
 }
 
 impl Default for RuntimeOptions {
@@ -47,6 +50,7 @@ impl Default for RuntimeOptions {
             max_call_depth: 4000,
             clock: None,
             tz_offset_minutes: 0,
+            protect_uncommitted_heap: cfg!(debug_assertions),
         }
     }
 }
@@ -338,7 +342,10 @@ impl Runtime {
     pub fn new(options: RuntimeOptions) -> Self {
         let clock = options.clock.unwrap_or_else(|| Box::new(|| 0.0));
         let mut rt = Self {
-            heap: Heap::new(),
+            heap: Heap::new(crate::heap::SpaceOptions {
+                protect_uncommitted: options.protect_uncommitted_heap,
+                ..crate::heap::SpaceOptions::default()
+            }),
             atoms: Atoms::new(),
             shapes: Shapes::new(),
             intrinsics: Intrinsics::default(),
@@ -628,12 +635,19 @@ impl Runtime {
     #[inline]
     pub(crate) fn gc_due(&self) -> bool {
         self.heap.allocated_since_gc > self.heap.gc_threshold
+            || self.heap.near_capacity()
             || self.max_heap.is_some_and(|max| self.heap.bytes > max)
     }
 
     pub(crate) fn maybe_gc(&mut self) -> JsResult<()> {
         if self.heap.allocated_since_gc > self.heap.gc_threshold {
             self.gc();
+        }
+        if self.heap.near_capacity() {
+            self.gc();
+            if self.heap.near_capacity() {
+                return Err(Throw::Terminate(Termination::HeapLimit));
+            }
         }
         if let Some(max) = self.max_heap
             && self.heap.bytes > max

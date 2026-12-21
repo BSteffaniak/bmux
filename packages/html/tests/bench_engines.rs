@@ -233,7 +233,13 @@ mod gates {
         let peak = metrics::status_kib("VmHWM").saturating_sub(before);
         println!(
             "{}",
-            metrics::metrics_line(name, sample, peak, private, metrics::take_pauses())
+            metrics::metrics_line(
+                name,
+                sample,
+                peak,
+                (private, private),
+                metrics::take_pauses()
+            )
         );
     }
 

@@ -1,50 +1,65 @@
-//! Cell space: variable-size cells in segregated size classes over 256 KiB regions.
+//! Cell space: variable-size cells in segregated size classes over 256 KiB regions of one
+//! virtual-memory cage.
+//!
+//! The space reserves one contiguous range of address space (a [`Reservation`], 32 GiB on
+//! 64-bit systems) and commits 256 KiB regions of it as the heap grows. A [`Gc`] is the cell's
+//! offset from the cage base in 8-byte units, so a dereference is `base + gc * 8`: no table
+//! lookup, no bounds check.
 //!
 //! Every cell starts with an 8-byte [`Header`] (a 4-byte kind word, later the shape, and a
 //! 4-byte flags word holding the mark bit, or the next free cell while the cell is free),
-//! followed by its payload. A region holds cells of one size class, laid out back to back from
-//! byte 8; a cell larger than the largest class gets a region of its own. Allocation pops the
-//! class's free list (threaded through free cells' headers, so it costs no memory) and
-//! otherwise bumps through the class's current region.
+//! followed by its payload. A region holds cells of one size class back to back from byte 8; a
+//! cell larger than the largest class gets a span of whole regions of its own. Allocation pops
+//! the class's free list (threaded through free cells' headers) and otherwise bumps through the
+//! class's current region; new regions come from a pool of empty committed regions of the
+//! class, then from decommitted regions of the class, then from the never-used frontier.
 //!
-//! A [`Gc`] is a 32-bit cell address: the region index in the top 17 bits and the cell's
-//! 8-byte granule within the region in the low 15 (granule 0 is never a cell, so no handle is
-//! zero). That addresses 2^17 regions of 256 KiB, 32 GiB in all, through one table lookup, and
-//! needs no address-space reservation from the operating system.
+//! After a sweep, regions left empty join their class's committed pool; the space decommits
+//! only the pooled memory beyond a retention budget (`Decommit::Lazy`, so memory reused soon
+//! comes back without page faults).
 //!
 //! # Safety invariants
 //!
 //! This module is the only place that touches cell memory. It upholds:
 //!
-//! 1. A region's memory is one live allocation from the global allocator of `region.bytes`
-//!    bytes, aligned to 8, while `region.base` is `Some`.
-//! 2. Every cell boundary of a region (byte `8 + i * cell_bytes` for `i` below the bump count)
-//!    holds an initialized [`Header`]; its kind says whether an initialized payload of that
-//!    type follows ([`KIND_OBJECT`], [`KIND_ENV`]) or the cell is free ([`KIND_FREE`]).
-//! 3. A region index keeps its size class for the life of the space (an emptied region is
-//!    released and later refilled only by the same class, and single-cell regions only ever hold
-//!    one cell at byte 8). So any handle this space ever returned, even one an engine bug kept
-//!    past its cell's death, still points at a cell boundary or past the region's bump count or
-//!    into a released region, all of which [`Space::header`] detects: a stale handle can read a
-//!    free or reused cell, never the middle of one.
+//! 1. Every cell this space ever handed out starts at a *cell boundary*: byte
+//!    `8 + i * cell_bytes` of a region of that size class, or byte 8 of a large span's first
+//!    region. A region keeps its size class for the life of the space and a large span's first
+//!    region stays a span start (a freed span is reused only by a cell that fits it), so every
+//!    handle ever returned keeps naming a cell boundary, even one an engine bug kept past its
+//!    cell's death.
+//! 2. A cell boundary of a committed region below its bump offset holds an initialized
+//!    [`Header`]; its kind says whether an initialized payload of that type follows
+//!    ([`KIND_OBJECT`], [`KIND_ENV`]) or the cell is free ([`KIND_FREE`]). A region is
+//!    decommitted only when every cell in it is free, and `Decommit::Lazy` memory reads either
+//!    its old contents (free headers) or zeros (a free header too), so a boundary in a
+//!    decommitted region never reads as live.
+//! 3. Unless the cage protects uncommitted memory, the whole cage is mapped readable and
+//!    writable, so reading any boundary is defined; with protection, touching an uncommitted
+//!    region faults (a crash, never undefined behavior), which is the point of that mode for
+//!    debug and GC-stress runs.
 //! 4. Payload references are created only from `&self` (shared) or `&mut self` (exclusive), so
-//!    Rust's borrow rules on the space carry over to the cells.
+//!    Rust's borrow rules on the space carry over to the cells; the cage memory is never
+//!    accessed through references to the reservation, only through raw pointers from its base.
 
-use std::alloc::Layout;
 use std::ptr::NonNull;
+
+use bmux_vmem::{Backend, Decommit, Native, Reservation, ReservationOptions};
 
 use crate::heap::Env;
 use crate::object::Object;
 use crate::value::Gc;
 
-/// Bytes in an ordinary region.
+/// Bytes in a region (the cage's commit granule).
 pub const REGION_BYTES: usize = 256 << 10;
 const GRANULE: usize = 8;
-const GRANULE_BITS: u32 = 15;
-const GRANULE_MASK: u32 = (1 << GRANULE_BITS) - 1;
-const MAX_REGIONS: usize = 1 << (32 - GRANULE_BITS);
-/// Byte offset of a region's first cell (granule 0 is never a cell).
+/// Byte offset of a region's first cell (offset 0 of the cage is never a cell, so no handle is
+/// zero).
 const FIRST_CELL: usize = GRANULE;
+/// The largest cage: 2^32 granules of 8 bytes, everything a 32-bit handle can address.
+const MAX_CAGE: usize = 32 << 30;
+/// The smallest cage tried before giving up.
+const MIN_CAGE: usize = 64 << 20;
 
 /// The kind word of a free cell.
 pub const KIND_FREE: u32 = 0;
@@ -67,12 +82,11 @@ struct Header {
 const HEADER: usize = std::mem::size_of::<Header>();
 
 /// Cell sizes in bytes (header included), one per size class: steps of 8 to 64, then four
-/// steps per doubling up to 2 KiB. Larger cells get a region of their own.
+/// steps per doubling up to 2 KiB. Larger cells get a span of their own.
 const CLASSES: [u32; 27] = [
     16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768,
     896, 1024, 1280, 1536, 1792, 2048,
 ];
-const LARGE: u8 = u8::MAX;
 const MAX_CLASS_BYTES: usize = 2048;
 
 /// The class index of every granule count up to the largest class.
@@ -94,16 +108,35 @@ const CLASS_OF_GRANULES: [u8; MAX_CLASS_BYTES / GRANULE + 1] = {
     table
 };
 
+/// What a region is used for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Use {
+    /// Cells of one size class.
+    Class(u8),
+    /// The first region of a large cell's span of this many regions.
+    Large(u32),
+    /// A later region of a large span (or not yet assigned).
+    Interior,
+}
+
+/// Where a region is in its life.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum State {
+    /// Committed and holding (or bumping out) cells.
+    Active,
+    /// Committed and empty, in its class's pool (or the large-span pool).
+    Pooled,
+    /// Decommitted and empty, waiting to be recommitted by its class.
+    Decommitted,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Region {
-    /// The memory, while the region is in use.
-    base: Option<NonNull<u8>>,
-    /// Size of the memory in bytes.
-    bytes: usize,
-    /// The size class, or [`LARGE`] for a single-cell region.
-    class: u8,
+    used: Use,
+    state: State,
     /// Bytes per cell.
     cell_bytes: u32,
-    /// Byte offset past the last cell handed out since the region was (re)filled.
+    /// Byte offset (within the region) past the last cell handed out since it was filled.
     bump: u32,
     /// Live cells after the last sweep plus cells allocated since.
     live: u32,
@@ -117,19 +150,48 @@ pub enum CellMut<'a> {
     Env(&'a mut Env),
 }
 
+/// How a space reserves its cage.
+#[derive(Clone, Copy, Debug)]
+pub struct SpaceOptions {
+    /// Make uncommitted memory inaccessible, so a stale handle into a released region faults
+    /// (debug and GC-stress runs).
+    pub protect_uncommitted: bool,
+    /// The cage size to try first (rounded to whole regions, at most 32 GiB); smaller sizes
+    /// are tried when the system refuses it.
+    pub max_bytes: usize,
+}
+
+impl Default for SpaceOptions {
+    fn default() -> Self {
+        Self {
+            protect_uncommitted: cfg!(debug_assertions),
+            max_bytes: if <Native as Backend>::VIRTUAL && cfg!(target_pointer_width = "64") {
+                MAX_CAGE
+            } else {
+                // Without virtual memory the whole cage is allocated up front.
+                256 << 20
+            },
+        }
+    }
+}
+
 /// The cell space.
 pub struct Space {
+    cage: Reservation,
+    /// The cage base, cached (it never moves).
+    base: NonNull<u8>,
     regions: Vec<Region>,
     /// Free-list head per class (a raw handle, 0 for none).
     free: [u32; CLASSES.len()],
     /// The region each class bumps through.
     bump_region: [Option<u32>; CLASSES.len()],
-    /// Released region indexes per class, for reuse by that class only (invariant 3).
-    released: [Vec<u32>; CLASSES.len()],
-    /// Released single-cell region indexes.
-    released_large: Vec<u32>,
+    /// Empty committed regions per class.
+    pooled: [Vec<u32>; CLASSES.len()],
+    /// Decommitted regions per class, recommitted only by that class (invariant 1).
+    decommitted: [Vec<u32>; CLASSES.len()],
+    /// Free large spans (first region index), committed or not.
+    large_free: Vec<u32>,
     live: usize,
-    committed: usize,
 }
 
 /// The cell size for a payload of type `T`.
@@ -141,17 +203,41 @@ const fn cell_bytes_of<T>() -> usize {
     (HEADER + std::mem::size_of::<T>()).div_ceil(GRANULE) * GRANULE
 }
 
+/// Reserves the largest cage the system grants, from `options.max_bytes` down to 64 MiB.
+fn reserve(options: SpaceOptions) -> Reservation {
+    let mut size = options.max_bytes.clamp(MIN_CAGE, MAX_CAGE) / REGION_BYTES * REGION_BYTES;
+    loop {
+        let reservation = ReservationOptions::new(size)
+            .granule(REGION_BYTES)
+            .alignment(REGION_BYTES)
+            .protect_uncommitted(options.protect_uncommitted)
+            .decommit(Decommit::Lazy);
+        match Reservation::with_options(&reservation) {
+            Ok(cage) => return cage,
+            Err(error) if size <= MIN_CAGE => {
+                panic!("cannot reserve the JavaScript heap ({size} bytes): {error}")
+            }
+            // 32-bit systems, address-space limits, eager backends: try smaller.
+            Err(_) => size = (size / 4).max(MIN_CAGE),
+        }
+    }
+}
+
 impl Space {
-    /// An empty space.
-    pub const fn new() -> Self {
+    /// An empty space with its cage reserved (no memory committed yet).
+    pub fn new(options: SpaceOptions) -> Self {
+        let cage = reserve(options);
+        let base = cage.base();
         Self {
+            cage,
+            base,
             regions: Vec::new(),
             free: [0; CLASSES.len()],
             bump_region: [None; CLASSES.len()],
-            released: [const { Vec::new() }; CLASSES.len()],
-            released_large: Vec::new(),
+            pooled: [const { Vec::new() }; CLASSES.len()],
+            decommitted: [const { Vec::new() }; CLASSES.len()],
+            large_free: Vec::new(),
             live: 0,
-            committed: 0,
         }
     }
 
@@ -160,9 +246,14 @@ impl Space {
         self.live
     }
 
-    /// Bytes of region memory held.
+    /// Bytes of cage memory committed.
     pub const fn committed_bytes(&self) -> usize {
-        self.committed
+        self.cage.committed_bytes()
+    }
+
+    /// Bytes of address space the cage spans.
+    pub const fn capacity(&self) -> usize {
+        self.cage.size()
     }
 
     /// Allocates an object cell.
@@ -177,10 +268,11 @@ impl Space {
 
     fn alloc<T>(&mut self, kind: u32, value: T) -> Gc {
         let bytes = const { cell_bytes_of::<T>() };
-        let (g, header) = self.alloc_cell(bytes);
-        // SAFETY: `alloc_cell` returned an exclusive, in-bounds cell of at least `bytes` bytes
-        // at an 8-aligned address (invariants 1 and 2); `T` fits after the header and is at
-        // most 8-aligned (`cell_bytes_of`). Writing the payload, then the header kind, keeps
+        let g = self.alloc_cell(bytes);
+        let header = self.header(g);
+        // SAFETY: `alloc_cell` returned a cell boundary of a committed region with room for
+        // `bytes` bytes, 8-aligned (invariants 1 and 2); `T` fits after the header and is at
+        // most 8-aligned (`cell_bytes_of`). Writing the payload, then the kind, keeps
         // invariant 2.
         unsafe {
             header
@@ -194,8 +286,8 @@ impl Space {
         g
     }
 
-    /// Reserves a cell of `bytes` bytes (its header still says free).
-    fn alloc_cell(&mut self, bytes: usize) -> (Gc, NonNull<Header>) {
+    /// Reserves a cell of `bytes` bytes (its header says free until the caller writes it).
+    fn alloc_cell(&mut self, bytes: usize) -> Gc {
         self.live += 1;
         if bytes > MAX_CLASS_BYTES {
             return self.alloc_large(bytes);
@@ -204,12 +296,11 @@ impl Space {
         let head = self.free[class];
         if head != 0 {
             let g = Gc::from_raw(head);
-            let header = self.header(g).expect("free-list cells are in live regions");
-            // SAFETY: free-list cells are cell boundaries of live regions with initialized
+            // SAFETY: free-list cells are boundaries of committed regions with initialized
             // headers (invariant 2).
-            self.free[class] = unsafe { header.as_ref().flags };
-            self.region_of(g).live += 1;
-            return (g, header);
+            self.free[class] = unsafe { self.header(g).as_ref().flags };
+            self.regions[Self::region_index(g)].live += 1;
+            return g;
         }
         let cell_bytes = CLASSES[class];
         let index = match self.bump_region[class] {
@@ -219,11 +310,8 @@ impl Space {
                 r
             }
             _ => {
-                let r = self.new_region(
-                    u8::try_from(class).unwrap_or(LARGE),
-                    REGION_BYTES,
-                    cell_bytes,
-                );
+                #[allow(clippy::cast_possible_truncation)] // 27 classes.
+                let r = self.class_region(class as u8);
                 self.bump_region[class] = Some(r);
                 r
             }
@@ -232,136 +320,153 @@ impl Space {
         let offset = region.bump as usize;
         region.bump += cell_bytes;
         region.live += 1;
-        let base = region.base.expect("bump regions are live");
-        // SAFETY: `offset + cell_bytes <= region.bytes` (checked above), so the cell lies in
-        // the region's allocation (invariant 1).
-        let header = unsafe { base.add(offset) }.cast::<Header>();
-        // SAFETY: as above; initializing the new cell's header as free keeps invariant 2 until
-        // the caller writes the payload.
+        let g = Self::handle(index, offset);
+        // SAFETY: the cell lies inside a committed region (`offset + cell_bytes` within the
+        // region); marking it free keeps invariant 2 until the caller writes it.
         unsafe {
-            header.as_ptr().write(Header {
+            self.header(g).as_ptr().write(Header {
                 kind: KIND_FREE,
                 flags: 0,
             });
         }
-        (Self::handle(index, offset), header)
+        g
     }
 
-    fn alloc_large(&mut self, bytes: usize) -> (Gc, NonNull<Header>) {
-        let total = FIRST_CELL + bytes;
-        let cell_bytes = u32::try_from(bytes).expect("cell under 4 GiB");
-        let index = if let Some(r) = self.released_large.pop() {
-            self.fill_region(r, total, cell_bytes);
+    /// An empty committed region for `class`: pooled, then decommitted, then new.
+    fn class_region(&mut self, class: u8) -> u32 {
+        let index = if let Some(r) = self.pooled[class as usize].pop() {
+            r
+        } else if let Some(r) = self.decommitted[class as usize].pop() {
+            self.commit(r, 1);
             r
         } else {
-            self.new_region(LARGE, total, cell_bytes)
+            let r = self.frontier(1);
+            self.commit(r, 1);
+            r
         };
-        let region = &mut self.regions[index as usize];
-        region.bump = u32::try_from(total).expect("cell under 4 GiB");
-        region.live = 1;
-        let base = region.base.expect("just filled");
-        // SAFETY: the region holds `total` bytes, so its one cell at `FIRST_CELL` is in bounds.
-        let header = unsafe { base.add(FIRST_CELL) }.cast::<Header>();
-        // SAFETY: as above (invariant 2 until the caller writes the payload).
-        unsafe {
-            header.as_ptr().write(Header {
-                kind: KIND_FREE,
-                flags: 0,
-            });
-        }
-        (Self::handle(index, FIRST_CELL), header)
-    }
-
-    /// A region for `class` (reusing a released index of that class).
-    fn new_region(&mut self, class: u8, bytes: usize, cell_bytes: u32) -> u32 {
-        if class != LARGE
-            && let Some(r) = self.released[class as usize].pop()
-        {
-            self.fill_region(r, bytes, cell_bytes);
-            return r;
-        }
-        let index = self.regions.len();
-        assert!(
-            index < MAX_REGIONS,
-            "JavaScript heap address space exhausted"
-        );
-        self.regions.push(Region {
-            base: None,
-            bytes: 0,
-            class,
-            cell_bytes,
-            bump: 0,
+        self.regions[index as usize] = Region {
+            used: Use::Class(class),
+            state: State::Active,
+            cell_bytes: CLASSES[class as usize],
+            bump: u32::try_from(FIRST_CELL).unwrap_or(8),
             live: 0,
-        });
-        #[allow(clippy::cast_possible_truncation)] // Below MAX_REGIONS.
-        let index = index as u32;
-        self.fill_region(index, bytes, cell_bytes);
+        };
         index
     }
 
-    fn fill_region(&mut self, index: u32, bytes: usize, cell_bytes: u32) {
-        let layout = Layout::from_size_align(bytes, GRANULE).expect("region layout");
-        // SAFETY: `layout` has a non-zero size.
-        let base = NonNull::new(unsafe { std::alloc::alloc(layout) })
-            .unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
-        let region = &mut self.regions[index as usize];
-        debug_assert!(region.base.is_none());
-        region.base = Some(base);
-        region.bytes = bytes;
-        region.cell_bytes = cell_bytes;
-        region.bump = u32::try_from(FIRST_CELL).unwrap_or(8);
-        region.live = 0;
-        self.committed += bytes;
+    fn alloc_large(&mut self, bytes: usize) -> Gc {
+        let span_bytes = (FIRST_CELL + bytes).div_ceil(REGION_BYTES) * REGION_BYTES;
+        let span = u32::try_from(span_bytes / REGION_BYTES).expect("large cell under 1 TiB");
+        let span_of = |region: &Region| match region.used {
+            Use::Large(n) => n,
+            _ => 0,
+        };
+        // The smallest free span that fits (its first region stays a span start, invariant 1).
+        let reuse = self
+            .large_free
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| span_of(&self.regions[**r as usize]) >= span)
+            .min_by_key(|(_, r)| span_of(&self.regions[**r as usize]))
+            .map(|(i, _)| i);
+        let (index, total) = if let Some(i) = reuse {
+            let r = self.large_free.swap_remove(i);
+            (r, span_of(&self.regions[r as usize]))
+        } else {
+            (self.frontier(span), span)
+        };
+        self.commit(index, span);
+        let cell_bytes = u32::try_from(bytes).expect("large cell under 4 GiB");
+        self.regions[index as usize] = Region {
+            used: Use::Large(total),
+            state: State::Active,
+            cell_bytes,
+            bump: u32::try_from(FIRST_CELL + bytes).expect("large cell under 4 GiB"),
+            live: 1,
+        };
+        for interior in index + 1..index + total {
+            self.regions[interior as usize].used = Use::Interior;
+        }
+        let g = Self::handle(index, FIRST_CELL);
+        // SAFETY: the span's first `span` regions are committed and hold the cell.
+        unsafe {
+            self.header(g).as_ptr().write(Header {
+                kind: KIND_FREE,
+                flags: 0,
+            });
+        }
+        g
     }
 
-    fn release_region(&mut self, index: u32) {
-        let region = &mut self.regions[index as usize];
-        if let Some(base) = region.base.take() {
-            let layout = Layout::from_size_align(region.bytes, GRANULE).expect("region layout");
-            // SAFETY: `base` came from `alloc` with this layout (invariant 1) and is no longer
-            // reachable from the region.
-            unsafe { std::alloc::dealloc(base.as_ptr(), layout) };
-            self.committed -= region.bytes;
+    /// Takes `count` never-used regions from the frontier.
+    fn frontier(&mut self, count: u32) -> u32 {
+        let index = self.regions.len();
+        assert!(
+            (index + count as usize) * REGION_BYTES <= self.cage.size(),
+            "JavaScript heap address space exhausted"
+        );
+        self.regions.extend(std::iter::repeat_n(
+            Region {
+                used: Use::Interior,
+                state: State::Decommitted,
+                cell_bytes: 0,
+                bump: 0,
+                live: 0,
+            },
+            count as usize,
+        ));
+        u32::try_from(index).expect("region index fits 32 bits")
+    }
+
+    fn commit(&mut self, index: u32, count: u32) {
+        let offset = index as usize * REGION_BYTES;
+        let len = count as usize * REGION_BYTES;
+        if self.cage.commit(offset, len).is_err() {
+            // The system's commit limit: what a failed `malloc` means for Rust allocations.
+            std::alloc::handle_alloc_error(
+                std::alloc::Layout::from_size_align(len, GRANULE)
+                    .unwrap_or_else(|_| std::alloc::Layout::new::<u64>()),
+            );
         }
-        region.bump = 0;
-        region.live = 0;
-        if region.class == LARGE {
-            self.released_large.push(index);
-        } else {
-            self.released[region.class as usize].push(index);
+        for r in index..index + count {
+            self.regions[r as usize].state = State::Active;
+        }
+    }
+
+    fn decommit(&mut self, index: u32, count: u32) {
+        // Only empty regions are decommitted (invariant 2); a failure leaves them committed,
+        // which is harmless.
+        let _ = self
+            .cage
+            .decommit(index as usize * REGION_BYTES, count as usize * REGION_BYTES);
+        for r in index..index + count {
+            self.regions[r as usize].state = State::Decommitted;
         }
     }
 
     const fn handle(region: u32, offset: usize) -> Gc {
-        #[allow(clippy::cast_possible_truncation)] // Offsets are below 2^18 in class regions.
-        let granule = (offset / GRANULE) as u32;
-        Gc::from_raw(region << GRANULE_BITS | granule)
+        let byte = region as usize * REGION_BYTES + offset;
+        #[allow(clippy::cast_possible_truncation)] // The cage is at most 2^35 bytes.
+        Gc::from_raw((byte / GRANULE) as u32)
     }
 
-    fn region_of(&mut self, g: Gc) -> &mut Region {
-        &mut self.regions[(g.raw() >> GRANULE_BITS) as usize]
+    const fn region_index(g: Gc) -> usize {
+        g.raw() as usize * GRANULE / REGION_BYTES
     }
 
-    /// The header of the cell `g` names, if `g` names a cell boundary of a live region
-    /// (invariant 3 makes every in-bounds handle a boundary).
+    /// The header at the cell boundary `g` names (invariant 1).
     #[inline]
-    fn header(&self, g: Gc) -> Option<NonNull<Header>> {
-        let raw = g.raw();
-        let region = self.regions.get((raw >> GRANULE_BITS) as usize)?;
-        let base = region.base?;
-        let offset = (raw & GRANULE_MASK) as usize * GRANULE;
-        if offset < FIRST_CELL || offset + region.cell_bytes as usize > region.bump as usize {
-            return None;
-        }
-        // SAFETY: `offset + cell_bytes <= bump <= bytes`, inside the allocation (invariant 1).
-        Some(unsafe { base.add(offset) }.cast())
+    const fn header(&self, g: Gc) -> NonNull<Header> {
+        // SAFETY: every handle this space hands out lies inside the cage, so the offset stays
+        // within the reservation.
+        unsafe { self.base.add(g.raw() as usize * GRANULE) }.cast()
     }
 
     #[inline]
-    fn payload<T>(&self, g: Gc, kind: u32) -> Option<NonNull<T>> {
-        let header = self.header(g)?;
-        // SAFETY: `header` is a cell boundary of a live region, whose header is initialized
-        // (invariants 2 and 3).
+    const fn payload<T>(&self, g: Gc, kind: u32) -> Option<NonNull<T>> {
+        let header = self.header(g);
+        // SAFETY: a cell boundary (invariant 1) whose header is initialized or reads as free
+        // (invariant 2), readable (invariant 3).
         if unsafe { header.as_ref().kind } != kind {
             return None;
         }
@@ -407,88 +512,65 @@ impl Space {
 
     /// Whether `g` names a live cell that is marked.
     #[inline]
-    pub fn is_marked(&self, g: Gc) -> bool {
-        // SAFETY: an initialized header (invariants 2 and 3).
-        self.header(g).is_some_and(|h| unsafe {
-            h.as_ref().kind != KIND_FREE && h.as_ref().flags & MARK != 0
-        })
+    pub const fn is_marked(&self, g: Gc) -> bool {
+        // SAFETY: a readable, initialized header (invariants 1–3).
+        let h = unsafe { self.header(g).as_ref() };
+        h.kind != KIND_FREE && h.flags & MARK != 0
     }
 
     /// Marks the live cell `g` names; returns whether it was not marked before.
     #[inline]
     #[allow(clippy::needless_pass_by_ref_mut)] // Writes cell memory: needs the exclusive borrow.
-    pub fn mark(&mut self, g: Gc) -> bool {
-        let Some(mut header) = self.header(g) else {
-            return false;
-        };
-        // SAFETY: an initialized header (invariants 2 and 3); `&mut self` is exclusive.
-        let header = unsafe { header.as_mut() };
-        if header.kind == KIND_FREE || header.flags & MARK != 0 {
+    pub const fn mark(&mut self, g: Gc) -> bool {
+        // SAFETY: a readable, initialized header (invariants 1–3); `&mut self` is exclusive.
+        let h = unsafe { self.header(g).as_mut() };
+        if h.kind == KIND_FREE || h.flags & MARK != 0 {
             return false;
         }
-        header.flags |= MARK;
+        h.flags |= MARK;
         true
     }
 
-    /// Every live cell's handle and kind, region by region.
-    fn live_handles(&self) -> impl Iterator<Item = (Gc, NonNull<Header>)> + '_ {
-        self.regions.iter().enumerate().flat_map(|(index, region)| {
-            let cells = match region.base {
-                Some(_) if region.bump as usize > FIRST_CELL => {
-                    (region.bump as usize - FIRST_CELL) / region.cell_bytes as usize
-                }
-                _ => 0,
-            };
-            #[allow(clippy::cast_possible_truncation)] // Below MAX_REGIONS.
-            let index = index as u32;
-            (0..cells).filter_map(move |i| {
-                let offset = FIRST_CELL + i * region.cell_bytes as usize;
-                let base = region.base?;
-                // SAFETY: a cell boundary below the bump offset (invariants 1 and 2).
-                let header = unsafe { base.add(offset) }.cast::<Header>();
-                // SAFETY: as above.
-                (unsafe { header.as_ref().kind } != KIND_FREE)
-                    .then(|| (Self::handle(index, offset), header))
-            })
-        })
+    /// The cell boundaries below an active region's bump offset.
+    fn boundaries(&self, index: usize) -> impl Iterator<Item = Gc> + use<> {
+        let region = self.regions[index];
+        let cells = if region.state == State::Active && region.used != Use::Interior {
+            (region.bump as usize).saturating_sub(FIRST_CELL) / (region.cell_bytes.max(1) as usize)
+        } else {
+            0
+        };
+        #[allow(clippy::cast_possible_truncation)] // Region indexes fit 32 bits.
+        let index = index as u32;
+        let step = region.cell_bytes as usize;
+        (0..cells).map(move |i| Self::handle(index, FIRST_CELL + i * step))
     }
 
     /// Every live object with its handle.
     pub fn objects(&self) -> impl Iterator<Item = (Gc, &Object)> + '_ {
-        self.live_handles().filter_map(|(g, header)| {
-            // SAFETY: live headers are initialized; an object cell's payload is an `Object`
-            // borrowed for as long as `self` (invariants 2 and 4).
-            unsafe {
-                (header.as_ref().kind == KIND_OBJECT)
-                    .then(|| header.cast::<u8>().add(HEADER).cast::<Object>().as_ref())
-                    .map(|o| (g, o))
-            }
-        })
+        (0..self.regions.len())
+            .flat_map(|index| self.boundaries(index))
+            .filter_map(|g| self.object(g).map(|o| (g, o)))
     }
 
     /// Sweeps: unmarked cells are dropped and freed, marked cells are unmarked and passed to
-    /// `survivor`, whose results are summed. Regions left empty are released (one per class is
-    /// kept for allocation). Returns (freed cells, survivor sum).
+    /// `survivor`, whose results are summed. Regions left empty go to their pool. Returns
+    /// (freed cells, survivor sum).
     pub fn sweep(&mut self, mut survivor: impl FnMut(CellMut<'_>) -> usize) -> (usize, usize) {
         self.free = [0; CLASSES.len()];
         let mut freed = 0;
         let mut kept = 0;
         for index in 0..self.regions.len() {
-            let region = &self.regions[index];
-            let Some(base) = region.base else { continue };
-            let cell_bytes = region.cell_bytes as usize;
-            let cells = (region.bump as usize).saturating_sub(FIRST_CELL) / cell_bytes;
-            let class = region.class;
+            let region = self.regions[index];
+            if region.state != State::Active || region.used == Use::Interior {
+                continue;
+            }
             let mut live = 0_u32;
             // The region's free cells, threaded as a chain to splice into the class list.
-            let (mut head, mut tail) = (0_u32, None::<NonNull<Header>>);
-            #[allow(clippy::cast_possible_truncation)] // Below MAX_REGIONS.
-            let region_index = index as u32;
-            for i in 0..cells {
-                let offset = FIRST_CELL + i * cell_bytes;
-                // SAFETY: a cell boundary below the bump offset (invariants 1 and 2).
-                let mut header = unsafe { base.add(offset) }.cast::<Header>();
-                // SAFETY: as above; no reference into the space is alive (`&mut self`).
+            let (mut head, mut tail) = (0_u32, None::<Gc>);
+            for g in self.boundaries(index) {
+                let mut header = self.header(g);
+                // SAFETY: a boundary below the bump offset of a committed region (invariant 2);
+                // no reference into the space is alive (`&mut self`).
                 let h = unsafe { header.as_mut() };
                 if h.kind != KIND_FREE && h.flags & MARK != 0 {
                     h.flags &= !MARK;
@@ -508,79 +590,127 @@ impl Space {
                     freed += 1;
                     // SAFETY: the cell held an initialized payload of `kind`, now marked free
                     // in its header, so it is dropped exactly once.
-                    unsafe {
-                        let payload = header.cast::<u8>().add(HEADER);
-                        match kind {
-                            KIND_OBJECT => payload.cast::<Object>().drop_in_place(),
-                            _ => payload.cast::<Env>().drop_in_place(),
-                        }
-                    }
+                    unsafe { drop_payload(kind, header.cast::<u8>().add(HEADER)) };
                 }
-                // Thread the free cell onto the region's chain.
                 // SAFETY: as above.
                 unsafe { header.as_mut().flags = head };
-                head = Self::handle(region_index, offset).raw();
+                head = g.raw();
                 if tail.is_none() {
-                    tail = Some(header);
+                    tail = Some(g);
                 }
             }
             self.regions[index].live = live;
-            if live == 0 {
-                if class != LARGE
-                    && self.bump_region[class as usize].is_none_or(|r| r == region_index)
-                {
-                    // Keep one empty region per class to allocate from.
-                    self.regions[index].bump = u32::try_from(FIRST_CELL).unwrap_or(8);
-                    self.bump_region[class as usize] = Some(region_index);
-                } else {
-                    if self.bump_region.get(class as usize) == Some(&Some(region_index)) {
-                        self.bump_region[class as usize] = None;
+            #[allow(clippy::cast_possible_truncation)] // Region indexes fit 32 bits.
+            let region_index = index as u32;
+            match region.used {
+                Use::Large(_) => {
+                    if live == 0 {
+                        self.regions[index].state = State::Pooled;
+                        self.large_free.push(region_index);
                     }
-                    self.release_region(region_index);
                 }
-                continue;
-            }
-            if let Some(mut tail) = tail {
-                // SAFETY: `tail` is a free cell boundary of this live region.
-                unsafe { tail.as_mut().flags = self.free[class as usize] };
-                self.free[class as usize] = head;
+                Use::Class(class) => {
+                    let class = class as usize;
+                    if live == 0 && self.bump_region[class] != Some(region_index) {
+                        self.regions[index].state = State::Pooled;
+                        self.regions[index].bump = u32::try_from(FIRST_CELL).unwrap_or(8);
+                        self.pooled[class].push(region_index);
+                    } else if let Some(tail) = tail {
+                        // SAFETY: `tail` is a free boundary of this committed region.
+                        unsafe { self.header(tail).as_mut().flags = self.free[class] };
+                        self.free[class] = head;
+                    }
+                }
+                Use::Interior => {}
             }
         }
         self.live = self.regions.iter().map(|r| r.live as usize).sum();
         (freed, kept)
     }
+
+    /// Decommits pooled (empty) memory beyond `retain` bytes, highest addresses first.
+    pub fn trim(&mut self, retain: usize) {
+        let mut pooled: Vec<(u32, u32)> = self
+            .pooled
+            .iter()
+            .flatten()
+            .map(|r| (*r, 1))
+            .chain(self.large_free.iter().filter_map(|r| {
+                let region = &self.regions[*r as usize];
+                match (region.used, region.state) {
+                    (Use::Large(n), State::Pooled) => Some((*r, n)),
+                    _ => None,
+                }
+            }))
+            .collect();
+        let mut held: usize = pooled.iter().map(|(_, n)| *n as usize * REGION_BYTES).sum();
+        if held <= retain {
+            return;
+        }
+        pooled.sort_unstable();
+        while held > retain {
+            let Some((index, count)) = pooled.pop() else {
+                break;
+            };
+            self.decommit(index, count);
+            held -= count as usize * REGION_BYTES;
+            if let Use::Class(class) = self.regions[index as usize].used {
+                let class = class as usize;
+                self.pooled[class].retain(|r| *r != index);
+                self.decommitted[class].push(index);
+            }
+        }
+    }
+}
+
+/// Drops the payload of a cell of `kind`.
+///
+/// # Safety
+///
+/// `payload` must point at an initialized payload of `kind` that is never used again.
+unsafe fn drop_payload(kind: u32, payload: NonNull<u8>) {
+    // SAFETY: the caller guarantees the payload's type and that it is dropped once.
+    unsafe {
+        match kind {
+            KIND_OBJECT => payload.cast::<Object>().drop_in_place(),
+            _ => payload.cast::<Env>().drop_in_place(),
+        }
+    }
 }
 
 impl Drop for Space {
     fn drop(&mut self) {
-        let mut live = Vec::new();
-        live.extend(self.live_handles().map(|(_, h)| h));
-        for header in live {
-            // SAFETY: each live cell's payload is initialized and dropped exactly once here,
-            // before its region is freed below.
-            unsafe {
-                let kind = header.as_ref().kind;
-                let payload = header.cast::<u8>().add(HEADER);
-                match kind {
-                    KIND_OBJECT => payload.cast::<Object>().drop_in_place(),
-                    _ => payload.cast::<Env>().drop_in_place(),
+        for index in 0..self.regions.len() {
+            for g in self.boundaries(index) {
+                let header = self.header(g);
+                // SAFETY: live payloads are initialized and dropped exactly once here, before
+                // the cage is released with the space.
+                unsafe {
+                    let kind = header.as_ref().kind;
+                    if kind != KIND_FREE {
+                        drop_payload(kind, header.cast::<u8>().add(HEADER));
+                    }
                 }
             }
-        }
-        for index in 0..self.regions.len() {
-            #[allow(clippy::cast_possible_truncation)] // Below MAX_REGIONS.
-            self.release_region(index as u32);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    //! Safe-wrapper tests, small enough for Miri (`cargo miri test -p bmux_js heap::space`).
+    //! Safe-wrapper tests, small enough for Miri (`cargo miri test -p bmux_js heap::space`,
+    //! where the cage is the `Heap` backend).
 
-    use super::{CLASS_OF_GRANULES, CLASSES, CellMut, GRANULE, Space};
+    use super::{CLASS_OF_GRANULES, CLASSES, CellMut, GRANULE, REGION_BYTES, Space, SpaceOptions};
     use crate::heap::Env;
     use crate::object::{Object, ObjectKind};
+
+    fn space() -> Space {
+        Space::new(SpaceOptions {
+            protect_uncommitted: true,
+            max_bytes: 64 << 20,
+        })
+    }
 
     fn env(n: usize) -> Env {
         Env {
@@ -609,7 +739,7 @@ mod tests {
 
     #[test]
     fn alloc_read_write_and_kinds() {
-        let mut space = Space::new();
+        let mut space = space();
         let o = space.alloc_object(Object::new(None, ObjectKind::Ordinary));
         let e = space.alloc_env(env(3));
         assert!(space.object(o).is_some());
@@ -629,7 +759,7 @@ mod tests {
 
     #[test]
     fn sweep_frees_unmarked_and_reuses_cells() {
-        let mut space = Space::new();
+        let mut space = space();
         let keep = space.alloc_env(env(1));
         let lose: Vec<_> = (0..10).map(|_| space.alloc_env(env(2))).collect();
         assert!(space.mark(keep));
@@ -655,19 +785,45 @@ mod tests {
     }
 
     #[test]
-    fn empty_regions_are_released() {
-        let mut space = Space::new();
-        let cells: Vec<_> = (0..5000).map(|_| space.alloc_env(env(0))).collect();
+    fn empty_regions_are_pooled_then_trimmed() {
+        let mut space = space();
+        let _cells: Vec<_> = (0..10_000).map(|_| space.alloc_env(env(0))).collect();
+        let regions = space.regions.len();
         let committed = space.committed_bytes();
-        assert!(committed > super::REGION_BYTES, "several regions");
+        assert!(committed > 2 * REGION_BYTES, "several regions");
         let _ = space.sweep(|_| 0);
-        assert!(space.committed_bytes() < committed);
         assert_eq!(space.live_cells(), 0);
-        for g in cells {
-            assert!(space.env(g).is_none(), "released regions read as free");
-        }
-        let g = space.alloc_env(env(1));
-        assert!(space.env(g).is_some());
+        assert_eq!(
+            space.committed_bytes(),
+            committed,
+            "empty regions stay pooled"
+        );
+        space.trim(REGION_BYTES);
+        assert!(
+            space.committed_bytes() <= 2 * REGION_BYTES,
+            "pool trimmed to the budget"
+        );
+        // Regions come back from the pool and from the decommitted list, same class.
+        let again: Vec<_> = (0..10_000).map(|_| space.alloc_env(env(1))).collect();
+        assert!(again.iter().all(|g| space.env(*g).is_some()));
+        assert_eq!(space.regions.len(), regions, "no region past the frontier");
+        assert_eq!(space.committed_bytes(), committed);
+    }
+
+    #[test]
+    fn large_cells_get_spans_that_are_reused() {
+        let mut space = space();
+        let bytes = 40 * 1024;
+        let g = space.alloc_cell(bytes);
+        assert!(space.object(g).is_none(), "reserved cells read as free");
+        let _ = space.sweep(|_| 0);
+        let h = space.alloc_cell(bytes - 64);
+        assert_eq!(g, h, "a freed span is reused by a cell that fits");
+        let big = space.alloc_cell(3 * REGION_BYTES);
+        assert_ne!(big, g);
+        let _ = space.sweep(|_| 0);
+        space.trim(0);
+        assert_eq!(space.committed_bytes(), 0, "everything returned");
     }
 
     #[test]
@@ -680,7 +836,7 @@ mod tests {
 
     #[test]
     fn objects_iterates_live_objects() {
-        let mut space = Space::new();
+        let mut space = space();
         let a = space.alloc_object(Object::new(None, ObjectKind::Ordinary));
         let _e = space.alloc_env(env(0));
         let b = space.alloc_object(Object::new(None, ObjectKind::Ordinary));

@@ -12,6 +12,7 @@ mod space;
 
 use std::rc::Rc;
 
+pub use space::SpaceOptions;
 use space::{CellMut, Space};
 
 use crate::object::{
@@ -62,7 +63,7 @@ pub struct Heap {
 
 impl Default for Heap {
     fn default() -> Self {
-        Self::new()
+        Self::new(SpaceOptions::default())
     }
 }
 
@@ -100,6 +101,9 @@ pub(crate) fn notify_collection(event: CollectionEvent) {
     }
 }
 
+/// The least empty-region memory kept committed after a collection.
+const RETAIN_MIN: usize = 4 << 20;
+
 const OBJECT_BASE: usize = 160;
 const ENV_BASE: usize = 96;
 
@@ -133,9 +137,9 @@ fn object_size(o: &Object) -> usize {
 impl Heap {
     /// Creates an empty heap.
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new(options: SpaceOptions) -> Self {
         Self {
-            space: Space::new(),
+            space: Space::new(options),
             worklist: Vec::new(),
             finalized: Vec::new(),
             gc_interval: None,
@@ -263,6 +267,13 @@ impl Heap {
         self.space.committed_bytes()
     }
 
+    /// Whether the cell space is close to its address-space limit (a collection is due, and
+    /// a heap that stays this full must stop the script).
+    #[must_use]
+    pub const fn near_capacity(&self) -> bool {
+        self.space.committed_bytes() > self.space.capacity() / 8 * 7
+    }
+
     /// Number of live cells.
     #[must_use]
     pub const fn live_cells(&self) -> usize {
@@ -292,7 +303,7 @@ impl Heap {
         }
     }
 
-    fn is_marked(&self, g: Gc) -> bool {
+    const fn is_marked(&self, g: Gc) -> bool {
         self.space.is_marked(g)
     }
 
@@ -617,6 +628,15 @@ impl Heap {
             }
             CellMut::Env(e) => ENV_BASE + e.slots.len() * 16,
         });
+        // Keep a quarter of the live size (at least 4 MiB) of empty regions committed for
+        // reuse; return the rest. Stress runs return everything, so a stale handle into a freed
+        // region faults in protected mode.
+        let retain = if self.gc_interval.is_some() {
+            0
+        } else {
+            (live_bytes / 4).max(RETAIN_MIN)
+        };
+        self.space.trim(retain);
         self.bytes = live_bytes;
         self.allocated_since_gc = 0;
         self.gc_threshold = self

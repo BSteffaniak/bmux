@@ -95,6 +95,7 @@ impl JsEngine for BmuxJsEngine {
             max_call_depth: (limits.stack_bytes / STACK_BYTES_PER_CALL).clamp(64, 4000),
             clock: Some(Box::new(wall_clock)),
             tz_offset_minutes: 0,
+            ..RuntimeOptions::default()
         }));
         let loader: Rc<RefCell<Option<Rc<dyn ModuleLoader>>>> = Rc::new(RefCell::new(None));
         let modules = Rc::clone(&loader);

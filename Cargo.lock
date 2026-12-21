@@ -5991,6 +5991,7 @@ dependencies = [
 name = "bmux_js"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_vmem",
  "switchy_deflate",
  "switchy_regex",
  "switchy_unicode_normalization",

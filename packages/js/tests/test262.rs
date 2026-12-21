@@ -238,15 +238,18 @@ fn run_engine(src: &str, meta: &Meta, strict: bool, harness: &Harness, path: &st
     let module = meta.flags.contains("module");
     let is_async = meta.flags.contains("async");
     let raw = meta.flags.contains("raw");
+    let stress = std::env::var("BMUX_JS_GC_STRESS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok());
     let mut rt = Runtime::new(RuntimeOptions {
         max_steps: Some(200_000_000),
         max_heap_bytes: Some(512 * 1024 * 1024),
+        // Stress runs return every empty region at each collection and fault on any stale
+        // handle into one.
+        protect_uncommitted_heap: stress.is_some() || cfg!(debug_assertions),
         ..RuntimeOptions::default()
     });
-    if let Some(bytes) = std::env::var("BMUX_JS_GC_STRESS")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-    {
+    if let Some(bytes) = stress {
         rt.set_gc_interval(Some(bytes));
     }
     rt.install_test262_host();

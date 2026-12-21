@@ -13,6 +13,8 @@ repository = { workspace = true }
 version    = { workspace = true }
 
 [dependencies]
+# The heap's address-space cage: one reservation, regions committed and decommitted in it.
+bmux_vmem = { workspace = true }
 # RegExp matching: the ECMAScript front end and automata of the owned regex engine.
 switchy_regex = { workspace = true }
 # Unicode normalization (String.prototype.normalize) and the RegExp

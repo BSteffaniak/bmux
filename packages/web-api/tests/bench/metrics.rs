@@ -156,9 +156,15 @@ pub fn take_pauses() -> Pauses {
 }
 
 /// A child's measured region, as one line of text (`METRICS` followed by the fields).
-pub fn metrics_line(name: &str, sample: Sample, peak_kib: u64, private: u64, gc: Pauses) -> String {
+pub fn metrics_line(
+    name: &str,
+    sample: Sample,
+    peak_kib: u64,
+    (private, retained): (u64, u64),
+    gc: Pauses,
+) -> String {
     format!(
-        "METRICS {name} {} {} {} {peak_kib} {private} {} {:.3} {:.3} {:.3}",
+        "METRICS {name} {} {} {} {peak_kib} {private} {} {:.3} {:.3} {:.3} {retained}",
         sample.instructions,
         sample.allocations,
         sample.allocated_bytes,
@@ -176,6 +182,8 @@ pub struct Metrics {
     pub sample: Sample,
     pub peak_kib: u64,
     pub private_kib: u64,
+    /// Private memory still held once the engine (or document) is gone.
+    pub retained_kib: u64,
     pub collections: usize,
     pub gc_median_ms: f64,
     pub gc_max_ms: f64,
@@ -196,6 +204,7 @@ impl Metrics {
             },
             peak_kib: f.get(5)?.parse().ok()?,
             private_kib: f.get(6)?.parse().ok()?,
+            retained_kib: f.get(11).and_then(|v| v.parse().ok()).unwrap_or(0),
             collections: f.get(7)?.parse().ok()?,
             gc_median_ms: f.get(8)?.parse().ok()?,
             gc_max_ms: f.get(9)?.parse().ok()?,
@@ -207,22 +216,23 @@ impl Metrics {
 /// Prints the metrics table header.
 pub fn print_header(engine: &str) {
     println!(
-        "| workload ({engine}) | instructions (M) | allocator calls | allocated MiB | peak KiB | private KiB | collections | GC median / max ms |"
+        "| workload ({engine}) | instructions (M) | allocator calls | allocated MiB | peak KiB | private KiB | retained KiB | collections | GC median / max ms |"
     );
-    println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+    println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
 }
 
 /// Prints one metrics table row.
 #[allow(clippy::cast_precision_loss)] // Counts far below 2^52.
 pub fn print_row(m: &Metrics) {
     println!(
-        "| {} | {:.1} | {} | {:.1} | {} | {} | {} | {:.2} / {:.2} |",
+        "| {} | {:.1} | {} | {:.1} | {} | {} | {} | {} | {:.2} / {:.2} |",
         m.name,
         m.sample.instructions as f64 / 1e6,
         m.sample.allocations,
         m.sample.allocated_bytes as f64 / f64::from(1 << 20),
         m.peak_kib,
         m.private_kib,
+        m.retained_kib,
         m.collections,
         m.gc_median_ms,
         m.gc_max_ms,
