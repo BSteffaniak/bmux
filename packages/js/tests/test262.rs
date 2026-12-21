@@ -272,14 +272,20 @@ fn run_engine(src: &str, meta: &Meta, strict: bool, harness: &Harness, path: &st
     } else {
         src.to_string()
     };
-    // Specifiers resolve against the test's directory (as the test262 fixtures expect).
+    // Specifiers resolve against the importing module's directory, and modules are named by
+    // their normalized path so a module imported again (also by the test itself) is one
+    // instance.
     let dir = path.rsplit_once('/').map_or("", |(d, _)| d).to_string();
     let files = harness.files.clone();
-    rt.set_module_loader(Box::new(move |specifier: &str, _referrer: &str| {
-        let key = resolve(&dir, specifier);
+    rt.set_module_loader(Box::new(move |specifier: &str, referrer: &str| {
+        let base = referrer
+            .rsplit_once('/')
+            .map_or(dir.as_str(), |(d, _)| d)
+            .trim_start_matches('/');
+        let key = resolve(base, specifier);
         files
             .get(&key)
-            .map(|s| (format!("{dir}/{specifier}"), s.clone()))
+            .map(|s| (key.clone(), s.clone()))
             .ok_or_else(|| format!("cannot load {specifier}"))
     }));
     let result = if module {
