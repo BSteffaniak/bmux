@@ -992,6 +992,106 @@ impl NativePage {
         Some(snapshot)
     }
 
+    /// The document laid out on pages with `@media print` styles (see
+    /// [`LayoutEngine::paginate`]), each page painted to cells; screen styles return for the
+    /// next layout.
+    fn print(&mut self, setup: &crate::seams::PrintSetup) -> Vec<crate::seams::PrintedPage> {
+        let cell = CellSize {
+            width: f32::from(setup.cell.width.max(1)),
+            height: f32::from(setup.cell.height.max(1)),
+        };
+        // Styles for print, with the default page area as the viewport media queries see.
+        let [top, right, bottom, left] = setup.margins;
+        let cells = |px: f32, size: f32| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // Page areas are a few thousand px at most.
+            let n = (px / size).floor().clamp(1.0, f32::from(u16::MAX)) as u16;
+            n
+        };
+        let viewport = Viewport {
+            cols: cells(setup.page.0 - left - right, cell.width),
+            rows: cells(setup.page.1 - top - bottom, cell.height),
+            cell_px: setup.cell,
+            color_scheme: setup.color_scheme,
+        };
+        self.finish_parsing();
+        self.styles.set_media(bmux_css::media::MediaType::Print);
+        self.restyle(viewport);
+        let source = source::Source {
+            dom: &self.native.dom,
+            styles: &self.styles,
+            replaced: &self.replaced,
+            hidden: &self.hidden,
+            geometry: false,
+        };
+        let mut boxes = LayoutTree::new(&source);
+        let shapes = ShapeCache::new();
+        let font = MonospaceFont::cells(cell.width, cell.height);
+        let measurer = Measurer {
+            inner: TextEngineMeasurer::with_cache(&font, &shapes),
+        };
+        let styles = &self.styles;
+        let pages = boxes.paginate_with(&measurer, &mut |request| {
+            let page = styles.page_box(
+                &bmux_css::page::PageContext {
+                    index: request.index,
+                    name: request.name,
+                    left: request.left,
+                    blank: request.blank,
+                },
+                setup.page,
+                setup.margins,
+            );
+            let [top, right, bottom, left] = page.margins;
+            bmux_layout::PageSpec {
+                size: Size::new(page.size.0, page.size.1),
+                margins: bmux_layout::geom::Sides::new(top, right, bottom, left),
+            }
+        });
+        let printed = pages
+            .into_iter()
+            .map(|page| {
+                let size = page.spec.size;
+                let tree = FragmentTree::new(
+                    &page.fragment,
+                    boxes.box_tree(),
+                    Size::new(
+                        AvailableSpace::Definite(size.width),
+                        AvailableSpace::Definite(size.height),
+                    ),
+                    &ScrollState::default(),
+                );
+                let list = bmux_paint::build(
+                    &tree,
+                    &paint::PageSource {
+                        page: &self.native,
+                        styles: &self.styles,
+                        assets: &self.assets,
+                        images: &self.images,
+                    },
+                );
+                let snapshot = bmux_paint::cells::project_all(&list, &tree, cell).snapshot;
+                let m = page.spec.margins;
+                crate::seams::PrintedPage {
+                    index: page.index,
+                    name: page.name.as_deref().map(str::to_string),
+                    left: page.left,
+                    blank: page.blank,
+                    size: (size.width, size.height),
+                    margins: [m.top, m.right, m.bottom, m.left],
+                    snapshot,
+                }
+            })
+            .collect();
+        // Back to screen styles: everything restyles, and the boxes and layout are rebuilt.
+        self.styles.set_media(bmux_css::media::MediaType::Screen);
+        self.restyle(self.viewport);
+        self.built = None;
+        self.laid = None;
+        self.laid_key = None;
+        printed
+    }
+
     /// Lay out (when anything changed) for `viewport`.
     fn relayout(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
         self.viewport = viewport;
@@ -1765,6 +1865,13 @@ impl LayoutEngine for NativePage {
     fn full_snapshot(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
         self.ensure_layout();
         self.whole_snapshot(offsets, false)
+    }
+
+    fn paginate(
+        &mut self,
+        setup: &crate::seams::PrintSetup,
+    ) -> Option<Vec<crate::seams::PrintedPage>> {
+        Some(self.print(setup))
     }
 
     fn full_metadata(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {

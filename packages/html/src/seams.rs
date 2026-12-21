@@ -357,6 +357,14 @@ pub trait LayoutEngine {
         self.full_snapshot(offsets)
     }
 
+    /// The document laid out for print (paged media): with `@media print` styles, on pages
+    /// whose boxes come from `setup` and the document's `@page` rules, each page painted
+    /// to cells. `None` when the backend cannot paginate.
+    fn paginate(&mut self, setup: &PrintSetup) -> Option<Vec<PrintedPage>> {
+        let _ = setup;
+        None
+    }
+
     /// Whether scrolling changed what the latest layout painted without changing geometry:
     /// the next [`Self::layout`] repaints (cheaply) rather than lays out.
     fn needs_paint(&self) -> bool {
@@ -376,6 +384,51 @@ pub trait LayoutEngine {
         let _ = node;
         None
     }
+}
+
+/// How to print a document ([`LayoutEngine::paginate`], `Document::paginate`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PrintSetup {
+    /// The page size (CSS px) for `@page` rules that leave it `auto`.
+    pub page: (f32, f32),
+    /// The page margins (CSS px: top, right, bottom, left) for rules that leave them `auto`.
+    pub margins: [f32; 4],
+    /// The cell size pages are painted on.
+    pub cell: crate::models::CellPixels,
+    /// The host's color scheme.
+    pub color_scheme: crate::models::ColorScheme,
+}
+
+impl PrintSetup {
+    /// A4 pages with 0.75in (72px) margins, on cells of `cell` size.
+    #[must_use]
+    pub const fn a4(cell: crate::models::CellPixels) -> Self {
+        Self {
+            page: (793.7, 1122.5),
+            margins: [72.0; 4],
+            cell,
+            color_scheme: crate::models::ColorScheme::Light,
+        }
+    }
+}
+
+/// One printed page ([`LayoutEngine::paginate`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrintedPage {
+    /// Its index (0 is the first page).
+    pub index: usize,
+    /// The named page (`page`) of its content.
+    pub name: Option<String>,
+    /// Whether it is a left page.
+    pub left: bool,
+    /// Whether it is blank (a forced `left` / `right` break inserted it).
+    pub blank: bool,
+    /// Its page box size in CSS px.
+    pub size: (f32, f32),
+    /// Its margins in CSS px (top, right, bottom, left).
+    pub margins: [f32; 4],
+    /// The page painted to cells: the page box at the origin, the content in its area.
+    pub snapshot: LayoutSnapshot,
 }
 
 /// Where a [`LayoutEngine::full_snapshot`] puts the scroll containers.

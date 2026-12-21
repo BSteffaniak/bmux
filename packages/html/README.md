@@ -231,6 +231,16 @@ The host scrolls the document; the document scrolls its scroll containers
   and gives each match the container offsets that reveal it;
   `Document::reveal_match` applies them. `snapshot::find` (and
   `Document::find`) search only what a snapshot shows.
+* **Print.** `Document::paginate(PrintSetup)` lays the document out for paged
+  media: styles are computed for `print` (so `@media print` sheets apply and
+  `screen` ones do not), the content is fragmented onto pages
+  (`bmux_layout::LayoutTree::paginate_with`: forced and avoided breaks,
+  orphans / widows, cloned decorations, repeated table headers) whose boxes come
+  from the document's `@page` rules (size, margins, `:first` / `:left` /
+  `:right`, named pages via `page`), with the setup's page size and margins
+  where they say `auto` (`PrintSetup::a4`), and each page comes back as a
+  `PrintedPage` painted to cells (`LayoutSnapshot`) with its size, margins,
+  name and side. The screen styles and layout come back on the next layout.
 * **Wheel.** `InputEvent::Wheel` fires `wheel` at the element under the
   pointer; unless a listener cancels it, the nearest scroll container around
   that element that can move that way scrolls (per axis, chaining outwards at

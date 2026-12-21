@@ -21,8 +21,8 @@ use crate::models::{
 };
 use crate::script::ScriptHooks;
 use crate::seams::{
-    DomEvent, EventDetail, IslandContent, Rasterizer, ScriptEngine, ScriptRequest, ScrollAlign,
-    ScrollPort, SharedPage, SnapshotOffsets,
+    DomEvent, EventDetail, IslandContent, PrintSetup, PrintedPage, Rasterizer, ScriptEngine,
+    ScriptRequest, ScrollAlign, ScrollPort, SharedPage, SnapshotOffsets,
 };
 use crate::snapshot::{self, DocumentMatch, DocumentTarget, FindMatch, FocusStep, HitTarget};
 
@@ -545,6 +545,20 @@ impl Document {
         offsets: SnapshotOffsets,
     ) -> Result<Option<Arc<LayoutSnapshot>>, HtmlError> {
         self.with_page(move |hosted| whole(hosted, offsets).map(|(snapshot, _)| snapshot))
+    }
+
+    /// The document laid out for print: `@media print` styles apply, the content is
+    /// fragmented onto pages whose boxes come from the document's `@page` rules (size,
+    /// margins, `:first` / `:left` / `:right`, named pages) with `setup`'s page size and
+    /// margins where they say `auto`, and each page is painted to cells. Lay the document
+    /// out first (its scripts run on the first layout); its screen layout is rebuilt on the
+    /// next layout. `None` when the backend cannot paginate.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn paginate(&self, setup: PrintSetup) -> Result<Option<Vec<PrintedPage>>, HtmlError> {
+        self.with_page(move |hosted| hosted.page.borrow_mut().paginate(&setup))
     }
 
     /// Find `query` (ASCII case-insensitive) anywhere in the document's text, including

@@ -206,6 +206,8 @@ pub struct Styles {
     /// `inline_generation`'s policies.
     inline_decisions: BTreeMap<(u64, String), bool>,
     inline_generation: u64,
+    /// The media type styles apply for (`print` while a document is paginated).
+    media: bmux_css::media::MediaType,
 }
 
 /// Whether style attributes apply under the document's CSP (`style-src-attr`): values a
@@ -307,7 +309,7 @@ impl ImportResolver for Imports<'_> {
     }
 }
 
-fn device(viewport: crate::models::Viewport) -> Device {
+fn device(viewport: crate::models::Viewport, media: bmux_css::media::MediaType) -> Device {
     let cell = viewport.cell_px;
     let mut device = Device::with_viewport(
         f64::from(viewport.cols) * f64::from(cell.width),
@@ -318,6 +320,7 @@ fn device(viewport: crate::models::Viewport) -> Device {
         ColorScheme::Dark => CssColorScheme::Dark,
     };
     device.default_font_size = f64::from(cell.width) * 2.0;
+    device.media_type = media;
     device
 }
 
@@ -329,12 +332,34 @@ fn fingerprint(text: &str) -> u64 {
 }
 
 impl Styles {
+    /// The media type styles apply for (the next [`Styles::update`] restyles everything when
+    /// it changes).
+    pub const fn set_media(&mut self, media: bmux_css::media::MediaType) {
+        self.media = media;
+    }
+
+    /// The `@page` box of `page` from the sheets whose media match (CSS Paged Media 3).
+    pub fn page_box(
+        &self,
+        page: &bmux_css::page::PageContext<'_>,
+        default_size: (f32, f32),
+        default_margins: [f32; 4],
+    ) -> bmux_css::page::PageBox {
+        self.stylist.page_box(page, default_size, default_margins)
+    }
+
     /// Styles for a page, before its first viewport.
     pub fn new() -> Self {
         Self {
-            stylist: Stylist::new(device(crate::models::Viewport::new(80, 24))),
+            stylist: Stylist::new(device(
+                crate::models::Viewport::new(80, 24),
+                bmux_css::media::MediaType::Screen,
+            )),
             map: StyleMap::new(),
-            page_stylist: Stylist::new(device(crate::models::Viewport::new(80, 24))),
+            page_stylist: Stylist::new(device(
+                crate::models::Viewport::new(80, 24),
+                bmux_css::media::MediaType::Screen,
+            )),
             page_map: StyleMap::new(),
             page_sheets_stale: true,
             cell: None,
@@ -353,6 +378,7 @@ impl Styles {
             style_gate: StyleAttributeGate::default(),
             inline_decisions: BTreeMap::new(),
             inline_generation: 0,
+            media: bmux_css::media::MediaType::Screen,
         }
     }
 
@@ -405,9 +431,10 @@ impl Styles {
         let mut sheets_changed = false;
         // A new viewport size or colour scheme only matters to sheets that query it (and to
         // `media` attributes while the sheets are first collected).
-        let device = device(viewport);
+        let device = device(viewport, self.media);
         let current = self.stylist.device();
-        let size_only = (current.prefers_color_scheme == device.prefers_color_scheme)
+        let size_only = current.media_type == device.media_type
+            && (current.prefers_color_scheme == device.prefers_color_scheme)
             && (current.default_font_size - device.default_font_size).abs() < f64::EPSILON;
         if (!size_only || self.viewport_dependent || self.version.is_none())
             && self.stylist.set_device(device.clone())
