@@ -1,13 +1,19 @@
 //! PNG decoding and encoding.
 
+#[cfg(test)]
+mod bench;
 mod decode;
 mod encode;
+#[cfg(test)]
+mod encode_tests;
 mod filter;
+mod reduce;
 #[cfg(test)]
 mod tests;
 
 pub use decode::{Decoder, Error, Header, Layout, Options};
-pub use encode::{Compression, EncodeError, RowEncoder, encode};
+pub use encode::{Compression, EncodeError, ImageSpec, RowEncoder, encode, encode_image};
+pub use reduce::encode_rgba8_reduced;
 
 use crate::Raster;
 
@@ -35,7 +41,7 @@ impl ColorType {
         })
     }
 
-    const fn code(self) -> u8 {
+    pub(crate) const fn code(self) -> u8 {
         match self {
             Self::Gray => 0,
             Self::Rgb => 2,
@@ -68,7 +74,7 @@ impl ColorType {
         })
     }
 
-    const fn allows_depth(self, depth: u8) -> bool {
+    pub(crate) const fn allows_depth(self, depth: u8) -> bool {
         match self {
             Self::Gray => matches!(depth, 1 | 2 | 4 | 8 | 16),
             Self::Indexed => matches!(depth, 1 | 2 | 4 | 8),
@@ -93,31 +99,9 @@ pub fn encode_png(width: u32, height: u32, channels: u8, bytes: &[u8]) -> Result
     encode_fast(width, height, layout, bytes)
 }
 
-/// Encode with the png crate's fast mode (fdeflate): the owned encoder ([`encode`]) is not
-/// yet as fast, so callers keep this one until it is.
+/// Encode with run-length compression, the fast setting every caller here wants.
 fn encode_fast(width: u32, height: u32, layout: Layout, samples: &[u8]) -> Result<Vec<u8>, String> {
-    let color = match layout.color {
-        ColorType::Gray | ColorType::Indexed => ::png::ColorType::Grayscale,
-        ColorType::GrayAlpha => ::png::ColorType::GrayscaleAlpha,
-        ColorType::Rgb => ::png::ColorType::Rgb,
-        ColorType::Rgba => ::png::ColorType::Rgba,
-    };
-    let mut output = Vec::new();
-    let mut encoder = ::png::Encoder::new(&mut output, width, height);
-    encoder.set_color(color);
-    encoder.set_depth(if layout.sixteen_bit {
-        ::png::BitDepth::Sixteen
-    } else {
-        ::png::BitDepth::Eight
-    });
-    encoder.set_compression(::png::Compression::Fast);
-    encoder.set_filter(::png::Filter::Adaptive);
-    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    writer
-        .write_image_data(samples)
-        .map_err(|e| e.to_string())?;
-    writer.finish().map_err(|e| e.to_string())?;
-    Ok(output)
+    encode(width, height, layout, samples, Compression::Fast).map_err(|e| e.to_string())
 }
 
 fn byte_len(width: u32, height: u32, channels: u8) -> Result<usize, String> {

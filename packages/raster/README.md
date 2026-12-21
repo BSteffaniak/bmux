@@ -20,6 +20,51 @@ PngSuite, encoder-made and hand-built corpora and deterministic corruptions of
 each. GIF animation encoding and compositing are further checked in `bmux_gif`
 against ImageMagick and giflib.
 
+## PNG encoding
+
+The encoder is BMUX's own (no third-party PNG crate), over `switchy_deflate`:
+
+- `png::encode_image` and `png::RowEncoder::with_spec` write any color type
+  at every bit depth PNG allows (gray 1-16, indexed 1-8, RGB, gray-alpha and
+  RGBA at 8 and 16) as an `ImageSpec` describes, with `PLTE`, palette alpha
+  (`tRNS`) and gray / RGB transparent-color keys. `encode` and `encode_png`
+  are the whole-byte shorthands; `RowEncoder` streams rows into bounded IDAT
+  chunks.
+- Rows are filtered adaptively: per row, the first of Up, Sub, Average and
+  Paeth that leaves only zeros, otherwise the one with the smallest sum of
+  absolute signed residuals (ties to the later filter). Paeth runs in
+  eight-bit arithmetic so it vectorizes.
+- `Compression::{Stored, Fast, Balanced, Best}` (`from_level` maps zlib
+  levels 0-9) pick the deflate level: `Fast` is `switchy_deflate`'s
+  adaptive run-length coder. Image data that compression would grow is
+  stored instead.
+- `png::encode_rgba8_reduced` losslessly picks the smallest form for RGBA8
+  pixels: a palette (translucent entries first so `tRNS` stays short) at the
+  smallest index depth for up to 256 colors, gray at 1-8 bits when every level
+  is exact, otherwise gray, gray-alpha, RGB or RGBA as the pixels need.
+
+Output is byte-for-byte deterministic (frozen digests in
+`src/png/encode_tests.rs`). Tests round-trip every color type, depth,
+palette and transparency against independently assembled files, and every
+valid PngSuite image through the decoder.
+
+`cargo test --release -p bmux_raster -- --ignored bench --nocapture` times the
+encoder (fastest of several runs, RGBA8 input). Against the png 0.18.1 crate's
+`Compression::Fast` (fdeflate) it replaced, on the same machine:
+
+| Image | png 0.18.1 | `Fast` | `encode_rgba8_reduced` | `Balanced` |
+| --- | --- | --- | --- | --- |
+| noisy photo-like 1024x768 | 6.1 ms, 1,521,515 B | 8.2 ms, 1,534,072 B | 8.6 ms, 1,309,487 B | 352 ms, 1,008,513 B |
+| flat UI 1024x768 | 0.50 ms, 23,104 B | 0.92 ms, 9,745 B | 2.0 ms, 5,915 B | 9.0 ms, 6,187 B |
+| Chart.js render 800x400 | 0.39 ms, 28,322 B | 0.70 ms, 25,020 B | 0.98 ms, 25,020 B | 5.2 ms, 23,491 B |
+| resvg render 300x300 | 0.21 ms, 52,744 B | 0.40 ms, 54,410 B | 0.43 ms, 54,410 B | 6.0 ms, 30,752 B |
+
+Filtering is now faster than the old encoder's (about 1.7 ms of the photo's
+time); the remaining gap is `switchy_deflate`'s run-length coder, which
+builds an adaptive Huffman code per 256 KiB block where fdeflate uses one
+fixed table: slower per literal but up to 2.4x smaller on synthetic images.
+Closing it needs a faster literal path in `switchy_deflate`.
+
 ## WebP (`webp` feature)
 
 `bmux_raster::webp::decode` (and `decode` with `formats`, which detects the

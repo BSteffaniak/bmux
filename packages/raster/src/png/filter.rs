@@ -90,37 +90,62 @@ fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
 /// Row filter types, in the order adaptive selection tries them.
 const ADAPTIVE: [u8; 4] = [2, 1, 3, 4];
 
+/// Bytes per block of the cost and Paeth loops: lanes the compiler keeps in vector registers.
+const LANES: usize = 32;
+
 /// The sum of absolute signed byte values: adaptive selection's cost.
-fn cost(bytes: &[u8]) -> u64 {
-    bytes
-        .chunks(64)
-        .map(|chunk| {
-            let sum: u32 = chunk
-                .iter()
-                .map(|&b| u32::from((b as i8).unsigned_abs()))
-                .sum();
-            u64::from(sum)
-        })
-        .sum()
+pub(crate) fn cost(bytes: &[u8]) -> u64 {
+    let (blocks, rest) = bytes.as_chunks::<LANES>();
+    let mut sum = 0_u64;
+    for block in blocks {
+        // At most 32 * 128: no overflow.
+        let mut acc = 0_u32;
+        for &b in block {
+            acc += u32::from((b as i8).unsigned_abs());
+        }
+        sum += u64::from(acc);
+    }
+    sum + rest
+        .iter()
+        .map(|&b| u64::from((b as i8).unsigned_abs()))
+        .sum::<u64>()
 }
 
 /// Filter `row` into `out` with whichever of Up, Sub, Average and Paeth minimizes the sum of
-/// absolute signed byte values (ties favor the later filter, Paeth last), returning the
-/// filter type.
-pub(crate) fn filter_adaptive(bpp: usize, prev: &[u8], row: &[u8], out: &mut [u8]) -> u8 {
+/// absolute signed byte values (ties favor the later filter, Paeth last, but the first filter
+/// leaving only zeros wins at once), returning the filter type. `scratch` (as long as `out`)
+/// holds trial filterings.
+pub(crate) fn filter_adaptive(
+    bpp: usize,
+    prev: &[u8],
+    row: &[u8],
+    out: &mut [u8],
+    scratch: &mut [u8],
+) -> u8 {
+    if row == prev {
+        // Up leaves only zeros, and is tried first.
+        out.fill(0);
+        return 2;
+    }
     let mut best = (u64::MAX, 0);
+    // The best filtering so far and the buffer for the next trial, swapped on improvement.
+    let (mut kept, mut trial) = (&mut *out, &mut *scratch);
+    let mut in_out = true;
     for filter in ADAPTIVE {
-        apply(filter, bpp, prev, row, out);
-        let cost = cost(out);
+        apply(filter, bpp, prev, row, trial);
+        let cost = cost(trial);
         if cost <= best.0 {
             best = (cost, filter);
+            std::mem::swap(&mut kept, &mut trial);
+            in_out = !in_out;
             if cost == 0 {
-                return filter;
+                break;
             }
         }
     }
-    if best.1 != 4 {
-        apply(best.1, bpp, prev, row, out);
+    // `in_out` tracks whether `kept` is `out`; otherwise the result is in `scratch`.
+    if !in_out {
+        out.copy_from_slice(scratch);
     }
     best.1
 }
@@ -144,19 +169,26 @@ fn paeth_select(a: u8, b: u8, c: u8) -> u8 {
     out
 }
 
-/// The Paeth predictor written with selects only (the same choice as
-/// [`paeth_predictor`]), so loops over it vectorize.
+/// The Paeth predictor (the same choice as [`paeth_predictor`]) in eight-bit arithmetic and
+/// selects only, so loops over it vectorize sixteen or thirty-two bytes at a time.
+///
+/// `pa = |b - c|` and `pb = |a - c|` are byte differences. `pc = |(a - c) + (b - c)|` is
+/// `pa + pb` when `a` and `b` lie on the same side of `c` (saturating is safe: `pc` then
+/// only needs to compare as no smaller than either) and `|pa - pb|` otherwise.
 #[inline]
 fn paeth_bytes(a: u8, b: u8, c: u8) -> u8 {
-    let (a16, b16, c16) = (i16::from(a), i16::from(b), i16::from(c));
-    let pa = (b16 - c16).abs();
-    let pb = (a16 - c16).abs();
-    let pc = (a16 + b16 - 2 * c16).abs();
+    let pa = b.abs_diff(c);
+    let pb = a.abs_diff(c);
+    let pc = if (a < c) == (b < c) {
+        pa.saturating_add(pb)
+    } else {
+        pa.abs_diff(pb)
+    };
     let b_or_c = if pb <= pc { b } else { c };
-    if pa <= pb && pa <= pc { a } else { b_or_c }
+    if (pa <= pb) & (pa <= pc) { a } else { b_or_c }
 }
 
-fn apply(filter: u8, bpp: usize, prev: &[u8], row: &[u8], out: &mut [u8]) {
+pub(crate) fn apply(filter: u8, bpp: usize, prev: &[u8], row: &[u8], out: &mut [u8]) {
     let n = bpp.min(row.len());
     let (head, tail) = out.split_at_mut(n);
     match filter {
@@ -184,14 +216,25 @@ fn apply(filter: u8, bpp: usize, prev: &[u8], row: &[u8], out: &mut [u8]) {
             for ((o, &r), &p) in head.iter_mut().zip(row).zip(prev) {
                 *o = r.wrapping_sub(p);
             }
-            for ((((o, &r), &left), &p), &up_left) in tail
+            let len = tail.len();
+            let (out, out_rest) = tail.as_chunks_mut::<LANES>();
+            let (cur, cur_rest) = row[n..].as_chunks::<LANES>();
+            let (left, left_rest) = row[..len].as_chunks::<LANES>();
+            let (up, up_rest) = prev[n..].as_chunks::<LANES>();
+            let (up_left, up_left_rest) = prev[..len].as_chunks::<LANES>();
+            for ((((o, c), l), u), d) in out.iter_mut().zip(cur).zip(left).zip(up).zip(up_left) {
+                for j in 0..LANES {
+                    o[j] = c[j].wrapping_sub(paeth_bytes(l[j], u[j], d[j]));
+                }
+            }
+            for ((((o, &r), &a), &b), &c) in out_rest
                 .iter_mut()
-                .zip(&row[n..])
-                .zip(row)
-                .zip(&prev[n..])
-                .zip(prev)
+                .zip(cur_rest)
+                .zip(left_rest)
+                .zip(up_rest)
+                .zip(up_left_rest)
             {
-                *o = r.wrapping_sub(paeth_bytes(left, p, up_left));
+                *o = r.wrapping_sub(paeth_bytes(a, b, c));
             }
         }
     }
@@ -215,7 +258,7 @@ mod tests {
                 assert_eq!(restored, row, "filter {filter} bpp {bpp}");
             }
             let mut filtered = vec![0; width];
-            let chosen = filter_adaptive(bpp, &prev, &row, &mut filtered);
+            let chosen = filter_adaptive(bpp, &prev, &row, &mut filtered, &mut vec![0; width]);
             let mut restored = vec![0; width];
             unfilter(chosen, bpp, &filtered, &prev, &mut restored).unwrap();
             assert_eq!(restored, row);
@@ -226,8 +269,8 @@ mod tests {
     #[test]
     fn branch_free_paeth_matches_the_definition() {
         for a in 0..=255 {
-            for b in (0..=255).step_by(3) {
-                for c in (0..=255).step_by(5) {
+            for b in 0..=255 {
+                for c in 0..=255 {
                     assert_eq!(paeth_select(a, b, c), paeth_predictor(a, b, c));
                     assert_eq!(paeth_bytes(a, b, c), paeth_predictor(a, b, c));
                 }
