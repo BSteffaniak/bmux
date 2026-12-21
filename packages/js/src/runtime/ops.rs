@@ -226,6 +226,26 @@ impl Runtime {
         Ok(None)
     }
 
+    /// Whether a proxy trap's result for `key` needs no invariant check against `target`:
+    /// the target is an ordinary object (or array, function) that has no own property `key`
+    /// or only a configurable one. Saves building a property descriptor after every trap
+    /// call. `hidden` is for a `has` trap reporting the property absent, which also needs an
+    /// extensible target when the property exists.
+    fn trap_unconstrained(&self, target: Gc, key: PropertyKey, hidden: bool) -> bool {
+        let o = self.heap.obj(target);
+        let plain = match o.kind {
+            ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Native(_) => true,
+            ObjectKind::Array { .. } => key != PropertyKey::Atom(names::LENGTH),
+            _ => false,
+        };
+        if !plain {
+            return false;
+        }
+        o.get_own(&self.shapes, key).is_none_or(|p| {
+            p.attrs & crate::shape::CONFIGURABLE != 0 && (!hidden || o.extensible)
+        })
+    }
+
     fn trap(&mut self, handler: Gc, name: Atom) -> JsResult<Option<Value>> {
         let f = self.get(handler, name.into())?;
         if f.is_nullish() {
@@ -818,7 +838,10 @@ impl Runtime {
                 let r = self
                     .call(&trap, &Value::Object(h), &[Value::Object(t), kv])?
                     .truthy();
-                if !r && let Some(td) = self.get_own_property(t, key)? {
+                if !r
+                    && !self.trap_unconstrained(t, key, true)
+                    && let Some(td) = self.get_own_property(t, key)?
+                {
                     if td.configurable == Some(false) {
                         return self.type_error("has trap hid a non-configurable property");
                     }
@@ -949,6 +972,9 @@ impl Runtime {
             &Value::Object(h),
             &[Value::Object(t), kv, receiver.clone()],
         )?;
+        if self.trap_unconstrained(t, key, false) {
+            return Ok(r);
+        }
         if let Some(td) = self.get_own_property(t, key)?
             && td.configurable == Some(false)
         {
@@ -1187,6 +1213,9 @@ impl Runtime {
             .truthy();
         if !r {
             return Ok(false);
+        }
+        if self.trap_unconstrained(t, key, false) {
+            return Ok(true);
         }
         if let Some(td) = self.get_own_property(t, key)?
             && td.configurable == Some(false)
