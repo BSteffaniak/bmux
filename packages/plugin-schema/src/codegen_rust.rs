@@ -206,7 +206,7 @@ pub fn emit_command_handlers(
 pub fn emit_with_imports(schema: &Schema, imports: &ImportMap) -> String {
     let mut out = String::new();
     let own_types = own_type_map(schema);
-    let non_eq_types = non_eq_type_set(schema);
+    let non_eq_types = non_eq_type_set(schema, imports);
     let module_counts = interface_module_counts(schema);
     // Author bindings (provider traits, clients, commands, extension points)
     // are generated from the canonical IR.
@@ -258,7 +258,7 @@ pub fn emit_with_imports(schema: &Schema, imports: &ImportMap) -> String {
 pub fn emit_types(schema: &Schema, imports: &ImportMap) -> String {
     let mut out = String::new();
     let own_types = own_type_map(schema);
-    let non_eq_types = non_eq_type_set(schema);
+    let non_eq_types = non_eq_type_set(schema, imports);
     let module_counts = interface_module_counts(schema);
     let newtypes = Newtypes::new(schema, imports);
     out.push_str(
@@ -365,20 +365,32 @@ fn emit_versioned_interface_aliases(
     }
 }
 
-fn non_eq_type_set(schema: &Schema) -> NonEqTypeSet {
+/// The records, variants and newtypes of `schema` that cannot derive `Eq`:
+/// those a float or handle reaches through their fields, including through a
+/// type of another interface of `schema` or of an import. An import's types are
+/// judged by its own schema; the imports of an import are not resolved here, so
+/// their types count as `Eq`.
+fn non_eq_type_set(schema: &Schema, imports: &ImportMap) -> NonEqTypeSet {
+    let imported: BTreeMap<&str, NonEqTypeSet> = imports
+        .iter()
+        .map(|(alias, import)| {
+            (
+                alias.as_str(),
+                non_eq_type_set(&import.schema, &ImportMap::new()),
+            )
+        })
+        .collect();
     let mut non_eq = BTreeSet::new();
     let mut changed = true;
     while changed {
         changed = false;
         for iface in &schema.interfaces {
             for item in &iface.items {
+                let reaches = |ty: &TypeRef| type_contains_non_eq(ty, &non_eq, &imported);
                 let (name, has_non_eq) = match item {
                     InterfaceItem::Record(record) => (
                         &record.name,
-                        record
-                            .fields
-                            .iter()
-                            .any(|field| type_contains_non_eq(&field.ty, &non_eq)),
+                        record.fields.iter().any(|field| reaches(&field.ty)),
                     ),
                     InterfaceItem::Variant(variant) => (
                         &variant.name,
@@ -387,12 +399,10 @@ fn non_eq_type_set(schema: &Schema) -> NonEqTypeSet {
                                 .iter()
                                 .map(|field| &field.ty)
                                 .chain(&case.value)
-                                .any(|ty| type_contains_non_eq(ty, &non_eq))
+                                .any(reaches)
                         }),
                     ),
-                    InterfaceItem::Newtype(newtype) => {
-                        (&newtype.name, type_contains_non_eq(&newtype.inner, &non_eq))
-                    }
+                    InterfaceItem::Newtype(newtype) => (&newtype.name, reaches(&newtype.inner)),
                     InterfaceItem::Enum(_)
                     | InterfaceItem::Flags(_)
                     | InterfaceItem::Resource(_)
@@ -409,7 +419,15 @@ fn non_eq_type_set(schema: &Schema) -> NonEqTypeSet {
     non_eq
 }
 
-fn type_contains_non_eq(ty: &TypeRef, non_eq_types: &NonEqTypeSet) -> bool {
+/// Whether a float or handle reaches `ty`. `non_eq_types` holds this schema's
+/// non-`Eq` types found so far; `imported` holds each import alias's. A
+/// qualified name whose alias is not an import names another interface of this
+/// schema.
+fn type_contains_non_eq(
+    ty: &TypeRef,
+    non_eq_types: &NonEqTypeSet,
+    imported: &BTreeMap<&str, NonEqTypeSet>,
+) -> bool {
     match ty {
         // Handles and async values have no Rust binding yet; see
         // [`unsupported_type`].
@@ -418,15 +436,21 @@ fn type_contains_non_eq(ty: &TypeRef, non_eq_types: &NonEqTypeSet) -> bool {
         | TypeRef::Future(_)
         | TypeRef::Own(_)
         | TypeRef::Borrow(_) => true,
-        TypeRef::Primitive(_) | TypeRef::Qualified { .. } | TypeRef::Unit => false,
+        TypeRef::Primitive(_) | TypeRef::Unit => false,
         TypeRef::Named(name) => non_eq_types.contains(name),
-        TypeRef::Option(inner) | TypeRef::List(inner) => type_contains_non_eq(inner, non_eq_types),
+        TypeRef::Qualified { alias, name } => imported
+            .get(alias.as_str())
+            .map_or_else(|| non_eq_types.contains(name), |types| types.contains(name)),
+        TypeRef::Option(inner) | TypeRef::List(inner) => {
+            type_contains_non_eq(inner, non_eq_types, imported)
+        }
         TypeRef::Map(key, value) | TypeRef::Result(key, value) => {
-            type_contains_non_eq(key, non_eq_types) || type_contains_non_eq(value, non_eq_types)
+            type_contains_non_eq(key, non_eq_types, imported)
+                || type_contains_non_eq(value, non_eq_types, imported)
         }
         TypeRef::Tuple(items) => items
             .iter()
-            .any(|item| type_contains_non_eq(item, non_eq_types)),
+            .any(|item| type_contains_non_eq(item, non_eq_types, imported)),
     }
 }
 
@@ -2371,7 +2395,8 @@ mod tests {
     use super::{
         ImportInfo, ImportMap, emit, emit_command_handlers, emit_types, emit_with_imports,
     };
-    use crate::compile;
+    use crate::{compile, compile_with_imports};
+    use std::collections::BTreeMap;
 
     #[test]
     fn schemas_without_services_never_name_an_unread_contract_parameter() {
@@ -3293,6 +3318,67 @@ mod tests {
             rust.contains("::bmux_tabs_plugin_api::tabs_state::PaneState"),
             "qualified type should resolve to imported crate path; got: {rust}"
         );
+    }
+
+    #[test]
+    fn types_reaching_an_imported_float_derive_partial_eq_only() {
+        let importer = "plugin importer version 1;\n\
+                        import judge = bmux.judge;\n\
+                        interface uses {\n\
+                          record outcome { score: judge.measured? }\n\
+                          record wrapped { outcome: outcome }\n\
+                          record plain { label: judge.label }\n\
+                          variant reply { scored(judge.measured), empty }\n\
+                          record sibling { score: shared.reading }\n\
+                        }\n\
+                        interface shared { record reading { value: f64 } }";
+        let imported_src = "plugin bmux.judge version 1;\n\
+                            interface judging {\n\
+                              record measured { value: f64 }\n\
+                              record label { text: string }\n\
+                            }";
+        let schema = compile_with_imports(
+            importer,
+            &BTreeMap::from([("judge".to_owned(), compile(imported_src).expect("valid"))]),
+        )
+        .expect("valid");
+        let mut imports = ImportMap::new();
+        imports.insert(
+            "judge".to_owned(),
+            ImportInfo {
+                crate_path: "::bmux_judge".to_owned(),
+                schema: compile(imported_src).expect("valid"),
+            },
+        );
+        for rust in [
+            emit_with_imports(&schema, &imports),
+            emit_types(&schema, &imports),
+        ] {
+            let derive = |name: &str| {
+                let at = rust
+                    .find(&format!("pub struct {name} "))
+                    .or_else(|| rust.find(&format!("pub enum {name} ")))
+                    .unwrap_or_else(|| panic!("{name} emitted; got: {rust}"));
+                let start = rust[..at].rfind("#[derive(").expect("derive");
+                rust[start..at]
+                    .lines()
+                    .next()
+                    .expect("derive line")
+                    .to_owned()
+            };
+            for name in ["Outcome", "Wrapped", "Reply", "Sibling"] {
+                assert!(
+                    !derive(name).contains(" Eq,"),
+                    "{name} reaches a float and must not derive Eq: {}",
+                    derive(name)
+                );
+            }
+            assert!(
+                derive("Plain").contains("PartialEq, Eq,"),
+                "Plain holds only Eq fields: {}",
+                derive("Plain")
+            );
+        }
     }
 
     #[test]
