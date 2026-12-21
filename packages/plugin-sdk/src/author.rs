@@ -877,13 +877,18 @@ pub fn client_error(error: crate::TypedServiceClientError) -> Error {
     }
 }
 
-/// Map an author error to the service response the host returns to callers.
+/// Map an author error to the service response the host returns to callers:
+/// a passed deadline is a timeout; otherwise the error's service code
+/// ([`Error::service`]), or the generic `provider_failed`.
 #[must_use]
 pub fn error_response(error: &Error) -> crate::ServiceResponse {
     if error.code == crate::EXIT_TEMPFAIL {
         return crate::ServiceResponse::deadline_exceeded(error.message.clone());
     }
-    crate::ServiceResponse::error("provider_failed", error.message.clone())
+    crate::ServiceResponse::error(
+        error.service_code().unwrap_or("provider_failed"),
+        error.message.clone(),
+    )
 }
 
 /// Parser for generated command arguments (`--name value`, `--name=value`,
@@ -1015,6 +1020,27 @@ mod tests {
                 .push((kind.as_str().to_owned(), delivery, payload));
             Ok(())
         }
+    }
+
+    #[test]
+    fn error_responses_carry_the_authors_service_code() {
+        let coded = error_response(&Error::service("broker_cancelled", "cancelled by caller"));
+        let error = coded.error.unwrap();
+        assert_eq!(error.code, "broker_cancelled");
+        assert_eq!(error.message, "cancelled by caller");
+        let kept = Error::unavailable("gone").with_service_code("plugin_gone");
+        assert_eq!(kept.code, crate::EXIT_UNAVAILABLE);
+        assert_eq!(error_response(&kept).error.unwrap().code, "plugin_gone");
+        assert_eq!(
+            error_response(&Error::failed("plain")).error.unwrap().code,
+            "provider_failed"
+        );
+        // A passed deadline stays a timeout whatever the author named.
+        let late = Error::deadline_exceeded("late").with_service_code("ignored");
+        assert_eq!(
+            error_response(&late).error.unwrap().code,
+            crate::ServiceError::DEADLINE_EXCEEDED
+        );
     }
 
     #[test]

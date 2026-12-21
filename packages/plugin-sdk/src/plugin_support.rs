@@ -32,10 +32,16 @@ pub const EXIT_TEMPFAIL: i32 = 75;
 ///
 /// Implements `From<String>` and `From<&str>` for easy use with the `?`
 /// operator — string errors map to [`EXIT_ERROR`].
+///
+/// A service provider's error may also carry a service error code
+/// ([`Self::service`]): the stable code its callers branch on, which a
+/// generated provider returns as the [`crate::ServiceError`] code. Without one
+/// the generic `provider_failed` code is returned.
 #[derive(Debug, Clone)]
 pub struct PluginCommandError {
     pub code: i32,
     pub message: String,
+    service_code: Option<String>,
 }
 
 impl PluginCommandError {
@@ -45,7 +51,29 @@ impl PluginCommandError {
         Self {
             code,
             message: message.into(),
+            service_code: None,
         }
+    }
+
+    /// A service failure ([`EXIT_ERROR`]) with the service error `code` its
+    /// callers branch on, which a generated provider answers with.
+    #[must_use]
+    pub fn service(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::failed(message).with_service_code(code)
+    }
+
+    /// This error, answered with service error `code` by a generated provider.
+    #[must_use]
+    pub fn with_service_code(mut self, code: impl Into<String>) -> Self {
+        self.service_code = Some(code.into());
+        self
+    }
+
+    /// The service error code a generated provider answers this error with,
+    /// when the author named one.
+    #[must_use]
+    pub fn service_code(&self) -> Option<&str> {
+        self.service_code.as_deref()
     }
 
     /// Generic failure ([`EXIT_ERROR`]).
