@@ -279,24 +279,35 @@ impl Runtime {
         ret: Ret,
         construct: bool,
     ) -> JsResult<()> {
-        let (code, env) = self.closure_code(callee)?;
+        let (code, env) = match &self.heap.obj(callee).kind {
+            ObjectKind::Function(c) if c.code.lazy.is_none() => (c.code.clone(), c.env),
+            _ => self.closure_code(callee)?,
+        };
         if self.frames.len() >= self.max_call_depth {
             return self.range_error("Maximum call stack size exceeded");
         }
-        let this = self.bind_this(&code, this);
+        let this = match (code.this_mode, &this) {
+            (ThisMode::Lexical, _) => Value::Undefined,
+            (ThisMode::Strict, _) | (ThisMode::Sloppy, Value::Object(_)) => this,
+            (ThisMode::Sloppy, Value::Undefined | Value::Null) => {
+                Value::Object(self.intrinsics.global)
+            }
+            _ => self.bind_this(&code, this),
+        };
         let base = self.stack.len();
+        let n = args.len().min(code.param_regs as usize);
+        self.stack.reserve(code.num_regs as usize);
+        self.stack.extend(args[..n].iter().map(Val::from));
         self.stack
             .resize(base + code.num_regs as usize, Val::UNDEFINED);
-        let n = args.len().min(code.param_regs as usize);
-        for (i, a) in args.iter().take(n).enumerate() {
-            self.stack[base + i] = Val::from(a.clone());
-        }
         let async_promise = if code.is_async && !code.is_generator {
             Some(self.new_promise_object())
         } else {
             None
         };
-        self.frames.push(Frame {
+        self.frames.reserve(1);
+        let len = self.frames.len();
+        self.frames.spare_capacity_mut()[0].write(Frame {
             args: if code.needs_args {
                 Box::from(args)
             } else {
@@ -315,6 +326,9 @@ impl Runtime {
             async_promise,
             construct,
         });
+        // SAFETY: `reserve(1)` made room for one more frame and the slot at `len` was just
+        // initialized.
+        unsafe { self.frames.set_len(len + 1) };
         Ok(())
     }
 
