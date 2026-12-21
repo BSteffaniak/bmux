@@ -1229,6 +1229,13 @@ impl Runtime {
                     let v = self.super_get(&home, &this, &k)?;
                     r!(dst) = Val::from(v);
                 }
+                Instr::SuperBase { dst } => {
+                    let Value::Object(h) = r!(dst).get() else {
+                        return self.syntax_error("'super' keyword unexpected here");
+                    };
+                    let proto = self.get_prototype_of(h)?;
+                    r!(dst) = proto.map_or(Val::from(Value::Null), Val::object);
+                }
                 Instr::SetSuper { base: b, key, src } => {
                     let (home, this, k, v) =
                         (r!(b).get(), r!(b + 1).get(), r!(key).get(), r!(src).get());
@@ -3340,36 +3347,29 @@ impl Runtime {
         Ok(())
     }
 
-    fn super_get(&mut self, home: &Value, this: &Value, key: &Value) -> JsResult<Value> {
-        let Value::Object(h) = home else {
-            return self.syntax_error("'super' keyword unexpected here");
+    fn super_get(&mut self, base: &Value, this: &Value, key: &Value) -> JsResult<Value> {
+        let Value::Object(p) = base else {
+            return self.type_error("cannot read properties of null (super)");
         };
-        let proto = self.get_prototype_of(*h)?;
+        let p = *p;
         let k = self.to_property_key(key)?;
-        let Some(p) = proto else {
-            let n = self.key_name(k);
-            return self.type_error(&format!("cannot read properties of null (reading '{n}')"));
-        };
         self.get_with_receiver(p, k, this)
     }
 
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
     fn super_set(
         &mut self,
-        home: &Value,
+        base: &Value,
         this: &Value,
         key: &Value,
         v: Value,
         strict: bool,
     ) -> JsResult<()> {
-        let Value::Object(h) = home else {
-            return self.syntax_error("'super' keyword unexpected here");
+        let Value::Object(p) = base else {
+            return self.type_error("cannot set properties of null (super)");
         };
-        let proto = self.get_prototype_of(*h)?;
+        let p = *p;
         let k = self.to_property_key(key)?;
-        let Some(p) = proto else {
-            return self.type_error("cannot set properties of null");
-        };
         if !self.set(p, k, v, this)? && strict {
             let n = self.key_name(k);
             return self.type_error(&format!("cannot assign to read only property '{n}'"));

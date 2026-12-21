@@ -108,6 +108,7 @@ impl Compiler<'_> {
                     }
                     MemberProp::Computed(k) => {
                         self.expr(k, key)?;
+                        self.emit(Instr::SuperBase { dst: base });
                         self.emit(Instr::Un {
                             op: UnOp::ToPropertyKey,
                             dst: key,
@@ -115,6 +116,9 @@ impl Compiler<'_> {
                         });
                     }
                     MemberProp::Private(_) => {}
+                }
+                if !matches!(prop, MemberProp::Computed(_)) {
+                    self.emit(Instr::SuperBase { dst: base });
                 }
                 Prepared::Super { base, key }
             }

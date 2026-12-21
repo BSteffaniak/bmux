@@ -534,6 +534,7 @@ impl Compiler<'_> {
                 self.load_this(base + 1);
                 let key = self.reg();
                 self.super_key(prop, key)?;
+                self.emit(Instr::SuperBase { dst: base });
                 self.emit(Instr::GetSuper { dst, base, key });
             }
             Expr::SuperCall(args, _) => self.super_call(args, dst)?,
@@ -711,6 +712,7 @@ impl Compiler<'_> {
                 self.load_this(base + 1);
                 let key = self.reg();
                 self.super_key(prop, key)?;
+                self.emit(Instr::SuperBase { dst: base });
                 self.emit(Instr::GetSuper { dst: f, base, key });
                 self.emit(Instr::Mov {
                     dst: this,
@@ -1183,6 +1185,7 @@ impl Compiler<'_> {
                 self.load_this(base + 1);
                 let key = self.reg();
                 self.super_key(prop, key)?;
+                self.emit(Instr::SuperBase { dst: base });
                 if read_first {
                     self.emit(Instr::Un {
                         op: UnOp::ToPropertyKey,

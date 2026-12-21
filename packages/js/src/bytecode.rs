@@ -566,7 +566,7 @@ define_instrs! {
         obj: Reg,
         src: Reg,
     },
-    /// `base` = home object, `base + 1` = `this`.
+    /// `base` = the super base (from [`Instr::SuperBase`]), `base + 1` = `this`.
     GetSuper {
         dst: Reg,
         base: Reg,
@@ -576,6 +576,11 @@ define_instrs! {
         base: Reg,
         key: Reg,
         src: Reg,
+    },
+    /// Replaces the home object in `dst` with its `[[Prototype]]` (`GetSuperBase`, taken once
+    /// the key expression is evaluated and before the key is converted).
+    SuperBase {
+        dst: Reg,
     },
     GetPrivate {
         dst: Reg,

@@ -485,3 +485,14 @@ fn fuzz_regressions() {
         "false,false,true",
     );
 }
+
+#[test]
+fn super_base_is_taken_before_the_key_is_converted() {
+    check(
+        "var proto = { p: 1 }, proto2 = { p: -1 };
+         var obj = { __proto__: proto, m() { return super[key] += 1; } };
+         var key = { toString() { Object.setPrototypeOf(obj, proto2); return 'p'; } };
+         obj.m()",
+        "2",
+    );
+}
