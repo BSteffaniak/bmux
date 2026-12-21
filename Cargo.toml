@@ -670,6 +670,7 @@ bmux_image                 = { path = "packages/image" }
 bmux_ipc                   = { path = "packages/ipc" }
 bmux_keyboard              = { path = "packages/keyboard" }
 bmux_markdown              = { path = "packages/markdown" }
+bmux_mermaid               = { path = "packages/mermaid" }
 bmux_perf_telemetry        = { path = "packages/perf-telemetry" }
 bmux_plugin                = { path = "packages/plugin" }
 bmux_plugin_ident          = { path = "packages/plugin-ident" }
