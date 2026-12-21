@@ -181,7 +181,7 @@ pub struct Styles {
     sheets: Vec<(u64, Arc<Stylesheet>)>,
     /// Parsed linked stylesheets by URL, with whether they depend on the viewport.
     linked: BTreeMap<String, Option<(Arc<Stylesheet>, bool)>>,
-    /// The DOM version and adopted sheet generation the sheets were collected at.
+    /// The DOM stylesheet version and adopted sheet generation the sheets were collected at.
     version: Option<(u64, u64)>,
     /// Parsed shadow tree sheets by text fingerprint.
     scoped_parsed: BTreeMap<u64, Arc<Stylesheet>>,
@@ -410,8 +410,8 @@ impl Styles {
             sheets_changed = true;
         }
         self.refresh_style_gate(assets);
-        if self.version != Some((dom.version(), adopted.1)) {
-            self.version = Some((dom.version(), adopted.1));
+        if self.version != Some((dom.sheet_version(), adopted.1)) {
+            self.version = Some((dom.sheet_version(), adopted.1));
             sheets_changed |= self.collect_sheets(dom, assets);
             let scoped = self.collect_scoped(dom, adopted.0, assets);
             if self.stylist.set_scoped_stylesheets(scoped) {
@@ -448,16 +448,22 @@ impl Styles {
             return changed;
         };
         let restyle = self.map.has_pending() || self.map.primary(root.to_bits()).is_none();
+        let full = self.nodes.is_empty() || self.map.restyles_everything();
         if restyle && let Some(element) = Hinted::new(dom, root, &self.style_gate) {
             self.restyle_stats = self.stylist.restyle(&element, &mut self.map, &NoContainers);
         }
+        let restyled = self.map.take_restyled();
+        let removed = dom.take_removed();
         dom.clear_style_dirty(document);
         // Nothing to prepare when neither the styles nor the DOM changed since last time.
         if !restyle && self.prepared == Some(dom.version()) {
             return false;
         }
         self.prepared = Some(dom.version());
-        self.prepare(dom, root)
+        match removed {
+            Some(removed) if !full => self.prepare_changed(dom, &restyled, &removed),
+            _ => self.prepare(dom, root),
+        }
     }
 
     /// Whether invalidations are waiting for the next restyle.
@@ -651,69 +657,13 @@ impl Styles {
         let mut cache = MetricsCache::new();
         let mut stack = vec![root];
         while let Some(element) = stack.pop() {
-            let bits = element.to_bits();
-            let Some(styles) = self.map.get(bits) else {
+            let Some(descend) = self.prepare_one(dom, element, cell, &mut cache, &mut changed)
+            else {
                 continue;
             };
-            seen.push(bits);
-            let primary = Arc::clone(&styles.primary);
-            let fresh = self
-                .nodes
-                .get(&bits)
-                .is_none_or(|entry| !Arc::ptr_eq(&entry.source, &primary));
-            if fresh {
-                let body = dom.is_html_element(element, "body");
-                let (layout, heavy, bar) = normalize(&primary, cell, body, &mut cache);
-                let mut pseudo = |kind: &PseudoElement| {
-                    styles
-                        .pseudos
-                        .get(kind)
-                        .map(|s| normalize_pseudo(s, cell, &mut cache))
-                };
-                let before = pseudo(&PseudoElement::Before);
-                let after = pseudo(&PseudoElement::After);
-                let marker = if primary.reset.display.is_list_item() {
-                    Some(
-                        pseudo(&PseudoElement::Marker)
-                            .unwrap_or_else(|| normalize_pseudo(&primary, cell, &mut cache)),
-                    )
-                } else {
-                    None
-                };
-                if self.nodes.contains_key(&bits) {
-                    self.changes.restyled.push(bits);
-                } else {
-                    self.changes.structural = true;
-                    self.changes.styled.push(bits);
-                }
-                self.nodes.insert(
-                    bits,
-                    NodeStyle {
-                        source: primary.clone(),
-                        layout,
-                        heavy,
-                        bar,
-                        before,
-                        after,
-                        marker,
-                    },
-                );
-                changed = true;
-            }
-            // Generated content can depend on attributes and siblings: recompute it.
-            changed |= self.generate(dom, element);
-            if primary.reset.display.is_none() {
-                continue;
-            }
-            let children: Vec<Id> = if dom.shadow_root(element).is_some() || dom.is_slot(element) {
-                dom.flat_tree_children(element)
-            } else {
-                dom.children(element).collect()
-            };
-            for child in children.into_iter().rev() {
-                if dom.node(child).is_element() {
-                    stack.push(child);
-                }
+            seen.push(element.to_bits());
+            if descend {
+                push_children(dom, element, &mut stack);
             }
         }
         if seen.len() != self.nodes.len() {
@@ -727,6 +677,216 @@ impl Styles {
             self.generation += 1;
         }
         changed
+    }
+
+    /// Prepare one element's styles and generated content. Returns `None` when it has no
+    /// cascaded style, else whether its children render (it is not `display: none`).
+    fn prepare_one(
+        &mut self,
+        dom: &Arena,
+        element: Id,
+        cell: CellPixels,
+        cache: &mut MetricsCache,
+        changed: &mut bool,
+    ) -> Option<bool> {
+        let bits = element.to_bits();
+        let styles = self.map.get(bits)?;
+        let primary = Arc::clone(&styles.primary);
+        let fresh = self
+            .nodes
+            .get(&bits)
+            .is_none_or(|entry| !Arc::ptr_eq(&entry.source, &primary));
+        if fresh {
+            let body = dom.is_html_element(element, "body");
+            let (layout, heavy, bar) = normalize(&primary, cell, body, cache);
+            let mut pseudo = |kind: &PseudoElement| {
+                styles
+                    .pseudos
+                    .get(kind)
+                    .map(|s| normalize_pseudo(s, cell, cache))
+            };
+            let before = pseudo(&PseudoElement::Before);
+            let after = pseudo(&PseudoElement::After);
+            let marker = if primary.reset.display.is_list_item() {
+                Some(
+                    pseudo(&PseudoElement::Marker)
+                        .unwrap_or_else(|| normalize_pseudo(&primary, cell, cache)),
+                )
+            } else {
+                None
+            };
+            if self.nodes.contains_key(&bits) {
+                self.changes.restyled.push(bits);
+            } else {
+                self.changes.structural = true;
+                self.changes.styled.push(bits);
+            }
+            self.nodes.insert(
+                bits,
+                NodeStyle {
+                    source: primary.clone(),
+                    layout,
+                    heavy,
+                    bar,
+                    before,
+                    after,
+                    marker,
+                },
+            );
+            *changed = true;
+        }
+        // Generated content can depend on attributes and siblings: recompute it.
+        *changed |= self.generate(dom, element);
+        Some(!primary.reset.display.is_none())
+    }
+
+    /// Bring the prepared styles up to date after a restyle that touched only `restyled`
+    /// (in restyle order), with `removed` nodes taken out of the tree: prepare those and the
+    /// elements whose generated content may have changed (attribute changes, list items
+    /// among changed siblings), drop what left the tree or stopped rendering, and prepare
+    /// whole subtrees that started rendering. Proportional to the change.
+    fn prepare_changed(&mut self, dom: &Arena, restyled: &[u64], removed: &[(Id, Id)]) -> bool {
+        let Some(cell) = self.cell else {
+            return false;
+        };
+        let mut changed = false;
+        for &(node, _) in removed {
+            if !dom.is_alive(node) || dom.is_connected(node) {
+                continue;
+            }
+            for gone in dom.descendants(node).chain(std::iter::once(node)) {
+                if self.drop_style(gone) {
+                    changed = true;
+                }
+            }
+        }
+        // What may have to be prepared again: restyled elements, elements whose attributes
+        // changed (`attr()` in generated content), and the children of lists whose items'
+        // ordinals may have changed (an item inserted, removed or given a `value`, a list's
+        // `start` or `reversed`).
+        let mut visit: Vec<u64> = restyled.to_vec();
+        let item = |node: Id| dom.is_html_element(node, "li");
+        let mut lists: Vec<Id> = restyled
+            .iter()
+            .filter_map(|&bits| Id::from_bits(bits))
+            .filter(|&node| dom.is_alive(node) && item(node))
+            .filter_map(|node| dom.parent(node))
+            .collect();
+        lists.extend(
+            removed
+                .iter()
+                .filter(|&&(node, _)| dom.is_alive(node) && item(node))
+                .map(|&(_, parent)| parent),
+        );
+        for node in dom.layout_dirty_nodes(dom.document()) {
+            if dom
+                .dirty_flags(node)
+                .contains(bmux_dom::NodeFlags::ATTRIBUTES_DIRTY)
+            {
+                visit.push(node.to_bits());
+                if item(node) {
+                    lists.extend(dom.parent(node));
+                } else if dom.is_html_element(node, "ol") {
+                    lists.push(node);
+                }
+            }
+        }
+        lists.sort_unstable_by_key(|node| node.to_bits());
+        lists.dedup();
+        for list in lists {
+            if dom.is_alive(list) {
+                visit.extend(dom.element_children(list).map(Id::to_bits));
+            }
+        }
+        visit.sort_unstable();
+        visit.dedup();
+        let mut cache = MetricsCache::new();
+        for bits in visit {
+            let Some(element) = Id::from_bits(bits).filter(|&id| dom.is_alive(id)) else {
+                continue;
+            };
+            if !dom.is_connected(element) || !self.renders(dom, element) {
+                // Inside a `display: none` subtree (or out of the tree): no prepared style.
+                if self.drop_style(element) {
+                    changed = true;
+                }
+                continue;
+            }
+            let before = self
+                .nodes
+                .get(&bits)
+                .map(|entry| entry.layout.reset.display.is_none());
+            let Some(descend) = self.prepare_one(dom, element, cell, &mut cache, &mut changed)
+            else {
+                continue;
+            };
+            // `before`: whether it did not render its children (`display: none`), when it had
+            // a prepared style.
+            match (before, descend) {
+                // Newly rendered, or its children start rendering: prepare the subtree.
+                (None | Some(true), true) => {
+                    let mut stack = Vec::new();
+                    push_children(dom, element, &mut stack);
+                    while let Some(child) = stack.pop() {
+                        if self.prepare_one(dom, child, cell, &mut cache, &mut changed)
+                            == Some(true)
+                        {
+                            push_children(dom, child, &mut stack);
+                        }
+                    }
+                }
+                // Its children stop rendering.
+                (None | Some(false), false) => {
+                    for gone in dom.descendants(element) {
+                        if self.drop_style(gone) {
+                            changed = true;
+                        }
+                    }
+                }
+                (Some(false), true) | (Some(true), false) => {}
+            }
+        }
+        if changed {
+            self.generation += 1;
+        }
+        changed
+    }
+
+    /// Whether every flat-tree ancestor of `element` has a prepared style and renders its
+    /// children (no `display: none` ancestor).
+    fn renders(&self, dom: &Arena, element: Id) -> bool {
+        let mut at = element;
+        while let Some(parent) = dom.flat_tree_parent(at).or_else(|| dom.parent(at)) {
+            if !dom.node(parent).is_element() {
+                return true;
+            }
+            match self.nodes.get(&parent.to_bits()) {
+                Some(entry) if !entry.layout.reset.display.is_none() => at = parent,
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Forget an element's prepared style and generated content. Returns whether it had
+    /// any.
+    fn drop_style(&mut self, element: Id) -> bool {
+        let bits = element.to_bits();
+        let mut had = self.nodes.remove(&bits).is_some();
+        for kind in [
+            Generated::BeforeText,
+            Generated::AfterText,
+            Generated::MarkerText,
+        ] {
+            had |= self
+                .generated
+                .remove(&generated_key(element, kind))
+                .is_some();
+        }
+        if had {
+            self.changes.structural = true;
+        }
+        had
     }
 
     /// Generated content text for an element's pseudo-elements. Returns whether it changed.
@@ -782,6 +942,21 @@ impl Styles {
             }
         }
         changed
+    }
+}
+
+/// Push an element's flat-tree element children onto a preorder stack (first child on
+/// top).
+fn push_children(dom: &Arena, element: Id, stack: &mut Vec<Id>) {
+    let children: Vec<Id> = if dom.shadow_root(element).is_some() || dom.is_slot(element) {
+        dom.flat_tree_children(element)
+    } else {
+        dom.children(element).collect()
+    };
+    for child in children.into_iter().rev() {
+        if dom.node(child).is_element() {
+            stack.push(child);
+        }
     }
 }
 
