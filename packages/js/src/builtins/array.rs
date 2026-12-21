@@ -123,22 +123,73 @@ fn key(rt: &mut Runtime, i: u64) -> PropertyKey {
     index_key(i, &mut rt.atoms)
 }
 
+/// The dense elements of a plain array: an extensible `Array` with a writable length whose
+/// prototype chain is the intrinsic `Array.prototype` and `Object.prototype` with no indexed
+/// properties. Element reads and writes on it need no prototype lookups: a hole reads as
+/// `undefined` and is absent.
+fn plain_dense(rt: &Runtime, o: Gc) -> Option<&Vec<Option<Value>>> {
+    let obj = rt.heap.obj(o);
+    if !matches!(
+        obj.kind,
+        ObjectKind::Array {
+            length_writable: true,
+            ..
+        }
+    ) || !obj.extensible
+        || obj.proto != Some(rt.intrinsics.array_prototype)
+    {
+        return None;
+    }
+    let ap = rt.heap.obj(rt.intrinsics.array_prototype);
+    if !ap.dense().is_some_and(Vec::is_empty) || ap.proto != Some(rt.intrinsics.object_prototype) {
+        return None;
+    }
+    let op = rt.heap.obj(rt.intrinsics.object_prototype);
+    if !op.dense().is_some_and(Vec::is_empty) || op.proto.is_some() {
+        return None;
+    }
+    obj.dense()
+}
+
 fn get_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<Value> {
+    if let Some(d) = plain_dense(rt, o) {
+        return Ok(usize::try_from(i)
+            .ok()
+            .and_then(|i| d.get(i).cloned().flatten())
+            .unwrap_or(Value::Undefined));
+    }
     let k = key(rt, i);
     rt.get(o, k)
 }
 
 fn has_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<bool> {
+    if let Some(d) = plain_dense(rt, o) {
+        return Ok(usize::try_from(i).is_ok_and(|i| d.get(i).is_some_and(Option::is_some)));
+    }
     let k = key(rt, i);
     rt.has_property(o, k)
 }
 
 fn set_i(rt: &mut Runtime, o: Gc, i: u64, v: Value) -> JsResult<()> {
+    if let Some(d) = plain_dense(rt, o)
+        && usize::try_from(i).is_ok_and(|i| i < d.len())
+    {
+        if let crate::object::Elements::Dense(d) = &mut rt.heap.obj_mut(o).elements {
+            d[usize::try_from(i).unwrap_or(0)] = Some(v);
+        }
+        return Ok(());
+    }
     let k = key(rt, i);
     rt.put_v(&Value::Object(o), k, v, true)
 }
 
 fn delete_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<()> {
+    if plain_dense(rt, o).is_some() {
+        rt.heap
+            .obj_mut(o)
+            .remove_element(u32::try_from(i).unwrap_or(u32::MAX));
+        return Ok(());
+    }
     let k = key(rt, i);
     if !rt.delete(o, k)? {
         return rt.type_error(&format!("Cannot delete property '{i}'"));
@@ -819,6 +870,15 @@ fn rt_atom_tls(rt: &mut Runtime) -> PropertyKey {
 }
 
 fn pop(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
+    if let Value::Object(g) = this
+        && let Some(d) = plain_dense(rt, *g)
+        && let ObjectKind::Array { length, .. } = rt.heap.obj(*g).kind
+        && length > 0
+    {
+        let last = d.get(length as usize - 1).cloned().flatten();
+        set_plain_len(rt, *g, length - 1);
+        return Ok(last.unwrap_or(Value::Undefined));
+    }
     let (o, len) = this_obj(rt, this)?;
     if len == 0 {
         set_len(rt, o, 0)?;
@@ -955,7 +1015,33 @@ fn reverse(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> Js
     Ok(Value::Object(o))
 }
 
+/// Sets a plain array's length after a fast-path edit of its dense elements.
+fn set_plain_len(rt: &mut Runtime, o: Gc, n: u32) {
+    let obj = rt.heap.obj_mut(o);
+    if let crate::object::Elements::Dense(d) = &mut obj.elements {
+        d.truncate(n as usize);
+        while matches!(d.last(), Some(None)) {
+            d.pop();
+        }
+    }
+    if let ObjectKind::Array { length, .. } = &mut obj.kind {
+        *length = n;
+    }
+}
+
 fn shift(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
+    if let Value::Object(g) = this
+        && plain_dense(rt, *g).is_some()
+        && let ObjectKind::Array { length, .. } = rt.heap.obj(*g).kind
+        && length > 0
+    {
+        let first = match &mut rt.heap.obj_mut(*g).elements {
+            crate::object::Elements::Dense(d) if !d.is_empty() => d.remove(0),
+            _ => None,
+        };
+        set_plain_len(rt, *g, length - 1);
+        return Ok(first.unwrap_or(Value::Undefined));
+    }
     let (o, len) = this_obj(rt, this)?;
     if len == 0 {
         set_len(rt, o, 0)?;
