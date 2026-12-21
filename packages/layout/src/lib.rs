@@ -183,14 +183,14 @@ impl LayoutTree {
     ///
     /// Returns `false` without changing the layout when a subtree cannot be rebuilt alone
     /// (the change reaches the root, the source has no parent links, a vertical root writing
-    /// mode): call [`LayoutTree::rebuild`] then. Unused boxes pile up until a full rebuild,
-    /// which this does itself once they outnumber the rest.
+    /// mode, an orthogonal flow): call [`LayoutTree::rebuild`] then. Unused boxes pile up
+    /// until a full rebuild, which this does itself once they outnumber the rest.
     pub fn rebuild_subtrees<S: LayoutSource + ?Sized>(
         &mut self,
         source: &S,
         changed: &[NodeKey],
     ) -> bool {
-        if self.boxes.writing_mode().is_vertical() {
+        if self.boxes.maps_frames() {
             return false;
         }
         let Some(roots) = self.boxes.subtree_roots(source, changed) else {
@@ -321,7 +321,7 @@ impl LayoutTree {
     /// the boxes in place and invalidate only them and their ancestors (and, for inherited
     /// properties, their descendants); others flag a rebuild.
     pub fn update_style(&mut self, node: NodeKey, style: &ComputedValues) -> StyleChange {
-        if self.boxes.writing_mode().is_vertical() {
+        if self.boxes.maps_frames() {
             // Styles are stored in the logical frame; rebuild to map the new one.
             self.needs_rebuild = true;
             return StyleChange::Rebuild;
@@ -468,6 +468,7 @@ impl LayoutTree {
                 config: &self.config,
                 stats: &mut self.stats,
                 subgrids: std::collections::BTreeMap::new(),
+                viewport,
             };
             layout_document(&mut engine, logical_viewport)
         };
@@ -489,6 +490,8 @@ fn classify_change(old: &ComputedValues, new: &ComputedValues) -> StyleChange {
         || old.inherited.list_style_type != new.inherited.list_style_type
         || old.inherited.list_style_position != new.inherited.list_style_position
         || old.inherited.white_space_collapse != new.inherited.white_space_collapse
+        // An orthogonal flow is split into two boxes, and styles map to its frame.
+        || old.inherited.writing_mode != new.inherited.writing_mode
     {
         return StyleChange::Rebuild;
     }

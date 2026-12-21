@@ -1,10 +1,13 @@
-//! Vertical writing modes (CSS Writing Modes 4) for documents whose root is vertical.
+//! Vertical writing modes (CSS Writing Modes 4): vertical documents and orthogonal flows.
 //!
-//! Layout runs in the logical frame, where the inline axis is horizontal: each box's
-//! physical properties (sizes, margins, padding, borders, insets, overflow, aspect ratio)
-//! are mapped to logical ones before layout, and the finished fragment tree is mapped back
-//! to physical coordinates. Logical properties such as alignment, flex direction and grid
-//! tracks already follow the writing mode, so they need no mapping.
+//! Layout runs in a logical frame, where the inline axis is horizontal: each box's physical
+//! properties (sizes, margins, padding, borders, insets, overflow, aspect ratio) are mapped
+//! to logical ones before layout, and the finished fragments are mapped back to physical
+//! coordinates. Logical properties such as alignment, flex direction and grid tracks already
+//! follow the writing mode, so they need no mapping. A document lays out in its root's frame;
+//! a box whose writing mode is orthogonal to its parent's lays its contents out in a frame
+//! of their own (`engine::orthogonal`), mapped into the parent's with [`physical_fragment`]
+//! and [`logical_fragment`].
 
 use std::sync::Arc;
 
@@ -120,6 +123,33 @@ fn physical_sides(logical: Sides, mode: WritingMode) -> Sides {
     Sides::new(physical[0], physical[1], physical[2], physical[3])
 }
 
+/// Maps physical sides to logical ones (the inverse of [`physical_sides`]).
+const fn logical_sides(physical: Sides, mode: WritingMode) -> Sides {
+    let map = logical_to_physical(mode);
+    let values = [physical.top, physical.right, physical.bottom, physical.left];
+    Sides::new(
+        values[map[0]],
+        values[map[1]],
+        values[map[2]],
+        values[map[3]],
+    )
+}
+
+/// Maps a physical rectangle inside a parent of physical size `parent` to the logical frame
+/// of `mode` (the inverse of [`physical_rect`]).
+fn logical_rect(rect: Rect, parent: Size, mode: WritingMode) -> Rect {
+    let size = Size::new(rect.height, rect.width);
+    let origin = match mode {
+        WritingMode::HorizontalTb => return rect,
+        WritingMode::VerticalLr => Point::new(rect.y, rect.x),
+        WritingMode::VerticalRl | WritingMode::SidewaysRl => {
+            Point::new(rect.y, parent.width - rect.x - rect.width)
+        }
+        WritingMode::SidewaysLr => Point::new(parent.height - rect.y - rect.height, rect.x),
+    };
+    Rect::from_origin_size(origin, size)
+}
+
 /// Maps a logical rectangle inside a parent of logical size `parent` to physical
 /// coordinates.
 fn physical_rect(rect: Rect, parent: Size, mode: WritingMode) -> Rect {
@@ -136,40 +166,68 @@ fn physical_rect(rect: Rect, parent: Size, mode: WritingMode) -> Rect {
 }
 
 /// Maps a fragment laid out in the logical frame of `mode` (and its subtree) to physical
-/// coordinates. Text fragments are marked vertical.
+/// coordinates. Text fragments flip between horizontal and vertical.
 #[must_use]
 pub fn physical_fragment(fragment: &Fragment, mode: WritingMode) -> Fragment {
     if !mode.is_vertical() {
         return fragment.clone();
     }
-    let logical = fragment.size;
+    transpose(fragment, mode, physical_rect, physical_sides)
+}
+
+/// Maps a physical fragment (and its subtree) into the logical frame of `mode` (the inverse
+/// of [`physical_fragment`]). Text fragments flip between horizontal and vertical.
+#[must_use]
+pub fn logical_fragment(fragment: &Fragment, mode: WritingMode) -> Fragment {
+    if !mode.is_vertical() {
+        return fragment.clone();
+    }
+    transpose(fragment, mode, logical_rect, logical_sides)
+}
+
+/// Swaps a fragment's axes with `rect` / `sides` (one direction of the mapping). Groups are
+/// looked through: their children are mapped inside the container and become its children
+/// (a group has no size to map them in).
+fn transpose(
+    fragment: &Fragment,
+    mode: WritingMode,
+    rect: fn(Rect, Size, WritingMode) -> Rect,
+    sides: fn(Sides, WritingMode) -> Sides,
+) -> Fragment {
+    let from = fragment.size;
     let mut out = fragment.clone();
-    out.size = Size::new(logical.height, logical.width);
-    out.border = physical_sides(fragment.border, mode);
-    out.padding = physical_sides(fragment.padding, mode);
-    out.margin = physical_sides(fragment.margin, mode);
-    out.overflow = physical_rect(fragment.overflow, logical, mode);
+    out.size = Size::new(from.height, from.width);
+    out.border = sides(fragment.border, mode);
+    out.padding = sides(fragment.padding, mode);
+    out.margin = sides(fragment.margin, mode);
+    out.overflow = rect(fragment.overflow, from, mode);
     out.baseline = None;
     out.column_rules = fragment
         .column_rules
         .iter()
-        .map(|&r| physical_rect(r, logical, mode))
+        .map(|&r| rect(r, from, mode))
         .collect();
     if let FragmentKind::Text(text) = &mut out.kind {
-        text.vertical = true;
+        text.vertical = !text.vertical;
     }
-    out.children = fragment
-        .children
-        .iter()
-        .map(|child| {
-            let rect = Rect::from_origin_size(child.offset, child.fragment.size);
-            let physical = physical_rect(rect, logical, mode);
-            Child {
-                offset: physical.origin(),
-                fragment: Arc::new(physical_fragment(&child.fragment, mode)),
+    let mut children = Vec::with_capacity(fragment.children.len());
+    let mut push = |offset: Point, child: &Fragment| {
+        let mapped = rect(Rect::from_origin_size(offset, child.size), from, mode);
+        children.push(Child {
+            offset: mapped.origin(),
+            fragment: Arc::new(transpose(child, mode, rect, sides)),
+        });
+    };
+    for child in &fragment.children {
+        if child.fragment.is_group() {
+            for inner in &child.fragment.children {
+                push(child.offset + inner.offset, &inner.fragment);
             }
-        })
-        .collect();
+        } else {
+            push(child.offset, &child.fragment);
+        }
+    }
+    out.children = children;
     out
 }
 
@@ -196,6 +254,51 @@ mod tests {
             );
             assert_eq!(physical_sides(logical, mode), physical, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn rects_and_fragments_round_trip_through_the_logical_frame() {
+        let logical_parent = Size::new(100.0, 50.0);
+        let physical_parent = Size::new(50.0, 100.0);
+        let rect = Rect::new(10.0, 5.0, 30.0, 20.0);
+        for mode in [
+            WritingMode::VerticalLr,
+            WritingMode::VerticalRl,
+            WritingMode::SidewaysLr,
+            WritingMode::SidewaysRl,
+        ] {
+            let physical = physical_rect(rect, logical_parent, mode);
+            assert_eq!(
+                logical_rect(physical, physical_parent, mode),
+                rect,
+                "{mode:?}"
+            );
+            let mut parent = Fragment::new(FragmentKind::Box, logical_parent);
+            parent.padding = Sides::new(1.0, 2.0, 3.0, 4.0);
+            parent.children.push(Child {
+                offset: rect.origin(),
+                fragment: Arc::new(Fragment::new(FragmentKind::Box, rect.size())),
+            });
+            let back = logical_fragment(&physical_fragment(&parent, mode), mode);
+            assert_eq!(back, parent, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn groups_are_looked_through() {
+        let mut parent = Fragment::new(FragmentKind::Box, Size::new(100.0, 50.0));
+        let leaf = Arc::new(Fragment::new(FragmentKind::Box, Size::new(100.0, 10.0)));
+        parent.children.push(Child {
+            offset: Point::new(0.0, 20.0),
+            fragment: Arc::new(Fragment::group(vec![Child {
+                offset: Point::new(0.0, 10.0),
+                fragment: leaf,
+            }])),
+        });
+        let physical = physical_fragment(&parent, WritingMode::VerticalRl);
+        assert_eq!(physical.children.len(), 1);
+        // Block offset 30 of 50 from the right edge: x = 50 - 30 - 10.
+        assert_eq!(physical.children[0].offset, Point::new(10.0, 0.0));
     }
 
     #[test]

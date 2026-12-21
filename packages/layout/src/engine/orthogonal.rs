@@ -1,0 +1,175 @@
+//! Orthogonal flows (CSS Writing Modes 4 §7.3): a box whose writing mode is perpendicular to
+//! its parent's.
+//!
+//! The box tree splits such a box in two (`boxtree::Orthogonal`): the box itself takes part
+//! in its parent's formatting context with its style in the parent's frame, and its single
+//! child, an anonymous box with the box's formatting kind, holds the contents in a frame of
+//! their own. The box is an independent formatting context: its contents lay out in their
+//! frame, where the box's height (in the parent's frame) is the inline size and its width
+//! the block size, and the result is mapped into the parent's frame.
+//!
+//! Sizes follow §7.3 "auto-sizing orthogonal flows": a definite height bounds the inline
+//! size; otherwise the contents are sized fit-content against the containing block's height,
+//! or the initial containing block's along that axis when that is indefinite. A definite
+//! width (as a block-level box in a block container has) is the contents' block size;
+//! otherwise it is their laid-out block size. As an intrinsic contribution (shrink-to-fit,
+//! flex and grid sizing) the box's min- and max-content widths are both the block size of
+//! its contents laid out at that fallback inline size.
+//!
+//! Absolutely positioned descendants whose containing block lies outside the orthogonal box
+//! keep their static positions in the contents' frame, offset to the box's content box but
+//! not rotated.
+
+use std::sync::Arc;
+
+use super::{Constraint, Engine, Input, Mode, Output, Sizing};
+use bmux_css::properties::keywords::WritingMode;
+
+use crate::boxtree::{BoxId, Orthogonal};
+use crate::fragment::{Child, Fragment, FragmentKind};
+use crate::geom::{AvailableSpace, Point, Size, clamp_opt};
+use crate::style::StyleExt;
+use crate::writing::{logical_fragment, physical_fragment};
+
+/// The box's split frames and its contents box.
+fn parts(e: &Engine<'_>, id: BoxId) -> (Orthogonal, BoxId) {
+    let b = e.tree.get(id);
+    let frames = b.orthogonal.unwrap_or(Orthogonal {
+        outer: WritingMode::HorizontalTb,
+        inner: WritingMode::HorizontalTb,
+    });
+    (frames, b.children[0])
+}
+
+/// The space the contents may take along their inline axis when nothing bounds it: the
+/// initial containing block's extent along the parent frame's block axis.
+const fn fallback_inline(e: &Engine<'_>, frames: Orthogonal) -> Option<f32> {
+    if frames.outer.is_vertical() {
+        e.viewport.width.definite()
+    } else {
+        e.viewport.height.definite()
+    }
+}
+
+/// The contents' inline size when the box's height leaves it open: fit-content against
+/// `space`.
+fn fit_inline(e: &mut Engine<'_>, contents: BoxId, space: Option<f32>) -> f32 {
+    let min = e.intrinsic(contents, Constraint::Min);
+    let max = e.intrinsic(contents, Constraint::Max);
+    space.map_or(max, |space| max.min(min.max(space)))
+}
+
+/// Lays the contents out at inline size `inline` and block size `block` (when definite),
+/// in their own frame.
+fn layout_contents(
+    e: &mut Engine<'_>,
+    contents: BoxId,
+    inline: f32,
+    block: Option<f32>,
+    mode: Mode,
+) -> Output {
+    e.layout_box(
+        contents,
+        Input {
+            known: Size::new(Some(inline), block),
+            parent: Size::new(Some(inline), block),
+            available: Size::new(
+                AvailableSpace::Definite(inline),
+                block.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
+            ),
+            mode,
+            sizing: Sizing::Inherent,
+            definite: Size::new(true, block.is_some()),
+        },
+    )
+}
+
+/// The width (in the parent's frame) of the box's border box as an intrinsic contribution.
+pub fn intrinsic_orthogonal(e: &mut Engine<'_>, id: BoxId) -> f32 {
+    let (frames, contents) = parts(e, id);
+    let style = &e.tree.get(id).style;
+    let pb = style.padding_border(None);
+    let space = fallback_inline(e, frames).map(|v| (v - pb.vertical()).max(0.0));
+    let inline = fit_inline(e, contents, space);
+    let output = layout_contents(e, contents, inline, None, Mode::Size);
+    output.size.height + pb.horizontal()
+}
+
+/// Lays out an orthogonal box.
+pub fn layout_orthogonal(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
+    let (frames, contents) = parts(e, id);
+    let tree = e.tree;
+    let b = tree.get(id);
+    let style = &b.style;
+    let cb = input.parent;
+    let pb = style.padding_border(cb.width);
+    let own = e.own_sizes(id, &input);
+    let border = |known: Option<f32>, preferred: Option<f32>, min, max| {
+        known.or_else(|| preferred.map(|v| clamp_opt(v, min, max)))
+    };
+    let width = border(
+        input.known.width,
+        own.preferred.width,
+        own.min.width,
+        own.max.width,
+    );
+    let height = border(
+        input.known.height,
+        own.preferred.height,
+        own.min.height,
+        own.max.height,
+    );
+    let content_width = width.map(|w| (w - pb.horizontal()).max(0.0));
+    let content_height = height.map(|h| (h - pb.vertical()).max(0.0));
+    let inline = content_height.unwrap_or_else(|| {
+        let space = input
+            .available
+            .height
+            .definite()
+            .or(cb.height)
+            .or_else(|| fallback_inline(e, frames))
+            .map(|v| (v - pb.vertical()).max(0.0));
+        let fit = fit_inline(e, contents, space);
+        let min = own.min.height.map(|v| (v - pb.vertical()).max(0.0));
+        let max = own.max.height.map(|v| (v - pb.vertical()).max(0.0));
+        clamp_opt(fit, min, max)
+    });
+    let output = layout_contents(e, contents, inline, content_width, input.mode);
+    // The contents' size in the parent's frame.
+    let mapped = Size::new(output.size.height, output.size.width);
+    let size = Size::new(
+        width.unwrap_or_else(|| {
+            clamp_opt(mapped.width + pb.horizontal(), own.min.width, own.max.width)
+        }),
+        height.unwrap_or_else(|| mapped.height + pb.vertical()),
+    );
+    let content_origin = Point::new(pb.left, pb.top);
+    let hoisted = output
+        .hoisted
+        .iter()
+        .map(|h| h.translated(content_origin))
+        .collect();
+    let fragment = output.fragment.map(|inner| {
+        let physical = physical_fragment(&inner, frames.inner);
+        let in_frame = logical_fragment(&physical, frames.outer);
+        let mut fragment = Fragment::new(FragmentKind::Box, size);
+        fragment.box_id = Some(id);
+        fragment.node = b.node;
+        fragment.padding = style.padding(cb.width);
+        fragment.border = style.border();
+        fragment.margin = style.margin_or_zero(cb.width);
+        fragment.children.push(Child {
+            offset: content_origin,
+            fragment: Arc::new(in_frame),
+        });
+        fragment.compute_overflow();
+        Arc::new(fragment)
+    });
+    Output {
+        size,
+        first_baseline: None,
+        last_baseline: None,
+        fragment,
+        hoisted,
+    }
+}

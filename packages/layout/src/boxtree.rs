@@ -125,6 +125,20 @@ pub struct LayoutBox {
     pub spans: TableSpans,
     /// An outside list marker (laid out next to the first line, not in `children`).
     pub outside_marker: Option<BoxId>,
+    /// Set on a box whose writing mode is orthogonal to its parent's: its style is in the
+    /// parent's frame, and its single child, an anonymous box holding its contents, lays
+    /// out in a frame of its own (`engine::orthogonal`).
+    pub orthogonal: Option<Orthogonal>,
+}
+
+/// The two frames of a box whose writing mode is orthogonal to its parent's (CSS Writing
+/// Modes 4 §7.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Orthogonal {
+    /// The parent's writing mode (the frame the box's own style is mapped to).
+    pub outer: WritingMode,
+    /// The box's writing mode (the frame its contents are mapped to and laid out in).
+    pub inner: WritingMode,
 }
 
 impl LayoutBox {
@@ -163,6 +177,7 @@ impl LayoutBox {
         match self.kind {
             BoxKind::Block => {
                 self.inline_level
+                    || self.orthogonal.is_some()
                     || self.is_out_of_flow()
                     || self.style.is_scroll_container()
                     || matches!(
@@ -191,6 +206,8 @@ pub struct BoxTree {
     root: Option<BoxId>,
     node_boxes: BTreeMap<NodeKey, Vec<BoxId>>,
     writing_mode: WritingMode,
+    /// Whether some box is orthogonal to its parent (styles are then mapped per frame).
+    orthogonal: bool,
     viewport: ViewportOverflow,
     /// Boxes left unused by subtree rebuilds (still in `boxes`, reachable from nothing).
     garbage: usize,
@@ -279,6 +296,7 @@ fn dead_box(style: &ComputedValues) -> LayoutBox {
         split: InlineSplit::default(),
         spans: TableSpans::default(),
         outside_marker: None,
+        orthogonal: None,
     }
 }
 
@@ -307,20 +325,24 @@ impl BoxTree {
             builder.set_parents(root, None);
         }
         let viewport = propagate_viewport_overflow(source, &mut builder.boxes, &builder.node_boxes);
-        // A vertical root writing mode lays the whole document out in its logical frame.
+        // The document lays out in its root's logical frame; a box orthogonal to its parent
+        // lays its contents out in their own.
         let writing_mode = root.map_or(WritingMode::HorizontalTb, |r| {
             builder.boxes[r.index()].style.inherited.writing_mode
         });
-        if writing_mode.is_vertical() {
-            for b in &mut builder.boxes {
-                b.style = crate::writing::logical_style(&b.style, writing_mode);
-            }
+        let orthogonal =
+            root.is_some_and(|r| split_orthogonal(&mut builder.boxes, r, writing_mode));
+        if let Some(root) = root
+            && (orthogonal || writing_mode.is_vertical())
+        {
+            map_frames(&mut builder.boxes, root, writing_mode);
         }
         Self {
             boxes: builder.boxes,
             root,
             node_boxes: builder.node_boxes,
             writing_mode,
+            orthogonal,
             viewport,
             garbage: 0,
         }
@@ -517,7 +539,7 @@ impl BoxTree {
             || p.inline_content
             || p.pseudo.is_some()
             || p.parent.is_none()
-            || self.writing_mode.is_vertical()
+            || self.maps_frames()
         {
             return None;
         }
@@ -787,6 +809,13 @@ impl BoxTree {
         self.writing_mode
     }
 
+    /// Whether styles are stored mapped into logical frames (a vertical root, or a box
+    /// orthogonal to its parent): a style change then rebuilds the tree to map it.
+    #[must_use]
+    pub const fn maps_frames(&self) -> bool {
+        self.orthogonal || self.writing_mode.is_vertical()
+    }
+
     /// The root box.
     #[must_use]
     pub const fn root(&self) -> Option<BoxId> {
@@ -909,6 +938,113 @@ fn anonymous_style(parent: &ComputedValues, display: Display) -> ComputedValues 
     }
 }
 
+/// Splits every box whose writing mode is orthogonal to its parent's (vertical in a
+/// horizontal frame, or the reverse) into the box, which keeps its node, style and place in
+/// the parent, and an anonymous child of the box's formatting kind holding its contents (CSS
+/// Writing Modes 4 §7.3: an orthogonal flow establishes an independent formatting context).
+/// Styles are still physical. Returns whether any box was split.
+fn split_orthogonal(boxes: &mut Vec<LayoutBox>, id: BoxId, frame: WritingMode) -> bool {
+    let mut split = false;
+    let children = boxes[id.index()].children.clone();
+    for child in children {
+        let b = &boxes[child.index()];
+        let mode = b.style.inherited.writing_mode;
+        let candidate = b.node.is_some()
+            && matches!(
+                b.kind,
+                BoxKind::Block | BoxKind::Flex | BoxKind::Grid | BoxKind::Table
+            )
+            && mode.is_vertical() != frame.is_vertical();
+        if !candidate {
+            split |= split_orthogonal(boxes, child, frame);
+            continue;
+        }
+        let inner = BoxId(boxes.len().try_into().unwrap_or(u32::MAX));
+        let outer = &mut boxes[child.index()];
+        let contents = LayoutBox {
+            kind: std::mem::replace(&mut outer.kind, BoxKind::Block),
+            node: None,
+            pseudo: None,
+            style: contents_style(&outer.style),
+            parent: Some(child),
+            children: std::mem::replace(&mut outer.children, vec![inner]),
+            inline_content: std::mem::take(&mut outer.inline_content),
+            inline_level: false,
+            split: InlineSplit::default(),
+            spans: TableSpans::default(),
+            outside_marker: outer.outside_marker.take(),
+            orthogonal: None,
+        };
+        outer.orthogonal = Some(Orthogonal {
+            outer: frame,
+            inner: mode,
+        });
+        for &grandchild in contents
+            .children
+            .iter()
+            .chain(contents.outside_marker.iter())
+        {
+            boxes[grandchild.index()].parent = Some(inner);
+        }
+        boxes.push(contents);
+        split_orthogonal(boxes, inner, mode);
+        split = true;
+    }
+    split
+}
+
+/// The style of the anonymous box holding an orthogonal box's contents: inherited from the
+/// box, with its formatting (display type, flex / grid / multi-column / table properties)
+/// and none of its box decorations, sizes or position (the box keeps those).
+fn contents_style(style: &ComputedValues) -> ComputedValues {
+    let mut out = anonymous_style(style, style.reset.display.blockify());
+    let r = Arc::make_mut(&mut out.reset);
+    let p = &style.reset;
+    r.flex_direction = p.flex_direction;
+    r.flex_wrap = p.flex_wrap;
+    r.flex_line_count = p.flex_line_count;
+    r.justify_content = p.justify_content;
+    r.align_content = p.align_content;
+    r.align_items = p.align_items;
+    r.justify_items = p.justify_items;
+    r.row_gap.clone_from(&p.row_gap);
+    r.column_gap.clone_from(&p.column_gap);
+    r.grid_template_columns.clone_from(&p.grid_template_columns);
+    r.grid_template_rows.clone_from(&p.grid_template_rows);
+    r.grid_template_areas.clone_from(&p.grid_template_areas);
+    r.grid_auto_columns.clone_from(&p.grid_auto_columns);
+    r.grid_auto_rows.clone_from(&p.grid_auto_rows);
+    r.grid_auto_flow = p.grid_auto_flow;
+    r.table_layout = p.table_layout;
+    r.column_count = p.column_count;
+    r.column_width = p.column_width;
+    r.column_fill = p.column_fill;
+    r.column_rule_style = p.column_rule_style;
+    r.column_rule_width.clone_from(&p.column_rule_width);
+    r.column_rule_color.clone_from(&p.column_rule_color);
+    r.unicode_bidi = p.unicode_bidi;
+    out
+}
+
+/// Maps every box's style into the logical frame it lays out in: `frame` for `id` and its
+/// descendants, an orthogonal box's own writing mode for its contents.
+fn map_frames(boxes: &mut [LayoutBox], id: BoxId, frame: WritingMode) {
+    let b = &mut boxes[id.index()];
+    if frame.is_vertical() {
+        b.style = crate::writing::logical_style(&b.style, frame);
+    }
+    let inner = b.orthogonal.map_or(frame, |o| o.inner);
+    let children: Vec<BoxId> = b
+        .children
+        .iter()
+        .chain(b.outside_marker.iter())
+        .copied()
+        .collect();
+    for child in children {
+        map_frames(boxes, child, inner);
+    }
+}
+
 fn is_collapsible_whitespace(text: &str, style: &ComputedValues) -> bool {
     match style.inherited.white_space_collapse {
         WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::Discard => text
@@ -1027,6 +1163,7 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
             split: InlineSplit::default(),
             spans: TableSpans::default(),
             outside_marker: None,
+            orthogonal: None,
         })
     }
 

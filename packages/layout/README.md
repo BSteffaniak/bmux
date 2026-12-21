@@ -62,7 +62,14 @@ is written for this engine (no Taffy dependency).
      percentages and re-running columns / rows), content / self alignment, baseline shims, rtl,
      grid-area containing blocks and static positions for absolute children, and subgrid.
    - **Writing modes**: vertical documents (`vertical-rl` / `-lr`, `sideways-*`) are laid out
-     in their logical frame and mapped back to physical fragments.
+     in their logical frame and mapped back to physical fragments. A box whose writing mode
+     is orthogonal to its parent's (CSS Writing Modes 4 §7.3) is split by the box tree into
+     the box (its style in the parent's frame) and an anonymous child holding its contents
+     in their own frame; it lays out as an independent formatting context
+     (`engine::orthogonal`): a definite height is the contents' inline size, otherwise they
+     fit against the containing block's height or the initial containing block's, a
+     definite width is their block size, and its intrinsic contribution is their block
+     size at that fallback inline size.
    - **Tables** (CSS 2.1 §17): slot grid with colspan / rowspan, header / footer ordering,
      automatic and fixed column widths (column elements, percentages), row heights with
      baseline / middle / bottom alignment, `border-spacing`, collapsed border resolution,
@@ -189,12 +196,12 @@ variant in `expected-failures.txt`; any other failure fails the test.
 | blockflex | 12 / 13 | 12 / 13 | 12 / 13 | 12 / 13 |
 | blockgrid | 14 / 14 | 14 / 14 | 14 / 14 | 14 / 14 |
 | contain | 7 / 8 | 7 / 8 | 7 / 8 | 7 / 8 |
-| flex | 708 / 712 | 706 / 712 | 706 / 712 | 704 / 712 |
+| flex | 710 / 712 | 708 / 712 | 708 / 712 | 706 / 712 |
 | float | 57 / 59 | 57 / 59 | 57 / 59 | 57 / 59 |
-| grid | 592 / 600 | 587 / 600 | 581 / 600 | 576 / 600 |
+| grid | 593 / 600 | 588 / 600 | 582 / 600 | 577 / 600 |
 | gridflex | 11 / 11 | 11 / 11 | 11 / 11 | 11 / 11 |
 | leaf | 15 / 15 | 15 / 15 | 15 / 15 | 15 / 15 |
-| **Total** | **1689 (98.1%)** | **1680 (97.6%)** | **1675 (97.3%)** | **1666 (96.8%)** |
+| **Total** | **1692 (98.3%)** | **1683 (97.8%)** | **1678 (97.5%)** | **1669 (97.0%)** |
 
 Known failing categories:
 
@@ -203,9 +210,8 @@ Known failing categories:
   stretched under max sizes, scroll-container baselines.
 - Grid: absolute children with collapsed auto-fit gutters, empty grids and hoisted
   descendants, content-box percentage edge cases, an item whose percentage height and aspect
-  ratio feed its intrinsic width, vertical text inside a horizontal grid (orthogonal flows).
-- Flex: vertical-text items inside horizontal containers (orthogonal flows), safe static
-  positions under an outer containing block.
+  ratio feed its intrinsic width.
+- Flex: safe static positions under an outer containing block.
 - Float: clearance past self-collapsing blocks with margins, shrink-to-fit widths of cleared
   floats.
 
@@ -218,9 +224,11 @@ regenerate the variant expectations, then `TAFFY_WRITE_FAILURES=1 cargo test -p 
 
 ## Not yet implemented
 
-- Orthogonal flows: vertical writing modes work for documents whose root is vertical, but a
-  vertical box inside a horizontal document (or the reverse) is laid out in its parent's
-  writing mode; `text-orientation` is not applied to glyphs.
+- Writing modes: `text-orientation` is not applied to glyphs; boxes whose writing modes are
+  parallel but opposite (`vertical-lr` inside `vertical-rl`) lay out in their parent's
+  direction; absolutely positioned descendants of an orthogonal flow whose containing block
+  lies outside it keep unrotated static positions; table cells, inline boxes and replaced
+  elements are never orthogonal roots.
 - Multi-column layout does not fragment boxes: line boxes and block-level children move to
   columns whole (a box taller than a column overflows it); `column-span: all` applies to
   direct children only.

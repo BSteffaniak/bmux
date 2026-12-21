@@ -8,6 +8,7 @@ pub mod grid;
 pub mod groups;
 pub mod inline;
 pub mod multicol;
+pub mod orthogonal;
 pub mod positioned;
 pub mod replaced;
 pub mod table;
@@ -263,6 +264,8 @@ pub struct Engine<'a> {
     pub stats: &'a mut LayoutStats,
     /// Track sizes handed from grids to their subgrids (CSS Grid 2 §9), keyed by the subgrid.
     pub subgrids: std::collections::BTreeMap<BoxId, grid::SubgridTracks>,
+    /// The viewport, physical (the initial containing block orthogonal flows fall back to).
+    pub viewport: crate::Viewport,
 }
 
 /// Sizes a box takes from its own style, as border-box values.
@@ -285,6 +288,7 @@ impl Engine<'_> {
         let tree = self.tree;
         let b = tree.get(id);
         let output = match b.kind {
+            _ if b.orthogonal.is_some() => orthogonal::layout_orthogonal(self, id, input),
             BoxKind::Block | BoxKind::Cell | BoxKind::Caption => {
                 block::layout_independent_block(self, id, input)
             }
@@ -317,6 +321,7 @@ impl Engine<'_> {
         let tree = self.tree;
         let b = tree.get(id);
         let value = match b.kind {
+            _ if b.orthogonal.is_some() => orthogonal::intrinsic_orthogonal(self, id),
             BoxKind::Block | BoxKind::Cell | BoxKind::Caption => {
                 block::intrinsic_block(self, id, constraint)
             }
