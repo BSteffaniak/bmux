@@ -75,6 +75,26 @@ impl Heap {
         JsStr(g)
     }
 
+    /// The one-unit string of the ASCII unit `u` (shared; made once).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `u` is not ASCII.
+    pub fn unit_str(&mut self, u: u16) -> JsStr {
+        assert!(u < 0x80, "unit_str takes ASCII units");
+        if self.chars.is_empty() {
+            self.chars = vec![0; 0x80];
+        }
+        let raw = self.chars[usize::from(u)];
+        if raw != 0 {
+            return JsStr(Gc::from_raw(raw));
+        }
+        self.account(string_bytes(1));
+        let g = self.space.alloc_str16(&[u]);
+        self.chars[usize::from(u)] = g.raw();
+        JsStr(g)
+    }
+
     /// The concatenation of `parts`: one flat cell when short, otherwise a chain of ropes.
     pub fn concat_many(&mut self, parts: &[JsStr]) -> JsStr {
         let len: usize = parts.iter().map(|&p| self.str_len(p)).sum();
@@ -88,12 +108,17 @@ impl Heap {
             }
             return acc;
         }
-        // Flatten any (short) ropes first, so every part is a stable slice.
-        for &p in parts {
-            let _ = self.units(p);
-        }
-        let slices: Vec<&[u16]> = parts.iter().map(|&p| self.units(p)).collect();
-        let g = self.space.alloc_str16_parts(&slices);
+        // Every part is shorter than the rope threshold, so flat: the slices are stable.
+        let g = if parts.len() <= 16 {
+            let mut slices: [&[u16]; 16] = [&[]; 16];
+            for (slot, &p) in slices.iter_mut().zip(parts) {
+                *slot = self.units(p);
+            }
+            self.space.alloc_str16_parts(&slices[..parts.len()])
+        } else {
+            let slices: Vec<&[u16]> = parts.iter().map(|&p| self.units(p)).collect();
+            self.space.alloc_str16_parts(&slices)
+        };
         self.account(string_bytes(len));
         self.pin(g);
         JsStr(g)
@@ -109,6 +134,12 @@ impl Heap {
         }
         if start == end {
             return self.empty;
+        }
+        if end - start == 1 {
+            let u = self.units(s)[start];
+            if u < 0x80 {
+                return self.unit_str(u);
+            }
         }
         let g = self.space.alloc_str16_parts(&[&self.units(s)[start..end]]);
         self.account(string_bytes(end - start));

@@ -49,6 +49,9 @@ pub struct Heap {
     worklist: Vec<Gc>,
     /// The empty string (one shared cell, always live).
     empty: crate::string::JsStr,
+    /// The one-unit ASCII strings, made on first use and always live (raw handles, 0 for
+    /// not made yet).
+    chars: Vec<u32>,
     /// Every string and `BigInt` allocated since the current interpreter activation's last
     /// safe point, rooted: Rust code may hold them in locals while it runs more script. The
     /// interpreter truncates the list to its activation's base at each safe point (where every
@@ -151,6 +154,7 @@ impl Heap {
         Self {
             space,
             empty,
+            chars: Vec::new(),
             pins: Vec::new(),
             worklist: Vec::new(),
             finalized: Vec::new(),
@@ -631,6 +635,11 @@ impl Heap {
     /// Returns the number of freed cells.
     pub fn finish_collection(&mut self) -> usize {
         self.mark(self.empty.0);
+        for i in 0..self.chars.len() {
+            if self.chars[i] != 0 {
+                self.mark(Gc::from_raw(self.chars[i]));
+            }
+        }
         for i in 0..self.pins.len() {
             self.mark(self.pins[i]);
         }

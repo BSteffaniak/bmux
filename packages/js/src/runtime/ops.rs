@@ -1756,7 +1756,28 @@ impl Runtime {
         {
             return *s;
         }
-        let s = JsStr::from_text(crate::number::number_to_string(n), &mut self.heap);
+        let s = if n.fract() == 0.0 && n.abs() < 1e15 {
+            // Integers (the common case) are spelled straight into the cell.
+            let mut buf = [0u16; 17];
+            let mut at = buf.len();
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // |n| < 10^15.
+            let mut m = n.abs() as u64;
+            loop {
+                at -= 1;
+                buf[at] = u16::from(b'0') + u16::try_from(m % 10).unwrap_or(0);
+                m /= 10;
+                if m == 0 {
+                    break;
+                }
+            }
+            if n < 0.0 {
+                at -= 1;
+                buf[at] = u16::from(b'-');
+            }
+            self.heap.alloc_str(&buf[at..])
+        } else {
+            JsStr::from_text(crate::number::number_to_string(n), &mut self.heap)
+        };
         if self.number_strings.is_empty() {
             self.number_strings = vec![(0, None); SLOTS];
         }

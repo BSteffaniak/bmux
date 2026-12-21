@@ -215,6 +215,15 @@ fn char_code_at(
     args: &[Value],
     _: Option<&Value>,
 ) -> JsResult<Value> {
+    // A string receiver and an in-range number: the common scanning loop.
+    if let (Value::String(s), Some(Value::Number(n))) = (this, args.first()) {
+        let u = s.units(&rt.heap);
+        #[allow(clippy::cast_precision_loss)]
+        if *n >= 0.0 && *n < u.len() as f64 {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            return Ok(Value::from(u32::from(u[*n as usize])));
+        }
+    }
     let s = this_str(rt, this, "charCodeAt")?;
     let n = rt.to_integer(&arg(args, 0))?;
     #[allow(clippy::cast_precision_loss)]
@@ -525,7 +534,7 @@ fn pad(rt: &mut Runtime, this: &Value, args: &[Value], at_start: bool) -> JsResu
     }
     let f = arg(args, 1);
     let filler = if f.is_undefined() {
-        JsStr::from_text(" ", &mut rt.heap)
+        rt.heap.unit_str(0x20)
     } else {
         rt.to_string(&f)?
     };
@@ -535,18 +544,23 @@ fn pad(rt: &mut Runtime, this: &Value, args: &[Value], at_start: bool) -> JsResu
     if max > (1 << 30) {
         return rt.range_error("Invalid string length");
     }
+    // The padding and the string go into one buffer and one cell.
     let fill_len = usize::try_from(max - len).unwrap_or(0);
-    let mut fill = Vec::with_capacity(fill_len);
-    while fill.len() < fill_len {
-        let take = (fill_len - fill.len()).min(filler.len(&rt.heap));
-        fill.extend_from_slice(&filler.units(&rt.heap)[..take]);
+    let mut out = Vec::with_capacity(fill_len + s.len(&rt.heap));
+    if !at_start {
+        out.extend_from_slice(s.units(&rt.heap));
     }
-    let fill = JsStr::from_units(fill, &mut rt.heap);
-    Ok(Value::String(if at_start {
-        fill.concat(s, &mut rt.heap)
-    } else {
-        s.concat(fill, &mut rt.heap)
-    }))
+    let filler = filler.units(&rt.heap);
+    let mut written = 0;
+    while written < fill_len {
+        let take = (fill_len - written).min(filler.len());
+        out.extend_from_slice(&filler[..take]);
+        written += take;
+    }
+    if at_start {
+        out.extend_from_slice(s.units(&rt.heap));
+    }
+    Ok(Value::String(rt.heap.alloc_str(&out)))
 }
 
 fn pad_start(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
