@@ -17,8 +17,8 @@ default until the switch gate below passes.
 | Values | `value` | `Value` is the API enum (a word-sized discriminant). Registers, environment slots, property slots and dense elements store `Val`, an 8-byte NaN-boxed form: numbers as IEEE bits (NaNs canonical), immediates, objects and symbols in the negative quiet-NaN space, strings and `BigInt`s as `Rc` pointers owning one count (the only `unsafe` in the crate, confined to `value.rs` and `string.rs` with the invariant documented). Holes and TDZ bindings are the empty tag. |
 | Heap | `heap`, `heap::space`, `object`, `shape` | Precise mark-sweep over variable-size cells: an 8-byte header (kind word, mark / free-list word) and the payload, in segregated size classes over 256 KiB regions of a 32 GiB virtual-memory cage; `Gc` is the cell's 32-bit offset from the cage base in 8-byte units. Explicit roots; collection once as many bytes were allocated as survived (at least 1 MiB), trimming survivors' spare capacity; collection only at interpreter safe points so native code may hold handles; ephemeron handling for `WeakMap`. Function `prototype` objects are created on first access. Objects use shared shapes (hidden classes; a shape's single transition is stored inline, lookup tables only for shapes looked up often) and switch to dictionary mode after deletes or many properties; dense / sparse element storage. |
 | Strings | `string`, `atoms` | Immutable UTF-16: up to 11 code units inline in the reference-counted cell, flat strings in one buffer, lazy rope concatenation (flattened on first read; iterative flatten and drop). Interned names are found through a hash map (an in-crate FNV hasher; a `BTreeMap` cost a string comparison per level on every computed key). |
-| Builtins | `builtins` | Object, Function, Array, String, Number, Boolean, Symbol, BigInt (owned arbitrary precision), Error types, Math, JSON, Map / Set / WeakMap / WeakSet, Promise (all combinators), iterators, generators, Reflect, Proxy, Date (injectable clock and time zone offset), RegExp, `eval`, URI functions, `ArrayBuffer` (resizable, `transfer`), `SharedArrayBuffer` (growable, single-threaded), the eleven typed arrays as integer-indexed exotic objects, `DataView`, `Atomics`, `WeakRef` and `FinalizationRegistry` (weakly traced; cleanup callbacks run as jobs after a collection). |
-| RegExp | `regexp`, `builtins::regexp` | `switchy_regex`'s ECMAScript front end (owned, in MoosicBox): flags `dgimsuyv`, named groups (duplicates in different alternatives), lookbehind, back references, Unicode property escapes (general categories, scripts, script extensions, binary properties, properties of strings), `v`-mode set operations and `\q{}` strings, Annex B syntax in non-Unicode mode. Patterns without back references or lookaround run on its automata (lazy DFA, one-pass DFA, bounded backtracker, Pike VM) over the UTF-16 string in linear time, so no such pattern can backtrack catastrophically; the rest run on its matcher that follows the specification's continuation semantics. `regexp::data` hands it this crate's Unicode tables. `exec`, `test`, `@@match`, `@@replace` and `@@split` skip the observable protocol steps (`exec` / `flags` lookups, species, `lastIndex` conversions) on a RegExp whose only own property is `lastIndex` and whose prototype and constructor are untouched, and build match arrays in their final shape. |
+| Builtins | `builtins` | Object, Function, Array, String, Number, Boolean, Symbol, BigInt (owned arbitrary precision), Error types, Math, JSON, Map / Set (with the ES2025 set methods) / WeakMap / WeakSet, Promise (all combinators, `try`), iterators and the ES2025 iterator helpers (`Iterator`, `Iterator.from`, `map` / `filter` / `take` / `drop` / `flatMap` and the eager methods), generators, `Array.fromAsync`, `Error.isError`, `Math.sumPrecise` (exact) and `Math.f16round`, `RegExp.escape`, Reflect, Proxy, Date (injectable clock and time zone offset), RegExp, `eval`, URI functions, `ArrayBuffer` (resizable, `transfer`), `SharedArrayBuffer` (growable, single-threaded), the twelve typed arrays (with `Float16Array`) as integer-indexed exotic objects, `Uint8Array` base64 / hex, `DataView` (float16 access), `Atomics` (with `pause`), `WeakRef` and `FinalizationRegistry` (weakly traced; cleanup callbacks run as jobs after a collection). |
+| RegExp | `regexp`, `builtins::regexp` | `switchy_regex`'s ECMAScript front end (owned, in MoosicBox): flags `dgimsuyv`, modifiers (`(?ims-ims:...)`), named groups (duplicates in different alternatives), lookbehind, back references, Unicode property escapes (general categories, scripts, script extensions, binary properties, properties of strings), `v`-mode set operations and `\q{}` strings, Annex B syntax in non-Unicode mode. Patterns without back references or lookaround run on its automata (lazy DFA, one-pass DFA, bounded backtracker, Pike VM) over the UTF-16 string in linear time, so no such pattern can backtrack catastrophically; the rest run on its matcher that follows the specification's continuation semantics. `regexp::data` hands it this crate's Unicode tables. `exec`, `test`, `@@match`, `@@replace` and `@@split` skip the observable protocol steps (`exec` / `flags` lookups, species, `lastIndex` conversions) on a RegExp whose only own property is `lastIndex` and whose prototype and constructor are untouched, and build match arrays in their final shape. |
 | Modules | `runtime::module` | Host loader callback, linking with cycles, live bindings, namespace objects, `import.meta`, dynamic `import()`, top-level await (the host job queue is drained while a module body is pending). |
 
 ## Embedding API
@@ -84,12 +84,13 @@ do not appear, and there are no async stack traces (`at async ...`).
 `tests/test262.bundle.gz` holds a curated subset of [test262](https://github.com/tc39/test262)
 (BSD license in `tests/test262-LICENSE`) at commit `3bdf15a6e251c469fea90cc613486b84272785a7`:
 the harness, `test/language`, and the built-ins directories listed in
-`tools/bundle_test262.rs`. Tests that need features beyond ES2024 that are not implemented yet
-(the error stack accessor proposal is included) or host hooks such as
+`tools/bundle_test262.rs`. Tests that need features that are not implemented yet (later
+additions are grouped in `ADDED_LATER`: typed arrays and shared memory, the error stack
+accessor proposal, and the ES2025-and-later features listed above) or host hooks such as
 `$262.createRealm` are dropped by feature, and procedurally generated tests are sampled one in
 four by sorted path (in groups, so adding directories later never reshuffles the existing
 sample). Shared-memory tests that need other agents are left out. The bundle is one
-gzip-compressed length-prefixed archive (27 796 files, 3.7 MB) so the repository stays small. To rebuild it:
+gzip-compressed length-prefixed archive (28 956 files, 3.8 MB) so the repository stays small. To rebuild it:
 
 ```sh
 git clone https://github.com/tc39/test262 /tmp/test262
@@ -107,38 +108,40 @@ under it).
 
 ## Conformance
 
-Full run of the vendored subset (release build, `--all`), 27 469 tests after excluding
-post-ES2024 features that are not implemented. The tables are Unicode 18.0.0 while the vendored test262 commit generates
+Full run of the vendored subset (release build, `--all`), 28 629 tests after excluding
+features that are not implemented. The tables are Unicode 18.0.0 while the vendored test262 commit generates
 its RegExp property escape tests from Unicode 17 data (upstream has no Unicode 18 tests yet), so
 89 of those fail on code points newly assigned in 18.0 (for example U+0558, U+208F) and are
 not in the baseline. Strict and sloppy modes must both pass where a test allows both.
 
 ```text
-built-ins/Array                                 2975 / 2979     99.9%
+built-ins/Array                                 3076 / 3078     99.9%
 built-ins/ArrayBuffer                            192 / 192     100.0%
-built-ins/Atomics                                222 / 222     100.0%
+built-ins/Atomics                                227 / 227     100.0%
 built-ins/BigInt                                  76 / 76      100.0%
 built-ins/Boolean                                 50 / 50      100.0%
-built-ins/DataView                               503 / 503     100.0%
+built-ins/DataView                               547 / 547     100.0%
 built-ins/Date                                   603 / 603     100.0%
-built-ins/Error                                   78 / 78      100.0%
+built-ins/Error                                   88 / 88      100.0%
 built-ins/Function                               495 / 496      99.8%
+built-ins/Iterator                               450 / 450     100.0%
 built-ins/JSON                                   143 / 143     100.0%
 built-ins/Map                                    173 / 173     100.0%
-built-ins/Math                                   312 / 312     100.0%
+built-ins/Math                                   327 / 327     100.0%
 built-ins/NativeErrors                            88 / 88      100.0%
 built-ins/Number                                 338 / 339      99.7%
-built-ins/Object                                3409 / 3410    100.0%
-built-ins/Promise                                631 / 631     100.0%
+built-ins/Object                                3413 / 3414    100.0%
+built-ins/Promise                                646 / 646     100.0%
 built-ins/Proxy                                  274 / 274     100.0%
 built-ins/Reflect                                153 / 153     100.0%
-built-ins/RegExp                                1616 / 1706     94.7%
-built-ins/Set                                    197 / 197     100.0%
+built-ins/RegExp                                1795 / 1885     95.2%
+built-ins/Set                                    383 / 383     100.0%
 built-ins/SharedArrayBuffer                      104 / 104     100.0%
-built-ins/String                                1231 / 1233     99.8%
+built-ins/String                                1233 / 1235     99.8%
 built-ins/Symbol                                  77 / 77      100.0%
 built-ins/TypedArray                            1445 / 1445    100.0%
 built-ins/TypedArrayConstructors                 712 / 714      99.7%
+built-ins/Uint8Array                              68 / 68      100.0%
 built-ins/WeakMap                                101 / 101     100.0%
 built-ins/WeakSet                                 84 / 84      100.0%
 language/arguments-object                        134 / 136      98.5%
@@ -150,7 +153,7 @@ language/destructuring                            18 / 19       94.7%
 language/directive-prologue                       62 / 62      100.0%
 language/eval-code                               196 / 202      97.0%
 language/export                                    3 / 3       100.0%
-language/expressions                            4854 / 4869     99.7%
+language/expressions                            4861 / 4869     99.8%
 language/function-code                           217 / 217     100.0%
 language/future-reserved-words                    55 / 55      100.0%
 language/global-code                              39 / 39      100.0%
@@ -159,35 +162,38 @@ language/identifiers                             268 / 268     100.0%
 language/import                                    4 / 4       100.0%
 language/keywords                                 25 / 25      100.0%
 language/line-terminators                         41 / 41      100.0%
-language/literals                                449 / 453      99.1%
+language/literals                                532 / 536      99.3%
 language/module-code                             422 / 427      98.8%
 language/punctuators                              11 / 11      100.0%
 language/reserved-words                           27 / 27      100.0%
 language/rest-parameters                          21 / 21      100.0%
 language/source-text                               1 / 1       100.0%
 language/statementList                            20 / 20      100.0%
-language/statements                             3725 / 3737     99.7%
+language/statements                             3729 / 3737     99.8%
 language/types                                   111 / 111     100.0%
 language/white-space                              48 / 48      100.0%
-TOTAL                                          27322 / 27469    99.5%
+TOTAL                                          28495 / 28629    99.5%
 ```
 
 Known gaps (failing categories):
 
-- Typed arrays: the two `TypedArrayConstructors` failures need `$262.createRealm`.
-  `Float16Array` is not implemented (its tests are excluded). Shared memory is
+- Typed arrays: the two `TypedArrayConstructors` failures need `$262.createRealm`. Shared
+  memory is
   single-threaded: `Atomics.wait` returns `"timed-out"` for finite timeouts (and throws for an
   unbounded wait, which could never be woken), `Atomics.notify` wakes no one, and tests that
   start other agents (`$262.agent`) are not vendored.
 - RegExp: only the Unicode 17 versus 18 property escape skew described above.
 - `eval`: arrow functions whose parameter-list `eval` declares `arguments`, deleting a
-  function that sloppy `eval` declared in a function, and source strings with lone surrogates
-  (source text is handled as UTF-8, so lone surrogates become U+FFFD).
-- A few destructuring evaluation-order and iterator-closing corner cases (assignment patterns
-  whose iterator `return` runs on a generator `return`), `super[k]` compound assignment
-  evaluation order, a parenthesized assignment target that still infers a function name,
-  `with` over a proxy environment, completion values of `try`, some
-  `Function.prototype.toString` forms, and top-level-await ordering across sibling modules.
+  function that sloppy `eval` declared in a function, variables a parameter-default `eval`
+  declares (seen by closures in other defaults), and source strings with lone surrogates
+  (source text is handled as UTF-8, so lone surrogates become U+FFFD; this needs UTF-16
+  sources in the scanner).
+- `super[k]` compound assignment reads the home object's prototype after converting the key,
+  binding lookups of a keyed destructuring declaration inside `with`, `with` over a proxy
+  environment, completion values of `try`, some `Function.prototype.toString` forms,
+  `arguments.callee.caller`, top-level-await ordering across sibling modules, and spec
+  revisions newer than the implementation (`Number.prototype.toPrecision` exponent forms,
+  `Array` length coercion order, freezing typed arrays over resizable buffers).
 - Symbols are never freed (`Symbol()` in a loop grows the atom table), and freed atoms and
   shapes keep a small tombstone because ids are never reused.
 
@@ -415,8 +421,8 @@ from one session on the same tree (rebased on `master` of 2026-12-21).
 bmux_web_api --features quickjs --test test262_quickjs -- --all` for QuickJS):
 
 ```text
-QuickJS (rquickjs 0.15)        27 283 / 27 469   99.3%
-bmux_js                        27 322 / 27 469   99.5%  (also under BMUX_JS_GC_STRESS=16384)
+QuickJS (rquickjs 0.15)        28 424 / 28 629   99.3%
+bmux_js                        28 495 / 28 629   99.5%  (also under BMUX_JS_GC_STRESS=16384)
 ```
 
 **Page gates** (`cargo test --release -p bmux_html --features native,quickjs|native,bmux_js
@@ -477,7 +483,7 @@ against 2168 KiB).
 
 | criterion | status |
 | --- | --- |
-| test262 at or above QuickJS | **pass**: 27 322 against 27 283 (normal and GC stress) |
+| test262 at or above QuickJS | **pass**: 28 495 against 28 424 (normal and GC stress) |
 | web-platform gate suite green | **pass**: `bmux_html` tests with `native,simulator,svg-raster,canvas,bmux_js` (and with `quickjs`) |
 | turn time within 1.5x of QuickJS | **fail**: 1.54 to 2.50x cold, 1.49 to 1.90x warm; only d3 warm is within |
 | heap at or below QuickJS | **fail**: 1.09 to 1.43x on the page gates, 1.55x geometric mean on the workloads |
