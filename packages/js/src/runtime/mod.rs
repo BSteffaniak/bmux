@@ -107,6 +107,21 @@ pub(crate) struct GlobalLex {
     pub mutable: bool,
 }
 
+/// A host cache of compiled module code, keyed by source text (see [`crate::code_cache`]).
+pub trait ModuleCodeCache {
+    /// Whether modules with this source are cached at all (small sources compile faster than
+    /// they serialize).
+    fn accepts(&self, source: &str) -> bool {
+        let _ = source;
+        true
+    }
+    /// Bytes from an earlier [`ModuleCodeCache::store`] of exactly this source, if kept.
+    fn lookup(&self, source: &str) -> Option<std::sync::Arc<[u8]>>;
+    /// Offers the compiled code of `source` (the host may decline, for example for small
+    /// sources).
+    fn store(&self, source: &str, bytes: Vec<u8>);
+}
+
 /// Loads modules: `(specifier, referrer) -> (resolved name, source)`.
 pub type ModuleLoader = Box<dyn FnMut(&str, &str) -> Result<(String, String), String>>;
 
@@ -186,6 +201,7 @@ pub struct Runtime {
     pub(crate) tz_offset_minutes: i32,
     pub(crate) print_output: Vec<String>,
     pub(crate) module_loader: Option<ModuleLoader>,
+    pub(crate) module_code_cache: Option<Rc<dyn ModuleCodeCache>>,
     pub(crate) modules: crate::runtime::call::Modules,
     pub(crate) interrupt: Rc<std::cell::Cell<bool>>,
     pub(crate) host_defined: BTreeMap<String, Value>,
@@ -233,6 +249,7 @@ impl Runtime {
             tz_offset_minutes: options.tz_offset_minutes,
             print_output: Vec::new(),
             module_loader: None,
+            module_code_cache: None,
             modules: call::Modules::default(),
             interrupt: Rc::new(std::cell::Cell::new(false)),
             host_defined: BTreeMap::new(),
@@ -443,6 +460,12 @@ impl Runtime {
     /// Sets the module loader used by `import` declarations and `import()`.
     pub fn set_module_loader(&mut self, loader: ModuleLoader) {
         self.module_loader = Some(loader);
+    }
+
+    /// Caches compiled modules in `cache`, so loading a module with the same source again
+    /// skips parsing and compiling it.
+    pub fn set_module_code_cache(&mut self, cache: Option<Rc<dyn ModuleCodeCache>>) {
+        self.module_code_cache = cache;
     }
 
     /// Lines printed by the `print` host function (when installed).

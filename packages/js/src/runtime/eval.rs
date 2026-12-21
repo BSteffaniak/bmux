@@ -86,6 +86,67 @@ impl Runtime {
         }
     }
 
+    /// Compiles a classic script to bytes that [`Runtime::eval_script_bytes`] (in this or any
+    /// other runtime) evaluates without parsing or compiling again.
+    ///
+    /// # Errors
+    ///
+    /// * The script has a syntax error.
+    pub fn compile_script_bytes(&mut self, source: &str, name: &str) -> Result<Vec<u8>, JsError> {
+        let code = self.compile_script(source, name).map_err(JsError::Syntax)?;
+        Ok(crate::code_cache::serialize(&code, &self.atoms))
+    }
+
+    /// Evaluates a classic script like [`Runtime::eval_script`], also returning its compiled
+    /// code as bytes for [`Runtime::eval_script_bytes`] (`None` on a syntax error).
+    pub fn eval_script_keeping_bytes(
+        &mut self,
+        source: &str,
+        name: &str,
+    ) -> (Result<Value, JsError>, Option<Vec<u8>>) {
+        self.enter_host_call();
+        let code = match self.compile_script(source, name) {
+            Ok(code) => code,
+            Err(e) => return (Err(JsError::Syntax(e)), None),
+        };
+        let bytes = crate::code_cache::serialize(&code, &self.atoms);
+        let this = Value::Object(self.intrinsics.global);
+        let r = self
+            .push_code_frame(code, None, this, Ret::Native)
+            .and_then(|()| self.run(None));
+        let r = match r {
+            Ok(v) => {
+                self.scratch.push(v.clone());
+                Ok(v)
+            }
+            Err(t) => Err(self.js_error_from(t)),
+        };
+        (r, Some(bytes))
+    }
+
+    /// Evaluates a classic script from [`Runtime::compile_script_bytes`]; `source` must be the
+    /// text the bytes were compiled from. `None` when the bytes are malformed or from another
+    /// format version (compile the source instead).
+    pub fn eval_script_bytes(
+        &mut self,
+        bytes: &[u8],
+        source: &str,
+    ) -> Option<Result<Value, JsError>> {
+        let code = crate::code_cache::deserialize(bytes, &mut self.atoms, source)?;
+        self.enter_host_call();
+        let this = Value::Object(self.intrinsics.global);
+        let r = self
+            .push_code_frame(code, None, this, Ret::Native)
+            .and_then(|()| self.run(None));
+        Some(match r {
+            Ok(v) => {
+                self.scratch.push(v.clone());
+                Ok(v)
+            }
+            Err(t) => Err(self.js_error_from(t)),
+        })
+    }
+
     /// Calls a function from the host.
     ///
     /// # Errors

@@ -1,94 +1,16 @@
-//! Classic scripts compiled once per process and reused as bytecode.
-//!
-//! Large libraries take seconds to compile (Mermaid's bundle takes about
-//! 3.6 s); pages that load the same bundle again evaluate cached bytecode
-//! instead. Entries are keyed by the exact source text (a hash finds the
-//! entry; the stored source confirms it), so a cache hit always runs the
-//! bytecode of identical source. The cache holds at most
-//! [`MAX_CACHE_BYTES`] of bytecode and evicts the least recently used.
+//! Classic scripts compiled once per process and reused as bytecode
+//! (through [`crate::code_cache`]).
 
-use std::collections::BTreeMap;
 use std::ffi::CString;
-use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::OnceLock;
 
 use rquickjs::{Ctx, Value, qjs};
 
-/// Sources shorter than this are compiled every time.
-pub const MIN_CACHED_SOURCE: usize = 16 * 1024;
-/// The most bytecode, in bytes, the cache keeps.
-pub const MAX_CACHE_BYTES: usize = 192 * 1024 * 1024;
+use crate::code_cache::{CodeCache, MIN_CACHED_SOURCE};
 
-struct Entry {
-    source: Arc<str>,
-    bytecode: Arc<[u8]>,
-    used: u64,
-}
-
-#[derive(Default)]
-struct Cache {
-    entries: BTreeMap<(u64, usize), Entry>,
-    bytes: usize,
-    clock: u64,
-}
-
-fn cache() -> &'static Mutex<Cache> {
-    static CACHE: std::sync::OnceLock<Mutex<Cache>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(Mutex::default)
-}
-
-fn key(source: &str) -> (u64, usize) {
-    let mut hasher = std::hash::DefaultHasher::new();
-    source.hash(&mut hasher);
-    (hasher.finish(), source.len())
-}
-
-fn lookup(source: &str) -> Option<Arc<[u8]>> {
-    let mut cache = cache().lock().unwrap_or_else(PoisonError::into_inner);
-    cache.clock += 1;
-    let clock = cache.clock;
-    let entry = cache.entries.get_mut(&key(source))?;
-    if &*entry.source != source {
-        return None;
-    }
-    entry.used = clock;
-    let bytecode = Arc::clone(&entry.bytecode);
-    drop(cache);
-    Some(bytecode)
-}
-
-fn store(source: &str, bytecode: Vec<u8>) {
-    if bytecode.len() > MAX_CACHE_BYTES {
-        return;
-    }
-    let mut cache = cache().lock().unwrap_or_else(PoisonError::into_inner);
-    cache.clock += 1;
-    let clock = cache.clock;
-    while cache.bytes + bytecode.len() > MAX_CACHE_BYTES {
-        let Some(oldest) = cache
-            .entries
-            .iter()
-            .min_by_key(|(_, entry)| entry.used)
-            .map(|(key, _)| *key)
-        else {
-            break;
-        };
-        if let Some(entry) = cache.entries.remove(&oldest) {
-            cache.bytes -= entry.bytecode.len();
-        }
-    }
-    cache.bytes += bytecode.len();
-    let old = cache.entries.insert(
-        key(source),
-        Entry {
-            source: source.into(),
-            bytecode: bytecode.into(),
-            used: clock,
-        },
-    );
-    if let Some(old) = old {
-        cache.bytes -= old.bytecode.len();
-    }
+fn cache() -> &'static CodeCache {
+    static CACHE: OnceLock<CodeCache> = OnceLock::new();
+    CACHE.get_or_init(CodeCache::default)
 }
 
 fn checked<'js>(ctx: &Ctx<'js>, value: qjs::JSValue) -> rquickjs::Result<Value<'js>> {
@@ -110,7 +32,7 @@ fn checked<'js>(ctx: &Ctx<'js>, value: qjs::JSValue) -> rquickjs::Result<Value<'
 pub fn eval<'js>(ctx: &Ctx<'js>, source: &str, name: &str) -> rquickjs::Result<Value<'js>> {
     let raw = ctx.as_raw().as_ptr();
     if source.len() >= MIN_CACHED_SOURCE
-        && let Some(bytecode) = lookup(source)
+        && let Some(bytecode) = cache().lookup(source)
     {
         // SAFETY: the bytes were written by `JS_WriteObject` in this process
         // from a function compiled by the same engine build, which is the
@@ -174,7 +96,7 @@ pub fn eval<'js>(ctx: &Ctx<'js>, source: &str, name: &str) -> rquickjs::Result<V
                     .to_vec();
             // SAFETY: `buffer` came from the engine's allocator for this context.
             unsafe { qjs::js_free(raw, buffer.cast()) };
-            store(source, bytes);
+            cache().store(source, bytes);
         }
     }
     // SAFETY: `function` is owned by us and consumed by `JS_EvalFunction`.

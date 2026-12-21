@@ -66,10 +66,206 @@ pub enum ErrorKind {
     Range,
 }
 
-/// Instructions. Jump targets are absolute instruction indices.
-#[derive(Debug, Clone, Copy)]
-#[allow(missing_docs)]
-pub enum Instr {
+/// Defines [`Instr`] together with its compact binary encoding (one tag byte, then each field
+/// little endian), used by the code cache.
+macro_rules! define_instrs {
+    ($( $(#[$meta:meta])* $name:ident $({ $($field:ident : $ty:ty),* $(,)? })? ),* $(,)?) => {
+        /// Instructions. Jump targets are absolute instruction indices.
+        #[derive(Debug, Clone, Copy)]
+        #[allow(missing_docs)]
+        pub enum Instr {
+            $( $(#[$meta])* $name $({ $($field: $ty),* })? ),*
+        }
+
+        impl Instr {
+            /// Appends the instruction's encoding to `out`.
+            #[allow(unused_assignments, clippy::too_many_lines)]
+            pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+                let mut tag: u8 = 0;
+                $(
+                    if let Self::$name $({ $($field),* })? = self {
+                        out.push(tag);
+                        $( $( Field::put($field, out); )* )?
+                        return;
+                    }
+                    tag += 1;
+                )*
+            }
+
+            /// Decodes one instruction.
+            #[allow(unused_assignments, clippy::too_many_lines)]
+            pub(crate) fn decode(r: &mut Reader<'_>) -> Option<Self> {
+                let t = r.u8()?;
+                let mut tag: u8 = 0;
+                $(
+                    if t == tag {
+                        return Some(Self::$name $({ $($field: Field::get(r)?),* })?);
+                    }
+                    tag += 1;
+                )*
+                None
+            }
+        }
+    };
+}
+
+/// A little-endian byte reader for decoding cached code.
+pub(crate) struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub(crate) const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+
+    pub(crate) fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let end = self.at.checked_add(n)?;
+        let s = self.bytes.get(self.at..end)?;
+        self.at = end;
+        Some(s)
+    }
+
+    pub(crate) fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|b| b[0])
+    }
+
+    pub(crate) fn u16(&mut self) -> Option<u16> {
+        self.take(2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    pub(crate) fn u32(&mut self) -> Option<u32> {
+        self.take(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    pub(crate) fn u64(&mut self) -> Option<u64> {
+        self.take(8).map(|b| {
+            let mut a = [0; 8];
+            a.copy_from_slice(b);
+            u64::from_le_bytes(a)
+        })
+    }
+
+    pub(crate) const fn done(&self) -> bool {
+        self.at == self.bytes.len()
+    }
+}
+
+/// An instruction field type with a fixed binary encoding.
+pub(crate) trait Field: Sized {
+    fn put(&self, out: &mut Vec<u8>);
+    fn get(r: &mut Reader<'_>) -> Option<Self>;
+}
+
+impl Field for u8 {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(*self);
+    }
+    fn get(r: &mut Reader<'_>) -> Option<Self> {
+        r.u8()
+    }
+}
+
+impl Field for bool {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(*self));
+    }
+    fn get(r: &mut Reader<'_>) -> Option<Self> {
+        r.u8().map(|b| b != 0)
+    }
+}
+
+impl Field for u16 {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+    fn get(r: &mut Reader<'_>) -> Option<Self> {
+        r.u16()
+    }
+}
+
+impl Field for u32 {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+    fn get(r: &mut Reader<'_>) -> Option<Self> {
+        r.u32()
+    }
+}
+
+impl Field for i32 {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+    fn get(r: &mut Reader<'_>) -> Option<Self> {
+        r.u32().map(u32::cast_signed)
+    }
+}
+
+/// `Field` for a fieldless enum listed in `ALL` order.
+macro_rules! enum_field {
+    ($ty:ident, [$($v:ident),* $(,)?]) => {
+        impl Field for $ty {
+            fn put(&self, out: &mut Vec<u8>) {
+                const ALL: &[$ty] = &[$($ty::$v),*];
+                let i = ALL.iter().position(|x| x == self).unwrap_or(0);
+                out.push(u8::try_from(i).unwrap_or(0));
+            }
+            fn get(r: &mut Reader<'_>) -> Option<Self> {
+                const ALL: &[$ty] = &[$($ty::$v),*];
+                ALL.get(usize::from(r.u8()?)).copied()
+            }
+        }
+    };
+}
+
+enum_field!(
+    BinOp,
+    [
+        Add,
+        Sub,
+        Mul,
+        Div,
+        Mod,
+        Exp,
+        Shl,
+        Shr,
+        UShr,
+        BitAnd,
+        BitOr,
+        BitXor,
+        Eq,
+        NotEq,
+        StrictEq,
+        StrictNotEq,
+        Lt,
+        Gt,
+        LtEq,
+        GtEq,
+        In,
+        InstanceOf,
+    ]
+);
+enum_field!(
+    UnOp,
+    [
+        Neg,
+        Plus,
+        Not,
+        BitNot,
+        Typeof,
+        Inc,
+        Dec,
+        ToNumeric,
+        ToPropertyKey,
+        ToString,
+        ToObject,
+    ]
+);
+enum_field!(ErrorKind, [Type, Reference, Syntax, Range]);
+
+define_instrs! {
     Nop,
     Mov {
         dst: Reg,
@@ -574,6 +770,30 @@ pub enum Instr {
         dst: Reg,
         idx: u32,
     },
+}
+
+impl Instr {
+    /// The field holding an atom (a property or binding name), if any.
+    pub(crate) const fn atom_field(&mut self) -> Option<&mut u32> {
+        match self {
+            Self::CheckTdz { name, .. }
+            | Self::ThrowConstAssign { name }
+            | Self::GetGlobal { name, .. }
+            | Self::GetGlobalTypeof { name, .. }
+            | Self::SetGlobal { name, .. }
+            | Self::InitGlobalLex { name, .. }
+            | Self::GetName { name, .. }
+            | Self::GetNameTypeof { name, .. }
+            | Self::GetNameCall { name, .. }
+            | Self::SetName { name, .. }
+            | Self::InitName { name, .. }
+            | Self::DeleteName { name, .. }
+            | Self::EvalDeclareVar { name, .. }
+            | Self::GetProp { name, .. }
+            | Self::SetProp { name, .. } => Some(name),
+            _ => None,
+        }
+    }
 }
 
 /// Constants referenced by instructions.

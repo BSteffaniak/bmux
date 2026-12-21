@@ -1,0 +1,92 @@
+//! A process-wide cache of compiled scripts, one per engine (its bytes are
+//! the engine's own serialized code).
+//!
+//! Large libraries take seconds to compile; pages that load the same bundle
+//! again evaluate cached code instead. Entries are keyed by the exact source
+//! text (a hash finds the entry; the stored source confirms it), so a hit
+//! always runs the code of identical source. A cache holds at most
+//! [`MAX_CACHE_BYTES`] of code and evicts the least recently used.
+
+use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// Sources shorter than this are compiled every time.
+pub const MIN_CACHED_SOURCE: usize = 16 * 1024;
+/// The most code, in bytes, a cache keeps.
+pub const MAX_CACHE_BYTES: usize = 192 * 1024 * 1024;
+
+struct Entry {
+    source: Arc<str>,
+    bytecode: Arc<[u8]>,
+    used: u64,
+}
+
+#[derive(Default)]
+struct Inner {
+    entries: BTreeMap<(u64, usize), Entry>,
+    bytes: usize,
+    clock: u64,
+}
+
+/// One engine's cache.
+#[derive(Default)]
+pub struct CodeCache(Mutex<Inner>);
+
+fn key(source: &str) -> (u64, usize) {
+    let mut hasher = std::hash::DefaultHasher::new();
+    source.hash(&mut hasher);
+    (hasher.finish(), source.len())
+}
+
+impl CodeCache {
+    /// The cached code of `source`.
+    pub fn lookup(&self, source: &str) -> Option<Arc<[u8]>> {
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.clock += 1;
+        let clock = cache.clock;
+        let entry = cache.entries.get_mut(&key(source))?;
+        if &*entry.source != source {
+            return None;
+        }
+        entry.used = clock;
+        let bytecode = Arc::clone(&entry.bytecode);
+        drop(cache);
+        Some(bytecode)
+    }
+
+    /// Caches `bytecode` as the compiled code of `source`.
+    pub fn store(&self, source: &str, bytecode: Vec<u8>) {
+        if bytecode.len() > MAX_CACHE_BYTES {
+            return;
+        }
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.clock += 1;
+        let clock = cache.clock;
+        while cache.bytes + bytecode.len() > MAX_CACHE_BYTES {
+            let Some(oldest) = cache
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            if let Some(entry) = cache.entries.remove(&oldest) {
+                cache.bytes -= entry.bytecode.len();
+            }
+        }
+        cache.bytes += bytecode.len();
+        let old = cache.entries.insert(
+            key(source),
+            Entry {
+                source: source.into(),
+                bytecode: bytecode.into(),
+                used: clock,
+            },
+        );
+        if let Some(old) = old {
+            cache.bytes -= old.bytecode.len();
+        }
+    }
+}

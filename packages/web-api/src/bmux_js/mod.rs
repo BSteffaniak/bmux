@@ -104,6 +104,7 @@ impl JsEngine for BmuxJsEngine {
             let source = loader.load(&url)?;
             Ok((url, source))
         }));
+        runtime.set_module_code_cache(Some(Rc::new(ModuleCache)));
         let shared = Rc::new(Shared {
             roots: runtime.root_table(),
             pending: RefCell::new(None),
@@ -649,7 +650,7 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
     }
 
     fn eval_script(&self, source: &str, name: &str) -> JsResult<BmuxJsValue> {
-        let r = self.with(|rt| rt.eval_script(source, name));
+        let r = self.with(|rt| eval_cached(rt, source, name));
         match r {
             Ok(v) => Ok(self.wrap(v)),
             Err(e) => Err(self.fail_host(e)),
@@ -683,5 +684,46 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         let parse = self.global_function(&["JSON", "parse"])?;
         let text = self.string(text)?;
         self.call(&parse, self.undefined(), vec![text])
+    }
+}
+
+/// The process-wide cache of compiled `bmux_js` scripts.
+fn code_cache() -> &'static crate::code_cache::CodeCache {
+    static CACHE: std::sync::OnceLock<crate::code_cache::CodeCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(crate::code_cache::CodeCache::default)
+}
+
+/// Evaluates a classic script, reusing (or filling) the code cache for large sources so a
+/// page that loads the same bundle again skips parsing and compiling it.
+fn eval_cached(rt: &mut Runtime, source: &str, name: &str) -> Result<Value, bmux_js::JsError> {
+    if source.len() < crate::code_cache::MIN_CACHED_SOURCE {
+        return rt.eval_script(source, name);
+    }
+    if let Some(bytes) = code_cache().lookup(source)
+        && let Some(result) = rt.eval_script_bytes(&bytes, source)
+    {
+        return result;
+    }
+    let (result, bytes) = rt.eval_script_keeping_bytes(source, name);
+    if let Some(bytes) = bytes {
+        code_cache().store(source, bytes);
+    }
+    result
+}
+
+/// The code cache as `bmux_js`'s module code cache.
+struct ModuleCache;
+
+impl bmux_js::ModuleCodeCache for ModuleCache {
+    fn accepts(&self, source: &str) -> bool {
+        source.len() >= crate::code_cache::MIN_CACHED_SOURCE
+    }
+
+    fn lookup(&self, source: &str) -> Option<std::sync::Arc<[u8]>> {
+        code_cache().lookup(source)
+    }
+
+    fn store(&self, source: &str, bytes: Vec<u8>) {
+        code_cache().store(source, bytes);
     }
 }

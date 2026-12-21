@@ -8,6 +8,7 @@ pub mod atoms;
 pub mod bigint;
 pub(crate) mod builtins;
 pub mod bytecode;
+pub mod code_cache;
 pub mod compiler;
 pub mod heap;
 pub mod host;
@@ -24,6 +25,6 @@ pub mod string;
 pub mod unicode;
 pub mod value;
 
-pub use runtime::{JsError, Persistent, Runtime, RuntimeOptions};
+pub use runtime::{JsError, ModuleCodeCache, Persistent, Runtime, RuntimeOptions};
 pub use string::JsStr;
 pub use value::{Gc, JsResult, Throw, Value};

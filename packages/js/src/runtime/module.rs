@@ -96,16 +96,35 @@ impl Runtime {
         if let Some(&i) = self.modules.by_name.get(name) {
             return Ok(i);
         }
-        let program = parse(
-            source,
-            ParseOptions {
-                module: true,
-                ..ParseOptions::default()
-            },
-        )
-        .map_err(JsError::Syntax)?;
-        let mut c = Compiler::new(&mut self.atoms, Rc::from(source), Rc::from(name));
-        let (code, info) = c.compile_module(&program).map_err(JsError::Syntax)?;
+        let cache = self
+            .module_code_cache
+            .clone()
+            .filter(|c| c.accepts(source));
+        let cached = cache.as_ref().and_then(|c| {
+            let bytes = c.lookup(source)?;
+            crate::code_cache::deserialize_module(&bytes, &mut self.atoms, source)
+        });
+        let (code, info) = if let Some(hit) = cached {
+            hit
+        } else {
+            let program = parse(
+                source,
+                ParseOptions {
+                    module: true,
+                    ..ParseOptions::default()
+                },
+            )
+            .map_err(JsError::Syntax)?;
+            let mut c = Compiler::new(&mut self.atoms, Rc::from(source), Rc::from(name));
+            let (code, info) = c.compile_module(&program).map_err(JsError::Syntax)?;
+            if let Some(cache) = &cache {
+                cache.store(
+                    source,
+                    crate::code_cache::serialize_module(&code, &info, &self.atoms),
+                );
+            }
+            (code, info)
+        };
         let idx = self.modules.records.len();
         let nimports = info.imports.len();
         let requests = info.requests.clone();

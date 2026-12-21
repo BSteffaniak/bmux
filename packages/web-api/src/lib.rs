@@ -27,6 +27,8 @@
 
 #[cfg(feature = "bmux_js")]
 pub mod bmux_js;
+#[cfg(any(feature = "quickjs", feature = "bmux_js"))]
+mod code_cache;
 mod host;
 mod modules;
 mod natives;
