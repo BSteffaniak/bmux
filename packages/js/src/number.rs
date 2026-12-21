@@ -4,59 +4,124 @@
 use crate::bigint::BigInt;
 use crate::unicode::{is_js_whitespace, is_line_terminator};
 
+mod dtoa;
+mod strtod;
+// Generated data, kept as the generator writes it.
+#[allow(clippy::unreadable_literal)]
+#[rustfmt::skip]
+mod tables;
+
 /// Shortest round-trip decimal digits and the exponent `n` such that the value is
 /// `0.d1d2... * 10^n`. `x` must be finite and positive.
 fn shortest_digits(x: f64) -> (String, i32) {
-    let s = format!("{x:e}");
-    let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
-    let digits: String = mant.chars().filter(char::is_ascii_digit).collect();
-    let digits = digits.trim_end_matches('0');
-    let digits = if digits.is_empty() { "0" } else { digits };
-    let e: i32 = exp.parse().unwrap_or(0);
-    (digits.to_string(), e + 1)
+    let d = dtoa::shortest(x);
+    let digits = d.digits.to_string();
+    let k = i32::try_from(digits.len()).unwrap_or(0);
+    (digits, d.exponent + k)
+}
+
+/// Appends the decimal digits of `v`.
+fn push_u64(out: &mut String, mut v: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + u8::try_from(v % 10).unwrap_or(0);
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for &b in &buf[i..] {
+        out.push(char::from(b));
+    }
 }
 
 /// `Number::toString(x)` in radix 10.
 #[must_use]
 pub fn number_to_string(x: f64) -> String {
+    let mut out = String::with_capacity(24);
+    write_number(&mut out, x);
+    out
+}
+
+/// Appends `Number::toString(x)` in radix 10 to `out`.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::many_single_char_names // The spec's `k`, `n`, `e`, `d`.
+)]
+pub fn write_number(out: &mut String, x: f64) {
     if x.is_nan() {
-        return "NaN".into();
+        out.push_str("NaN");
+        return;
     }
     if x == 0.0 {
-        return "0".into();
+        out.push('0');
+        return;
     }
     if x.is_infinite() {
-        return if x > 0.0 { "Infinity" } else { "-Infinity" }.into();
+        out.push_str(if x > 0.0 { "Infinity" } else { "-Infinity" });
+        return;
     }
-    if x < 0.0 {
-        return format!("-{}", number_to_string(-x));
+    let x = if x < 0.0 {
+        out.push('-');
+        -x
+    } else {
+        x
+    };
+    // Integers below 2^53 are their own shortest digits.
+    if x < 9_007_199_254_740_992.0 && x.fract() == 0.0 {
+        push_u64(out, x as u64);
+        return;
     }
-    // Fast path for small integers.
-    if x < 1e15 && x.fract() == 0.0 {
-        return format!("{x:.0}");
-    }
-    let (digits, n) = shortest_digits(x);
-    let k = i32::try_from(digits.len()).unwrap_or(i32::MAX);
-    if k <= n && n <= 21 {
-        let mut s = digits;
-        for _ in 0..(n - k) {
-            s.push('0');
+    let d = dtoa::shortest(x);
+    let mut buf = [0u8; 20];
+    let mut start = buf.len();
+    let mut v = d.digits;
+    loop {
+        start -= 1;
+        buf[start] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
         }
-        s
+    }
+    let digits = &buf[start..];
+    let k = digits.len() as i32;
+    let n = d.exponent + k;
+    let push = |out: &mut String, bytes: &[u8]| {
+        for &b in bytes {
+            out.push(char::from(b));
+        }
+    };
+    if k <= n && n <= 21 {
+        push(out, digits);
+        for _ in 0..n - k {
+            out.push('0');
+        }
     } else if 0 < n && n <= 21 {
-        let n = usize::try_from(n).unwrap_or(0);
-        format!("{}.{}", &digits[..n], &digits[n..])
+        let n = n as usize;
+        push(out, &digits[..n]);
+        out.push('.');
+        push(out, &digits[n..]);
     } else if -6 < n && n <= 0 {
-        let zeros = "0".repeat(usize::try_from(-n).unwrap_or(0));
-        format!("0.{zeros}{digits}")
+        out.push_str("0.");
+        for _ in 0..-n {
+            out.push('0');
+        }
+        push(out, digits);
     } else {
         let e = n - 1;
-        let sign = if e >= 0 { '+' } else { '-' };
-        if digits.len() == 1 {
-            format!("{digits}e{sign}{}", e.abs())
-        } else {
-            format!("{}.{}e{sign}{}", &digits[..1], &digits[1..], e.abs())
+        push(out, &digits[..1]);
+        if digits.len() > 1 {
+            out.push('.');
+            push(out, &digits[1..]);
         }
+        out.push('e');
+        out.push(if e >= 0 { '+' } else { '-' });
+        push_u64(out, u64::from(e.unsigned_abs()));
     }
 }
 
@@ -252,15 +317,7 @@ pub fn string_to_number(units: &[u16]) -> f64 {
 /// Parses a validated decimal literal (digits, optional fraction and exponent).
 #[must_use]
 pub fn parse_decimal(text: &str) -> f64 {
-    let mut t = text.to_string();
-    if t.starts_with('.') {
-        t.insert(0, '0');
-    }
-    t = t.replace(".e", ".0e").replace(".E", ".0E");
-    if t.ends_with('.') {
-        t.push('0');
-    }
-    t.parse().unwrap_or(f64::NAN)
+    strtod::parse(text.as_bytes())
 }
 
 /// `ToIntegerOrInfinity` on a number.

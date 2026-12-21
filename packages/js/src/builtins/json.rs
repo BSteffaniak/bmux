@@ -145,7 +145,10 @@ impl Parser<'_> {
             }
         }
         let text = String::from_utf16_lossy(&self.s[start..self.i]);
-        Ok(text.parse().unwrap_or(f64::NAN))
+        Ok(text.strip_prefix('-').map_or_else(
+            || crate::number::parse_decimal(&text),
+            |rest| -crate::number::parse_decimal(rest),
+        ))
     }
 
     fn value(&mut self, rt: &mut Runtime, depth: u32) -> Result<Value, String> {

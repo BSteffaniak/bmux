@@ -39,6 +39,10 @@ name    = "test262"
 path    = "tests/test262.rs"
 
 [[test]]
+name = "generate_number_tables"
+path = "tools/generate_number_tables.rs"
+
+[[test]]
 name = "generate_unicode"
 path = "tools/generate_unicode.rs"
 

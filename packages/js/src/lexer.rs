@@ -657,7 +657,7 @@ impl<'a> Lexer<'a> {
                 self.scan_exponent(&mut text)?;
                 self.check_after_number()?;
                 return Ok(TokenKind::Number {
-                    value: text.parse().unwrap_or(f64::NAN),
+                    value: crate::number::parse_decimal(&text),
                     legacy_octal: true,
                 });
             }
@@ -694,14 +694,8 @@ impl<'a> Lexer<'a> {
             return self.err("invalid number");
         }
         self.check_after_number()?;
-        if text.starts_with('.') {
-            text.insert(0, '0');
-        }
-        if text.ends_with('.') {
-            text.push('0');
-        }
         Ok(TokenKind::Number {
-            value: text.replace(".e", ".0e").parse().unwrap_or(f64::NAN),
+            value: crate::number::parse_decimal(&text),
             legacy_octal: false,
         })
     }
@@ -995,7 +989,7 @@ enum Escape {
 #[must_use]
 pub fn radix_to_f64(digits: &str, radix: u32) -> f64 {
     if radix == 10 {
-        return digits.parse().unwrap_or(f64::NAN);
+        return crate::number::parse_decimal(digits);
     }
     // Exact accumulation into a big integer of 32-bit limbs (little endian).
     let mut limbs: Vec<u32> = vec![0];

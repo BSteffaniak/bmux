@@ -1740,6 +1740,28 @@ impl Runtime {
         Ok(n as u64)
     }
 
+    /// `Number::toString(n)` as a string, from a small cache of recent conversions (pages
+    /// convert the same indexes, sizes and counters over and over).
+    pub(crate) fn number_string(&mut self, n: f64) -> JsStr {
+        const SLOTS: usize = 512;
+        let bits = n.to_bits();
+        // Fibonacci hashing of the bits picks the slot.
+        #[allow(clippy::cast_possible_truncation)]
+        let slot = (bits.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 55) as usize % SLOTS;
+        if let Some((key, s)) = self.number_strings.get(slot)
+            && *key == bits
+            && !s.is_empty()
+        {
+            return s.clone();
+        }
+        let s = JsStr::from(crate::number::number_to_string(n));
+        if self.number_strings.is_empty() {
+            self.number_strings = vec![(0, JsStr::empty()); SLOTS];
+        }
+        self.number_strings[slot] = (bits, s.clone());
+        s
+    }
+
     /// `ToString`.
     ///
     /// # Errors
@@ -1751,7 +1773,7 @@ impl Runtime {
             Value::Undefined | Value::Empty => JsStr::from("undefined"),
             Value::Null => JsStr::from("null"),
             Value::Bool(b) => JsStr::from(if *b { "true" } else { "false" }),
-            Value::Number(n) => JsStr::from(crate::number::number_to_string(*n)),
+            Value::Number(n) => self.number_string(*n),
             Value::BigInt(b) => JsStr::from(b.to_string_radix(10)),
             Value::Symbol(_) => {
                 return self.type_error("cannot convert a Symbol value to a string");

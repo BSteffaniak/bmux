@@ -328,6 +328,9 @@ pub struct Runtime {
     pub(crate) async_return_pending: Vec<Gc>,
     /// What the `RegExp` fast paths check (see `builtins::regexp::RegExpFast`).
     pub(crate) regexp_fast: crate::builtins::regexp::RegExpFast,
+    /// Recently converted numbers' strings, direct-mapped by the number's bits (allocated on
+    /// first use).
+    pub(crate) number_strings: Vec<(u64, crate::string::JsStr)>,
     pub(crate) job_errors: Vec<Value>,
     pub(crate) join_stack: std::collections::BTreeSet<u32>,
     pub(crate) random_state: u64,
@@ -393,6 +396,7 @@ impl Runtime {
             current_native: None,
             async_return_pending: Vec::new(),
             regexp_fast: crate::builtins::regexp::RegExpFast::default(),
+            number_strings: Vec::new(),
             job_errors: Vec::new(),
             join_stack: std::collections::BTreeSet::new(),
             random_state: 0x9E37_79B9_7F4A_7C15,
