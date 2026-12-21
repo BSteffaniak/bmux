@@ -263,8 +263,10 @@ impl NativePage {
                                 .map(|(text, _)| text)
                                 .unwrap_or_default();
                             ReplacedContent::sized(text_cells(&label).max(1.0) * cw, ch)
+                                .with_text_baseline()
                         }
-                        _ => ReplacedContent::sized(number("size", 20.0).round() * cw, ch),
+                        _ => ReplacedContent::sized(number("size", 20.0).round() * cw, ch)
+                            .with_text_baseline(),
                     }
                 }
                 (true, "textarea") => ReplacedContent::sized(
@@ -276,6 +278,7 @@ impl NativePage {
                         .map(|(text, _)| text)
                         .unwrap_or_default();
                     ReplacedContent::sized(text_cells(&label).max(1.0) * cw, ch)
+                        .with_text_baseline()
                 }
                 (true, "meter" | "progress") => ReplacedContent::sized(10.0 * cw, ch),
                 _ => continue,

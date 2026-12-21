@@ -94,6 +94,7 @@ impl LayoutSource for DomSource {
                         natural_width: size("width"),
                         natural_height: size("height"),
                         natural_ratio: None,
+                        text_baseline: false,
                     });
                 }
                 Some("br") => data.kind = ElementKind::LineBreak,

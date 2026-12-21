@@ -181,6 +181,7 @@ pub fn parse(markup: &str) -> (SimpleTree, Vec<NodeKey>) {
                         natural_width: w,
                         natural_height: h,
                         natural_ratio: None,
+                        text_baseline: false,
                     })
                 }
                 "br" => ElementKind::LineBreak,

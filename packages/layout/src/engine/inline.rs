@@ -541,6 +541,19 @@ fn layout_atomic(e: &mut Engine<'_>, id: BoxId, cb: FlowCb) -> AtomicLayout {
         BoxKind::Block if clips => None,
         BoxKind::Block => output.last_baseline,
         BoxKind::Flex | BoxKind::Grid | BoxKind::Table => output.first_baseline,
+        BoxKind::Replaced(content) if content.text_baseline => {
+            // One line of text centred in the content box: its baseline sits
+            // `(height - (ascent + descent)) / 2 + ascent` below the content top, as a line
+            // box of any height centred there would put it.
+            let metrics = e.measurer.metrics(&b.style);
+            let pb = b.style.padding_border(Some(cb.width));
+            let content_height = output.size.height - pb.top - pb.bottom;
+            Some(
+                pb.top
+                    + (content_height - (metrics.ascent + metrics.descent)) / 2.0
+                    + metrics.ascent,
+            )
+        }
         _ => None,
     };
     let baseline = own_baseline.map_or(outer.height, |b| margin.top + b);

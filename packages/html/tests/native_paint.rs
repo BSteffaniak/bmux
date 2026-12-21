@@ -78,3 +78,27 @@ fn line_breaks_have_boxes() {
     let px = px.expect("px rect");
     assert!(px[2].abs() < 0.01 && px[3] > 0.0, "{px:?}");
 }
+
+/// Inline-block controls align on their text baselines (CSS 2.1 10.8.1): a `<button>`'s
+/// label and an `<input>`'s value share a row, whatever their padding and borders.
+#[test]
+fn buttons_and_inputs_share_a_text_baseline() {
+    let document = HtmlEngine::native()
+        .load(
+            r#"<!DOCTYPE html><body><p><button>Send</button><input value="Typed"> after</p></body>"#,
+            None,
+            PagePolicy::default(),
+        )
+        .unwrap();
+    let snapshot = document.layout(Viewport::new(60, 12));
+    let row = |needle: &str| {
+        snapshot
+            .runs
+            .iter()
+            .find(|run| run.text.contains(needle))
+            .map(|run| run.rect().row)
+            .unwrap_or_else(|| panic!("no run with {needle}: {:?}", snapshot.runs))
+    };
+    assert_eq!(row("Send"), row("Typed"));
+    assert_eq!(row("Send"), row("after"));
+}

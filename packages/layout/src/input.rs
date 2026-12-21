@@ -30,6 +30,10 @@ pub struct ReplacedContent {
     pub natural_height: Option<f32>,
     /// Natural aspect ratio (width / height).
     pub natural_ratio: Option<f32>,
+    /// A form control showing one line of text (a text field, a button-type `<input>`, a
+    /// `<select>`): its baseline is that text's, centred in the content box, rather than
+    /// the bottom margin edge (CSS 2.1 10.8.1, HTML 15.5).
+    pub text_baseline: bool,
 }
 
 impl ReplacedContent {
@@ -40,7 +44,15 @@ impl ReplacedContent {
             natural_width: Some(width),
             natural_height: Some(height),
             natural_ratio: (height > 0.0).then(|| width / height),
+            text_baseline: false,
         }
+    }
+
+    /// This content as a control showing one line of text.
+    #[must_use]
+    pub const fn with_text_baseline(mut self) -> Self {
+        self.text_baseline = true;
+        self
     }
 
     /// The natural ratio, derived from the natural size when not given.
