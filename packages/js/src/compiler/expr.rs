@@ -134,6 +134,42 @@ impl Compiler<'_> {
         self.expr_named(e, dst, None)
     }
 
+    /// Builds the string `parts` spell into `dst` with one `Concat`: each expression is
+    /// evaluated and converted in order into its own register of a contiguous block.
+    fn concat_parts(&mut self, parts: &[TemplatePart<'_>], dst: Reg) -> CResult<()> {
+        if parts.is_empty() {
+            let c = self.str_const(ConstStr::from_units(Vec::new()));
+            self.emit(Instr::LoadConst { dst, idx: c });
+            return Ok(());
+        }
+        let count = u16::try_from(parts.len()).unwrap_or(u16::MAX);
+        let base = self.regs(count);
+        for (i, part) in parts.iter().take(usize::from(count)).enumerate() {
+            let r = base + u16::try_from(i).unwrap_or(u16::MAX);
+            match part {
+                TemplatePart::Text(t) => {
+                    let c = self.str_const(ConstStr::from_units(t.to_vec()));
+                    self.emit(Instr::LoadConst { dst: r, idx: c });
+                }
+                TemplatePart::Expr(x, op) => {
+                    self.expr(x, r)?;
+                    self.emit(Instr::Un {
+                        op: *op,
+                        dst: r,
+                        src: r,
+                    });
+                }
+            }
+        }
+        self.emit(Instr::Concat {
+            dst,
+            src: base,
+            count,
+        });
+        self.free_to(base);
+        Ok(())
+    }
+
     /// The register of `name` when it is a plain, initialized, assignable local.
     pub(super) fn plain_local(&self, name: &str) -> Option<Reg> {
         match self.resolve(name) {
@@ -311,42 +347,20 @@ impl Compiler<'_> {
                 self.emit(Instr::LoadConst { dst, idx: c });
             }
             Expr::Template { strings, exprs, .. } => {
-                let first = strings.cooked[0]
-                    .clone()
-                    .unwrap_or_else(|| Rc::from(Vec::new()));
-                let c = self.str_const(ConstStr::from_units(first.to_vec()));
-                let acc = self.reg();
-                self.emit(Instr::LoadConst { dst: acc, idx: c });
-                for (i, x) in exprs.iter().enumerate() {
-                    let t = self.reg();
-                    self.expr(x, t)?;
-                    self.emit(Instr::Un {
-                        op: UnOp::ToString,
-                        dst: t,
-                        src: t,
-                    });
-                    self.emit(Instr::Bin {
-                        op: BinOp::Add,
-                        dst: acc,
-                        a: acc,
-                        b: t,
-                    });
-                    let s = strings.cooked[i + 1]
-                        .clone()
-                        .unwrap_or_else(|| Rc::from(Vec::new()));
-                    if !s.is_empty() {
-                        let c = self.str_const(ConstStr::from_units(s.to_vec()));
-                        self.emit(Instr::LoadConst { dst: t, idx: c });
-                        self.emit(Instr::Bin {
-                            op: BinOp::Add,
-                            dst: acc,
-                            a: acc,
-                            b: t,
-                        });
+                // Each substitution is evaluated and converted in order, then all the pieces
+                // join in one allocation.
+                let mut parts: Vec<TemplatePart<'_>> = Vec::new();
+                for (i, cooked) in strings.cooked.iter().enumerate() {
+                    if let Some(c) = cooked
+                        && !c.is_empty()
+                    {
+                        parts.push(TemplatePart::Text(c));
                     }
-                    self.free_to(t);
+                    if let Some(x) = exprs.get(i) {
+                        parts.push(TemplatePart::Expr(x, UnOp::ToString));
+                    }
                 }
-                self.emit(Instr::Mov { dst, src: acc });
+                self.concat_parts(&parts, dst)?;
             }
             Expr::TaggedTemplate {
                 tag,
@@ -422,6 +436,10 @@ impl Compiler<'_> {
                 target,
                 ..
             } => self.update(*increment, *prefix, target, dst)?,
+            Expr::Binary(BinaryOp::Add, ..) if string_chain(e).is_some() => {
+                let parts = string_chain(e).unwrap_or_default();
+                self.concat_parts(&parts, dst)?;
+            }
             Expr::Binary(op, a, b, _) => {
                 let stable = is_simple(b)
                     || matches!(a.unparen(), Expr::Ident(n, _) if self.plain_local(n).is_some() && !assigns(b, n));
@@ -1684,4 +1702,40 @@ fn call_position(callee: &Expr) -> u32 {
         } => key.span().start,
         e => e.span().start,
     }
+}
+
+/// One piece of a string built in a single `Concat`.
+pub(super) enum TemplatePart<'e> {
+    /// Literal text.
+    Text(&'e [u16]),
+    /// An expression, converted with the given operator right after it is evaluated.
+    Expr(&'e Expr, UnOp),
+}
+
+/// The pieces of `a + b + c + ...` when its leftmost operand is a string literal (or a
+/// template), so every `+` concatenates: each later operand becomes
+/// `ToString(ToPrimitive(x))`, converted right after it is evaluated as the spec orders it.
+/// `None` for chains of fewer than three operands, which gain nothing.
+fn string_chain(e: &Expr) -> Option<Vec<TemplatePart<'_>>> {
+    let mut rights = Vec::new();
+    let mut cur = e;
+    while let Expr::Binary(BinaryOp::Add, a, b, _) = cur {
+        rights.push(&**b);
+        cur = a;
+    }
+    let mut parts = match cur {
+        Expr::String(s, _) => vec![TemplatePart::Text(&s[..])],
+        Expr::Template { .. } => vec![TemplatePart::Expr(cur, UnOp::ToString)],
+        _ => return None,
+    };
+    if rights.len() < 2 {
+        return None;
+    }
+    for b in rights.into_iter().rev() {
+        match b {
+            Expr::String(s, _) => parts.push(TemplatePart::Text(&s[..])),
+            _ => parts.push(TemplatePart::Expr(b, UnOp::ToPrimString)),
+        }
+    }
+    Some(parts)
 }

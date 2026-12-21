@@ -333,3 +333,36 @@ fn runtime_names_and_shapes_are_collected() {
     assert_eq!(rt.display_value(&v), "8");
     let _ = Value::Undefined;
 }
+
+#[test]
+fn string_chains_and_templates_keep_conversion_order() {
+    // `'a' + x + y` converts each operand (ToPrimitive with no hint) right after evaluating it.
+    check(
+        r#"var log = [];
+        function o(n) { return { valueOf() { log.push('v' + n); return n; }, toString() { log.push('s' + n); return 'S'; } }; }
+        function e(n) { log.push('e' + n); return o(n); }
+        var s = 'a' + e(1) + e(2) + '-' + e(3);
+        s + '|' + log.join(',')"#,
+        "a12-3|e1,v1,e2,v2,e3,v3",
+    );
+    // Templates use ToString (the string hint).
+    check(
+        r#"var log = [];
+        function o(n) { return { valueOf() { log.push('v' + n); return n; }, toString() { log.push('s' + n); return 'S' + n; } }; }
+        var t = `<${(log.push('e1'), o(1))}|${(log.push('e2'), o(2))}>`;
+        t + ' ' + log.join(',')"#,
+        "<S1|S2> e1,s1,e2,s2",
+    );
+    check(
+        "var x = 1; 'n' + x + 2 + `${x}${'y'}` + null + undefined + true",
+        "n121ynullundefinedtrue",
+    );
+    check(
+        "try { 'a' + Symbol() + 'b' } catch (e) { e instanceof TypeError }",
+        "true",
+    );
+    check(
+        "var long = 'x'.repeat(300); ('<' + long + '>' + long).length",
+        "602",
+    );
+}

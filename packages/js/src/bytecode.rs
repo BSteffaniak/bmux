@@ -54,6 +54,8 @@ pub enum UnOp {
     ToPropertyKey,
     ToString,
     ToObject,
+    /// `ToString(ToPrimitive(x))`: an operand of a `+` chain known to build a string.
+    ToPrimString,
 }
 
 /// Error constructors for `ThrowError`.
@@ -262,6 +264,7 @@ enum_field!(
         ToPropertyKey,
         ToString,
         ToObject,
+        ToPrimString,
     ]
 );
 enum_field!(ErrorKind, [Type, Reference, Syntax, Range]);
@@ -437,6 +440,12 @@ define_instrs! {
         op: UnOp,
         dst: Reg,
         src: Reg,
+    },
+    /// Concatenates the `count` strings in `src..src + count` into one string in `dst`.
+    Concat {
+        dst: Reg,
+        src: Reg,
+        count: u16,
     },
 
     Jmp {

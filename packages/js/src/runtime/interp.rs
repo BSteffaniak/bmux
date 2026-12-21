@@ -931,6 +931,16 @@ impl Runtime {
                     let v = self.unary(op, &x)?;
                     r!(dst) = Val::from(v);
                 }
+                Instr::Concat { dst, src, count } => {
+                    let parts: Vec<JsStr> = (0..count)
+                        .map(|i| match r!(src + i).get() {
+                            Value::String(s) => s,
+                            _ => unreachable!("Concat operands are strings"),
+                        })
+                        .collect();
+                    let s = self.heap.concat_many(&parts);
+                    r!(dst) = Val::string(s);
+                }
                 Instr::Jmp { target } => {
                     if (target as usize) <= pc {
                         self.safepoint_gc()?;
@@ -1814,7 +1824,42 @@ impl Runtime {
             #[allow(clippy::cast_precision_loss)] // String lengths are far below 2^53.
             return Ok(Value::Number(s.len(&self.heap) as f64));
         }
+        if let Value::String(_) = obj
+            && let Some(v) = self.string_method_ic(name, ic, code)
+        {
+            return Ok(v);
+        }
         self.get_v(obj, PropertyKey::Atom(name))
+    }
+
+    /// A named get on a string primitive that `String.prototype` itself holds as a data
+    /// property (the methods): a string's own properties are only its indices and `length`,
+    /// so the lookup starts at the prototype and is cached like an own get on it. `None`
+    /// leaves anything else (accessors, inherited or absent names) to the generic path.
+    fn string_method_ic(&self, name: Atom, ic: u32, code: &FunctionCode) -> Option<Value> {
+        let sp = self.intrinsics.string_prototype;
+        let proto = self.heap.obj(sp);
+        let shape = proto.shape()?;
+        let e = code.ics[ic as usize].get();
+        if e.shape == shape + 1
+            && e.kind == IcKind::Own
+            && let Some(Slot::Data(v)) = proto.slot_at(e.slot)
+        {
+            return Some(v.get());
+        }
+        let (slot, p) = proto.get_named(&self.shapes, name)?;
+        let Slot::Data(v) = p.slot else {
+            return None;
+        };
+        code.ics[ic as usize].set(IcEntry {
+            kind: IcKind::Own,
+            shape: shape + 1,
+            slot,
+            holder: 0,
+            proto: proto_key(proto.proto),
+            epoch: self.shapes.epoch(),
+        });
+        Some(v.get())
     }
 
     /// A named get through inline cache entry `e`, already known to name the receiver's
@@ -2438,6 +2483,14 @@ impl Runtime {
                 Value::String(_) => x.clone(),
                 _ => Value::String(self.to_string(x)?),
             },
+            UnOp::ToPrimString => {
+                if let Value::String(_) = x {
+                    x.clone()
+                } else {
+                    let p = self.to_primitive(x, None)?;
+                    Value::String(self.to_string(&p)?)
+                }
+            }
             UnOp::ToObject => {
                 if x.is_nullish() {
                     return self.type_error("cannot destructure 'undefined' or 'null'");
